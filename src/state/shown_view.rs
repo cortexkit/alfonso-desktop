@@ -67,7 +67,7 @@ impl App {
 impl App {
     /// What the window `which` shows: its page with its picks and tabs
     /// applied.
-    pub(crate) fn view_of(&self, which: impl Which) -> &View {
+    pub fn view_of(&self, which: impl Which) -> &View {
         &self.windows.get(which).view
     }
 
@@ -239,7 +239,7 @@ impl App {
     }
 
     /// Shows the view `id` in the window `which`.
-    pub(crate) fn show_view_in(&mut self, which: impl Which, id: &str) {
+    pub fn show_view_in(&mut self, which: impl Which, id: &str) {
         if self.pages.get(id).is_some() && self.windows.get(which).pages.shown != id {
             self.windows.get_mut(which).pages.shown = id.to_string();
             self.refresh_views();

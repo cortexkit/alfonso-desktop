@@ -33,8 +33,8 @@ use crate::ui::{REGULAR, icon};
 mod cell;
 mod menu;
 mod rows;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 use cell::Around;
 use rows::{At, Move, RowId, Rows};

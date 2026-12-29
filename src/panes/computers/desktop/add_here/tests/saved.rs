@@ -122,11 +122,13 @@ fn waiting_show_code_is_one_gated_resume_even_without_a_known_way() {
 /// that shows the code doesn't end because the app is in no account.
 #[test]
 fn waiting_shows_its_code_also_while_the_app_is_in_no_account() {
-    let mut rt = page(None, &[SAVED, IN]);
+    let mut rt = page(None, &[SAVED; 4]);
     rt.update(|s, _| {
         s.panes.computers.account = Account::for_test(RuntimeState::NotJoined { reason: None });
     });
     until(&mut rt, SHOW_CODE, |rt| labelled(rt, SHOW_CODE).is_some());
+    // The page stands still before a person presses.
+    settle(&mut rt, 10);
     click_on(&mut rt, SHOW_CODE);
     settle(&mut rt, 10);
     assert_eq!(script(&rt).started.len(), 1);

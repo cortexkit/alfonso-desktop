@@ -6,6 +6,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use alfonso_core::panes::catalog::add_server::stdio::Reading;
 use alfonso_core::panes::catalog::add_server::stdio::choices::{self, Offered, Sandbox};
+use alfonso_core::panes::catalog::add_server::stdio::container::Container;
 use alfonso_core::panes::catalog::add_server::stdio::form::Blocked;
 use alfonso_core::panes::catalog::add_server::stdio::variables::{
     self, NO_SECRETS, SECRETS_UNCHECKED, Secrets,
@@ -46,9 +47,6 @@ const SMALL_MARK: f32 = 15.;
 const MARK_GAP: f32 = 9.;
 /// How tall one sandbox stands.
 const CHOICE_HEIGHT: f32 = 24.;
-/// The corners and the size of a ticked Secret.
-const TICK: f32 = 14.;
-const TICK_RADIUS: f32 = 3.;
 
 pub(in super::super) fn draw(s: &InWindow, opened: &Opened, page: Page) -> Frame {
     let stdio = &opened.stdio;
@@ -131,7 +129,7 @@ fn sandbox_section(s: &App, stdio: &Stdio) -> Vec<El> {
     let stopped = own.sandbox_problem();
     let gone = matches!(stopped, Some(Blocked::SandboxUnavailable(_)));
     let title = sandbox.picked().map(|access| {
-        let title = strong(s, choices::title(access))
+        let title = strong(s, choices::title_for(access, own.container()))
             .shrink()
             .key("add-server-sandbox");
         if gone {
@@ -155,19 +153,34 @@ fn sandbox_section(s: &App, stdio: &Stdio) -> Vec<El> {
     } else {
         parts.extend(said(s, stopped));
     }
-    parts.extend(facts(s, sandbox.picked(), sandbox.folders(), offered));
+    parts.extend(facts(
+        s,
+        sandbox.picked(),
+        sandbox.folders(),
+        offered,
+        own.container(),
+    ));
     parts
 }
 
 /// What the program can reach in the sandbox picked, with `folders`, or
-/// without one the warning that it runs as the person. Nothing for a sandbox
-/// this computer no longer offers, which would not hold the program to any of
-/// it.
-fn facts(s: &App, picked: Option<Access>, folders: &[String], offered: &Offered) -> Vec<El> {
+/// without one the warning that it runs as the person, or that its `container`
+/// keeps the server apart. Nothing for a sandbox this computer no longer
+/// offers, which would not hold the program to any of it.
+fn facts(
+    s: &App,
+    picked: Option<Access>,
+    folders: &[String],
+    offered: &Offered,
+    container: Option<Container>,
+) -> Vec<El> {
     let Some(access) = picked.filter(|access| offered.why_not(*access).is_none()) else {
         return Vec::new();
     };
-    if let Some(words) = offered.notice(access) {
+    if let Some(words) = choices::kept_apart(access, container) {
+        return vec![under(kept_apart(s, words))];
+    }
+    if let Some(words) = offered.notice(access, container) {
         return vec![notice(s, words)];
     }
     let fact = |label: &str, value: &str| {
@@ -192,6 +205,12 @@ fn facts(s: &App, picked: Option<Access>, folders: &[String], offered: &Offered)
     .into_iter()
     .filter_map(|(label, value)| Some(fact(label, value?)))
     .collect()
+}
+
+/// That the program's container keeps the server apart, under the choice called
+/// that.
+fn kept_apart(s: &App, words: &str) -> El {
+    note(s, words).key("add-server-kept-apart")
 }
 
 /// A warning in a tinted box: that the program runs without a sandbox, or
@@ -221,6 +240,7 @@ fn sandbox(s: &InWindow, opened: &Opened, changing: &Changing) -> Frame {
         body,
         &changing.sandbox,
         stdio.form.offered(),
+        stdio.form.container(),
         &changing.typed,
     )
     .children(stdio.picker_problem.map(|words| problem(s, words)));
@@ -246,8 +266,16 @@ fn sandbox(s: &InWindow, opened: &Opened, changing: &Changing) -> Frame {
 
 /// Adds to `body` what the sandbox page lets the person pick: the three
 /// sandboxes, each that this computer can't offer with its reason, and the
-/// folders of a limited one.
-fn choosing(s: &InWindow, mut body: El, sandbox: &Sandbox, offered: &Offered, typed: &Typed) -> El {
+/// folders of a limited one. `container` says what the command comes to when
+/// its program is Docker or Podman.
+fn choosing(
+    s: &InWindow,
+    mut body: El,
+    sandbox: &Sandbox,
+    offered: &Offered,
+    container: Option<Container>,
+    typed: &Typed,
+) -> El {
     let window = s.id();
     let picked = sandbox.picked();
     // What a limited sandbox can't do says nothing where none is offered.
@@ -266,6 +294,7 @@ fn choosing(s: &InWindow, mut body: El, sandbox: &Sandbox, offered: &Offered, ty
         body = body.child(choice(
             s,
             access,
+            choices::title_for(access, container),
             picked == Some(access),
             offered.available(access),
         ));
@@ -278,6 +307,13 @@ fn choosing(s: &InWindow, mut body: El, sandbox: &Sandbox, offered: &Offered, ty
             reason
                 .filter(|_| !again)
                 .map(|words| note(s, words).key(format!("{}-reason", keys::sandbox(access)))),
+        );
+        // The person reads what a container does before picking it, too.
+        let apart = choices::kept_apart(access, container);
+        body = body.children(
+            apart
+                .filter(|_| reason.is_none())
+                .map(|words| kept_apart(s, words)),
         );
         if access == Access::FoldersOffline && limited {
             body = body.child(note(s, choices::NO_BROWSER).key("add-server-no-browser"));
@@ -306,7 +342,9 @@ fn choosing(s: &InWindow, mut body: El, sandbox: &Sandbox, offered: &Offered, ty
             .children(folders(s, sandbox))
             .child(typed_folder(s, typed, window));
     }
-    body.children(facts(s, picked, sandbox.folders(), offered))
+    // What a container does stands under its choice already.
+    let rest = picked.filter(|access| choices::kept_apart(*access, container).is_none());
+    body.children(facts(s, rest, sandbox.folders(), offered, container))
 }
 
 /// The program's name and this computer's, as far as either is known.
@@ -318,9 +356,9 @@ pub(in super::super) fn heading(name: &str, computer: Option<String>) -> Option<
     }
 }
 
-/// One sandbox as a radio. One this computer can't offer can't be picked, and
-/// shows that it is when it was picked before.
-fn choice(s: &App, access: Access, picked: bool, available: bool) -> El {
+/// One sandbox as a radio, called `title`. One this computer can't offer can't
+/// be picked, and shows that it is when it was picked before.
+fn choice(s: &App, access: Access, title: &'static str, picked: bool, available: bool) -> El {
     let p = &s.palette;
     let ink = match (available, picked) {
         (false, _) => p.faint_words(),
@@ -330,7 +368,7 @@ fn choice(s: &App, access: Access, picked: bool, available: bool) -> El {
     let control = row()
         .key(keys::sandbox(access))
         .role("radio")
-        .label(choices::title(access))
+        .label(title)
         .checked(picked)
         .focusable(available)
         .disabled(!available)
@@ -352,7 +390,7 @@ fn choice(s: &App, access: Access, picked: bool, available: bool) -> El {
             )
             .a11y_hidden(),
         )
-        .child(plain(s, choices::title(access)).color(ink).shrink());
+        .child(plain(s, title).color(ink).shrink());
     if available {
         crate::ui::pressable(control, move |s: &mut App, tx: &mut Tx| {
             super::pick_sandbox(s, access, tx)

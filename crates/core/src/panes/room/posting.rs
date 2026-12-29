@@ -108,7 +108,7 @@ pub fn agreeing(pending: &[PendingSend]) -> impl Iterator<Item = u64> + '_ {
         .filter_map(|pending| pending.params["seq"].as_u64())
 }
 
-/// The post the Agree key agrees with, among `rows`: the post under the
+/// The post the Agree key names, among `rows`: the post under the
 /// pointer (`pointed`), else the post the room opened at or was taken to
 /// by its number (`opened`), else the post holding the link the keyboard
 /// reached (`reached`, that post's row key), else the newest post someone
@@ -132,6 +132,26 @@ pub fn agree_target<'a>(
         .find_map(|seq| stored().find(|post| post.seq == seq))
         .or_else(|| reached.and_then(|key| stored().find(|post| post.key() == key)))
         .or_else(|| stored().rev().find(|post| !post.who.mine))
+}
+
+/// How long the first press of the Agree key waits for the second: as long as
+/// a question's option waits for its own.
+pub use crate::panes::ask_dialog::answer::ARMED_FOR as AGREE_ARMED_FOR;
+
+/// What the room says after the first press of the Agree key, which only
+/// names post `seq`. An agreement can't be taken back, and a letter typed
+/// without looking may be meant for the message box, so the key agrees at
+/// its second press.
+pub fn agree_again(seq: u64) -> String {
+    format!("Press A again to agree with #{seq}")
+}
+
+/// Whether a press of the Agree key agrees with post `named`, which the press
+/// before it named, with the pointer on post `pointed`. The post stays the
+/// one named, whatever arrives in the meantime, but a pointer that went on
+/// to another post means that one, which this press then names instead.
+pub fn agrees_with_named(named: u64, pointed: Option<u64>) -> bool {
+    pointed.is_none_or(|pointed| pointed == named)
 }
 
 /// Joining, leaving or adjourning a room as the person: what the press is
@@ -332,8 +352,11 @@ pub fn sending_status(state: &SendState) -> Sending {
         | SendState::Elsewhere
         | SendState::Archived
         | SendState::HostRefused(_)
+        | SendState::TooLong(_)
         | SendState::RunnerUnavailable
+        | SendState::CheckFailed
         | SendState::NeedsProgram(_)
+        | SendState::ModelGone(_)
         | SendState::Released(_) => ("Not sent".to_string(), Tone::Danger, false),
     };
     Sending { line, tone, retry }
@@ -450,6 +473,7 @@ pub(super) fn append_post(
                 key: PERSON.into(),
                 mine: true,
             },
+            written_on: None,
             first: !continues,
             last: true,
             at,

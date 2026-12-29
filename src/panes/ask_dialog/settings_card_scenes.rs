@@ -13,6 +13,7 @@ use crate::state::App;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-here-ready", |s| {
+        crate::panes::settings::context_card_schema(s);
         show(s, &two_changes(), Some(CardStage::Ready))
     }),
     ("settings-here-set-up", |s| {

@@ -18,6 +18,28 @@ pub const NOT_YET: &str = "This computer doesn\u{2019}t report what uses it yet.
 pub const NOTHING: &str = "Nothing uses it.";
 /// What a plugin's section says when no Fonso can use it, in the rows' words.
 pub const NO_FONSO: &str = "No Fonso enabled";
+/// Local grants can reach Service Connections before the main computer has
+/// received the corresponding names. Count distinct Fonsos, not reporters or
+/// uses of a dependency included in an uninstall preview. The counts overlap:
+/// adding them would double count, and a count cannot identify a missing user.
+pub fn unreported(package: &str, uses: &[Use], enabled_here: Option<u64>) -> Option<u64> {
+    let enabled = enabled_here.filter(|count| *count > 0)?;
+    let reported = uses
+        .iter()
+        .filter(|one| {
+            one.user.kind == UserKind::Agent
+                && one.package.as_deref().is_none_or(|name| name == package)
+        })
+        .map(|one| &one.user.id)
+        .collect::<HashSet<_>>();
+    (enabled > reported.len() as u64).then_some(enabled)
+}
+
+pub fn local_count(enabled: u64) -> String {
+    format!("{} on this computer.", super::mcp::enabled(enabled))
+}
+
+pub const MISSING_NAMES: &str = "The Catalog hasn’t received the full list of Fonsos yet.";
 /// What a plugin's section adds when only other computers enabled it for its
 /// Fonsos.
 pub const NOT_HERE: &str = "No Fonso can use it on this computer yet.";

@@ -14,6 +14,9 @@ use crate::wire::unsent::{Wait, resend_wait};
 
 pub use crate::panes::room::shared::EDIT;
 pub use crate::wire::unsent::TRY_NOW;
+pub use kept::{Restored, SavedQuestion};
+
+mod kept;
 
 /// What a press on a refused question's first button does.
 pub const TRY_AGAIN: &str = "Try again";

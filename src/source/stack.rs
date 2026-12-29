@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 use alfonso_core::stack::{Here, Start};
 
@@ -12,8 +13,8 @@ use super::{Change, Data, Live, Out};
 use crate::instance::Run;
 use crate::shown::Shown;
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 /// What the window knows of CortexKit on this computer while it has no
 /// link, and of a start the person asked for.
@@ -23,15 +24,21 @@ pub(crate) struct Read {
     pub(crate) start: Start,
 }
 
+/// How long after `ck` was asked it is asked again, while the window still has
+/// no link. The service can stop, or start, after the first answer.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 pub(crate) struct Driver {
     /// Each child has its own reply channel. Replacing a read discards
     /// even an answer already in the queue, without losing a start report.
     status_report: Option<Receiver<Change>>,
     start_report: Option<Receiver<Change>>,
-    /// A status read is out, or has answered, since the link was last up:
-    /// one read for each time the window loses CortexKit.
+    /// A status read is out, or has answered, since the link was last up.
+    /// Only [`Driver::read_status_again`] sends one after it.
     asked: bool,
+    /// When the last one went out, on the input gate's clock.
+    asked_at: Option<Instant>,
     /// Cancel stops waiting but cannot interrupt a running start.
     waiting: bool,
     /// A start's child still at work, even one nobody waits for: the
@@ -55,6 +62,8 @@ pub(crate) struct Driver {
     pub(crate) plays_hint: Option<Here>,
     #[cfg(test)]
     pub(crate) hint_checks: usize,
+    #[cfg(test)]
+    pub(crate) status_reads: usize,
 }
 
 fn live_only<T>(run: Run, start: impl FnOnce() -> T) -> Option<T> {
@@ -85,6 +94,7 @@ impl Driver {
     /// before the next read.
     pub(crate) fn linked(&mut self, data: &mut Data) {
         self.asked = false;
+        self.asked_at = None;
         self.status_report = None;
         self.waiting = false;
         if *Shown::peek(&data.stack) != Read::default() {
@@ -125,10 +135,17 @@ impl Driver {
     /// Reads whether the service runs, once each time the link is lost,
     /// after checking the files' hint again. A look-only window, a sample
     /// and a test read nothing.
-    pub(crate) fn read_status(&mut self, data: &mut Data, live: Option<&Live>, run: Run) {
+    pub(crate) fn read_status(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: Run,
+        now: Instant,
+    ) {
         if std::mem::replace(&mut self.asked, true) {
             return;
         }
+        self.asked_at = Some(now);
         #[cfg(not(test))]
         {
             let Some(live) = live else {
@@ -136,11 +153,7 @@ impl Driver {
                 return;
             };
             self.check_hint(data, run);
-            let read = live_only(run, || {
-                let out = self.status_out(Some(live));
-                live.runtime.spawn(child::status(out));
-            });
-            if read.is_none() {
+            if !self.send_status(live, run) {
                 // Nothing went out, so nothing answers; a later window may.
                 self.asked = false;
             }
@@ -149,10 +162,48 @@ impl Driver {
         {
             let _ = live;
             self.check_hint(data, run);
+            self.status_reads += 1;
             if live_only(run, || ()).is_some() {
                 self.live_reads += 1;
             }
         }
+    }
+
+    #[cfg(not(test))]
+    fn send_status(&mut self, live: &Live, run: Run) -> bool {
+        live_only(run, || {
+            let out = self.status_out(Some(live));
+            live.runtime.spawn(child::status(out));
+        })
+        .is_some()
+    }
+
+    /// Reads it once more when the last read is long enough ago, and returns
+    /// how long until it is. What the window knows stays until the answer. A
+    /// start under way says itself how it ended.
+    pub(crate) fn read_status_again(
+        &mut self,
+        live: Option<&Live>,
+        run: Run,
+        now: Instant,
+    ) -> Duration {
+        let gone = (self.asked_at).map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        if gone < ASK_AGAIN {
+            return ASK_AGAIN - gone;
+        }
+        self.asked_at = Some(now);
+        if !self.waiting && self.status_report.is_none() {
+            #[cfg(not(test))]
+            if let Some(live) = live {
+                self.send_status(live, run);
+            }
+            #[cfg(test)]
+            {
+                let _ = (live, run);
+                self.status_reads += 1;
+            }
+        }
+        ASK_AGAIN
     }
 
     /// Starts the service. Only a press the input gate admitted calls this.

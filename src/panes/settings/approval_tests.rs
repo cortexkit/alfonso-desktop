@@ -198,6 +198,138 @@ fn settings_approval_is_turned_on_from_the_keyboard_by_one_press() {
 }
 
 #[test]
+fn settings_approval_a_standard_installation_needs_only_one_press_on_turn_on() {
+    let mut rt = approval_window("settings-approval-off");
+    tab_to(&mut rt, SWITCH);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+    let planned = plan(stamp_sample!("stamp-plan.standard.json"));
+    let digest = digest_of(&planned);
+    answer_plan(&mut rt, planned);
+    wait_for(&mut rt, |rt| {
+        shows(rt, review::LIST) && has(rt, rules::NO_DIFFERENCES)
+    });
+    assert!(has(&rt, "Safety level: Balanced"));
+    assert!(!has(&rt, rules::PROGRAMS_HEADING));
+    assert!(applies(&rt).is_empty());
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    enter(&mut rt, review::PRESS);
+    wait_for(&mut rt, |rt| shows(rt, review::WAITING));
+    assert_eq!(applies(&rt), [digest]);
+}
+
+#[test]
+fn settings_approval_shows_setup_differences_above_settings_at_420_points() {
+    let mut rt = approval_window("settings-approval-off");
+    rt.set_viewport((420. + 2. * crate::dialog::MARGIN, 820.), 1.);
+    tab_to(&mut rt, SWITCH);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+
+    let mut reply: Value =
+        serde_json::from_slice(&reply(stamp_sample!("stamp-plan.not-standard.json"))).unwrap();
+    let long_setting = "/local-network-options-and-settings-for-this-installation".repeat(3);
+    let message = format!("CortexKit: {long_setting} differs from what Setup installs.");
+    let tail = "local-settings-and-backups-".repeat(6) + "daemon.jsonc";
+    let path = dirs::home_dir().unwrap().join(&tail);
+    let shortened = format!("~{}{tail}", std::path::MAIN_SEPARATOR);
+    reply["view"]["not_standard"][0]["setting"] = json!(long_setting);
+    reply["view"]["not_standard"][0]["file"] = json!(path);
+    let planned = Planned::Plan(Box::new(decode_plan(reply.to_string().as_bytes()).unwrap()));
+    let digest = digest_of(&planned);
+    answer_plan(&mut rt, planned);
+
+    let heading = |label| format!("settings-approval-line-{label}");
+    let differences = heading(rules::DIFFERENCES_HEADING);
+    let settings = heading(rules::SETTINGS_HEADING);
+    wait_for(&mut rt, |rt| {
+        shows(rt, review::LIST) && shows(rt, &differences)
+    });
+    assert!(!shows(&rt, &settings));
+    assert!(has(&rt, rules::SHOW_ALL));
+    assert!(has(&rt, &rules::routine_count(2)));
+    assert!(!has(&rt, &message));
+    assert!(has(
+        &rt,
+        "CortexKit: Confirmation for settings changes gives less protection than Balanced."
+    ));
+    tab_to(&mut rt, review::LIST);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| {
+        shows(rt, &settings) && !off(rt, review::PRESS)
+    });
+    assert!(has(&rt, rules::HIDE_ALL));
+    assert_eq!(rect_of(&rt, crate::dialog::SURFACE).unwrap()[2], 420.);
+    let [x, y, w, h] = rect_of(&rt, "settings-approval-difference-0").unwrap();
+    assert!(rect_of(&rt, &differences).unwrap()[1] < y);
+    assert!(y + h < rect_of(&rt, &settings).unwrap()[1]);
+    let elements = rt.elements();
+    for (key, text, line_height) in [
+        (
+            "setup-difference-message-0",
+            message.as_str(),
+            crate::ui::scale::BODY.line_height,
+        ),
+        (
+            "setup-difference-path-0",
+            shortened.as_str(),
+            crate::ui::scale::TEXT.line_height,
+        ),
+    ] {
+        let element = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap();
+        assert_eq!(element.text.as_deref(), Some(text));
+        let [left, top, _, _] = element.rect;
+        let [width, height] = element.text_size.unwrap();
+        assert!(
+            height > line_height && !element.text_cut,
+            "{key} wraps without cutting"
+        );
+        assert!(
+            left > x + 8. && left + width < x + w - 8.,
+            "{key} stays inside the sides"
+        );
+        assert!(
+            top > y && top + height < y + h,
+            "{key} stays inside the row"
+        );
+    }
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == rune::accesskit::Role::Heading
+            && node.label() == Some(rules::DIFFERENCES_HEADING)
+    }));
+    let spoken = format!("{message} {shortened}");
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == rune::accesskit::Role::ListItem
+                    && node.label() == Some(spoken.as_str())
+            })
+            .count(),
+        1
+    );
+
+    enter(&mut rt, review::LIST);
+    wait_for(&mut rt, |rt| {
+        !shows(rt, &settings) && shows(rt, &differences)
+    });
+    assert!(applies(&rt).is_empty());
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    press(&mut rt, Key::Enter, ON_KEY);
+    wait_for(&mut rt, |rt| shows(rt, review::WAITING));
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), std::slice::from_ref(&digest));
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [operation(&digest, "Turn on")]
+    );
+}
+
+#[test]
 fn settings_approval_review_closes_by_escape_and_gives_the_plan_back() {
     let (mut rt, digest) = reviewing();
     push(&mut rt, Key::Escape);
@@ -383,6 +515,37 @@ fn settings_approval_not_known_offers_only_to_read_again() {
 }
 
 #[test]
+fn settings_approval_offers_only_the_identity_check_when_the_service_can_set_it_up() {
+    use crate::dialog::setup::operator_prompt_scenes as cut;
+    use crate::panes::settings::approval_page::SET_UP_CHECK;
+    let mut rt = approval_window("settings-approval-cant-ask");
+    assert!(!shows(&rt, SET_UP_CHECK));
+    rt.update(|s, _| crate::ui::setup_offer::show_as_required(s));
+    wait_for(&mut rt, |rt| shows(rt, SET_UP_CHECK));
+    assert!(off(&rt, SWITCH));
+    assert!(!has(&rt, "ck setup operator-prompt"));
+    rt.update(|s, _| cut::service_ready(s));
+    wait_for(&mut rt, |rt| !shows(rt, SET_UP_CHECK));
+    rt.update(|s, _| {
+        crate::ui::setup_offer::show_as_required(s);
+        cut::complete_on_open(s);
+    });
+    wait_for(&mut rt, |rt| shows(rt, SET_UP_CHECK));
+    tab_to(&mut rt, SET_UP_CHECK);
+    let _ = crate::gate::take_authorized();
+    push(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.data.setup.as_ref().map(|r| r.entry),
+        Some(alfonso_core::setup::inputs::Entry::OperatorPrompt)
+    );
+    assert!(asked(&rt).is_none() && applies(&rt).is_empty());
+    let authorized = crate::gate::take_authorized();
+    assert_eq!(authorized.len(), 1);
+    assert_eq!(authorized[0].kind, "setup.start");
+    assert_eq!(authorized[0].target, "operator_prompt");
+}
+
+#[test]
 fn settings_approval_is_not_turned_on_where_nobody_can_be_asked() {
     let mut rt = approval_window("settings-approval-cant-ask");
     wait_for(&mut rt, |rt| shows(rt, CANT_ASK));
@@ -445,13 +608,22 @@ fn settings_approval_page_is_where_the_lock_leads_only_while_it_is_listed() {
 }
 
 #[test]
+fn settings_approval_shows_the_wait_even_when_no_device_can_receive_the_card() {
+    let mut rt = approval_window("settings-approval-no-card");
+    wait_for(&mut rt, |rt| has(rt, rules::NO_CARD));
+    assert!(has(&rt, "1 change to settings is waiting"));
+    assert!(!shows(&rt, &review_key(&Waits::Settings)));
+    assert!(applies(&rt).is_empty());
+}
+
+#[test]
 fn settings_approval_lists_what_waits_and_opens_its_review() {
     let mut rt = approval_window("settings-approval-on-waiting");
     for words in [
         rules::WAITING_FOR_YOU,
         "3 settings changed",
-        "By Cedar \u{b7} Context and Memory Manager, Code Tools",
-        "Code Tools was replaced",
+        "By Cedar \u{b7} Context and Memory Manager, Agent Foundational Toolkit",
+        "Agent Foundational Toolkit was replaced",
     ] {
         wait_for(&mut rt, |rt| {
             has(rt, words) || has(rt, &words.to_uppercase())
@@ -489,6 +661,23 @@ fn offered(rt: &Runtime<App>) -> bool {
 }
 
 #[test]
+fn settings_approval_on_a_development_computer_keeps_the_manual_page_only() {
+    let mut rt = approval_window("settings-approval-offer");
+    wait_for(&mut rt, offered);
+    rt.update(|s,_| {
+        let list = serde_json::from_value(json!({"generation":2,"modules":[
+            {"module_id":"example", "roles":[], "control_ops":[], "origin":"development", "ready":true}
+        ]})).unwrap();
+        s.data.apply_module_names(alfonso_core::wire::health::ModuleNames::from_catalog(&list));
+    });
+    wait_for(&mut rt, |rt| !offered(rt) && !shows(rt, INVITE_REVIEW));
+    assert!(asked(&rt).is_none());
+    rt.update(|s, tx| go(s, pane_id(s), Page::Approval, tx));
+    wait_for(&mut rt, |rt| shows(rt, SWITCH));
+    assert!(applies(&rt).is_empty());
+}
+
+#[test]
 fn settings_approval_is_offered_over_the_pages_until_the_person_says_not_now() {
     let mut rt = approval_window("settings-approval-offer");
     wait_for(&mut rt, |rt| has(rt, rules::INVITE_TITLE));
@@ -521,7 +710,9 @@ fn settings_approval_offer_in_the_approvals_list_opens_the_review_over_settings(
     let mut rt = approval_window("settings-approval-offer");
     rt.update(|s, tx| {
         s.model.asks.clear();
-        s.data.device_approvals.landed(Ok((Vec::new(), Vec::new())));
+        s.data
+            .device_approvals
+            .landed(Ok((Vec::new().into(), Vec::new())));
         crate::approvals_panel::toggle(s, true, tx);
     });
     wait_for(&mut rt, |rt| shows(rt, "approval-protect-settings"));

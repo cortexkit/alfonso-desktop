@@ -8,7 +8,7 @@
 use rune::Icon;
 
 mod modules;
-pub(crate) use modules::module_icon;
+pub use modules::module_icon;
 
 pub static ACTIVITY: Icon = Icon {
     name: "activity",

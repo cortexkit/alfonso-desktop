@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use alfonso_core::gate::Gate;
 use alfonso_core::wire::{
     Op,
-    computers::{Candidate, Device, Inventory, RemotePairing, Share},
+    computers::{Candidate, Device, DeviceEvent, Inventory, RemotePairing, Share},
 };
 use rune::{PhysicalInput, PhysicalKeyCode};
 use serde_json::json;
@@ -230,6 +230,38 @@ fn unpair_arms_before_sending_once_and_expires_if_left_alone() {
     hit(&mut rt, "Press again to unpair");
     assert_eq!(calls.ops(), [Op::CallosumUnpair]);
     calls.expect(0, Op::CallosumUnpair, br#"{"method":"callosum.unpair","params":{"fingerprint":"cccccccccccccccccccccccccccccccc"}}"#);
+}
+
+/// The first press on the main computer's Unpair brings the sentence about
+/// what that costs, which stays long enough to be read.
+#[test]
+fn unpairing_the_main_computer_says_what_that_costs_before_the_second_press() {
+    const COSTS: &str = "Test workshop is your main computer. Until you pair again, this computer \
+                         shares no rooms, Fonso moves or memories with the others.";
+    let calls = CallsSeen::default();
+    let mut rt = window(&calls, answer);
+    hit(&mut rt, "Unpair Test workshop");
+    assert!(top_of(&rt, COSTS).is_none(), "it isn't the main computer");
+    wait(&mut rt, 5.1);
+    rt.update(|s, _| {
+        let mut inventory = s.data.computers.inventory.clone().unwrap();
+        inventory.hub = Some(COMPUTER.into());
+        s.data
+            .computers
+            .apply_devices(DeviceEvent::Snapshot(inventory));
+    });
+    settle(&mut rt, 2);
+    assert!(top_of(&rt, COSTS).is_none(), "nothing was pressed");
+    hit(&mut rt, "Unpair Test workshop");
+    assert!(top_of(&rt, COSTS).is_some());
+    wait(&mut rt, 10.);
+    assert!(top_of(&rt, COSTS).is_some());
+    assert!(calls.ops().is_empty());
+    key(&mut rt, "u");
+    assert!(calls.ops().is_empty());
+    rt.frame(0.6);
+    hit(&mut rt, "Press again to unpair");
+    assert_eq!(calls.ops(), [Op::CallosumUnpair]);
 }
 
 #[test]

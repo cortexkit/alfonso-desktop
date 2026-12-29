@@ -4,8 +4,12 @@
 //! changes, and Undo leaves once another setting changes.
 
 use alfonso_core::gate::Gate;
-use alfonso_core::panes::settings::safety::{self as rules, APPLY_KIND, Read, Request as Call};
-use alfonso_core::wire::settings::safety::{SafetyLevel, decode_levels, decode_question};
+use alfonso_core::panes::settings::safety::{
+    self as rules, APPLY_ALL_KIND, APPLY_KIND, Planned, Read, Request as Call,
+};
+use alfonso_core::wire::settings::safety::{
+    SafetyLevel, decode_level_plans, decode_levels, decode_question,
+};
 use alfonso_core::wire::settings::{WatchEvent, decode_watch};
 
 use super::edits::{enter, wait_for};
@@ -13,6 +17,7 @@ use super::*;
 use crate::source::settings_safety::take_read;
 
 const APPLY: &str = "settings-safety-apply";
+const FOLD_SAME: &str = "settings-safety-fold-same";
 const FOLD_NEVER: &str = "settings-safety-fold-never";
 
 /// A linked window drawing the named Safety level scene, with a stand-in
@@ -45,6 +50,113 @@ fn shows(rt: &Runtime<App>, key: &str) -> bool {
 
 fn picked(rt: &Runtime<App>) -> SafetyLevel {
     rt.state.data.settings_safety.page.picked()
+}
+
+fn review_window() -> Runtime<App> {
+    let mut rt = window();
+    rt.update(|s, _| s.settings_safety.calls = Some(Vec::new()));
+    modules(&mut rt);
+    rt.update(|s, tx| {
+        crate::source::settings_safety::describe(&mut s.data, Some(true));
+        go(s, pane_id(s), Page::Safety, tx);
+    });
+    wait_for(&mut rt, |rt| has(rt, rules::READING));
+    let serial = sent(&rt)
+        .iter()
+        .find_map(|call| match call {
+            Call::Read { serial } => Some(*serial),
+            _ => None,
+        })
+        .unwrap();
+    let levels = decode_levels(include_bytes!(
+        "../../../fixtures/config-settings-v1/safety-levels-directions.reply.json"
+    ))
+    .unwrap();
+    rt.update(|s, _| take_read(&mut s.data, serial, Read::Levels(Box::new(levels)), None));
+    wait_for(&mut rt, |rt| has(rt, rules::READING_REVIEW));
+    assert!(!shows(&rt, APPLY));
+    rt
+}
+
+fn review_serial(rt: &Runtime<App>, level: SafetyLevel) -> Option<u64> {
+    sent(rt).iter().rev().find_map(|call| match call {
+        Call::Review {
+            serial,
+            level: read,
+        } if *read == level => Some(*serial),
+        _ => None,
+    })
+}
+
+fn supply_review(rt: &mut Runtime<App>, level: SafetyLevel, sample: &[u8]) -> String {
+    wait_for(rt, |rt| review_serial(rt, level).is_some());
+    let serial = review_serial(rt, level).unwrap();
+    let pair: serde_json::Value = serde_json::from_slice(sample).unwrap();
+    let plans = decode_level_plans(&serde_json::to_vec(&pair["reply"]).unwrap()).unwrap();
+    let digest = plans[0].digest.clone();
+    rt.update(|s, _| {
+        crate::source::settings_safety::take_review(&mut s.data, serial, Planned::Plans(plans))
+    });
+    digest
+}
+
+#[test]
+fn safety_level_all_offers_apply_for_matching_defaults_with_the_reviewed_digest() {
+    let mut rt = review_window();
+    let digest = supply_review(
+        &mut rt,
+        SafetyLevel::Balanced,
+        include_bytes!("../../../fixtures/config-settings-v1/plan-level-all-only-written.json"),
+    );
+    wait_for(&mut rt, |rt| {
+        has(rt, &rules::only_written_down(SafetyLevel::Balanced)) && shows(rt, APPLY)
+    });
+    assert!(!rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("WHAT BALANCED CHANGES ON THIS COMPUTER"))
+    }));
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    let _ = crate::gate::take_authorized();
+    enter(&mut rt, APPLY);
+    let authorized = crate::gate::take_authorized();
+    assert_eq!(authorized.len(), 1);
+    assert_eq!(authorized[0].kind, APPLY_ALL_KIND);
+    assert_eq!(authorized[0].target, format!("balanced:{digest}"));
+    assert!(
+        sent(&rt)
+            .iter()
+            .any(|call| matches!(call, Call::Apply { digest: sent, .. } if sent == &digest))
+    );
+    assert!(
+        !sent(&rt)
+            .iter()
+            .any(|call| matches!(call, Call::Plan { .. }))
+    );
+}
+
+#[test]
+fn safety_level_all_folds_matching_names_separately_from_seven_changes() {
+    let mut rt = review_window();
+    rt.update(|s, _| crate::source::settings_safety::pick(s, SafetyLevel::Locked));
+    supply_review(
+        &mut rt,
+        SafetyLevel::Locked,
+        include_bytes!("../../../fixtures/config-settings-v1/plan-level-all-stamped.json"),
+    );
+    wait_for(&mut rt, |rt| {
+        has(rt, "WHAT LOCKED CHANGES ON THIS COMPUTER · 7")
+    });
+    assert!(has(
+        &rt,
+        "1 setting already matches and is written down, too"
+    ));
+    assert!(!has(&rt, "Sample sync"));
+    enter(&mut rt, FOLD_SAME);
+    wait_for(&mut rt, |rt| has(rt, "Sample sync"));
+    assert!(has(&rt, "confirm"));
+    assert!(!has(&rt, "stays as it is, also after updates"));
 }
 
 #[test]
@@ -182,7 +294,7 @@ fn safety_level_waits_while_a_program_is_saved() {
         wait_for(&mut rt, |rt| has(rt, rules::PROGRAM_SAVING));
         assert!(off(&rt), "{scene}");
         rt.update(|s, tx| {
-            crate::source::settings_safety::press_apply(s, APPLY, tx);
+            crate::source::settings_safety::press_apply(s, APPLY, None, tx);
             crate::source::settings_safety::press_undo(s, "settings-safety-undo", tx);
         });
         assert_eq!(sent(&rt).len(), before, "{scene}: nothing is sent");

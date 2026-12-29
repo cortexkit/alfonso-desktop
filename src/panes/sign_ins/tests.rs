@@ -6,73 +6,44 @@ use crate::holder::pane_key;
 use crate::screen_tests::{click, labelled, offered, rect_of, window_of};
 use crate::state::App;
 
-#[cfg(tests_in = "sign_ins")]
-mod add;
-#[cfg(tests_in = "sign_ins")]
-mod add_key;
-#[cfg(tests_in = "sign_ins")]
-mod add_personal;
-#[cfg(tests_in = "sign_ins")]
-mod after_save;
-#[cfg(tests_in = "sign_ins")]
-mod card_personal;
-#[cfg(tests_in = "sign_ins")]
-mod commands;
-#[cfg(tests_in = "sign_ins")]
-mod cost_calendar;
-#[cfg(tests_in = "sign_ins")]
-mod cost_close;
-#[cfg(tests_in = "sign_ins")]
-mod cost_demand;
-#[cfg(tests_in = "sign_ins")]
-mod cost_dialog;
-#[cfg(tests_in = "sign_ins")]
-mod cost_losses;
-#[cfg(tests_in = "sign_ins")]
-mod cost_replies;
-#[cfg(tests_in = "sign_ins")]
-mod cost_route;
-#[cfg(tests_in = "sign_ins")]
-mod cost_save;
-#[cfg(tests_in = "sign_ins")]
-mod cost_states;
+tests_in! { sign_ins: mod add; }
+tests_in! { sign_ins: mod add_key; }
+tests_in! { sign_ins: mod add_personal; }
+tests_in! { sign_ins: mod after_save; }
+tests_in! { sign_ins: mod card_personal; }
+tests_in! { sign_ins: mod commands; }
+tests_in! { sign_ins: mod cost_calendar; }
+tests_in! { sign_ins: mod cost_close; }
+tests_in! { sign_ins: mod cost_demand; }
+tests_in! { sign_ins: mod cost_dialog; }
+tests_in! { sign_ins: mod cost_losses; }
+tests_in! { sign_ins: mod cost_replies; }
+tests_in! { sign_ins: mod cost_route; }
+tests_in! { sign_ins: mod cost_save; }
+tests_in! { sign_ins: mod cost_shared; }
+tests_in! { sign_ins: mod cost_states; }
 pub(super) mod cost_transport;
-#[cfg(tests_in = "sign_ins")]
-mod cost_withdrawn;
-#[cfg(tests_in = "sign_ins")]
-mod gateway;
-#[cfg(tests_in = "sign_ins")]
-mod github;
-#[cfg(tests_in = "sign_ins")]
-mod more_access;
-#[cfg(tests_in = "sign_ins")]
-mod names;
-#[cfg(tests_in = "sign_ins")]
-mod note;
-#[cfg(tests_in = "sign_ins")]
-mod outside;
-#[cfg(tests_in = "sign_ins")]
-mod rows;
-#[cfg(tests_in = "sign_ins")]
-mod search;
-#[cfg(tests_in = "sign_ins")]
-mod services;
-#[cfg(tests_in = "sign_ins")]
-mod sessions;
-#[cfg(tests_in = "sign_ins")]
-mod shared;
-#[cfg(tests_in = "sign_ins")]
-mod shared_picker;
-#[cfg(tests_in = "sign_ins")]
-mod suspended;
-#[cfg(tests_in = "sign_ins")]
-mod this_computer_only;
-#[cfg(tests_in = "sign_ins")]
-mod uncounted;
-#[cfg(tests_in = "sign_ins")]
-mod versions;
-#[cfg(tests_in = "sign_ins")]
-mod withdrawn;
+tests_in! { sign_ins: mod cost_withdrawn; }
+tests_in! { sign_ins: mod gateway; }
+tests_in! { sign_ins: mod github; }
+tests_in! { sign_ins: mod losers; }
+tests_in! { sign_ins: mod more_access; }
+tests_in! { sign_ins: mod moving; }
+tests_in! { sign_ins: mod names; }
+tests_in! { sign_ins: mod note; }
+tests_in! { sign_ins: mod other_computers; }
+tests_in! { sign_ins: mod outside; }
+tests_in! { sign_ins: mod rows; }
+tests_in! { sign_ins: mod search; }
+tests_in! { sign_ins: mod services; }
+tests_in! { sign_ins: mod sessions; }
+tests_in! { sign_ins: mod shared; }
+tests_in! { sign_ins: mod shared_picker; }
+tests_in! { sign_ins: mod suspended; }
+tests_in! { sign_ins: mod this_computer_only; }
+tests_in! { sign_ins: mod uncounted; }
+tests_in! { sign_ins: mod versions; }
+tests_in! { sign_ins: mod withdrawn; }
 
 /// The key of the vault row `id`'s listing under `section` in pane `pane`.
 fn row_key(pane: u64, section: Section, id: &str) -> String {
@@ -210,7 +181,7 @@ fn sign_ins_sample_scenes_show_their_rows_words_and_controls() {
             "02-opened",
             (1760., 1436.),
             "Claude sign-in plugin for OpenCode",
-            &["Set a plan…", "Hold to take away", "Sign out", "Remove…"],
+            &["Change plan…", "Hold to take away", "Sign out", "Remove…"],
             &["Hold to remove"],
         ),
         (
@@ -258,7 +229,7 @@ fn sign_ins_sample_scenes_show_their_rows_words_and_controls() {
         (
             "16-remove",
             (1760., 1404.),
-            "Everything that uses it loses it at once.",
+            "Nothing new can use it. Work that is running now can still use it until it ends.",
             &["Hold to remove", "Cancel"],
             &["Remove…"],
         ),
@@ -636,5 +607,48 @@ fn sign_ins_list_ends_without_a_closing_note() {
                 .as_deref()
                 .is_some_and(|text| text.contains("never holds a token"))),
         "no note closes the list"
+    );
+}
+
+/// Remove…, by its key, on a row whose details end at the window's lower
+/// edge: what it asks comes into sight as a whole.
+#[test]
+fn sign_ins_removal_question_comes_into_sight_as_a_whole() {
+    let mut rt = scene("01-rest", (900., 560.));
+    let at = Listing::new(Section::AiModels, "row-20");
+    let opens = at.clone();
+    rt.update(move |s, tx| {
+        s.panes.sign_ins.vault = scenes::inventory(
+            (0..40)
+                .map(|i| {
+                    let (id, name) = (format!("row-{i}"), format!("Sign-in {i:03}"));
+                    scenes::connector(&id, &name, "ai_models", "ok", None, false)
+                })
+                .collect(),
+            false,
+        );
+        super::actions::pick_row(s, 1, &opens, tx);
+    });
+    after_commits(&mut rt);
+    key(&mut rt, Key::Enter);
+    wait(&mut rt, "Return opened the row", |rt| {
+        rt.state.panes.sign_ins.vault.opened_row() == Some("row-20")
+    });
+    let row = super::row_key(1, &at);
+    rt.update(move |_, tx| {
+        tx.scroll_into_view_in(super::viewport_key(1), format!("{row}-disclose"))
+    });
+    after_commits(&mut rt);
+    text(&mut rt, "r");
+    let asks = super::detail::QUESTION_KEY;
+    wait(&mut rt, "Remove asks its question", |rt| {
+        rect_of(rt, asks).is_some()
+    });
+    after_commits(&mut rt);
+    let page = rect_of(&rt, &super::viewport_key(1)).unwrap();
+    let question = rect_of(&rt, asks).unwrap();
+    assert!(
+        question[1] >= page[1] && question[1] + question[3] <= page[1] + page[3],
+        "{question:?} in {page:?}"
     );
 }

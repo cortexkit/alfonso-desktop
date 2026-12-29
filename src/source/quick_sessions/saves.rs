@@ -378,6 +378,11 @@ impl Sheet {
         !self.saving() && !self.replaced && self.returning.is_none()
     }
 
+    /// Whether the person chose other personas and no save of them went out.
+    pub(crate) fn holds_changes(&self) -> bool {
+        self.editable() && self.differs()
+    }
+
     /// Whether the three differ from the saved ones.
     fn differs(&self) -> bool {
         self.rows.iter().any(|row| row.replaces.is_some())
@@ -628,11 +633,14 @@ pub(crate) fn opened(dialog: &Dialog) -> Option<&Sheet> {
     }
 }
 
-/// The sheet open over window `which`.
+/// The sheet open over window `which`, also under another dialog, where a
+/// save's answer still lands in it.
 fn sheet(s: &App, which: impl Which) -> Option<&Sheet> {
-    Shown::peek(&s.windows.get(which).dialog)
-        .as_ref()
-        .and_then(opened)
+    s.windows.get(which).peek_dialog(is_sheet).and_then(opened)
+}
+
+fn is_sheet(dialog: &Dialog) -> bool {
+    opened(dialog).is_some()
 }
 
 /// Runs `edit` on window `window`'s sheet, with core and the last number
@@ -645,12 +653,10 @@ fn change(
 ) -> bool {
     let number = s.windows.number(window);
     let Host { engine, saves, .. } = &mut s.data.quick_sessions;
-    let mut changed = false;
-    Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-        if let Some(Dialog::QuickPersonas(sheet)) = dialog {
-            changed = edit(sheet, engine, &mut saves.last_review);
-        }
-        changed
+    let held = s.windows.get_mut(window);
+    let changed = held.change_dialog(is_sheet, |dialog| match dialog {
+        Dialog::QuickPersonas(sheet) => edit(sheet, engine, &mut saves.last_review),
+        _ => false,
     });
     if changed {
         saves.redraw.insert(number);
@@ -1073,6 +1079,15 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let number = s.windows.number(window);
     let saves = &mut s.data.quick_sessions.saves;
     let changed = saves.redraw.remove(&number);
+    let on_top = Shown::peek(&s.windows.get(window).dialog)
+        .as_ref()
+        .is_some_and(is_sheet);
+    if !on_top && sheet(s, window).is_some() {
+        // The dialog over the sheet keeps the keyboard. What is left to do
+        // for the sheet is done once that dialog closed.
+        return changed;
+    }
+    let saves = &mut s.data.quick_sessions.saves;
     if saves.adrift.remove(&number) {
         // The form itself, where it stands on another computer now.
         if let Some(Showing::Form(id)) = showing(s, window) {
@@ -1088,7 +1103,7 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     if stands && !sheet.done {
         return changed;
     }
-    crate::dialog::close(s, tx);
+    crate::dialog::close_now(s, tx);
     if !stands {
         give_keyboard(s, window, tx);
     }

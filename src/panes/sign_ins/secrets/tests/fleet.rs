@@ -12,6 +12,8 @@ use alfonso_core::sign_ins::secrets::fleet::{
 const REMOVALS: &str =
     include_str!("../../../../../fixtures/secret-fleet-readers-v1/removals.json");
 const DEPLOY: &str = "secrets-1-disclose-deploy-key";
+/// The grant of the automation in `fleet_own_grants`.
+const FLOW_GRANT: &str = "04040404040404040404040404040404";
 const COPY_REVOKE: &str = "secrets-revoke-fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb-0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c-929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1";
 /// The Revoke of `copy_unconfirmed`'s copy, which the copies scene shows too.
 const UNCONFIRMED_REVOKE: &str = "secrets-revoke-fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb-0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b-f47f86d520769728ac018205cef05f1f40a096dcd9c58aaf8165db79e1145e92";
@@ -69,6 +71,36 @@ fn assert_words(rt: &Runtime<App>, case: &str, shown: &[&str], hidden: &[&str]) 
 }
 
 #[test]
+fn a_local_list_without_permissions_cannot_rule_out_another_computer() {
+    let mut reply = case("copy_live");
+    reply["result"]["secrets"][0]["fleet_grants"] = Value::Array(Vec::new());
+    let mut rt = opened(&reply, DEPLOY);
+    for paired in [false, true] {
+        if paired {
+            rt.update(|s, _| {
+                s.data
+                    .links
+                    .stand_in(&[("travel-fingerprint", "travel-box")], [])
+            });
+            rt.frame(0.);
+        }
+        assert_words(
+            &rt,
+            "local snapshot",
+            &[
+                "Allowed on Travel",
+                "No active Fonso permissions listed for this computer.",
+            ],
+            &[
+                "No Fonso may use it yet.",
+                "No Fonso on this computer may use it yet.",
+            ],
+        );
+    }
+    quiet("opening a key does not change any permission");
+}
+
+#[test]
 fn every_recorded_fleet_case_draws_its_words() {
     let fleet_words = [
         CATCHING_UP,
@@ -104,7 +136,7 @@ fn every_recorded_fleet_case_draws_its_words() {
             "Once · Ends in 5 min · Not used yet",
             "For a day · Ends in 1 hour · Last used just now",
             "For an hour · Ends in 30 min · Not used yet",
-            "The flow nightly-deploy may use it",
+            "The automation nightly-deploy may use it",
             "Version 3 · GET, POST only · Last used 2 min ago",
         ],
         &fleet_words,
@@ -115,14 +147,14 @@ fn every_recorded_fleet_case_draws_its_words() {
         "01JFWD0000000000000000SESS",
         "02020202020202020202020202020202",
         "03030303030303030303030303030303",
+        FLOW_GRANT,
     ] {
         assert!(
             rect_of(&rt, &format!("secrets-revoke-{id}")).is_some(),
             "Revoke on {id}"
         );
     }
-    assert!(rect_of(&rt, "secrets-revoke-04040404040404040404040404040404").is_none());
-    assert!(labelled(&rt, "Open flow nightly-deploy").is_some());
+    assert!(labelled(&rt, "Open automation nightly-deploy").is_some());
 
     let rt = opened(&case("copy_live"), DEPLOY);
     assert_words(
@@ -210,6 +242,8 @@ fn every_recorded_fleet_case_draws_its_words() {
         &[CATCHING_UP],
         &[
             "WHO MAY USE IT",
+            "No active Fonso permissions listed for this computer.",
+            "No active Fonso permissions listed by the vault.",
             "No Fonso may use it yet.",
             NO_ACCESS_DETAIL,
             "No Fonso on this computer may use it yet.",
@@ -223,19 +257,24 @@ const NO_ACCESS_DETAIL: &str = "No Fonso may use it yet. A Fonso asks first, and
 const NO_ACCESS_HERE_DETAIL: &str =
     "No Fonso on this computer may use it yet. A Fonso asks first, and you approve here.";
 
-/// With a paired computer, "no Fonso" is said of this computer alone: the
-/// other one may hold a permission that this one can't check yet.
+/// A computer can have a copy of a key even before its app is paired here.
 #[test]
-fn that_nobody_may_use_a_key_is_said_of_this_computer_when_there_are_others() {
+fn the_local_summary_does_not_depend_on_the_apps_pairings() {
     let mut reply = case("fleet_own_grants");
     reply["result"]["secrets"][0]["fleet_grants"] = Value::Array(Vec::new());
-    let here = [
+    reply["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("other_computers");
+    let here = "No active Fonso permissions listed for this computer.";
+    let anywhere = [
+        "No Fonso may use it yet.",
+        NO_ACCESS_DETAIL,
         "No Fonso on this computer may use it yet.",
         NO_ACCESS_HERE_DETAIL,
     ];
-    let anywhere = ["No Fonso may use it yet.", NO_ACCESS_DETAIL];
     let mut rt = opened(&reply, DEPLOY);
-    for (paired, shown, absent) in [(false, anywhere, here), (true, here, anywhere)] {
+    for paired in [false, true] {
         rt.update(move |s, _| {
             if paired {
                 s.data
@@ -244,8 +283,21 @@ fn that_nobody_may_use_a_key_is_said_of_this_computer_when_there_are_others() {
             }
         });
         rt.frame(0.);
-        assert_words(&rt, "a key without permissions", &shown, &absent);
+        assert_words(&rt, "a key without permissions", &[here], &anywhere);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some(here))
+                .count(),
+            1
+        );
     }
+    reply["result"]["secrets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("fleet_grants");
+    let rt = opened(&reply, DEPLOY);
+    assert_words(&rt, "a missing list is not an empty one", &[], &[here]);
 }
 
 /// The recorded Desktop revoke of a fleet grant, its grant id set to `id`.
@@ -267,6 +319,39 @@ fn recorded_revoke(id: &str) -> Vec<u8> {
     let mut params = step["params"].clone();
     params["grant_id"] = Value::from(id);
     serde_json::to_vec(&serde_json::json!({"method": step["method"], "params": params})).unwrap()
+}
+
+/// An automation's access ends like a Fonso's, with its own words: the
+/// automation stays installed, and nothing asks for the access again by itself.
+#[test]
+fn an_automations_revoke_names_it_and_says_what_stays() {
+    let mut rt = opened(&case("fleet_own_grants"), DEPLOY);
+    assert!(
+        labelled(
+            &rt,
+            "Revoke deploy-key for the automation nightly-deploy: Version 3"
+        )
+        .is_some()
+    );
+    press(&mut rt, &format!("secrets-revoke-{FLOW_GRANT}"));
+    quiet("opening the Revoke question sends nothing");
+    wait(&mut rt, "Revoke asks a question", |rt| {
+        has_words(rt, "Revoke access to deploy-key?")
+    });
+    assert!(has_words(
+        &rt,
+        "The automation nightly-deploy stays installed, but it may fail the next time it needs it. It gets access back only with a new approval."
+    ));
+    press(&mut rt, draw::CONFIRM);
+    let reply = serde_json::json!({"result": {"outcome": "revoked"}});
+    let message = answer(&mut rt, "operator.op", &reply);
+    assert_eq!(
+        String::from_utf8(serde_json::to_vec(&message).unwrap()).unwrap(),
+        String::from_utf8(recorded_revoke(FLOW_GRANT)).unwrap()
+    );
+    wait(&mut rt, "the revoke reply appears", |rt| {
+        has_words(rt, "Revoked for the automation nightly-deploy.")
+    });
 }
 
 /// `copy_removal_pending`'s copy as it is listed before its removal starts:
@@ -356,7 +441,7 @@ fn a_removing_copy_row_says_removing_quietly_and_a_screen_reader_hears_it() {
             "Travel",
             REMOVING,
             "A Fonso",
-            "Until you revoke it · Not used yet",
+            "Until you revoke it",
             MAY_DIFFER,
         ],
         &["Allowed on Travel"],
@@ -372,7 +457,7 @@ fn a_removing_copy_row_says_removing_quietly_and_a_screen_reader_hears_it() {
                 .unwrap_or_else(|| panic!("“{words}” is drawn"))
         };
         let removing = find(REMOVING);
-        let timing = find("Until you revoke it · Not used yet");
+        let timing = find("Until you revoke it");
         assert_eq!(removing.role, timing.role, "drawn as an ordinary text note");
         (removing.text_color, timing.text_color)
     };
@@ -406,7 +491,7 @@ fn a_removing_copy_row_says_removing_quietly_and_a_screen_reader_hears_it() {
             .is_some_and(|key| key.starts_with("secrets-access-deploy-key-")),
         "the description sits on the permission row itself: {row}"
     );
-    for words in ["A Fonso", "Until you revoke it · Not used yet", REMOVING] {
+    for words in ["A Fonso", "Until you revoke it", REMOVING] {
         assert!(
             subtree_says(row, words),
             "the screen reader hears “{words}” with the row: {row}"
@@ -524,10 +609,85 @@ fn a_narrow_pane_puts_revoke_under_each_rows_words() {
         revoke[1] >= state[1] + state[3] - 0.5,
         "Revoke {revoke:?} stands under the copy's words {state:?}"
     );
+    press(&mut rt, DEPLOY);
+    wait(&mut rt, "the closed key's destination is drawn", |rt| {
+        has_words(rt, "Used on api.example.test/v1")
+    });
     let name = text(&rt, "deploy-key");
     let used = text(&rt, "Used on api.example.test/v1");
     assert!(
         used[1] >= name[1] + name[3] - 0.5,
         "the row's words stack: {name:?} {used:?}"
     );
+}
+
+/// Many keys above `deploy-key` and below it, so its details end below the
+/// window's lower edge when it is opened there.
+fn long_list(reply: &Value) -> Value {
+    let mut reply = reply.clone();
+    let secrets = reply["result"]["secrets"].as_array_mut().unwrap();
+    let mut deploy = secrets[0].clone();
+    deploy["fleet_grants"] = serde_json::json!([deploy["fleet_grants"][0]]);
+    let other = |name: String| {
+        let mut other = deploy.clone();
+        other["name"] = Value::from(name);
+        other["fleet_grants"] = serde_json::json!([]);
+        other
+    };
+    *secrets = (0..12)
+        .map(|at| other(format!("a-key-{at:02}")))
+        .chain([deploy.clone()])
+        .chain((0..12).map(|at| other(format!("z-key-{at:02}"))))
+        .collect();
+    reply
+}
+
+/// Revoke pressed near the window's lower edge: its question opens further
+/// down, and the page scrolls just until all of it is in sight. One that is
+/// in sight anyway moves nothing.
+#[test]
+fn a_question_near_the_lower_edge_comes_into_sight_as_a_whole() {
+    const PAGE: &str = "secrets-1";
+    let mut rt = listed(&long_list(&case("fleet_own_grants")));
+    let grant = rt.state.panes.sign_ins.secrets.book.entry("deploy-key");
+    let grant = &grant.unwrap().fleet_grants.as_ref().unwrap()[0];
+    let revoke = format!("secrets-revoke-{}", grant.grant_id);
+    let show = |rt: &mut Runtime<App>, key: &str| {
+        let key = key.to_owned();
+        rt.update(move |_, tx| tx.scroll_into_view_in(PAGE, key));
+        settle(rt, 3);
+    };
+    // The list opens its keys in the order of their names.
+    show(&mut rt, "secrets-1-row-deploy-key");
+    press(&mut rt, DEPLOY);
+    settle(&mut rt, 3);
+    show(&mut rt, &revoke);
+
+    let page = rect_of(&rt, PAGE).unwrap();
+    let bottom = page[1] + page[3];
+    let button = rect_of(&rt, &revoke).unwrap();
+    assert!(
+        button[1] + button[3] > bottom - 40.,
+        "the button stands at the lower edge: {button:?} in {page:?}"
+    );
+    press(&mut rt, &revoke);
+    settle(&mut rt, 5);
+    let question = rect_of(&rt, draw::QUESTION_KEY).unwrap();
+    let left = bottom - (question[1] + question[3]);
+    assert!(
+        (left - crate::ui::sight::MARGIN).abs() < 1.,
+        "the question ends {left} above the page's edge: {question:?} in {page:?}"
+    );
+    assert!(question[1] > page[1]);
+    let focused = rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+    assert_eq!(focused.unwrap().key.as_deref(), Some(draw::CONFIRM));
+
+    // Asked again where its question has room, nothing moves.
+    press(&mut rt, "secrets-cancel-question");
+    settle(&mut rt, 3);
+    let before = rect_of(&rt, &revoke).unwrap();
+    press(&mut rt, &revoke);
+    settle(&mut rt, 5);
+    assert_eq!(rect_of(&rt, &revoke).unwrap(), before);
+    quiet("a question sends nothing");
 }

@@ -4,7 +4,7 @@
 #
 #   script/try.sh [WIDTHxHEIGHT] [scene ...]
 #
-# Each scene (see SCENES in src/main.rs) is drawn from the design sample into
+# Each scene (see SCENES in src/lib.rs) is drawn from the design sample into
 # out/<scene>.png. With no scene named, every scene is drawn. A scene
 # written `<scene>:kit` is drawn with Rune kit's own title bar and rail, into
 # out/<scene>-kit.png. A scene written `<scene>:recorded` shows chat pages

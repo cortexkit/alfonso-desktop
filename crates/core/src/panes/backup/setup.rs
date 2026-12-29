@@ -6,7 +6,8 @@ use crate::{clock::Zone, model::money};
 use chrono::Datelike;
 
 pub use crate::wire::backup::setup::{
-    ComputerState, First, Offer, PairedComputer, Reason, Setup, Start, State,
+    ComputerState, First, Invitation, Offer, PairedComputer, Reason, Setup, Start, State,
+    WaitingBackups,
 };
 
 pub const INTRO: [&str; 3] = [
@@ -20,14 +21,14 @@ pub const BACKUP_OFF: &str = "Backup is off";
 pub const TURN_ON_OTHER: &str = "Turn on…";
 /// The list of the account's other computers isn't known yet.
 pub const LOOKING: &str = "Looking for your other computers…";
-/// Whether the app offers to turn backup on, here and on paired computers.
-/// Switched off: not offered yet, so the place is as it was before Backup
-/// and Restore could be turned on from an app.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests.
-pub fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
+/// What the page may show of a computer's `setup`: nothing about a first backup
+/// to an account that isn't known to be invited. A backup the account has
+/// already keeps its page.
+pub fn shown(setup: Option<Setup>) -> Option<Setup> {
+    setup.filter(|setup| {
+        let invited = setup.invitation == Invitation::Invited;
+        invited || !setup.state.before_the_first()
+    })
 }
 
 /// Whether the app can open the account's backups with the recovery key on a
@@ -116,15 +117,11 @@ pub enum Button {
 }
 
 impl Button {
-    pub fn label(self, name: Option<&str>) -> String {
+    pub fn label(self) -> String {
         match self {
             Self::TurnOn => "Turn on backup".into(),
             Self::UseBackups => "Use these backups".into(),
-            Self::Pair => format!(
-                "Pair with {}…",
-                name.filter(|name| !name.trim().is_empty())
-                    .unwrap_or("your other computer")
-            ),
+            Self::Pair => "Pair with another computer…".into(),
             Self::Cancel => "Cancel".into(),
             Self::AskAgain | Self::TryAgain => "Try again".into(),
             Self::SignIn => "Sign in…".into(),
@@ -197,6 +194,9 @@ pub struct Card {
     pub title: String,
     pub body: Body,
     pub buttons: &'static [Button],
+    /// Beside the button that brings the computer back into the backup: what
+    /// becomes of the backups that still wait on it.
+    pub waiting: Option<String>,
 }
 
 /// What this app remembers of a computer's setup beside what engram last said.
@@ -498,7 +498,8 @@ pub fn card(
         }
         State::Failed => (
             Body::Message(failure(setup.reason, here, name), Tone::Danger),
-            if setup.reason == Some(Reason::Unknown) {
+            // Another try of an account that isn't invited fails again.
+            if matches!(setup.reason, Some(Reason::Unknown | Reason::NotInvited)) {
                 &[]
             } else {
                 &[B::TryAgain]
@@ -520,10 +521,39 @@ pub fn card(
     } else {
         format!("Back up {who}")
     };
+    let comes_back = [B::UseBackups, B::AskAgain, B::OwnBackup];
+    let comes_back = buttons.iter().any(|button| comes_back.contains(button));
+    let waiting = comes_back.then(|| waiting_backups(setup, now, zone));
     Some(Card {
         title,
         body,
         buttons,
+        waiting: waiting.flatten(),
+    })
+}
+
+/// "A backup from 09:14 that wasn’t uploaded yet is replaced by a new one."
+fn waiting_backups(setup: &Setup, now: i64, zone: Zone) -> Option<String> {
+    let waiting = setup.waiting_backups.filter(|waiting| waiting.count > 0)?;
+    let newest = waiting.newest_at_ms.and_then(|at| {
+        let today = zone.at(at)?.date_naive() == zone.at(now)?.date_naive();
+        Some(if today {
+            zone.at(at)?.format("%H:%M").to_string()
+        } else {
+            super::taken_at(at, now, zone)
+        })
+    });
+    let from = |before: &str| newest.map_or_else(String::new, |at| format!("{before}{at}"));
+    Some(if waiting.count == 1 {
+        let from = from(" from ");
+        format!("A backup{from} that wasn’t uploaded yet is replaced by a new one.")
+    } else {
+        let from = from(", the newest from ");
+        let (many, comma) = (
+            super::count(waiting.count),
+            if from.is_empty() { "" } else { "," },
+        );
+        format!("{many} backups that weren’t uploaded yet{from}{comma} are replaced by a new one.")
     })
 }
 
@@ -639,6 +669,7 @@ pub fn unreachable(name: &str) -> Card {
         title: format!("Back up {name}"),
         body: Body::Message(format!("{name} can’t be reached right now."), Tone::Quiet),
         buttons: &[],
+        waiting: None,
     }
 }
 
@@ -649,6 +680,7 @@ pub fn finished(name: &str) -> Card {
         title: format!("Back up {name}"),
         body: Body::Message(words.into(), tone),
         buttons: &[Button::Done],
+        waiting: None,
     }
 }
 
@@ -735,6 +767,7 @@ fn failure(reason: Option<Reason>, here: bool, name: &str) -> String {
         Some(Reason::AccountNotActive) => {
             "Your account isn’t active, so backup can’t be turned on."
         }
+        Some(Reason::NotInvited) => "Cloud backup isn’t open to your account yet.",
         Some(Reason::VaultUnavailable) => {
             "The Credential Vault doesn’t answer. Try again in a minute."
         }
@@ -861,15 +894,19 @@ fn comes_back(
             said.paragraphs[1] = away_line(&away, "your backups", &location);
         }
         Case::Pair => {
-            let from = first_name.unwrap_or("a computer that is in your backup");
             said.paragraphs[1] = format!(
-                "Pair {who} with {from} first. Both screens show a six-digit code; check that they match. Then you can use your backups {location} again."
+                "Pair {who} with {A_COMPUTER_IN_IT} first. Both screens show a six-digit code; check that they match. Then you can use your backups {location} again."
             );
         }
         Case::Unavailable => {}
     }
     said
 }
+
+/// Whom to pair with when no paired computer is in the backup. The computer the
+/// backups began on isn't named here: it may be the one that was lost, under a
+/// name it had long ago, while any other in the backup helps as well.
+const A_COMPUTER_IN_IT: &str = "one of your computers that backs up";
 
 /// The computer a card is about, and where that is, inside a sentence.
 fn place(here: bool, name: &str) -> (&str, String) {
@@ -891,7 +928,6 @@ fn approval(
     now: i64,
     zone: Zone,
 ) -> Approval {
-    let from = first_name.unwrap_or("another computer");
     let first = existing(setup, first_name, now, zone);
     let (who, location) = place(here, name);
     let of = |state: ComputerState| -> Vec<&PairedComputer> {
@@ -915,7 +951,7 @@ fn approval(
         }
         Case::Unavailable => paragraphs.push(unavailable_line(&unavailable)),
         Case::Pair => paragraphs.push(format!(
-            "Pair {who} with {from} first. Both screens show a six-digit code; check that they match. Then you can use its backups {location}."
+            "Pair {who} with {A_COMPUTER_IN_IT} first. Both screens show a six-digit code; check that they match. Then you can use the backups {location}."
         )),
     }
     let detail = match case {
@@ -930,6 +966,9 @@ fn approval(
             first_name.or_else(|| (computers.len() == 1).then(|| computer_name(&computers[0])));
         let who = named.unwrap_or("that computer");
         if !RECOVERY_KEY_OPENS_BACKUPS {
+            if case == Case::Pair {
+                return "Are all computers of this backup gone for good? Alfonso can’t open the backups with your recovery key yet.".into();
+            }
             return format!(
                 "Is {who} gone for good? Alfonso can’t open its backups with your recovery key yet."
             );

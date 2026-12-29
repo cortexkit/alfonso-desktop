@@ -311,7 +311,7 @@ fn only(s: &mut App, at: usize) {
     let state = &mut s.windows.scene_mut().panes.permissions.history;
     let pick = state.panes.get_mut(&PANE).expect("the shown tab");
     pick.history = false;
-    pick.allowed_fonso = Some(whose);
+    pick.fonso = Some(whose);
 }
 
 fn only_cedars(s: &mut App) {

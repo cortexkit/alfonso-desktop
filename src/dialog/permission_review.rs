@@ -23,6 +23,7 @@ use alfonso_core::panes::permissions::{self as rules, Removals, Review, review_o
 use alfonso_core::wire::permissions::{Grant, Identity, Permissions, RemovalScope};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text};
 
+use super::details::{self, PermissionsPress, window};
 use super::one_holder::{By, Held};
 use super::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons;
@@ -33,7 +34,8 @@ use crate::source::permission_reads::paired::{removal_link, still_listed};
 use crate::source::screen_reader::{self, Target};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
-use crate::ui::scale::{META, PAGE, RADIUS_CARD, S2, S4, S6, S8, S12, S16, TEXT, TITLE};
+use crate::ui::scale::{META, PAGE, RADIUS_CARD, S2, S4, S6, S8, S12, S16, S24, TEXT, TITLE};
+use crate::ui::tick::{level_with, round_mark};
 use crate::views::Component;
 
 /// Cancel, which closes the review and sends nothing.
@@ -41,13 +43,11 @@ pub(crate) const CANCEL: &str = "permission-review-cancel";
 /// Close, the only button of a review whose permission changed.
 pub(crate) const CLOSE: &str = "permission-review-close";
 
-/// The review's width: room for Cancel, the note that this computer
-/// confirms, and the red button on one line.
+/// The review's width: room for Cancel, the note that the person is asked,
+/// and the red button on one line.
 const WIDTH: f32 = 500.;
-/// The round mark beside each scope, filled while it is chosen.
+/// The marks beside the review's notes.
 const MARK: f32 = 14.;
-/// The ring left showing inside a chosen scope's mark.
-const MARK_RING: f32 = 4.;
 
 /// Counts the reviews opened this session, so each opening has a number no
 /// other has had: a press drawn for one review never acts on another.
@@ -78,6 +78,7 @@ pub struct Opened {
     pane: u64,
     /// The page the window showed when the review opened.
     view: String,
+    details: Option<PermissionsPress>,
     /// The paired computer whose list the permission was reviewed in, by its
     /// machine id; none for this computer's.
     machine: Option<String>,
@@ -100,6 +101,65 @@ pub struct Opened {
     through: Option<Through>,
     /// Something the review showed changed: it says so and can only close.
     invalidated: bool,
+}
+
+/// A details page holds the same review as the Permissions place, without
+/// opening a second dialog over the Fonso.
+pub(crate) enum Inside {
+    Shared(Box<Opened>),
+    Note(Box<crate::panes::permissions::removal_note::Opened>),
+}
+
+impl Inside {
+    pub(crate) fn held(&self) -> Option<Held> {
+        match self {
+            Self::Shared(opened) => opened.held(),
+            Self::Note(opened) => opened.held(),
+        }
+    }
+
+    pub(crate) fn shared(&self) -> Option<&Opened> {
+        if let Self::Shared(opened) = self {
+            Some(opened)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn shared_mut(&mut self) -> Option<&mut Opened> {
+        if let Self::Shared(opened) = self {
+            Some(opened)
+        } else {
+            None
+        }
+    }
+
+    fn stale(&self, s: &App, owner: WindowId) -> bool {
+        match self {
+            Self::Shared(opened) => !opened.invalidated && !holds(s, owner, opened),
+            Self::Note(opened) => opened.stale(s, owner),
+        }
+    }
+
+    fn invalidate(&mut self) {
+        match self {
+            Self::Shared(opened) => opened.invalidated = true,
+            Self::Note(opened) => opened.invalidate(),
+        }
+    }
+}
+
+pub(crate) fn close_sent(s: &mut App, tx: &mut Tx) {
+    if !details::return_from_permission_review(s, tx, true) {
+        super::close_now(s, tx);
+    }
+}
+
+impl Opened {
+    /// Whether the person chose other computers than the review proposed.
+    pub(super) fn holds_changes(&self) -> bool {
+        !self.invalidated && self.scope != self.initial.scope
+    }
 }
 
 /// The way of a removal on all computers through a paired one: its machine
@@ -167,9 +227,10 @@ fn reviews_now(
     s: &App,
     machine: Option<&str>,
     identity: &Identity,
+    in_details: bool,
 ) -> Option<(Grant, Review, Option<Review>)> {
     if let Some(machine) = machine {
-        return elsewhere::with(s, machine, |one| {
+        return elsewhere::with_source(s, machine, in_details, |one| {
             reviews_there(
                 one,
                 &s.model,
@@ -315,18 +376,29 @@ fn reviews_in<'a>(
 fn holds(s: &App, window: WindowId, opened: &Opened) -> bool {
     !opened.invalidated
         && OverLink::now(&s.data, opened.machine.as_deref()).as_ref() == Some(&opened.link)
-        && s.view_of(window).id == opened.view
-        && s.shown_panes(window)
-            .contains(&(opened.pane, Component::Permissions))
+        && opened.details.as_ref().map_or_else(
+            || {
+                s.view_of(window).id == opened.view
+                    && s.shown_panes(window)
+                        .contains(&(opened.pane, Component::Permissions))
+            },
+            |pressed| pressed.holds(s, window),
+        )
         && through_now(s, opened.machine.as_deref(), &opened.identity) == opened.through
-        && reviews_now(s, opened.machine.as_deref(), &opened.identity)
-            .is_some_and(|(_, initial, local)| initial == opened.initial && local == opened.local)
+        && reviews_now(
+            s,
+            opened.machine.as_deref(),
+            &opened.identity,
+            opened.details.is_some(),
+        )
+        .is_some_and(|(_, initial, local)| initial == opened.initial && local == opened.local)
 }
 
 /// The review on top of the window `window`, if one is.
 fn top(s: &App, window: WindowId) -> Option<&Opened> {
     match s.windows.get(window).dialog.as_ref()? {
         Dialog::PermissionReview(opened) => Some(opened),
+        Dialog::Details(opened) => details::permission_review(opened)?.shared(),
         _ => None,
     }
 }
@@ -334,6 +406,7 @@ fn top(s: &App, window: WindowId) -> Option<&Opened> {
 fn top_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
     match s.windows.get_mut(window).dialog.as_mut()? {
         Dialog::PermissionReview(opened) => Some(opened),
+        Dialog::Details(opened) => details::permission_review_mut(opened)?.shared_mut(),
         _ => None,
     }
 }
@@ -355,19 +428,43 @@ pub(crate) fn open(
     identity: &Identity,
     tx: &mut Tx,
 ) {
+    open_from(s, pane, machine, identity, None, tx);
+}
+
+pub(crate) fn open_in_details(
+    s: &mut App,
+    machine: Option<&str>,
+    identity: &Identity,
+    pressed: PermissionsPress,
+    tx: &mut Tx,
+) {
+    open_from(s, 0, machine, identity, Some(pressed), tx);
+}
+
+fn open_from(
+    s: &mut App,
+    pane: u64,
+    machine: Option<&str>,
+    identity: &Identity,
+    details: Option<PermissionsPress>,
+    tx: &mut Tx,
+) {
     if tx.key_repeat() {
         return;
     }
     let window = s.windows.id_of(tx.window_key());
     let state = s.windows.get(window);
-    if state.dialog.is_some() || state.menu.is_some() {
+    if details.as_ref().map_or(state.dialog.is_some(), |pressed| {
+        !pressed.can_open(s, window)
+    }) || state.menu.is_some()
+    {
         return;
     }
     // A review elsewhere whose permission changed holds nothing, so settle
     // every review first.
     poll(s);
     let (Some((_, initial, local)), Some(link)) = (
-        reviews_now(s, machine, identity),
+        reviews_now(s, machine, identity, details.is_some()),
         OverLink::now(&s.data, machine),
     ) else {
         return;
@@ -384,6 +481,7 @@ pub(crate) fn open(
         serial: next_opening(),
         pane,
         view: s.view_of(window).id.clone(),
+        details,
         machine: machine.map(str::to_owned),
         identity: identity.clone(),
         scope: initial.scope,
@@ -394,12 +492,11 @@ pub(crate) fn open(
         through: through_now(s, machine, identity),
         invalidated: false,
     };
-    // No other window holds it, so this opens here.
-    let landed = s.open_held(&held, By::Press(tx), |s| {
+    let prepare = |s: &mut App, opened: &Opened| {
         // A new review ends the sentence the row showed about its last send.
         if let Some(machine) = machine {
             s.reviewing_paired(machine, identity);
-            return Some(Dialog::PermissionReview(Box::new(opened)));
+            return;
         }
         if let Some(through) = &opened.through
             && let Some(theirs) = through.row.identity()
@@ -411,6 +508,15 @@ pub(crate) fn open(
             removals.reviewing(identity);
             said
         });
+    };
+    if let Some(pressed) = opened.details.clone() {
+        prepare(s, &opened);
+        details::open_permission_review(s, &pressed, Inside::Shared(Box::new(opened)), tx);
+        return;
+    }
+    // No other window holds it, so this opens here.
+    let landed = s.open_held(&held, By::Press(tx), |s| {
+        prepare(s, &opened);
         Some(Dialog::PermissionReview(Box::new(opened)))
     });
     if landed.is_some() {
@@ -443,6 +549,12 @@ pub(crate) fn poll(s: &mut App) -> bool {
                     Some(at)
                 }
                 Dialog::PermissionNote(opened) if opened.stale(s, window) => Some(at),
+                Dialog::Details(opened)
+                    if details::permission_review(opened)
+                        .is_some_and(|review| review.stale(s, window)) =>
+                {
+                    Some(at)
+                }
                 _ => None,
             })
             .collect();
@@ -460,6 +572,12 @@ pub(crate) fn poll(s: &mut App) -> bool {
                 Some(Dialog::PermissionNote(opened)) => {
                     opened.invalidate();
                     changed = true;
+                }
+                Some(Dialog::Details(opened)) => {
+                    if let Some(review) = details::permission_review_mut(opened) {
+                        review.invalidate();
+                        changed = true;
+                    }
                 }
                 _ => {}
             }
@@ -534,7 +652,8 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
     }
     let review = opened.review().clone();
     let machine = opened.machine.as_deref();
-    if reviews_now(s, machine, &opened.identity).is_none()
+    let in_details = opened.details.is_some();
+    if reviews_now(s, machine, &opened.identity, in_details).is_none()
         || (machine.is_none() && !s.permissions_link())
         || review.operation().is_none()
     {
@@ -585,7 +704,8 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
         press,
         Target::new(current, arrival),
         move |s, tx| {
-            let Some((grant, _, _)) = reviews_now(s, machine.as_deref(), &identity) else {
+            let Some((grant, _, _)) = reviews_now(s, machine.as_deref(), &identity, in_details)
+            else {
                 return;
             };
             tx.instant();
@@ -600,7 +720,7 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
                 None => s.revoke_shared_permission(&grant, review.scope, review.frozen),
             };
             if sent {
-                super::close(s, tx);
+                close_sent(s, tx);
             }
         },
     );
@@ -749,51 +869,95 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Draws the review in the existing dialog frame: the header with Close,
 /// the title, who holds the permission and what it covers, the scopes, the
 /// warning while every computer is chosen, and the foot with Cancel, the
-/// note that this computer confirms it and the red button. A review whose
+/// note where the person is asked, and the red button. A review whose
 /// permission changed says only that, with Close.
 pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
-    let p = &s.palette;
+    let (title, invalidated, footer, confirm) = shared_words(s, opened);
+    draw_frame(s, title, invalidated, footer, confirm, |body| {
+        body.child(shared_body(s, opened))
+    })
+}
+
+fn shared_words<'a>(
+    s: &InWindow,
+    opened: &'a Opened,
+) -> (&'a str, bool, Option<&'static str>, Option<FootAction>) {
     let review = opened.review();
     let (serial, page) = (opened.serial, opened.page);
-    draw_frame(
-        s,
+    (
         &review.title,
         opened.invalidated,
-        Some(review.footer),
+        review.footer,
         review.confirm.as_ref().map(|words| {
             confirm_button(s, words, serial, page, move |s, tx| {
                 press(s, serial, page, tx)
             })
         }),
-        |body| {
-            body.child(
-                col()
-                    .w_full()
-                    .min_w(0.)
-                    .children(review.body.iter().map(|line| plain(line, p.ink_2))),
-            )
-            .children(
-                review
-                    .removal_note
-                    .as_deref()
-                    .map(|note| plain(note, p.ink_2)),
-            )
-            .children((!review.choices.is_empty()).then(|| choices(s, opened, review)))
-            .children(review.warning.map(|warning| {
-                row()
-                    .w_full()
-                    .min_w(0.)
-                    .items_start()
-                    .gap(S6)
-                    .child(
-                        el().pt(S2)
-                            .child(icon(&icons::CLOCK, MARK, p.warn))
-                            .a11y_hidden(),
-                    )
-                    .child(plain(warning, p.ink_2).grow(1.))
-            }))
-        },
     )
+}
+
+fn shared_body(s: &InWindow, opened: &Opened) -> El {
+    let p = &s.palette;
+    let review = opened.review();
+    // The warning keeps its room while this computer alone is chosen, so that
+    // the red button doesn't move away under the pointer.
+    let room = (!review.choices.is_empty()).then_some(rules::WARNING);
+    let warned = review.warning.or(room);
+    let linked = review.linked.as_ref().map(|linked| {
+        let holder = opened
+            .details
+            .is_none()
+            .then_some((linked.holder.as_str(), linked.agent.as_deref()));
+        let mark = crate::panes::permissions::mark_of(
+            s,
+            s.id(),
+            linked.plugin.as_deref(),
+            linked.service.as_deref(),
+            &linked.about,
+            S16,
+        );
+        linked_body(
+            s,
+            col().w_full().min_w(0.).gap(S12),
+            &linked.rows,
+            holder,
+            mark,
+        )
+    });
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S12)
+        .children(linked)
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .children(review.body.iter().map(|line| plain(line, p.ink_2))),
+        )
+        .children(
+            review
+                .removal_note
+                .as_deref()
+                .map(|note| plain(note, p.ink_2)),
+        )
+        .children((!review.choices.is_empty()).then(|| choices(s, opened, review)))
+        .children(warned.map(|warning| {
+            let line = match review.warning {
+                Some(_) => row(),
+                None => row().opacity(0.).a11y_hidden(),
+            };
+            line.w_full()
+                .min_w(0.)
+                .items_start()
+                .gap(S6)
+                .child(
+                    el().pt(S2)
+                        .child(icon(&icons::CLOCK, MARK, p.warn))
+                        .a11y_hidden(),
+                )
+                .child(plain(warning, p.ink_2).grow(1.))
+        }))
 }
 
 /// A removal on only the computer that served an ordinary row has no scope picker.
@@ -801,25 +965,163 @@ pub(crate) fn draw_note(
     s: &InWindow,
     opened: &crate::panes::permissions::removal_note::Opened,
 ) -> Frame {
-    let serial = opened.serial();
-    let confirm = confirm_button(s, opened.confirm(), serial, 0, move |s, tx| {
-        crate::panes::permissions::removal_note::confirm(s, serial, tx);
-    });
+    let confirm = note_button(s, opened);
     draw_frame(
         s,
         opened.title(),
         opened.invalidated(),
         None,
         Some(confirm),
-        |body| {
-            body.children(
-                opened
-                    .paragraphs()
-                    .iter()
-                    .map(|line| plain(line, s.palette.ink_2)),
-            )
-        },
+        |body| note_body(s, opened, body),
     )
+}
+
+fn note_body(
+    s: &InWindow,
+    opened: &crate::panes::permissions::removal_note::Opened,
+    body: El,
+) -> El {
+    let Some((question, holder, grant)) = opened.linked() else {
+        return body.children(
+            opened
+                .paragraphs()
+                .iter()
+                .map(|line| plain(line, s.palette.ink_2)),
+        );
+    };
+    let mark = crate::panes::permissions::mark_of(
+        s,
+        s.id(),
+        grant.plugin.as_deref(),
+        grant.service.as_deref(),
+        &rules::About::of(grant),
+        S16,
+    );
+    linked_body(
+        s,
+        body,
+        question,
+        holder.map(|holder| (holder, named_agent(grant))),
+        mark,
+    )
+    .children(
+        grant
+            .removal_note
+            .as_deref()
+            .map(|note| plain(note, s.palette.ink_2)),
+    )
+}
+
+fn linked_body(
+    s: &InWindow,
+    body: El,
+    question: &rules::LinkedRows,
+    holder: Option<(&str, Option<&str>)>,
+    mark: El,
+) -> El {
+    use super::details::window::cards;
+    use crate::ui::scale::{DETAILS_ROW, DETAILS_ROW_GAP};
+    let words = |name: &str, scope: Option<&str>| {
+        col()
+            .min_w(0.)
+            .shrink()
+            .gap(S2)
+            .child(
+                text(name.to_owned())
+                    .font(DETAILS_ROW)
+                    .color(s.palette.ink)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            )
+            .children(
+                scope
+                    .filter(|scope| !scope.is_empty() && *scope != name)
+                    .map(|scope| cards::under(s, scope)),
+            )
+    };
+    let first = row()
+        .w_full()
+        .min_w(0.)
+        .gap(DETAILS_ROW_GAP)
+        .center_y()
+        .child(cards::picture(s, mark))
+        .child(words(&question.subject, Some(&question.scope)).grow(1.))
+        .children(holder.map(|(holder, agent)| {
+            let agent = agent.and_then(|id| s.agent(id));
+            row()
+                .min_w(0.)
+                .shrink()
+                .gap(S6)
+                .center_y()
+                .children(agent.map(|agent| crate::ui::avatar(s, agent, S24).a11y_hidden()))
+                .child(cards::title(s, holder).help(holder))
+        }));
+    body.child(first)
+        .children((!question.also_ends.is_empty()).then(|| {
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S8)
+                .child(cards::line(s).mx(0.))
+                .child(
+                    text("This also ends:")
+                        .font(TITLE)
+                        .color(s.palette.ink)
+                        .role("heading"),
+                )
+                .children(
+                    question
+                        .also_ends
+                        .iter()
+                        .map(|(name, scope)| words(name, scope.as_deref())),
+                )
+        }))
+        .children(
+            question
+                .others_stay
+                .then(|| plain("Other permissions stay in place.", s.palette.ink_2)),
+        )
+}
+
+fn note_button(
+    s: &InWindow,
+    opened: &crate::panes::permissions::removal_note::Opened,
+) -> FootAction {
+    let serial = opened.serial();
+    confirm_button(s, opened.confirm(), serial, 0, move |s, tx| {
+        crate::panes::permissions::removal_note::confirm(s, serial, tx);
+    })
+}
+
+pub(super) fn inside(s: &InWindow, opened: &Inside) -> window::Content {
+    let (title, invalidated, words, confirm) = match opened {
+        Inside::Shared(opened) => shared_words(s, opened),
+        Inside::Note(opened) => (
+            opened.title(),
+            opened.invalidated(),
+            None,
+            Some(note_button(s, opened)),
+        ),
+    };
+    let mut foot = Foot::new([]);
+    foot.escape_action(alfonso_core::panes::details_dialog::window::BACK);
+    let body = col().w_full().min_w(0.).padding(S16).gap(S12);
+    let body = if invalidated {
+        body.child(plain(rules::INVALIDATED, s.palette.ink_2))
+    } else {
+        foot.actions.extend(words.map(|words| footer(s, words)));
+        foot.actions.extend(confirm);
+        match opened {
+            Inside::Shared(opened) => body.child(shared_body(s, opened)),
+            Inside::Note(opened) => note_body(s, opened, body),
+        }
+    };
+    window::Content {
+        title: title.to_owned(),
+        subtitle: None,
+        body,
+        foot,
+    }
 }
 
 pub(crate) fn draw_frame(
@@ -936,8 +1238,7 @@ pub(super) fn button(
     })
 }
 
-/// The note beside the red button that the service asks the person on
-/// this computer to confirm the removal before it sends anything. Where a
+/// The note beside a button whose press asks the person to verify first. Where a
 /// long computer name widens the red button, the note's words give way.
 pub(crate) fn footer(s: &App, words: &'static str) -> FootAction {
     let p = &s.palette;
@@ -1000,7 +1301,10 @@ fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
                 .py(S8)
                 .border_sides([0., 0., if at + 1 < count { 1. } else { 0. }, 0.], p.rule)
                 .border_layout()
-                .child(el().pt(S2).child(mark(choice.selected, s)).a11y_hidden())
+                .child(level_with(
+                    round_mark(p, choice.selected, true),
+                    TITLE.line_height,
+                ))
                 .child(
                     col()
                         .grow(1.)
@@ -1025,24 +1329,6 @@ fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
                 )
                 .on_press(move |s: &mut App, tx: &mut Tx| choose(s, serial, scope, tx))
         }))
-}
-
-/// A scope's round mark: a filled ring while it is chosen, an outline
-/// otherwise.
-fn mark(chosen: bool, s: &App) -> El {
-    let p = &s.palette;
-    let mark = el().size(MARK, MARK).radius(MARK / 2.).center();
-    if chosen {
-        mark.fill(p.link_ink).child(
-            el().size(MARK - 2. * MARK_RING, MARK - 2. * MARK_RING)
-                .radius(MARK / 2. - MARK_RING)
-                .fill(p.sheet),
-        )
-    } else {
-        mark.fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-    }
 }
 
 #[cfg(test)]

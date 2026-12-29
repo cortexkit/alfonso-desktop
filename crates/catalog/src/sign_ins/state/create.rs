@@ -76,6 +76,9 @@ pub struct Creation {
     added_from: Option<u64>,
     /// Expected id of a standalone key whose first save must be local.
     local_id: Option<String>,
+    /// For a gateway's key: the vendor whose models it is for, by the vault's
+    /// id.
+    vendor: Option<String>,
 }
 
 impl Creation {
@@ -227,13 +230,17 @@ impl State {
         let (headers, key) = values();
         let request = create::gateway_request(checked.params(), &headers, key);
         drop(headers);
-        Some(self.send_create(
+        let effect = self.send_create(
             KeyForm::Gateway,
             checked.kind,
             String::new(),
             operation,
             request,
-        ))
+        );
+        if let Some(creation) = &mut self.create {
+            creation.vendor = Some(checked.vendor.clone());
+        }
+        Some(effect)
     }
 
     /// A press on Add the key, for the key under `name`; `label` is the
@@ -441,6 +448,7 @@ impl State {
             refused_name: None,
             added_from: None,
             local_id: None,
+            vendor: None,
         });
         Effect::Write {
             id,
@@ -488,9 +496,17 @@ impl State {
                             };
                         return Some(self.reread_list());
                     }
+                    let creation = self.create.take();
+                    if created.no_gateway_model
+                        && let Some(vendor) = creation.as_ref().and_then(|c| c.vendor.as_deref())
+                    {
+                        let name = gateway::vendor_name(self.gateway_choices(), vendor);
+                        let note = gateway::saved_without_models(name);
+                        self.show_saved(created.id.clone(), vec![note.into()]);
+                    }
                     // An install card's key closes its form on the card;
                     // the Sign-ins & keys list doesn't open it.
-                    match self.create.take().and_then(|creation| creation.connect) {
+                    match creation.and_then(|creation| creation.connect) {
                         Some(need) => self.kept_keys.push(need),
                         None => self.turn = Some(Turn::Added(created.id)),
                     }

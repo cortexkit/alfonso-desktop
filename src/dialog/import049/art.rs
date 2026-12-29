@@ -20,7 +20,7 @@ use crate::creatures::{AVATAR_KINDS, PickerSize, picker_picture};
 use crate::dialog::{BODY_TAB, words};
 use crate::state::App;
 use crate::ui::MEDIUM;
-use crate::ui::scale::{CONTROL_LARGE, RADIUS_CONTROL, S10};
+use crate::ui::scale::{CONTROL_LARGE, LABEL, RADIUS_CONTROL, S10};
 
 /// Another avatar draws from the same types as the picker. They share a
 /// genome layout, so the person can change type without losing the colours.
@@ -215,6 +215,21 @@ pub(in crate::dialog) fn change_button(
     small_button(s, key, alfonso_core::panes::hire::CHANGE, label, press)
 }
 
+/// How much room the two buttons take after what they stand beside, with
+/// `gap` before each.
+pub(super) fn buttons_width(gap: f32) -> f32 {
+    [rules::ANOTHER_AVATAR, alfonso_core::panes::hire::CHANGE]
+        .into_iter()
+        .map(|shown| gap + width(shown))
+        .sum()
+}
+
+/// How wide a button around `shown` is.
+fn width(shown: &str) -> f32 {
+    let (words, _) = rune::text::measure(shown, &[], LABEL, None);
+    words.ceil() + 2. * S10 + 2.
+}
+
 /// The creature itself, pressed as Change… is; the keyboard reaches the
 /// picker by Change….
 pub(in crate::dialog) fn creature_button(
@@ -247,8 +262,7 @@ fn small_button(
             .keyboard_focus_only()
             .tab_index(BODY_TAB)
             .cursor(Cursor::Pointer)
-            .h(CONTROL_LARGE)
-            .px(S10)
+            .size(width(shown), CONTROL_LARGE)
             .center()
             .radius(RADIUS_CONTROL)
             .fill(p.sheet)

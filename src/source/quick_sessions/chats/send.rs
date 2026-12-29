@@ -32,7 +32,9 @@ use alfonso_core::attachments::Staged;
 use alfonso_core::drafts::Draft as Words;
 use alfonso_core::gate::Operation;
 use alfonso_core::wire::conn::Write;
+use alfonso_core::wire::outbox::{ID_FOR_SIZE, size};
 use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::transcript::{FOLDER_GONE, ModelGone, Naming, Whose, folder_gone};
 use alfonso_core::wire::{Op, call_options};
 use rune::Tx;
 use serde::Deserialize;
@@ -40,6 +42,8 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::{Attempt, Chats, PendingSend, QuickAt, begin_send, retry, review};
+use crate::shown::Shown;
+use crate::source::Data;
 use crate::source::reach::{QuickReached, reach_quick_chat};
 use crate::state::App;
 
@@ -102,6 +106,7 @@ pub(crate) enum Ended {
     Accepted,
     /// Refused, for this reason, which the box says.
     Refused(String),
+    TooLong(size::TooLong),
     /// The message itself never reached the link.
     NotSent,
     /// A step reached the link and its message may have arrived.
@@ -163,7 +168,10 @@ pub(crate) fn held_back(s: &App, which: impl crate::state::Which, chat: &QuickCh
     }
     // Typing during an upload gives the draft a new revision. It is still
     // the same box, so Return must wait for the same reply as the button.
-    chats.sending(window, chat) || draft.waits_for_file() || unfit(s, which, chat)
+    chats.sending(window, chat)
+        || draft.waits_for_file()
+        || !draft.files.lost.is_empty()
+        || unfit(s, which, chat)
 }
 
 /// Whether window `which`'s box over `chat` holds files the chat's model
@@ -197,6 +205,46 @@ pub(crate) fn unfit(s: &App, which: impl crate::state::Which, chat: &QuickChatKe
     too_many || !files.iter().all(|file| accepted(file, accepts))
 }
 
+pub(crate) fn too_long(
+    s: &App,
+    which: impl crate::state::Which,
+    chat: &QuickChatKey,
+) -> Option<size::TooLong> {
+    let window = s.windows.number(which);
+    let chats = &s.data.quick_sessions.chats;
+    let draft = chats.draft(window, chat)?;
+    let rev = chats.revision(window, chat);
+    let id = chats
+        .pending(chat)
+        .find(|pending| pending.from == rev)
+        .map(|p| p.client_id.as_str());
+    #[cfg(test)]
+    let id = id.or_else(|| chats.next_ids.front().map(String::as_str));
+    let words = &draft.words;
+    let bound = crate::chat::too_long::text_bound(
+        words.after.text.len(),
+        words
+            .quotes
+            .iter()
+            .map(|q| (q.before.text.len(), q.quote.len())),
+    );
+    let max = reach_quick_chat(s, chat).map_or(size::DEFAULT_LIMIT, |route| {
+        s.data.chat_limit_on(&route.conn, s.clock.now())
+    });
+    size::preview(
+        (chat.harness(), chat.session()),
+        id.unwrap_or(ID_FOR_SIZE),
+        false,
+        bound,
+        max,
+        || {
+            draft
+                .measure
+                .bytes(draft.words_revision, || words.saved().message())
+        },
+    )
+}
+
 /// A press on Send, or a key that sends, on `control` in the window `tx`
 /// runs in, over the box drawn as `at`. It passes the input gate once, for
 /// exactly what the box shows, and hands off its first step at once; the
@@ -215,6 +263,17 @@ pub(crate) fn press_send(s: &mut App, at: &QuickAt, control: &str, tx: &mut Tx) 
     let Some(draft) = chats.draft(from.window, &from.chat) else {
         return false;
     };
+    if let Some(super::Outcome::TooLong(over)) = draft.outcome
+        && over.bytes > s.data.chat_limit_on(&route.conn, s.clock.now())
+    {
+        tx.announce(over.not_sent(), rune::LiveRegion::Polite);
+        tx.instant();
+        return false;
+    }
+    if let Some(over) = too_long(s, which, &from.chat) {
+        crate::chat::too_long::notice(over, tx);
+        return false;
+    }
     let operation = operation(&from.chat, &draft.words.saved(), &draft.files.staged);
     let unsent = chats.unsent(&from);
     if !s.allows(control, &operation, tx) {
@@ -227,6 +286,29 @@ pub(crate) fn press_send(s: &mut App, at: &QuickAt, control: &str, tx: &mut Tx) 
     let Some(attempt) = attempt else {
         return false;
     };
+    if tx.assistive_press() && tx.focused().is_none_or(|key| key == SEND) {
+        // Unlike an ordinary chat, a quick session holds the draft until
+        // the reply, but disables Send straight away. Hand its focus to
+        // the busy message box now; a refusal leaves the draft there too.
+        use crate::chat::chat_ref::ChatRef;
+        crate::ui::focus(
+            tx,
+            crate::chat::composer::chat_words_key(0, ChatRef::Quick(&from.chat)),
+        );
+    }
+    if s.data
+        .quick_sessions
+        .chats
+        .pending(&from.chat)
+        .find(|pending| pending.attempt == attempt)
+        .is_some_and(|pending| !pending.files.is_empty())
+    {
+        crate::source::screen_reader::feedback::queue(
+            s,
+            which,
+            crate::source::screen_reader::feedback::WAITING,
+        );
+    }
     tx.instant();
     let went = go(s, &attempt);
     crate::source::quick_sessions::look::refresh_window(s, which);
@@ -315,12 +397,28 @@ fn go(s: &mut App, attempt: &Attempt) -> bool {
     let Some((route, request)) = dispatch_step(s, attempt, &step) else {
         return false;
     };
+    let write = Write::new(route.conn.clone(), Arc::default());
+    let limit = matches!(step, Step::Send).then(|| s.data.chat_limit_for_send(&route.conn));
+    let clock = s.clock.clone();
     let Some(live) = s.live.as_ref() else {
         return false;
     };
-    let write = Write::new(route.conn.clone(), Arc::default());
     let (out, attempt) = (live.out.clone(), attempt.clone());
     live.runtime.spawn(async move {
+        if let Some(limit) = limit {
+            let result = size::send(&write, &request.params, &limit, || clock.now()).await;
+            out.change(move |data| {
+                data.publish_chat_limits();
+                match result {
+                    Ok(result) => answered(data, &attempt, &step, result),
+                    Err(over) => {
+                        let chats = &mut data.quick_sessions.chats;
+                        chats.answer_too_long(&attempt, over);
+                    }
+                }
+            });
+            return;
+        }
         let result = match request.payload {
             Some(payload) => {
                 write
@@ -333,11 +431,21 @@ fn go(s: &mut App, attempt: &Attempt) -> bool {
                     .await
             }
         };
-        out.change(move |data| {
-            data.quick_sessions.chats.answer(&attempt, &step, result);
-        });
+        out.change(move |data| answered(data, &attempt, &step, result));
     });
     true
+}
+
+/// The answer to `step` of `attempt`, for the box to word with the names that the
+/// app has.
+fn answered(data: &mut Data, attempt: &Attempt, step: &Step, result: Result<Vec<u8>, CallError>) {
+    let computer = super::serving_within(data, &attempt.chat);
+    let naming = Naming {
+        computer: computer.as_deref(),
+        models: Some(Shown::peek(&data.model_names)),
+    };
+    let chats = &mut data.quick_sessions.chats;
+    chats.answer(attempt, step, result, naming);
 }
 
 /// Hands off the next step of every message whose last step was answered,
@@ -364,6 +472,15 @@ pub(crate) fn advance(s: &mut App) -> bool {
 }
 
 impl Chats {
+    fn answer_too_long(&mut self, attempt: &Attempt, over: size::TooLong) {
+        if self.pending.iter().any(|pending| {
+            &pending.attempt == attempt
+                && !pending.not_sent
+                && pending.progress.out == Some(Step::Send)
+        }) {
+            self.settle(attempt, Ended::TooLong(over));
+        }
+    }
     /// The step due next in `attempt`'s current press, while none is out.
     pub(crate) fn next_step(&self, attempt: &Attempt) -> Option<Step> {
         let pending = self
@@ -398,6 +515,7 @@ impl Chats {
         attempt: &Attempt,
         step: &Step,
         result: Result<Vec<u8>, CallError>,
+        naming: Naming<'_>,
     ) {
         let Some(pending) = self
             .pending
@@ -422,6 +540,8 @@ impl Chats {
             },
             Err(CallError::Module(refusal)) => Some(Ended::Refused(
                 needs_program(refusal.detail.as_ref(), &refusal.message)
+                    .or_else(|| its_folder_is_gone(refusal.detail.as_ref()))
+                    .or_else(|| model_gone(refusal.detail.as_ref(), naming))
                     .unwrap_or_else(|| refused(&refusal.code)),
             )),
             Err(error) if first && !alfonso_core::wire::maybe_sent(&error) => Some(Ended::NotSent),
@@ -487,12 +607,13 @@ fn request(pending: &PendingSend, step: &Step) -> Option<Request> {
             (Op::OccipitalUploadFinish, params, None)
         }
         Step::Send => {
-            let mut params = json!({
-                "clientMessageId": pending.client_id,
-                "harness": chat.harness(),
-                "session": chat.session(),
-                "text": pending.words.message(),
-            });
+            let mut params = size::params(
+                chat.harness(),
+                chat.session(),
+                &pending.client_id,
+                &pending.words.message(),
+                false,
+            );
             if !pending.files.is_empty() {
                 let parts: Vec<Value> = pending
                     .files
@@ -648,9 +769,32 @@ fn took(pending: &mut PendingSend, step: &Step, bytes: &[u8]) -> Result<bool, En
 /// in, such as Claude Code: it isn't installed there, or doesn't work.
 fn needs_program(detail: Option<&Value>, message: &str) -> Option<String> {
     let code = detail?.get("runnerCode")?.as_str()?;
+    if code == "harness_broken"
+        && detail?.get("cause").and_then(Value::as_str) == Some("switched_off")
+    {
+        return Some(
+            "The program for this chat is switched off in Settings → Third-Party Harnesses."
+                .to_owned(),
+        );
+    }
     let message = message.trim();
     (matches!(code, "harness_not_installed" | "harness_broken") && !message.is_empty())
         .then(|| message.to_owned())
+}
+
+/// What the box says when the folder the session works in isn't there.
+fn its_folder_is_gone(detail: Option<&Value>) -> Option<String> {
+    let said = |member: &str| detail?.get(member)?.as_str();
+    (said("cause") == Some(FOLDER_GONE))
+        .then(|| folder_gone(said("path"), sentences::Language::English))
+}
+
+/// Why no model answers the session any more, where its runner refused the
+/// message for that.
+fn model_gone(detail: Option<&Value>, naming: Naming<'_>) -> Option<String> {
+    let code = detail?.get("runnerCode")?.as_str()?;
+    let gone = ModelGone::of(Some(code), detail)?;
+    Some(gone.sentence(Whose::Session, naming, sentences::Language::English))
 }
 
 /// What the box says of a message the session refused with `code`.

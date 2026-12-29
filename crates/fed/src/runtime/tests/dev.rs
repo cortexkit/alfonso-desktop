@@ -41,11 +41,11 @@ mod withdrawal;
 
 impl Fixture {
     fn runtime(&self, rdv: &Rendezvous) -> FedRuntime {
-        self.runtime_checking(rdv, None)
+        self.runtime_checking(rdv, crate::signing_keys::tests::test_service_keys())
     }
 
     /// A runtime that checks an account's signing key with `keys`.
-    fn runtime_checking(&self, rdv: &Rendezvous, keys: Option<Arc<SigningKeys>>) -> FedRuntime {
+    fn runtime_checking(&self, rdv: &Rendezvous, keys: Arc<SigningKeys>) -> FedRuntime {
         FedRuntime::with_custody(rdv.url.clone(), self.store.clone(), keys, || {
             Ok(self.items.clone())
         })
@@ -66,6 +66,7 @@ impl Fixture {
             enrollment_token_issued_at_ms: None,
             control_url: rdv.url.clone(),
             push_seal_pubkey_hex: None,
+            join: false,
         };
         self.secrets()
             .write_pending(&serde_json::to_vec(&record).unwrap())
@@ -610,6 +611,62 @@ async fn first_poll_waits_for_service_delay_and_failed_poll_keeps_service_backof
 }
 
 #[tokio::test]
+async fn waiting_approval_keeps_the_activation_time_from_each_status() {
+    let mut rdv = Rendezvous::new().await;
+    let fixture = Fixture::new();
+    let runtime = Arc::new(fixture.runtime(&rdv));
+    let mut state = runtime.watch();
+    let started = start(&runtime, valid_input());
+    let mut enrollment = challenge_reply(challenge(&mut rdv).await);
+    // Recorded activation times: the first reply's date, a later date without
+    // a warning address, and a date pulled back when a warning was accepted.
+    enrollment.activate_after_ms = "1929182400000".into();
+    pending_reply(rdv.next("POST", START).await, &enrollment, 1);
+    assert_eq!(result(started).await, Ok(()));
+    let activation = |state: &RuntimeState| match state {
+        RuntimeState::Pending(approval) => approval.activate_after_ms,
+        _ => panic!("the approval should still be waiting: {state:?}"),
+    };
+    assert_eq!(
+        activation(&state.borrow_and_update()),
+        Some(1_929_182_400_000)
+    );
+    for (wire, expected) in [
+        ("1930305600000", 1_930_305_600_000),
+        ("1926423000000", 1_926_423_000_000),
+    ] {
+        enrollment.activate_after_ms = wire.into();
+        poll(&mut rdv).await.reply(
+            200,
+            1,
+            json!({"enrollment": enrollment, "retry_after_s": 1}),
+        );
+        timeout(LIMIT, state.changed()).await.unwrap().unwrap();
+        assert_eq!(activation(&state.borrow_and_update()), Some(expected));
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn enrollment_cooldown_keeps_the_service_delay_without_using_the_generic_refusal() {
+    let mut rdv = Rendezvous::new().await;
+    let fixture = Fixture::new();
+    let runtime = Arc::new(fixture.runtime(&rdv));
+    let started = start(&runtime, valid_input());
+    challenge_reply(challenge(&mut rdv).await);
+    rdv.next("POST", START).await.reply(
+        429,
+        120,
+        json!({"error": "enrollment_cooldown", "retry_after_s": 180}),
+    );
+    assert_eq!(
+        result(started).await,
+        Err(RuntimeError::EnrollmentCooldown(Duration::from_secs(180)))
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn failed_poll_without_delay_uses_five_second_fallback() {
     let mut rdv = Rendezvous::new().await;
     let fixture = Fixture::new();
@@ -789,6 +846,7 @@ async fn cancel_behind_poll(outcome: PollResult) {
                 "device_token": device_token(json!({"account_id": ACCOUNT, "x25519_pubkey_hex": enrollment.device_id})),
                 "token_expires_at_ms": "4000",
                 "account_signing_key": key.pin(),
+                "account_key_certificate": signing_keys::test_service_proof(),
                 "registry_snapshot": {"key_id": key.key_id(), "sig_hex": key.sign_value(&payload).unwrap(), "payload": payload},
             }));
             CancelEnrollment::Joined

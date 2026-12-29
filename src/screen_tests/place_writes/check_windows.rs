@@ -20,7 +20,7 @@ use crate::views::Component;
 
 /// Opens a second window on the same page, active and settled, and gives
 /// its key.
-fn second_window(rt: &mut Runtime<App>) -> String {
+pub(super) fn second_window(rt: &mut Runtime<App>) -> String {
     crate::windows::let_tests_open_windows();
     rt.update(crate::windows::new_window);
     settle(rt, 2);

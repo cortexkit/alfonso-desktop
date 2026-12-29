@@ -1,28 +1,29 @@
 //! The Sign-ins and quota tab: a card for each plan with what is used of its
-//! sign-ins, how much of them automatic work may use, and whether it may use
-//! a plan that charges for every call. Under the plans, a card can set when a
+//! sign-ins, how much of the week automatic work may use, and whether it may
+//! use a plan that charges for every call. Under the plans, a card can set when a
 //! key that charges for every call takes a job by itself, and one card sets
-//! how every plan uses several sign-ins. The order of sign-ins, and a plan's
-//! own way to use them, are changed on the Advanced tab.
+//! how every plan uses several sign-ins. It shows the order of sign-ins,
+//! which is changed on the Advanced tab, as a plan's own way to use them is.
 //!
 //! What the cards say comes from core ([`rules::cards`], [`StrategyCard`],
-//! [`PaidKeysCard`]). Here a control shows what was last asked of it, before
+//! [`FixedOrder`], [`PaidKeysCard`]). Here a control shows what was last asked of it, before
 //! routing answers.
 
 use alfonso_core::panes::settings::Page as SettingsPage;
 use alfonso_core::panes::settings::routing_page::draft::{Control, Shut};
 use alfonso_core::panes::settings::routing_page::plans::{
-    self as rules, Paid, PaidKeysCard, PlanCard, SignIn, StrategyCard,
+    self as rules, FixedOrder, Paid, PaidKeysCard, PlanCard, SignIn, StrategyCard,
 };
 use alfonso_core::panes::settings::routing_page::words::{self, Names};
 use alfonso_core::wire::routing_page::{AskedChange, Change, Page, PaidKey, Strategy};
 use rune::{El, LiveRegion, col, el, row, text};
 
-use super::super::{Fit, fields, go};
+use super::super::{Fit, fields, go, go_on, routing};
 use super::{
-    BASE, CARD_GAP, CARD_PAD_X, LINK_PAD_X, SMALL, STRONG, card, heading, link, part_key, sub,
-    unpressable, wrapping,
+    BASE, CARD_GAP, CARD_PAD_X, LINK_PAD_X, SMALL, STRONG, Tab, card, heading, link, link_face,
+    link_look, part_key, sub, unpressable, wrapping,
 };
+use crate::palette::Palette;
 use crate::source::routing_page::presses;
 use crate::state::{App, InWindow};
 use crate::ui::hand_if;
@@ -30,14 +31,15 @@ use crate::ui::scale::{S2, S4, S8, S10, S12, S16};
 
 mod pictures;
 mod slider;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 /// The columns beside a usage bar: the sign-in's name before it, the words
 /// about it after it, and the room between them.
 /// The name's holds a mail address such as Apple's private ones on one line.
 const NAME_WIDTH: f32 = 250.;
-const SAID_WIDTH: f32 = 224.;
+/// The words' holds where automatic work stops on one line.
+const SAID_WIDTH: f32 = 236.;
 const COLUMN_GAP: f32 = 18.;
 /// A page's column narrower than this puts each bar under its words.
 const STACK_BELOW: f32 = 690.;
@@ -87,7 +89,13 @@ pub(super) fn page(s: &InWindow, pane: u64, fit: Fit, names: &Names, page: &Page
         .child(sub(words::plans_about(names), &s.palette))
         .children(plans.iter().map(|plan| plan_card(s, pane, fit, plan)))
         .children(PaidKeysCard::of(page).map(|keys| paid_keys_card(s, pane, fit, &keys)))
-        .children(StrategyCard::of(page, names).map(|shared| strategy_card(s, pane, fit, &shared)))
+        .children(StrategyCard::of(page, names).map(|shared| {
+            let settings = super::key();
+            let order = FixedOrder::of(page, names, |plan| {
+                routing::saved_direction(s, &settings, plan)
+            });
+            strategy_card(s, pane, fit, &shared, order.as_ref())
+        }))
 }
 
 /// The keys of a plan's card, of its switch and of its link to Spending,
@@ -134,7 +142,7 @@ fn plan_card(s: &InWindow, pane: u64, fit: Fit, plan: &PlanCard) -> El {
         .child(head)
         .children(sign_ins)
         .children(work.zip(stops_at).map(|(work, at)| {
-            let said = wrapping(words::automatic_work(at), SMALL, p.ink_3)
+            let said = wrapping(words::automatic_work_stops(at), SMALL, p.ink_3)
                 .opacity(if asked.is_some() { WAITS } else { 1. })
                 .a11y_hidden();
             measured(
@@ -324,11 +332,20 @@ fn way_part(way: &Strategy) -> &'static str {
 }
 
 /// The key of the card for all plans.
-const WAYS: &str = "ways";
+pub(super) const WAYS: &str = "ways";
+
+/// The link in the tile of a fixed order.
+const CHANGE_ORDER: &str = "change-order";
 
 /// The one card that sets how every plan without a way of its own uses
-/// several sign-ins.
-fn strategy_card(s: &InWindow, pane: u64, fit: Fit, shared: &StrategyCard) -> El {
+/// several sign-ins. `order` is what the tile of a fixed order shows.
+fn strategy_card(
+    s: &InWindow,
+    pane: u64,
+    fit: Fit,
+    shared: &StrategyCard,
+    order: Option<&FixedOrder>,
+) -> El {
     let p = &s.palette;
     let control = Control::Strategy(None);
     let asked = match asked(s, &control) {
@@ -356,7 +373,8 @@ fn strategy_card(s: &InWindow, pane: u64, fit: Fit, shared: &StrategyCard) -> El
                 .children(tile_rows(shared.ways.len(), room, |at| {
                     let way = &shared.ways[at];
                     let chosen = asked.map_or(way.chosen, |asked| *asked == way.strategy);
-                    tile(
+                    let order = order.filter(|_| way.strategy == Strategy::Ordered);
+                    let face = tile(
                         s,
                         pane,
                         Tile {
@@ -364,12 +382,15 @@ fn strategy_card(s: &InWindow, pane: u64, fit: Fit, shared: &StrategyCard) -> El
                             title: way.title,
                             about: way.about,
                             picture: Some(pictures::way(&way.strategy, p)),
+                            order,
                             change: &way.change,
                         },
                         chosen,
                         locked.is_none(),
                         asked.is_some(),
-                    )
+                    );
+                    let link = order.and_then(|order| order_link(pane, order, p));
+                    std::iter::once(face).chain(link).collect()
                 })),
         )
         .children(under(s, locked, &control))
@@ -416,7 +437,7 @@ fn paid_keys_card(s: &InWindow, pane: u64, fit: Fit, keys: &PaidKeysCard) -> El 
                 .children(tile_rows(keys.tiles.len(), room, |at| {
                     let key = &keys.tiles[at];
                     let chosen = asked.map_or(key.chosen, |asked| *asked == key.value);
-                    tile(
+                    vec![tile(
                         s,
                         pane,
                         Tile {
@@ -424,12 +445,13 @@ fn paid_keys_card(s: &InWindow, pane: u64, fit: Fit, keys: &PaidKeysCard) -> El 
                             title: key.title,
                             about: key.about,
                             picture: None,
+                            order: None,
                             change: &key.change,
                         },
                         chosen,
                         locked.is_none(),
                         asked.is_some(),
-                    )
+                    )]
                 })),
         )
         .children(under(s, locked, &control))
@@ -447,8 +469,12 @@ fn columns(tiles: usize, room: f32) -> usize {
     tiles.div_ceil(rows).max(1)
 }
 
-/// `count` tiles in rows as long as `room` fits them side by side.
-fn tile_rows(count: usize, room: f32, tile: impl Fn(usize) -> El) -> Vec<El> {
+/// `count` tiles in rows as long as `room` fits them side by side. `tile`
+/// gives each with what lies over it.
+fn tile_rows(count: usize, room: f32, tile: impl Fn(usize) -> Vec<El>) -> Vec<El> {
+    // The tiles stand in cells without an edge or a padding of their own,
+    // which would count before the room is shared out evenly.
+    let cell = || col().w(0.).grow(1.).min_w(0.);
     let columns = columns(count, room);
     let at: Vec<usize> = (0..count).collect();
     at.chunks(columns)
@@ -459,8 +485,8 @@ fn tile_rows(count: usize, room: f32, tile: impl Fn(usize) -> El) -> Vec<El> {
                 .min_w(0.)
                 .gap(TILE_GAP)
                 .items_stretch()
-                .children(row_of.iter().map(|&at| tile(at)))
-                .children((0..spare).map(|_| el().w(0.).grow(1.)))
+                .children(row_of.iter().map(|&at| cell().children(tile(at))))
+                .children((0..spare).map(|_| cell()))
         })
         .collect()
 }
@@ -471,6 +497,8 @@ struct Tile<'a> {
     title: &'static str,
     about: &'static str,
     picture: Option<El>,
+    /// The order the way goes by, for the one that has one.
+    order: Option<&'a FixedOrder>,
     change: &'a Change,
 }
 
@@ -483,14 +511,16 @@ fn tile(s: &App, pane: u64, tile: Tile<'_>, chosen: bool, unlocked: bool, waits:
     } else {
         (1., p.rule)
     };
+    let shown = tile.order.filter(|order| order.known);
+    let described = shown.map_or(tile.about.to_owned(), |order| order.spoken(tile.about));
     let face = col()
         .role("button")
         .label(tile.title)
-        .description(tile.about)
+        .description(described)
         .checked(chosen)
         .busy(chosen && waits)
         .focus_selected(chosen)
-        .w(0.)
+        .w_full()
         .grow(1.)
         .min_w(0.)
         // The words stay in place when the outline grows.
@@ -505,7 +535,8 @@ fn tile(s: &App, pane: u64, tile: Tile<'_>, chosen: bool, unlocked: bool, waits:
             .child(wrapping(tile.title, STRONG, p.ink).mt(S8).a11y_hidden()),
         None => face.child(wrapping(tile.title, STRONG, p.ink).a11y_hidden()),
     }
-    .child(wrapping(tile.about, SMALL, p.ink_3).a11y_hidden());
+    .child(wrapping(tile.about, SMALL, p.ink_3).a11y_hidden())
+    .children(tile.order.map(|order| order_lines(order, p)));
     let change = AskedChange::Own(tile.change.clone());
     if !unlocked || !takes(s, &change) {
         return off(face, !unlocked).key(part_key(pane, tile.part));
@@ -515,6 +546,48 @@ fn tile(s: &App, pane: u64, tile: Tile<'_>, chosen: bool, unlocked: bool, waits:
         return face.key(part_key(pane, tile.part));
     }
     super::asks::asks(pane, tile.part, face.hover_fill(p.sheet_2), change)
+}
+
+/// The order under a tile's words, with room below it for the link that
+/// [`order_link`] lays there. All of it is invisible but takes its room while
+/// the order can't be shown, so that nothing moves when it can.
+fn order_lines(order: &FixedOrder, p: &Palette) -> El {
+    let lines = order
+        .lines
+        .iter()
+        .map(|line| wrapping(line.as_str(), SMALL, p.ink_2));
+    let link = order.change_at.as_ref();
+    col()
+        .w_full()
+        .min_w(0.)
+        .mt(S8)
+        .a11y_hidden()
+        .opacity(if order.known { 1. } else { 0. })
+        .children(lines)
+        .children(link.map(|_| link_look(words::CHANGE_ORDER, SMALL, p).opacity(0.)))
+}
+
+/// The link to the setting that holds a fixed order, over the room its tile
+/// keeps for it. It stands beside the tile, not in it, so that a press on it
+/// never chooses the tile. The arrow keys go from tile to tile, so it is a
+/// group of its own, which Tab comes to. None while the order can't be shown.
+fn order_link(pane: u64, order: &FixedOrder, p: &Palette) -> Option<El> {
+    let path = order.change_at.clone().filter(|_| order.known)?;
+    let link = fields::activate(
+        link_face(words::CHANGE_ORDER, SMALL, p),
+        part_key(pane, CHANGE_ORDER),
+        move |s, tx| {
+            let page = SettingsPage::Values(super::module().to_owned(), path.clone());
+            go_on(s, pane, page, Tab::Advanced, tx);
+        },
+    );
+    let edge = TILE_PAD + 1.;
+    Some(
+        row()
+            .pin(Some(edge - LINK_PAD_X), None, Some(edge), Some(edge))
+            .focus_group()
+            .child(link),
+    )
 }
 
 /* --------------------------------------------------------------- a control */

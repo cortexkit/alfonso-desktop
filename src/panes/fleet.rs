@@ -4,12 +4,11 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use alfonso_core::model::{Agent, ItemState};
+use alfonso_core::panes::chat_start;
 use alfonso_core::panes::fleet::{
-    self as rules, BarTop, CardPart, CardRep, Running, Segment, WorkKind,
+    self as rules, Band, BarTop, CardPart, CardRep, Running, Segment, WorkKind,
 };
-use rune::{
-    Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx,
-};
+use rune::{Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx};
 use rune::{col, el, row, text};
 
 use super::cache::{BarColours, StripBar, bar_strip};
@@ -18,7 +17,7 @@ use crate::holder::pane_key;
 use crate::icons::{BELL, INBOX, SEARCH};
 use crate::palette::{Palette, Srgb};
 use crate::state::{App, InWindow, Which};
-use crate::ui::scale::{META, S2, S4, S6, S8, S10, S12, TEXT};
+use crate::ui::scale::{CAPTION, META, S2, S4, S6, S8, S10, S12, S24, STATE_TAG_HEIGHT, TEXT};
 use crate::ui::{BOLD, REGULAR, SEMIBOLD, accent, avatar, icon, label};
 use crate::views::Component;
 
@@ -32,6 +31,18 @@ const RUNNING_GAP: f32 = 14.;
 const RUNNING_ICON: f32 = 12.;
 const FADE: f32 = 18.;
 const OVERSCAN: f32 = 0.0;
+const CARD_EDGE: f32 = 1.;
+const CREATURE: f32 = 46.;
+/// How many lines a card may take to say why its Fonso's chat didn't start.
+const REASON_LINES: usize = 4;
+const NEEDS_MARK: f32 = 12.;
+const NEEDS_GAP: f32 = 5.;
+const NEEDS_TYPE: TextStyle = TextStyle::new(11.5, SEMIBOLD).lh(11.5 * super::LINE_HEIGHT);
+const RUNNING_TYPE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * super::LINE_HEIGHT);
+const REPLY_TYPE: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * super::LINE_HEIGHT);
+const STATUS_TYPE: TextStyle = TextStyle::new(14., REGULAR).lh(20.);
+const COMPACT_STATUS_TYPE: TextStyle = TextStyle::new(13., REGULAR).lh(18.);
+const INFO_ROW: f32 = 16.;
 
 /// Each pane's focused row and archive pick, and what it last drew. Each
 /// window keeps its own, in its `PaneViews`: a key pressed in one window
@@ -200,30 +211,43 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 let members = &order[start..(start + columns).min(order.len())];
                 let below = if r + 1 < rows { rules::GRID_GAP } else { 0. };
                 // A line of the list holds the cards that stand side by side.
-                let names: Vec<&str> = members
+                // Why a chat didn't start, on the cards of those that didn't.
+                let reasons: Vec<Option<String>> = members
                     .iter()
-                    .map(|&index| s.model.agents[index].name.as_str())
+                    .map(|&index| {
+                        let start = s.data.chat_start(&s.model.agents[index].id)?;
+                        chat_start::failed(start)
+                            .then(|| chat_start::explanation(start).unwrap_or_default())
+                    })
                     .collect();
+                let cards: Vec<_> = members
+                    .iter()
+                    .zip(&reasons)
+                    .map(|(&index, reason)| {
+                        let agent = &s.model.agents[index];
+                        match reason {
+                            Some(reason) => rules::card_not_started(agent, reason),
+                            None => rules::card(&s.model, agent, rep, cw),
+                        }
+                    })
+                    .collect();
+                let names: Vec<_> = cards.iter().map(|card| card.name).collect();
                 let line = el().role("listitem").label(names.join(", "));
-                line.w_full()
-                    .pb(below)
-                    .child(row().w_full().gap(rules::GRID_GAP).children(
-                        members.iter().enumerate().map(|(c, &index)| {
-                            let agent = &s.model.agents[index];
-                            let content = rules::card(&s.model, agent, rep, cw, ch);
-                            let at = Some(start + c);
-                            let (selected, ringed) = (picked == at, cursor == at);
-                            card(
-                                s,
-                                pane,
-                                agent,
-                                content,
-                                rep,
-                                [cw.max(0.), ch],
-                                (selected, ringed),
-                            )
-                        }),
-                    ))
+                let layout = RowLayout::measure(&cards, rep, [cw.max(0.), ch]);
+                line.w_full().pb(below).child(
+                    row().w_full().gap(rules::GRID_GAP).children(
+                        members
+                            .iter()
+                            .zip(cards)
+                            .enumerate()
+                            .map(|(c, (&index, content))| {
+                                let agent = &s.model.agents[index];
+                                let at = Some(start + c);
+                                let (selected, ringed) = (picked == at, cursor == at);
+                                card(s, pane, agent, content, &layout, (selected, ringed))
+                            }),
+                    ),
+                )
             },
         )
         // The viewport's rows mount in the scroll frame, so there is no
@@ -232,27 +256,29 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     Some(Drawn {
         recessed: false,
         column: None,
-        body: col()
-            .key(format!("fleet-scroll-{pane}"))
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .scroll_fade(ScrollFade::strength(FADE.min(h / 2.)).linear().full_at(0.5))
-            .child(
-                col()
-                    .w_full()
-                    .padding(rules::GRID_PAD)
-                    .children((!agents.is_empty() || archives.is_empty()).then_some(grid))
-                    .children(archived::group(
-                        s,
-                        pane,
-                        w,
-                        archives,
-                        !agents.is_empty(),
-                        unread,
-                    )),
-            ),
+        body: crate::ui::scroll_fade(
+            col()
+                .key(format!("fleet-scroll-{pane}"))
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+            FADE.min(h / 2.),
+        )
+        .child(
+            col()
+                .w_full()
+                .padding(rules::GRID_PAD)
+                .children((!agents.is_empty() || archives.is_empty()).then_some(grid))
+                .children(archived::group(
+                    s,
+                    pane,
+                    w,
+                    archives,
+                    !agents.is_empty(),
+                    unread,
+                )),
+        ),
         count: None,
         bare: true,
         trailing: None,
@@ -312,19 +338,65 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+struct RowLayout {
+    size: [f32; 2],
+    rep: CardRep,
+    gap: f32,
+    inset: f32,
+    status_type: TextStyle,
+    fit: rules::CardRow,
+}
+
+impl RowLayout {
+    fn measure(cards: &[rules::Card<'_>], rep: CardRep, size: [f32; 2]) -> Self {
+        let tile = rep == CardRep::Tile;
+        let gap = if tile { S8 } else { S10 };
+        let inset = if tile { CARD_X } else { rules::GRID_PAD };
+        let status_type = if matches!(rep, CardRep::Card | CardRep::Rich) {
+            STATUS_TYPE
+        } else {
+            COMPACT_STATUS_TYPE
+        };
+        let status_line = status_type.line_height;
+        let edges = 2. * (inset + CARD_EDGE);
+        let width = (size[0] - edges).max(0.);
+        let space = rules::CardSpace {
+            below_head: size[1] - edges - CREATURE,
+            gap,
+            foot_gap: S8,
+            status_line,
+            reply_line: REPLY_TYPE.line_height,
+            reply_head: CAPTION.line_height + S4,
+            bands: [S24, CAPTION.line_height, RUNNING_TYPE.line_height, INFO_ROW],
+        };
+        let fit = rules::fit_row(cards, rep, space, |words| {
+            if words.is_empty() {
+                return 0;
+            }
+            let (_, height) = rune::text::measure(words, &[], status_type, Some(width));
+            (height / status_line).round() as usize
+        });
+        Self {
+            size,
+            rep,
+            gap,
+            inset,
+            status_type,
+            fit,
+        }
+    }
+}
+
 fn card(
     s: &InWindow,
     pane: u64,
     agent: &Agent,
     content: rules::Card<'_>,
-    rep: CardRep,
-    [w, h]: [f32; 2],
+    layout: &RowLayout,
     // Whether the card reports itself selected, and whether it draws the
     // ring (see `panes::selected` and `panes::ringed`).
     (selected, reached): (bool, bool),
 ) -> El {
-    use alfonso_core::panes::chat_start;
-
     #[cfg(test)]
     {
         let built = &s.window().panes.fleet.built;
@@ -333,10 +405,60 @@ fn card(
     let p = &s.palette;
     let tint = accent(Some(agent), p);
     let wash = p.fleet_wash(agent);
+    let RowLayout {
+        size: [w, h],
+        rep,
+        gap,
+        inset,
+        status_type,
+        ..
+    } = *layout;
+    let fit = &layout.fit;
     let tile = rep == CardRep::Tile;
     let big = matches!(rep, CardRep::Card | CardRep::Rich);
     let id = content.id.to_owned();
     let start = s.data.chat_start(&id);
+    let stopped = start.is_none().then(|| s.stopped_by_error(&id)).flatten();
+    // Narrow cards give the heading to the Fonso's name. What stopped the
+    // chat matters more than the status it wrote before the failed turn.
+    let below_head = w < 280.;
+    let failed_words = stopped.map(|mark| mark.words(s.model.now, w >= 300.));
+    let failed_line = || {
+        let mark = stopped?;
+        let words = failed_words.as_ref()?.clone();
+        let line = if below_head {
+            row()
+                .h(STATE_TAG_HEIGHT)
+                .center_y()
+                .min_w(0.)
+                .shrink()
+                .role("label")
+                .label(words.clone())
+                .child(
+                    text(words)
+                        .font(s.kit.ty.text_small_medium)
+                        .color(p.danger)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                        .a11y_hidden(),
+                )
+        } else {
+            crate::ui::kit::tag(
+                s,
+                words,
+                crate::ui::kit::Tone::State {
+                    ink: p.danger,
+                    dot: None,
+                },
+                None,
+            )
+        };
+        Some(
+            line.key(format!("fleet-{pane}-stopped-by-error-{id}"))
+                .help(mark.help()),
+        )
+    };
     let activity = match start {
         Some(start) => {
             let ink = if chat_start::failed(start) {
@@ -353,43 +475,94 @@ fn card(
                     .truncate(),
             )
         }
+        None if stopped.is_some() => {
+            if below_head {
+                None
+            } else {
+                failed_line()
+            }
+        }
         None => content
             .state
+            .filter(|_| s.data.moved_away(&agent.id).is_none())
             .map(|state| alfonso::state_chip(s, agent, state)),
     };
-    let name = col()
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .gap(3.)
-        .child(line(content.name, 14., BOLD, p.ink).truncate())
-        .child(line(content.place, 11., REGULAR, p.ink_3).truncate());
+    let name = alfonso::identity_lines(
+        line(content.name, 14., BOLD, p.ink),
+        line(content.place, 11., REGULAR, p.ink_3),
+        content
+            .badge
+            .map(|count| alfonso::needs_badge(s, count))
+            .into_iter()
+            .chain(activity),
+        3.,
+    );
     let head = row()
         .center_y()
         .gap(S10)
         .min_w(0.)
-        .child(avatar(s, agent, if tile { 34. } else { 46. }))
-        .child(name)
-        .children(content.badge.map(|count| alfonso::needs_badge(s, count)))
-        .children(activity);
-    let ink = if big { p.ink } else { p.ink_2 };
-    let status = text(content.status)
-        .font(TextStyle::new(if big { 14. } else { 13. }, REGULAR).lh(content.status_line_height))
-        .color(ink);
-    let status = if content.status_lines == 1 {
-        status.truncate()
-    } else {
-        status.max_lines(content.status_lines)
+        .child(avatar(s, agent, if tile { 34. } else { CREATURE }))
+        .child(name);
+    let height = status_type.line_height * fit.status_lines as f32;
+    let words = || {
+        text(content.status)
+            .font(status_type)
+            .color(if big { p.ink } else { p.ink_2 })
     };
-
-    let gap = if tile { 8. } else { 10. };
-    let mut top = col().min_h(0.).shrink().gap(gap).child(head).child(status);
+    let status = (fit.status_lines > 0).then(|| {
+        // Why its chat didn't start is all that such a card says, so nothing
+        // below has to stay level with the row's other cards.
+        if !tile && start.is_some_and(chat_start::failed) {
+            return words().max_lines(REASON_LINES);
+        }
+        let status = words().h(height).min_h(height);
+        if fit.status_lines == 1 {
+            status.truncate()
+        } else {
+            status.max_lines(fit.status_lines)
+        }
+    });
+    // The words of a stopped chat take the status's room, so that what
+    // follows stays level with the other cards of the row.
+    let status = match below_head.then(failed_line).flatten() {
+        Some(line) => {
+            let height = height.max(STATE_TAG_HEIGHT);
+            Some(col().h(height).min_h(height).min_w(0.).child(line))
+        }
+        None => status,
+    };
+    let mut top = col()
+        .min_h(0.)
+        .shrink()
+        .gap(gap)
+        .child(head)
+        .children(status);
+    let mut bands = Band::ORDER.map(|_| None);
+    let mut last = None;
     let mut foot = None;
     for part in content.parts {
         match part {
             CardPart::Cache(cache) => foot = Some(cache_row(cache, tint, p)),
-            part => top = top.child(part_row(part, w, tint, p)),
+            CardPart::LastReply(caption, reply) => last = Some((caption, reply)),
+            part => {
+                if let Some(band) = part.band() {
+                    bands[band as usize] = Some(part_row(part, w, tint, p));
+                }
+            }
         }
+    }
+    for (band, content) in Band::ORDER.into_iter().zip(bands) {
+        let height = fit.band(band);
+        if height > 0. {
+            top = top.child(content.unwrap_or_else(empty_band).h(height).min_h(height));
+        }
+    }
+    if fit.reply_lines > 0 {
+        let height = CAPTION.line_height + S4 + REPLY_TYPE.line_height * fit.reply_lines as f32;
+        let reply = last.map_or_else(empty_band, |(caption, words)| {
+            last_reply(caption, words, fit.reply_lines, p)
+        });
+        top = top.child(reply.h(height).min_h(height));
     }
     col()
         .key(card_key(pane, &id))
@@ -398,18 +571,23 @@ fn card(
         .shrink()
         .role("button")
         .label(start.map_or_else(
-            || content.spoken.to_owned(),
+            || {
+                failed_words.as_ref().map_or_else(
+                    || content.spoken.to_owned(),
+                    |words| format!("{}, {words}", content.spoken),
+                )
+            },
             |start| format!("{}, {}", content.spoken, chat_start::short(start)),
         ))
         .focusable(false)
         .focus_selected(selected)
         .cursor(Cursor::Pointer)
         .justify_between()
-        .gap(gap)
-        .padding(if tile { CARD_X } else { rules::GRID_PAD })
+        .gap(S8)
+        .padding(inset)
         .radius(14.)
         .linear_gradient(std::f32::consts::PI, [(0., wash), (0.55, p.sheet)])
-        .border(1., if reached { tint.color() } else { p.rule })
+        .border(CARD_EDGE, if reached { tint.color() } else { p.rule })
         .border_layout()
         .clip_rounded(14.)
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, pane, &id, tx))
@@ -425,7 +603,21 @@ fn line(words: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {
 }
 
 fn caption(words: &str, p: &Palette) -> El {
-    line(words.to_uppercase(), 10.5, SEMIBOLD, p.ink_3)
+    text(words.to_uppercase())
+        .font(CAPTION)
+        .color(p.ink_3)
+        .nowrap()
+}
+
+fn empty_band() -> El {
+    el().a11y_hidden()
+}
+
+fn last_reply(words: &str, reply: String, lines: usize, p: &Palette) -> El {
+    col()
+        .gap(S4)
+        .child(caption(words, p))
+        .child(text(reply).font(REPLY_TYPE).color(p.ink_2).max_lines(lines))
 }
 
 /// The row of `part` in a card `w` points wide.
@@ -439,19 +631,23 @@ fn part_row(part: CardPart<'_>, w: f32, tint: Srgb, p: &Palette) -> El {
             .child(content)
     };
     match part {
-        CardPart::Needs(words) => {
+        CardPart::Needs(words) => row().gap(S6).children(words.into_iter().map(|word| {
             row()
-                .flex_wrap()
-                .gap(S6)
-                .children(words.into_iter().map(|word| {
-                    row()
-                        .h(24.)
-                        .center_y()
-                        .gap(5.)
-                        .child(icon(&BELL, 12., p.ink))
-                        .child(line(word, 11.5, SEMIBOLD, p.ink))
-                }))
-        }
+                .h(S24)
+                .center_y()
+                .min_w(0.)
+                .shrink()
+                .gap(NEEDS_GAP)
+                .child(icon(&BELL, NEEDS_MARK, p.ink))
+                .child(
+                    text(word)
+                        .font(NEEDS_TYPE)
+                        .color(p.ink)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+        })),
         CardPart::Board(words, lanes) => info(
             words,
             row()
@@ -476,21 +672,12 @@ fn part_row(part: CardPart<'_>, w: f32, tint: Srgb, p: &Palette) -> El {
         ),
         CardPart::Running(words, kinds) => info(words, running(kinds, w, tint, p)),
         CardPart::Unreadable(words) => row()
-            .h(rules::INFO_ROW)
+            .h(INFO_ROW)
             .center_y()
             .child(line(words, 11.5, REGULAR, p.ink_3).truncate()),
-        CardPart::LastReply(words, reply, lines) => col()
-            .min_h(0.)
-            .shrink()
-            .clip_soft(0.)
-            .gap(S4)
-            .child(caption(words, p))
-            .child(
-                text(reply)
-                    .font(TextStyle::new(12.5, REGULAR).lh(12.5 * super::LINE_HEIGHT))
-                    .color(p.ink_2)
-                    .max_lines(lines),
-            ),
+        CardPart::LastReply(..) => {
+            unreachable!("the reply only takes the space left by the other rows")
+        }
         CardPart::Cache(_) => unreachable!("the cache footer anchors to the card's bottom"),
     }
 }
@@ -509,7 +696,13 @@ fn running(kinds: Vec<Running>, w: f32, tint: Srgb, p: &Palette) -> El {
         |kind| RUNNING_ICON + S4 + wide(&kind.words),
         wide,
     );
-    let said = |words: String, ink| line(words, 12., REGULAR, ink).a11y_hidden();
+    let said = |words: String, ink| {
+        text(words)
+            .font(RUNNING_TYPE)
+            .color(ink)
+            .nowrap()
+            .a11y_hidden()
+    };
     row()
         .min_w(0.)
         .gap(RUNNING_GAP)
@@ -545,6 +738,7 @@ fn cache_row(cache: rules::Cache<'_>, tint: Srgb, p: &Palette) -> El {
         rules::spec_of_turn,
         |bar| bar.size,
     );
+    let used = each * bars.len() as f32 + rules::MINI_GAP * bars.len().saturating_sub(1) as f32;
     let bars = bar_strip(
         bars.into_iter().map(|(bar, height)| StripBar {
             width: each,
@@ -560,6 +754,13 @@ fn cache_row(cache: rules::Cache<'_>, tint: Srgb, p: &Palette) -> El {
         rules::FOOT,
         colours.ok,
     );
+    let bars = if cache.context.is_none() {
+        // Without context figures, keep the chart and its rate together at
+        // the start rather than stretching the strip across the spare room.
+        bars.max_w(used)
+    } else {
+        bars
+    };
     row()
         .items_end()
         .gap(S12)

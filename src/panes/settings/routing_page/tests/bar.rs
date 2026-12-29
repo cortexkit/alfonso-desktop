@@ -213,9 +213,8 @@ pub(super) fn press_best_effort(rt: &mut Runtime<App>) {
     settle(rt, 3);
 }
 
-/// Routing goes away with a change held, while every window is elsewhere.
-/// The list still leads to it, from a project's scope as well, and Discard
-/// brings back the page there was before.
+/// Routing is uninstalled with a change held while every window is elsewhere.
+/// The draft still has an entry, even from a project's scope, until Discard.
 #[test]
 fn a_draft_is_kept_and_found_again_while_routing_is_away() {
     let mut rt = drafted();
@@ -225,6 +224,7 @@ fn a_draft_is_kept_and_found_again_while_routing_is_away() {
         select_level(s, pane, Level::Project("P".into()), tx);
     });
     routing_serves(&mut rt, false);
+    rt.update(|s, _| s.data.health.set_roster(Ok(Vec::new())));
     let listed = |rt: &Runtime<App>| {
         nav_pages(&rt.state)
             .iter()

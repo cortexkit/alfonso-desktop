@@ -9,7 +9,7 @@ use alfonso_core::panes::needs::{
     self as rules, Body, Card, Counts, Form, Group, Heading, Item, NeedsSettings, ReadState, Room,
     Switch, View,
 };
-use rune::{Cursor, El, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Tx, col, el, row};
+use rune::{Cursor, El, Key, KeyEvent, Mods, ScrollSpec, Tx, col, el, row};
 
 use super::Drawn;
 use crate::holder::pane_key;
@@ -156,13 +156,11 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .map(|item| draw_card(s, pane, item, fit).w(width)),
             );
             col().w_full().grow(1.).min_h(0.).px(GUTTER).pb(END).child(
-                el().key(viewport)
-                    .w_full()
-                    .grow(1.)
-                    .min_h(0.)
-                    .scroll_x()
-                    .scroll_fade(fade(2. * FADE))
-                    .child(list),
+                crate::ui::scroll_fade(
+                    el().key(viewport).w_full().grow(1.).min_h(0.).scroll_x(),
+                    2. * FADE,
+                )
+                .child(list),
             )
         }
         (
@@ -180,13 +178,11 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .map(|group| column(s, pane, group, width, fit)),
             );
             col().w_full().grow(1.).min_h(0.).px(GUTTER).child(
-                el().key(viewport)
-                    .w_full()
-                    .grow(1.)
-                    .min_h(0.)
-                    .scroll_x()
-                    .scroll_fade(fade(2. * FADE))
-                    .child(columns),
+                crate::ui::scroll_fade(
+                    el().key(viewport).w_full().grow(1.).min_h(0.).scroll_x(),
+                    2. * FADE,
+                )
+                .child(columns),
             )
         }
         (
@@ -205,14 +201,16 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .into_iter()
                     .map(|group| section(s, pane, group, width, across, fit)),
             );
-            col()
-                .key(viewport)
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .scroll_fade(fade(FADE))
-                .child(groups)
+            crate::ui::scroll_fade(
+                col()
+                    .key(viewport)
+                    .w_full()
+                    .grow(1.)
+                    .min_h(0.)
+                    .scroll(ScrollSpec::default()),
+                FADE,
+            )
+            .child(groups)
         }
     };
     let switches = row()
@@ -279,10 +277,6 @@ fn column_key(pane: u64, group: &str) -> String {
     format!("needs-column-{pane}-{group}")
 }
 
-fn fade(size: f32) -> ScrollFade {
-    ScrollFade::strength(size).linear().full_at(0.5)
-}
-
 fn column(s: &InWindow, pane: u64, group: Group, width: f32, fit: CardFit) -> El {
     let scroller = column_key(pane, &group.key);
     col()
@@ -291,21 +285,23 @@ fn column(s: &InWindow, pane: u64, group: Group, width: f32, fit: CardFit) -> El
         .gap(S8)
         .child(heading(s, group.heading))
         .child(
-            col()
-                .key(scroller)
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .scroll_fade(fade(FADE))
-                .child(
-                    col().w_full().gap(CARD_GAP).pb(END).children(
-                        group
-                            .cards
-                            .into_iter()
-                            .map(|item| draw_card(s, pane, item, fit)),
-                    ),
+            crate::ui::scroll_fade(
+                col()
+                    .key(scroller)
+                    .w_full()
+                    .grow(1.)
+                    .min_h(0.)
+                    .scroll(ScrollSpec::default()),
+                FADE,
+            )
+            .child(
+                col().w_full().gap(CARD_GAP).pb(END).children(
+                    group
+                        .cards
+                        .into_iter()
+                        .map(|item| draw_card(s, pane, item, fit)),
                 ),
+            ),
         )
 }
 

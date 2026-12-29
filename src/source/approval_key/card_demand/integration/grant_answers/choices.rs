@@ -139,6 +139,180 @@ fn the_visible_duration_matches_the_first_answer_that_can_be_signed() {
     assert_eq!(ready[0], initial[3]);
 }
 
+/// The card with an hour that starts at the approval, open with the hour
+/// picked and ready to sign. A watch shows the card; only the later read from
+/// the computer that filed it can supply the clock the hour starts by.
+fn show_hour(w: &mut Window, origin: Option<&str>, record: &Value) {
+    let at = record["servedAtMs"].as_i64().unwrap();
+    w.rt.update(|s, _| {
+        s.test_clock.as_ref().unwrap().set(at);
+        s.model.now = at;
+        // A plain Decline is bound to the watch that delivered this card, so
+        // the card has to come over the live connection.
+        let generation = match origin {
+            Some(machine) => number(s, machine),
+            None => s.data.sign_ins_transport_epoch.expect("local connection"),
+        };
+        s.data
+            .approvals
+            .apply_served(origin, Some(generation), Update::All(vec![decode(record)]));
+        sync_asks(s);
+    });
+    w.linked();
+    settle_gate(w);
+    w.open(record["elicitationId"].as_str().unwrap());
+    // Registration changes the footer's height and so moves the choices.
+    w.until("the first choice can be signed", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some())
+    });
+    w.rt.frame(0.);
+    let id = record["grant"]["hour"]["grant_id"].as_str().unwrap();
+    press(w, "vault-duration-For an hour");
+    w.until("the hour can be signed", |s| {
+        picked(s).as_deref() == Some(id)
+            && drawn(s).is_some_and(|d| d.allow.is_some() && d.record.as_deref() == Some(id))
+    });
+    w.rt.frame(0.);
+    assert!(rect_of(&w.rt, BOX).is_none());
+    // The picked record owns only Allow. Decline belongs to the card.
+    assert!(drawn(w.state()).is_some_and(|d| d.decline.is_none()));
+    let _ = crate::gate::take_authorized();
+}
+
+fn check_hour(w: &Window, record: &Value, sent: &[Value]) {
+    let [answer] = sent else {
+        panic!("expected one answer")
+    };
+    let hour = record["grant"]["hour"]["grant_id"].as_str().unwrap();
+    assert_eq!(answer["choiceId"], format!("grant:{hour}"));
+    let features = answer["clientFeatures"].as_array().unwrap();
+    assert!(features.contains(&json!("grant-hour")));
+    let at = answer["issuedAtMs"].as_i64().unwrap();
+    assert!(at >= record["servedAtMs"].as_i64().unwrap());
+    assert!(at < record["expiresAtMs"].as_i64().unwrap());
+    let [signature] = answer["grantSignatures"].as_array().unwrap().as_slice() else {
+        panic!("expected one signature")
+    };
+    assert_eq!(signature["grant_id"], hour);
+    assert_eq!(signature["signer"], w.approval.as_str());
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+}
+
+/// How a test answers the card with the hour picked.
+#[derive(Clone, Copy, PartialEq)]
+enum HourAnswer {
+    Click,
+    Number,
+    Decline,
+}
+
+/// Answers the open card, with the computer's confirmation for an Allow. A
+/// Decline takes two presses and no confirmation.
+fn answer_hour(w: &mut Window, prompt: &Prompt, how: HourAnswer, sent: impl Fn() -> usize) {
+    match how {
+        HourAnswer::Click => press(w, ALLOW),
+        HourAnswer::Number => super::keys::physical_number(w, '1'),
+        HourAnswer::Decline => {
+            press(w, DECLINE);
+            w.rt.frame(0.6);
+            assert!(crate::gate::take_authorized().is_empty());
+            press(w, DECLINE);
+            closes(w, "the declined card closes");
+            assert_eq!(prompt.asked(), 0);
+            return;
+        }
+    }
+    asked(w, prompt);
+    assert_eq!(sent(), 0);
+    prompt.answer(CheckOutcome::Approved);
+    closes(w, "the hour given closes the review");
+    assert_eq!(prompt.asked(), 1);
+}
+
+fn check_answered(w: &Window, record: &Value, how: HourAnswer, sent: &[Value]) {
+    if how != HourAnswer::Decline {
+        return check_hour(w, record, sent);
+    }
+    let [answer] = sent else {
+        panic!("expected one decline")
+    };
+    assert_eq!(answer["choiceId"], "decline");
+    assert_eq!(answer["elicitationId"], record["elicitationId"]);
+    assert!(answer.get("grantSignatures").is_none());
+    assert!(answer.get("issuedAtMs").is_none());
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+}
+
+fn hour_cards() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../fixtures/grant-hour-v1/key-card.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn an_hour_from_the_approval_is_answered_once_on_the_paired_computer() {
+    let suite = hour_cards();
+    let case = &suite["paired-desktop"];
+    let record = &case["get"]["reply"]["result"];
+    for how in [HourAnswer::Click, HourAnswer::Number, HourAnswer::Decline] {
+        let (mut w, a, _) = Window::paired(false);
+        a.reply(LIST, list_of(record));
+        a.reply(GET, serde_json::to_vec(&case["get"]["reply"]).unwrap());
+        let reply = if how == HourAnswer::Decline {
+            answered_here(record, "decline", record["servedAtMs"].as_i64().unwrap())
+        } else {
+            let mut reply = case["answer"]["reply"].clone();
+            reply["result"]["elicitation"]["answeredDevice"] = json!(TEST_DEVICE_FINGERPRINT);
+            serde_json::to_vec(&reply).unwrap()
+        };
+        a.reply_when(ANSWER, json!({}), reply);
+        let prompt = prompt(&mut w);
+        show_hour(&mut w, Some(A), record);
+        answer_hour(&mut w, &prompt, how, || answers(&a).len());
+        check_answered(&w, record, how, &answers(&a));
+    }
+}
+
+#[test]
+fn an_hour_from_the_approval_is_answered_once_on_this_computer() {
+    use super::super::flow_keys::{described, here};
+    let suite = hour_cards();
+    let case = &suite["local-desktop"];
+    let record = &case["get"]["reply"]["result"];
+    // The local service credits the operator app, not a paired device, for
+    // Decline. Replay its recorded reply for this card.
+    let other_choices: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/grant-hour-v1/key-card-other-choices.json"
+    ))
+    .unwrap();
+    let declined = &other_choices["local-desktop"]["decline"]["answer"]["reply"];
+    let runtime = daemon_runtime();
+    for how in [HourAnswer::Click, HourAnswer::Number, HourAnswer::Decline] {
+        let mut w = Window::new();
+        let reply = if how == HourAnswer::Decline {
+            declined
+        } else {
+            &case["answer"]["reply"]
+        };
+        let daemon = StatusService::with_replies(
+            &runtime,
+            json!({"registered":true,"fingerprint":w.approval,"registered_at_ms":100}),
+            vec![
+                (LIST, list_of(record)),
+                (GET, serde_json::to_vec(&case["get"]["reply"]).unwrap()),
+                (ANSWER, serde_json::to_vec(reply).unwrap()),
+            ],
+        );
+        let epoch = here(&mut w, &daemon, "11111111111111111111111111111111");
+        described(&mut w, epoch, "22222222222222222222222222222222");
+        let prompt = prompt(&mut w);
+        show_hour(&mut w, None, record);
+        answer_hour(&mut w, &prompt, how, || daemon.asked(ANSWER));
+        check_answered(&w, record, how, &daemon.params(ANSWER));
+    }
+}
+
 #[test]
 fn the_saved_key_answers_keep_their_rectangles_while_the_review_is_read() {
     const MACHINE: &str = "10000000000000000000000000000000";

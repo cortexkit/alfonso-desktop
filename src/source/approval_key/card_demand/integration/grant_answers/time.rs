@@ -47,11 +47,16 @@ fn across(w: &mut Window, moment: i64, what: &str, ready: impl Fn(&App) -> bool)
     w.until("the timer set for the moment", |s| {
         s.data.approval_keys.grant_timer() == Some(moment)
     });
+    // An answer still on its way may have the rows worked out once more, so
+    // ten frames in a row must leave them alone.
+    let still = std::cell::Cell::new((projections(w), 0));
+    w.until("idle frames that work no rows out", |s| {
+        let now = s.data.approval_keys.grant.projections;
+        let (before, frames) = still.get();
+        still.set((now, if now == before { frames + 1 } else { 0 }));
+        still.get().1 == 10
+    });
     let before = projections(w);
-    for _ in 0..10 {
-        w.rt.frame(0.);
-    }
-    assert_eq!(projections(w), before, "idle frames work no rows out");
     assert!(!ready(w.state()), "{what} before its moment");
     w.rt.update(|s, _| s.test_clock.as_ref().unwrap().set(moment + 1));
     w.until(what, ready);

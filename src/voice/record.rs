@@ -108,7 +108,7 @@ impl Recorder {
         Taken {
             heard: voice::length(captured.samples.len()),
             levels: std::mem::take(&mut captured.levels),
-            failed: captured.failed,
+            failed: captured.failed.clone(),
         }
     }
 

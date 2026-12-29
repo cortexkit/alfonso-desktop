@@ -306,12 +306,26 @@ pub struct Updates {
     notice: Option<Notice>,
     /// The packages are shown: a first review has answered.
     listed: bool,
+    /// The person ticked or unticked an update.
+    picked: bool,
     /// Moves on with every change to what the dialog shows, so a press drawn
     /// before a change never acts on what replaced it.
     revision: u64,
 }
 
 impl Updates {
+    pub fn cannot_ask(&self) -> bool {
+        self.notice.as_ref().is_some_and(|notice| notice.cannot_ask)
+    }
+
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.notice = None;
+        true
+    }
+
     /// Opens the dialog for the updates `offers`, in the page's order, over
     /// `route`: with the request for their review, or on an approval of
     /// several updates that hasn't ended and moves one of them, with nothing
@@ -338,6 +352,7 @@ impl Updates {
             last: None,
             notice: None,
             listed: false,
+            picked: false,
             revision: 0,
         };
         if let Some(key) = unresolved {
@@ -350,6 +365,11 @@ impl Updates {
         opened.leave_out_pending(attempts);
         let asked = opened.begin();
         (opened, asked)
+    }
+
+    /// Whether the updates the person ticked wait for their approval.
+    pub fn holds_picks(&self) -> bool {
+        self.picked && !matches!(self.stage, Stage::Sent { .. } | Stage::Ended(_))
     }
 
     pub fn route(&self) -> &str {
@@ -469,6 +489,7 @@ impl Updates {
             return None;
         };
         *ticked = !*ticked;
+        self.picked = true;
         self.notice = None;
         self.revision += 1;
         self.begin()

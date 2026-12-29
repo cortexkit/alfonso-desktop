@@ -22,6 +22,7 @@ enum Answer {
     Uncertain,
     Stale,
     WrapupUnavailable,
+    ShortChat,
 }
 
 #[derive(Clone, Default)]
@@ -96,6 +97,12 @@ fn window_on(page: &str, list: impl FnOnce(&mut commands::ListReply), answer: An
                     {
                         br#"{"result":{"available":false,"version":"unavailable"}}"#
                     }
+                    // The saved preview has no counts until the chat is loaded.
+                    ("magic-context", "wrapup") if matches!(next.get(), Answer::ShortChat) => {
+                        let mut preview: Value = serde_json::from_slice(WRAPUP).unwrap();
+                        preview["result"].as_object_mut().unwrap().remove("facts");
+                        return Some(Ok(serde_json::to_vec(&preview).unwrap()));
+                    }
                     ("magic-context", "wrapup") => WRAPUP,
                     other => panic!("unexpected preview {other:?}"),
                 },
@@ -115,6 +122,7 @@ fn window_on(page: &str, list: impl FnOnce(&mut commands::ListReply), answer: An
                         ))));
                     }
                     Answer::Stale => STALE,
+                    Answer::ShortChat => br#"{"result":{"outcome":"no_safe_boundary"}}"#,
                     Answer::WrapupUnavailable => panic!("the unavailable command ran"),
                 },
                 other => panic!("unexpected call {other:?}"),
@@ -269,6 +277,40 @@ fn a_slash_word_offers_the_chats_commands_and_other_slashes_do_not() {
     w.key(Key::Home);
     w.type_text("words ");
     assert!(!w.has(SLASH));
+}
+
+/// The part of CortexKit a command belongs to reads whole at the row's end.
+/// The command's own name gives way to it, and the room between them stays.
+#[test]
+fn a_slash_row_never_cuts_the_name_of_the_part_a_command_belongs_to() {
+    let long = "Summarize the whole history of this chat and keep only the newest messages";
+    let whole = alfonso_core::module_names::label("magic-context");
+    for (title, cut) in [("Summarize history", false), (long, true)] {
+        let mut w = window(
+            |list| {
+                let all = &mut list.commands;
+                let wrapup = all.iter_mut().find(|c| c.command.id == "wrapup").unwrap();
+                wrapup.command.title = title.into();
+            },
+            Answer::Done,
+        );
+        w.focus();
+        w.type_text("/");
+        let elements = w.rt.elements();
+        let says = |e: &&rune::ElementInfo, words: &str| {
+            !e.exiting && e.text.as_deref().is_some_and(|text| text == words)
+        };
+        let title = elements.iter().find(|e| says(e, title)).expect("the row");
+        // Other commands of the same part have rows of their own.
+        let level = |e: &&rune::ElementInfo| (e.rect[1] - title.rect[1]).abs() < 4.;
+        let mut parts = elements.iter().filter(|e| says(e, whole));
+        let part = parts.find(level).expect("the part, on the same line");
+        assert!(!part.text_cut, "{part:?}");
+        assert_eq!(title.text_cut, cut);
+        assert!(title.rect[0] + title.rect[2] <= part.rect[0] - 7.);
+        let list = rect_of(&w.rt, SLASH).unwrap();
+        assert!(part.rect[0] + part.rect[2] <= list[0] + list[2] - 16.);
+    }
 }
 
 #[test]
@@ -483,6 +525,36 @@ fn pressing_a_slash_row_opens_the_same_sheet_without_sending() {
 }
 
 #[test]
+fn slash_stop_everything_only_opens_the_same_review_as_commands() {
+    for (query, pointer) in [
+        ("/stop", false),
+        ("/stop-everything", true),
+        ("/stop_everything", false),
+    ] {
+        let mut w = window(|list| list.commands.clear(), Answer::Done);
+        w.rt.update(|s, _| s.model.source = alfonso_core::model::Source::Live);
+        let name = w.rt.state.agent(&w.agent).unwrap().name.clone();
+        w.focus();
+        w.type_text(query);
+        assert!(w.words(&format!("Stop everything {name} started…")));
+        assert!(!w.has("chat-slash-row-1"));
+        if pointer {
+            w.click("chat-slash-row-0");
+        } else {
+            w.key(Key::Enter);
+        }
+        let Some(Dialog::StopEverything(opened)) = &*w.rt.state.windows.first().dialog else {
+            panic!("expected the hold dialog")
+        };
+        assert_eq!(opened.key, w.key);
+        assert_eq!(w.sent(), 0);
+        assert_eq!(w.draft(), "");
+        assert!(w.calls.runs().is_empty());
+        assert!(w.calls.previews().is_empty());
+    }
+}
+
+#[test]
 fn a_chat_with_no_commands_keeps_sending_slash_words_as_messages() {
     let mut w = window(|list| list.commands.clear(), Answer::Done);
     w.focus();
@@ -592,6 +664,25 @@ fn a_command_runs_once_after_a_full_hold_but_never_on_a_tap_close_or_activation(
     w.rt.key_up(event(Key::Enter));
     assert_eq!(w.calls.runs().len(), 1);
     assert!(w.words(commands::outcome_words("scheduled")));
+}
+
+#[test]
+fn a_short_chat_can_have_nothing_to_summarize_after_an_available_preview() {
+    let mut w = window(|_| {}, Answer::ShortChat);
+    w.sheet("wrapup");
+    assert!(w.has(RUN));
+    assert!(!w.words("To summarize"));
+    let at = w.down();
+    w.time(1.6);
+    w.up(at);
+    settle(&mut w.rt, 3);
+    assert_eq!(w.calls.runs().len(), 1);
+    assert!(
+        w.words("Nothing to summarize yet."),
+        "a short chat is not an unknown outcome"
+    );
+    assert!(!w.words(commands::UNKNOWN_OUTCOME));
+    assert!(!w.has(RUN));
 }
 
 #[test]

@@ -92,12 +92,12 @@ fn each_change_sends_exactly_its_keys_and_a_revision_only_where_it_needs_one() {
 }
 
 #[test]
-fn approving_switching_on_and_labelling_read_only_wait_for_this_computers_confirmation() {
+fn each_change_that_can_lift_a_restriction_waits_for_this_computers_confirmation() {
     for action in EVERY_ACTION {
         let deadline = write(action).deadline();
         let confirms = matches!(
             action,
-            Action::Approve | Action::TurnOn | Action::Label(Choice::Read)
+            Action::Approve | Action::TurnOn | Action::Label(Choice::Read | Choice::Write)
         );
         assert_eq!(
             deadline,
@@ -116,6 +116,24 @@ fn approving_switching_on_and_labelling_read_only_wait_for_this_computers_confir
     assert_eq!(
         Deadline::Ordinary.options().timeout,
         crate::wire::call_options().timeout
+    );
+}
+
+/// Service Connections' recording of a destructive tool labelled "write",
+/// which asks the person first.
+#[test]
+fn a_less_strict_label_waits_for_the_person_and_says_when_they_declined() {
+    let recorded: Value =
+        serde_json::from_str(fixture!("connections-app-v1.26/tools-set-less-strict.json")).unwrap();
+    let action = Action::Label(Choice::Write);
+    let mut label = write(action);
+    label.target.connection_id = "server-demo".into();
+    assert_eq!(sent(label.request()), recorded["request"]);
+    assert_eq!(label.deadline(), Deadline::Confirmation);
+    assert_eq!(label.reply(ok(recorded["reply"]["body"].clone())), Ok(()));
+    assert_eq!(
+        words_for(action, ok(json!({ "outcome": "declined" }))),
+        Some("The change was declined.")
     );
 }
 

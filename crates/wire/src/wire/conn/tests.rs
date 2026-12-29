@@ -528,6 +528,7 @@ async fn only_what_stops_running_work_goes_ahead_of_earlier_changes() {
         (Op::OccipitalStop, Now),
         (Op::OccipitalStopAll, Now),
         (Op::OccipitalSendMessage, InTurn),
+        (Op::OccipitalRetryUnsent, InTurn),
         (Op::OccipitalPromoteSend, InTurn),
         (Op::OccipitalUploadChunk, InTurn),
         (Op::AgentArchiveCancel, InTurn),

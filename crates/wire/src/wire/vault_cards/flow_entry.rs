@@ -136,6 +136,7 @@ fn read(value: &Value, named: &str, fleet: bool) -> Read<SecretStatement> {
         use_,
         connect,
         credential_id,
+        sign_in: false,
     })
 }
 

@@ -312,6 +312,7 @@ impl Twin {
                 };
                 let (station, size) = super::built::STATION_PNG;
                 self.media.push(alfonso_core::wire::transcript::ToolFile {
+                    name: None,
                     mime: Some(mime(file)),
                     bytes: (digest == station).then_some(size),
                     sha256: Some(digest.clone()),

@@ -408,6 +408,7 @@ fn growth_is_ordered_and_never_displays_raw_key_targets_or_claims() {
         r["sections"][0]["facts"][0]["flow"]["update"]["access"] = json!({"wider":true,"clears_values":false,"growth":[
             {"kind":"claims_added","item":r#"{"agent":"$self","source_kind":"task"}"#},
             {"kind":"digest_louder","item":"piggyback"},
+            {"kind":"break_through","item":"$self"},
             {"kind":"secret_added","item":"private target"},
             {"kind":"web_method_added","item":"example.com POST"},
             {"kind":"web_method_added","item":"example.com POST"},
@@ -426,11 +427,12 @@ fn growth_is_ordered_and_never_displays_raw_key_targets_or_claims() {
     assert_eq!(
         permissions.words.lines().collect::<Vec<_>>(),
         [
-            "Requests a claim for task for the Fonso running this flow. Agent Coordination does not act on this claim.",
+            "Requests a claim for task for the Fonso running this automation. Agent Coordination does not act on this claim.",
             "Can include a summary with another message without waking the Fonso.",
+            "Can wake the Fonso running this automation during quiet hours.",
             "Can use an additional key.",
             "Can now use POST on example.com",
-            "This flow requests additional access that Alfonso can’t describe.",
+            "This automation requests additional access that Alfonso can’t describe.",
         ]
     );
 }

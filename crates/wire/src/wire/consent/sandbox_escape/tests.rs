@@ -15,6 +15,34 @@ fn desktop() -> Value {
     vectors(CASES)["desktop-get"]["reply"]["result"].clone()
 }
 
+/// The note that Cingulate serves under a command is read as it is. A card
+/// whose note can't be shown isn't read at all, because the note says that the
+/// card leaves something out.
+#[test]
+fn sandbox_escape_reads_the_note_under_a_command() {
+    let cases = vectors(fixture!("sandbox-escape-v1/partly-read.json"));
+    let served = cases["desktop-get"]["reply"]["result"].clone();
+    let note = |record: &Value| card(record).map(|card| card.sandbox_escape.unwrap().note);
+    assert_eq!(
+        note(&served).unwrap().as_deref(),
+        served["commandNote"].as_str()
+    );
+    assert!(card(&served).unwrap().sandbox_escape.unwrap().faithful());
+    assert_eq!(note(&desktop()).unwrap(), None);
+    let too_long = "a".repeat(LONGEST_NOTE + 1);
+    for wrong in [
+        json!(null),
+        json!(7),
+        json!(" "),
+        json!("Two\nlines"),
+        json!(too_long),
+    ] {
+        let mut record = served.clone();
+        record["commandNote"] = wrong.clone();
+        assert!(note(&record).is_err(), "{wrong}");
+    }
+}
+
 #[test]
 fn sandbox_escape_reads_both_fixture_books() {
     let refusals = [
@@ -191,19 +219,19 @@ fn sandbox_escape_takes_a_windows_computers_paths_as_they_are() {
 /// that computer and one paired with it get them.
 #[test]
 fn a_windows_computers_cards_read_and_name_their_paths_whole() {
-    let command = vectors(fixture!("windows-paths-v1.1/sandbox-escape.json"));
+    let command = vectors(fixture!("windows-paths-v1.2-pretag/sandbox-escape.json"));
     for (file, path) in [
         (command.clone(), None),
         (
-            vectors(fixture!("windows-paths-v1.1/tool-read.json")),
+            vectors(fixture!("windows-paths-v1.2-pretag/tool-read.json")),
             Some("C:\\"),
         ),
         (
-            vectors(fixture!("windows-paths-v1.1/tool-write.json")),
+            vectors(fixture!("windows-paths-v1.2-pretag/tool-write.json")),
             Some("\\\\server\\share\\folder\\a.txt"),
         ),
         (
-            vectors(fixture!("windows-paths-v1.1/tool-exec.json")),
+            vectors(fixture!("windows-paths-v1.2-pretag/tool-exec.json")),
             Some("C:\\"),
         ),
     ] {
@@ -215,12 +243,15 @@ fn a_windows_computers_cards_read_and_name_their_paths_whole() {
         }
     }
     // A permission for a whole folder says so in words, not as a pattern.
-    let folders = vectors(fixture!("windows-paths-v1.1/covered-folders.json"));
+    let folders = vectors(fixture!("windows-paths-v1.2-pretag/covered-folders.json"));
     for file in folders.as_object().unwrap().values() {
         let read = card(&file["get"]["reply"]["result"]).unwrap();
         let mut facts = read.facts.iter();
         assert!(facts.any(|(label, value)| label == "Covers" && value.starts_with("C:\\")));
     }
+    // Its button names the folder, in the words served with the choice.
+    let folder = card(&folders["folder"]["get"]["reply"]["result"]).unwrap();
+    assert!(format!("{folder:?}").contains("Always allow changes in garden"));
     let read = card(&command["local_desktop"]["get"]["reply"]["result"]).unwrap();
     let ask = AnswerRequest::command(
         &read,

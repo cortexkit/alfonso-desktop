@@ -1,12 +1,14 @@
 # A second computer uses the account's backups
 
 Backup and Restore's (engram's) recorded sample set for a computer that joins
-the backups its account already has, copied byte for byte from the
-`engram-backup-join-v1.6` tag of `cortexkit/engram`, commit
-`78e467b0`, folder
+the backups its account already has, copied byte for byte from
+`cortexkit/engram`, commit `d6262b3c296ec9a00e8fa183073bb075b7145668`,
+on 26 December 2026 before its tag, folder
 `engram-module/contract-samples/engram-backup-join-v1/`, with the producer's own
 `README.md`. The producer publishes no checksums with it, so `SHA256SUMS` is this
-repository's own, made from that copy.
+repository's own, made from that copy. Only `way-back.json` changed since
+the `engram-backup-join-v1.6` tag at `78e467b0`: it adds the overview of a
+removed computer whose backup still waits for upload.
 
 v1.6 adds the three overviews of a join that waits for the computer's proxy to
 `app.json` and changes nothing else. v1.5 added `asked-too-often.json`. v1.4

@@ -8,7 +8,7 @@ use super::*;
 use crate::chat::items::CallCard;
 use crate::chat::scenes::call_card::{ASKED, long_call, setup, short_call};
 use crate::holder::pane_key;
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{chat_area, click, rect_of, settle, window_of};
 use crate::state::FIRST;
 
 const PANE: u64 = 2;
@@ -75,7 +75,10 @@ fn the_keyboard_alone_reaches_the_card_reads_the_page_and_comes_back() {
         press(&mut rt, open_with);
         assert!(is_open(&rt));
         assert_eq!(focused(&rt).as_deref(), Some(crate::dialog::SURFACE));
-        assert!(shows(&rt, START_MISSING), "it opens at the top");
+        assert!(
+            shows(&rt, &start_missing(sentences::Language::English)),
+            "it opens at the top"
+        );
 
         let first = line_key(0);
         let start = top(&rt, &first).expect("the first bubble");
@@ -138,7 +141,7 @@ fn a_passed_on_row_closes_the_page_and_goes_to_its_message() {
         assert!(!is_open(&rt));
         settle(&mut rt, 3);
         let message = rect_of(&rt, "user-asked:handOff").expect("the message is built");
-        let view = rect_of(&rt, "chat-2").unwrap();
+        let view = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
         assert!(
             message[1] >= view[1] - 1. && message[1] < view[1] + view[3],
             "{message:?} is out of sight in {view:?}"

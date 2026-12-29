@@ -3,7 +3,7 @@
 //! editor before and after the newer version is taken.
 
 use alfonso_core::panes::persona_authoring::ComputerId;
-use alfonso_core::panes::persona_editor::{Entry, Origin, Start};
+use alfonso_core::panes::persona_editor::{Entry, Origin, Start, Tab};
 
 use super::opened_over;
 use crate::dialog::{Dialog, persona_save};
@@ -49,7 +49,8 @@ fn editor(s: &mut App, title: &str) {
         origin: Origin::Catalog,
     };
     let window = s.windows.first_id();
-    let opened = opened_over(s, window, entry, Some(COMPUTER.into()), String::new());
+    let opened =
+        opened_over(s, window, entry, Some(COMPUTER.into()), String::new()).on(Tab::Advanced);
     let token = opened.token();
     s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
     persona_save::source::land_scene(s, window, token, list(MAJOR), kept(MAJOR));

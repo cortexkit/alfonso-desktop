@@ -226,9 +226,16 @@ fn a_stop_refused_as_too_late_shows_the_sentence_and_reads_the_move_again() {
 #[test]
 fn try_again_is_offered_only_while_stopping_is_stuck() {
     let stuck = following(sample("status-abort-stuck"));
-    let Shown::Stuck { first, second, .. } = shown(&stuck, None) else {
+    let Shown::Stuck {
+        first,
+        second,
+        there,
+        ..
+    } = shown(&stuck, None)
+    else {
         panic!("stuck")
     };
+    assert_eq!(there, None, "the button stands there");
     assert_eq!(
         first,
         "Stopping the move is stuck, so Clio stays paused on this computer."
@@ -689,6 +696,31 @@ fn a_move_that_waits_for_a_computer_that_isnt_connected_says_so_at_once() {
         shown(&follow, Some(&place)),
         "the computer holds it already"
     );
+}
+
+/// The other computer's own reason is said here, and a reason this app
+/// doesn't know is never told as a computer that can't be reached.
+#[test]
+fn a_move_held_on_the_other_computer_says_that_computers_reason() {
+    let note = |code: &str, module: Option<&str>| {
+        let mut record = sample("status-published");
+        record.hold = Some(Hold {
+            code: code.into(),
+            module_id: module.map(Into::into),
+        });
+        match shown(&following(record), None) {
+            Shown::Moving { steps, .. } => steps[2].note.clone().unwrap(),
+            other => panic!("not moving: {other:?}"),
+        }
+    };
+    for module in [None, Some("entorhinal")] {
+        assert_eq!(
+            note("receiver_disk_full", module),
+            "Computer B doesn’t have enough free disk space. The move goes on once there is room."
+        );
+    }
+    assert_eq!(note("door_unavailable", None), "Can’t reach it");
+    assert_eq!(note("a_later_reason", None), WAITING);
 }
 
 #[test]

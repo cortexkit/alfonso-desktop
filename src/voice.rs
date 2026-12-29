@@ -16,7 +16,7 @@ use alfonso_core::gate::Operation;
 use alfonso_core::voice::engine::{self, Audio, Offer, Recognizer, Routed};
 use alfonso_core::voice::{self, Done, End, Outcome, Phase, Session};
 use alfonso_core::wire::conn::CancelWrite;
-use alfonso_core::wire::voice::Pack;
+use alfonso_core::wire::voice::{Availability, Pack};
 use rune::{Key, KeyEvent, Tx};
 
 use crate::shown::{Shown, ShownBy};
@@ -175,13 +175,30 @@ pub(crate) struct Held {
     cancel: Option<Arc<CancelWrite>>,
 }
 
+impl Held {
+    fn unfinished(&self) -> bool {
+        match &self.session.phase {
+            Phase::Checking => false,
+            Phase::Ended(end) => end.keeps_recording(),
+            Phase::Recording | Phase::Stopped | Phase::Transcribing => true,
+        }
+    }
+}
+
 /// What background work hands the window: the system's answers, routing's
 /// and the engines', and Voice & Media's word lists.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Arrival {
+    Preview {
+        recording: u64,
+        audio: Audio,
+        bias: bool,
+        result: Availability,
+    },
     Microphone {
         recording: u64,
         granted: bool,
+        preview: Option<(Audio, bool)>,
     },
     Transcribed {
         recording: u64,
@@ -245,9 +262,16 @@ impl Voice {
     /// Whether any box holds a recording whose text isn't in it yet. One
     /// that ended without text counts while it can still be tried again.
     pub(crate) fn unfinished(&self) -> bool {
-        self.held.values().any(|held| match held.session.phase {
-            Phase::Ended(end) => end.keeps_recording(),
-            Phase::Recording | Phase::Stopped | Phase::Transcribing => true,
+        self.held.values().any(Held::unfinished)
+    }
+
+    /// Whether such a recording is in a box that only window `window` has.
+    /// One for a Fonso, a room or a question goes on in another window.
+    pub(crate) fn unfinished_only_in(&self, window: WindowId) -> bool {
+        self.held.iter().any(|(at, held)| {
+            matches!(at, VoiceBox::Note { window: own, .. } | VoiceBox::Quick { window: own, .. }
+                if *own == window)
+                && held.unfinished()
         })
     }
 
@@ -368,9 +392,8 @@ pub(crate) fn start_chord(ev: &KeyEvent) -> bool {
         && matches!(ev.key, Key::Command('m' | 'M'))
 }
 
-/// The microphone, or its chord, in the box at `spot`: records, or says at
-/// once why it can't. A look-only window records nothing, and a second
-/// recording waits for the first to end.
+/// A microphone press can start recording only once this computer has a
+/// recognizer or Routing confirms a match. A look-only window records nothing.
 pub(crate) fn press(s: &mut App, spot: &Spot, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
     if s.windows.get(window).gate.looks_only()
@@ -383,22 +406,56 @@ pub(crate) fn press(s: &mut App, spot: &Spot, tx: &mut Tx) -> bool {
     if !engine::offered(&offer) {
         return false;
     }
-    let session = match engine::before_recording(&offer) {
-        Some(end) => Session::refused(end),
-        None => Session::recording(),
+    // The optimistic icon at startup is not proof of a recognizer.
+    let ready = s
+        .voice
+        .here
+        .or(s.voice.told)
+        .is_some_and(|here| here.recognizer == Recognizer::Ready);
+    let session = if ready {
+        Session::recording()
+    } else if let Some(end) = engine::before_recording(&offer) {
+        Session::refused(end)
+    } else if preview_inputs(s, spot).is_some() {
+        Session::checking()
+    } else {
+        Session::refused(End::CheckFailed)
     };
     let recording = session.phase == Phase::Recording;
+    let checking = session.phase == Phase::Checking;
     s.voice.show(spot.clone(), window, session);
     let number = s.voice.next;
     if recording {
-        match microphone_access(s) {
-            Access::Granted => start_recording(s, &spot.at),
-            Access::Refused => end(s, &spot.at, End::MicrophoneOff),
-            Access::Undecided => ask_microphone(s, number),
-        }
+        request_microphone(s, &spot.at, number, None);
+    } else if checking
+        && s.voice.here.is_none()
+        && let Some((audio, bias)) = preview_inputs(s, spot)
+    {
+        crate::source::voice::preview(
+            Shown::peek(&s.live).as_ref(),
+            number,
+            audio,
+            bias,
+            s.voice.arrivals.clone(),
+        );
     }
     focus_strip(s, &spot.at, tx);
     true
+}
+
+fn preview_inputs(s: &App, spot: &Spot) -> Option<(Audio, bool)> {
+    match s.voice.packs.get(spot.alfonso.as_ref()?)? {
+        PackRead::Read(pack) => Some((pack.audio, !pack.terms.is_empty())),
+        _ => None,
+    }
+}
+
+fn request_microphone(s: &mut App, at: &VoiceBox, number: u64, preview: Option<(Audio, bool)>) {
+    match microphone_access(s) {
+        Access::Granted => start_recording(s, at),
+        Access::Refused => end(s, at, End::MicrophoneOff),
+        Access::Undecided => ask_microphone(s, number, preview),
+    }
 }
 
 /// Whether the system lets the app record. Only macOS asks the person
@@ -432,14 +489,18 @@ fn microphone_access(s: &App) -> Access {
     }
 }
 
-fn ask_microphone(s: &App, recording: u64) {
+fn ask_microphone(s: &App, recording: u64, preview: Option<(Audio, bool)>) {
     let arrivals = s.voice.arrivals.clone();
     let wake = s.poll_waker();
     let answer = move |granted: bool| {
         arrivals
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Arrival::Microphone { recording, granted });
+            .push(Arrival::Microphone {
+                recording,
+                granted,
+                preview,
+            });
         if let Some(wake) = wake {
             wake();
         }
@@ -474,7 +535,7 @@ fn focus_strip(s: &App, at: &VoiceBox, tx: &mut Tx) {
     let Some(held) = s.voice.held.get(at) else {
         return;
     };
-    let controls = voice::controls(held.session.phase, s.voice.system());
+    let controls = voice::controls(&held.session.phase, s.voice.system());
     if let Some(last) = controls.last() {
         crate::ui::focus_when_shown(tx, held.spot.control(*last));
     }
@@ -512,9 +573,25 @@ pub(crate) fn control(s: &mut App, at: &VoiceBox, control: voice::Control, tx: &
         held.recording,
         held.spot.field.clone(),
         held.spot.control(control),
-        held.session.phase,
+        &held.session.phase,
     );
     match control {
+        voice::Control::CheckAgain
+            if matches!(phase, Phase::Ended(End::NoMatch | End::CheckFailed)) =>
+        {
+            if tx.key_repeat() || s.voice.recorder.is_some() {
+                return;
+            }
+            let spot = held.spot.clone();
+            discard(s, at);
+            if !press(s, &spot, tx) {
+                focus_field(field, tx);
+            }
+        }
+        voice::Control::SpeechSetup if *phase == Phase::Ended(End::NoMatch) => {
+            crate::dialog::speech_model::open(s, &button, tx);
+        }
+        voice::Control::CheckAgain | voice::Control::SpeechSetup => {}
         voice::Control::Done => done(s, at, &button, tx),
         voice::Control::Cancel | voice::Control::Discard => {
             discard(s, at);
@@ -533,7 +610,7 @@ pub(crate) fn control(s: &mut App, at: &VoiceBox, control: voice::Control, tx: &
         }
         voice::Control::OpenSettings => {
             if let Phase::Ended(end) = phase {
-                open_settings(end);
+                open_settings(end.clone());
             }
         }
     }
@@ -556,7 +633,7 @@ pub(crate) fn strip_key(s: &mut App, at: &VoiceBox, ev: &KeyEvent, tx: &mut Tx) 
         Key::Escape => voice::StripKey::Escape,
         _ => return false,
     };
-    let Some(pressed) = voice::key(held.session.phase, key) else {
+    let Some(pressed) = voice::key(&held.session.phase, key) else {
         return false;
     };
     // A held key acts once.
@@ -665,7 +742,6 @@ fn transcribe(s: &mut App, at: &VoiceBox) {
             .wav
             .clone()
             .unwrap_or_else(|| voice::wav(&[], voice::SAMPLE_RATE).into()),
-        length: held.session.heard,
         agent: held.spot.alfonso.clone(),
         pack,
         recognizer: here.recognizer,
@@ -747,17 +823,87 @@ pub(crate) fn ask_system(s: &mut App) {
     let _ = asks;
 }
 
+/// A routing reply and the system permission can each come after the person
+/// left the box. Neither can start recording for a different composer.
+fn still_selected(s: &App, held: &Held, tx: &Tx, preview: Option<(Audio, bool)>) -> bool {
+    let window = s.windows.get(tx.window_key());
+    waited_for(s, &held.spot.at, tx)
+        && *window.window_active
+        && tx.window_visible()
+        && !window.gate.looks_only()
+        && s.voice.recorder.is_none()
+        && match preview {
+            Some(inputs) => preview_inputs(s, &held.spot) == Some(inputs),
+            None => s
+                .voice
+                .here
+                .or(s.voice.told)
+                .is_some_and(|here| here.recognizer == Recognizer::Ready),
+        }
+}
+
 fn apply(s: &mut App, arrival: Arrival, tx: &mut Tx) -> bool {
     match arrival {
-        Arrival::Microphone { recording, granted } => {
+        Arrival::Preview {
+            recording,
+            audio,
+            bias,
+            result,
+        } => {
             let Some(at) = box_of(s, recording) else {
                 return false;
             };
-            if granted {
-                start_recording(s, &at);
-            } else {
+            let Some(held) = s
+                .voice
+                .held
+                .get(&at)
+                .filter(|held| held.session.phase == Phase::Checking)
+            else {
+                return false;
+            };
+            let current = still_selected(s, held, tx, Some((audio, bias)));
+            match result {
+                Availability::Ready if current => {
+                    s.voice.held.get_mut(&at).unwrap().session = Session::recording();
+                    request_microphone(s, &at, recording, Some((audio, bias)));
+                }
+                Availability::NoMatch if current => end(s, &at, End::NoMatch),
+                _ => end(s, &at, End::CheckFailed),
+            }
+            focus_strip_here(s, &at, tx);
+            true
+        }
+        Arrival::Microphone {
+            recording,
+            granted,
+            preview,
+        } => {
+            let Some(at) = box_of(s, recording) else {
+                return false;
+            };
+            let Some(held) = s
+                .voice
+                .held
+                .get(&at)
+                .filter(|held| held.session.phase == Phase::Recording)
+            else {
+                return false;
+            };
+            if !granted {
                 end(s, &at, End::MicrophoneOff);
                 focus_strip_here(s, &at, tx);
+            } else if still_selected(s, held, tx, preview) {
+                start_recording(s, &at);
+            } else if s
+                .voice
+                .recorder
+                .as_ref()
+                .is_none_or(|(current, _)| current != &at)
+            {
+                end(s, &at, End::CheckFailed);
+                focus_strip_here(s, &at, tx);
+            } else {
+                return false;
             }
             true
         }

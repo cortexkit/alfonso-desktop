@@ -382,6 +382,8 @@ struct Row {
 struct Attempt {
     id: u64,
     stage: Stage,
+    decision: Option<Decision>,
+    spoke_wait: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -872,6 +874,22 @@ fn route_conn(
 }
 
 impl Driver {
+    /// Whether this app's answer to the card `id` was sent and nothing is known
+    /// of it yet. A card that leaves its list meanwhile most likely left because
+    /// of that very answer.
+    pub(crate) fn answer_under_way(&self, id: &str) -> bool {
+        self.recovering.keys().any(|slot| slot.1 == id)
+    }
+
+    /// Whether the reply to this app's answer to the card `id` can still come. Not
+    /// once it was lost: a read of the card then says what became of it.
+    pub(crate) fn reply_is_due(&self, id: &str) -> bool {
+        self.recovering.keys().any(|slot| {
+            let phase = self.rules.slot_phase(&slot.0, &slot.1);
+            slot.1 == id && matches!(phase, Some(SlotPhase::Reserved | SlotPhase::Outstanding))
+        })
+    }
+
     /// A list that proves a card went out, which changes what its footer says.
     pub(super) fn read_started(&mut self) {
         self.due = true;
@@ -946,8 +964,11 @@ impl Driver {
             s.wake_for_poll();
         }
         for window in answered {
-            if let Some(id) = s.windows.numbered_id(window) {
-                s.close_dialog(id);
+            if let Some(window) = s.windows.numbered_id(window)
+                && let Some(crate::dialog::Dialog::Ask(opened)) = &*s.windows.get(window).dialog
+            {
+                let id = opened.id.clone();
+                crate::panes::ask_dialog::answered_close(s, window, &id);
             }
         }
         Shown::version(&s.data.approval_keys.cells.grant) != before
@@ -980,6 +1001,7 @@ fn read_here_again(s: &mut App) {
 /// rows and what each draws, and sets the timer. Returns the windows whose
 /// review this computer answered, whose dialogs close.
 fn work(s: &mut App, now: i64) -> Vec<u64> {
+    use crate::source::screen_reader::feedback;
     let zone = s.zone();
     let clock = s.app_clock_reader();
     let Some(live) = Shown::peek(&s.live).as_ref() else {
@@ -1052,6 +1074,8 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
     driver.rules.recheck(&current);
     let mut accepted = Vec::new();
     let mut answered = Vec::new();
+    let mut left_first = Vec::new();
+    let mut speech = Vec::new();
     let mut queue: std::collections::VecDeque<Staged> = std::mem::take(&mut driver.staged).into();
     while let Some(staged) = queue.pop_front() {
         // The list outlives the review. An accepted answer can reach us
@@ -1063,6 +1087,13 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             answered.push(id.to_owned());
             true
         } else {
+            // Approvals tells its lists before it replies, so the card can be
+            // gone from here by the time its own answer is taken.
+            if let Completion::Answered(AnswerOutcome::Accepted, filing) = &staged.completion
+                && !current.approvals.cards.contains_key(filing.id())
+            {
+                left_first.push(filing.id().to_owned());
+            }
             false
         };
         let Some((&window, held)) = driver
@@ -1084,8 +1115,15 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                         held.attempt = Some(Attempt {
                             id: attempt.id,
                             stage: Stage::Sent,
+                            decision: attempt.decision,
+                            spoke_wait: false,
                         });
-                        recover::follow(&mut driver.recovering, &held.found, attempt.id);
+                        recover::follow(
+                            &mut driver.recovering,
+                            &held.found,
+                            attempt.id,
+                            attempt.decision,
+                        );
                         let sent = send(
                             live,
                             &mut driver.rules,
@@ -1146,23 +1184,50 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                 held.note.get_or_insert(Note::NotSent);
             }
             (Completion::Answered(AnswerOutcome::Accepted, _), _) => {
+                if let Some(decision) = attempt.decision {
+                    speech.push((
+                        window,
+                        match decision {
+                            Decision::Allow => feedback::GRANTED,
+                            Decision::Decline => feedback::DECLINED,
+                        }
+                        .to_owned(),
+                    ));
+                }
                 if confirmed {
                     accepted.push(window);
                 }
             }
-            (Completion::Answered(AnswerOutcome::NotSent, _), _) => held.note = Some(Note::NotSent),
-            (Completion::Answered(AnswerOutcome::Refused, _), _) => held.note = Some(Note::Refused),
+            (Completion::Answered(AnswerOutcome::NotSent, _), _) => {
+                held.note = Some(Note::NotSent);
+                speech.push((window, feedback::answer_refused(Status::NotSent.words())));
+            }
+            (Completion::Answered(AnswerOutcome::Refused, _), _) => {
+                held.note = Some(Note::Refused);
+                speech.push((window, feedback::answer_refused("")));
+            }
             (Completion::Answered(AnswerOutcome::VaultRefused(why), _), _) => {
                 held.note = Some(Note::VaultRefused(why));
+                speech.push((window, feedback::answer_refused(why)));
             }
             (Completion::Answered(AnswerOutcome::VaultHeld, _), _) => {
                 held.note = Some(Note::VaultHeld);
             }
             // The card's slot says what became of an answer that may have
             // arrived.
-            (Completion::Answered(AnswerOutcome::Unknown, _) | Completion::Dropped, _) => {}
+            (Completion::Answered(AnswerOutcome::Unknown, _), _) => {
+                speech.push((window, feedback::ANSWER_UNKNOWN.to_owned()));
+            }
+            (Completion::Dropped, _) => {}
             // A signature only ever comes for an attempt still signing.
             (Completion::Signed(_), Stage::Reading | Stage::Sent) => {}
+        }
+    }
+    for (number, window) in s.windows.numbered() {
+        let shows = matches!(&*window.dialog, Some(crate::dialog::Dialog::Ask(opened))
+            if !opened.read_only() && left_first.contains(&opened.id));
+        if shows && !accepted.contains(&number) {
+            accepted.push(number);
         }
     }
     for window in &accepted {
@@ -1195,6 +1260,13 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         .as_ref()
         .is_some_and(|ticket| keys.registration.local_read_out(ticket));
     for (&window, held) in &mut driver.held {
+        if let Some(attempt) = &mut held.attempt
+            && attempt.stage == Stage::Sent
+            && !attempt.spoke_wait
+        {
+            attempt.spoke_wait = true;
+            speech.push((window, feedback::ANSWER_WAITING.to_owned()));
+        }
         held.refresh(&mut driver.rules, &current, window);
         // An answer from before the start may stand for this card, which only
         // the registered key can tell. While that is being read, neither
@@ -1318,6 +1390,11 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                 .as_ref()
                 .is_some_and(|timer| timer.holds(at, now)) => {}
         Some(at) => driver.timer = Some(Timer::start(live, at, now)),
+    }
+    for (number, words) in speech {
+        if let Some(window) = s.windows.numbered_id(number) {
+            feedback::queue(s, window, words);
+        }
     }
     accepted
 }
@@ -1933,6 +2010,8 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
                 held.attempt = Some(Attempt {
                     id: attempt,
                     stage: Stage::Reading,
+                    decision: Some(row.decision),
+                    spoke_wait: false,
                 });
                 return;
             }
@@ -1940,6 +2019,8 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
             held.attempt = Some(Attempt {
                 id: attempt,
                 stage: Stage::Signing,
+                decision: Some(row.decision),
+                spoke_wait: false,
             });
             return;
         }
@@ -1955,10 +2036,17 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
     held.attempt = Some(Attempt {
         id: attempt,
         stage: Stage::Sent,
+        decision: Some(row.decision),
+        spoke_wait: false,
     });
     held.note = None;
     held.clear_rows();
-    recover::follow(&mut driver.recovering, &held.found, attempt);
+    recover::follow(
+        &mut driver.recovering,
+        &held.found,
+        attempt,
+        Some(row.decision),
+    );
     if let Some(completion) = send(
         live,
         &mut driver.rules,

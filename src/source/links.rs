@@ -74,6 +74,11 @@ impl Links {
     /// The one lookup of a paired computer's link: `Bindings::resolve` asks
     /// it for the link to the computer [`Self::holder`] named.
     pub(crate) fn link_for(&self, fingerprint: &str) -> LinkAnswer {
+        if self.account.ended.contains_key(fingerprint) {
+            // NoLink would bind the chat to this computer. Keep waiting on
+            // the named owner without a connection until the person pairs it.
+            return LinkAnswer::NotYet;
+        }
         if let Some(stand_in) = &self.stand_in {
             return match stand_in.links.get(fingerprint) {
                 Some(Some(link)) => LinkAnswer::Ready(link.clone()),
@@ -82,6 +87,13 @@ impl Links {
             };
         }
         self.account.link_for(fingerprint)
+    }
+
+    pub(crate) fn ended_on(&self, machine: &str, fingerprint: Option<&str>) -> Option<&str> {
+        self.account.ended.iter().find_map(|(id, ended)| {
+            (ended.machine.as_deref() == Some(machine) || fingerprint == Some(id.as_str()))
+                .then_some(id.as_str())
+        })
     }
 
     /// The Computers pane only names computers with a ready read link, not
@@ -95,7 +107,11 @@ impl Links {
                 .map(|(id, _)| id.clone())
                 .collect();
         }
-        self.account.held().into_iter().collect()
+        self.account
+            .held()
+            .into_iter()
+            .filter(|id| !self.account.ended.contains_key(id))
+            .collect()
     }
 
     /// The computers this one is paired with, by fingerprint, whether or not
@@ -146,7 +162,7 @@ impl Links {
     /// computer as a fingerprint and the box id of the daemon on it, and
     /// `links` gives each computer's link, or `None` for a link that has not
     /// answered yet. A computer missing from `links` has no link.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stand_in(
         &mut self,
         paired: &[(&str, &str)],
@@ -160,7 +176,7 @@ impl Links {
     }
 
     /// As [`Self::stand_in`], for paired entries that may have no box id.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stand_in_entries(
         &mut self,
         paired: &[(&str, Option<&str>)],
@@ -210,7 +226,7 @@ impl Links {
 pub(crate) mod account {
     use std::collections::{BTreeSet, HashMap};
 
-    use alfonso_fed::RuntimeState;
+    use alfonso_fed::{PairingLoss, RuntimeState};
 
     use super::*;
 
@@ -247,21 +263,36 @@ pub(crate) mod account {
         pub(crate) conn: Arc<dyn PairedLink>,
     }
 
-    /// Whether two values of the account's link are one live link.
+    /// The identity of an account link, and whether it has stopped for good.
     pub(crate) trait SameLink {
         fn same(&self, other: &Self) -> bool;
+
+        fn pairing_loss(&self) -> Option<PairingLoss> {
+            None
+        }
     }
 
     impl SameLink for alfonso_fed::Link {
         fn same(&self, other: &Self) -> bool {
             alfonso_fed::Link::same(self, other)
         }
+
+        fn pairing_loss(&self) -> Option<PairingLoss> {
+            *self.pairing_ended().borrow()
+        }
+    }
+
+    pub(crate) struct Ended {
+        pub(super) machine: Option<String>,
+        loss: PairingLoss,
     }
 
     pub(crate) struct Account<L = alfonso_fed::Link> {
         pub(crate) joined: Joined,
         pub(crate) paired: Vec<alfonso_fed::PairedComputer>,
         made: HashMap<String, Made<L>>,
+        /// A lost pairing still identifies the owner of its saved chats.
+        pub(crate) ended: HashMap<String, Ended>,
         /// Raised on every change of state, paired computers or links.
         pub(crate) revision: u64,
         /// The paired computers, by fingerprint, whose link the account was
@@ -269,8 +300,7 @@ pub(crate) mod account {
         /// ([`Self::take_lost`]). It names each computer once however often
         /// its link went, and it is emptied by each poll that takes it.
         /// The account-wide `revision` can't say which computer changed, and
-        /// a computer whose link went and came back between two polls may
-        /// end the poll with the very same link.
+        /// the final inventory can be the same as before the loss.
         lost: BTreeSet<String>,
     }
 
@@ -280,6 +310,7 @@ pub(crate) mod account {
                 joined: Joined::default(),
                 paired: Vec::new(),
                 made: HashMap::new(),
+                ended: HashMap::new(),
                 revision: 0,
                 lost: BTreeSet::new(),
             }
@@ -300,16 +331,92 @@ pub(crate) mod account {
         }
     }
 
+    impl Account<alfonso_fed::Link> {
+        pub(crate) fn no_longer_paired(&mut self, fingerprint: String, machine: Option<String>) {
+            let loss = self
+                .made
+                .get(&fingerprint)
+                .map_or(PairingLoss::LeftLocalList, |made| {
+                    made.link.no_longer_paired()
+                });
+            if loss == PairingLoss::LeftLocalList {
+                self.made.remove(&fingerprint);
+            }
+            self.end_pairing(fingerprint, loss, machine);
+        }
+
+        pub(crate) fn observe_ended(&mut self) {
+            let ended: Vec<_> = self
+                .made
+                .iter()
+                .filter_map(|(id, made)| {
+                    let loss = made.link.pairing_loss()?;
+                    (!self.ended.contains_key(id)).then(|| (id.clone(), loss))
+                })
+                .collect();
+            for (id, loss) in ended {
+                self.end_pairing(id, loss, None);
+            }
+        }
+    }
+
     impl<L: SameLink> Account<L> {
+        pub(crate) fn end_pairing(
+            &mut self,
+            fingerprint: String,
+            loss: PairingLoss,
+            machine: Option<String>,
+        ) {
+            if self.ended.get(&fingerprint).is_some_and(|ended| {
+                ended.loss == loss || ended.loss == PairingLoss::RemovedByComputer
+            }) {
+                return;
+            }
+            let machine = machine.or_else(|| {
+                self.paired
+                    .iter()
+                    .find(|peer| peer.fingerprint == fingerprint)
+                    .and_then(|peer| peer.box_id.clone())
+            });
+            self.ended
+                .insert(fingerprint.clone(), Ended { machine, loss });
+            self.lost.insert(fingerprint);
+            self.revision += 1;
+        }
+
+        /// A later inventory can restore a local pin. Keep the loss recorded
+        /// even if both inventories arrive in the same poll.
+        pub(crate) fn restore_listed(&mut self, paired: &[alfonso_fed::PairedComputer]) {
+            let before = self.ended.len();
+            self.ended.retain(|id, ended| {
+                ended.loss == PairingLoss::RemovedByComputer
+                    || !paired.iter().any(|peer| &peer.fingerprint == id)
+            });
+            if self.ended.len() != before {
+                self.revision += 1;
+            }
+        }
+
         pub(crate) fn holder(&self, place: Option<&Place>) -> Option<String> {
             let paired = self.paired.iter().map(|computer| PairedComputer {
                 fingerprint: &computer.fingerprint,
                 box_id: computer.box_id.as_deref(),
             });
-            holder_fingerprint(place, paired).map(str::to_owned)
+            let ended = self
+                .ended
+                .iter()
+                .filter(|(id, _)| !self.paired.iter().any(|peer| &peer.fingerprint == *id))
+                .map(|(fingerprint, ended)| PairedComputer {
+                    fingerprint,
+                    box_id: ended.machine.as_deref(),
+                });
+            holder_fingerprint(place, paired.chain(ended)).map(str::to_owned)
         }
 
         pub(crate) fn link_for(&self, fingerprint: &str) -> LinkAnswer {
+            if self.ended.contains_key(fingerprint) {
+                return LinkAnswer::NotYet;
+            }
             match self.joined {
                 Joined::No => LinkAnswer::NoLink,
                 Joined::NotYet => LinkAnswer::NotYet,
@@ -338,6 +445,19 @@ pub(crate) mod account {
                 .collect()
         }
 
+        /// Do these pairings name a different set of machines from the ones held?
+        pub(crate) fn machine_map_changed(&self, paired: &[alfonso_fed::PairedComputer]) -> bool {
+            fn machine_ids(paired: &[alfonso_fed::PairedComputer]) -> BTreeSet<(&str, &str)> {
+                paired
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((entry.fingerprint.as_str(), entry.box_id.as_deref()?))
+                    })
+                    .collect()
+            }
+            self.paired != paired && machine_ids(&self.paired) != machine_ids(paired)
+        }
+
         /// Takes the account's new state. Leaving the account ends every
         /// link, so none is kept past it.
         pub(crate) fn set_state(
@@ -360,6 +480,9 @@ pub(crate) mod account {
             });
             self.joined = joined;
             self.paired = paired;
+            if joined != Joined::Yes {
+                self.ended.clear();
+            }
         }
 
         /// Takes a link the account gave for `fingerprint`. The same live
@@ -383,6 +506,16 @@ pub(crate) mod account {
             {
                 return;
             }
+            match link.pairing_loss() {
+                // This reply may have been queued before a pin was restored.
+                Some(PairingLoss::LeftLocalList) => return,
+                Some(loss @ PairingLoss::RemovedByComputer) => {
+                    self.end_pairing(fingerprint.clone(), loss, None);
+                }
+                None => {
+                    self.ended.remove(&fingerprint);
+                }
+            }
             let conn = conn(&link);
             if self.made.contains_key(&fingerprint) {
                 // The link it replaces is gone.
@@ -400,5 +533,35 @@ pub(crate) mod account {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+#[test]
+fn computers_an_ended_pairing_never_rebinds_the_fonso_to_this_computer() {
+    use alfonso_core::wire::bindings::{BindingState, Bindings};
+
+    let machine = "0123456789abcdef0123456789abcdef";
+    let place: Place = serde_json::from_value(serde_json::json!({
+        "agent_id": "oak", "status": "held_elsewhere", "holder_box": machine, "stale": false
+    }))
+    .unwrap();
+    let mut links = Links::default();
+    let paired = alfonso_fed::PairedComputer {
+        fingerprint: "studio".into(),
+        box_id: Some(machine.into()),
+    };
+    links.account.set_state(account::Joined::Yes, vec![paired]);
+    links.account.end_pairing(
+        "studio".into(),
+        alfonso_fed::PairingLoss::RemovedByComputer,
+        None,
+    );
+    links.account.set_state(account::Joined::Yes, vec![]);
+    let mut bindings = Bindings::default();
+    let holder = links.holder(Some(&place));
+    bindings.resolve("oak", holder.as_deref(), |id| links.link_for(id));
+    assert!(
+        matches!(bindings.binding("oak"), BindingState::Waiting { fingerprint } if fingerprint == "studio")
+    );
+}
+
+#[cfg(test)]
+tests_in! { source: mod tests; }

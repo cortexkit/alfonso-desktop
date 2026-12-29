@@ -52,10 +52,7 @@ pub(super) struct Press {
 /// another entry under the name) is released on no button. The button's
 /// own key stays the same, so the keyboard stays on it.
 pub(super) fn button(s: &App, key: String, drawn: &impl std::fmt::Debug, press: Press) -> El {
-    use std::hash::{Hash, Hasher};
-    let mut revision = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?} {drawn:?}", press.change).hash(&mut revision);
-    let held = format!("{key}-held-{:x}", revision.finish());
+    let held = held_key(&key, &(press.change, drawn));
     let label = press.change.label();
     let control = key.clone();
     row().key(held).min_w(0.).child(
@@ -69,6 +66,15 @@ pub(super) fn button(s: &App, key: String, drawn: &impl std::fmt::Debug, press: 
         )
         .key(key),
     )
+}
+
+/// The key of the parent of the button keyed `key`, which goes with what the
+/// button was `drawn` for.
+pub(super) fn held_key(key: &str, drawn: &impl std::fmt::Debug) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut revision = std::collections::hash_map::DefaultHasher::new();
+    format!("{drawn:?}").hash(&mut revision);
+    format!("{key}-held-{:x}", revision.finish())
 }
 
 /// Keeping a synced key or secret here asks first, in the app's standard

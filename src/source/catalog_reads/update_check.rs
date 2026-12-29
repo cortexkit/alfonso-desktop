@@ -26,7 +26,6 @@ pub(super) struct Driver {
     /// It stays drawn while the offers are read again, which happens with
     /// every check and every change to what is installed.
     drawn: Option<Projection>,
-    polled_at: Option<Instant>,
     /// The offers a test or a picture shows in place of the service's, as
     /// neither runs the service's check. The live check never reads or
     /// writes it.
@@ -146,16 +145,14 @@ impl Driver {
         &mut self.stand_in
     }
 
-    pub(super) fn after_poll(&mut self, now: Instant) {
-        self.polled_at = Some(now);
+    pub(super) fn after_poll(&mut self) {
         if !self.schedule.choices_current() {
             self.stale();
         }
     }
 
     pub(super) fn section(&self) -> Section {
-        self.polled_at
-            .map_or(Section::Unavailable, |now| self.schedule.section(now))
+        self.schedule.section()
     }
 }
 
@@ -190,5 +187,5 @@ impl Inventory {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

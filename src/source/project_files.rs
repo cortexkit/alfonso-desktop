@@ -35,8 +35,8 @@ use crate::source::Data;
 use crate::source::projects::paired::Destination;
 use crate::state::App;
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 /// Where one request goes.
 pub(crate) enum To {

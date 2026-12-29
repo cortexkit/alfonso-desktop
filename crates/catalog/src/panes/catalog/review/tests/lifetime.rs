@@ -181,7 +181,7 @@ fn an_update_opens_with_its_own_words() {
     assert_eq!(
         (point.label.as_str(), point.aside.as_deref()),
         (
-            "Checking this flow and its packages\u{2026}",
+            "Checking this automation and its packages\u{2026}",
             Some("Nothing has been updated.")
         )
     );
@@ -564,7 +564,7 @@ fn updating_needs_the_version_it_moves_from_to_be_the_selection() {
         );
         let now = current(&installed, 1);
         let view = dialog.view(&attempts, &now);
-        assert_eq!(view.heading, "Update this flow?", "{why}");
+        assert_eq!(view.heading, "Update this automation?", "{why}");
         assert_eq!(view.confirm.as_ref().unwrap().words, "Update to 2.0.0");
         assert_eq!(view.confirm.unwrap().enabled, allowed, "{why}");
         let drawn = dialog.drawn(&attempts, &now);

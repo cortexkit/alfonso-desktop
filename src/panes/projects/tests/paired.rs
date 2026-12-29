@@ -22,10 +22,11 @@ use super::computers::{
     listing, pairing, place, workshop_listing,
 };
 use super::*;
-use crate::screen_tests::labelled;
+use crate::screen_tests::{is_new_id, labelled};
 use crate::source::reach::fake::{Asked, Recorder};
 
 mod approval;
+mod elsewhere;
 
 const PLACEMENT: &str =
     include_str!("../../../../fixtures/paired-app-actions-v1/project-placement-v1.1.json");
@@ -531,7 +532,7 @@ fn without_browsing_a_project_without_a_folder_is_added_once_and_said_above_the_
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].method, ProjectRegister.name());
     let params = &sent[0].params;
-    assert_eq!(params["projectId"], "pj-planting-plan");
+    assert!(is_new_id(&params["projectId"], "pj-planting-plan"));
     assert_eq!(params["name"], "Planting Plan");
     assert_eq!(params["roots"], json!([]));
     assert_eq!(params["workspaceId"], "wk-studio");
@@ -642,7 +643,7 @@ fn without_setting_a_folder_a_workspace_is_still_made_without_one() {
         [ProjectRegister.name(), ProjectAssignWorkspace.name()]
     );
     let assignment = &writes(&shed)[1].params;
-    assert_eq!(assignment["workspaceId"], "wk-garden");
+    assert!(is_new_id(&assignment["workspaceId"], "wk-garden"));
     assert_eq!(assignment["workspaceName"], "Garden");
     w.until("the workspace made", |rt| {
         drawn_in(

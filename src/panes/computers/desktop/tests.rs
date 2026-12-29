@@ -51,6 +51,237 @@ fn code_panel(page: &str) -> Runtime<App> {
     rt
 }
 
+const ACCOUNT: &str = "01K00000000000000000000AA1";
+
+fn waiting_request(activate_after_ms: Option<i64>) -> RuntimeState {
+    RuntimeState::Pending(alfonso_fed::PendingApproval {
+        account_id: ACCOUNT.into(),
+        enrollment_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+        fingerprint: "ab".repeat(32),
+        code: Some("418207963551".into()),
+        activate_after_ms,
+        expires_at: None,
+        next_poll_at: None,
+    })
+}
+
+#[test]
+fn computers_waiting_card_shows_the_latest_join_date_below_the_code() {
+    let mut rt = window_of((1200., 1100.));
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        let now = 1_798_500_000_000;
+        s.clock.pin_sample_at(now);
+        s.model.now = now;
+        s.panes.computers.account = Driver::for_test(waiting_request(Some(1_798_741_020_000)));
+    });
+    let words = |day: u8| {
+        format!(
+            "If nobody answers, this app joins by itself on {day} Dec at 18:17. If you cancel, this device can ask again only after 24 hours."
+        )
+    };
+    let later = words(31);
+    wait_until(&mut rt, &later, |rt| top_of(rt, &later).is_some());
+    let code = top_of(&rt, "418 207 963 551").expect("waiting code");
+    let deadline = top_of(&rt, &later).unwrap();
+    let cancel = labelled(&rt, "Cancel the request").expect("cancel control")[1];
+    assert!(code < deadline && deadline < cancel);
+
+    rt.update(|s, _| {
+        s.panes
+            .computers
+            .account
+            .record_state(waiting_request(Some(1_798_654_620_000)))
+    });
+    let earlier = words(30);
+    wait_until(&mut rt, &earlier, |rt| top_of(rt, &earlier).is_some());
+    assert!(top_of(&rt, &later).is_none());
+}
+
+#[test]
+fn computers_waiting_card_offers_the_terminal_only_for_the_same_account() {
+    const INSTRUCTIONS: &str = "Approve this app on your phone, or on a computer in your account, by typing this code there.";
+    const COMMAND: &str = "ck account devices list";
+    let mut rt = window_of((1200., 1100.));
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        s.panes.computers.account = Driver::for_test(waiting_request(None));
+    });
+    let hint = format!(
+        "{INSTRUCTIONS} This computer is in your account too, so you can do it in a terminal here:"
+    );
+    for (account, shown) in [
+        (Some(ACCOUNT), true),
+        (Some("other-account"), false),
+        (None, false),
+    ] {
+        rt.update(|s, _| {
+            s.panes.computers.add_here = crate::source::account_login::Driver::pictured(
+                account.map(|id| Standing::In(id.into())),
+                None,
+            );
+        });
+        let instructions = if shown { &hint } else { INSTRUCTIONS };
+        wait_until(&mut rt, instructions, |rt| {
+            top_of(rt, instructions).is_some()
+        });
+        assert_eq!(top_of(&rt, COMMAND).is_some(), shown);
+        let copy = rt.elements().into_iter().find(|element| {
+            !element.exiting
+                && element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.ends_with("-copy-account-devices"))
+        });
+        if shown {
+            assert!(top_of(&rt, instructions) < top_of(&rt, COMMAND));
+            let copy = copy.expect("the command offers Copy");
+            assert!(copy.focusable);
+            assert_eq!(copy.label.as_deref(), Some("Copy command"));
+            click(&mut rt, copy.rect);
+            assert_eq!(clipboard.content().unwrap().text(), COMMAND);
+        } else {
+            assert!(copy.is_none());
+        }
+    }
+}
+
+#[test]
+fn join_cooldown_counts_down_and_reenables_try_again() {
+    const MINUTE: i64 = 60_000;
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        s.clock.pin_sample_at(s.model.now);
+        s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(s.model.now)));
+        let mut account = Driver::for_test(RuntimeState::NotJoined { reason: None });
+        account.record_join_wait(std::time::Duration::from_secs(12 * 60));
+        s.panes.computers.account = account;
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    wait_until(&mut rt, "12-minute wait", |rt| {
+        top_of(rt, "Try again in 12 minutes.").is_some()
+    });
+    let disabled = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.label.as_deref() == Some("Try again") && !element.exiting)
+        .expect("the disabled button is still named");
+    assert!(!disabled.focusable);
+    click(&mut rt, disabled.rect);
+    assert!(labelled(&rt, "GitHub").is_none());
+
+    let start = rt.state.model.now;
+    let advance = |rt: &mut Runtime<App>, time| {
+        rt.update(move |s, _| {
+            s.test_clock.as_ref().unwrap().set(time);
+            s.model.now = time;
+        });
+    };
+    advance(&mut rt, start + 11 * MINUTE);
+    wait_until(&mut rt, "1-minute wait", |rt| {
+        top_of(rt, "Try again in 1 minute.").is_some()
+    });
+    advance(&mut rt, start + 12 * MINUTE);
+    wait_until(&mut rt, "wait to end", |rt| {
+        top_of(rt, "Try again in 1 minute.").is_none()
+    });
+    assert!(
+        labelled(&rt, "GitHub").is_none(),
+        "nothing retries on its own"
+    );
+    press(&mut rt, "Try again");
+    wait_for(&mut rt, "GitHub");
+}
+
+#[test]
+fn first_hello_names_a_computer_in_the_open_window() {
+    use alfonso_core::wire::computers::{Device, DeviceEvent, Inventory};
+    use cortexkit_agent_identity::{AgentFleetIdentityReply, Presence};
+
+    use crate::{
+        shown::ShownBy,
+        source::{Live, moved_away::BIRCH},
+    };
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/agent-identity-reads-v1/fleet-identity.json"
+    ))
+    .unwrap();
+    let reply: AgentFleetIdentityReply =
+        serde_json::from_value(fixture[0]["reply"]["result"].clone()).unwrap();
+    let Presence::Present(agents) = reply.agents else {
+        panic!("a sample fleet")
+    };
+    let agent = agents[0].agent_id.clone();
+    let away = agent.clone();
+    let pairing = |box_id: Option<&str>| {
+        vec![alfonso_fed::PairedComputer {
+            fingerprint: BIRCH[1].into(),
+            box_id: box_id.map(str::to_owned),
+        }]
+    };
+
+    let mut rt = window_of((1440., 900.));
+    rt.update(move |s, _| {
+        crate::live_computers_scene(s);
+        s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(s.model.now)));
+        s.data
+            .computers
+            .apply_devices(DeviceEvent::Snapshot(Inventory {
+                name: Some("Willow".into()),
+                devices: vec![Device {
+                    fingerprint: BIRCH[1].into(),
+                    name: Some(BIRCH[2].into()),
+                    class: "computer".into(),
+                    ..Device::default()
+                }],
+                ..Inventory::default()
+            }));
+        let live = Live::for_avatar_benchmark(std::sync::Arc::new(|| {}));
+        live.queue_for_test(move |data| {
+            data.fleet.replace(agents);
+            data.scene_on_birch(&away);
+        });
+        *s.live = Some(live);
+        let mut account = Driver::for_test(RuntimeState::Joined {
+            pairing: None,
+            device_list_revision: 1,
+        });
+        account.queue_inventory_for_test(pairing(None));
+        s.panes.computers.account = account;
+    });
+    let place = |rt: &Runtime<App>| rt.state.agent(&agent).and_then(|a| a.place.clone());
+    wait_until(&mut rt, "the Fonso's place", |rt| {
+        place(rt).is_some_and(|place| place.holder_box.as_deref() == Some(BIRCH[0]))
+    });
+    assert_eq!(place(&rt).unwrap().holder_name, None);
+    let bindings = ShownBy::stamp(&rt.state.data.bindings);
+
+    let report_machine = |rt: &mut Runtime<App>| {
+        rt.update(move |s, _| {
+            s.panes
+                .computers
+                .account
+                .queue_inventory_for_test(pairing(Some(BIRCH[0])));
+        });
+        rt.frame(0.);
+    };
+    report_machine(&mut rt);
+    assert_eq!(place(&rt).unwrap().holder_name.as_deref(), Some(BIRCH[2]));
+    assert_eq!(ShownBy::stamp(&rt.state.data.bindings), bindings);
+
+    let model = ShownBy::stamp(&rt.state.model);
+    report_machine(&mut rt);
+    assert_eq!(
+        ShownBy::stamp(&rt.state.model),
+        model,
+        "an identical map does not replace the model"
+    );
+}
+
 #[test]
 fn sign_in_github_shows_the_code_without_opening_a_page() {
     let mut rt = code_panel(PAGE);

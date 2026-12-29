@@ -115,7 +115,7 @@ fn every_card_gives_the_vault_its_text_and_all_of_its_parts() {
         ("one record", Fixture::new(0, false).record(), (1, 0)),
         (
             "six records",
-            reply(fixture!("grant-card-batch-v2.3-pretag/six-records.json")),
+            reply(fixture!("grant-card-batch-v2.3/six-records.json")),
             (6, 0),
         ),
         (

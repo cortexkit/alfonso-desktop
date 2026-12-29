@@ -147,6 +147,7 @@ fn session_offer_selects_wire_parameters_but_only_actual_mode_admits_full_notice
                 PresenceWatchMode::Targeted => json!({}),
                 PresenceWatchMode::Shared => json!({"any_device":true}),
                 PresenceWatchMode::Reviews => json!({"any_device":true,"reviews":true}),
+                _ => unreachable!("legacy modes only"),
             }
         );
         assert_eq!(

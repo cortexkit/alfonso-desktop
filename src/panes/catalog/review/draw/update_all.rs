@@ -20,13 +20,14 @@ use super::super::update_all::{
     self as driver, ACT, BODY_KEY, CANCEL, Opened, UPDATE, review_key, tick_key,
 };
 use super::{
-    S4, S8, S10, S12, S16, TAB, TEXT, callout, free_line, gap, icon, icons, name_and_version,
-    part_title, plugin, point_line, sheet, stacked, under_heading, words,
+    BODY, S4, S8, S10, S12, S16, TAB, TEXT, callout, free_line, gap, name_and_version, part_title,
+    plugin, point_line, sheet, stacked, under_heading, words,
 };
 use crate::dialog::{Foot, Frame, Ground, Head, Hint, Weight, foot_action};
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size};
 use crate::ui::scale::{PACKAGE_DIALOG, PACKAGE_NARROW};
+use crate::ui::tick::{MARK, tick_box};
 
 /// The dialog over a window `window_width` points wide.
 pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
@@ -34,6 +35,19 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     let narrow = window_width < PACKAGE_NARROW;
     let id = opened.dialog.id();
     let (view, drawn) = driver::shown(s, opened);
+    let setup = view
+        .notice
+        .as_ref()
+        .filter(|_| opened.dialog.cannot_ask())
+        .and_then(|notice| {
+            use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+            let line = crate::ui::setup_offer::cannot_ask(
+                s,
+                presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""),
+                &notice.words,
+            );
+            line.button.then_some(line)
+        });
     let mut body = col()
         // The frame scrolls the whole list, which never shrinks to fit.
         .key(BODY_KEY)
@@ -43,7 +57,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
         .px(S16)
         .pb(S12)
         .gap(gap(narrow));
-    if let Some(notice) = &view.notice {
+    if let Some(notice) = view.notice.as_ref().filter(|_| setup.is_none()) {
         body = body.child(callout(s, "update-all-notice", &notice.words, ""));
     }
     if let Some(point) = &view.point {
@@ -76,7 +90,16 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     if let Some(last) = &view.last {
         body = body.child(free_line(s, last, p.ink_3).key("update-all-last"));
     }
-    let foot = foot(s, id, &view, drawn);
+    let mut foot = foot(s, id, &view, drawn);
+    if let Some(line) = setup {
+        foot.note = None;
+        foot.over = Some(crate::ui::setup_offer::element(
+            s,
+            "catalog-update-all-setup-operator-prompt",
+            &line,
+            |note| words(s, note, BODY, p.page_warning),
+        ));
+    }
     let mut head = Head::new(s, view.heading.clone());
     head.close_on_return = true;
     Frame {
@@ -164,13 +187,6 @@ fn updated(s: &App, one: &Row) -> El {
 fn asking(s: &InWindow, id: u64, one: &Asking, narrow: bool) -> El {
     let p = &s.palette;
     let package = one.row.package.clone();
-    let mark = row().size(S16, S16).center().radius(S4);
-    let mark = if one.ticked {
-        mark.fill(p.picked_mark)
-            .child(icon(&icons::CHECK, S12, p.sheet))
-    } else {
-        mark.border(1.5, p.control_rule).border_layout()
-    };
     let versions = one.row.versions();
     let line = row()
         .key(tick_key(&one.row.package))
@@ -187,7 +203,7 @@ fn asking(s: &InWindow, id: u64, one: &Asking, narrow: bool) -> El {
         .px(S12)
         .py(S8)
         .hover(p.sheet_2)
-        .child(mark.a11y_hidden())
+        .child(tick_box(p, one.ticked, true))
         .child(
             col()
                 .min_w(0.)
@@ -205,7 +221,7 @@ fn asking(s: &InWindow, id: u64, one: &Asking, narrow: bool) -> El {
     let mut changes = col()
         .w_full()
         .min_w(0.)
-        .pl(if narrow { S12 } else { S12 + S16 + S10 })
+        .pl(if narrow { S12 } else { S12 + MARK + S10 })
         .gap(gap(narrow));
     for (at, shown) in present::access_changes(&one.shown, &one.row.package)
         .iter()

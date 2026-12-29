@@ -22,6 +22,7 @@ use alfonso_core::sign_ins::cost::face::{self, Face};
 use alfonso_core::sign_ins::cost::{
     AllowanceInput, BalanceWork, Choice, DispatchEffects, DispatchOutcome, DispatchTicket,
     EditDelivery, InventorySequence, LookupTicket, OpeningToken, Owner as WindowOwner, Prepared,
+    Reread,
 };
 use alfonso_core::sign_ins::state::Effect;
 use alfonso_core::wire::catalog::charge_units;
@@ -69,6 +70,10 @@ pub(crate) enum Phase {
     /// Its save went and the vault hasn't answered: nothing can be changed,
     /// and Close leaves the save to finish.
     Saving,
+    /// The vault refused the save because the key had changed, and changed
+    /// nothing. The list is read again, and what it says of the key decides
+    /// whether the person can press Save once more.
+    Rereading,
     /// The opening is over: only Close remains.
     Ended,
     /// Its save was acknowledged, or its connection changed, while another
@@ -109,11 +114,16 @@ pub struct Opened {
     ticked: bool,
     /// What the coordinator says of the opening, as last drawn.
     pub(crate) drawn: Face,
+    /// The choice it opened on.
+    began: Choice,
     /// Save would prepare the drawn choice against the current list.
     pub(crate) ready: bool,
     pub(crate) phase: Phase,
     /// What the vault's answer, or a change to the key, came to.
     pub(crate) notice: Option<&'static str>,
+    /// The vault's own sentence about a refused save, in the place of
+    /// `notice`.
+    sentence: Option<String>,
     /// A notice the dialog's own window hasn't said aloud yet.
     announce: Option<&'static str>,
     /// How many times what the dialog shows has changed. A press acts only
@@ -129,6 +139,13 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether another choice was made and no save of it went out.
+    pub(crate) fn holds_changes(&self) -> bool {
+        self.phase == Phase::Editing && self.drawn.choice != self.began
+    }
+}
+
+impl Opened {
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
@@ -140,6 +157,11 @@ impl Opened {
 
     pub(crate) fn epoch(&self) -> Option<u64> {
         self.epoch
+    }
+
+    /// What the vault's answer, or a change to the key, came to, in words.
+    pub(crate) fn said(&self) -> Option<&str> {
+        self.sentence.as_deref().or(self.notice)
     }
 
     /// The choice the inputs make with the radio choice `pick`.
@@ -238,14 +260,23 @@ fn retire_covered(s: &mut App, window: WindowId, token: &OpeningToken) {
     let _ = cost.coordinator.close(owner, token);
 }
 
+/// Whether a window asks how a key that was just saved is paid.
+pub(super) fn asks_in_sight(s: &App) -> bool {
+    s.windows
+        .ids()
+        .into_iter()
+        .any(|window| opened(s, window).is_some_and(Opened::asks))
+}
+
 /// Whether a cost dialog is open, or its save waits for the vault's answer.
 /// Either needs the vault's list and connection to stay.
 pub(crate) fn under_way(state: &State) -> bool {
     !state.cost.editing.is_empty() || !state.cost.saving.is_empty()
 }
 
-/// Whether the cost of `key` can be changed here now: a writable, local,
-/// unsynced API key the vault lists once, with no save of it unanswered.
+/// Whether the cost of `key` can be changed here now: a writable API key of
+/// this computer the vault lists once and with one value, synced or not, with
+/// no save of it unanswered.
 /// It reads only, so the row's draw may ask it.
 pub(crate) fn can_open(state: &State, key: &str) -> bool {
     let cost = &state.cost;
@@ -328,10 +359,12 @@ fn make(
         unit,
         ticked: matches!(face.choice, Choice::PayPerUse(Some(_))),
         announce: face.withdrawn,
+        began: face.choice.clone(),
         drawn: face,
         ready,
         phase: Phase::Editing,
         notice: None,
+        sentence: None,
         revision: 0,
         save: RefCell::default(),
         company: None,
@@ -472,8 +505,10 @@ fn refresh(s: &mut App, window: WindowId) -> bool {
     let Some(opened) = opened(s, window) else {
         return false;
     };
-    if matches!(opened.phase, Phase::Ended | Phase::Closing) {
-        return false;
+    match opened.phase {
+        Phase::Ended | Phase::Closing => return false,
+        Phase::Rereading => return reread(s, window),
+        Phase::Editing | Phase::Saving => {}
     }
     let state = Shown::peek(&s.panes.sign_ins);
     let face = state
@@ -510,6 +545,68 @@ fn refresh(s: &mut App, window: WindowId) -> bool {
         Err(_) => end(opened, face::CHANGED),
     }
     opened.revision += 1;
+    true
+}
+
+/// Settles a dialog whose save the vault refused because the key had changed,
+/// once the list was read again. It says what became of the key and goes on
+/// with it as it is now, or ends. Returns whether what it shows changed.
+fn reread(s: &mut App, window: WindowId) -> bool {
+    let Some(opened) = opened(s, window) else {
+        return false;
+    };
+    let (owner, token) = (opened.owner, opened.token.clone());
+    let State { cost, vault, .. } = Shown::peek(&s.panes.sign_ins);
+    let came = cost.coordinator.reread(owner, &token);
+    let words = match came {
+        Ok(None | Some(Reread::Waiting)) => return false,
+        Ok(Some(Reread::SameCost)) => face::PRESS_AGAIN,
+        Ok(Some(Reread::OtherCost)) => face::COST_ELSEWHERE,
+        Err(_) => match cost.snapshot(vault) {
+            None => face::VERSIONS_CHANGED,
+            Some(list) if list.rows.iter().any(|row| row.id == opened.key) => face::CHANGED,
+            Some(_) => face::GONE,
+        },
+    };
+    let Ok(face) = cost.coordinator.editor_face(owner, &token) else {
+        if let Some(opened) = opened_mut(s, window) {
+            end(opened, words);
+            opened.revision += 1;
+        }
+        return true;
+    };
+    let ready = face.can_save && can_open(Shown::peek(&s.panes.sign_ins), &opened.key);
+    let Some(opened) = opened_mut(s, window) else {
+        return false;
+    };
+    let mut asks_units = false;
+    if came == Ok(Some(Reread::OtherCost)) {
+        // The question how the key is paid has an answer now. What it was
+        // changed to can be more than the question offers, such as an
+        // allowance, so the dialog that changes a cost takes its place.
+        asks_units = opened.company.take().is_some();
+        let allowance = match &face.choice {
+            Choice::PayPerUse(allowance) => allowance.as_ref(),
+            Choice::Default | Choice::CoveredByPlan => None,
+        };
+        opened.ticked = allowance.is_some();
+        opened.amount = TextEdit::new(allowance.map_or("", |input| input.amount.as_str()));
+        opened.unit = allowance.map_or(Unit::Usd, |input| input.unit);
+    }
+    opened.phase = Phase::Editing;
+    opened.drawn = face;
+    opened.ready = ready;
+    opened.notice = Some(words);
+    opened.announce = Some(words);
+    opened.revision += 1;
+    if asks_units {
+        let State { cost, vault, .. } = Shown::quiet(&mut s.panes.sign_ins);
+        if let Some(snapshot) = cost.snapshot(vault)
+            && let Ok(Some(lookup)) = cost.coordinator.refresh_units(owner, &token, snapshot)
+        {
+            ask_units(s, window, lookup);
+        }
+    }
     true
 }
 
@@ -697,6 +794,8 @@ fn commit(s: &mut App, pressed: &Pressed, tx: &mut Tx) {
     if let Some(opened) = opened_mut(s, pressed.window) {
         opened.phase = Phase::Saving;
         opened.ready = false;
+        // What it said of an earlier press is no longer so.
+        opened.notice = None;
         opened.revision += 1;
     }
     if !route::send_cost_edit(s, pressed.epoch, ticket.clone()) {
@@ -816,7 +915,7 @@ fn apply(s: &mut App, settled: DispatchEffects) {
         cost.work(BalanceWork::Read(ticket));
     }
     if let Some(sender) = &sender {
-        settle(s, sender, settled.outcome);
+        settle(s, sender, settled.outcome, settled.sentence);
     }
     for (window, token) in live_openings(s) {
         if sender.as_ref().is_some_and(|sender| sender.token == token)
@@ -833,14 +932,27 @@ fn apply(s: &mut App, settled: DispatchEffects) {
 
 /// Settles the dialog that sent a save with what the save came to. An
 /// acknowledged save retires that dialog alone; a check that was declined
-/// or unavailable leaves it to edit again while its opening still stands;
+/// or unavailable leaves it to edit again while its opening still stands; one
+/// refused because the key had changed waits for the list ([`reread`]);
 /// anything else ends it with its notice. Nothing is sent again.
-fn settle(s: &mut App, sender: &Saving, outcome: DispatchOutcome) {
+fn settle(s: &mut App, sender: &Saving, outcome: DispatchOutcome, sentence: Option<String>) {
     let (window, token) = (sender.window, &sender.token);
     let Some(owner) = held(s, window, token).map(|editor| editor.owner) else {
         return;
     };
     let on_top = opened(s, window).is_some_and(|top| top.token == *token);
+    let waits = Shown::peek(&s.panes.sign_ins)
+        .cost
+        .coordinator
+        .reread(owner, token)
+        == Ok(Some(Reread::Waiting));
+    if waits {
+        if let Some(opened) = held_mut(s, window, token) {
+            opened.phase = Phase::Rereading;
+            opened.revision += 1;
+        }
+        return;
+    }
     let Some(notice) = face::dispatch_notice(outcome) else {
         // Whether routing asks about a key depends on how it is paid.
         crate::source::routing_page::paid::read_again(s);
@@ -867,7 +979,10 @@ fn settle(s: &mut App, sender: &Saving, outcome: DispatchOutcome) {
         return;
     };
     match (notice.ended, alive) {
-        (true, _) => end(opened, notice.words),
+        (true, _) => {
+            end(opened, notice.words);
+            opened.sentence = sentence;
+        }
         (false, false) => end(opened, face::CHANGED),
         (false, true) => {
             opened.phase = Phase::Editing;
@@ -940,12 +1055,15 @@ pub(in crate::panes::sign_ins) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if here.is_some_and(|window| {
         opened(s, window).is_some_and(|opened| opened.phase == Phase::Closing)
     }) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
         return true;
     }
     if let Some(window) =
         here.filter(|&window| opened(s, window).is_some_and(|opened| opened.announce.is_some()))
-        && let Some(words) = opened_mut(s, window).and_then(|opened| opened.announce.take())
+        && let Some(words) = opened_mut(s, window).and_then(|opened| {
+            let words = opened.announce.take()?;
+            Some(opened.sentence.clone().unwrap_or_else(|| words.to_owned()))
+        })
     {
         tx.announce(words, LiveRegion::Polite);
     }

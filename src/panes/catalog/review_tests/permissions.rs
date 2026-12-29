@@ -43,6 +43,48 @@ fn top(rt: &Runtime<App>, key: &str) -> f32 {
     rect_of(rt, key).unwrap_or_else(|| panic!("{key} isn't drawn"))[1]
 }
 
+#[test]
+fn plugin_change_labels_share_the_baseline_of_their_titles() {
+    for size in [(1280., 800.), (980., 640.)] {
+        let rt = showing_at(size, |s| samples::show(s, WIDENED));
+        let elements = rt.elements();
+        let mut labels = Vec::new();
+        for row in elements
+            .iter()
+            .filter(|e| live(e) && e.test_id.as_deref() == Some("review-row"))
+        {
+            let below = |e: &&ElementInfo| live(e) && e.path.starts_with(&row.path);
+            let Some(label) = elements
+                .iter()
+                .filter(below)
+                .find(|e| matches!(e.text.as_deref(), Some("New" | "Kept")))
+            else {
+                continue;
+            };
+            let value = elements
+                .iter()
+                .filter(below)
+                .find(|e| e.test_id.as_deref() == Some("review-value"))
+                .unwrap();
+            let name = elements
+                .iter()
+                .find(|e| live(e) && e.path.starts_with(&value.path) && e.text.is_some())
+                .unwrap();
+            let baseline = crate::screen_tests::baseline;
+            assert!(
+                (baseline(label) - baseline(name)).abs() < 0.6,
+                "{size:?}: {:?} at {:?}, {:?} at {:?}",
+                label.text,
+                label.rect,
+                name.text,
+                name.rect
+            );
+            labels.push(label.text.as_deref().unwrap());
+        }
+        assert_eq!(labels, ["New", "Kept", "Kept"]);
+    }
+}
+
 /// What each reference state draws: its published example, the caption over
 /// its first group, the caption over its card, and whether it shows a line
 /// on Fonso access and rows to connect.
@@ -1147,4 +1189,61 @@ fn continue_waits_for_another_sign_in() {
     assert_eq!(waits(&rt), 0);
     press_key(&mut rt, &go_on);
     assert_eq!(sign_ins_sent().len(), 1);
+}
+#[test]
+fn the_plugin_review_follows_effective_approvals_without_a_press() {
+    use super::{read, recording, scenes, showing};
+    use crate::screen_tests::top_of;
+
+    let mut rt = showing(|s| scenes::permissions::action_approvals(s, "ask_first"));
+    let sent = recording(&mut rt);
+    let note = "Your settings let most changes run without asking. Deleting and email still ask.";
+    let action = "After: Changes things · Asks first · Reaches a website";
+    let before = read(&rt);
+    assert!(top_of(&rt, action).is_some());
+    assert!(top_of(&rt, note).is_none());
+    rt.update(|s, _| scenes::permissions::approval_setting(s, "allow"));
+    scenes::approve_here::until(&mut rt, "the effective approvals note", |rt| {
+        top_of(rt, note).is_some()
+    });
+    assert!(top_of(&rt, action).is_some());
+    assert_eq!(read(&rt), before);
+    rt.update(|s, _| scenes::permissions::approval_setting(s, "ask_first"));
+    scenes::approve_here::until(&mut rt, "the note to go away", |rt| {
+        top_of(rt, note).is_none()
+    });
+    assert!(top_of(&rt, action).is_some());
+    assert_eq!(read(&rt), before);
+    assert!(sent.lock().unwrap().is_empty());
+
+    rt.update(|s, _| scenes::permissions::approval_setting(s, "allow"));
+    scenes::approve_here::until(&mut rt, "the note on Changes", |rt| {
+        top_of(rt, note).is_some()
+    });
+    super::super::tests::press(&mut rt, "catalog-update-details");
+    scenes::approve_here::until(&mut rt, "Details to be selected", |rt| {
+        matches!(&*rt.state.windows.first().dialog,
+            Some(crate::dialog::Dialog::CatalogReview(opened)) if opened.details_tab.is_some())
+    });
+    assert!(top_of(&rt, action).is_some());
+    assert!(top_of(&rt, note).is_some());
+}
+
+#[test]
+fn a_review_for_a_paired_computer_does_not_use_local_approval_settings() {
+    use crate::screen_tests::top_of;
+
+    let note = "Your settings let most changes run without asking. Deleting and email still ask.";
+    let local = super::showing(|s| samples::action_approvals(s, "allow"));
+    assert!(top_of(&local, note).is_some());
+    drop(local);
+
+    // Live reviews for paired computers only approve a selected release;
+    // they never list action changes. Draw a recorded update on a paired
+    // route to check the note when the rows exist but its settings do not.
+    let mut paired = super::showing(samples::paired_action_approvals);
+    super::scenes::approve_here::until(&mut paired, "the paired review’s action rows", |rt| {
+        top_of(rt, "After: Changes things · Asks first · Reaches a website").is_some()
+    });
+    assert!(top_of(&paired, note).is_none());
 }

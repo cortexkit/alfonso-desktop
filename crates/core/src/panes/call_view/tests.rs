@@ -139,6 +139,7 @@ fn codemode_adapts_shortened_page_input_and_prefers_exact_object_arguments() {
             true,
         ),
         "m",
+        sentences::Language::English,
     )
     .unwrap();
     let id = CallId {
@@ -786,6 +787,7 @@ fn each_part_has_spoken_words_even_without_contents() {
             path: "".into(),
             first: 1,
             lines: vec![],
+            some_of_file: false,
             more: None,
         },
         Part::Matches(vec![]),
@@ -814,6 +816,50 @@ fn each_part_has_spoken_words_even_without_contents() {
     for part in parts {
         assert!(!part.speak().trim().is_empty(), "{part:?} is silent");
     }
+}
+
+#[test]
+fn built_and_plain_views_insert_returned_pictures_without_changing_copy() {
+    for (name, arguments) in [
+        ("bash", r#"{"command":"printf done"}"#),
+        ("unrecognized", r#"{"heading":{"topic":"station"}}"#),
+    ] {
+        let fields = json!({
+            "tool":name, "arguments":arguments, "content":"done", "status":"completed"
+        });
+        let before = built(&tool(fields.clone()), None, None);
+        let mut fields = fields;
+        fields["media"] = json!([{
+            "type":"file", "name":"station.png", "mime":"image/png", "sha256":"a".repeat(64),
+            "width":640, "height":160
+        }]);
+        let view = built(&tool(fields), None, None);
+        assert_eq!(view.copy_text(), before.copy_text());
+        let [at] = picture_budget(&view).drawn[..] else {
+            panic!("expected one picture in {name}")
+        };
+        assert!(
+            at > 0,
+            "the picture belongs below the input or facts in {name}"
+        );
+        assert_eq!(view.parts[at].speak(), "station.png");
+        assert!(matches!(&view.parts[at+1], Part::Caption { label, .. } if label == "OUTPUT"));
+        assert!(matches!(&view.parts[at+2], Part::Output { text, .. } if text == "done"));
+    }
+}
+
+#[test]
+fn a_plain_call_with_only_media_still_has_a_view() {
+    let part = tool(
+        json!({"tool":"unrecognized", "status":"completed", "media":[{
+            "type":"file", "mime":"image/png", "sha256":"a".repeat(64)
+        }]}),
+    );
+    let Body::Built(view) = choose_with(&part, None, None, || None) else {
+        panic!("the returned picture is the output")
+    };
+    assert_eq!(picture_budget(&view).drawn, [0]);
+    assert_eq!(view.copy_text(), None);
 }
 
 #[test]

@@ -525,7 +525,7 @@ impl<'a> Folders<'a> {
                                 into,
                             });
                         }
-                        format!("Its {} go into {name}, too.", how_many(project.counts))
+                        counts::going_into(project.counts, &name)
                     }
                     Some(_) if by_id => counts::elsewhere_words(&from),
                     _ => {

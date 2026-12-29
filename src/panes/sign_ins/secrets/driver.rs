@@ -30,6 +30,11 @@ pub(super) enum Purpose {
     List,
     Store,
     Revoke(Option<Revoke>),
+    PreviewThere(Box<rules::there::Removal>, WindowId),
+    CommitThere {
+        subject: String,
+        approval: ApprovalRequest,
+    },
     Preview {
         entry: Entry,
         /// The window the Delete press was made in.
@@ -56,7 +61,10 @@ impl Purpose {
     /// answers: to delete a secret, and to keep a synced one here alone or
     /// let it sync again.
     fn asks_person(&self) -> bool {
-        matches!(self, Self::Commit { .. } | Self::Mark { .. })
+        matches!(
+            self,
+            Self::Commit { .. } | Self::CommitThere { .. } | Self::Mark { .. }
+        )
     }
 
     /// What the page says of a write that got no answer, so that nobody knows
@@ -66,6 +74,10 @@ impl Purpose {
         Some(match self {
             Self::Store => Doubt::Page(rules::STORE_UNANSWERED.into()),
             Self::Commit { entry, .. } => Doubt::Page(rules::delete_unanswered(&entry.name)),
+            Self::CommitThere { subject, .. } => Doubt::Page(rules::delete_unanswered(subject)),
+            Self::PreviewThere(..) => {
+                Doubt::Page("The vault didn’t answer. Nothing was deleted.".into())
+            }
             Self::Mark { name } => Doubt::Row(name.clone(), unanswered()),
             Self::Revoke(_) | Self::Preview { .. } | Self::Resolve => {
                 Doubt::Page(unanswered().into())
@@ -101,8 +113,16 @@ pub(super) struct Driver {
     /// The connection the page was read over, by its number.
     pub(super) epoch: Option<u64>,
     inbox: Option<Inbox>,
+    /// Whether a window showed the page at the last poll.
+    pub(super) shown: bool,
     was_active: bool,
     pub(super) reading: bool,
+    /// The read under way only looks again at what the page shows. The page's
+    /// controls go on meanwhile: what they send names the versions shown, and
+    /// the vault checks those.
+    pub(super) quiet: bool,
+    /// The list shown was read over this connection.
+    pub(super) listed: bool,
     /// A delete refused because the person's computers hold different
     /// values of the secret: its name, and the window the press was made
     /// in. The chooser of its values opens there once the list read after
@@ -120,11 +140,46 @@ pub(super) struct Driver {
     pub(super) run: Option<fn(&mut App, Call, Purpose, &mut Tx)>,
     #[cfg(test)]
     pub(super) test_now: Option<i64>,
+    /// The connection a test says there is.
+    #[cfg(test)]
+    pub(super) test_link: Option<u64>,
 }
 
 impl Driver {
-    pub(super) fn is_open(&self) -> bool {
+    /// Keep the warning across a disconnect until the person leaves the page
+    /// or starts a new write. A list entry with the same name is not a receipt.
+    fn write_result<T>(&mut self, result: Result<T, Failure>) -> Result<T, Failure> {
+        if !matches!(&result, Err(error) if error.write_uncertain()) {
+            self.doubt = None;
+        }
+        result
+    }
+
+    fn is_open(&self) -> bool {
         self.epoch.is_some()
+    }
+
+    /// Whether a read is under way that the page waits for.
+    pub(super) fn is_reading(&self) -> bool {
+        self.reading && !self.quiet
+    }
+
+    /// No window shows the page any more: the answers still to come belong to
+    /// presses and looks of a page that is gone.
+    pub(super) fn leave(&mut self) {
+        self.answers_go();
+        self.shown = false;
+        self.was_active = false;
+        self.doubt = None;
+        self.look_at = None;
+        self.looks = 0;
+    }
+
+    fn answers_go(&mut self) {
+        self.inbox = None;
+        self.reading = false;
+        self.quiet = false;
+        self.choose = None;
     }
 
     /// The person closed the form whose save may or may not have gone
@@ -158,19 +213,26 @@ impl super::Page {
 
 pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let page = &Shown::peek(&s.panes.sign_ins).secrets;
-    if !showing && (page.driver.is_open() || page.notice.is_some()) {
-        super::leave(s);
-        return true;
-    }
-    if !showing || !page.selected || page.preview.is_some() {
+    if page.preview.is_some() {
         return false;
     }
+    let shown = showing && page.selected;
     let mut changed = false;
+    if !shown && (page.driver.shown || page.notice.is_some()) {
+        super::leave(s);
+        changed = true;
+    }
+    let opened = shown && !Shown::peek(&s.panes.sign_ins).secrets.driver.shown;
+    if opened {
+        Shown::quiet(&mut s.panes.sign_ins).secrets.driver.shown = true;
+    }
+    let page = &Shown::peek(&s.panes.sign_ins).secrets;
     // The page's add form forgets its typed values once no window showing
     // the place is active; another window's frame says nothing of that.
-    let active = super::super::windows_showing(s)
-        .into_iter()
-        .any(|window| *s.windows.get(window).window_active);
+    let active = shown
+        && super::super::windows_showing(s)
+            .into_iter()
+            .any(|window| *s.windows.get(window).window_active);
     let came_forward = active && !page.driver.was_active;
     if active != page.driver.was_active {
         let held = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
@@ -184,26 +246,33 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    let epoch = super::super::route::consumer(s).map(|(_, epoch)| epoch);
+    let epoch = link(s);
     if Shown::peek(&s.panes.sign_ins).secrets.driver.epoch != epoch {
         let page = &mut s.panes.sign_ins.secrets;
         // Not when a connection comes after a while with none: what was lost
         // with the last one still stands to be read.
-        if page.driver.is_open() {
+        if page.driver.is_open() && shown {
             page.connection_lost();
         }
-        page.driver.inbox = None;
+        page.driver.answers_go();
         page.driver.epoch = epoch;
-        page.driver.reading = false;
-        page.driver.choose = None;
-        page.book = Default::default();
+        page.driver.listed = false;
+        page.driver.looks = 0;
+        page.driver.look_at = None;
+        // The rows stay in sight. Until the list is read over the new
+        // connection their controls send nothing.
+        page.book.leave();
         page.busy = false;
         page.add = None;
         page.question = None;
-        if epoch.is_some() {
+        // Whether or not the page is in sight: the person who opens it finds
+        // the list there instead of watching it being read.
+        if epoch.is_some() && (shown || reads_early(s)) {
             refresh(s, tx);
         }
         changed = true;
+    } else if opened && has_transport(s) {
+        look(s, tx);
     }
     while let Some((purpose, reply)) = Shown::quiet(&mut s.panes.sign_ins)
         .secrets
@@ -215,13 +284,31 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
         receive(s, purpose, reply, tx);
         changed = true;
     }
-    changed | look_again(s, came_forward, tx)
+    // A new list can supersede an open statement. A press also rechecks
+    // the row, the connection and the declaring vault before it can send.
+    if changed {
+        super::there_delete::close_stale(s);
+    }
+    changed | look_again(s, shown, came_forward && !opened, tx)
+}
+
+/// Looks again at what the page shows, while the page goes on.
+fn look(s: &mut App, tx: &mut Tx) {
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    if page.driver.reading {
+        return;
+    }
+    page.driver.quiet = page.driver.listed;
+    send(s, Call::Plain(secrets::home_request()), Purpose::Home, tx);
 }
 
 /// Reads the list again where nothing else would: once this computer may have
 /// caught up with the others, and when a window that shows the page comes
 /// forward, since the vault reports no change of its secrets to an open page.
-fn look_again(s: &mut App, came_forward: bool, tx: &mut Tx) -> bool {
+///
+/// Out of sight only a list that couldn't be read is asked for again, as when
+/// the vault starts after the app.
+fn look_again(s: &mut App, shown: bool, came_forward: bool, tx: &mut Tx) -> bool {
     let now = crate::gate::now(s);
     let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
     let due = page.driver.look_at.is_some_and(|at| at <= now);
@@ -229,14 +316,36 @@ fn look_again(s: &mut App, came_forward: bool, tx: &mut Tx) -> bool {
         return false;
     }
     match page.book.home {
-        rules::HomeState::Local(_) => {
+        rules::HomeState::Local(_) if shown || page.book.list_error.is_some() => {
             page.driver.look_at = None;
-            read_list(s, tx);
+            page.driver.quiet = page.driver.listed;
+            send(s, Call::Plain(secrets::list_request()), Purpose::List, tx);
         }
-        rules::HomeState::Failed(_) => refresh(s, tx),
+        rules::HomeState::Failed(_) => {
+            page.driver.look_at = None;
+            refresh(s, tx);
+        }
         _ => return false,
     }
     true
+}
+
+/// The most a page out of sight asks for a list that can't be read.
+const HIDDEN_LOOKS: u32 = 6;
+
+/// Plans another try at a read that failed while nobody looks at the page.
+fn plan_retry(s: &mut App) {
+    let now = crate::gate::now(s);
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    if page.driver.shown || page.driver.looks >= HIDDEN_LOOKS {
+        return;
+    }
+    page.driver.looks += 1;
+    let wait = wire::retry_wait(page.driver.looks);
+    page.driver.look_at = Some(now + wait);
+    if let Some(live) = s.live.as_ref() {
+        live.wake_in(wait);
+    }
 }
 
 /// Plans the next read of a list that says this computer is still catching
@@ -245,6 +354,10 @@ fn plan_look(s: &mut App) {
     let now = crate::gate::now(s);
     let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
     page.driver.look_at = None;
+    if page.book.list_error.is_some() {
+        plan_retry(s);
+        return;
+    }
     if !page.book.catching_up() {
         page.driver.looks = 0;
         return;
@@ -259,15 +372,20 @@ fn plan_look(s: &mut App) {
 
 pub(super) fn refresh(s: &mut App, tx: &mut Tx) {
     if !s.panes.sign_ins.secrets.driver.reading {
+        s.panes.sign_ins.secrets.driver.quiet = false;
         send(s, Call::Plain(secrets::home_request()), Purpose::Home, tx);
     }
 }
 
 pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) {
     let page = &mut s.panes.sign_ins.secrets;
-    // An answer ends the doubt. A call that lost its connection can say so
-    // just before the page sees the connection go.
-    if purpose.doubt().is_some() && !matches!(reply, Err(Failure::Unanswered)) {
+    // Save and Delete must decode the vault's inner result first.
+    if !matches!(
+        purpose,
+        Purpose::Store | Purpose::Commit { .. } | Purpose::CommitThere { .. }
+    ) && purpose.doubt().is_some()
+        && !matches!(reply, Err(Failure::Unanswered))
+    {
         page.driver.doubt = None;
     }
     match purpose {
@@ -275,14 +393,24 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             page.driver.reading = false;
             page.book
                 .set_home(reply.and_then(|body| secrets::decode_home(&body)));
-            if page.book.local().is_some() {
-                read_list(s, tx);
+            match page.book.home {
+                // As quiet as the read of the computer was.
+                rules::HomeState::Local(_) => {
+                    send(s, Call::Plain(secrets::list_request()), Purpose::List, tx);
+                }
+                rules::HomeState::Failed(_) => {
+                    page.driver.quiet = false;
+                    plan_retry(s);
+                }
+                _ => page.driver.quiet = false,
             }
         }
         Purpose::List => {
             page.driver.reading = false;
+            page.driver.quiet = false;
             page.book
                 .set_list(reply.and_then(|body| secrets::decode_list(&body)));
+            page.driver.listed = page.book.writable();
             let choose = page.driver.choose.take();
             plan_look(s);
             if let Some((name, window)) = choose {
@@ -318,7 +446,10 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
         }
         Purpose::Store => {
             page.busy = false;
-            match reply.and_then(|body| secrets::decode_put(&body)) {
+            match page
+                .driver
+                .write_result(reply.and_then(|body| secrets::decode_put(&body)))
+            {
                 Ok(()) => {
                     page.add = None;
                     crate::ui::focus(tx, super::draw::ADD_KEY);
@@ -326,7 +457,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 }
                 // The vault may have kept it all the same: the list, read
                 // again, is what says so.
-                Err(Failure::Unanswered | Failure::Unreadable) => {
+                Err(error) if error.write_uncertain() => {
                     if let Some(add) = &mut page.add {
                         add.refused(rules::STORE_UNANSWERED.into());
                     }
@@ -364,16 +495,37 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             page.busy = false;
             let reply = reply.and_then(|body| secrets::decode_revoke(&body));
             page.notice = Some(match reply {
-                Ok(secrets::Revoked::Now) => {
-                    if let Some(revoke) = &revoke {
+                Ok(secrets::Revoked::Now) => match &revoke {
+                    Some(revoke) => {
                         page.book.took_revoke(revoke);
+                        words::revoked(&revoke.grant.holder, elsewhere.as_deref())
                     }
-                    words::revoked(elsewhere.as_deref())
-                }
+                    None => words::REVOKED_FONSO.into(),
+                },
                 Ok(secrets::Revoked::AlreadyEnded) => "That grant had already ended.".into(),
                 Err(ref error) => rules::refusal(error).into(),
             });
             if !reply.is_err_and(|error| page.book.change_home(&error)) {
+                read_list(s, tx);
+            }
+        }
+        Purpose::PreviewThere(removal, window) => {
+            page.busy = false;
+            super::there_delete::prepared(s, window, *removal, reply, tx);
+        }
+        Purpose::CommitThere { subject, approval } => {
+            page.busy = false;
+            let result = page
+                .driver
+                .write_result(reply.and_then(|body| secrets::decode_delete(&approval, &body)));
+            page.notice = Some(match &result {
+                Ok(()) => format!(
+                    "Deleted the saved password {subject}. Other computers will remove the reviewed copies when they sync."
+                ),
+                Err(error) if error.write_uncertain() => rules::delete_unanswered(&subject),
+                Err(error) => super::there_delete::failure(error).into(),
+            });
+            if !result.is_err_and(|error| page.book.change_home(&error)) {
                 read_list(s, tx);
             }
         }
@@ -383,7 +535,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 match reply.and_then(|body| DeleteStatement::decode(&body, &entry, home)) {
                     Ok(statement) => {
                         page.question = Some(Question::Delete { entry, statement });
-                        crate::ui::focus(tx, super::draw::CONFIRM);
+                        super::draw::show_question(s, tx);
                     }
                     Err(error) => {
                         page.book.change_home(&error);
@@ -416,7 +568,9 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             window,
         } => {
             page.busy = false;
-            let result = reply.and_then(|body| secrets::decode_delete(&approval, &body));
+            let result = page
+                .driver
+                .write_result(reply.and_then(|body| secrets::decode_delete(&approval, &body)));
             let refused = result
                 .as_ref()
                 .err()
@@ -429,7 +583,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                     }
                     words
                 }
-                (Err(Failure::Unreadable | Failure::Unanswered), None) => {
+                (Err(error), None) if error.write_uncertain() => {
                     rules::delete_unanswered(&entry.name)
                 }
                 (Err(error), None) => rules::refusal(error).into(),
@@ -454,7 +608,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             let Ok((overview, _)) = reply.and_then(|body| {
                 wire::flows::overview_reply(&body).map_err(|_| Failure::Unreadable)
             }) else {
-                page.notice = Some("The flow could not be read. Try again.".into());
+                page.notice = Some("The automation could not be read. Try again.".into());
                 return;
             };
             if !overview.flows.iter().any(|entry| {
@@ -463,7 +617,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                     && entry.state != "removed"
             }) {
                 let notice = format!(
-                    "This flow isn’t installed on {} anymore.",
+                    "This automation isn’t installed on {} anymore.",
                     super::draw::computer(s)
                 );
                 s.panes.sign_ins.secrets.notice = Some(notice);
@@ -473,7 +627,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             alfonso_core::panes::flows::change_scope(&mut s.data.flows, None);
             s.data.flows.tab = wire::flows::Tab::Flows;
             alfonso_core::panes::flows::pick(&mut s.data.flows, flow.flow_id);
-            s.open_view_keyed(alfonso_core::panes::flows::LIST_TITLE, tx);
+            s.open_view_keyed(alfonso_core::panes::flows::SAVED_PLACE_ID, tx);
         }
     }
 }
@@ -497,7 +651,8 @@ fn choose_version(s: &mut App, name: &str, window: WindowId) {
     );
 }
 
-fn read_list(s: &mut App, tx: &mut Tx) {
+pub(super) fn read_list(s: &mut App, tx: &mut Tx) {
+    s.panes.sign_ins.secrets.driver.quiet = false;
     send(s, Call::Plain(secrets::list_request()), Purpose::List, tx);
 }
 
@@ -507,8 +662,32 @@ pub(super) fn has_transport(s: &App) -> bool {
     if page.driver.run.is_some() {
         return true;
     }
-    page.driver.epoch.is_some()
-        && page.driver.epoch == super::super::route::consumer(s).map(|(_, epoch)| epoch)
+    page.driver.epoch.is_some() && page.driver.epoch == link(s)
+}
+
+/// The number of the connection the page's calls go over now.
+fn link(s: &App) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(link) = Shown::peek(&s.panes.sign_ins).secrets.driver.test_link {
+        return Some(link);
+    }
+    super::super::route::consumer(s).map(|(_, epoch)| epoch)
+}
+
+#[cfg(not(test))]
+fn reads_early(_: &App) -> bool {
+    true
+}
+
+/// The stand-in services of this crate's tests list every call they get, so
+/// there only a test that says itself which connection there is reads early.
+#[cfg(test)]
+fn reads_early(s: &App) -> bool {
+    Shown::peek(&s.panes.sign_ins)
+        .secrets
+        .driver
+        .test_link
+        .is_some()
 }
 
 pub(super) fn control<T>(
@@ -521,7 +700,7 @@ pub(super) fn control<T>(
         || tx.key_repeat()
         || !has_transport(s)
         || s.panes.sign_ins.secrets.busy
-        || s.panes.sign_ins.secrets.driver.reading
+        || s.panes.sign_ins.secrets.waits()
     {
         return None;
     }
@@ -541,6 +720,14 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
     let write = !matches!(purpose, Purpose::List | Purpose::Home | Purpose::Flow(_));
     if write && s.windows.get(tx.window_key()).gate.looks_only() {
         return;
+    }
+    let now = crate::gate::now(s);
+    let driver = &mut Shown::quiet(&mut s.panes.sign_ins).secrets.driver;
+    if driver.quiet && !matches!(purpose, Purpose::List | Purpose::Home) {
+        // The list on its way is older than what this press does, so it is
+        // read again afterwards.
+        driver.answers_go();
+        driver.look_at = Some(now);
     }
     #[cfg(test)]
     if let Some(run) = Shown::peek(&s.panes.sign_ins).secrets.driver.run {

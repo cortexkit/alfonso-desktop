@@ -43,7 +43,7 @@ pub const RIGHT: &str = "Right side";
 
 /// The words of a preview that isn't shown yet, or can't be.
 pub const WAITING: &str = "Previewing\u{2026}";
-pub const NO_NAME: &str = "Give the persona a name in Overview to preview it.";
+pub const NO_NAME: &str = "Give the persona a name to preview it.";
 pub const NOT_KNOWN: &str =
     "Parts of this persona haven\u{2019}t been read yet, so it can\u{2019}t be previewed.";
 pub const BLOCKED: &str =

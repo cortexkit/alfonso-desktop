@@ -8,7 +8,7 @@
 //! ([`super::recovered`]).
 //!
 //! Opened again, the question shows the same: the words from the drafts
-//! file, the pictures for as long as the app runs.
+//! file, with their pictures kept beside it.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -20,7 +20,7 @@ use alfonso_core::gate::DWELL;
 use alfonso_core::input::Does;
 use alfonso_core::panes::ask_dialog::closed_draft::{self as rules, Holds};
 use alfonso_core::panes::ask_dialog::{asker_name, composer, photos as photo_rules};
-use rune::{Color, Cursor, El, KeyEvent, LiveRegion, Tx, col, row, text};
+use rune::{Color, Cursor, El, LiveRegion, Tx, col, row, text};
 
 use super::{ANSWER, ASKED, App, Dialog, InWindow, OWN_WORDS, Opened, QUESTION, SURFACE};
 use super::{draft_at, photos, send};
@@ -43,7 +43,7 @@ pub(super) enum Slot {
 
 impl Slot {
     /// The field its words are kept under, and its pictures.
-    fn field(self) -> &'static str {
+    pub(super) fn field(self) -> &'static str {
         match self {
             Slot::Question => ASKED,
             Slot::Answer | Slot::Form => ANSWER,
@@ -289,6 +289,7 @@ fn give_back(s: &mut App, ask: &str) {
     let restored = composer::restore_question(question.draft, written);
     super::set_field(s, ask, ASKED, restored);
     s.panes.ask_dialog.save_field(&mut s.drafts, ask, ASKED);
+    photos::draw_again(s, ask, ASKED);
     for (window, anchor, focus) in carets {
         if let Some(window) = s.windows.live_mut(window)
             && let Some(editor) = Shown::quiet(&mut window.boxes.asks).get_mut(&key)
@@ -302,7 +303,7 @@ fn give_back(s: &mut App, ask: &str) {
 }
 
 /// Question `ask` closed. What a send of it needed goes; the words and
-/// pictures the person hasn't sent stay, for as long as the app runs.
+/// pictures the person hasn't sent stay in the local draft.
 pub(super) fn close(s: &mut App, ask: &str) {
     give_back(s, ask);
     let form = is_form(s, ask);
@@ -335,6 +336,7 @@ pub(super) fn restore(s: &mut App, ask: &str) {
     if !form {
         state.restore_field(&s.drafts, ask, ANSWER);
     }
+    photos::restore(s, ask);
 }
 
 /// Forgets the words and the pictures of `slot`, and nothing else the
@@ -342,6 +344,7 @@ pub(super) fn restore(s: &mut App, ask: &str) {
 fn forget(s: &mut App, ask: &str, slot: Slot) {
     let state = &mut *s.panes.ask_dialog;
     state.kept.remove(&draft_at(ask, slot.field()));
+    s.drafts.set_files(&ask_key(ask, slot.field()), Vec::new());
     match slot {
         Slot::Question | Slot::Answer => {
             state.drafts.remove(&draft_at(ask, slot.field()));
@@ -487,35 +490,14 @@ pub(super) fn name(s: &App, opened: &Opened) -> String {
     asker_name(&ask, s.model.agent(&ask.agent))
 }
 
-/// Return in a kept box, plain or with another key, does what the person set
-/// it to do in a chat's message box. `before` is the quote whose field took
-/// it. Returns whether it was such a key.
-pub(super) fn key(
+/// A kept box sends only to the chat it was drawn for.
+pub(super) fn act_on_key(
     s: &mut App,
     drawn: &ToChat,
-    ev: &KeyEvent,
+    does: Does,
     before: Option<usize>,
     tx: &mut Tx,
-) -> bool {
-    let Some(does) = crate::chat::composer::chord_does(s, ev) else {
-        return false;
-    };
-    // A held key acts once.
-    if !tx.key_repeat() {
-        act_on_key(s, drawn, does, before, tx);
-    }
-    true
-}
-
-/// Plain Return, which the text field hands to its submit.
-pub(super) fn submit(s: &mut App, drawn: &ToChat, before: Option<usize>, tx: &mut Tx) {
-    let does = crate::chat::composer::return_does(s);
-    if !(tx.key_repeat() && matches!(does, Does::Send { .. })) {
-        act_on_key(s, drawn, does, before, tx);
-    }
-}
-
-fn act_on_key(s: &mut App, drawn: &ToChat, does: Does, before: Option<usize>, tx: &mut Tx) {
+) {
     let field = match drawn.slot {
         Slot::Question => QUESTION,
         Slot::Answer | Slot::Form => OWN_WORDS,
@@ -624,6 +606,9 @@ fn message(s: &App, which: WindowId, slot: Slot, steer: bool) -> Option<ClosedDr
 /// Whether the pictures of `slot` are ready. While one is still being
 /// prepared the press sends nothing, and the line says so until it is.
 fn photos_ready(s: &mut App, which: WindowId, ask: &str, slot: Slot, tx: &mut Tx) -> bool {
+    if photos::missing(s, ask, slot.field(), tx) {
+        return false;
+    }
     let preparing = photos::preparing(s, ask, slot.field());
     let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return false;

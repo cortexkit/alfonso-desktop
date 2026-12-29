@@ -39,7 +39,7 @@ fn grant(id: &str, changes: bool) -> Value {
 
 fn toggled(rt: &mut Runtime<App>) {
     open_page(rt);
-    wait_for(rt, "what Calendar reads", |rt| text(rt, "Work \u{b7} 1"));
+    wait_for(rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     open_row(rt, CALENDAR);
     space(rt, ability_key(CALENDAR, "changes"));
     wait_for(rt, "one change", |rt| {

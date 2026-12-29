@@ -635,6 +635,7 @@ impl ReadNotShared {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PairedFailure {
     TimedOut,
+    Restoring,
     CannotBeReached,
     /// A change ran on the other computer, but its answer is missing here.
     /// Never a reason to send it again.
@@ -652,6 +653,7 @@ impl fmt::Display for PairedFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::TimedOut => "paired link timed out",
+            Self::Restoring => "paired computer is being restored",
             Self::CannotBeReached => "paired computer is not reachable",
             Self::AnswerGone => "the change ran on the other computer, but its answer is missing",
             Self::ReadNotShared => "paired computer's catalog doesn't share this read",
@@ -811,6 +813,7 @@ pub use details_catalog::{
 };
 
 mod snapshot;
+pub(crate) use snapshot::not_offered_code;
 pub use snapshot::{watch_persona_list, watch_snapshot_params};
 
 mod presence_reply;

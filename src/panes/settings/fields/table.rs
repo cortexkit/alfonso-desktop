@@ -3,7 +3,16 @@ use std::collections::BTreeSet;
 use alfonso_core::panes::settings::editing::complete_add::Place;
 
 use super::*;
-use crate::ui::scale::{S2, S8, S10};
+use crate::ui::scale::{CONTROL_FIELD, S2, S8, S10};
+
+/// Align the value itself, not the column that also holds its source tag.
+fn first_line(child: El) -> El {
+    col()
+        .min_w(0.)
+        .min_h(CONTROL_FIELD)
+        .justify_center()
+        .child(child)
+}
 
 pub(in crate::panes::settings) fn table(
     s: &App,
@@ -200,7 +209,7 @@ impl View<'_> {
                     .key(row_key(self.pane, &path))
                     .role("group")
                     .label(title)
-                    .child(body)
+                    .child(first_line(body))
                     .children(tag_of(self.s, tag.as_ref()).map(|tag| row().min_w(0.).child(tag)))
                     .children((!usable).then(|| {
                         read_again(
@@ -243,18 +252,23 @@ impl View<'_> {
             .min_w(0.)
             .min_h(LIST_PITCH)
             .px(S8)
+            .py(S8)
             .gap(S8)
-            .center_y()
+            .items_start()
             .role("group")
             .label(name)
             .child(
-                line(name, 13., REGULAR, p.ink)
-                    .grow(1.)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
+                first_line(
+                    line(name, 13., REGULAR, p.ink)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+                .min_w(0.)
+                .grow(1.)
+                .shrink(),
             )
             .children(cells)
-            .child(remove)
+            .child(first_line(remove))
     }
 }

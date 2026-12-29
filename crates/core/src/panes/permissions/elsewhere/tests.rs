@@ -91,15 +91,6 @@ impl Peer {
 }
 
 fn drawn(here: &Permissions, peers: &[Peer], workers: Workers) -> View {
-    drawn_with(here, peers, workers, None)
-}
-
-fn drawn_with(
-    here: &Permissions,
-    peers: &[Peer],
-    workers: Workers,
-    everywhere: Option<&Everywhere>,
-) -> View {
     let names = ModuleNames::default();
     let there: Vec<There<'_>> = peers.iter().map(Peer::there).collect();
     view(
@@ -107,7 +98,7 @@ fn drawn_with(
             held: here,
             removals: &Removals::default(),
             machine: Some(LAPTOP),
-            everywhere,
+            everywhere: None,
         },
         &there,
         &Model::sample(0),
@@ -459,7 +450,6 @@ fn the_keys_go_through_the_rows_as_drawn() {
 /// them: here they say so and have no button.
 #[test]
 fn what_is_signed_on_another_computer_says_so_and_offers_nothing() {
-    let _on = crate::permission_sign::offer_for_tests(true);
     let mut no = shared("7", 'c', STUDIO);
     let fleet = no["fleet"].as_object_mut().unwrap();
     let id = fleet.remove("grant_id").unwrap();
@@ -468,13 +458,11 @@ fn what_is_signed_on_another_computer_says_so_and_offers_nothing() {
     no["line"] = "No Fonso may use Notion.".into();
     let mut waits = shared("8", 'd', STUDIO);
     waits["waiting"] = json!({"reason": "needs_check"});
-    let marks = Everywhere::default();
     let here = held(&[]);
-    let one = list(drawn_with(
+    let one = list(drawn(
         &here,
         &[Peer::ready(STUDIO, "studio", &[no.clone(), waits])],
         Workers::default(),
-        Some(&marks),
     ));
     let standings: Vec<_> = one.given[0]
         .rows
@@ -493,14 +481,13 @@ fn what_is_signed_on_another_computer_says_so_and_offers_nothing() {
     assert_eq!(line, "Needs your confirmation on studio");
     assert!(!asks);
     assert!(one.confirm.is_none());
-    let two = list(drawn_with(
+    let two = list(drawn(
         &here,
         &[
             Peer::ready(STUDIO, "studio", std::slice::from_ref(&no)),
             Peer::ready(SHED, "shed", &[no]),
         ],
         Workers::default(),
-        Some(&marks),
     ));
     assert_eq!(
         two.given[0].rows[0].standing,
@@ -536,7 +523,7 @@ fn the_question_the_review_and_the_operation_name_the_computer() {
     assert_eq!(asked.title, "Revoke this on studio?");
     assert_eq!(
         asked.paragraphs,
-        ["For: cedar", "Permission: Notion", "Scope: To anyone"]
+        ["For: A Fonso", "Permission: Notion", "Scope: To anyone"]
     );
     let alone = review(
         &there,
@@ -558,6 +545,9 @@ fn the_question_the_review_and_the_operation_name_the_computer() {
     )
     .unwrap();
     assert_eq!(all.title, "Revoke this permission?");
+    for paired in [&alone, &all] {
+        assert_eq!(paired.footer, Some(super::super::FOOTER), "studio asks");
+    }
     let operation = all.operation().unwrap();
     assert_ne!(
         operation_on(STUDIO, operation.clone()),
@@ -601,6 +591,17 @@ fn a_removal_everywhere_goes_through_a_computer_that_can_start_it() {
     let titles: Vec<&str> = all.choices.iter().map(|one| one.title.as_str()).collect();
     assert_eq!(titles, ["On this computer", "On all computers"]);
     assert_eq!(all.identity.id, "9", "this computer's row");
+    assert_eq!(all.footer, Some(super::super::FOOTER), "studio asks");
+    let mine_alone = review_through(
+        &here,
+        &removals,
+        &model,
+        &Default::default(),
+        grant,
+        RemovalScope::ThisComputer,
+    )
+    .unwrap();
+    assert_eq!(mine_alone.footer, None, "done at the press");
 
     studio.2 = Reach::Away;
     assert!(through(&[studio.there()], grant).is_none());

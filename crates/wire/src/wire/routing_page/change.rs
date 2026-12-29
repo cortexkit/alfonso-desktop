@@ -7,7 +7,8 @@ use super::{BelowBar, Number, PaidKey, Speed, Strategy};
 
 /// Every change this page can send. The contract also has `account_order`,
 /// `reset` and `quick_setup`. This version of the page has no control for
-/// them, so there is no way to write one here.
+/// them, so there is no way to write one here. It shows the order of accounts
+/// and leads to the setting in Advanced that changes it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
@@ -40,7 +41,7 @@ pub enum Change {
         task: String,
         speed: Speed,
     },
-    /// How much of each of a plan's sign-ins automatic work leaves free.
+    /// How much of a plan's quota for the week automatic work leaves free.
     KeepFree {
         plan: String,
         percent: Number,

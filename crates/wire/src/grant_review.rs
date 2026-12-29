@@ -7,7 +7,9 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use cingulate_grant::{GrantPayload, Holder, Name, Names, RecordFacts, permission_lines, render};
+use cingulate_grant::{
+    GrantPayload, Holder, Name, Names, RecordFacts, SecretKind, permission_lines, render,
+};
 use cortexkit_fleet_records::{Computers, Grant, Record as FleetRecord};
 use serde_json::{Map, Value};
 
@@ -15,7 +17,10 @@ use crate::signable::SignedRecord;
 
 mod choices;
 
+pub(crate) use choices::offers_hour;
 pub use choices::{Choices, RecordChoice};
+/// A saved login may also cover submitting the form. `use` alone never does.
+pub(crate) const SIGN_IN: &str = "sign_in";
 
 pub use cingulate_grant::{
     CardComputer, CardRow, Decision, Effect, GrantCard, PayloadKind, ResourceKind, SubjectKind,
@@ -68,6 +73,8 @@ pub struct GrantReview {
     records: Vec<CheckedRecord>,
     expires_at_ms: i64,
     in_answer_scope: bool,
+    /// What the card asks when all it asks for is the use of one saved login.
+    sign_in: Option<String>,
     /// Which of the records an answer picks, on a card that offers them as
     /// alternatives. An answer to any other card is for all of them.
     choices: Option<Choices>,
@@ -275,6 +282,17 @@ impl CarrierEvidence {
         }
     }
 
+    /// Only this choice has a timestamped record that did not exist when
+    /// the request was filed. An older prepared hour is a different choice.
+    pub(crate) fn issues_hour(&self, choice: &str) -> bool {
+        self.form == Form::Alternatives
+            && self
+                .beside
+                .get("hour")
+                .and_then(|hour| hour["grant_id"].as_str())
+                .is_some_and(|id| choice.strip_prefix("grant:") == Some(id))
+    }
+
     #[allow(dead_code)] // Used when matching a grant answer or status read.
     pub(crate) fn proves_equal(&self, other: &Self) -> bool {
         !self.records.is_empty()
@@ -382,6 +400,31 @@ impl ReviewFailure {
     }
 }
 
+/// The question of a card whose every permission is the use of the same saved
+/// login, which one computer or several may hold it for.
+fn sign_in(records: &[CheckedRecord]) -> Option<String> {
+    let asks_use = records
+        .iter()
+        .all(|record| record.card.decision == Decision::Use);
+    let mut subjects = records
+        .iter()
+        .flat_map(|record| &record.card.rows)
+        .map(|row| &row.subject);
+    let first = subjects.next().filter(|_| asks_use)?;
+    let destination = first.destination.as_ref()?;
+    if destination.kind != SecretKind::SiteLogin
+        || !subjects
+            .all(|other| other.id == first.id && other.destination.as_ref() == Some(destination))
+    {
+        return None;
+    }
+    let origins: Vec<&str> = match destination.r#use["origins"].as_array() {
+        Some(origins) => origins.iter().filter_map(Value::as_str).collect(),
+        None => vec![destination.r#use["origin"].as_str()?],
+    };
+    Some(crate::vault_view::sign_in_question(&first.id, &origins))
+}
+
 impl GrantReview {
     /// A marker selects grant handling even if the carrier cannot be reviewed.
     pub fn has_marker(outer: &Value) -> bool {
@@ -452,6 +495,7 @@ impl GrantReview {
         Ok(Arc::new(Self {
             expires_at_ms: outer["expiresAtMs"].as_i64().ok_or(Outer)?,
             in_answer_scope: records.iter().all(|record| record.in_scope),
+            sign_in: sign_in(&records),
             records,
             choices,
         }))
@@ -479,7 +523,14 @@ impl GrantReview {
         self.records.len() > 1 && self.choices.is_none()
     }
 
-    /// The question every record of the card asks.
+    /// The question the person reads: what the yes does, for a card about one
+    /// saved login, or else [`Self::title`].
+    pub fn question(&self) -> &str {
+        self.sign_in.as_deref().unwrap_or(self.title())
+    }
+
+    /// The question every record of the card asks, in the words that other
+    /// computers check a confirmation of it by.
     pub fn title(&self) -> &'static str {
         self.records[0].card.title
     }

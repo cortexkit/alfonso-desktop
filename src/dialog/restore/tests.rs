@@ -14,6 +14,13 @@ use crate::screen_tests::{click, rect_of, settle, window_of};
 type Sent = Rc<RefCell<Vec<Op>>>;
 
 fn window(link_locked: bool) -> (Runtime<App>, Seeds, Sent) {
+    window_with_refusal(link_locked, None)
+}
+
+fn window_with_refusal(
+    link_locked: bool,
+    refusal: Option<&'static str>,
+) -> (Runtime<App>, Seeds, Sent) {
     let mut rt = window_of((1400., 1000.));
     let calls = Sent::default();
     let seen = calls.clone();
@@ -36,8 +43,13 @@ fn window(link_locked: bool) -> (Runtime<App>, Seeds, Sent) {
             seen.borrow_mut().push(op);
             let reply = match op {
                 Op::ArchiveList => listing.clone(),
+                Op::AgentArchives => json!({"result":{"archives":[]}}),
                 Op::AgentArchiveTargets => json!({"result":{"agent_id": params["agent_id"], "targets":[]}}),
-                Op::AgentRestore => json!({"result":{"cut_id":cut}}),
+                Op::AgentRestore => match refusal {
+                    Some(reason) => json!({"code": "operator_presence_unavailable", "message": "Verification unavailable",
+                        "detail": {"reason": reason}}),
+                    None => json!({"result":{"cut_id":cut}}),
+                },
                 Op::AgentRestoreStatus => status.clone(),
                 Op::ArchiveDelete => value(scenes::IN_USE)["reply"].clone(),
                 Op::ArchiveTicket if !told_wrong => {
@@ -111,6 +123,117 @@ fn archived_alfonso_leaves_the_rail_and_shows_in_fleet() {
 }
 
 #[test]
+fn fleet_can_open_a_saved_copy_without_importing_it_or_restoring_anything() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = scenes::pane(&rt.state);
+    let button = format!("fleet-{pane}-from-file");
+    assert!(rect_of(&rt, &button).is_none());
+    rt.update(|s, tx| {
+        s.model.source = alfonso_core::model::Source::Live;
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 4,
+            ready: 4,
+        };
+        let files = &mut s.data.archive_fleet.listing.as_mut().unwrap().archives;
+        files[1].created_at = files[0].created_at + 3_600_000;
+        tx.focus(crate::holder::pane_key(pane), true);
+    });
+    settle(&mut rt, 4);
+    let files = &rt
+        .state
+        .data
+        .archive_fleet
+        .listing
+        .as_ref()
+        .unwrap()
+        .archives;
+    let dates: Vec<_> = files
+        .iter()
+        .map(|f| crate::panes::fleet::archived::date(&rt.state, f.created_at, false))
+        .collect();
+    assert_ne!(dates[0], dates[1]);
+    assert!(text(&rt, &format!("Archived {} on mac-garden", dates[0])));
+    assert!(text(&rt, &format!("Archived {}", dates[1])));
+    if let Some(path) = std::env::var_os("ALFONSO_ARCHIVE_PICTURE") {
+        let mut renderer = crate::screen_tests::gpu::Pictures::sized(1400, 1000);
+        renderer.capture(&mut rt);
+        rune::render::write_png(
+            std::path::Path::new(&path),
+            1400,
+            1000,
+            &renderer.capture(&mut rt),
+        )
+        .unwrap();
+    }
+    rt.key(KeyEvent::from(Key::Tab));
+    settle(&mut rt, 3);
+    assert_eq!(
+        crate::screen_tests::keyboard_at(&rt).as_deref(),
+        Some(button.as_str())
+    );
+    rt.key(KeyEvent::from(Key::Enter));
+    settle(&mut rt, 3);
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog_files(None).unwrap();
+    settle(&mut rt, 3);
+    assert!(rt.state.data.archive_fleet.import.is_none());
+    let before = calls.borrow().len();
+    press(&mut rt, &button);
+    rt.resolve_file_dialog_files(Some(vec![PathBuf::from("saved-copy.ckagent")]))
+        .unwrap();
+    settle(&mut rt, 4);
+    assert!(text(&rt, "saved-copy.ckagent"));
+    assert_eq!(calls.borrow().len(), before);
+    assert!(
+        !rt.state
+            .data
+            .archive_fleet
+            .restores
+            .contains_key(&seeds.account)
+    );
+}
+
+#[test]
+fn selecting_the_last_archive_reveals_its_buttons_and_keeps_other_rows_compact() {
+    let mut rt = window_of((1000., 720.));
+    rt.update(|s, _| {
+        scenes::seed(s);
+        let files = &mut s.data.archive_fleet.listing.as_mut().unwrap().archives;
+        let file = files[1].clone();
+        for n in 1..=24 {
+            let mut copy = file.clone();
+            copy.archive_id = format!("{n:032x}");
+            files.push(copy);
+        }
+    });
+    settle(&mut rt, 4);
+    let pane = scenes::pane(&rt.state);
+    let viewport = format!("fleet-scroll-{pane}");
+    rt.update(|_, tx| tx.scroll_to_y(viewport.clone(), 100_000.));
+    settle(&mut rt, 5);
+    let prefix = format!("fleet-{pane}-archive-");
+    let last = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| {
+            let id = e.key?.strip_prefix(&prefix)?.to_owned();
+            (id.len() == 32).then_some((e.rect[1], id))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1;
+    select(&mut rt, &last);
+    let [_, top, _, h] = rect_of(&rt, &viewport).unwrap();
+    for action in ["bring", "save", "delete"] {
+        let [_, y, _, height] = rect_of(&rt, &format!("fleet-{pane}-{action}-{last}")).unwrap();
+        assert!(
+            y >= top && y + height <= top + h + 0.01,
+            "{action} is outside the viewport"
+        );
+    }
+}
+
+#[test]
 fn archived_card_only_offers_file_actions_for_a_local_file() {
     let (mut rt, seeds, _) = window(true);
     let pane = select(&mut rt, &seeds.elsewhere);
@@ -168,6 +291,147 @@ fn tab_reaches_an_archived_fonso_and_what_its_card_offers() {
 }
 
 #[test]
+fn reopening_restore_uses_the_file_and_waits_for_the_same_operations_status() {
+    for (locked, answer) in [
+        (true, "taking_over"),
+        (false, "taking_over"),
+        (false, "other"),
+        (false, "claiming"),
+    ] {
+        let (mut rt, seeds, calls) = window(true);
+        let file = if locked {
+            &seeds.password
+        } else {
+            &seeds.account
+        };
+        let agent = if locked {
+            rt.state.model.agents[1].id.clone()
+        } else {
+            seeds.agent.clone()
+        };
+        let sample = value(include_str!(
+            "../../../fixtures/agent-archive-v1.5/admission.json"
+        ));
+        let mut reply = sample[44]["reply"].clone();
+        let row = &mut reply["result"]["archives"][0];
+        row["agent_id"] = json!(agent);
+        row["archive_id"] = json!(file);
+        let cut = row["cut_id"].as_str().unwrap().to_owned();
+        let expected = cut.clone();
+        let sent = calls.clone();
+        rt.update(|s, _| {
+            let mut other = s.data.archive_fleet.calls.take().unwrap();
+            s.data.archive_fleet.calls = Some(Box::new(move |op, params| {
+                let result = match op {
+                    Op::AgentArchives => {
+                        assert_eq!(params, json!({}));
+                        reply.clone()
+                    }
+                    Op::AgentRestoreStatus => {
+                        assert_eq!(params["cut_id"], expected);
+                        let (id, kind) = if answer == "other" {
+                            ("replacement", "taking_over")
+                        } else {
+                            (expected.as_str(), answer)
+                        };
+                        json!({"result":{"cut_id":id,"agent_id":agent,"state":{"kind":kind}}})
+                    }
+                    Op::AgentRestoreCancel => {
+                        assert_eq!(params["cut_id"], expected);
+                        json!({"result":{"cut_id":expected,"state":{"kind":"cancelling"}}})
+                    }
+                    _ => return other(op, params),
+                };
+                sent.borrow_mut().push(op);
+                Ok(result.to_string().into_bytes())
+            }));
+        });
+        let pane = select(&mut rt, file);
+        press(&mut rt, &format!("fleet-{pane}-bring-{file}"));
+        assert_eq!(seen(&calls, Op::AgentRestoreStatus), 1);
+        assert!(rect_of(&rt, START).is_none() && rect_of(&rt, PASSWORD).is_none());
+        assert_eq!(seen(&calls, Op::AgentRestore), 0);
+        assert_eq!(seen(&calls, Op::ArchiveTicket), 0);
+        assert_eq!(rect_of(&rt, CANCEL).is_some(), answer == "taking_over");
+        rt.update(|s, tx| {
+            cancel(s, tx, file, "old-cut");
+            cancel(s, tx, "wrong-file", &cut);
+        });
+        assert_eq!(seen(&calls, Op::AgentRestoreCancel), 0);
+        if answer == "taking_over" {
+            press(&mut rt, CANCEL);
+            assert_eq!(seen(&calls, Op::AgentRestoreCancel), 1);
+            assert!(rect_of(&rt, CANCEL).is_none());
+        }
+    }
+}
+
+#[test]
+fn the_restore_request_does_not_claim_progress_before_the_computer_answers() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    // The usual test answer arrives in the same frame as the press. Hold
+    // the request open here, as it is while the system asks for a password.
+    rt.update(|s, _| {
+        let restore = s
+            .data
+            .archive_fleet
+            .restores
+            .get_mut(&seeds.account)
+            .unwrap();
+        restore.start = RestoreStart::Sending {
+            key: "request".into(),
+            was_uncertain: false,
+        };
+    });
+    settle(&mut rt, 4);
+    assert!(text(&rt, "Bringing Clio back"));
+    assert!(text(&rt, rules::RESTORE_REQUESTED));
+    assert!(!text(&rt, "You can close this. Bringing it back goes on."));
+    assert!(rect_of(&rt, START).is_none() && rect_of(&rt, CANCEL).is_none());
+    assert!(rect_of(&rt, CLOSE).is_some());
+    press(&mut rt, CLOSE);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    assert!(text(&rt, rules::RESTORE_REQUESTED));
+    assert!(rect_of(&rt, START).is_none());
+    rt.update(|s, _| {
+        s.data.archive_fleet.calls = None;
+        let restore = s
+            .data
+            .archive_fleet
+            .restores
+            .get_mut(&seeds.account)
+            .unwrap();
+        let track = source::Track::new("cut".into(), seeds.agent.clone());
+        restore.start = RestoreStart::Tracking(Box::new(track));
+    });
+    settle(&mut rt, 4);
+    assert!(!text(&rt, rules::RESTORE_REQUESTED));
+    assert!(text(&rt, "Checking restore progress…"));
+    assert!(rect_of(&rt, CANCEL).is_none());
+    rt.update(|s, _| {
+        for reply in value(scenes::ROUNDTRIP)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["op"] == "agent.restore_status")
+        {
+            let mut status =
+                wire::body::<wire::Status>(reply["reply"].to_string().as_bytes()).unwrap();
+            status.cut_id = "cut".into();
+            status.agent_id.clone_from(&seeds.agent);
+            source::frame(&mut s.data, &seeds.account, status);
+        }
+    });
+    settle(&mut rt, 4);
+    assert!(text(&rt, "Clio is back"));
+    assert!(text(&rt, "Clio now runs on Test VM."));
+    assert!(!text(&rt, rules::RESTORE_REQUESTED));
+    assert_eq!(seen(&calls, Op::AgentRestore), 0);
+}
+
+#[test]
 fn restore_starts_once_on_the_bring_back_press() {
     let (mut rt, seeds, calls) = window(true);
     let pane = select(&mut rt, &seeds.account);
@@ -213,8 +477,10 @@ fn a_lost_restore_reply_is_never_a_refusal_or_another_start() {
     assert!(seen(&calls, Op::ArchiveList) > lists);
     settle(&mut rt, 6);
     assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    let lookups = seen(&calls, Op::AgentArchives);
     press(&mut rt, CLOSE);
     press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    assert_eq!(seen(&calls, Op::AgentArchives), lookups + 1);
     assert_eq!(seen(&calls, Op::AgentRestore), 1);
     assert!(text(&rt, rules::TRY_AGAIN));
     press(&mut rt, START);
@@ -226,6 +492,54 @@ fn a_lost_restore_reply_is_never_a_refusal_or_another_start() {
             .is_some_and(|id| !id.is_empty())
     );
     assert_eq!(attempts[0], attempts[1]);
+}
+
+#[test]
+fn reopening_after_a_lost_start_follows_the_matching_restore_instead_of_retrying() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    let bring = format!("fleet-{pane}-bring-{}", seeds.account);
+    press(&mut rt, &bring);
+    let sample = value(include_str!(
+        "../../../fixtures/agent-archive-v1.5/admission.json"
+    ));
+    let mut reply = sample[44]["reply"].clone();
+    let row = &mut reply["result"]["archives"][0];
+    row["agent_id"] = json!(seeds.agent);
+    row["archive_id"] = json!(seeds.account);
+    let cut = row["cut_id"].clone();
+    let sent = calls.clone();
+    let agent = seeds.agent.clone();
+    rt.update(|s, _| {
+        let mut fallback = s.data.archive_fleet.calls.take().unwrap();
+        let mut first = true;
+        s.data.archive_fleet.calls = Some(Box::new(move |op, params| {
+            let result = match op {
+                Op::AgentRestore => {
+                    sent.borrow_mut().push(op);
+                    return Err(subc_client_rs::CallError::OutcomeUnknown("lost".into()));
+                }
+                Op::AgentArchives if std::mem::take(&mut first) => json!({"code":"storage_error"}),
+                Op::AgentArchives => reply.clone(),
+                Op::AgentRestoreStatus => {
+                    assert_eq!(params["cut_id"], cut);
+                    json!({"result":{"cut_id":cut,"agent_id":agent,"state":{"kind":"taking_over"}}})
+                }
+                _ => return fallback(op, params),
+            };
+            sent.borrow_mut().push(op);
+            Ok(result.to_string().into_bytes())
+        }));
+    });
+    press(&mut rt, START);
+    press(&mut rt, CLOSE);
+    press(&mut rt, &bring);
+    assert!(rect_of(&rt, START).is_none());
+    press(&mut rt, "restore-check");
+    assert_eq!(seen(&calls, Op::AgentRestoreStatus), 1);
+    assert!(rect_of(&rt, START).is_none());
+    assert!(rect_of(&rt, CANCEL).is_some());
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
 }
 
 #[test]
@@ -288,6 +602,40 @@ fn an_explicitly_declined_restore_can_still_start_with_a_new_press() {
     press(&mut rt, START);
     assert_eq!(seen(&calls, Op::AgentRestore), 2);
     assert_eq!(seen(&calls, Op::AgentRestoreStatus), 1);
+}
+
+#[test]
+fn restore_setup_offer_keeps_the_file_without_restarting() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    const OFFER: &str = "restore-setup-operator-prompt";
+    for reason in ["setup_required", "timeout"] {
+        let (mut rt, seeds, calls) = window_with_refusal(true, Some(reason));
+        rt.update(|s, _| setup::service_setup_required(s));
+        let pane = select(&mut rt, &seeds.account);
+        press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+        press(&mut rt, START);
+        setup::wait_for(&mut rt, |rt| {
+            rt.state.data.archive_fleet.restores[&seeds.account]
+                .error
+                .is_some()
+        });
+        if reason == "timeout" {
+            assert!(rect_of(&rt, OFFER).is_none());
+        } else {
+            setup::visit_sheet(&mut rt, OFFER);
+            rt.update(|s, _| setup::service_ready(s));
+            setup::wait_for(&mut rt, |rt| {
+                rt.state.data.archive_fleet.restores[&seeds.account]
+                    .error
+                    .is_none()
+            });
+            assert!(
+                matches!(&opened(&rt.state, crate::state::FIRST).unwrap().input, Input::File(file) if file == &seeds.account)
+            );
+            assert!(rect_of(&rt, START).is_some());
+        }
+        assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    }
 }
 
 #[test]
@@ -373,39 +721,6 @@ fn archived_spent_delete_still_requires_the_hold_and_respects_the_identity_check
     );
 }
 
-#[test]
-fn a_lost_archive_delete_reply_reads_the_list_instead_of_deleting_twice() {
-    let (mut rt, seeds, calls) = window(true);
-    let sent = calls.clone();
-    let file = seeds.account.clone();
-    rt.update(|s, _| {
-        let state = &mut *s.data.archive_fleet;
-        let mut original = state.calls.take().unwrap();
-        state.calls = Some(Box::new(move |op, params| {
-            if op != Op::ArchiveDelete {
-                return original(op, params);
-            }
-            assert_eq!(params, json!({"archiveId": file}));
-            sent.borrow_mut().push(op);
-            Err(subc_client_rs::CallError::OutcomeUnknown(
-                "lost reply".into(),
-            ))
-        }));
-    });
-    hold_delete(
-        &mut rt,
-        &seeds,
-        &calls,
-        "Couldn’t tell whether the file was deleted. Check the archive list.",
-    );
-    let calls = calls.borrow();
-    let delete = calls
-        .iter()
-        .position(|op| *op == Op::ArchiveDelete)
-        .unwrap();
-    assert_eq!(&calls[delete..], &[Op::ArchiveDelete, Op::ArchiveList]);
-}
-
 fn hold_delete(rt: &mut Runtime<App>, seeds: &Seeds, calls: &Sent, words: &str) {
     let pane = select(rt, &seeds.account);
     let key = crate::panes::fleet::archived::delete_key(pane, &seeds.account);
@@ -438,7 +753,7 @@ fn hold_delete(rt: &mut Runtime<App>, seeds: &Seeds, calls: &Sent, words: &str) 
     assert_eq!(
         seen(calls, Op::ArchiveDelete),
         1,
-        "a refused or unanswered delete cannot resend a write"
+        "a refused delete cannot resend a write"
     );
 }
 

@@ -66,14 +66,35 @@ pub(super) fn send(s: &mut App, token: OpeningToken, serial: u64, ticket: Previe
 
 /// Whether `reply` answers the preview open as `dialog`.
 pub(crate) fn sent(dialog: &Dialog, reply: &Reply) -> bool {
-    matches!(dialog, Dialog::PersonaPreview(opened)
-        if opened.token == reply.token && opened.serial == reply.serial)
+    match dialog {
+        Dialog::PersonaPreview(opened) => {
+            opened.token == reply.token && opened.serial == reply.serial
+        }
+        Dialog::PersonaInsert(opened) => opened.read.is_some_and(|read| {
+            read.token == reply.token && read.serial == reply.serial && read.problem().is_none()
+        }),
+        _ => false,
+    }
 }
 
 /// Gives `reply` to the editor under the preview that asked for it, when
 /// that preview is still open on top of window `window`. True when what the
 /// preview shows changed.
 pub(crate) fn landed(s: &mut App, window: WindowId, reply: Reply) -> bool {
+    if let Some(dialog @ Dialog::PersonaInsert(opened)) = s.windows.get(window).dialog.as_ref() {
+        if !sent(dialog, &reply) {
+            return false;
+        }
+        let mut read = opened
+            .read
+            .expect("only a waiting picker accepts a preview");
+        let result = read.finish(s, window, &reply.ticket, reply.answer.as_deref());
+        if let Err(why) = result {
+            read.request = Err(why);
+        }
+        super::super::persona_insert::read_finished(s, window, read);
+        return true;
+    }
     let Reply {
         token,
         serial,

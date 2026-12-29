@@ -16,6 +16,11 @@ use crate::state::FIRST;
 /// A window on a Mac with a connection whose calls are kept.
 pub(crate) fn window(size: (f32, f32)) -> Runtime<App> {
     let mut rt = window_of(size);
+    on_mac(&mut rt);
+    rt
+}
+
+pub(crate) fn on_mac(rt: &mut Runtime<App>) {
     rt.update(|s, _| {
         *s.data.link = Link::Connected {
             modules: 5,
@@ -28,9 +33,8 @@ pub(crate) fn window(size: (f32, f32)) -> Runtime<App> {
         reads.test_epoch = Some(1);
         *s.windows.first_mut().window_active = true;
     });
-    settle(&mut rt, 2);
+    settle(rt, 2);
     take_opened();
-    rt
 }
 
 /// What was asked since the last call.
@@ -85,6 +89,76 @@ pub(crate) fn checked() -> Reading {
     scenes::reading(&scenes::usual("denied"))
 }
 
+#[test]
+fn input_monitoring_is_not_a_step_until_it_is_explicitly_denied() {
+    let mut rt = window((1400., 1000.));
+    on_page(&mut rt);
+    rt.update(|s, _| s.data.permission_setup.macos = (27, 3));
+    let old = pressed_row(&rt, Feature::ComputerUse, 2);
+    for (name, sample, third) in [
+        (
+            "first",
+            include_str!(
+                "../../../fixtures/permission-status-v1-pretag/desktop-computer-use-nothing-yet-response.json"
+            ),
+            false,
+        ),
+        (
+            "denied",
+            include_str!(
+                "../../../fixtures/permission-status-v1-pretag/desktop-input-monitoring-off-response.json"
+            ),
+            true,
+        ),
+        (
+            "restart",
+            include_str!(
+                "../../../fixtures/permission-status-v1-pretag/desktop-input-monitoring-off-response.json"
+            ),
+            true,
+        ),
+    ] {
+        let data: serde_json::Value = serde_json::from_str(sample).unwrap();
+        let mut rows = scenes::usual("unknown");
+        for (row, answer) in rows
+            .iter_mut()
+            .zip(data["result"]["rows"].as_array().unwrap())
+        {
+            assert_eq!(row.1, answer["permission"].as_str().unwrap());
+            row.3 = Some(answer.clone());
+        }
+        if name == "restart" {
+            // A new process can already use the grant, while the running one
+            // still cannot. Do not send the person to the Settings list twice.
+            rows[2].3 = Some(serde_json::json!({"state":"granted", "relaunch_required":true}));
+        }
+        rt.update(check_again);
+        let (_, serial) = only(&mut rt);
+        answer(&mut rt, Answer::Read(serial, Ok(scenes::reading(&rows))));
+        let shows = |word| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(word))
+        };
+        assert!(shows("System & App Protection Override"));
+        assert!(shows("Screen & System Audio Recording"));
+        assert_eq!(shows("Input Monitoring"), third);
+        if name == "restart" {
+            assert!(shows("Allowed after a restart"));
+            assert!(!shows("Turn on\u{2026}"));
+        }
+        rt.update(|s, tx| press(s, old.clone(), To::Settings, tx));
+        if name == "denied" {
+            assert!(matches!(only(&mut rt).0, Call::Resolve(..)));
+        } else {
+            assert!(
+                calls(&mut rt).is_empty(),
+                "the button from the old check is gone"
+            );
+        }
+    }
+}
+
 pub(crate) fn listed() -> Reading {
     checked().without_states()
 }
@@ -109,6 +183,16 @@ fn pressed_row(rt: &Runtime<App>, feature: Feature, at: usize) -> VerifiedRow {
 
 fn active(rt: &mut Runtime<App>, active: bool) {
     rt.update(move |s, _| *s.windows.first_mut().window_active = active);
+    settle(rt, 2);
+}
+
+pub(crate) fn back_from_settings(rt: &mut Runtime<App>) {
+    active(rt, false);
+    active(rt, true);
+}
+
+pub(crate) fn next_retry(rt: &mut Runtime<App>) {
+    rt.update(|s, _| s.data.permission_setup_reads.retry.0.all_at_once());
     settle(rt, 2);
 }
 
@@ -206,6 +290,23 @@ fn a_lost_connection_takes_the_hint_and_the_watch_with_it() {
     assert_eq!(calls(&mut rt), [Call::Watch(2)]);
 }
 
+/// A check that nobody pressed for only reads. Whatever it finds, no file is
+/// asked for on a press's behalf, none is shown, and no card opens beside
+/// System Settings.
+#[test]
+fn a_check_without_a_press_opens_and_hands_over_nothing() {
+    let mut rt = window((1280., 800.));
+    on_page(&mut rt);
+    assert_eq!(calls(&mut rt), [], "after the first check");
+    rt.update(check_again);
+    settle(&mut rt, 3);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+    assert_eq!(calls(&mut rt), [], "after the next one");
+    assert!(take_opened().is_empty());
+}
+
 /// Only macOS keeps these permissions: on any other system the app asks
 /// nothing, whatever the person opens, and lists no page.
 #[test]
@@ -286,8 +387,50 @@ fn the_page_reads_only_when_the_person_comes_to_it_or_asks() {
     assert!(calls(&mut rt).is_empty(), "busy until it answers");
 }
 
-/// A state is worth no more than the moment it was read: leaving the page
-/// drops it, and an answer for a page that has closed does nothing.
+/// While CortexKit starts again, nothing is listed. A page that is open then
+/// checks again by itself, and stops once there is something to show.
+#[test]
+fn a_page_with_nothing_to_list_checks_again_by_itself() {
+    let mut rt = window((1280., 800.));
+    on_page(&mut rt);
+    back_from_settings(&mut rt);
+    for found in [Gone::Empty, Gone::Unreadable] {
+        let (call, serial) = only(&mut rt);
+        assert_eq!(call, Call::Check(serial));
+        answer(&mut rt, Answer::Read(serial, Err(found)));
+        settle(&mut rt, 20);
+        assert!(calls(&mut rt).is_empty(), "not before the pause is over");
+        assert_eq!(held(&rt).rows(), Some(Err(found)));
+        next_retry(&mut rt);
+        assert!(!held(&rt).checking, "nobody pressed Check again");
+    }
+    let (_, serial) = only(&mut rt);
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+    rt.update(|s, _| s.data.permission_setup_reads.retry.0.all_at_once());
+    settle(&mut rt, 20);
+    assert!(calls(&mut rt).is_empty(), "it has its rows");
+}
+
+/// A page nobody looks at any more asks nothing.
+#[test]
+fn an_empty_page_that_was_left_does_not_check_again() {
+    let mut rt = window((1280., 800.));
+    on_page(&mut rt);
+    active(&mut rt, false);
+    active(&mut rt, true);
+    let (_, serial) = only(&mut rt);
+    answer(&mut rt, Answer::Read(serial, Err(Gone::Empty)));
+    go_to(&mut rt, Page::Appearance);
+    calls(&mut rt);
+    rt.update(|s, _| s.data.permission_setup_reads.retry.0.all_at_once());
+    settle(&mut rt, 20);
+    let again = calls(&mut rt);
+    assert!(
+        !again.iter().any(|call| matches!(call, Call::Check(_))),
+        "{again:?}"
+    );
+}
+
 /// A person who never opened Settings finds its pages by typing their names:
 /// the command list asks what they are, and for nothing more.
 #[test]
@@ -312,6 +455,8 @@ fn the_command_list_finds_the_page_before_settings_was_ever_open() {
     assert!(!demand(&rt));
 }
 
+/// A state is worth no more than the moment it was read: leaving the page
+/// drops it, and an answer for a page that has closed does nothing.
 #[test]
 fn a_page_that_was_left_keeps_no_state_and_takes_no_answer() {
     let mut rt = window((1280., 800.));

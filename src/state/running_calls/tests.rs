@@ -1,10 +1,12 @@
-//! The times of running calls, and what a wait waits for, in a window: in the
-//! chat's rows, in a step's card and on the calls' own pages.
+//! The times of running calls and of a chat's turn, and what a wait waits for, in a
+//! window: in the chat's rows, in a step's card and on the calls' own pages.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::Runtime;
+use rune::accesskit::Action;
 use serde_json::json;
 
 use super::*;
@@ -14,9 +16,15 @@ use crate::chat::scenes::running_call::{
 };
 use crate::chat::served::{Served, call};
 use crate::screen_tests::kept_rows::List;
-use crate::screen_tests::{rect_of, settle, window_of};
+use crate::screen_tests::{quiet_motion, rect_of, settle, window_of};
 use crate::views::Component;
+use alfonso_core::model::AgentState;
 use alfonso_core::panes::call_dialog::CallRef;
+use alfonso_core::wire::consent::{AnswerDelivery, AnswerRequest, Answered};
+use subc_client_rs::AppConfirmScreenReaderOutcome;
+
+/// When the turn began that the two calls belong to.
+const TURN: i64 = BEGAN - 120_000;
 
 struct Desk {
     rt: Runtime<App>,
@@ -28,6 +36,11 @@ struct Desk {
 impl Desk {
     /// The chat of the first Fonso alone in a window, `after` its two calls began.
     fn new(level: Level, after: i64) -> Self {
+        Self::on(level, after, &page(None), TURN)
+    }
+
+    /// The same with `page` for its chat, whose turn began at `turn`.
+    fn on(level: Level, after: i64, page: &serde_json::Value, turn: i64) -> Self {
         let mut rt = window_of((1180., 800.));
         rt.check_live_only(false);
         let clock = Rc::new(Cell::new(BEGAN + after));
@@ -37,7 +50,11 @@ impl Desk {
             s.test_clock = Some(clock.clone());
             s.chats.remove(&agent);
             s.show_pane_alone(agent.clone(), Component::Chat);
-            served = Some(Served::new(s, &agent, &chat(), &page(None)));
+            served = Some(Served::new(s, &agent, &chat(), page));
+            let mut agents = s.model.agents.iter_mut();
+            if let Some(fonso) = agents.find(|fonso| fonso.id == agent) {
+                (fonso.state, fonso.since) = (AgentState::Working, turn);
+            }
             s.chat_pick(crate::state::FIRST, &agent, level);
         });
         settle(&mut rt, 8);
@@ -170,7 +187,13 @@ fn the_finished_time_stands_where_the_number_stood_and_nothing_moves() {
     assert_eq!(took, counted);
     let after = (rect_of(&desk.rt, &bash), desk.places(&bash, title));
     assert_eq!(after, before);
-    assert_eq!(desk.change_due(), None, "nothing counts any more");
+    let s = &desk.rt.state;
+    let counts = s.running_in_sight(s.windows.first_id());
+    assert_eq!(
+        counts,
+        [TURN],
+        "the calls count no more, and the turn goes on"
+    );
 }
 
 #[test]
@@ -205,7 +228,7 @@ fn a_page_and_a_step_say_the_same_time_as_the_row() {
     assert!(desk.reads(DIALOG, "12 s") && desk.reads(&row(BASH), "12 s"));
     let elements = desk.rt.elements();
     let texts = elements.iter().filter_map(|it| it.text.as_deref());
-    let times = texts.filter(|text| text.contains("12 s")).count();
+    let times = texts.filter(|text| *text == "12 s").count();
     assert_eq!(times, 3, "both rows say it, and the page says it once");
     desk.at(3_905_000);
     assert!(desk.reads(DIALOG, "1 h 05 m") && desk.reads(&row(BASH), "1 h 05 m"));
@@ -285,19 +308,318 @@ fn a_window_wakes_for_a_number_only_while_it_shows_one() {
     assert_eq!(desk.change_due(), None);
 }
 
+/// The model thinks and sends nothing: no call runs, and nothing comes in.
+fn silent() -> serde_json::Value {
+    let [asks, _] = before();
+    json!({"messages": [asks], "activity": "busy",
+        "lastRun": {"runId": "r1", "state": "active"}})
+}
+
+fn feedback_desk() -> (Desk, crate::source::screen_reader::Recorder) {
+    let mut desk = Desk::on(Level::Everything, 180, &page(None), BEGAN);
+    let recorder = crate::source::screen_reader::Recorder::new(8);
+    desk.rt.update(|s, tx| {
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 2,
+            ready: 2,
+        };
+        s.data.sign_ins_transport_epoch = Some(8);
+        crate::gate::focus(s, true, tx);
+    });
+    desk.rt.frame(0.6);
+    (desk, recorder)
+}
+
+fn file_permission(desk: &mut Desk) {
+    use alfonso_core::wire::consent::{self, Update};
+    let agent = desk.agent.clone();
+    desk.rt.update(|s, _| {
+        let mut card = consent::card(&json!({
+            "elicitationId":"example", "state":"pending", "kind":"consent",
+            "title":"Allow access", "prompt":"Review this site.",
+            "subject":{"headAgentId":agent, "agentId":"worker", "viaWorker":true},
+            "target":{"kind":"website", "label":"console.example.org"},
+            "requesterLabel":"reserved:cerebellum", "createdAtMs":s.model.now,
+            "urgency":"high", "onExpiry":"deny", "default":"deny",
+            "options":[{"id":"allow_30m","label":"Allow for 30 minutes","effect":"grant"},
+                       {"id":"deny","label":"Don’t allow","effect":"decline"}]
+        }))
+        .unwrap();
+        card.expires_at = Some(s.app_clock_ms() + 600_000);
+        s.data.apply_approval(Update::All(vec![card]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    settle(&mut desk.rt, 5);
+}
+
+fn reader_press(desk: &mut Desk, key: &str) {
+    assert!(
+        desk.rt.accessibility_action(key, Action::Click, None),
+        "missing {key}"
+    );
+    settle(&mut desk.rt, 3);
+}
+
+fn approval_opener(desk: &Desk) -> String {
+    let pane = desk.rt.state.shown_chat_panes(crate::state::FIRST)[0].0;
+    let review = desk
+        .rt
+        .state
+        .agent_model(&desk.agent)
+        .approval_header()
+        .unwrap()
+        .review;
+    crate::chat::approval::key(pane, &review)
+}
+
+fn speech(desk: &Desk) -> &[String] {
+    &desk
+        .rt
+        .state
+        .screen_reader
+        .recorded
+        .as_ref()
+        .unwrap()
+        .announced
+}
+
+fn assert_focus_within(desk: &mut Desk, key: &str) {
+    let mut within = false;
+    desk.rt.update(|_, tx| within = tx.focus_within(key));
+    assert!(
+        within,
+        "expected focus at {key}; focused elements: {:?}",
+        desk.rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.focused)
+            .map(|e| (e.key, e.label))
+            .collect::<Vec<_>>()
+    );
+}
+
+type ApprovalWire = Rc<RefCell<Vec<Arc<AnswerRequest>>>>;
+
+fn approval_waiting_for_confirmation(allow: bool) -> (Desk, ApprovalWire) {
+    let (mut desk, recorder) = feedback_desk();
+    let sent = ApprovalWire::default();
+    let wire = sent.clone();
+    desk.rt.update(|s, _| {
+        s.model.source = alfonso_core::model::Source::Live;
+        s.screen_reader.recorded = Some(recorder);
+        s.panes.ask_dialog.approval_wire = Some(Box::new(move |request| {
+            wire.borrow_mut().push(request.clone());
+            None
+        }));
+    });
+    file_permission(&mut desk);
+    let opener = approval_opener(&desk);
+    assert!(desk.rt.accessibility_action(&opener, Action::Focus, None));
+    reader_press(&mut desk, &opener);
+    let option = if allow { "option-1" } else { "option-2" };
+    reader_press(&mut desk, option);
+    assert!(sent.borrow().is_empty());
+    assert!(
+        desk.rt
+            .state
+            .screen_reader
+            .recorded
+            .as_ref()
+            .unwrap()
+            .asks
+            .is_empty()
+    );
+    if !allow {
+        assert!(
+            speech(&desk)
+                .iter()
+                .any(|line| line == "Press again to answer")
+        );
+    }
+    reader_press(&mut desk, option);
+    assert!(sent.borrow().is_empty());
+    (desk, sent)
+}
+
+fn confirm_approval(desk: &mut Desk, change_round: bool) {
+    desk.rt.update(|s, _| {
+        let now = crate::gate::now(s);
+        let asks = &mut s.screen_reader.recorded.as_mut().unwrap().asks;
+        assert_eq!(asks.len(), 1);
+        assert!(asks[0].answer(
+            AppConfirmScreenReaderOutcome::Confirmed { window_ms: 0 },
+            now
+        ));
+        if change_round {
+            s.data.approvals.cards.get_mut("example").unwrap().round += 1;
+        }
+    });
+    settle(&mut desk.rt, 4);
+}
+
+fn take_approval(desk: &mut Desk, sent: &ApprovalWire, result: AnswerDelivery) {
+    let sent = sent.borrow();
+    assert_eq!(sent.len(), 1);
+    let request = sent[0].clone();
+    assert_eq!(request.choice(), "deny");
+    desk.rt.update(|s, _| {
+        s.data
+            .approval_replies
+            .push(crate::source::ApprovalReply { request, result });
+    });
+    settle(&mut desk.rt, 5);
+}
+
+#[test]
+fn screen_reader_feedback_announces_new_permission_once_without_moving_focus() {
+    let (mut desk, recorder) = feedback_desk();
+    let pane = desk.rt.state.shown_chat_panes(crate::state::FIRST)[0].0;
+    let chat_key = crate::holder::pane_key(pane);
+    desk.rt
+        .update(|s, _| s.screen_reader.recorded = Some(recorder));
+    assert!(desk.rt.accessibility_action(&chat_key, Action::Focus, None));
+    settle(&mut desk.rt, 3);
+    file_permission(&mut desk);
+    let name = desk.rt.state.model.agent(&desk.agent).unwrap().name.clone();
+    desk.at(72_000);
+    desk.at(99_000);
+    assert_focus_within(&mut desk, &chat_key);
+    let agent = desk.agent.clone();
+    desk.rt
+        .update(|s, _| s.show_pane_alone(agent, Component::Chat));
+    settle(&mut desk.rt, 3);
+    assert_eq!(speech(&desk), [format!("{name}: approval needed")]);
+}
+
+#[test]
+fn screen_reader_feedback_confirmation_finishes_only_decline() {
+    for (allow, changed) in [(false, false), (true, false), (false, true)] {
+        let (mut desk, sent) = approval_waiting_for_confirmation(allow);
+        confirm_approval(&mut desk, changed);
+        assert_eq!(sent.borrow().len(), usize::from(!allow && !changed));
+        if changed {
+            assert!(
+                speech(&desk)
+                    .iter()
+                    .any(|line| line == "The request changed. Nothing was sent.")
+            );
+        }
+    }
+}
+
+#[test]
+fn screen_reader_feedback_reports_only_the_answer_the_service_confirmed() {
+    for (reply, words) in [
+        (AnswerDelivery::Settled(Answered::Taken), "Request declined"),
+        (
+            AnswerDelivery::Uncertain("lost reply".into()),
+            "Alfonso can’t tell whether your answer arrived",
+        ),
+    ] {
+        let (mut desk, sent) = approval_waiting_for_confirmation(false);
+        confirm_approval(&mut desk, false);
+        assert!(!speech(&desk).iter().any(|line| line == words));
+        take_approval(&mut desk, &sent, reply);
+        assert_eq!(
+            speech(&desk).iter().filter(|line| *line == words).count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn screen_reader_feedback_focus_returns_to_the_chat_after_its_approval_closes() {
+    let (mut desk, sent) = approval_waiting_for_confirmation(false);
+    confirm_approval(&mut desk, false);
+    take_approval(&mut desk, &sent, AnswerDelivery::Settled(Answered::Taken));
+    let pane = desk.rt.state.shown_chat_panes(crate::state::FIRST)[0].0;
+    let box_key = crate::chat::composer::words_key(pane, &desk.agent);
+    assert_focus_within(&mut desk, &box_key);
+}
+
+#[test]
+fn the_time_beside_working_goes_on_while_the_model_is_silent() {
+    for level in [Level::Everything, Level::Work, Level::Activity] {
+        let mut desk = Desk::on(level, 1_000, &silent(), BEGAN);
+        settle(&mut desk.rt, 60);
+        assert!(desk.reads("now", "Working"), "{level:?}");
+        assert!(!desk.reads("now", "1 s"), "a number that would only flash");
+        let built = |desk: &Desk| (List::Chat.count(), desk.rt.stats.commits);
+        let before = built(&desk);
+        for (after, words) in [
+            (3_000, "3 s"),
+            (4_000, "4 s"),
+            (41_300, "41 s"),
+            (75_000, "1 m 15 s"),
+        ] {
+            desk.at(after);
+            assert!(desk.reads("now", words), "{words} at {level:?}");
+        }
+        assert_eq!(built(&desk), before, "rows and views built at {level:?}");
+    }
+}
+
+#[test]
+fn a_window_wakes_every_second_for_a_turn_in_sight_and_for_no_other() {
+    let mut desk = Desk::on(Level::Work, 41_300, &silent(), BEGAN);
+    // The ring that turns beside "Working" asks for frames of its own.
+    quiet_motion(&mut desk.rt);
+    let wakes = |desk: &mut Desk| {
+        // The scroll bar of a pane that came goes after a while.
+        desk.rt.frame(2.);
+        settle(&mut desk.rt, 60);
+        let clock = desk.rt.clock();
+        let mut wakes = Vec::new();
+        // The clock of the window goes on with the one that the words go by.
+        while let Some(at) = desk.rt.wake_deadline().filter(|at| *at < clock + 3.5) {
+            let passes = (at - desk.rt.clock()).max(0.);
+            let now = desk.clock.get() + (passes * 1_000.).round() as i64;
+            desk.clock.set(now);
+            desk.rt.frame(passes);
+            wakes.push(((at - clock) * 1_000.) as i64);
+            assert!(wakes.len() < 20, "the window never rests: {wakes:?}");
+        }
+        wakes
+    };
+    let woke = wakes(&mut desk);
+    assert!((3..=4).contains(&woke.len()), "once a second: {woke:?}");
+
+    desk.rt.set_live_visible(false);
+    let woke = wakes(&mut desk);
+    assert_eq!(woke, [0; 0], "a hidden window rests");
+    desk.rt.set_live_visible(true);
+    desk.rt.frame(1. / 60.);
+    assert!(!wakes(&mut desk).is_empty(), "it goes on");
+
+    // Another page over the chat, and the end of the turn.
+    let agent = desk.agent.clone();
+    desk.rt
+        .update(|s, _| s.show_pane_alone(agent.clone(), Component::Board));
+    assert_eq!(wakes(&mut desk), [0; 0], "no chat is in sight");
+    desk.rt
+        .update(|s, _| s.show_pane_alone(agent, Component::Chat));
+    assert!(!wakes(&mut desk).is_empty());
+    let [asks, _] = before();
+    let served = &mut desk.served;
+    let ended = json!({"messages": [asks], "activity": "idle",
+        "lastRun": {"runId": "r1", "state": "completed"}});
+    desk.rt.update(|s, _| served.is_now(s, &ended));
+    assert_eq!(wakes(&mut desk), [0; 0], "the turn is over");
+}
+
 #[test]
 fn a_time_that_nothing_holds_goes_and_the_others_count_on() {
-    let calls = |from: i64| ((from, ""), LiveText::new(""));
+    let calls = |from: i64| ((from, Says::After("")), LiveText::new(""));
     let mut running = RunningCalls::default();
     running
         .texts
         .get_mut()
         .extend([calls(BEGAN), calls(BEGAN + 1)]);
-    let held = running.texts.get_mut()[&(BEGAN, "")].clone();
+    let held = running.texts.get_mut()[&(BEGAN, Says::After(""))].clone();
     running.write(BEGAN + 12_000);
     assert_eq!(&*held.get(), "12 s");
     let left: Vec<Counts> = running.texts.get_mut().keys().copied().collect();
-    assert_eq!(left, [(BEGAN, "")]);
+    assert_eq!(left, [(BEGAN, Says::After(""))]);
     drop(held);
     running.write(BEGAN + 13_000);
     assert!(running.texts.get_mut().is_empty());

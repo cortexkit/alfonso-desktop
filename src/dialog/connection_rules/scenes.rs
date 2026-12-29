@@ -1,8 +1,10 @@
 //! Pictures of the dialog for one connection: the first view, its setting menu
 //! open, with no rules or history, Add a rule in each of its states, also with
-//! what it says about the person's other computers, one call opened, and long words everywhere a name or title goes. The rows are the
-//! pinned `person-action-rules-v1.10` samples laid over with the scenes'
-//! connection and its actions' served titles; nothing is read or sent.
+//! what it says about the person's other computers, one call opened, calls whose
+//! card ended without an answer or was withdrawn, and long words everywhere a
+//! name or title goes. The rows use Service Connections' recorded rules and
+//! history, with the scene's connection and action titles. Only the ended and
+//! withdrawn cards need the newer recordings that say why a request ended.
 
 use alfonso_core::panes::connection_rules::all_computers::{self, AllComputers, Block};
 use alfonso_core::panes::connection_rules::{View, Who, add_line};
@@ -21,6 +23,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("connection-rules-menu", |s| show(s, Scene::Menu)),
     ("connection-rules-empty", |s| show(s, Scene::Empty)),
     ("connection-rules-entry", |s| show(s, Scene::Entry)),
+    ("connection-rules-ended", |s| show(s, Scene::Ended)),
     ("connection-rules-long", |s| show(s, Scene::Long)),
     ("connection-rules-add", |s| show(s, Scene::Add(Add::Blank))),
     ("connection-rules-add-filled", |s| {
@@ -57,6 +60,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 ];
 
 const OPS: &str = include_str!("../../../fixtures/person-action-rules-v1.10/app-ops.json");
+const NEXT_OPS: &str = include_str!("../../../fixtures/person-action-rules-v1.13/app-ops.json");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
@@ -64,6 +68,7 @@ enum Scene {
     Menu,
     Empty,
     Entry,
+    Ended,
     Long,
     Add(Add),
 }
@@ -278,6 +283,21 @@ fn page(s: &App, empty: bool, long: bool) -> Page {
     decode_audit(laid.to_string().as_bytes()).expect("the scene's history reads")
 }
 
+/// The recorded history of a card that was withdrawn, one that ended without an
+/// answer, and a call that passed, as calls of two Fonsos earlier today.
+fn ended(s: &App) -> Page {
+    let all: Value = serde_json::from_str(NEXT_OPS).expect("the pinned sample reads");
+    let mut body = all["audit_list"]["reply"]["body"].clone();
+    let (clio, celia) = (alfonso(s, "Clio", 0), alfonso(s, "Celia", 1));
+    let callers = [(clio.clone(), 12), (celia, 47), (clio, 95)];
+    let entries = body["entries"].as_array_mut().expect("the sample's calls");
+    for (entry, (agent, minutes)) in entries.iter_mut().zip(callers) {
+        entry["holder"] = json!({ "kind": "agent", "agent_id": agent });
+        entry["ts"] = json!(s.model.now - minutes * 60_000);
+    }
+    decode_audit(body.to_string().as_bytes()).expect("the scene's history reads")
+}
+
 /// The list of Who open, with `query` typed.
 fn add_who(s: &mut App, query: &str) {
     show(s, Scene::Add(Add::Filled));
@@ -401,8 +421,12 @@ fn show(s: &mut App, scene: Scene) {
         agent.name = "ExtraordinarilyLongAlfonsoNameWithNoSpaces".repeat(2);
     }
     let empty = scene == Scene::Empty;
-    let listed = listed(s, empty, long);
-    let page = page(s, empty, long);
+    // Without rules above it, the history stands in sight whole.
+    let listed = listed(s, empty || scene == Scene::Ended, long);
+    let page = match scene {
+        Scene::Ended => ended(s),
+        _ => page(s, empty, long),
+    };
     let name = if long {
         "Work mail for the whole organisation's shared inbox \u{b7} operations-and-support"
     } else {
@@ -446,7 +470,7 @@ fn show(s: &mut App, scene: Scene) {
                 }
             }
         }
-        Scene::Rules | Scene::Menu | Scene::Empty | Scene::Long => {}
+        Scene::Rules | Scene::Menu | Scene::Empty | Scene::Ended | Scene::Long => {}
     }
     let window = s.windows.first_id();
     s.open_dialog(window, Dialog::ConnectionRules(Box::new(opened)));

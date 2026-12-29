@@ -23,7 +23,7 @@ use crate::state::App;
 
 /// Gives the page a status that lists `keys` in `unknown_payer`, with a
 /// quiet watch: nothing else calls for a read.
-fn report(s: &mut App, keys: Value) {
+pub(super) fn report(s: &mut App, keys: Value) {
     let mut reply: Value = serde_json::from_slice(STATUS).unwrap();
     if keys != json!([]) {
         reply["result"]["unknown_payer"] = keys;

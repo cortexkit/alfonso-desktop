@@ -42,6 +42,7 @@ use crate::source::{
 };
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::scale::{RADIUS_CONTROL, S4, S6, S8, S10, S12, S16};
+use crate::ui::tick::{round_mark, tick_box};
 use crate::ui::{MEDIUM, REGULAR, avatar};
 
 /// The control of option `id` of the list `key` a Catalog persona offers.
@@ -510,7 +511,8 @@ impl PairedReads {
                         return true;
                     }
                 }
-                *pending = result.map_or_else(Preview::Unread, Preview::Read);
+                *pending =
+                    result.map_or_else(Preview::Unread, |view| Preview::Read(Box::new(view)));
             }
             _ => return false,
         }
@@ -1173,7 +1175,7 @@ fn bind_hold(button: El, opened: &Opened) -> El {
 /// The card's keys come before the ask's own: it has no numbered options.
 /// While the reply field is open, Esc goes back to the card's presses and
 /// Cmd+Return (Ctrl+Return off macOS) sends the decline from anywhere in
-/// the card, as Return does in the field.
+/// the card, including the reply field.
 pub(crate) fn proposal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(opened) = opened(s, tx.window_key()) else {
         return false;
@@ -1884,26 +1886,14 @@ fn picks_section(s: &App, opened: &Opened, sections: &[Section], active: bool) -
     drawn
 }
 
-/// An option's check or radio button: filled while picked, faint while the
+/// An option's tick box or round mark: filled while picked, faint while the
 /// list takes no more.
 fn mark(s: &App, on: bool, round: bool, enabled: bool) -> El {
     let p = &s.palette;
-    let mark = row()
-        .size(16., 16.)
-        .center()
-        .radius(if round { 8. } else { 4. })
-        .a11y_hidden();
-    if on {
-        mark.fill(p.picked_mark).child(if round {
-            el().size(6., 6.).radius(3.).fill(p.sheet)
-        } else {
-            crate::ui::icon(&crate::icons::CHECK, 11., p.sheet)
-        })
+    if round {
+        round_mark(p, on, on || enabled)
     } else {
-        mark.fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout()
-            .opacity(if enabled { 1. } else { 0.4 })
+        tick_box(p, on, on || enabled)
     }
 }
 
@@ -2337,8 +2327,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 }
 
 /// The reply to the head under its caption, as the person wrote it, with a
-/// line under it while the words are more than Prefrontal takes. Return in
-/// it sends the decline; Shift+Return starts a new line.
+/// warning when the reply exceeds the length limit.
 fn reply_field(s: &InWindow, opened: &Opened, head: &str, active: bool) -> El {
     let p = &s.palette;
     let window = s.id();
@@ -2368,13 +2357,14 @@ fn reply_field(s: &InWindow, opened: &Opened, head: &str, active: bool) -> El {
     let opening = opened.proposal.opening.clone();
     let edit_opening = opening.clone();
     let revision = opened.proposal.control_revision;
+    let writing = active && opened.proposal.card.open();
     let field = text_input(
         edit,
         TextStyle::new(13., REGULAR).lh(13. * crate::panes::LINE_HEIGHT),
     )
     .key(REPLY)
     .label(label.clone())
-    .read_only(!active || !opened.proposal.card.open())
+    .read_only(!writing)
     .color(p.ink)
     .caret(p.ink, p.text_selection)
     .w_full()
@@ -2386,25 +2376,33 @@ fn reply_field(s: &InWindow, opened: &Opened, head: &str, active: bool) -> El {
     .border(1., p.control_rule)
     .border_layout()
     .focus_visible_within_ring(2., 0., p.picked_rule_strong)
-    .tab_index(BODY_TAB)
-    .on_edit(move |s: &mut App| &mut super::field_editor(s, window, &ask, REPLY_FIELD).after)
-    .on_input_change(move |s: &mut App, tx| {
-        if current(s, tx.window_key()).is_some_and(|opened| opened.proposal.opening == edit_opening)
-            && super::publish_field(s, tx.window_key(), &changed, REPLY_FIELD)
-        {
-            s.panes
-                .ask_dialog
-                .save_field(&mut s.drafts, &changed, REPLY_FIELD);
-            if let Some(opened) = opened_mut(s, tx.window_key()) {
-                opened.proposal.control_revision += 1;
-            }
-        }
-    })
-    .on_submit(move |s: &mut App, tx| {
-        if opening_shown(s, tx, &opening, revision) {
-            send_decline(s, tx);
-        }
-    });
+    .tab_index(BODY_TAB);
+    let field = if writing {
+        crate::chat::composer::message_input(
+            field,
+            move |s| &mut super::field_editor(s, window, &ask, REPLY_FIELD).after,
+            move |s, tx| {
+                if current(s, tx.window_key())
+                    .is_some_and(|opened| opened.proposal.opening == edit_opening)
+                    && super::publish_field(s, tx.window_key(), &changed, REPLY_FIELD)
+                {
+                    s.panes
+                        .ask_dialog
+                        .save_field(&mut s.drafts, &changed, REPLY_FIELD);
+                    if let Some(opened) = opened_mut(s, tx.window_key()) {
+                        opened.proposal.control_revision += 1;
+                    }
+                }
+            },
+            move |s, tx| {
+                if opening_shown(s, tx, &opening, revision) {
+                    send_decline(s, tx);
+                }
+            },
+        )
+    } else {
+        field
+    };
     let too_long = (!rules::reply_fits(&edit.text))
         .then(|| words(rules::REPLY_TOO_LONG, 12., p.danger).key("proposal-reply-too-long"));
     col()
@@ -2456,6 +2454,8 @@ fn foot(s: &InWindow, opened: &Opened, decision: &Decision, active: bool) -> Foo
         return foot;
     }
     if opened.proposal.replying {
+        foot.hints
+            .extend(crate::chat::composer::message_hints(s, rules::DECLINE));
         foot.escape_action(rules::BACK);
         foot.actions.push(button(
             s,
@@ -2596,6 +2596,86 @@ mod tests {
             panic!("expected a hire proposal");
         };
         proposed
+    }
+
+    #[test]
+    fn multiline_proposal_decline_sends_the_whole_reply_once() {
+        use crate::dialog::one_holder::By;
+        use crate::screen_tests::{
+            click, physical_return, physical_return_with, press_text, rect_of, settle, window_of,
+        };
+        use alfonso_core::{input::KeyChoice, wire::Op};
+
+        for choice in [KeyChoice::Steer, KeyChoice::NewLine] {
+            let mut rt = window_of((1400., 1000.));
+            let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let recorded = calls.clone();
+            rt.update(move |s, _| {
+                s.input.plain = choice;
+                let which = s.windows.first_id();
+                s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                    if op == Op::CoreAskAnswer {
+                        recorded.borrow_mut().push(params);
+                    }
+                    Ok(br#"{"result":{}}"#.to_vec())
+                }));
+                let list = json!({"result":[{
+                    "requestID":"hire-triage", "askerAgentID":"filing-head", "askedAt":10,
+                    "revision":4, "question":"Hire Triage?", "hireDecision":hire_decision()
+                }]});
+                let (rows, _) = asks::pending(list.to_string().as_bytes()).unwrap();
+                s.model.asks.push(rows[0].ask.clone());
+                replace(&mut s.data, None, rows);
+                full_listing(&mut s.data, None);
+                assert!(super::super::open(s, By::Itself(which), "hire-triage"));
+            });
+            settle(&mut rt, 3);
+            let button = rect_of(&rt, DECLINE).unwrap();
+            click(&mut rt, button);
+            settle(&mut rt, 3);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref() == Some(REPLY))
+            );
+            rt.update(|s, _| {
+                *s.windows.first_mut().gate =
+                    alfonso_core::gate::Gate::settled(crate::gate::now(s));
+            });
+            press_text(&mut rt, "Not this quarter.");
+            settle(&mut rt, 2);
+            let reply = opened(&rt.state, crate::state::FIRST)
+                .unwrap()
+                .proposal
+                .reply_key
+                .as_deref()
+                .unwrap();
+            assert_eq!(
+                rt.state.panes.ask_dialog.written(reply, REPLY_FIELD),
+                "Not this quarter."
+            );
+            physical_return(&mut rt);
+            let expected = if choice == KeyChoice::NewLine {
+                assert!(calls.borrow().is_empty());
+                assert!(rect_of(&rt, REPLY).is_some());
+                press_text(&mut rt, "Review after the move.");
+                settle(&mut rt, 2);
+                physical_return_with(
+                    &mut rt,
+                    Mods {
+                        shift: true,
+                        ..Mods::default()
+                    },
+                );
+                "Not this quarter.\nReview after the move."
+            } else {
+                "Not this quarter."
+            };
+            let calls = calls.borrow();
+            assert_eq!(calls.len(), 1, "{choice:?}");
+            assert_eq!(calls[0]["answer"], "Decline");
+            assert_eq!(calls[0]["reply"], expected);
+        }
     }
 
     fn fact_value<'a>(rows: &'a [rules::Row], label: &str) -> Option<&'a str> {

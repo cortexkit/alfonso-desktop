@@ -188,6 +188,13 @@ fn install(s: &App, picked: &Picked, now_ms: i64) -> Result<Option<Install>, Ref
     Install::of(picked, &current)
 }
 
+impl Lasting {
+    /// Whether this computer is asking the person to verify it's them.
+    pub(super) fn verifies(&self) -> bool {
+        self.checking.is_some()
+    }
+}
+
 /// [`install`] for what `opened` holds, when it signs something.
 fn signs_now(s: &App, opened: &Opened, now_ms: i64) -> Result<Install, Refusal> {
     let ready = opened.signs.get().is_some_and(Signs::ready);

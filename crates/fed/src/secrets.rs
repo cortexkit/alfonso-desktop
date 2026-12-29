@@ -271,7 +271,7 @@ fn account_pin(conn: &Connection) -> Result<Option<AccountPin>> {
     .map_err(backend)
 }
 
-fn token_account(token: &str) -> Result<String> {
+pub(crate) fn token_account(token: &str) -> Result<String> {
     enrollment_account(token).map_err(|_| backend("The device credential has no readable account."))
 }
 

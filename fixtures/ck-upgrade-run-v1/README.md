@@ -19,8 +19,11 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
 | `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
 | `updated-app-needs-newer-system.jsonl` | Everything but the app is updated. Its new version can't run on this computer, because its Linux is too old, and the installed one stays. |
-| `updated-one-needs-approval.jsonl` | Everything but one module is updated. Settings approval is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |
-| `needs-approval.jsonl` | The same module is the only thing to update. The plan names it already, and nothing changes. |
+| `updated-protection-on.jsonl` | Everything is updated. This was a standard installation whose settings protection had never been on, so the run turned it on: `end.upgrade.settings_protection` is `{"state": "on"}`. Every other run leaves that member out. |
+| `updated-one-protected.jsonl` | Everything but one module is updated. Settings protection is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |
+| `updated-one-not-running.jsonl` | Everything is updated. One module didn't run before the update and doesn't after it. Its part is `done`, a `notice` names it, and `end.upgrade.not_running` names it. This is no error. |
+| `protected-module.jsonl` | The same module is the only thing to update. The plan names it already, and nothing changes. |
+| `updated-one-needs-approval.jsonl`, `needs-approval.jsonl` | The same two from a `ck` that called it "settings approval". They are kept as released and aren't written again. |
 | `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |
 | `locked-second-no.jsonl` | The same, and the person says no the second time. |
 | `part-put-back.jsonl` | A new version didn't work, so the old one runs again. |
@@ -33,6 +36,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `plan-stale.jsonl` | The release list changed after the review. |
 | `plan-stale-finished.jsonl`, `plan-stale-put-back.jsonl` | The same, after the run finished or undid what an earlier update had left. |
 | `recovered-and-updated.jsonl` | The run first dealt with an update that was cut off, and then went on. The plan comes after the prompt. |
+| `put-back-and-updated.jsonl` | The same from a later `ck`. A `notice` after the plan says that the last update was cut off and what became of the part at which it stopped. |
 | `finished-last-and-updated.jsonl` | The update before stopped between two parts. The run first completes the undo record of that update and says so. |
 | `recovery-failed.jsonl` | An update that was cut off couldn't be finished or undone. |
 | `backup-not-possible.jsonl` | There isn't enough free space for the backup. |
@@ -40,19 +44,23 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `no-list-offline.jsonl` | The release list couldn't be downloaded. |
 | `second-start.jsonl` | Another update runs already. Its lines follow the first one. |
 | `interrupted.jsonl` | The process of the update ended without a last line. The last two lines aren't in its file. |
-| `refused-bad-args.jsonl`, `refused-ckni.jsonl`, `refused-not-installed.jsonl`, `refused-not-started.jsonl`, `refused-run-not-found.jsonl` | There is no run. |
+| `refused-bad-args.jsonl`, `refused-ckni.jsonl`, `refused-macos-too-old.jsonl`, `refused-not-installed.jsonl`, `refused-not-started.jsonl`, `refused-run-not-found.jsonl` | There is no run. |
 
 ## Documents
 
 | File | Command | What it shows |
 | --- | --- | --- |
 | `review.json` | `ck --json upgrade --dry-run` | A plan. One part stays off, and one starts again with the service. |
-| `review-needs-approval.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
+| `review-protected-module.json` | same | One of the parts won't be updated, because the service wouldn't start its new file (`needs_approval`). |
+| `review-needs-approval.json` | same | The same in the words of an earlier `ck`, kept as released. |
+| `review-asks.json` | same | The person will be asked "Verify it's you" before anything changes (`asks`). |
 | `review-asks-again.json` | same | The person will be asked twice. |
+| `review-in-place.json` | same | The running service hands over to its new version, so chats go on (`in_place`). |
 | `review-no-backup.json` | same | There isn't enough free space for the backup. |
 | `review-up-to-date.json` | same | Nothing to update. |
 | `review-finishes-last.json` | same | The last update stopped between two parts, and this one completes it first (`note`). |
 | `review-offline.json`, `review-refused.json` | same | Nothing can be planned. |
+| `review-macos-too-old.json` | same | This Mac's macOS is older than CortexKit supports. |
 | `review-busy.json` | same | Another `ck` is in the middle of a change. |
 | `review-recovery-needed.json` | same | An update was cut off after one of four parts. |
 | `review-recovery-needed-no-progress.json` | same | The same, and no file tells how far it came. |

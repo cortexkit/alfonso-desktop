@@ -21,5 +21,8 @@ there is one.
   `status-opencode-not-offered` when it can't.
 - `send-refused-*`: Occipital's refusal of a chat message whose program isn't
   installed, or doesn't work.
+- `refusal-cannot-ask`: an installation that needs the person's yes on a
+  computer that can't ask for it, written on 26 December 2026 after what a
+  Linux computer answered.
 
 A reader must treat each of the four members as optional.

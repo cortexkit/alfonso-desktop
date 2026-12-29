@@ -1,14 +1,21 @@
 use std::{borrow::Cow, time::Duration};
 
-use crate::gate::{Operation, Press};
+use crate::{
+    clock::Zone,
+    gate::{Operation, Press},
+    times,
+};
 
 use super::remote::{Line, Tone};
+use crate::model::{clock, day};
 use crate::panes::device_approvals::{OwnRequest, OwnStanding};
 use crate::wire::computers::{Candidate, Computers};
 
 pub const APP_NAME: &str = "This app";
 pub const LEAVE_ID: &str = "desktop-leave";
 pub const SECOND_ACCOUNT_ID: &str = "desktop-second-account";
+pub const CHANGE_ADDRESS: &str = "desktop-change-address";
+pub const SEND_AGAIN: &str = "desktop-send-again";
 pub const LEAVE_QUESTION: &str = "leave your account";
 pub use super::actions::HOLD;
 
@@ -72,6 +79,9 @@ pub enum Joining {
         code: String,
         opened: bool,
         notice: Option<BrowserNotice>,
+        /// The provider hasn't answered the account service for
+        /// [`SILENT_AFTER`]. The app goes on asking.
+        silent: bool,
     },
     TypeCode {
         way: Way,
@@ -85,6 +95,11 @@ pub enum Joining {
     /// cancelled then.
     StillSending,
     Failed(String),
+    Cooldown {
+        received: i64,
+        until: i64,
+        reason: WaitReason,
+    },
     /// The account service refused to open a second account for the address:
     /// `ways` are the sign-ins that already reach it, in the order the service
     /// gave them, and `tried` is the way this sign-in used. The sign-in itself
@@ -95,6 +110,9 @@ pub enum Joining {
     },
     Approving {
         code: Option<String>,
+        activate_after_ms: Option<i64>,
+        /// A local terminal signed in to the same account can show its waiting devices.
+        terminal_here: bool,
         /// The request as Device approvals can know it for certain, when the
         /// account library holds all of it.
         own: Option<OwnRequest>,
@@ -116,6 +134,42 @@ pub enum Joining {
         /// [`Self::AskingKeyStore`].
         asking: bool,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitReason {
+    EnrollmentCooldown,
+    Other(String),
+}
+
+impl WaitReason {
+    pub fn words(&self, until: i64, zone: Zone) -> String {
+        match self {
+            Self::EnrollmentCooldown => ask_again_at("This app", until, zone),
+            Self::Other(words) => words.clone(),
+        }
+    }
+}
+
+pub(super) fn ask_again_at(who: &str, until: i64, zone: Zone) -> String {
+    format!(
+        "{who} can ask again on {} at {}.",
+        day(until, zone),
+        clock(until, zone)
+    )
+}
+
+pub(super) fn waiting_words(who: &str, at: Option<i64>, now: i64, zone: Zone) -> String {
+    let cancel = "If you cancel, this device can ask again only after 24 hours.";
+    let Some(at) = at else {
+        return cancel.into();
+    };
+    let when = if at <= now {
+        "soon".into()
+    } else {
+        format!("on {} at {}", day(at, zone), clock(at, zone))
+    };
+    format!("If nobody answers, {who} joins by itself {when}. {cancel}")
 }
 
 /// Why the saved account details couldn't be opened, as far as the way out of
@@ -262,6 +316,8 @@ pub enum Action {
     SecondAccount,
     Stop,
     Submit(Asks),
+    ChangeAddress(u64),
+    SendAgain(u64),
     Copy,
     CopyAndOpen,
     Open,
@@ -285,6 +341,7 @@ impl Action {
             Self::Way(way) => ("account.sign_in", way.name()),
             Self::SecondAccount => ("account.sign_in_second", target),
             Self::Submit(Asks::Address) => ("account.email_code", ""),
+            Self::SendAgain(_) => ("account.email_code", target),
             Self::Submit(Asks::Code) => ("account.verify", ""),
             Self::Copy => ("account.copy_code", target),
             Self::CopyAndOpen => ("account.copy_code_and_open", target),
@@ -308,6 +365,7 @@ impl Action {
             Self::Choose => "i",
             Self::Way(way) => way.key(),
             Self::Stop => "Esc",
+            Self::ChangeAddress(_) | Self::SendAgain(_) => return None,
             Self::Submit(_) | Self::Done | Self::TryKeyStore | Self::Reopen | Self::Collect => {
                 "Enter"
             }
@@ -389,6 +447,7 @@ pub enum Look {
     Primary,
     Armed,
     Hold,
+    Disabled,
     /// Words only, quiet and link-like, below the card's buttons.
     Quiet,
 }
@@ -422,6 +481,42 @@ const STOP: Button = button("desktop-signin-cancel", "Cancel", Look::Plain, Acti
 const OPEN_ID: &str = "desktop-open-again";
 const OPEN: Button = button(OPEN_ID, "Open the page again", Look::Plain, Action::Open);
 const JOIN: &str = "Joining your account";
+const SIGN_IN: Button = button(
+    "desktop-code-send",
+    "Sign in",
+    Look::Primary,
+    Action::Submit(Asks::Code),
+);
+
+/// Only an email challenge for joining can be replaced here. The proof for
+/// deleting an account has its own sign-in and never uses these controls.
+pub fn email_code_steps(
+    address: &str,
+    attempt: u64,
+    refusal: Option<&str>,
+) -> (Option<&'static str>, Vec<Part>) {
+    let mut parts = vec![
+        line(format!("Enter the code for {address}."), Tone::Soft),
+        Part::Field(Asks::Code),
+        Part::Buttons(vec![SIGN_IN, STOP]),
+        Part::Buttons(vec![
+            button(
+                CHANGE_ADDRESS,
+                "Change address",
+                Look::Quiet,
+                Action::ChangeAddress(attempt),
+            ),
+            button(
+                SEND_AGAIN,
+                "Send again",
+                Look::Quiet,
+                Action::SendAgain(attempt),
+            ),
+        ]),
+    ];
+    parts.extend(refusal.map(|words| line(words, Tone::Danger)));
+    (Some(JOIN), parts)
+}
 
 fn cancel_request(busy: bool) -> Button {
     button(
@@ -442,6 +537,7 @@ fn browser_steps(
     way: Way,
     code: &str,
     opened: bool,
+    silent: bool,
     notice: Option<BrowserNotice>,
     has_page: bool,
     copied: bool,
@@ -459,7 +555,12 @@ fn browser_steps(
         Part::Code(code.into()),
     ];
     parts.extend(notice.map(|notice| line(notice.words(provider), Tone::Danger)));
-    if opened {
+    if silent {
+        parts.push(line(
+            format!("{provider} isn’t answering right now. Still trying…"),
+            Tone::Soft,
+        ));
+    } else if opened {
         parts.push(line(
             "Waiting for you to finish in the browser…",
             Tone::Quiet,
@@ -489,8 +590,21 @@ fn browser_steps(
             Action::Copy,
         )
     };
+    let another = silent.then(|| {
+        button(
+            "desktop-another-way",
+            "Choose another way",
+            Look::Plain,
+            Action::Choose,
+        )
+    });
     parts.push(Part::Buttons(
-        primary.into_iter().chain([copy, STOP]).collect(),
+        primary
+            .into_iter()
+            .chain([copy])
+            .chain(another)
+            .chain([STOP])
+            .collect(),
     ));
     parts
 }
@@ -498,6 +612,7 @@ fn browser_steps(
 pub enum Part {
     Line(Line),
     Code(String),
+    Command(&'static str),
     Field(Asks),
     Buttons(Vec<Button>),
 }
@@ -510,6 +625,10 @@ pub struct Gain<'a> {
     pub note: Option<&'static str>,
     pub action: Option<GainAction<'a>>,
 }
+
+/// How long a provider answers nothing before the card says so. A single
+/// failed question is over long before that.
+pub const SILENT_AFTER: Duration = Duration::from_secs(60);
 
 /// How long sending the request to join takes before the card offers to cancel
 /// it. An ordinary join is answered sooner, so nothing flashes up on it.
@@ -584,6 +703,10 @@ pub const FIRST_ACCOUNT: &str = "With a CortexKit account you can add your phone
 
 pub const MEMBER: &str =
     "This app is in your account, so it can show the Fonsos on your other computers.";
+/// In the place of [`MEMBER`] when the computer the app runs on is in the
+/// account as well, as it is after a sign-in that added both.
+pub const BOTH_MEMBERS: &str = "This app and this computer are in your account. The app can show the \
+                                Fonsos on your other computers.";
 const UNREADABLE: &str = "Account details can’t be read";
 const REOPEN: Button = button("desktop-reopen", "Try again", Look::Primary, Action::Reopen);
 pub const LEAVE: Button = button(
@@ -592,6 +715,12 @@ pub const LEAVE: Button = button(
     Look::Hold,
     Action::Leave,
 );
+pub const REMOVE_SAVED_ACCOUNT: Button = button(LEAVE_ID, "Remove them", Look::Hold, Action::Leave);
+pub const ACCOUNT_ENDED: &str = "No longer in your account";
+pub const ACCOUNT_REMOVED_REASON: &str = "Your account no longer lists this app.";
+pub const SIGN_IN_ENDED_REASON: &str = "This app’s sign-in ended.";
+pub const JOIN_AGAIN: &str = "Join again…";
+pub const REMOVE_BEFORE_JOIN: &str = "The old pairings no longer work, so they have to go first.";
 
 /// `pairable` are the computers this app can be paired with. `unpaired` are
 /// those that this computer has to be paired with first; they count only
@@ -658,18 +787,6 @@ pub fn gain<'a>(
     })
 }
 
-// Keep them out of the shipped app until their wording is approved: the words
-// of a computer's row while this app is in no account, and the newer ones while
-// it isn't paired with that computer.
-const TELLS_WHY: bool = false;
-
-/// Whether a computer's row says what this app can't show of it, and why.
-/// `sample` says the window draws the sample, whose pictures show what isn't
-/// offered yet.
-pub fn tells_why(sample: bool) -> bool {
-    TELLS_WHY || sample || cfg!(any(test, feature = "test-support"))
-}
-
 /// What the row of the computer `name` says while this app is in no account.
 /// None while that isn't known, and none from the first step of joining on,
 /// which the account card shows.
@@ -682,14 +799,9 @@ pub fn outside_account(state: &Joining, local: &str, name: &str) -> Option<Strin
     })
 }
 
-/// The rail shows the Fonsos of other computers also while this app isn't
-/// paired with them, which the words from before `tells_why` don't know.
-pub fn not_paired(name: &str, tells_why: bool) -> String {
-    if tells_why {
-        format!("This app isn't paired with {name}, so it can't show its chats and approvals.")
-    } else {
-        format!("This app isn't paired with {name}, so its Fonsos don't show here.")
-    }
+/// Why the app cannot show a computer's chats and approvals.
+pub fn not_paired(name: &str) -> String {
+    format!("This app isn't paired with {name}, so it can't show its chats and approvals.")
 }
 
 pub fn pairing_row(name: &str) -> String {
@@ -1022,10 +1134,48 @@ pub fn deletion_sign_in_steps(
     refusal: Option<&str>,
     has_page: bool,
     copied: bool,
+    clock: (i64, Zone),
 ) -> Vec<Part> {
     match joining {
-        Joining::HasAccount { ways, .. } => has_account_parts(ways, false),
-        other => steps(other, OwnStanding::Absent, false, refusal, has_page, copied).1,
+        Joining::HasAccount { ways, .. } => {
+            std::iter::once(line("Nothing was deleted.", Tone::Main))
+                .chain(has_account_parts(ways, false))
+                .collect()
+        }
+        other => {
+            steps(
+                other,
+                OwnStanding::Absent,
+                false,
+                refusal,
+                has_page,
+                copied,
+                clock,
+            )
+            .1
+        }
+    }
+}
+
+fn retry_when(until: i64, now: i64, zone: Zone) -> String {
+    let remaining = until.saturating_sub(now).max(1) as u64;
+    if let Some((at, today)) = times::local(until, zone).zip(times::local(now, zone)) {
+        let day = times::days_from(today.date_naive(), at.date_naive());
+        let clock = at.format("%H:%M");
+        if day == 1 {
+            return format!("Try again tomorrow at {clock}.");
+        }
+        if day > 1 {
+            let date = times::day_words(&at, today.date_naive());
+            return format!("Try again {date} at {clock}.");
+        }
+        if remaining >= 3_600_000 {
+            return format!("Try again at {clock}.");
+        }
+    }
+    match remaining.div_ceil(60_000) {
+        1 => "Try again in 1 minute.".into(),
+        minutes => format!("Try again in {minutes} minutes."),
     }
 }
 
@@ -1040,6 +1190,7 @@ pub fn steps(
     refusal: Option<&str>,
     has_page: bool,
     copied: bool,
+    clock: (i64, Zone),
 ) -> (Option<&'static str>, Vec<Part>) {
     use Look::{Hold, Plain, Primary};
     use Part::{Buttons, Code, Field};
@@ -1119,9 +1270,10 @@ pub fn steps(
             code,
             opened,
             notice,
+            silent,
         } => (
             JOIN,
-            browser_steps(*way, code, *opened, *notice, has_page, copied),
+            browser_steps(*way, code, *opened, *silent, *notice, has_page, copied),
         ),
         Joining::TypeCode { way, page } => (
             JOIN,
@@ -1139,16 +1291,11 @@ pub fn steps(
                 ),
                 Field(Asks::Code),
                 Buttons(
-                    [button(
-                        "desktop-code-send",
-                        "Sign in",
-                        Primary,
-                        Action::Submit(Asks::Code),
-                    )]
-                    .into_iter()
-                    .chain((*page && has_page).then_some(OPEN))
-                    .chain([STOP])
-                    .collect(),
+                    [SIGN_IN]
+                        .into_iter()
+                        .chain((*page && has_page).then_some(OPEN))
+                        .chain([STOP])
+                        .collect(),
                 ),
             ],
         ),
@@ -1173,28 +1320,64 @@ pub fn steps(
                 ]),
             ],
         ),
+        Joining::Cooldown {
+            received,
+            until,
+            reason,
+        } => (
+            JOIN,
+            [line(reason.words(*until, clock.1), Danger)]
+                .into_iter()
+                .chain(
+                    matches!(reason, WaitReason::Other(_))
+                        .then(|| line(retry_when(*until, clock.0.max(*received), clock.1), Main)),
+                )
+                .chain([Buttons(vec![button(
+                    "desktop-join-again",
+                    "Try again",
+                    Look::Disabled,
+                    Action::Choose,
+                )])])
+                .collect(),
+        ),
         Joining::HasAccount { ways, .. } => (JOIN, has_account_parts(ways, true)),
         // This computer's approval was taken, and the account library learns
         // of it at its next status read: the card says what it will say then.
         Joining::Approving { .. } if own == OwnStanding::Approved => installing(),
-        Joining::Approving { code, .. } => (
-            "Waiting for approval",
-            [line(
-                "Approve this app on your phone, or on a computer in your account, \
-            by typing this code there.",
-                Main,
-            )]
-            .into_iter()
-            .chain(code.as_deref().map(|code| Code(grouped(code))))
-            .chain((own == OwnStanding::Listed).then(|| {
-                line(
-                    "This computer is in your account, so you can approve it below.",
-                    Soft,
-                )
-            }))
-            .chain([Buttons(vec![cancel_request(busy)])])
-            .collect(),
-        ),
+        Joining::Approving {
+            code,
+            activate_after_ms,
+            terminal_here,
+            ..
+        } => {
+            let mut approve = "Approve this app on your phone, or on a computer in your account, \
+                               by typing this code there."
+                .to_owned();
+            if *terminal_here {
+                approve.push_str(
+                    " This computer is in your account too, so you can do it in a terminal here:",
+                );
+            }
+            (
+                "Waiting for approval",
+                [line(approve, Main)]
+                    .into_iter()
+                    .chain(terminal_here.then_some(Part::Command("ck account devices list")))
+                    .chain(code.as_deref().map(|code| Code(grouped(code))))
+                    .chain([line(
+                        waiting_words("this app", *activate_after_ms, clock.0, clock.1),
+                        Quiet,
+                    )])
+                    .chain((own == OwnStanding::Listed).then(|| {
+                        line(
+                            "This computer is in your account, so you can approve it below.",
+                            Soft,
+                        )
+                    }))
+                    .chain([Buttons(vec![cancel_request(busy)])])
+                    .collect(),
+            )
+        }
         Joining::Unproven(words) => (
             JOIN,
             vec![
@@ -1258,6 +1441,72 @@ mod sign_in_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_waiting_card_replaces_its_date_with_each_service_answer() {
+        let now = 1_798_500_000_000;
+        let cancel = "If you cancel, this device can ask again only after 24 hours.";
+        for (activate_after_ms, first) in [
+            (
+                Some(1_798_741_020_000),
+                "If nobody answers, this app joins by itself on 31 Dec at 18:17. ",
+            ),
+            (
+                Some(1_798_654_620_000),
+                "If nobody answers, this app joins by itself on 30 Dec at 18:17. ",
+            ),
+            (
+                Some(1_798_741_020_000),
+                "If nobody answers, this app joins by itself on 31 Dec at 18:17. ",
+            ),
+            (
+                Some(now),
+                "If nobody answers, this app joins by itself soon. ",
+            ),
+            (None, ""),
+        ] {
+            let (_, parts) = steps(
+                &Joining::Approving {
+                    code: Some("418207963551".into()),
+                    activate_after_ms,
+                    terminal_here: false,
+                    own: None,
+                },
+                OwnStanding::Absent,
+                false,
+                None,
+                false,
+                false,
+                (now, Zone::Utc),
+            );
+            assert!(matches!(&parts[1], Part::Code(_)));
+            assert!(
+                matches!(&parts[2], Part::Line(line) if line.tone == Tone::Quiet && line.words == format!("{first}{cancel}"))
+            );
+            assert!(matches!(&parts[3], Part::Buttons(_)));
+        }
+    }
+
+    #[test]
+    fn enrollment_cooldown_names_the_exact_next_time_instead_of_a_general_error() {
+        let received = 1_798_650_000_000;
+        let (_, parts) = steps(
+            &Joining::Cooldown {
+                received,
+                until: 1_798_654_620_000,
+                reason: WaitReason::EnrollmentCooldown,
+            },
+            OwnStanding::Absent,
+            false,
+            None,
+            false,
+            false,
+            (received, Zone::Utc),
+        );
+        assert!(
+            matches!(&parts[..], [Part::Line(line), Part::Buttons(_)] if line.words == "This app can ask again on 30 Dec at 18:17.")
+        );
+    }
 
     /// The account's list with exactly these computers.
     fn listing(computers: &[&Candidate]) -> Computers {
@@ -1364,6 +1613,8 @@ mod tests {
             Joining::Failed("No answer came.".into()),
             Joining::Approving {
                 code: None,
+                activate_after_ms: None,
+                terminal_here: false,
                 own: None,
             },
             Joining::Unproven("Nothing was saved.".into()),
@@ -1375,12 +1626,8 @@ mod tests {
             assert_eq!(says(&state), None, "{state:?}");
         }
         assert_eq!(
-            not_paired("Birch", true),
+            not_paired("Birch"),
             "This app isn't paired with Birch, so it can't show its chats and approvals."
-        );
-        assert_eq!(
-            not_paired("Birch", false),
-            "This app isn't paired with Birch, so its Fonsos don't show here."
         );
     }
 

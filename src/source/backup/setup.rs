@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use alfonso_core::panes::backup::attempt::{Call, Press, Read, Standing};
-use alfonso_core::panes::backup::setup::Setup;
+use alfonso_core::panes::backup::setup::{self as rules, Setup};
 use alfonso_core::wire::backup::{self, Failure, Overview};
 use alfonso_core::wire::conn::{Conn, Write};
 use alfonso_core::wire::{REOPEN_AFTER, call_options, outbox, retry_wait};
@@ -29,7 +29,7 @@ use crate::state::App;
 
 /// A paired computer whose engram can turn on backup there.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Peer {
+pub struct Peer {
     /// The fleet's id for the computer, by which its row among the
     /// account's backed-up computers is found.
     pub machine: Option<String>,
@@ -56,7 +56,7 @@ pub(super) type Links = BTreeMap<String, Followed>;
 const ANOTHER_COMPUTER: &str = "Another computer";
 
 /// The paired computers, by the fingerprint of their pairing.
-pub(crate) type Peers = BTreeMap<String, Peer>;
+pub type Peers = BTreeMap<String, Peer>;
 
 /// How turning on backup stands on `computer`: a paired one's fingerprint,
 /// or none for this computer.
@@ -74,7 +74,7 @@ fn conn_to(s: &App, computer: &str) -> Option<Conn> {
 }
 
 /// Whether a press about `computer` can go out now.
-pub(crate) fn can_reach(s: &App, computer: Option<&str>) -> bool {
+pub fn can_reach(s: &App, computer: Option<&str>) -> bool {
     match computer {
         None => super::can_call(s),
         Some(computer) => s.live.is_some() && conn_to(s, computer).is_some(),
@@ -84,7 +84,7 @@ pub(crate) fn can_reach(s: &App, computer: Option<&str>) -> bool {
 /// Sends what `press` starts or stops on `computer`, once, unless a call to
 /// that computer is still out. The caller has let exactly this press through
 /// the input gate.
-pub(crate) fn setup_press(s: &mut App, computer: Option<String>, press: Press) {
+pub fn setup_press(s: &mut App, computer: Option<String>, press: Press) {
     let now = crate::gate::now(s);
     let Some(sent) = standing_mut(&mut s.data.backup, computer.as_deref())
         .and_then(|standing| standing.press_at(press, now, outbox::new_id))
@@ -276,15 +276,16 @@ pub(super) fn peer_overview(
     if held.links.get(&computer).map(|link| link.number) != Some(number) {
         return false;
     }
+    let setup = rules::shown(overview.setup);
     if let Some(peer) = held.peers.get_mut(&computer) {
-        return peer.standing.notice_at(overview.setup, now);
+        return peer.standing.notice_at(setup, now);
     }
     // An engram that can't turn on backup has nothing to show here.
-    if overview.setup.is_none() {
+    if setup.is_none() {
         return false;
     }
     let mut standing = Standing::default();
-    standing.notice_at(overview.setup, now);
+    standing.notice_at(setup, now);
     held.peers.insert(
         computer,
         Peer {
@@ -364,8 +365,8 @@ pub(super) fn read(
 
 /// Hands a test's `overview` to the next poll, as this computer's watch
 /// would.
-#[cfg(test)]
-pub(crate) fn notice(s: &mut App, overview: serde_json::Value) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn notice(s: &mut App, overview: serde_json::Value) {
     let overview = serde_json::from_value(overview).expect("the overview reads");
     Shown::quiet(&mut s.data.backup)
         .events

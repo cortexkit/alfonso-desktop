@@ -151,6 +151,7 @@ impl App {
         let agent = held.turn.agent.as_str();
         self.data.chat_at(agent) == held.shown
             && self.can_send_draft(agent, &held.shown)
+            && crate::chat::too_long::agent(self, agent, false).is_none()
             && self.data.write_place(agent) == held.turn.place
             && self
                 .interruptible(agent)

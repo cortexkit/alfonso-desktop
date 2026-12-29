@@ -95,6 +95,10 @@ pub struct SandboxEscape {
     projection: Value,
     pub warning: &'static str,
     pub command: Vec<CodeLine>,
+    /// What the card says right under the command, when Cingulate served it
+    /// with a note: that Agent Foundational Toolkit couldn't read every part of the command, so
+    /// it may use files that the card doesn't name.
+    pub note: Option<String>,
     pub folder: CodeLine,
     pub shell: CodeLine,
     pub background: bool,
@@ -226,6 +230,23 @@ impl Request {
     }
 }
 
+/// The longest note under the command the card takes, in characters.
+const LONGEST_NOTE: usize = 500;
+
+/// The note under the command (`commandNote`), none where Cingulate sent none.
+/// It says that the card doesn't name everything the command may use, so one
+/// that can't be shown is an error and not a missing note.
+fn note(record: &Value) -> Result<Option<String>, ()> {
+    let Some(note) = record.get("commandNote") else {
+        return Ok(None);
+    };
+    let text = note.as_str().ok_or(())?;
+    let fits = !text.trim().is_empty()
+        && text.chars().count() <= LONGEST_NOTE
+        && !text.chars().any(char::is_control);
+    fits.then(|| Some(text.to_owned())).ok_or(())
+}
+
 impl SandboxEscape {
     pub(super) fn read(record: &Value) -> Result<Self, String> {
         let unreadable = || "The app couldn't read this command approval.".to_string();
@@ -284,6 +305,7 @@ impl SandboxEscape {
                 .split('\n')
                 .map(|line| CodeLine::read(line, true))
                 .collect(),
+            note: note(record).map_err(|()| unreadable())?,
             folder: CodeLine::read(&request.cwd, false),
             shell: CodeLine::read(&request.shell, false),
             background: request.background,
@@ -354,12 +376,25 @@ impl SandboxEscape {
 /// clock.
 pub(super) async fn read_again(write: &Write, id: &str) -> Result<(Card, Option<Reading>), String> {
     let sent = std::time::Instant::now();
+    // This get is for a command card, not a read of pending secret cards.
+    let features: Vec<_> = list_features()
+        .iter()
+        .copied()
+        .filter(|feature| {
+            !matches!(
+                *feature,
+                super::HOUR_FEATURE
+                    | super::GRANT_HOUR_FEATURE
+                    | crate::saved_login_sign_in::FEATURE
+            )
+        })
+        .collect();
     let bytes = write
         .read(
             Op::ConsentGet,
             &serde_json::json!({
                 "elicitationId": id,
-                "clientFeatures": list_features(),
+                "clientFeatures": features,
             }),
             call_options(),
         )

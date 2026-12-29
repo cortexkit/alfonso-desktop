@@ -2,7 +2,7 @@
 
 use alfonso_core::model::{Agent, Event};
 use alfonso_core::panes::timeline::{self as rules, Mark, Row};
-use rune::{El, KeyEvent, ScrollFade, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{El, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use super::{Drawn, room};
 use crate::palette::Palette;
@@ -17,10 +17,6 @@ const STRIP_GAP: f32 = 12.;
 const CARD_Y: f32 = 10.;
 const ROW_LINE: f32 = 20.;
 const FADE: f32 = 18.;
-
-/// The timeline has no selection or open groups. Rune keeps its scroll position.
-#[derive(Default)]
-pub struct State;
 
 /// The pane's content for `agent`, in pane `pane`.
 pub fn pane(s: &App, pane: u64, agent: &Agent) -> Option<Drawn> {
@@ -96,18 +92,19 @@ fn list(pane: u64, events: &[Event], name: &str, now: i64, p: &Palette) -> El {
         ));
     }
     rows = rows.children(rules::rows(events, now).map(|event| event_row(event, p)));
-    col()
-        .key(key)
-        .role("list")
-        .label(rules::CAPTION)
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        // Only an edge with more to read fades into the sheet.
-        .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-        .child(rows)
+    crate::ui::scroll_fade(
+        col()
+            .key(key)
+            .role("list")
+            .label(rules::CAPTION)
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        FADE,
+    )
+    .child(rows)
 }
 
 fn event_row(event: Row<'_>, p: &Palette) -> El {

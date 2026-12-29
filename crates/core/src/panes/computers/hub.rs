@@ -13,7 +13,9 @@
 //!   ([`super::main_computer`]), its card stands in this one's place.
 //! - The reply carries `unpaired_hub`: the other computers use a hub this
 //!   one isn't paired with. Its card offers the ordinary pairing with that
-//!   computer, the same one its row in the list offers.
+//!   computer, the same one its row in the list offers. A hub that was
+//!   removed from the account can't be paired with, so there the person
+//!   chooses another one ([`super::hub_move`]).
 //!
 //! The pairing card comes first, because a computer can only join a hub it
 //! is paired with.
@@ -29,6 +31,9 @@ use super::pairing::session;
 
 /// The pairing card's title.
 pub const UNPAIRED_TITLE: &str = "This computer isn't paired with your main computer";
+/// Its title when the two were paired and the pairing was ended here.
+pub const NO_LONGER_PAIRED_TITLE: &str =
+    "This computer is no longer paired with your main computer";
 /// Said beside the pairing card's button: how pairing goes.
 pub const CODE_NOTE: &str =
     "Both computers show a 6-digit code. You confirm on each that they match.";
@@ -37,8 +42,10 @@ pub const WHAT_A_HUB_DOES: &str =
     "Your computers share rooms, Fonso moves and memories through one main computer.";
 /// Said under the two commands: what running one does.
 pub const CLOSING: &str = "The command lists the Fonsos and projects that come along and \
-                           asks you to confirm. Nothing is deleted. Rooms made on a computer \
-                           before it joins stay on that computer.";
+                           asks you to confirm. Rooms made on a computer before it joins stay on \
+                           that computer. Plugins, personas and other packages that only the \
+                           computer that joins has are removed, so install those you want to keep \
+                           on the main computer first.";
 /// Said in place of the commands while this computer's daemon doesn't list
 /// the capability that says `ck hub join` is installed.
 pub const NOT_YET: &str = "Choosing one main computer isn't in this version of CortexKit yet. \
@@ -51,6 +58,7 @@ pub const PAIR_STOP: &str = "hub-pair";
 pub struct Unpaired {
     /// The hub's fingerprint, which identifies its row in the account list.
     pub hub: String,
+    pub title: &'static str,
     /// What the missing pairing costs.
     pub words: String,
     /// The button that starts the pairing, while the account list has a row
@@ -87,6 +95,11 @@ pub fn pairable<'a>(held: &'a Computers, hub: &str) -> Option<&'a Candidate> {
 pub fn unpaired(held: &Computers, pairing: &Pairing) -> Option<Unpaired> {
     let inventory = held.inventory.as_ref()?;
     let hub = inventory.unpaired_hub.as_ref()?;
+    let title = match hub.reason.as_deref() {
+        Some("removed") => return None,
+        Some("unpaired") => NO_LONGER_PAIRED_TITLE,
+        _ => UNPAIRED_TITLE,
+    };
     // Callosum gives the account's name, or the fingerprint when it knows none.
     let name = held.names().or_sent(&hub.fingerprint, Some(&hub.name));
     let name = name.as_ref().map_or("another computer", Called::label);
@@ -98,6 +111,7 @@ pub fn unpaired(held: &Computers, pairing: &Pairing) -> Option<Unpaired> {
     };
     Some(Unpaired {
         hub: hub.fingerprint.clone(),
+        title,
         words: format!(
             "Your other computers use {name} as their main computer. Until this computer is \
              paired with {name}, it shares no rooms, Fonso moves or memories with them."
@@ -133,6 +147,12 @@ pub(super) fn pair_with(
 /// Said where there is no button to pair with the computer `name`.
 pub(super) fn pair_needs(name: &str) -> String {
     format!("Pairing with {name} needs it to be on and reachable from this computer.")
+}
+
+/// Whether the computer `id` is the hub this computer uses.
+pub fn is_main(held: &Computers, id: &str) -> bool {
+    let inventory = held.inventory.as_ref();
+    inventory.is_some_and(|inventory| inventory.hub.as_deref() == Some(id))
 }
 
 /// The cursor's stop on the pairing card, while it has a button.

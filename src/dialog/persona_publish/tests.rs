@@ -131,27 +131,14 @@ fn scopes(reply: &str) -> Value {
 }
 
 /// The written folder the stand-in service answers a preparation of
-/// Reviewer under `@example` at 1.0.0 with, shaped as the pinned
-/// persona-authoring-v1.1 `publish.json` releases.
+/// Reviewer under `@example` at 1.0.0 with its two release notes.
 fn prepared() -> Value {
-    json!({"result": {
-        "path": "/data/persona-releases/example/persona-reviewer/1.0.0",
-        "preview": {
-            "body": {
-                "capabilities": [], "flows": [], "options": [],
-                "prompt": "PROMPT.md", "skills": [],
-            },
-            "files": [{
-                "bytes": 20, "path": "PROMPT.md",
-                "sha256": "4422dfef8fb61e7c5b419e329cec039820764d8e2c2ce6bce81dbe785119d68a",
-            }],
-            "kind": "persona", "license": "MIT", "name": "@example/persona-reviewer",
-            "requires": {"capabilities": [], "packages": {}},
-            "schema": "ck-package/v1", "source": "https://example.org/reviewer",
-            "summary": "Checks changes against project guidelines.", "title": "Reviewer",
-            "version": "1.0.0",
-        },
-    }})
+    let mut value: Value = serde_json::from_str(source::SCENE_PREPARED).unwrap();
+    value["result"]["preview"]
+        .as_object_mut()
+        .unwrap()
+        .remove("forked_from");
+    value
 }
 
 fn preview_params(prepared: &Value, scope: &str) -> Value {
@@ -162,7 +149,8 @@ fn preview_params(prepared: &Value, scope: &str) -> Value {
         "scope": scope,
         "expect": {"files": [
             {"path": "ck.json", "json": preview},
-            {"path": "PROMPT.md", "sha256": preview["files"][0]["sha256"]},
+            {"path": "PROMPT.md", "sha256": preview["files"][1]["sha256"]},
+            {"path": "CHANGELOG.md", "sha256": preview["files"][0]["sha256"]},
         ]},
     })
 }
@@ -220,6 +208,7 @@ fn one_verified_publisher_is_shown_not_typed() {
         "Version",
         "License",
         "Source",
+        "What changed?",
         "Prepare preview creates a release folder on Studio. It does not publish anything.",
         "Cancel",
         PREPARE_PREVIEW,
@@ -327,6 +316,13 @@ fn prepare_preview_sends_one_preparation_through_the_gate_and_shows_the_manifest
     assert_eq!(params["scope"], "example");
     assert_eq!(params["version"], "1.0.0");
     assert_eq!(params["license"], "MIT");
+    assert_eq!(
+        params["changes"],
+        json!([
+            "Checks project guidelines before reviewing a change.",
+            "Points to the affected lines in each comment."
+        ])
+    );
     assert!(
         params.get("name").is_none(),
         "the service names the package"
@@ -339,7 +335,7 @@ fn prepare_preview_sends_one_preparation_through_the_gate_and_shows_the_manifest
         "The release folder is ready on Studio.",
         "@example/persona-reviewer",
         "1.0.0",
-        "ck.json, PROMPT.md (20 bytes)",
+        "ck.json, CHANGELOG.md (112 bytes), PROMPT.md (20 bytes)",
         "/data/persona-releases/example/persona-reviewer/1.0.0",
         "Nothing is published yet.",
     ] {
@@ -510,11 +506,40 @@ fn a_look_only_window_sends_no_preparation() {
 fn the_keyboard_reaches_every_field_and_return_sends_prepare_preview() {
     let (mut rt, sent, _) = prepare_scene(vec![Ok(prepared())]);
     let serial = serial(&rt);
-    for part in ["version", "license", "source", "close", "prepare"] {
+    for part in [
+        "version", "license", "source", "changes", "close", "prepare",
+    ] {
         tab_to(&mut rt, &key(serial, part));
     }
     hit(&mut rt, Key::Enter);
     assert_eq!(ops(&sent), [Op::CorePersonaPublishPrepare]);
+}
+
+#[test]
+fn release_notes_are_required_and_return_adds_a_line_without_preparing() {
+    let (mut rt, sent, _) = prepare_scene(vec![]);
+    let id = serial(&rt);
+    tab_to(&mut rt, &key(id, "changes"));
+    hit(&mut rt, Key::Enter);
+    assert!(sent.borrow().is_empty());
+    let window = window(&rt);
+    for (text, words) in [
+        ("", "Describe what changed in this version."),
+        (
+            "Plain.\nhttps://example.test/",
+            "Line 2: Use plain text without links, images or tags.",
+        ),
+    ] {
+        rt.update(move |s, _| {
+            *super::prepare::field_as_drawn(s, window, id, Field::Changes).unwrap() =
+                rune::TextEdit::new(text);
+        });
+        settle(&mut rt, 3);
+        press(&mut rt, &key(id, "prepare"));
+        settle(&mut rt, 4);
+        assert!(shows(&rt, words));
+        assert!(sent.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -773,10 +798,10 @@ mod release {
             "Publish Reviewer to Catalog?",
             "Anyone will be able to download this persona.",
             "Check the instructions and files for private information before publishing.",
-            "@example/persona-reviewer  \u{b7}  1.0.0",
+            "@example/persona-reviewer \u{b7} 1.0.0",
             "Publish to https://catalog.example.org",
-            "MIT  \u{b7}  https://example.org/reviewer",
-            "Fork of @cortexkit/persona-code 2.0.0",
+            "MIT \u{b7} https://example.org/reviewer",
+            "Copy of @cortexkit/persona-code 2.0.0",
             REVIEW_FILES,
             CONFIRM,
             "Back",
@@ -796,7 +821,7 @@ mod release {
         assert_eq!(view(&rt), View::Files);
         for words in [
             "Files in the release of Reviewer",
-            "ck.json, PROMPT.md (20 bytes)",
+            "ck.json, CHANGELOG.md (112 bytes), PROMPT.md (20 bytes)",
             "@example/persona-reviewer 1.0.0",
             "6b1f0c2d9e8a7b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4",
             SCENE_DIGEST,

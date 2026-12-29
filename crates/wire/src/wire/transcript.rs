@@ -9,7 +9,6 @@ use subc_client_rs::CallError;
 
 use super::{Op, call_options, conn::Conn};
 
-pub(super) use alfonso_chat::refusal::CHAT_NO_LONGER_KEPT;
 use alfonso_chat::refusal::{self, Refusal};
 pub use alfonso_chat::transcript::*;
 
@@ -70,7 +69,7 @@ pub async fn fetch_exact_sized(
         .call(op, &exact_params(key, ordinal), call_options())
         .await
     {
-        Ok(bytes) => exact_message(&bytes, message_id)
+        Ok(bytes) => exact_message(&bytes, message_id, sentences::Language::English)
             .map(|answer| (answer, bytes.len()))
             .map_err(ReadError::Failed),
         Err(error) => Err(read_error(op, &error, || {

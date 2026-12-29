@@ -140,7 +140,11 @@ fn a_link_changed_while_the_message_is_out_leaves_it_possibly_received() {
         .queue_open("open-folder", A, STUDIO, "qs_folder");
     let answer = desk.a.hold_next("session.open");
     desk.send();
-    settle(&mut desk.rig.rt, 2);
+    // The form starts showing Sending before the old link has the request.
+    // Replace that link while only its reply is still outstanding.
+    desk.rig.until("the first link received session.open", |_| {
+        desk.a.received_change("session.open")
+    });
     assert!(forms::sending(&desk.rig.rt.state, desk.id));
     let again = Recorder::new();
     serve(&again.script);
@@ -166,7 +170,6 @@ fn a_form_in_one_window_is_apart_from_one_in_another_and_goes_with_its_window() 
         let id = s.windows.id(Some("w2")).unwrap();
         let window = s.windows.get_mut(id);
         window.on_screen = true;
-        *window.quick_sessions = WindowChoice::offered();
         window.quick_sessions.sessions = true;
     });
     let mut other = None;

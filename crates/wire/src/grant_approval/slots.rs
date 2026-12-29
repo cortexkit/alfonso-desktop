@@ -76,12 +76,11 @@ enum Phase {
         basis: StatusBasis,
         stamp: ReadStamp,
         automatic: Automatic,
-        /// The delivery, once the vault granted: if the answer turns out not
-        /// to have arrived, only these very bytes still fit that grant.
-        granted: Option<(Attempt, Arc<Whole>)>,
+        /// A grant already made by the vault or an hour already signed at
+        /// the press must keep its original bytes if the answer was lost.
+        retry: Option<(Attempt, Arc<Whole>)>,
     },
-    /// The vault may have granted, or has, and nothing went to Approvals. The
-    /// same bytes can go once more: the vault keeps its reply to them.
+    /// A press can repeat the original delivery, never issue a new grant.
     Unfinished {
         attempt: Attempt,
         whole: Arc<Whole>,
@@ -330,7 +329,12 @@ impl State {
                     whole: whole.clone(),
                 }
             }
-            Fold::Unknown => {
+            Fold::Unknown | Fold::RecheckTime => {
+                let keep_hour = fold == Fold::Unknown
+                    && attempt
+                        .facts
+                        .carrier
+                        .issues_hour(&attempt.facts.allow_choice);
                 slot.phase = Phase::SpentUncertain {
                     basis: StatusBasis {
                         token,
@@ -338,7 +342,8 @@ impl State {
                     },
                     stamp: clock.stamp(),
                     automatic: Automatic::Due,
-                    granted: whole.asks_vault().then(|| (attempt.clone(), whole.clone())),
+                    retry: (whole.asks_vault() || keep_hour)
+                        .then(|| (attempt.clone(), whole.clone())),
                 }
             }
             Fold::Settled(_) => slot.phase = Phase::Settled,
@@ -495,7 +500,7 @@ impl State {
         };
         let Phase::SpentUncertain {
             basis: spent,
-            granted,
+            retry,
             ..
         } = &mut slot.phase
         else {
@@ -504,7 +509,7 @@ impl State {
         if spent.token != basis.token {
             return;
         }
-        match (answered, granted.take()) {
+        match (answered, retry.take()) {
             (true, _) => slot.phase = Phase::Settled,
             (false, Some((attempt, whole))) => slot.phase = Phase::Unfinished { attempt, whole },
             (false, None) => slot.release(),

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use alfonso_core::panes::settings::routing_page::save::ApplyAnswer;
 use rune::ElementInfo;
-use rune::accesskit::{Action, Node, Role, TreeUpdate};
+use rune::accesskit::{Action, HasPopup, Node, Role, TreeUpdate};
 
 use super::super::super::scroll;
 use super::pictures::{ENLARGED, SMALL, WIDE, scene};
@@ -73,7 +73,11 @@ fn says_its_state(node: &Node) -> bool {
             node.is_selected().is_some()
         }
         Role::Slider => node.value().is_some_and(|value| !value.is_empty()),
-        _ => node.has_popup().is_none() || node.is_expanded().is_some(),
+        // A dialog covers the button that opens it, so there is no open state to tell.
+        _ => {
+            matches!(node.has_popup(), None | Some(HasPopup::Dialog))
+                || node.is_expanded().is_some()
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 [package]
-# The crate and the binary are `alfonso-desktop`; the product is `Alfonso`.
-# Each operating system's packaging applies the product name, so the two never
-# have to agree.
+# Alfonso's window, as a library. `crates/program` makes the program of it,
+# also called `alfonso-desktop`; the product is `Alfonso`, a name that each
+# operating system's packaging applies. The app's version is this package's.
 #
 # The window is drawn with the Rune UI framework (github.com/anomalyco/rune),
 # from CortexKit's fork, github.com/cortexkit/rune. The fork's `cortexkit`
@@ -10,16 +10,16 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 license.workspace = true
 publish = false
-# The workspace has other programs (the launcher, the design check), so
-# `cargo run` needs to be told which one is the app.
-default-run = "alfonso-desktop"
+# Lets the build script hand the version on to the program's.
+links = "alfonso_desktop"
 
 [workspace]
-# The app; `crates/chat`, the rules of a chat and the rows of its list, with no connection; `crates/wire`,
+# The app's window; `crates/ui-backup`, the page Backup & Restore above it;
+# `crates/program`, the program made of them; `crates/wire`,
 # the daemon connection, the readers of every reply and the state kept from them; `crates/analytics`, `crates/settings` and
 # `crates/catalog`, the page rules of one large area each; `crates/core`, the
 # other pages' rules; none of these has a UI framework; `crates/design-check`,
@@ -42,8 +42,8 @@ default-run = "alfonso-desktop"
 # macOS Dock while the app is closed, and `crates/dock-tile/pick` what the app
 # and that plug-in agree on.
 # The Linux app connects to the page view through its GTK-free pipe client.
-members = ["crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/chat", "crates/chat-list-draft", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/settings", "crates/wire"]
-default-members = [".", "crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/chat", "crates/chat-list-draft", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/settings", "crates/wire"]
+members = ["crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
+default-members = [".", "crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
 
 # Each crate that goes into a download takes its license from here: the release
 # lists the licenses of everything a download carries, and stops at a crate
@@ -58,25 +58,36 @@ warm-commands = ["cargo clippy --locked --all-targets", "cargo test --locked --n
 
 # Dependencies several crates use, defined once so they can't drift apart.
 [workspace.dependencies]
-# A chat as one list of entries, and the rule an app keeps it by.
-cortexkit-occipital-chat-list = { path = "crates/chat-list-draft" }
+# The same chat, message queue and approval wording in all Alfonso apps.
+alfonso-chat = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+approval-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+phone-approval = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+chat-outbox = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+cause-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+sentences = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+sentences-build = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+model-change = { git = "https://github.com/cortexkit/alfonso-rules", rev = "125436fe9dae856d8de34e8b83a2e69fc764258e" }
+# Rune for the crates above the window's library. [dependencies] below says
+# why it is pinned; its features come from there, too.
+rune = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262", default-features = false }
 # Permissions must describe the same request on every device.
-cingulate-grant = "=0.6.4"
+cingulate-grant = "=0.6.8"
 # Times of day and dates in the computer's own time zone.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The daemon on this computer: finding it, the handshake, its catalog and
 # routes to its modules. The published crate.
 # `key-list` is the request for CortexKit's signed list of signing keys.
-subc-client-rs = { version = "0.52.29", features = ["key-list"] }
+# app.open can wait for an update or for the person to confirm a test build.
+subc-client-rs = { version = "0.52.38", features = ["key-list"] }
 subc-os = "0.1.72"
 # Route targets and bind identities, which subc-client-rs takes but does not
 # re-export. Version 0.39.3 adds the optional name to module manifests.
-subc-protocol = "0.40.11"
+subc-protocol = "0.40.19"
 # The supervisor's control requests and reply types, which subc-client-rs
 # uses without re-exporting. Version 0.52.3 includes the daemon's update
 # status and the snapshots on its watch, and 0.52.15 the modules whose program
 # file waits for the person's approval.
-subc-control = "0.52.15"
+subc-control = "0.52.28"
 # Astrocyte's live step feed: its requests, rows and last-row-wins rule, with
 # the test vectors that pin them.
 cortexkit-usage-steps = "0.2.13"
@@ -87,9 +98,11 @@ cortexkit-occipital-refs = "=0.1.3"
 # Occipital's shared reply display-tag validation and literal fallback rules,
 # and the wording of the numbers in a command's preview (`format_fact`), so
 # both apps word them alike.
-cortexkit-occipital-lang = "=0.1.31"
+cortexkit-occipital-lang = "=0.2.0"
+cortexkit-occipital-registry = "=0.2.0"
 # Commands are relayed by Occipital using the shared app-side wire contract.
 cortexkit-role-user-commands = { version = "=0.1.7", default-features = false }
+cortexkit-role-llm-runner = { version = "=0.10.94", default-features = false }
 # Entorhinal's fleet identity and session lookups, as its published types.
 cortexkit-agent-identity = "0.1.1"
 # insula's quota readings, as its published wire types, which decode values
@@ -120,10 +133,10 @@ hex = "0.4.3"
 # phone does.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 # Callosum's client protocol and the types it sends between computers.
-cortexkit-fed-client = { version = "=0.20.0", features = ["own-networks"] }
-cortexkit-fed-core = "=0.16.0"
+cortexkit-fed-client = { version = "=0.24.2", features = ["own-networks"] }
+cortexkit-fed-core = "=0.18.2"
 cortexkit-fleet-records = "=0.2.5"
-cortexkit-tls = "=0.1.2"
+cortexkit-tls = "=0.1.4"
 tokio-util = { version = "0.7.20", features = ["rt"] }
 # The test rendezvous speaks the same WebSocket protocol as the client.
 tokio-tungstenite = "0.26.2"
@@ -143,9 +156,6 @@ tracing = "0.1"
 [features]
 default = ["tooling"]
 tooling = ["rune/tooling", "alfonso-chat/samples", "alfonso-page-view/measure", "alfonso-page-view-client/measure"]
-# Offers the unfinished Sessions list in the sidebar, for trying it. Off by
-# default and not checked in CI.
-sessions-preview = []
 # Offers what is built and not yet approved of permissions that count on all of
 # the person's computers, for trying it on test computers. Never in a package.
 permissions-preview = ["alfonso-core/permissions-preview"]
@@ -153,6 +163,11 @@ permissions-preview = ["alfonso-core/permissions-preview"]
 # checks what is served and prints the faults, without a window. For trial
 # builds: Chat Views answers only an app that the computer trusts.
 chat-probe = []
+# What the tests of the window use (`src/test_support.rs`), for the tests of
+# the crates above it. The library then acts as it does in its own tests: its
+# clock is the test's, and no program is started. So no shipped build may turn
+# it on: script/source-checks looks.
+test-support = ["tooling", "alfonso-core/test-support", "alfonso-fed/test-support", "alfonso-approval-key/test-support", "alfonso-pdf-client/test-support"]
 
 [dependencies]
 # Rune is pre-release and its `dev` branch moves daily, so it is pinned to one
@@ -183,7 +198,7 @@ chat-probe = []
 # browser and does nothing in a desktop build. `wayland-csd-frame`, the
 # frame Linux draws around a window on Wayland, comes on with
 # `wayland-csd-title`.
-rune = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = [
+rune = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262", default-features = false, features = [
     "accessibility",
     "dbus",
     "embedded-fonts",
@@ -197,9 +212,11 @@ rune = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff6
 # Rune's component library: Markdown, dialog, text area, scroll bars.
 # `syntax` colours code in Markdown and in a call's files; with the kit's
 # defaults off, `markdown` alone draws code in plain monospace.
-rune-kit = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = ["markdown", "syntax", "mermaid"] }
+rune-kit = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262", default-features = false, features = ["markdown", "syntax", "mermaid"] }
 # The rules of a chat: what it holds, and the rows its list draws.
-alfonso-chat = { path = "crates/chat" }
+alfonso-chat.workspace = true
+sentences.workspace = true
+model-change.workspace = true
 # The data layer: the daemon connection,
 # every module's requests and replies, and the model the panes draw.
 alfonso-core = { path = "crates/core" }
@@ -227,6 +244,7 @@ subc-client-rs.workspace = true
 # The fleet's identity types, which the data layer hands on as Entorhinal
 # sends them. The same version the data layer itself uses.
 cortexkit-agent-identity.workspace = true
+cortexkit-role-llm-runner.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -241,7 +259,7 @@ dirs.workspace = true
 # version to offer for a new avatar comes from the library, not the highest
 # version it can draw: 0.4.0 draws Wild 6 and version 4 of the six newer types
 # and still offers the ones before them.
-cortexkit-avatar = "0.4.1"
+cortexkit-avatar = "0.4.2"
 hex.workspace = true
 # A notification's creature is written as a PNG file from those pixels.
 # `ico` reads a website's icon file (`favicon.ico`) for the Secrets page's
@@ -296,7 +314,7 @@ zbus = { version = "5", features = ["p2p"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 alfonso-page-view = { path = "crates/page-view", default-features = false }
-rune-notify = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+rune-notify = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
 # Lists the computer's microphones for the Input settings, and is the audio
 # library voice input records with. Linux is left out: voice messages can't
 # be recorded there yet.
@@ -329,12 +347,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecTask"] }
 
-[target.'cfg(windows)'.build-dependencies]
-# Resource ID 1 is both the program's first icon and the one Rune gives its windows.
-# The optional Cargo.toml metadata parser is not used; leaving it out avoids a
-# parser dependency tree in this small build helper.
-winresource = { version = "0.1.34", default-features = false }
-
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["UI_Notifications"] }
 
@@ -342,7 +354,7 @@ windows = { version = "0.62", features = ["UI_Notifications"] }
 # Keeps the app startable on systems with an older glibc.
 alfonso-older-glibc = { path = "crates/older-glibc" }
 # A live Linux window must not load Vulkan layers or drivers from a user's home.
-rune = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = ["linux-vulkan-direct"] }
+rune = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262", default-features = false, features = ["linux-vulkan-direct"] }
 alfonso-page-view-client = { path = "crates/page-view/client" }
 # The app's connections to the desktop's portal, which refuses the app itself.
 alfonso-bus-helper = { path = "crates/bus-helper" }
@@ -359,11 +371,11 @@ zbus = "5"
 # for each). Leaving one out either fails to compile (winit and sctk-adwaita
 # need each other) or silently loses a fix.
 [patch.crates-io]
-winit = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
-sctk-adwaita = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
-parley_engine = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
-wgpu-hal = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
-naga = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+winit = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
+sctk-adwaita = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
+parley_engine = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
+wgpu-hal = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
+naga = { git = "https://github.com/cortexkit/rune.git", rev = "a07af225b62a769f84d715a32b80873d12a5f262" }
 
 # Debug information as Rune's own workspace keeps it: line numbers for this crate, so a panic
 # still says where, and none for dependencies. Full debug information made the debug binary
@@ -378,6 +390,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 opt-level = 2
+
+# Cargo splits a crate into 256 units where it builds incrementally, as on a
+# developer's computer, and into 16 where it doesn't, as in CI. The app is so
+# large that in 16 its compiler needs over 1 GB more, and no less time.
+[profile.dev.package.alfonso-desktop]
+codegen-units = 256
 
 # Keep debug window tests fast when they prepare native avatar sets. These
 # overrides cover the rasterizer versions used by the app and by Rune.

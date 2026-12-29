@@ -57,6 +57,10 @@ impl Dispatched {
         }
     }
 
+    pub(super) fn record_id(&self) -> &str {
+        self.prepared.plan.record_key().id()
+    }
+
     pub(super) fn state(&self) -> ReviewState<'_> {
         if !self.unknown {
             return ReviewState::InFlight;

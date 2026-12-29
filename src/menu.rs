@@ -6,6 +6,7 @@ use rune::{El, HasPopup, Mods, Tx};
 use rune_kit::{Menu, MenuItem, Placement};
 
 use crate::state::{App, Which};
+pub(crate) mod programs;
 use crate::ui::scale::{CONTROL_LARGE, META, S2, S4, S6, S8, S12, S16};
 
 const KEY: &str = "alfonso";
@@ -69,7 +70,7 @@ pub struct Opened {
     notes: Vec<(usize, String)>,
     icons: Vec<(usize, &'static rune::Icon)>,
     ends: Vec<(usize, String)>,
-    chooser_width: Option<f32>,
+    chooser_width: Option<(f32, f32)>,
     warnings: Vec<usize>,
     /// Rows that can be reached but not picked, each with why in `ends`.
     refused: Vec<usize>,
@@ -299,6 +300,12 @@ impl Opened {
         self
     }
 
+    /// Shows a non-interactive line before the first command.
+    pub fn note(mut self, words: String) -> Self {
+        self.notes.push((0, words));
+        self
+    }
+
     /// Marks the given rows with icons.
     pub fn icons(mut self, icons: Vec<(usize, &'static rune::Icon)>) -> Self {
         self.icons = icons;
@@ -339,7 +346,13 @@ impl Opened {
 
     /// Match a form chooser's width and row height to its field.
     pub fn chooser(mut self, width: f32) -> Self {
-        self.chooser_width = Some(width);
+        self.chooser_width = Some((width, width));
+        self
+    }
+
+    /// Keep a chooser's row height but let the rows set its width.
+    pub fn fit_chooser(mut self, max: f32) -> Self {
+        self.chooser_width = Some((0., max));
         self
     }
 
@@ -463,11 +476,11 @@ fn warning_choice(s: &App, at: usize, label: &str, end: &str, radio: bool) -> El
                 .font(s.kit.ty.ui_compact)
                 .color(s.palette.ink_3)
                 .min_w(0.)
-                .grow(1.)
                 .shrink()
                 .truncate()
                 .a11y_hidden(),
         )
+        .child(rune::spacer().a11y_hidden())
         .child(
             rune::text(end)
                 .font(META)
@@ -555,10 +568,10 @@ pub fn draw(s: &App, which: impl Which, layer: &mut Vec<El>) {
         });
         (width, theme)
     });
-    if let Some((width, _)) = &chooser {
+    if let Some(((min, max), _)) = &chooser {
         kit = kit
-            .min_width(*width)
-            .max_width(*width)
+            .min_width(*min)
+            .max_width(*max)
             .padding(S4)
             .separator_spacing(S2, S2);
     }

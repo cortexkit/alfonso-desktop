@@ -9,6 +9,7 @@ pub mod dreamer;
 pub mod memories;
 pub mod panes;
 pub mod place;
+pub mod removed;
 pub mod simulator;
 pub mod watch;
 pub use crate::wire::commands::magic_context as commands;
@@ -342,7 +343,7 @@ mod scene_tests {
         assert_eq!(rules::DETAIL_FIELDS, ["Says", "Category", "Importance"]);
         assert_eq!(
             rules::WORDS_NOTE,
-            "A change reaches each Fonso at its next turn."
+            "Fonsos read a change when their context is next rebuilt, or after Flush context."
         );
         assert_eq!(
             rules::DETAIL_FACTS,
@@ -358,7 +359,7 @@ mod scene_tests {
         );
         assert_eq!(
             rules::ACTIONS_NOTE,
-            "Archive takes it out of what Fonsos read, and can be undone. Delete is permanent."
+            "Archive takes it out of what Fonsos read from their next rebuild on, and can be undone. Delete is permanent."
         );
     }
 

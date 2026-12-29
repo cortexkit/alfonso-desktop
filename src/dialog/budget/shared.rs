@@ -1,7 +1,9 @@
-use alfonso_core::panes::approval_key::{CONFIRM, first_allow::TWICE};
+use alfonso_core::panes::approval_key::{
+    CONFIRM, System, first_allow::TWICE, shared_settings::EACH,
+};
 use alfonso_core::panes::spending::{
-    Span,
-    shared::{Change, StagedEdit},
+    Span, day_start,
+    shared::{Change, SharedEdit, StagedEdit},
 };
 use rune::{El, Key, Mods, Phase, Tx, col, el, row};
 
@@ -9,10 +11,12 @@ use super::{
     Foot, Frame, Ground, Head, REVIEW_INSET_X, Weight, foot_action, form_button, words_in,
 };
 use crate::{
-    panes::analytics::budget_shared::{current, new_value, override_words, period, scope_words},
+    panes::analytics::budget_shared::{
+        self, current, new_value, override_words, period, scope_words,
+    },
     source::settings_reads::shared::{self, Action, Frame as State, Gesture, Owner},
     state::{App, InWindow},
-    ui::scale::{BUDGETS_DIALOG, PAGE, S2, S4, S12, S16, S24, TEXT, TITLE},
+    ui::scale::{BUDGETS_DIALOG, PAGE, S2, S4, S8, S12, S16, S24, TEXT, TITLE},
 };
 
 pub(super) mod results;
@@ -21,14 +25,24 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
     let held = shared::view(s, owner);
     let state = held.map_or(State::Checking, |view| view.frame);
     if state == State::Published {
-        return results::draw(s, owner.pane, shared::published(s, owner).as_ref());
+        let left = shared::day_start_left(s, owner).then_some(day_start::LIMIT_ALONE);
+        return results::draw(s, owner.pane, shared::published(s, owner).as_ref(), left);
     }
+    let changes = if held
+        .and_then(|view| view.draft.limit())
+        .and_then(StagedEdit::day_start)
+        .is_some()
+    {
+        "Review 2 changes"
+    } else {
+        "Review 1 change"
+    };
     let (title, back) = match state {
         State::Stale(_) => ("Review again", "Back to editing"),
         State::Offline(_, _) => ("Can’t save the shared budget", "Back to editing"),
         State::Unknown => ("Did the shared budget change?", "Close"),
-        State::Saving | State::RetryChecking => ("Review 1 change", "Close"),
-        _ => ("Review 1 change", "Back"),
+        State::Saving | State::RetryChecking => (changes, "Close"),
+        _ => (changes, "Back"),
     };
     let mut body = col().w_full().min_w(0.).px(REVIEW_INSET_X).py(S16).gap(S16);
     if let Some(shared::View { draft, enabled, .. }) = held {
@@ -48,7 +62,10 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
             }
             State::Unknown => {
                 let note = if matches!(enabled, Some((Action::Retry, _))) {
-                    status(s, &lost(draft.span(), draft.change()))
+                    status(s, &match draft {
+                        SharedEdit::Limit(limit) => lost(limit.span(), limit.change()),
+                        SharedEdit::DayStart(zone) => day_start::maybe_set(zone.zone()),
+                    })
                 } else {
                     status(s, "Check where it applies before making another change.")
                 };
@@ -64,24 +81,42 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
                     State::Checking | State::RetryChecking => status(s, "Checking the shared budget…"),
                     State::Signing => status(s, "Verify it\u{2019}s you…"),
                     State::Saving => status(s, "Saving the shared budget…"),
-                    State::Approvable => confirm(s, approval(draft.change())),
+                    State::Approvable => confirm(s, approval_of(draft).0),
                     _ => unreachable!("handled other shared review frames"),
                 };
+                let kept = match draft {
+                    SharedEdit::Limit(limit) => {
+                        let span = limit.span();
+                        override_words(span, limit.amounts(span).local_override)
+                    }
+                    SharedEdit::DayStart(zone) => {
+                        zone.held().local.as_deref().map(day_start::keeps_own)
+                    }
+                };
                 let notes = (state == State::Approvable)
-                    .then(|| status(s, offline_detail(draft.change())))
+                    .then(|| status(s, approval_of(draft).1))
                     .into_iter()
                     .chain(
                         held.and_then(|view| view.first_reason)
                             .filter(|_| state == State::Approvable)
                             .map(|words| status(s, words)),
                     )
-                    .chain(override_words(draft.span(), draft.amounts(draft.span()).local_override).map(|words| status(s, &words)));
+                    .chain(kept.map(|words| status(s, &words)))
+                    .chain((state == State::Approvable && asks_twice(s, draft)).then(|| status(s, EACH)));
                 body.child(
                     col()
                         .w_full()
                         .min_w(0.)
                         .gap(S4)
                         .child(comparison(s, draft))
+                        .children(draft.limit().and_then(StagedEdit::day_start).map(|zone| {
+                            let apart = budget_shared::apart(s, zone);
+                            words_in(day_start::set_with_limit(zone, &apart), TEXT, s.palette.ink)
+                                .min_w(0.)
+                                .wrap()
+                                .pt(S8)
+                                .pb(S4)
+                        }))
                         .child(el().w_full().h(1.).fill(s.palette.rule)),
                 )
                 .child(explained(line, notes))
@@ -173,6 +208,15 @@ fn typed(s: &App) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the system asks once for the limit and once more for the zone it
+/// brings, as far as that is known before the press: Windows asks at each
+/// signature, and one signature covers both only where a list can be signed.
+fn asks_twice(s: &App, draft: &SharedEdit) -> bool {
+    draft.limit().and_then(StagedEdit::day_start).is_some()
+        && s.data.approval_keys.system == System::Windows
+        && !s.data.module_names.can_check_setting_list_readers()
+}
+
 fn gesture(key: &Key) -> Option<Gesture> {
     match key {
         Key::Enter => Some(Gesture::Enter),
@@ -249,10 +293,9 @@ fn explained(headline: El, notes: impl IntoIterator<Item = El>) -> El {
         .children((!notes.is_empty()).then(|| col().w_full().min_w(0.).children(notes)))
 }
 
-fn comparison(s: &App, draft: &StagedEdit) -> El {
-    let amounts = draft.amounts(draft.span());
+fn comparison(s: &App, draft: &SharedEdit) -> El {
     // Both columns grow from nothing, so they share the width equally and
-    // New starts at the same place whatever either amount says.
+    // New starts at the same place whatever either value says.
     let value = |label, words: String| {
         col()
             .min_w(0.)
@@ -262,24 +305,45 @@ fn comparison(s: &App, draft: &StagedEdit) -> El {
             .child(status(s, label))
             .child(words_in(&words, PAGE, s.palette.ink).min_w(0.).wrap())
     };
+    let (place, title, now, new) = match draft {
+        SharedEdit::Limit(limit) => (
+            format!("All computers · {}", scope_words(limit.scope())),
+            period(limit.span()),
+            current(limit.amounts(limit.span()).shared),
+            new_value(limit.change()),
+        ),
+        SharedEdit::DayStart(zone) => (
+            "All computers".to_owned(),
+            day_start::TITLE,
+            zone.held().shared.clone().unwrap_or_else(|| current(None)),
+            zone.zone().to_owned(),
+        ),
+    };
     col()
         .w_full()
         .min_w(0.)
         .gap(S12)
-        .child(status(
-            s,
-            &format!("All computers · {}", scope_words(draft.scope())),
-        ))
-        .child(headline(s, period(draft.span())))
+        .child(status(s, &place))
+        .child(headline(s, title))
         .child(
             row()
                 .w_full()
                 .min_w(0.)
                 .gap(S24)
                 .flex_wrap()
-                .child(value("Current", current(amounts.shared)))
-                .child(value("New", new_value(draft.change()))),
+                .child(value("Current", now))
+                .child(value("New", new)),
         )
+}
+
+const WHEN_THEY_RECONNECT: &str = "Computers that are offline can apply it when they reconnect.";
+
+/// The instruction to confirm `draft`, and what follows it.
+fn approval_of(draft: &SharedEdit) -> (&'static str, &'static str) {
+    match draft {
+        SharedEdit::Limit(limit) => (approval(limit.change()), offline_detail(limit.change())),
+        SharedEdit::DayStart(_) => (day_start::VERIFY, WHEN_THEY_RECONNECT),
+    }
 }
 
 fn approval(change: Change) -> &'static str {
@@ -291,7 +355,7 @@ fn approval(change: Change) -> &'static str {
 
 fn offline_detail(change: Change) -> &'static str {
     match change {
-        Change::Set(_) => "Computers that are offline can apply it when they reconnect.",
+        Change::Set(_) => WHEN_THEY_RECONNECT,
         Change::Remove => "Computers that are offline can apply this change when they reconnect.",
     }
 }

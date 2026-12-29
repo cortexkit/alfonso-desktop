@@ -31,7 +31,7 @@ use alfonso_core::wire::quick_chat::QuickChatKey;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
-use super::{SESSIONS, click_key, click_row, element, offer, press_switch};
+use super::{SESSIONS, click_key, click_row, element, press_switch};
 use crate::screen_tests::settle;
 use crate::source::quick_sessions::area::{self, visit::Visit};
 use crate::source::quick_sessions::recorders::{Archive, Kind, Recorder, row_of};
@@ -51,15 +51,13 @@ mod links;
 mod model;
 mod navigation;
 pub(super) mod panes;
-#[cfg(tests_in = "screens_chat")]
-mod played;
+tests_in! { screens_chat: mod played; }
 pub(super) mod proof;
 pub(super) mod readers;
 mod receipts;
 mod replies;
 pub(super) mod sends;
-#[cfg(tests_in = "screens")]
-mod still;
+tests_in! { screens: mod still; }
 mod stops;
 mod visits;
 
@@ -179,7 +177,6 @@ pub(super) fn connected(size: (f32, f32)) -> Rig {
         };
     });
     settle(&mut rig.rt, 2);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     assert!(rig.rt.state.windows.first().quick_sessions.sessions);
     rig
@@ -602,25 +599,56 @@ fn a_shown_chat_survives_steady_polls_and_is_there_when_a_window_comes_back() {
     );
 }
 
-/// A quick session's message box isn't saved while it is typed in, so its
-/// words keep Alfonso open after CortexKit's service restarted, and stay in
-/// sight to be copied.
 #[test]
-fn words_in_a_quick_sessions_box_keep_alfonso_open_after_a_restart() {
+fn quick_session_drafts_survive_quit_but_a_loading_file_keeps_alfonso_open() {
     use crate::module_health::recovery::restarted::{replaces_view, tests::holds_until};
+    use alfonso_core::app_update::Unfinished;
+    let dir = crate::approvals_under_way::folder::Folder::new("quick-session-loading");
     let mut chat = opened(Runner::ModelRunner, Archive::ChatV1);
+    chat.rig
+        .rt
+        .update(|s, _| *s.drafts = crate::drafts::DraftsFile::open(Some(dir.path())));
     type_words(&mut chat.rig.rt, &chat.chat, "Not sent yet");
     let key = chat.chat.clone();
+    chat.rig.rt.update(|s, _| {
+        s.keep_chat_files();
+        assert!(!crate::drafts::lost_by_closing(s));
+        assert!(crate::unfinished::before_closing(s, None).is_empty());
+        assert!(
+            s.drafts
+                .held()
+                .messages
+                .values()
+                .any(|d| d.text == "Not sent yet")
+        );
+        let window = s.windows.number(FIRST);
+        s.data
+            .quick_sessions
+            .chats
+            .draft_mut(window, &key)
+            .files
+            .begin_reading(&["example.txt".into()]);
+    });
+    let state = &chat.rig.rt.state;
+    let shown = &crate::source::quick_sessions::area::visit(state, FIRST)
+        .unwrap()
+        .shown;
+    let name = crate::source::quick_sessions::chats::head(state, shown)
+        .unwrap()
+        .title;
     holds_until(
         &mut chat.rig.rt,
-        alfonso_core::app_update::Unfinished::QuickMessage,
+        Unfinished::Loading {
+            place: format!("Quick session “{name}”"),
+            count: 1,
+        },
         |rt| {
             assert!(!replaces_view(&rt.state, FIRST));
             assert!(drawn_text(rt, "Not sent yet"));
             rt.update(|s, _| {
                 let window = s.windows.number(FIRST);
                 let chats = &mut s.data.quick_sessions.chats;
-                chats.draft_mut(window, &key).words = Default::default();
+                chats.draft_mut(window, &key).files.give_up_all();
             });
         },
     );

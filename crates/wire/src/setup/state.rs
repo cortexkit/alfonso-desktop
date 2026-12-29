@@ -89,6 +89,8 @@ pub struct SetupState {
     pub restarts: u32,
     /// How an update ended, once its `end` has come.
     pub upgrade: Option<Ended>,
+    /// The newest explicit permission from `ck`; older versions never send it.
+    pub can_stop: Option<bool>,
     pub stopping: bool,
     pub summary: Option<Summary>,
     installed_app: Option<InstalledApp>,
@@ -117,6 +119,7 @@ impl SetupState {
                 .then_some(progress);
             return std::mem::replace(&mut self.download, next) != next;
         }
+        let can_stop = line.as_ref().ok().and_then(|line| line.can_stop);
         let Some(event) = self.run.observe_with(line, |event| match event {
             Event::Error(error) => Some(error),
             _ => None,
@@ -128,6 +131,10 @@ impl SetupState {
         let refused =
             matches!(&event, Event::Error(error) if error.code.as_deref() == Some(BAD_COMMAND));
         let mut changed = self.download.take().is_some();
+        // A start replaces the old run below, so apply its permission there.
+        if !matches!(&event, Event::Start(_) | Event::End { .. }) && can_stop.is_some() {
+            changed |= std::mem::replace(&mut self.can_stop, can_stop) != can_stop;
+        }
         if !refused
             && !matches!(event, Event::Unknown { .. })
             && let Some(open) = self.open.take()
@@ -150,6 +157,7 @@ impl SetupState {
                     let run = std::mem::take(&mut self.run);
                     *self = Self {
                         run,
+                        can_stop,
                         ..Self::default()
                     };
                 }
@@ -293,8 +301,14 @@ impl SetupState {
                 installed_app,
                 upgrade,
             } => {
+                self.can_stop = Some(false);
                 self.upgrade = upgrade;
+                let stopped = self
+                    .upgrade
+                    .as_ref()
+                    .is_some_and(|end| end.result == super::upgrade::Outcome::Stopped);
                 let outcome = match exit_code {
+                    _ if stopped => Outcome::NothingChanged,
                     0 if self.nothing_changed => Outcome::NothingChanged,
                     0 => Outcome::Finished,
                     1 => Outcome::Failed,

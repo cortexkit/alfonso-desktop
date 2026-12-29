@@ -159,6 +159,12 @@ pub struct ReviewAnswerReceipt {
     token: Arc<()>,
 }
 
+impl ReviewAnswerReceipt {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.identity == other.identity && Arc::ptr_eq(&self.token, &other.token)
+    }
+}
+
 /// Move the plan into the live route once. A missing reply does not authorize
 /// building or sending it again.
 pub struct ReviewSend {
@@ -260,6 +266,59 @@ impl ReviewAttempts {
 }
 
 impl Rules {
+    #[cfg(test)]
+    pub(super) fn recorded_review_dispatch(
+        &mut self,
+        authority: &ReviewAuthority,
+        registration: &Registration,
+        params: &serde_json::Value,
+        now: Instant,
+    ) -> ReviewAnswerReceipt {
+        let job = self
+            .start_review_approve(authority, registration, now)
+            .unwrap();
+        let receipt = job.receipt;
+        self.reviews
+            .answers
+            .held(&receipt, ReviewAnswerStatus::Checking)
+            .unwrap()
+            .status = ReviewAnswerStatus::Sending;
+        self.review_answer_dispatched(&receipt, params, registration, now);
+        receipt
+    }
+
+    /// Remember the signed bytes only when the caller hands them to the live
+    /// connection that carried the review.
+    pub fn review_answer_dispatched(
+        &mut self,
+        receipt: &ReviewAnswerReceipt,
+        params: &serde_json::Value,
+        registration: &Registration,
+        now: Instant,
+    ) {
+        let Some(attempt) = self
+            .reviews
+            .answers
+            .held(receipt, ReviewAnswerStatus::Sending)
+        else {
+            return;
+        };
+        let authority = attempt.authority.clone();
+        let Some((row, _)) = self.checked_review(&authority, registration, now) else {
+            return;
+        };
+        if authority.watch.mode.results() {
+            self.results.record_review(
+                &authority.watch,
+                params,
+                receipt,
+                row.stamp.clone(),
+                row.facts.clone(),
+                now,
+            );
+        }
+    }
+
     /// Begin approval after the window consumes the press for this exact review.
     /// The window owns the shared verification reservation and must discard the
     /// continuation if its opening, reveal or authorization changes.
@@ -375,6 +434,10 @@ impl Rules {
         reply: Result<Vec<u8>, CallError>,
         now: Instant,
     ) -> Option<ReviewAnswerStatus> {
+        let reply = ReviewAnswerReply::decode(reply);
+        if matches!(reply, ReviewAnswerReply::NotSent) {
+            self.results.review_not_sent(receipt);
+        }
         if self
             .reviews
             .deadlines
@@ -387,7 +450,7 @@ impl Rules {
             .reviews
             .answers
             .held(receipt, ReviewAnswerStatus::Sending)?;
-        let status = match ReviewAnswerReply::decode(reply) {
+        let status = match reply {
             ReviewAnswerReply::Acknowledged => ReviewAnswerStatus::Acknowledged,
             ReviewAnswerReply::NotSent => ReviewAnswerStatus::NotSent,
             ReviewAnswerReply::NoLongerOpen => ReviewAnswerStatus::NoLongerOpen,

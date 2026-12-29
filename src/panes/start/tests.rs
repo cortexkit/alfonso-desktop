@@ -230,7 +230,10 @@ fn check_the_hire(rig: &Rig) {
         ]
     );
     let register = &sent(&rig.calls, Op::ProjectRegister)[0];
-    assert_eq!(register["projectId"], "pj-personal");
+    assert!(crate::screen_tests::is_new_id(
+        &register["projectId"],
+        "pj-personal"
+    ));
     assert_eq!(register["roots"], json!([]), "no folder");
     let assign = &sent(&rig.calls, Op::ProjectAssignWorkspace)[0];
     assert_eq!(assign["workspaceName"], "Personal");
@@ -244,7 +247,10 @@ fn check_the_hire(rig: &Rig) {
     assert_eq!(hired["purpose"], PURPOSE);
     assert_eq!(hired["harness"], "opencode2");
     assert_eq!(hired["model"]["model"], "gpt-5.6");
-    assert_eq!(hired["placement"], json!({"project_id": "pj-personal"}));
+    assert_eq!(
+        hired["placement"],
+        json!({"project_id": register["projectId"]})
+    );
     assert_eq!(hired.get("start_folder"), None);
     let passed = crate::gate::take_authorized();
     assert_eq!(passed.len(), 1, "one press, one operation: {passed:?}");
@@ -342,7 +348,47 @@ fn a_new_person_signs_in_and_hires_a_first_fonso() {
     check_the_new_fonso(&mut rig);
 }
 
-/// The same with no pointer at all.
+/// A model listed on the first page is not proof that its program can
+/// start. The form must also have this computer's current permission.
+#[test]
+fn the_first_hire_waits_for_the_program_even_if_the_model_was_already_listed() {
+    let mut rig = rig(Vec::new());
+    press(&mut rig.rt, &plan_key("chatgpt:openai"));
+    until(&mut rig.rt, "the Add dialog", adding);
+    key(&mut rig.rt, Key::Enter);
+    sign_in_completes(&mut rig);
+    until(&mut rig.rt, "step 2", |rt| {
+        on(rt, first_key(First::Assistant))
+    });
+    press(&mut rig.rt, first_key(First::Assistant));
+    until(&mut rig.rt, "the form's reads", |rt| {
+        form(rt).is_some_and(hire::Opened::ready)
+    });
+    key(&mut rig.rt, Key::Text(PURPOSE.into()));
+    let programs = |rt: &mut Runtime<App>, reply: &'static str| {
+        rt.update(move |s, _| {
+            crate::source::programs::recorded_here(s, serde_json::from_str(reply).unwrap());
+        });
+        settle(rt, 4);
+    };
+    programs(
+        &mut rig.rt,
+        include_str!("../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"),
+    );
+    assert!(!on(&rig.rt, hire::HIRE));
+    assert!(writes(&rig.calls).is_empty());
+    programs(
+        &mut rig.rt,
+        include_str!("../../../fixtures/chat-hosts-v1-pretag/all-ready.json"),
+    );
+    until(&mut rig.rt, "the program can hire", |rt| on(rt, hire::HIRE));
+    assert!(writes(&rig.calls).is_empty());
+    press(&mut rig.rt, hire::HIRE);
+    check_the_hire(&rig);
+    check_the_new_fonso(&mut rig);
+}
+
+/// From sign-in to the first Fonso without using a pointer.
 #[test]
 fn the_whole_way_works_by_keyboard_alone() {
     let mut rig = rig(Vec::new());
@@ -519,9 +565,10 @@ fn archived_fonsos_alone_say_so_and_the_archive_opens() {
     assert!(stands(&rig.rt));
 }
 
-/// The account's link opens the ways to sign in, and asks nobody anything.
+/// The account's link opens the ways to sign in, and asks nobody anything. The
+/// one to Backup & Restore is pressed in `crates/program`, which has that page.
 #[test]
-fn the_links_open_the_places_they_name() {
+fn the_accounts_link_opens_the_place_it_names() {
     let mut rig = rig(Vec::new());
     rig.rt.update(|s, _| {
         s.panes.computers.account = crate::source::desktop_account::Driver::for_test(
@@ -538,14 +585,52 @@ fn the_links_open_the_places_they_name() {
         rig.rt.state.panes.computers.account.joining(None),
         Some(Joining::Choosing)
     );
-    rig.rt.update(|s, _| s.show_page("Focus"));
-    settle(&mut rig.rt, 2);
-    press(&mut rig.rt, later_key(Later::Backup));
-    assert_eq!(
-        rig.rt.state.view_of(FIRST).template_name(),
-        alfonso_core::panes::backup::TITLE
-    );
     assert!(crate::gate::take_authorized().is_empty(), "nothing is sent");
+}
+
+#[test]
+fn the_account_link_takes_the_first_number_key_without_an_extra_tab() {
+    let mut rig = rig(Vec::new());
+    rig.rt.update(|s, _| {
+        s.panes.computers.account = crate::source::desktop_account::Driver::for_test(
+            alfonso_fed::RuntimeState::NotJoined { reason: None },
+        );
+    });
+    settle(&mut rig.rt, 2);
+    key(&mut rig.rt, Key::Tab);
+    assert_eq!(focused(&rig.rt), Some(plan_key("chatgpt:openai")));
+    rig.rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rig.rt, 2);
+    assert_eq!(focused(&rig.rt).as_deref(), Some(later_key(Later::Account)));
+    key(&mut rig.rt, Key::Enter);
+    assert_eq!(
+        rig.rt.state.panes.computers.account.joining(None),
+        Some(Joining::Choosing)
+    );
+    use alfonso_core::panes::computers::desktop::{Action, Way};
+    assert!(
+        crate::gate::take_authorized().is_empty(),
+        "the link only opens the choices"
+    );
+    key(&mut rig.rt, Key::Text(Way::Email.key().into()));
+    assert_eq!(
+        rig.rt.state.panes.computers.account.joining(None),
+        Some(Joining::EmailAddress)
+    );
+    assert!(focused(&rig.rt).is_some_and(|k| k.ends_with("-field-Address")));
+    let way = Action::Way(Way::Email);
+    assert_eq!(crate::gate::take_authorized(), [way.operation("").unwrap()]);
+    assert_eq!(
+        rig.rt.state.panes.computers.account.requests,
+        [way],
+        "the address was not submitted"
+    );
 }
 
 /// A sign-in there without a model says so only once the answer has settled,

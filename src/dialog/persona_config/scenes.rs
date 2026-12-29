@@ -301,6 +301,53 @@ pub(in crate::dialog) fn change_three(s: &mut App) {
     opened(s).switches.toggle(&list, DRIVE);
 }
 
+/// An available on-demand kind, with or without the Save confirmation. Set
+/// up the configuration read and the confirmation without sending anything.
+pub(in crate::dialog) fn daily_check_in(s: &mut App, id: &str, saved: bool) {
+    const DAILY: &str = "daily-check-in";
+    let mut read = draft(s).read().clone();
+    read.listed.flows.push(
+        serde_json::from_value(json!({
+            "package": DAILY, "title": "Daily check-in", "need": "optional", "checked": !saved,
+            "locked": false, "state": "served", "runs": "on_demand",
+        }))
+        .expect("the picture's automation"),
+    );
+    if saved {
+        let mut draft = alfonso_core::panes::persona_config::Draft::new(read);
+        assert!(draft.toggle(&Item::flow(DAILY), false));
+        let batch = draft.batch().expect("the check to save");
+        let titles = alfonso_core::panes::persona_config::flow_groups::enabled_on_demand(
+            &draft,
+            &batch,
+            &[],
+        );
+        let opened = opened(s);
+        opened.start_save_feedback(titles);
+        if let super::Stand::Details { saved, told, .. } = &mut opened.stand {
+            *saved = true;
+            *told = true;
+        }
+        read = draft.edited().clone();
+    }
+    opened(s).take_read(&read);
+    use super::flows::{Group, Section, group_part, section_part};
+    let flows = &mut opened(s).flows;
+    for section in [
+        Section::Active,
+        Section::Paused,
+        Section::Off,
+        Section::Attention,
+    ] {
+        flows.turn(section_part(section));
+    }
+    flows.turn(group_part(Group::OnDemand));
+    Shown::apply(&mut s.data.configurations, |held| {
+        held.set(id, Ok(read));
+        true
+    });
+}
+
 /// The flows of a read from before Prefrontal marked how each runs: all
 /// under the plain heading, one checked with its template's inputs saved,
 /// which the page doesn't show.
@@ -491,6 +538,8 @@ fn long_on(s: &mut App, tab: Tab) {
         package: long.clone(),
         state: State::None,
         shared: false,
+        title: None,
+        record: None,
     });
     hold_plugins(s, &id, list.clone());
     catalog_with_plugins(s);
@@ -579,6 +628,8 @@ fn catalog_with_plugins(s: &mut App) {
         });
     }
     held.directory = plugin_directory();
+    // The services' own pictures, as the Catalog gives them.
+    crate::panes::catalog::sample_logos::hold(s);
 }
 
 /// A directory of two services whose entries name a plugin.

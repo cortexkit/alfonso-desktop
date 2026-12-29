@@ -245,6 +245,7 @@ pub(crate) fn arrive(s: &mut App, to: &Place, focus: bool, tx: &mut Tx) {
     }
     own.anchor = to.anchor.clone();
     own.pending = None;
+    own.restoring_page = false;
     // Forward to a match must show its row without changing the level.
     own.reveal = to.reveal.clone();
     tx.scroll_to_instant(scroll(pane, "page"), 0., 0.);
@@ -372,6 +373,30 @@ fn reveal_when_drawn(tx: &mut Tx, pick: Pick, looks: u8) {
             reveal_when_drawn(tx, pick, looks - 1);
         }
     });
+}
+
+/// [`reveal_when_drawn`] for a control of a page that picks no rows, opened in
+/// the same update. It holds while the window stays at this visit of the page.
+pub(super) fn reveal_control(s: &App, window: WindowId, pane: u64, key: String, tx: &mut Tx) {
+    fn look(tx: &mut Tx, at: (WindowId, u64, u64), key: String, looks: u8) {
+        tx.read_layout(key.clone(), move |s: &mut App, rect, tx| {
+            let (window, pane, visit) = at;
+            if s.windows.id(tx.window_key()) != Some(window)
+                || settings_pane(s, window) != Some(pane)
+                || views(s, window).visit != visit
+            {
+                return;
+            }
+            tx.scroll_into_view_in(scroll(pane, "page"), key.clone());
+            if rect.is_none() && looks > 1 {
+                look(tx, at, key, looks - 1);
+            }
+        });
+    }
+    let page = scroll(pane, "page");
+    tx.scroll_into_view_in(page.clone(), key.clone());
+    let at = (window, pane, views(s, window).visit);
+    tx.read_layout(page, move |_: &mut App, _, tx| look(tx, at, key, LOOKS));
 }
 
 /// The row of the page of the setting at `page` that holds `path`: the

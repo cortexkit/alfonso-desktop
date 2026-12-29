@@ -2,10 +2,16 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Error, Map, Value};
 
 use super::{Selector, classify_selector};
-use crate::wire::{decode, head_model::Selection};
+use crate::wire::{
+    decode,
+    head_model::Selection,
+    residence::{LastTurnFailed, readable_last_turn_failed},
+};
 
+mod hosts;
 mod personas;
 
+pub use hosts::{Host, HostState, decode_hosts};
 pub use personas::{
     Candidate, PersonaChoices, PersonaReason, SET_MODEL, Slot, SlotState, WITHOUT_PROJECT,
     decode_personas, decode_set_personas,
@@ -70,6 +76,10 @@ pub struct Row {
     /// The last run start or end, in Unix milliseconds, when known.
     #[serde(default, deserialize_with = "deserialize_present")]
     pub last_activity_at_ms: Option<u64>,
+    /// Omitted after a successful turn and by older services. An unreadable
+    /// failure is left out so the rest of the row still reads.
+    #[serde(default, deserialize_with = "readable_last_turn_failed")]
+    pub last_turn_failed: Option<LastTurnFailed>,
     /// The attempt key that opened this session.
     pub open_request_key: String,
     /// The latest display title supplied by the service, if any.

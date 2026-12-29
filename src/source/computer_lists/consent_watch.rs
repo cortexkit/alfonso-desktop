@@ -263,6 +263,47 @@ struct Display {
 }
 
 #[tokio::test]
+async fn paired_settings_are_requested_on_the_watch_every_page_and_the_receipt_check() {
+    let example: Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/config-plan-files-v1/paired-desktop-approve.json"
+    ))
+    .unwrap();
+    let row = &example["operator_reads"][0]["reply"]["result"]["records"][0];
+    let id = row["elicitationId"].as_str().unwrap();
+    let mut window = Window::new(|link| {
+        link.reply_when(
+            LIST,
+            json!({"continuation":"next page"}),
+            list(&[&row.to_string()], false),
+        );
+        link.reply(LIST, list(&[], true));
+    });
+    window.event(r#"{"type":"reread"}"#);
+    window.take(1).await;
+    assert!(window.data.approvals.held_on(id, Some(COMPUTER)));
+    let listed = &window.data.approvals.cards[id];
+    assert!(listed.plan.is_some());
+    let (checked, _) = consent::recheck_answer(&window.routes.0, id, false)
+        .await
+        .unwrap();
+    assert_eq!(checked.as_ref(), Some(listed));
+    let calls = window.link.asked();
+    assert_eq!(calls.len(), 5);
+    for (call, expected) in calls.iter().zip([WATCH, LIST, LIST, LIST, LIST]) {
+        assert_eq!(call.method, expected);
+        assert!(!call.write);
+        let features = call.params["clientFeatures"].as_array().unwrap();
+        for required in ["config-plan", "config-plan-files"] {
+            assert!(
+                features.contains(&json!(required)),
+                "{} omitted {required}",
+                call.method
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn equal_watch_deliveries_preserve_openings_and_advance_display_observations() {
     let a = row(A);
     let b = row(B);

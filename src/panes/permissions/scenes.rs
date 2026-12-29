@@ -20,10 +20,13 @@ use crate::state::App;
 use crate::views::Component;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("permission-restored", restored),
     ("permission-results-all", all),
     ("permission-results-local-only", local_only),
     ("permission-email-replies", email_replies),
     ("permission-removal-note", removal_note),
+    ("permission-linked-group", |s| linked_group(s, false)),
+    ("permission-linked-review", |s| linked_group(s, true)),
     ("permission-installed-module", installed_module),
     ("permission-module-problem", module_problem),
     (
@@ -300,7 +303,7 @@ fn name_modules(s: &mut App) {
                 {"module_id":"team-rules","display_name":"Team rules","roles":[],"control_ops":[]},
                 {"module_id":"prefrontal","display_name":"Agent Coordination","roles":[],"control_ops":[]},
                 {"module_id":"cingulate","nonce_verified":true,"ready":true,"roles":[],"control_ops":[],
-                 "capabilities":{"provides":["permissions-revoke-all/v1"],"requires":[],"must_never_reach":[]}}
+                 "capabilities":{"provides":["permissions-revoke-all/v1", "permissions-went-back/v1"],"requires":[],"must_never_reach":[]}}
             ]}))
             .expect("the scenes' module names"),
         ));
@@ -380,6 +383,19 @@ fn show(s: &mut App, reply: &Value, look: Look) {
 }
 
 /// The review as it opens, on every computer.
+pub(super) fn restored(s: &mut App) {
+    crate::pane_outside(s, Component::Permissions);
+    if !s.sample() {
+        return;
+    }
+    name_modules(s);
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/permissions-went-back-v1-pretag/list-local-desktop.json"
+    ))
+    .unwrap();
+    land(s, &recorded["reply"]);
+}
+
 fn all(s: &mut App) {
     show(s, &reply(website(both_applied())), Look::Review);
 }
@@ -434,6 +450,40 @@ fn removal_note(s: &mut App) {
     let mut tx = Tx::default();
     pane_key(s, Key::Down, &mut tx);
     pane_key(s, Key::Delete, &mut tx);
+}
+
+fn linked_group(s: &mut App, review: bool) {
+    crate::pane_outside(s, Component::Permissions);
+    if !s.sample() {
+        return;
+    }
+    s.pin_sample_time(1_600_000);
+    name_modules(s);
+    let agent = s.model.agents[0].id.clone();
+    land(
+        s,
+        &crate::dialog::details::linked_permissions_sample(&agent),
+    );
+    if review {
+        let parent = super::rules::elsewhere::listed(
+            &s.data.permissions,
+            &[],
+            None,
+            super::rules::Workers::default(),
+        )
+        .into_iter()
+        .find(|row| row.grant.id == "bot-orchard" && !row.grant.dependents.is_empty())
+        .map(|row| (row.index, row.grant.clone()));
+        if let Some((index, grant)) = parent {
+            super::revoke(
+                s,
+                PANE,
+                super::By::Button(index),
+                &grant,
+                &mut Tx::default(),
+            );
+        }
+    }
 }
 
 pub(super) fn installed_module_list() -> Value {

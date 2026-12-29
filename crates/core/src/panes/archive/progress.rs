@@ -4,6 +4,10 @@ use super::{Facts, refusal_words};
 
 pub const STOP_TURN: &str = "Stop its turn";
 
+pub fn restoring_title(name: &str) -> String {
+    format!("Bringing {name} back")
+}
+
 /// A watched archive or restore can outlive the dialog. Reads and watch frames
 /// update the same state, so a late reply cannot make a finished operation cancellable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +120,17 @@ impl Progress {
         }
     }
 
+    /// Retrying immediately with the same programs cannot change the format
+    /// the writer declares. The person can start a new archive after updating CortexKit.
+    pub fn offers_new_archive(&self) -> bool {
+        self.kind == Kind::Archive
+            && match self.phase() {
+                Phase::Cancelled => true,
+                Phase::Failed { code, .. } => code != "archive_format_unconfirmed",
+                _ => false,
+            }
+    }
+
     pub fn words(&self, facts: &Facts<'_>) -> ProgressWords {
         let name = facts.name;
         let computer = facts.computer;
@@ -127,7 +142,7 @@ impl Progress {
         let mut words = ProgressWords {
             title: match kind {
                 Kind::Archive => format!("Archiving {name}"),
-                Kind::Restore => format!("Bringing {name} back"),
+                Kind::Restore => restoring_title(name),
             },
             line: None,
             note: None,
@@ -137,6 +152,9 @@ impl Progress {
             }),
         };
         let Some(stage) = self.stage() else {
+            if kind == Kind::Restore {
+                words.line = Some("Checking restore progress…".into());
+            }
             return words;
         };
         match stage {
@@ -168,9 +186,7 @@ impl Progress {
                     ),
                     Kind::Restore => (
                         format!("{name} is back"),
-                        Some(format!(
-                            "{name} runs on {computer} again. Its long history is being summarized again, which takes a few minutes."
-                        )),
+                        Some(format!("{name} now runs on {computer}.")),
                     ),
                 };
             }

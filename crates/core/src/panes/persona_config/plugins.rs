@@ -19,21 +19,21 @@
 //! whose answer was lost, is kept for as long as the page is open: Try again
 //! on the plugin's row sends the same one, without another check.
 //!
-//! Service Connections' list names a plugin by its package alone. Its title
-//! is the service's name in the catalog's open directory, where an entry
-//! names the package as its plugin, and otherwise the package's short name,
-//! as the Catalog names it. Its description and counts are the catalog
-//! list's. A plugin that names its tools only once it connects has no
+//! A plugin's title is the one the Catalog's row gives, then the service's name
+//! in the catalog's open directory, where an entry names the package as its
+//! plugin, then the name that Service Connections' list gives it, and
+//! otherwise the package's short name. Its description and counts are the
+//! catalog list's. A plugin that names its tools only once it connects has no
 //! counts, and its row says nothing of its tools: only its description,
 //! and that it is connected once it is.
 //!
 //! For a Fonso held on a paired computer, the section lists the plugins
 //! installed on that computer, as its own Service Connections lists them
 //! over the pairing, and Save switches them there. This computer's catalog
-//! knows nothing of that computer's installs, so a row there has the
-//! package's short name as its title, no description or counts, and no way
-//! into this computer's Catalog. The person still confirms a switch on this
-//! computer, the device they are using.
+//! knows nothing of that computer's installs, so a row there has the name that
+//! computer's list gives it, or the package's short name, as its title, no
+//! description or counts, and no way into this computer's Catalog. The person
+//! still confirms a switch on this computer, the device they are using.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -546,17 +546,11 @@ impl Switches {
 pub fn refusal_words(refusal: &Refusal, title: &str, on: bool) -> String {
     let stays = if on { "off" } else { "on" };
     match refusal {
-        Refusal::Declined => {
+        // A missing check, a failed check and an interrupted answer can
+        // all carry the same refusal. None proves the prompt never appeared.
+        Refusal::Declined | Refusal::CheckIncomplete => {
             format!("Verifying it\u{2019}s you didn\u{2019}t complete, so {title} stays {stays}.")
         }
-        Refusal::CheckUnavailable => {
-            format!(
-                "This computer can\u{2019}t ask you to verify it\u{2019}s you, so {title} stays {stays}."
-            )
-        }
-        Refusal::CheckCutOff => format!(
-            "Verifying it\u{2019}s you was cut off, so {title} stays {stays}. Save again to try once more."
-        ),
         Refusal::NotInstalled => format!(
             "{title} isn\u{2019}t installed on this computer any more, so it stays {stays}."
         ),
@@ -649,6 +643,15 @@ pub fn save_operation(
     })
 }
 
+/// The name Service Connections' list gives a plugin, or its package's short
+/// name where that names none.
+fn own_title(access: &Access) -> String {
+    let title = access.title.as_deref();
+    title
+        .unwrap_or_else(|| short_name(&access.package))
+        .to_owned()
+}
+
 /// What the catalog says of the installed plugins.
 pub struct Catalog<'a> {
     /// The catalog's package list; `None` before it has answered.
@@ -661,19 +664,18 @@ pub struct Catalog<'a> {
 
 impl Catalog<'_> {
     /// A plugin's title: the one its catalog row gives, then the directory's
-    /// name for the service whose plugin it is, otherwise its short name.
-    fn title(&self, package: &str) -> String {
+    /// name for the service whose plugin it is, otherwise what Service
+    /// Connections calls it.
+    fn title(&self, access: &Access) -> String {
+        let package = &access.package;
         if let Some(title) = self.known(package).and_then(|known| known.title.clone()) {
             return title;
         }
         self.directory
             .listed()
             .into_iter()
-            .find(|entry| entry.plugin.as_deref() == Some(package))
-            .map_or_else(
-                || short_name(package).to_owned(),
-                |entry| entry.name.clone(),
-            )
+            .find(|entry| entry.plugin.as_ref() == Some(package))
+            .map_or_else(|| own_title(access), |entry| entry.name.clone())
     }
 
     /// The catalog's row for `package`, once it has answered with one.
@@ -841,12 +843,10 @@ fn plugin_row(
     let package = &access.package;
     let (title, line, summary, switchable) = match place {
         // This computer's catalog says nothing of another computer's
-        // installs: the package names the plugin, and nothing describes it.
-        Place::Paired { switchable, .. } => {
-            (short_name(package).to_owned(), None, None, switchable)
-        }
+        // installs: that computer names the plugin, and nothing describes it.
+        Place::Paired { switchable, .. } => (own_title(access), None, None, switchable),
         Place::Here | Place::Elsewhere => (
-            catalog.title(package),
+            catalog.title(access),
             catalog.line(package),
             catalog.summary(package),
             true,

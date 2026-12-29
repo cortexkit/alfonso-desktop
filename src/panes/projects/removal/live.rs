@@ -221,7 +221,7 @@ fn stopped(s: &mut App, window: WindowId, number: u64, stop: Stop) {
     show(s, window, number, Stage::ReviewStopped(stop));
 }
 
-fn opened_mut(s: &mut App, window: WindowId, number: u64) -> Option<&mut Opened> {
+pub(super) fn opened_mut(s: &mut App, window: WindowId, number: u64) -> Option<&mut Opened> {
     let state = s.windows.get_mut(window);
     state
         .dialog
@@ -230,6 +230,18 @@ fn opened_mut(s: &mut App, window: WindowId, number: u64) -> Option<&mut Opened>
         .find_map(|dialog| match dialog {
             Dialog::RemoveRegistration(opened) if opened.number == number => Some(&mut **opened),
             _ => None,
+        })
+}
+
+pub(super) fn after_operator_setup(s: &mut App, window: WindowId) -> bool {
+    let changed = catch_up(s, window);
+    let now = app_time(s);
+    let registry = (!s.data.projects.failed)
+        .then(|| s.data.projects.registry.clone())
+        .flatten();
+    changed
+        | act(s, window, |hosted| {
+            hosted.update(|editor| editor.after_operator_setup(registry.as_ref(), now));
         })
 }
 
@@ -521,7 +533,7 @@ pub(in crate::panes::projects) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Asks for one poll of this window when its review's next status read
+/// Asks for one poll of this window when its review's next read
 /// falls due, and for none once nothing is due or the review is gone.
 fn arm(s: &mut App, here: WindowId, tx: &mut Tx) {
     let next = peek(s, here).and_then(|open| open.hosted.next_read_ms());

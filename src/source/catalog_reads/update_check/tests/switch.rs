@@ -63,6 +63,7 @@ impl Desktop {
         self.installed("never-checked", value.clone());
         self.cursor(0);
         self.step();
+        self.press();
         self.record("recent");
         self.step();
         self.installed("complete-no-offer", value);
@@ -90,6 +91,7 @@ fn every_accepted_ticketed_read_feeds_the_switch_and_a_notice_brings_a_switch_on
     d.installed("never-checked", Some(wire(7, true)));
     d.cursor(0);
     d.step();
+    d.press();
     d.record("recent");
     d.step();
     let first = d
@@ -101,7 +103,11 @@ fn every_accepted_ticketed_read_feeds_the_switch_and_a_notice_brings_a_switch_on
     d.step();
     d.step();
     d.section(Section::Known(Vec::new()), Some(600700));
-    assert_eq!(d.token(), Some(first.clone()), "identical scheduled read");
+    assert_eq!(
+        d.token(),
+        Some(first.clone()),
+        "identical verification read"
+    );
 
     d.notice_then_read(Some(wire(7, true)));
     assert_eq!(
@@ -282,6 +288,7 @@ fn unticketed_reads_never_touch_the_switch() {
     d.cursor(0);
     d.installed("never-checked", Some(wire(7, false)));
     d.poll(picker);
+    d.press();
     d.record("started");
     d.poll(picker);
     d.counts(1, 2, 1);

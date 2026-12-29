@@ -121,9 +121,15 @@ fn level(at: usize, levels: Levels) -> Value {
 /// The recorded install up to its safety question, with that question as a
 /// newer `ck` asks it.
 pub(crate) fn safety(levels: Levels) -> &'static str {
+    // Cut at the question itself: a later line would close the open question.
+    let through_question = FULL
+        .lines()
+        .position(|line| event(line)["kind"] == "safety_level")
+        .expect("the full install records a safety question")
+        + 1;
     kept(
         FULL.lines()
-            .take(48)
+            .take(through_question)
             .map(|recorded| {
                 let mut event = event(recorded);
                 if event["kind"] != "safety_level" {

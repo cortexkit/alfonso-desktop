@@ -1213,10 +1213,10 @@ fn projects_a_window_with_no_connection_offers_no_add_and_its_picture_sends_noth
     }
 }
 
-/// Each picture with a menu open draws it under the left edge of the choice
-/// that opened it, as wide as the form's value column up to its widest bound.
+/// Each menu opens under its choice. The GitHub account menu fits its rows;
+/// the source and repository menus use a fixed width in the value column.
 #[test]
-fn projects_each_new_folder_menu_stands_under_its_choice_as_wide_as_the_column() {
+fn projects_each_new_folder_menu_stands_under_its_choice_and_fits_the_column() {
     use crate::ui::scale::PROJECTS_LABEL_TRACK;
     for (name, opener) in [
         ("projects-folder-source", Action::StartMenu.id()),
@@ -1242,18 +1242,30 @@ fn projects_each_new_folder_menu_stands_under_its_choice_as_wide_as_the_column()
                 crate::ui::scale::CONTROL_LARGE,
                 "{at}: chooser row height"
             );
-            let column = (form[2] - PROJECTS_LABEL_TRACK).min(super::super::folders::MENU_WIDEST);
+            let column = form[2] - PROJECTS_LABEL_TRACK;
             // A row stands inside the menu's padding, a few points in.
             let inset = row[0] - choice[0];
             assert!(
                 (0. ..=8.).contains(&inset),
                 "{at}: the menu starts {inset} pt from its choice"
             );
-            assert!(
-                row[2] <= column && row[2] >= column - 16.,
-                "{at}: a row is {} pt wide in a column of {column} pt",
-                row[2]
-            );
+            if opener == Action::AccountMenu.id() {
+                assert!(
+                    row[2] + inset <= column,
+                    "{at}: the account menu exceeds its column"
+                );
+                assert!(
+                    row[2] + inset > choice[2],
+                    "{at}: the account menu is no wider than its choice"
+                );
+            } else {
+                let width = column.min(super::super::folders::MENU_WIDEST);
+                assert!(
+                    row[2] <= width && row[2] >= width - 16.,
+                    "{at}: a row is {} pt wide in a menu of {width} pt",
+                    row[2]
+                );
+            }
             assert!(row[1] > choice[1], "{at}: the menu stands under its choice");
         }
     }

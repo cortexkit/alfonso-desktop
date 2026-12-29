@@ -165,15 +165,18 @@ fn resets(row: &SkillRow<'_>) -> Option<String> {
 }
 
 /// The whole row as a screen reader hears it when the keyboard comes to it.
-fn row_label(row: &SkillRow<'_>, persona: Option<&str>) -> String {
-    let (note, explained, resets) = (row.persona_note(persona), explained(row), resets(row));
-    let name = named(row.skill);
+fn row_label(row: &SkillRow<'_>, source: Option<&str>, note: Option<&str>) -> String {
+    let (explained, resets) = (explained(row), resets(row));
+    let name = source.map_or_else(
+        || row.skill.title.clone(),
+        |source| format!("{}, {source}", row.skill.title),
+    );
     flows::sentences(
         [
             Some(name.as_str()),
             row.selected.map(mode_word),
             row.locked.then_some(LOCKED),
-            note.as_deref(),
+            note,
             explained.as_deref(),
             resets.as_deref(),
             row.prompt_status(),

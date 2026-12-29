@@ -16,6 +16,7 @@
 
 use alfonso_core::input::{self, Does, SendKey};
 use alfonso_core::model::harness_name;
+use alfonso_core::panes::empty_models as empty;
 use alfonso_core::panes::hire::computers::Reach;
 use alfonso_core::panes::hire::{HARNESS_MENU, HARNESSES, MODEL_MENU};
 use alfonso_core::panes::model_dialog::chosen_model_words;
@@ -28,6 +29,7 @@ use rune_kit::TextArea;
 
 use crate::chat::quick_deleted::{DELETED, KEPT};
 use crate::dialog::choose_model::{self, Of};
+use crate::dialog::empty_models::{self, Leads, Why};
 use crate::icons;
 use crate::menu::{self, Item};
 use crate::palette::Palette;
@@ -40,6 +42,7 @@ use crate::source::quick_sessions::forms::{
 use crate::source::quick_sessions::saves;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
+use crate::ui::menu_field;
 use crate::ui::picker::{self, Lead};
 use crate::ui::scale::{
     ACTION_LABEL, ACTION_ROW_INSET, BODY, CODE, CONTROL_FIELD, PICKER_VALUE, RADIUS_CARD,
@@ -62,6 +65,10 @@ pub(crate) const FOLDER_NOTE: &str = "quick-form-folder-note";
 pub(crate) const FOLDER_AGAIN: &str = "quick-form-folder-again";
 pub(crate) const RUNNER: &str = "quick-form-runner";
 pub(crate) const MODEL: &str = "quick-form-model";
+/// The button at the end of the line that says why there is no model.
+pub(crate) const NO_MODEL_OPEN: &str = "quick-empty-models-open";
+/// The one in its place that asks to let routing see the keys it can't see.
+const NO_MODEL_ALLOW: &str = "quick-keys-withheld";
 pub(crate) const PERSONAS: &str = "quick-form-personas";
 pub(crate) const BAR: &str = "quick-form-persona-bar";
 pub(crate) const PERSONA_LINE: &str = "quick-form-persona-line";
@@ -110,7 +117,6 @@ pub(crate) const NEEDS_UPDATE: &str = "Needs an update";
 pub(crate) const CHECKING: &str = "Checking\u{2026}";
 pub(crate) const READING_PROJECTS: &str = "Reading projects\u{2026}";
 pub(crate) const READING_MODELS: &str = "Reading the models it can run\u{2026}";
-pub(crate) const NO_MODELS: &str = "No model is offered here.";
 pub(crate) const READING_PERSONAS: &str = "Reading the personas\u{2026}";
 
 /// The project list's own words.
@@ -135,11 +141,8 @@ const LABEL_WIDTH: f32 = 106.;
 const LINE_GAP: f32 = 12.;
 const SHORT_LINE_GAP: f32 = 9.;
 const LINE_LABEL: TextStyle = BODY;
-/// A field: the room at its sides and between its parts, its icon and the
-/// up-and-down mark at its end.
-const FIELD_GAP: f32 = 7.;
+/// The icon in a field.
 const FIELD_ICON: f32 = 16.;
-const FIELD_MARK: f32 = 12.;
 /// The cross beside a picked folder.
 const CLEAR_SIDE: f32 = 24.;
 const CLEAR_ICON: f32 = 14.;
@@ -181,34 +184,38 @@ const ARROW: f32 = 29.;
 const ARROW_ICON: f32 = 16.;
 
 /// The form of draft `id` under its heading, set closer in a `short` window.
-pub(crate) fn draw(s: &InWindow, id: OpenDraftId, short: bool) -> Vec<El> {
+/// `added` is [`no_model_adds`]'s answer.
+pub(crate) fn draw(s: &InWindow, id: OpenDraftId, short: bool, added: f32) -> Vec<El> {
     let Some(form) = forms::form(s, id) else {
         return Vec::new();
     };
-    let mut parts = vec![fields(s, id, form, short)];
+    let mut parts = vec![fields(s, id, form, short, added)];
     parts.extend(notice(s, id));
     parts.push(composer(s, id, form, short));
     parts
 }
 
-/// One line of the form: its name, then what it holds.
-fn line(p: &Palette, name: &'static str, holds: El) -> El {
+/// One line of the form: its name, then what it holds. The name stands level
+/// with the first control of what it holds, which is `first` points high,
+/// however much stands under that.
+fn line(p: &Palette, name: &'static str, first: f32, holds: El) -> El {
     row()
         .w_full()
         .min_w(0.)
-        .center_y()
+        .items_start()
         .child(
-            text(name)
-                .font(LINE_LABEL)
-                .color(p.ink_3)
-                .w(LABEL_WIDTH)
-                // The field beside it says the same name with its value.
-                .a11y_hidden(),
+            row().w(LABEL_WIDTH).h(first).center_y().child(
+                text(name)
+                    .font(LINE_LABEL)
+                    .color(p.ink_3)
+                    // The field beside it says the same name with its value.
+                    .a11y_hidden(),
+            ),
         )
         .child(col().grow(1.).shrink().min_w(0.).child(holds))
 }
 
-fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
+fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool, added: f32) -> El {
     let p = &s.palette;
     let picks = form.picks();
     let lists = forms::lists(s);
@@ -256,13 +263,17 @@ fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
     }
     .draw(s, move |s, tx| open_projects(s, id, tx));
 
+    let no_folder = chosen.is_some_and(|project| project.folders.is_empty());
     let folder = if picks.no_project {
         any_folder(s, id, form)
-    } else if chosen.is_some_and(|project| project.folders.is_empty()) {
-        text(NO_FOLDER)
+    } else if let Some(project) = chosen.filter(|_| no_folder) {
+        let words = project.missing_summary.unwrap_or(NO_FOLDER);
+        text(words)
             .font(QUIET_LINE)
             .color(p.ink_3)
-            .label(format!("{FOLDER_LABEL}, {NO_FOLDER}"))
+            .min_w(0.)
+            .wrap_anywhere()
+            .label(format!("{FOLDER_LABEL}, {words}"))
     } else {
         Field {
             key: FOLDER,
@@ -283,9 +294,10 @@ fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
     let runner = Field {
         key: RUNNER,
         label: HARNESS_MENU,
-        value: picks
-            .harness
-            .map_or_else(|| CHOOSE_RUNNER.to_owned(), harness_name),
+        value: picks.harness.map_or_else(
+            || CHOOSE_RUNNER.to_owned(),
+            |name| forms::program_label(s, picks, name),
+        ),
         glyph: None,
         mono: false,
         on: owner.is_some(),
@@ -293,27 +305,57 @@ fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
         opens: Opens::List,
     }
     .draw(s, move |s, tx| open_runners(s, id, tx));
-    let model = model(s, id, form);
-    let runs_on = row()
-        .w_full()
-        .min_w(0.)
-        .gap(S10)
-        .child(half(runner))
-        .child(half(model));
+    let runs_on = match no_model(s, form) {
+        Some(notice) => {
+            let why = if notice.withheld.is_empty() {
+                Why {
+                    words: notice.words,
+                    button: notice.open.map(|page| {
+                        empty_models::button(s, NO_MODEL_OPEN, page.label(), move |s, tx| {
+                            if !tx.key_repeat() {
+                                empty_models::open(s, page, tx);
+                            }
+                        })
+                    }),
+                    ..Why::default()
+                }
+            } else {
+                Why::withheld(s, notice.words, NO_MODEL_ALLOW, &notice.withheld)
+            };
+            empty_models::draw(s, runner, why)
+        }
+        None => row()
+            .w_full()
+            .min_w(0.)
+            .min_h(CONTROL_FIELD + added)
+            .items_start()
+            .gap(S10)
+            .child(half(runner))
+            .child(half(model(s, id, form))),
+    };
 
     col()
         .key(FIELDS)
         .w_full()
         .min_w(0.)
         .gap(if short { SHORT_LINE_GAP } else { LINE_GAP })
-        .child(line(p, COMPUTER_LABEL, computer))
-        .child(line(p, PROJECT_LABEL, project))
+        .child(line(p, COMPUTER_LABEL, CONTROL_FIELD, computer))
+        .child(line(p, PROJECT_LABEL, CONTROL_FIELD, project))
         .child(
             col()
                 .w_full()
                 .min_w(0.)
                 .gap(S6)
-                .child(line(p, FOLDER_LABEL, folder))
+                .child(line(
+                    p,
+                    FOLDER_LABEL,
+                    if no_folder && !picks.no_project {
+                        QUIET_HEIGHT
+                    } else {
+                        CONTROL_FIELD
+                    },
+                    folder,
+                ))
                 .children(folder_note(s, id, form).map(|note| {
                     row()
                         .w_full()
@@ -322,8 +364,8 @@ fn fields(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
                         .child(col().grow(1.).shrink().min_w(0.).child(note))
                 })),
         )
-        .child(line(p, RUNS_ON, runs_on))
-        .child(line(p, PERSONA_LABEL, personas(s, id, form)))
+        .child(line(p, RUNS_ON, CONTROL_FIELD, runs_on))
+        .child(line(p, PERSONA_LABEL, BAR_HEIGHT, personas(s, id, form)))
 }
 
 /// What is said under the folder: why the one picked can't be used, with the
@@ -486,9 +528,54 @@ fn half(field: El) -> El {
     el().w(0.).grow(1.).shrink().min_w(0.).child(field)
 }
 
-/// The Model field: the model picked, as Hire names it, with the effort and
-/// the level the person chose, and its provider where another model reads the
-/// same; or why there is none to pick.
+/// Why the program picked has no model to offer; none while it has one, and
+/// while its list is still read. The advice stands in the words where no
+/// button beside them leads on.
+fn no_model(s: &InWindow, form: &Form) -> Option<empty::Notice> {
+    let picks = form.picks();
+    let (owner, harness) = picks.owner.as_ref().zip(picks.harness)?;
+    let models = forms::lists(s).models(owner, harness)?;
+    let computer = forms::model_computer(s, owner);
+    let mut notice = models.empty_notice(harness, computer.as_deref())?;
+    if computer.is_none()
+        && let Some(program) = alfonso_core::panes::harness_install::hire_line(
+            &s.data.harness_programs.programs,
+            harness,
+        )
+    {
+        return Some(empty::Notice::said(program.line.words));
+    }
+    if notice.open.is_none() {
+        notice.words = notice.in_full();
+        notice.advice = None;
+    }
+    Some(notice)
+}
+
+/// How much higher form `id` stands because the program picked has no model
+/// to offer, or had none until now; 0 for one that had them from the start.
+/// The form keeps its top where it was, so that only what stands under the
+/// line about it moves.
+pub(super) fn no_model_adds(s: &InWindow, id: OpenDraftId, width: f32) -> f32 {
+    let Some(form) = forms::form(s, id) else {
+        return 0.;
+    };
+    let picks = form.picks();
+    let of = (picks.harness, picks.owner.clone());
+    form.rooms.keep_only(&of);
+    let line = no_model(s, form).map(|notice| {
+        let leads = match notice.open {
+            Some(page) => Leads::Button(page.label()),
+            None if notice.withheld.is_empty() => Leads::Nowhere,
+            None => Leads::Allow(&notice.withheld),
+        };
+        empty_models::added(s, &notice.words, leads, width - LABEL_WIDTH)
+    });
+    form.rooms.under(&of, line)
+}
+
+/// The Model field: the model, with the effort and level that Send will name,
+/// and its provider when another model has the same name.
 fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
     let picks = form.picks();
     let at = picks.owner.as_ref().zip(picks.harness);
@@ -496,37 +583,6 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
     let models = at.and_then(|(owner, harness)| lists.models(owner, harness));
     let failed = at.is_some_and(|(owner, harness)| lists.models_failed(owner, harness));
     let names = &s.data.model_names;
-    if let Some((owner, harness)) = at {
-        let computer = forms::model_computer(s, owner);
-        if let Some(models) = models
-            && let Some(mut notice) = models.empty_notice(harness, computer.as_deref())
-        {
-            if computer.is_none()
-                && let Some(program) = alfonso_core::panes::harness_install::hire_line(
-                    &s.data.harness_programs.programs,
-                    harness,
-                )
-            {
-                notice.words = program.line.words;
-                notice.open = None;
-            }
-            let open = notice.open;
-            return col()
-                .w_full()
-                .min_w(0.)
-                .gap(S6)
-                .child(crate::dialog::empty_models::words(s, notice))
-                .children(open.map(|page| {
-                    action::compact(s, page.label(), None, true, move |s, tx| {
-                        if !tx.key_repeat() {
-                            crate::dialog::empty_models::open(s, page, tx);
-                        }
-                    })
-                    .key("quick-empty-models-open")
-                    .press_on_return()
-                }));
-        }
-    }
     let picked = picks
         .model
         .as_ref()
@@ -537,7 +593,6 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
         .and_then(|model| models?.shared_name_provider(model, names));
     let value = match (picked, models) {
         (Some((model, label)), _) => chosen_model_words(label.name, model),
-        (None, Some(models)) if models.is_empty() => NO_MODELS.to_owned(),
         (None, None) if at.is_some() && !failed => READING_MODELS.to_owned(),
         (None, _) => CHOOSE_MODEL.to_owned(),
     };
@@ -583,7 +638,7 @@ enum Opens {
 impl Field {
     fn draw(self, s: &InWindow, open: impl Fn(&mut App, &mut Tx) + Clone + 'static) -> El {
         let p = &s.palette;
-        let ink = if self.on { p.ink } else { p.ink_3 };
+        let ink = menu_field::ink(p, self.on);
         let expanded = s
             .window()
             .menu
@@ -596,26 +651,9 @@ impl Field {
         } else {
             self.value.clone()
         };
-        let field = row()
-            .key(self.key)
-            .role("button")
-            .label(match &self.beside {
-                Some(beside) => format!("{}, {value}, {beside}", self.label),
-                None => format!("{}, {value}", self.label),
-            })
-            .w_full()
-            .min_w(0.)
-            .h(CONTROL_FIELD)
-            .px(S10)
-            .gap(FIELD_GAP)
+        let holds = row()
+            .gap(menu_field::GAP)
             .center_y()
-            .radius(RADIUS_CONTROL)
-            .fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-            .focusable(self.on)
-            .disabled(!self.on)
-            .cursor(hand_if(self.on))
             .children(
                 self.glyph
                     .map(|glyph| icon(glyph, FIELD_ICON, ink).a11y_hidden()),
@@ -625,7 +663,7 @@ impl Field {
                     .grow(1.)
                     .min_w(0.)
                     .shrink()
-                    .gap(FIELD_GAP)
+                    .gap(menu_field::GAP)
                     .center_y()
                     .child(
                         if self.key == COMPUTER {
@@ -642,8 +680,8 @@ impl Field {
                         }
                         .a11y_hidden(),
                     )
-                    .children(self.beside.map(|beside| {
-                        text(beside)
+                    .children(self.beside.as_ref().map(|beside| {
+                        text(beside.clone())
                             .font(BODY)
                             .color(p.ink_3)
                             .min_w(0.)
@@ -651,8 +689,14 @@ impl Field {
                             .truncate()
                             .a11y_hidden()
                     })),
-            )
-            .child(icon(&icons::CHEVRONS_UP_DOWN, FIELD_MARK, ink).a11y_hidden());
+            );
+        let field = menu_field::face(p, self.on, holds)
+            .key(self.key)
+            .label(match &self.beside {
+                Some(beside) => format!("{}, {value}, {beside}", self.label),
+                None => format!("{}, {value}", self.label),
+            })
+            .h(CONTROL_FIELD);
         let field = if self.on {
             field
                 .on_press(open)
@@ -879,6 +923,30 @@ fn open_runners(s: &mut App, id: OpenDraftId, tx: &mut Tx) {
     let Some(form) = forms::form(s, id) else {
         return;
     };
+    let Some(place) = forms::program_place(s, form.picks()) else {
+        return;
+    };
+    let listed = crate::source::programs::list(s, &place);
+    if listed != crate::source::programs::List::Older {
+        return crate::menu::programs::choices(
+            RUNNER,
+            place,
+            listed,
+            form.picks().harness,
+            true,
+            move |s, tx, at, name| {
+                if forms::form(s, id)
+                    .and_then(|form| forms::program_place(s, form.picks()))
+                    .as_ref()
+                    == Some(at)
+                {
+                    forms::pick_program(s, id, name);
+                    tx.instant();
+                }
+            },
+        )
+        .show(s, tx);
+    }
     let checked = form
         .picks()
         .harness
@@ -1140,6 +1208,7 @@ pub(crate) fn model_words(place: &str) -> String {
 fn refused_words(refused: &Refused, form: &Form, place: &str, subject: &str) -> String {
     match refused {
         Refused::Model => model_words(place),
+        Refused::SpendingNotChecked => "The chat didn’t start because your spending couldn’t be checked. Try again in a few minutes.".into(),
         Refused::Project => {
             format!("This project isn\u{2019}t registered on {place}. Choose another project.")
         }
@@ -1200,7 +1269,32 @@ fn notice(s: &InWindow, id: OpenDraftId) -> Option<El> {
                     }),
                 )
             }
-            Notice::NoFolder => (no_folder_words(&place), warns, None),
+            Notice::NoFolder => {
+                let words = forms::lists(s)
+                    .project(form.picks())
+                    .and_then(|project| project.missing_summary)
+                    .map_or_else(
+                        || no_folder_words(&place),
+                        |_| alfonso_core::panes::projects::FIND_FOLDER.into(),
+                    );
+                (words, warns, None)
+            }
+            Notice::Refused(Refused::Folder)
+                if forms::lists(s)
+                    .project(form.picks())
+                    .is_some_and(|project| {
+                        form.picks()
+                            .folder
+                            .as_ref()
+                            .is_some_and(|path| project.missing.contains(path))
+                    }) =>
+            {
+                (
+                    alfonso_core::panes::projects::FOLDER_MISSING.into(),
+                    warns,
+                    None,
+                )
+            }
             Notice::Refused(refused) => {
                 (refused_words(&refused, form, &place, &subject), warns, None)
             }
@@ -1317,7 +1411,11 @@ fn composer(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
     let note = if forms::sending(s, id) {
         SENDING
     } else {
-        form.lacks().unwrap_or(TEXT_ONLY)
+        // With no model to choose, the line under the program says so, and
+        // nothing asks for one here.
+        form.lacks()
+            .filter(|lacks| *lacks != forms::LACKS_MODEL || no_model(s, form).is_none())
+            .unwrap_or(TEXT_ONLY)
     };
     col()
         .key(COMPOSER)

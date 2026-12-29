@@ -35,6 +35,8 @@ pub(crate) const MAIN: &str = "harness-program-main";
 pub(crate) const TERMS: &str = "harness-program-terms";
 /// The line that says how far the installation is.
 pub(crate) const LINE: &str = "harness-program-line";
+/// The way to set this computer up so that it can ask the person.
+pub(crate) const SET_UP: &str = "harness-program-setup-operator-prompt";
 
 pub struct Opened {
     /// The program, as the service names it.
@@ -146,9 +148,7 @@ pub(super) fn over(s: &App, opened: &Opened) -> bool {
         None => true,
         Some(_) if opened.opening.fresh => {
             let programs = &s.data.harness_programs.programs;
-            programs
-                .row(&opened.harness)
-                .is_some_and(|row| row.state == State::Ready)
+            programs.row(&opened.harness).is_some_and(|row| row.ready())
         }
         Some(_) => false,
     }
@@ -200,6 +200,13 @@ pub(crate) fn open_settings(s: &mut App, tx: &mut Tx) {
         alfonso_core::panes::settings::Page::Module(MODULE_ID.into()),
         tx,
     );
+    // Unlike the Settings shortcut, this link is for the computer's program.
+    // A project cannot switch it on and would show an empty page.
+    if matches!(crate::panes::settings::shown_page(s, tx.window_key()),
+        alfonso_core::panes::settings::Page::Module(id) if id == MODULE_ID)
+    {
+        crate::panes::settings::opening_level(s, tx.window_key(), None);
+    }
 }
 
 fn leave_for(s: &mut App, tx: &mut Tx, open: impl FnOnce(&mut App, &mut Tx)) {
@@ -283,12 +290,21 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     };
     let count = page.lines.len();
     let lines = page.lines.iter().enumerate().map(|(at, words)| {
-        let says = line(words, p.ink_2);
-        let says = if page.live && at == 0 {
-            says.key(LINE).role("status")
-        } else {
-            says
+        let says = |words: &str| {
+            let says = line(words, p.ink_2);
+            if page.live && at == 0 {
+                says.key(LINE).role("status")
+            } else {
+                says
+            }
         };
+        if page.cannot_ask && at == 0 {
+            use alfonso_core::wire::projects::cannot_ask_words;
+            let today = cannot_ask_words(words, s.data.operator_prompt());
+            let offer = crate::ui::setup_offer::cannot_ask(s, words, &today);
+            return crate::ui::setup_offer::element(s, SET_UP, &offer, says);
+        }
+        let says = says(words);
         match page.terms.filter(|_| at + 1 == count) {
             Some((terms, url)) => col()
                 .w_full()

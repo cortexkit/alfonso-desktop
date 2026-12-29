@@ -44,6 +44,7 @@ pub struct Summarizer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cause {
     NoModel { message: Option<String> },
+    SpendingPlacementChanged,
 }
 
 /// Whether the summarizer works now.
@@ -60,8 +61,9 @@ pub enum State {
         until_ms: Option<i64>,
     },
     /// The summarizer is not trying again yet. With `until_ms`, a
-    /// "Summarize history" run has a retry scheduled for that time, and Magic
-    /// Context tries again by itself then; without, nothing is scheduled and
+    /// failed run usually has a retry scheduled for that time. A change to
+    /// spending approval only sets the earliest next automatic attempt.
+    /// Without a time, nothing is scheduled and
     /// summarizing goes on with the chat's next message. The read never names
     /// a time already past, but the app's clock can pass it before the next
     /// read arrives.
@@ -210,6 +212,20 @@ pub fn summarizer(body: &[u8]) -> Result<Summarizer, String> {
     })
 }
 
+/// Whether `line` is one line for the person, as Magic Context promises.
+fn is_line(line: &str) -> bool {
+    !line.trim().is_empty()
+        && line.chars().count() <= 300
+        && !line.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+}
+
+/// The sentence for the person in the `cause` of a summarizer row, whatever its
+/// code: why the next summary waits.
+pub(super) fn why(row: &serde_json::Value) -> Option<&str> {
+    let line = row.get("cause")?.get("message")?.as_str()?;
+    is_line(line).then_some(line)
+}
+
 fn cause(value: serde_json::Value) -> Option<Cause> {
     #[derive(Deserialize)]
     struct RawCause {
@@ -221,13 +237,13 @@ fn cause(value: serde_json::Value) -> Option<Cause> {
         return None;
     }
     let raw: RawCause = serde_json::from_value(value).ok()?;
-    (raw.code == "no_model").then(|| Cause::NoModel {
-        message: raw.message.filter(|line| {
-            !line.trim().is_empty()
-                && line.chars().count() <= 300
-                && !line.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+    match raw.code.as_str() {
+        "no_model" => Some(Cause::NoModel {
+            message: raw.message.filter(|line| is_line(line)),
         }),
-    })
+        "spending_placement_changed" => Some(Cause::SpendingPlacementChanged),
+        _ => None,
+    }
 }
 
 fn wrapup(value: serde_json::Value) -> Result<Wrapup, String> {

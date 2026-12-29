@@ -38,7 +38,7 @@ use super::unsent::{self, Wait};
 use super::{Op, call_options, describe_core, request};
 use crate::model::{
     Answered, Ask, AskKind, AskOption, Attached, Attachment, Choice, ClosedAsk, Closing, Form,
-    Question, QuestionKind, ThreadEntry,
+    Question, QuestionKind, Recipient, ThreadEntry, WITH_FONSO,
 };
 
 /// The asks waiting on the person, as last heard: this computer's, and
@@ -69,9 +69,26 @@ pub struct Asks {
     /// The last answered revision. An old notice must not bring it back, but
     /// a full list can go straight to a follow-up without showing the gap.
     gone: HashMap<String, u64>,
+    parking_revisions: HashSet<Option<String>>,
 }
 
 impl Asks {
+    pub fn knows_parking_revisions(&self, computer: Option<&str>) -> bool {
+        self.parking_revisions
+            .iter()
+            .any(|known| known.as_deref() == computer)
+    }
+
+    pub fn note_parking_revisions(&mut self, computer: Option<&str>) -> bool {
+        self.parking_revisions.insert(computer.map(str::to_owned))
+    }
+
+    pub fn parking_revision(&self, computer: Option<&str>, id: &str) -> Option<u64> {
+        let row = self.listed_on(computer, id)?;
+        self.knows_parking_revisions(computer)
+            .then_some(row.revision)
+    }
+
     /// Every list, this computer's first and then each paired computer's
     /// by fingerprint, with the computer that keeps it: none for this one.
     fn lists(&self) -> impl Iterator<Item = (Option<&str>, &Snapshot<Pending>)> {
@@ -261,12 +278,26 @@ impl Asks {
     /// the destination already listed.
     pub fn found_after_move(&mut self, computer: Option<&str>, row: Pending) -> bool {
         let id = row.ask.id.clone();
+        if !self.found_open(computer, row) {
+            return false;
+        }
+        self.moved_to.insert(id, computer.map(str::to_owned));
+        true
+    }
+
+    /// Holds an authoritative open record before the list watch catches up.
+    pub fn found_open(&mut self, computer: Option<&str>, row: Pending) -> bool {
+        if row.ask.reopening.checks_parking() {
+            self.note_parking_revisions(computer);
+        }
+        let id = row.ask.id.clone();
         let list = match computer {
             None => &mut self.pending,
             Some(computer) => self.elsewhere.entry(computer.to_owned()).or_default(),
         };
         if let Some(current) = list.rows.get(&id)
-            && (current.revision > row.revision || current.settled)
+            && (current.revision > row.revision
+                || (current.settled && current.revision == row.revision))
         {
             return false;
         }
@@ -281,7 +312,9 @@ impl Asks {
         editions.insert(id.clone(), self.next_edition);
         list.rows.insert(id.clone(), row);
         self.gone.remove(&id);
-        self.moved_to.insert(id, computer.map(str::to_owned));
+        if let Some(computer) = computer {
+            self.listed_on.insert(id, computer.to_owned());
+        }
         true
     }
 
@@ -303,11 +336,13 @@ impl Asks {
             self.misses.answered();
         }
         let before = files(list);
+        let mut knows_revision = false;
         let editions = match computer {
             None => &mut self.editions,
             Some(id) => self.paired_editions.entry(id.to_owned()).or_default(),
         };
         let changed = list.apply_observing(update, |old, row| {
+            knows_revision |= row.ask.reopening.checks_parking();
             if old.is_none_or(|old| !row.same_question(old)) {
                 self.next_edition = self
                     .next_edition
@@ -339,7 +374,8 @@ impl Asks {
                 .max()
                 .is_some_and(|revision| revision <= *answered)
         });
-        changed || (!self.pending.read && self.gone.len() != was_gone)
+        let new_capability = knows_revision && self.note_parking_revisions(computer);
+        changed || new_capability || (!self.pending.read && self.gone.len() != was_gone)
     }
 
     /// Forgets the lists of the computers no longer paired, `paired` saying
@@ -472,7 +508,8 @@ pub struct Pending {
     pub asker_agent: Option<String>,
     /// For a worker's ask, the Alfonso it works for.
     pub head_agent: Option<String>,
-    /// Answered or ended: the watch sends such an ask once as it leaves.
+    /// Answered or ended: the watch sends such an ask once as it leaves. Also an
+    /// ask that another Fonso has: it doesn't wait for the person.
     pub settled: bool,
     /// Where Prefrontal sent the ask when it arrived; absent on an ask
     /// Prefrontal recorded no decision for, or one this app doesn't know the
@@ -491,6 +528,33 @@ pub struct Pending {
     /// or a form's further questions. A change in place pushes nothing, so the
     /// revision named can be older than [`Self::revision`].
     pub revision_deliver: Option<(u64, super::delivery::Deliver)>,
+    /// What Prefrontal last told the person of their reviews of the ask's files.
+    pub review_notice: Option<ReviewNotice>,
+}
+
+/// One notice that the asking Fonso answered the person's notes on a file, or
+/// replaced the file, or both. Prefrontal tells a burst of answers once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewNotice {
+    /// Grows with each notice of the ask.
+    pub seq: u64,
+    pub deliver: super::delivery::Deliver,
+    pub answered: bool,
+    pub changed: bool,
+}
+
+impl ReviewNotice {
+    /// None when there is none, when Prefrontal hasn't decided where it goes, or
+    /// when this app can't read it: the ask itself still shows the news.
+    fn of(value: &Value) -> Option<Self> {
+        let is = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Some(Self {
+            seq: value.get("seq")?.as_u64()?,
+            deliver: super::delivery::Deliver::of(value.get("deliver")?.as_str()?)?,
+            answered: is("replied"),
+            changed: is("changed"),
+        })
+    }
 }
 
 impl Pending {
@@ -548,6 +612,14 @@ struct RawAsk {
     /// Absent when nothing is attached.
     #[serde(default)]
     attachments: Vec<Value>,
+    /// The person's reviews of the attachments; absent while there are none,
+    /// and from Prefrontals older than naming them.
+    #[serde(default)]
+    reviews: Value,
+    /// The newest burst of answers and new versions that Prefrontal told the
+    /// person of; absent until there is one.
+    #[serde(default)]
+    review_notice: Value,
     // Older Prefrontals omit the capability; read as false so photos are
     // offered only where Prefrontal says this ask takes them.
     #[serde(default)]
@@ -568,6 +640,10 @@ struct RawAsk {
     answer_kind: Option<String>,
     /// Omitted for revision 1. Null and zero are not valid revisions.
     revision: Option<u64>,
+    reopenable: Option<bool>,
+    #[serde(rename = "reopen_blocked")]
+    reopen_blocked: Option<String>,
+    previous: Option<Value>,
     /// A form's rounds of questions; absent on a single question.
     #[serde(default)]
     rounds: Vec<RawRound>,
@@ -594,6 +670,9 @@ struct RawAsk {
     /// underscores.
     #[serde(rename = "kept_for_later")]
     kept_for_later: Option<Value>,
+    /// Who has the ask when that isn't the person. Only a reply to a read that
+    /// asked for it (`with_recipient`) has it.
+    recipient: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -722,6 +801,22 @@ fn attachments(values: &[Value]) -> Vec<Attachment> {
         .collect()
 }
 
+/// An ask's reviews. One this app can't read is left out, so it can't hide the
+/// question.
+fn reviews(value: &Value) -> Vec<crate::model::AskReview> {
+    let rows = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(crate::model::AskReview {
+                id: text("id")?,
+                artifact: text("artifact"),
+                answered_at: row.get("lastAgentReplyAtMs").and_then(Value::as_i64),
+            })
+        })
+        .collect()
+}
+
 /// The attachment at `index` among an ask's, a file or a link; any other
 /// kind is left out.
 fn attachment(index: usize, value: &Value) -> Option<Attachment> {
@@ -802,6 +897,24 @@ fn form(raw: &RawAsk) -> Option<Form> {
     })
 }
 
+/// Who has an ask instead of the person. Of a kind that this app doesn't know it
+/// still says that it isn't the person, so that reads as a Fonso without a name.
+fn recipient(value: &Value) -> Recipient {
+    let text = |key: &str| {
+        let text = value.get(key).and_then(Value::as_str);
+        text.filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    if value.get("kind").and_then(Value::as_str) != Some("agent") {
+        log_line!("asks: an ask is with a recipient of a kind this app doesn't know");
+        return Recipient::default();
+    }
+    Recipient {
+        agent: text("agentId"),
+        name: text("name"),
+    }
+}
+
 fn pending_ask(raw: RawAsk) -> Pending {
     let deadline = raw
         .silence_policy
@@ -820,8 +933,11 @@ fn pending_ask(raw: RawAsk) -> Pending {
             (raw.entry, deliver)
         })
         .unzip();
-    let settled =
-        raw.answered_at_ms.is_some() || raw.resolution.is_some() || raw.canceled_at.is_some();
+    let settled = raw.answered_at_ms.is_some()
+        || raw.resolution.is_some()
+        || raw.canceled_at.is_some()
+        || raw.auto_proceeded_at.is_some();
+    let recipient = raw.recipient.as_ref().map(recipient);
     let hire = raw.hire_decision.as_ref().and_then(super::hire::decision);
     let kept = raw
         .kept_for_later
@@ -833,6 +949,7 @@ fn pending_ask(raw: RawAsk) -> Pending {
             agent: String::new(),
             // This read returns questions only; approvals are not among them.
             kind: AskKind::Ask,
+            recipient: recipient.clone(),
             at: raw.asked_at,
             expires: deadline,
             q: raw.title.unwrap_or(raw.question),
@@ -842,6 +959,7 @@ fn pending_ask(raw: RawAsk) -> Pending {
             why: raw.why_it_matters,
             scope: raw.scope,
             attachments: attachments(&raw.attachments),
+            reviews: reviews(&raw.reviews),
             answer_photos: raw.answer_photos,
             answer: raw.answer,
             answer_artifact_ids: raw.answer_artifact_ids,
@@ -870,12 +988,22 @@ fn pending_ask(raw: RawAsk) -> Pending {
             vault: None,
             hire,
             kept,
+            reopening: super::ask_reopen::History {
+                revision: raw.revision,
+                reopenable: raw.reopenable,
+                blocked: raw.reopen_blocked,
+                previous: raw
+                    .previous
+                    .as_ref()
+                    .and_then(super::ask_reopen::Previous::read)
+                    .map(Box::new),
+            },
         },
         hire_decision: raw.hire_decision.map(Arc::new),
         asker_session: raw.asker_session_id,
         asker_agent: raw.asker_agent_id,
         head_agent: raw.head_agent_id,
-        settled,
+        settled: settled || recipient.is_some(),
         deliver: raw
             .deliver
             .as_deref()
@@ -888,6 +1016,7 @@ fn pending_ask(raw: RawAsk) -> Pending {
                 super::delivery::Deliver::of(&decided.deliver)?,
             ))
         }),
+        review_notice: ReviewNotice::of(&raw.review_notice),
     }
 }
 
@@ -917,9 +1046,11 @@ fn row(value: Value) -> Result<Pending, String> {
         .map_err(|error| format!("ask {id}: {error}"))
 }
 
-/// A closed ask in an `ask.get` success body, with how it ended. `None` when
-/// prefrontal no longer keeps the ask: it answers a pruned ask with a null
-/// result rather than a refusal.
+/// An ask in an `ask.get` success body that doesn't wait for the person: with how
+/// it ended, or that another Fonso has it. `None` when prefrontal no longer keeps
+/// the ask: it answers a pruned ask with a null result rather than a refusal. A
+/// prefrontal that doesn't know `with_recipient` also answers so when another Fonso
+/// has the ask, and nothing tells the two apart.
 pub fn closed(body: &[u8]) -> Result<Option<(Ask, Closing)>, String> {
     let value: Value =
         super::decode(body).map_err(|error| format!("an ask this app cannot read: {error}"))?;
@@ -951,6 +1082,7 @@ pub fn closed(body: &[u8]) -> Result<Option<(Ask, Closing)>, String> {
             at,
             with: raw.default_decision.clone(),
         },
+        (None, None, None) if raw.recipient.is_some() => Closing::WithFonso,
         (None, None, None) => {
             return Err(format!("ask {} has not closed", raw.request_id));
         }
@@ -978,12 +1110,15 @@ pub fn listed_closed(agent: &str, row: &ClosedAsk) -> (Ask, Closing) {
         },
         "dismissed" => Closing::Dismissed { at, note: None },
         "expired" => Closing::Proceeded { at, with: None },
+        WITH_FONSO => Closing::WithFonso,
         _ => Closing::Cancelled { at, cause: None },
     };
     let ask = Ask {
         id: row.id.clone(),
         agent: agent.to_string(),
         kind: AskKind::Ask,
+        // The row doesn't say. The read of the ask does.
+        recipient: None,
         // When it was asked isn't in the row; the dialog of a closed ask
         // says when it closed instead.
         at,
@@ -995,6 +1130,7 @@ pub fn listed_closed(agent: &str, row: &ClosedAsk) -> (Ask, Closing) {
         why: None,
         scope: None,
         attachments: Vec::new(),
+        reviews: Vec::new(),
         answer_photos: false,
         answer: row
             .answer
@@ -1017,14 +1153,27 @@ pub fn listed_closed(agent: &str, row: &ClosedAsk) -> (Ask, Closing) {
         // The closed list doesn't say, and a closed question is no longer
         // kept for anything.
         kept: None,
+        reopening: super::ask_reopen::History {
+            revision: row.revision,
+            reopenable: row.reopenable,
+            blocked: row.reopen_blocked.clone(),
+            previous: None,
+        },
     };
     (ask, closing)
+}
+
+/// The params of an `ask.get` of an ask that anybody may have. `with_recipient`
+/// has the answer say who has the ask when that is another Fonso. A prefrontal
+/// older than that member passes it over and answers null for such an ask.
+pub(super) fn get_params(id: &str) -> Value {
+    serde_json::json!({ "requestID": id, "with_recipient": true })
 }
 
 /// Reads ask `id` whole, as [`closed`] reads it, or says why it couldn't be
 /// read, from the computer `conn` reaches: the one that listed the ask.
 pub async fn get(conn: &super::conn::Conn, id: &str) -> Result<Option<(Ask, Closing)>, String> {
-    let params = serde_json::json!({ "requestID": id });
+    let params = get_params(id);
     match conn.call(Op::CoreAskGet, &params, call_options()).await {
         Ok(bytes) => closed(&bytes),
         Err(error) => Err(describe_core(&error, "this ask", false)),
@@ -1034,7 +1183,7 @@ pub async fn get(conn: &super::conn::Conn, id: &str) -> Result<Option<(Ask, Clos
 /// Looks for an open question on its Fonso's current computer. A missing
 /// or ended question cannot accept an answer there either.
 pub async fn get_open(conn: &super::conn::Conn, id: &str) -> Result<Option<Pending>, String> {
-    let params = serde_json::json!({ "requestID": id });
+    let params = get_params(id);
     let value: Value = match conn.call(Op::CoreAskGet, &params, call_options()).await {
         Ok(bytes) => super::decode(&bytes).map_err(|error| error.to_string())?,
         Err(subc_client_rs::CallError::Module(error))
@@ -1044,6 +1193,47 @@ pub async fn get_open(conn: &super::conn::Conn, id: &str) -> Result<Option<Pendi
         }
         Err(error) => return Err(describe_core(&error, "this ask", false)),
     };
+    open_record(value)
+}
+
+/// Decodes the open case of `ask.get`, which shares its row shape with the list.
+pub fn open_reply(body: &[u8]) -> Result<Option<Pending>, String> {
+    open_record(super::decode(body).map_err(|error| error.to_string())?)
+}
+
+pub enum Record {
+    Open(Box<Pending>),
+    Closed(Box<(Ask, Closing)>),
+    Missing,
+}
+
+/// A point read can go either way after a write. Read both cases from the same reply.
+pub async fn get_record(conn: &super::conn::Conn, id: &str) -> Result<Record, String> {
+    match conn
+        .call(Op::CoreAskGet, &get_params(id), call_options())
+        .await
+    {
+        Ok(bytes) => {
+            if let Some(row) = open_reply(&bytes)? {
+                if row.ask.id != id {
+                    return Err("The computer answered with a different question.".into());
+                }
+                Ok(Record::Open(Box::new(row)))
+            } else {
+                Ok(closed(&bytes)?
+                    .map_or(Record::Missing, |record| Record::Closed(Box::new(record))))
+            }
+        }
+        Err(subc_client_rs::CallError::Module(error))
+            if super::change_move::record_missing(&error.code) =>
+        {
+            Ok(Record::Missing)
+        }
+        Err(error) => Err(describe_core(&error, "this ask", false)),
+    }
+}
+
+fn open_record(value: Value) -> Result<Option<Pending>, String> {
     if value.is_null()
         || (value.get("ok").and_then(Value::as_bool) == Some(false)
             && value
@@ -1664,6 +1854,11 @@ fn answer_refusal(
 mod dismiss_checked_tests;
 
 #[cfg(test)]
+mod recipient_tests;
+#[cfg(test)]
+mod review_news_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::wire::snapshot::{Notice, notice};
@@ -1872,6 +2067,21 @@ mod tests {
         assert!(row(raw).unwrap().ask.answer_photos);
         let vector = exchange(fixture!("ask-attachments-v1/review-verdict-photo.json"));
         assert!(taken(Op::CoreAskAnswer, &body(&vector["reply"])).is_ok());
+    }
+
+    // An ask of several files can have a review that names none of them.
+    #[test]
+    fn a_review_that_names_no_file_is_kept_with_its_answers() {
+        let read = reviews(&serde_json::json!([
+            {"id": "rv_1", "agentReplies": 4, "lastAgentReplyAtMs": 50, "openNotes": 0},
+            {"artifact": "art_1", "agentReplies": 1},
+        ]));
+        let expected = crate::model::AskReview {
+            id: "rv_1".into(),
+            artifact: None,
+            answered_at: Some(50),
+        };
+        assert_eq!(read, [expected]);
     }
 
     #[test]

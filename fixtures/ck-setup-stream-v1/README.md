@@ -1,6 +1,7 @@
 # Setup stream v1 samples
 
-These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`, and the
+These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`,
+`ck setup operator-prompt --stream`, and the
 `--bootstrap-desktop` downloader's error stream. See the
 [wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
 ordinary setup against a signed fixture index, scripted daemon responses,
@@ -35,15 +36,35 @@ as the small downloader.
 | `failed-part.jsonl` | An asset fails verification; the stream gives a plain explanation. |
 | `stopped.jsonl` | Interrupt setup during an asset download. |
 | `bad-command.jsonl` | Refuse malformed and out-of-state input without closing the question. |
+| `macos-too-old.jsonl` | This Mac's macOS is older than CortexKit supports. Nothing is downloaded or changed. `--bootstrap-desktop` writes the same three lines. |
 | `bad-args.jsonl` | Refuse a command-line flag that bypasses questions. |
 | `plan-changed.jsonl` | Refuse to apply the confirmed plan after the installation changes. |
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
 | `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
+| `update-first.jsonl` | The installed vault is too old for setup. One plan and one yes cover the update and the setup after it. |
+| `update-first-dry-run.jsonl` | The same as a preview: a notice names the update, and nothing changes. |
+| `update-first-failed.jsonl` | The update can't download its release, so setup ends with the update's error and hasn't begun. |
 | `operator-prompt-done.jsonl` | Setup's last part on Linux: let CortexKit ask "Verify it's you". The administrator's password is accepted. |
 | `operator-prompt-not-now.jsonl` | Leave that question; the part ends as `not_now` and setup as finished. |
 | `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
 | `operator-prompt-refused.jsonl` | The administrator's password is refused; the part is limited and setup finished. |
 | `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
+| `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso and saved keys need a setting changed: one question and one password for both. |
+| `operator-prompt-alfonso-not-now.jsonl` | Only that setting is missing. Leave the question; the state says what doesn't work. |
+| `operator-prompt-saved-keys.jsonl` | The same setting on a computer without Alfonso. The texts speak only of saved keys. |
+| `operator-prompt-saved-keys-not-now.jsonl` | The same, but the question is left. |
+| `operator-prompt-all-three.jsonl` | The rule, the setting for Alfonso and saved keys, and bubblewrap are missing: one question with numbered headings, and one password. `headings` names their places in `body`. |
+| `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
+| `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
+| `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |
+| `operator-prompt-alone-done.jsonl` | `ck setup operator-prompt --stream`: that part without the rest of a setup. The administrator's password is accepted, and settings protection, which waited for this, is turned on. |
+| `operator-prompt-alone-not-now.jsonl` | The same, but the question is left. Nobody is asked for a password, and `end` has exit code 0. |
+| `operator-prompt-alone-limited.jsonl` | The same, but the administrator's password is refused. `end` has exit code 0 here, too. |
+| `operator-prompt-alone-needs-administrator.jsonl` | The same, but this account is no administrator. The last `part` has `reason` and, in `command`, what an administrator can run. The account's number in it is replaced by 1000. |
+| `operator-prompt-alone-nothing-missing.jsonl` | The same on a computer where nothing is missing, as always on macOS and Windows. The row's action is `keep`, and no question follows. |
+| `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
+| `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
+| `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
 | `choose-add.jsonl` | Tick Magic Context and install it. |
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
@@ -60,12 +81,13 @@ as the small downloader.
 | `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
 | `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
 
-On x86-64 Linux, compare the `choose-*` and `operator-prompt-*` recordings byte for byte
+On x86-64 Linux, compare the `choose-*`, `operator-prompt-*` and `protection-*` recordings byte for byte
 from the repository root:
 
 ```sh
 cargo test -p subc-core --test ck_cli setup_stream::choose::
 cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
+cargo test -p subc-core --test ck_cli setup_stream::protection::
 ```
 
 To record those samples again, run the same filter with
@@ -81,8 +103,8 @@ To record all ordinary setup samples again on x86-64 Linux:
 
 ```sh
 CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
-  cargo test -p subc-core --test ck_cli setup_stream::
+  cargo test -p subc-core --test ck_cli -- setup_stream:: setup_over_old::
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 
-In recordings outside `choose-*` and `operator-prompt-*`, asset byte counts can vary with the build of the fixture executables.
+In recordings outside `choose-*`, `operator-prompt-*` and `protection-*`, asset byte counts can vary with the build of the fixture executables.

@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use super::chat_replay::Replay;
 use super::*;
 
-const VIEWPORT: &str = "chat-2";
-
 pub(super) fn block(order: u64, kind: &str) -> Value {
     let mut block = json!({"kind": "block", "messageID": "m8", "order": order,
         "blockKind": kind, "sessionID": "sample"});
@@ -89,7 +87,7 @@ pub(super) fn replay(level: Level) -> Replay {
 /// Every word and coloured box drawn in the chat, with its place above the
 /// chat's end.
 fn drawn(rt: &Runtime<App>) -> Vec<String> {
-    let [_, top, _, height] = rect_of(rt, VIEWPORT).expect("the chat is drawn");
+    let [_, top, _, height] = rect_of(rt, &chat_area(&rt.state, 2)).expect("the chat is drawn");
     let elements = rt.elements();
     let end = rect_of(rt, "end").expect("the chat's end is in sight");
     let list = elements

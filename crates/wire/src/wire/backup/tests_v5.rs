@@ -94,6 +94,7 @@ fn backup_v5_samples_match_the_pinned_checksum_and_name_operations_the_app_has()
         Op::BackupJobWatch,
         Op::BackupDeleteRestorePoints,
         Op::BackupQuotaSet,
+        Op::BackupRevoke,
     ];
     for op in ops {
         assert_eq!(op.module(), "engram");
@@ -157,12 +158,36 @@ fn backup_v5_restore_points_say_whether_each_can_be_deleted() {
 
 #[test]
 fn backup_v5_files_and_folders_carry_the_path_that_restores_them_alone() {
+    let place = Place {
+        computer: "00000000000000000000000000000001".into(),
+        generation: 1,
+        entry: Some("configs/tree".into()),
+        ..Default::default()
+    };
     let first: Page<Child> = page(response("browse-children"), "file").unwrap();
     assert_eq!(first.items[0].name, "data.bin");
-    assert_eq!(first.items[0].to_folder(), Some("configs/tree/data.bin"));
     let next: Page<Child> = page(response("browse-children-next"), "file").unwrap();
     assert_eq!(next.items[0].kind, ChildKind::Folder);
-    assert_eq!(next.items[0].to_folder(), Some("configs/tree/notes"));
+    for (child, path) in [
+        (&first.items[0], "configs/tree/data.bin"),
+        (&next.items[0], "configs/tree/notes"),
+    ] {
+        let restore = child
+            .to_folder(&place)
+            .unwrap()
+            .into_restore("/home/example".into());
+        assert_eq!(
+            restore.start("k"),
+            (
+                Op::BackupRestoreStart,
+                json!({
+                    "device": "00000000000000000000000000000001", "generation": 1,
+                    "entry": "configs/tree", "manifestId": "11111111111111111111111111111111",
+                    "paths": [path], "requestKey": "k", "targetRoot": "/home/example"
+                })
+            )
+        );
+    }
     // A link comes back with its folder: engram offers it no recipe.
     let link: Child = body(
         br#"{"kind":"symlink","name":"latest","restoreOptions":[]}"#,
@@ -170,7 +195,7 @@ fn backup_v5_files_and_folders_carry_the_path_that_restores_them_alone() {
     )
     .unwrap();
     assert_eq!(link.kind, ChildKind::Symlink);
-    assert_eq!(link.to_folder(), None);
+    assert!(link.to_folder(&place).is_none());
 }
 
 #[test]
@@ -397,23 +422,126 @@ fn backup_v5_the_storage_limit_is_set_in_bytes_and_a_limit_below_what_is_stored_
 }
 
 #[test]
+fn backup_restore_preserves_the_recipe_and_distinguishes_the_part_from_its_path() {
+    let place = Place {
+        computer: "example".into(),
+        generation: 7,
+        ..Place::default()
+    };
+    let child_place = place.down("m/docs");
+    let offered = json!({
+        "device": "example", "generation": 7, "entry": "m/docs",
+        "manifestId": "example-backup", "paths": ["m/docs/index"],
+        "futureOption": {"nested": [false, null, 2]},
+        "requestKey": "not-the-app-key", "targetRoot": "/home/example/other"
+    });
+    let child: Child = serde_json::from_value(json!({
+        "kind": "file", "name": "index",
+        "restoreOptions": [{"kind": "to_folder", "params": offered}]
+    }))
+    .unwrap();
+    let file = child
+        .to_folder(&child_place)
+        .unwrap()
+        .into_restore("/home/example".into());
+    let part: Entry = serde_json::from_value(json!({
+        "entry": "m/docs/index", "kind": "folder",
+        "restoreOptions": [{"kind": "to_folder", "params": {
+            "paths": ["m/docs/index"], "entry": "m/docs/index", "manifestId": "example-backup"
+        }}]
+    }))
+    .unwrap();
+    let part = part
+        .to_folder(&place)
+        .unwrap()
+        .into_restore("/home/example".into());
+    assert_eq!(
+        file.start("k"),
+        (
+            Op::BackupRestoreStart,
+            json!({
+                "device": "example", "generation": 7, "entry": "m/docs",
+                "manifestId": "example-backup", "paths": ["m/docs/index"],
+                "futureOption": {"nested": [false, null, 2]},
+                "requestKey": "k", "targetRoot": "/home/example"
+            })
+        )
+    );
+    assert_eq!(part.start("k").1["entry"], "m/docs/index");
+    assert_ne!(file.operation(), part.operation());
+    assert_ne!(file.retry_identity(), part.retry_identity());
+
+    let mut changed = child;
+    changed.restore_options[0].params.as_mut().unwrap()["manifestId"] = json!("new-backup");
+    let changed = changed
+        .to_folder(&child_place)
+        .unwrap()
+        .into_restore("/home/example".into());
+    assert_ne!(file.operation(), changed.operation());
+    assert_ne!(file.retry_identity(), changed.retry_identity());
+}
+
+#[test]
+fn backup_invalid_restore_options_do_not_offer_a_restore() {
+    let point = Place {
+        computer: "example".into(),
+        generation: 7,
+        ..Default::default()
+    };
+    for params in [
+        json!({"paths": ["m/docs/other"]}),
+        json!({"paths": ["m/docs/index", "m/docs/other"]}),
+        json!({"paths": ["m/docs/index"], "device": "elsewhere"}),
+        json!({"paths": ["m/docs/index"], "generation": 8}),
+        json!(["m/docs/index"]),
+    ] {
+        let option = json!({"kind": "to_folder", "params": params});
+        let part: Entry = serde_json::from_value(json!({
+            "entry": "m/docs/index", "kind": "folder", "restoreOptions": [option]
+        }))
+        .unwrap();
+        let child: Child = serde_json::from_value(json!({
+            "name": "index", "kind": "file", "restoreOptions": [option]
+        }))
+        .unwrap();
+        assert!(part.to_folder(&point).is_none(), "{params}");
+        assert!(
+            child.to_folder(&point.down("m").down("docs")).is_none(),
+            "{params}"
+        );
+    }
+}
+
+#[test]
 fn backup_v5_an_export_names_its_new_folder_and_checked_writes_wait_for_the_check() {
     assert_eq!(
-        export_start("k", 3, "/home/me/Exports/mac 2027-01-15 08.00"),
+        export_start("k", 3, None, "/home/me/Exports/mac 2027-01-15 08.00"),
         (
             Op::BackupExportStart,
             json!({"requestKey": "k", "generationSeq": 3,
                    "dir": "/home/me/Exports/mac 2027-01-15 08.00"})
         )
     );
-    let operation = export_operation("c1", 3, "/x");
+    let operation = export_operation("c1", 3, None, "/x");
+    assert_eq!(
+        export_start("k", 3, Some("manifest-example"), "/home/example"),
+        (
+            Op::BackupExportStart,
+            json!({"requestKey": "k", "generationSeq": 3,
+            "manifestId": "manifest-example", "dir": "/home/example"})
+        )
+    );
+    assert_ne!(
+        operation,
+        export_operation("c1", 3, Some("manifest-example"), "/x")
+    );
     assert_eq!(
         (
             operation.kind,
             operation.target.as_str(),
             operation.choice.as_str()
         ),
-        ("export.start", "c1/3", "/x")
+        ("export.start", r#"["c1",3,null]"#, "/x")
     );
     // engram's check may take 290 s and engram asks callers for 300 s.
     assert!(checked_options().timeout >= std::time::Duration::from_secs(300));
@@ -581,4 +709,84 @@ fn backup_an_unfinished_removal_has_a_row_and_an_operation() {
         assert_eq!(overview.state, State::Failing, "{name}");
         assert_eq!(overview.code.as_deref(), Some("key_change_owed"), "{name}");
     }
+}
+
+fn sent(reply: &Value) -> Result<Vec<u8>, CallError> {
+    Ok(serde_json::to_vec(reply).unwrap())
+}
+
+/// A computer that was removed is listed for as long as a backup of it exists,
+/// to an app that asks for it, and has neither a state nor an added date.
+#[test]
+fn backup_a_removed_computer_is_asked_for_and_read_with_what_it_left() {
+    let recorded = &samples()["samples"]["computers-removed-computer"];
+    let (op, params) = computers();
+    assert_eq!(recorded["method"], op.name());
+    assert_eq!(recorded["request"], params);
+    let reply = sample("computers-removed-computer").1;
+    let rows = page::<Computer>(sent(&reply), "computer").unwrap().items;
+    let [here, removed] = &rows[..] else {
+        panic!("two computers are recorded")
+    };
+    assert!(here.this_computer && !here.only_points_left());
+    assert!(removed.only_points_left() && !removed.this_computer);
+    assert_eq!(removed.name.as_deref(), Some("Example peer"));
+    assert_eq!(removed.restore_points, Some(1));
+    assert_eq!((removed.state, removed.added_at), (None, None));
+    assert_eq!(removed.machine, None);
+    // One that a person still has to finish removing is another case.
+    let owed = page::<Computer>(response("computers-key-change-needs-person"), "computer");
+    assert!(
+        owed.unwrap()
+            .items
+            .iter()
+            .all(|row| !row.only_points_left())
+    );
+
+    let points = page::<RestorePoint>(response("restore-points-removed-computer"), "restore point");
+    let points = points.unwrap().items;
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].deletable, Some(true));
+    assert!(points[0].manifest_id.is_some());
+    let preview = response("delete-preview-removed-computer");
+    let preview: Plan = answer(preview, "deletion").unwrap();
+    assert!(preview.removes_last);
+    assert_eq!(preview.delete[0].generation, points[0].generation);
+}
+
+/// A step that needs every computer of the account finds none that was
+/// removed among them, not even one it couldn't read.
+#[test]
+fn backup_roster_leaves_out_computers_that_were_removed() {
+    let mut reply = sample("computers-removed-computer").1;
+    let whole = page::<Computer>(sent(&reply), "computer").unwrap().items;
+    let members = Ok(Roster::Complete(whole[..1].to_vec()));
+    assert_eq!(roster(sent(&reply)), members);
+    reply["result"]["items"][1]["computer"] = json!(7);
+    assert_eq!(roster(sent(&reply)), members);
+    // Nor the old entry of a computer that has a new one.
+    let replaced = sample("computers-own-old-entry").1;
+    let own = page::<Computer>(sent(&replaced), "computer").unwrap().items;
+    assert_eq!(
+        roster(sent(&replaced)),
+        Ok(Roster::Complete(own[..1].to_vec()))
+    );
+    let rows = page::<Computer>(sent(&replaced), "computer").unwrap().items;
+    assert!(rows[1].only_points_left() && !rows[1].removed);
+    // One whose removal isn't finished stays, as it did.
+    let Ok(Roster::Complete(rows)) = roster(response("computers-key-change-needs-person")) else {
+        panic!("the recorded list has no further page")
+    };
+    assert_eq!(rows.iter().filter(|row| row.key_change_owed).count(), 1);
+}
+
+#[test]
+fn backup_recorded_computer_removal_reads_and_uses_its_request() {
+    let record = &samples()["samples"]["computer-removal"];
+    let finished: removal::Finished = answer(response("computer-removal"), "removal").unwrap();
+    assert!(finished.revoked);
+    let (op, request) =
+        removal::finish_removal(record["request"]["devicePseudonym"].as_str().unwrap());
+    assert_eq!(op, Op::BackupRevoke);
+    assert_eq!(request, record["request"]);
 }

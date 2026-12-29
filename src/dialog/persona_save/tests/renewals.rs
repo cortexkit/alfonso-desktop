@@ -81,7 +81,9 @@ fn the_keyboard_takes_the_newer_base_and_the_save_names_its_exact_version() {
             params["requires"],
             json!({"packages": {ASSISTANT: "2.0.0"}})
         );
-        assert!(step(&rt).is_none() && !editor_open(&rt));
+        assert!(
+            matches!(step(&rt).map(|step| &step.view), Some(View::Saved(_))) && !editor_open(&rt)
+        );
         assert_eq!(crate::gate::take_authorized().len(), 1);
     }
 }
@@ -113,7 +115,7 @@ fn an_edit_opened_before_a_renewal_saves_over_the_version_it_opened() {
         "a version nobody took isn't sent"
     );
     assert!(
-        step(&rt).is_none() && !editor_open(&rt),
+        matches!(step(&rt).map(|step| &step.view), Some(View::Saved(_))) && !editor_open(&rt),
         "the save was made"
     );
     assert!(here_free(&rt));

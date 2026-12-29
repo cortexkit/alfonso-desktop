@@ -120,7 +120,7 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
         // The page already offers Read again. There is no outstanding
         // read to wait for when the two answers did not make a pair.
         Err(rules::Waiting::Above) if reads.status(key).retry_reason().is_some() => None,
-        Err(why) => why.notice(state),
+        Err(why) => why.notice(state, &s.data.module_names),
         Ok(()) => None,
     };
     let has_changes = count > 0 || fixes.count() > 0;
@@ -536,24 +536,29 @@ pub(super) const DISCARD_STRANDED: &str = "settings-discard-stranded";
 
 /// The row of the foot's words and buttons; [`frame_foot`] holds it along the
 /// bottom of the page.
-pub(super) fn bar() -> El {
+pub(in crate::panes) fn bar() -> El {
     row().w_full().min_w(0.).gap(S8).center_y()
 }
 
 /// The foot along the bottom of the page. Its row starts and ends where the
 /// cards over it do, `side` inside the page's column.
 pub(super) fn frame_foot(content: El, side: f32, p: &Palette) -> El {
-    row()
+    frame_page_foot(content, side, SETTINGS_COLUMN_WIDTH, p)
         .key("settings-edits")
+        .justify_center()
+}
+
+/// A changes bar outside the scrolling list, so even its last row stays reachable.
+pub(in crate::panes) fn frame_page_foot(content: El, side: f32, width: f32, p: &Palette) -> El {
+    row()
         .w_full()
         .min_w(0.)
         .px(side)
         .py(S12)
-        .justify_center()
         .fill(p.raised)
         .border_sides([1., 0., 0., 0.], p.rule)
         .border_layout()
-        .child(content.max_w(SETTINGS_COLUMN_WIDTH - 2. * side))
+        .child(content.max_w(width - 2. * side))
 }
 
 /// The small dot that marks changes not approved yet.

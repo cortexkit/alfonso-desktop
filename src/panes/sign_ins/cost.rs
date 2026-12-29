@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 use alfonso_core::sign_ins::cost::{
     BalanceState, BalanceWork, CalendarRevision, ConnectionGeneration, Coordinator, Demand,
     DispatchEffects, DispatchTicket, InventoryAcceptance, InventoryDelivery, InventorySequence,
-    Period, ReadTicket, Snapshot,
+    Period, ReadTicket, Snapshot, words,
 };
 use alfonso_core::sign_ins::state::Effect;
 use alfonso_core::sign_ins::state::State as Vault;
 use alfonso_core::sign_ins::uses::Listing;
+use alfonso_core::wire::connectors::cost::Metadata;
 use alfonso_core::wire::{self, Op, allowance, spend_limits};
+use rune::{El, col};
 use tokio::sync::oneshot;
 
 use super::{State, actions, route, search};
@@ -133,6 +135,51 @@ impl ResolvedDemand {
     }
 }
 
+/// Spending Tracker's last answer about the limits, for the sentence that
+/// says what a key's calls do to them while nobody has said how it is paid.
+fn limits(s: &App) -> Option<&spend_limits::Status> {
+    Some(&s.data.spending.read.as_ref()?.as_ref().ok()?.status)
+}
+
+/// Whether such a sentence is in sight or due: the open key's cost is unknown,
+/// or a dialog asks how a key is paid. The limits are read while one is.
+pub(crate) fn wants_limits(s: &App) -> bool {
+    if edit::asks_in_sight(s) {
+        return true;
+    }
+    let state = Shown::peek(&s.panes.sign_ins);
+    let unknown = |id: &str| {
+        let mut rows = state.vault.rows().into_iter().flatten();
+        rows.any(|row| row.id == id && row.cost == Metadata::Unknown && words::metered_use(row))
+    };
+    !state.secrets.selected
+        && !super::windows_showing(s).is_empty()
+        && actions::opened(state).is_some_and(|open| unknown(&open.id))
+}
+
+/// The sentence `words` of [`words::unsaid`], drawn by `line`. Before Spending
+/// Tracker has answered there is none, and at every width the line stands as
+/// high as the longest of them, so that nothing under it moves when it comes.
+pub(super) fn unsaid_line(
+    words: Option<impl Into<String>>,
+    key: impl Into<String>,
+    line: impl Fn(String) -> El,
+) -> El {
+    let room = line(words::UNSAID_ROOM.into())
+        .opacity(0.)
+        .inert()
+        .a11y_hidden();
+    col()
+        .w_full()
+        .min_w(0.)
+        .child(room)
+        .children(words.map(|words| {
+            line(words.into())
+                .key(key.into())
+                .pin(Some(0.), Some(0.), Some(0.), None)
+        }))
+}
+
 impl Owner {
     pub(super) fn row(
         &self,
@@ -140,7 +187,7 @@ impl Owner {
         connector: &alfonso_core::wire::connectors::Connector,
     ) -> Option<alfonso_core::sign_ins::cost::words::Row> {
         let names = std::cell::OnceCell::new();
-        self.coordinator.cost_row(connector, |id| {
+        self.coordinator.cost_row(connector, limits(s), |id| {
             let lookup = names.get_or_init(|| crate::panes::projects::allowance_names(s));
             lookup(id)
         })

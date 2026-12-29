@@ -203,6 +203,7 @@ pub(crate) fn read_answered(
     answer: Result<Vec<wire::Program>, Unread>,
     now: std::time::Instant,
 ) {
+    let before = ready_programs(data);
     Shown::apply(&mut data.harness_programs, |held| {
         // An answer also settles whether a refused message's program was
         // looked at since, which its line shows.
@@ -212,6 +213,30 @@ pub(crate) fn read_answered(
         let first = held.programs.answers() == 0;
         held.programs.read_answered(ticket, answer, now) || waited || first
     });
+    refresh_models(data, before);
+}
+
+// Compare the accepted rows, not the incoming reply: a late read can be
+// rejected, and a download's progress by itself changes no model choices.
+fn ready_programs(data: &Data) -> std::collections::BTreeSet<String> {
+    Shown::peek(&data.harness_programs)
+        .programs
+        .rows()
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| row.ready())
+        .map(|row| row.harness.clone())
+        .collect()
+}
+
+fn refresh_models(data: &mut Data, before: std::collections::BTreeSet<String>) {
+    let ready = ready_programs(data);
+    if before != ready {
+        super::programs::changed_here(data);
+    }
+    for program in before.symmetric_difference(&ready) {
+        super::model_lists::program_changed(data, program);
+    }
 }
 
 /// Sends `write` for `harness`, once, for a press the input gate let
@@ -233,16 +258,27 @@ pub(crate) fn send(s: &mut App, write: Write, harness: &str) -> bool {
         let harness = harness.clone();
         live.runtime.spawn(async move {
             let answer = wire::send(&consumer, write, &harness).await;
-            out.change(move |data| data.harness_programs.programs.answered(&harness, answer));
+            out.change(move |data| answered(data, &harness, answer));
         });
         Some(())
     });
     if started.is_none() {
         let answer = wire::answer(write, &harness, Err(alfonso_core::wire::no_link()));
-        s.data.harness_programs.programs.answered(&harness, answer);
+        answered(&mut s.data, &harness, answer);
         s.wake_for_poll();
     }
     true
+}
+
+/// Takes the answer of a press. Where this computer couldn't ask the person,
+/// the page gives the service's advice for that, which is read anew.
+fn answered(data: &mut Data, harness: &str, answer: wire::Answer) {
+    let cannot_ask =
+        matches!(&answer, wire::Answer::Refused(refusal) if refusal.why == wire::Why::CannotAsk);
+    let before = ready_programs(data);
+    data.harness_programs.programs.answered(harness, answer);
+    refresh_models(data, before);
+    data.operator_prompt_after_refusal(cannot_ask);
 }
 
 /// A sign-in ended: which programs are needed may have changed.

@@ -1,7 +1,11 @@
 //! Controls standing for the question and file rows above the conversation.
 
 use alfonso_core::model::{Ask, Attached};
-use alfonso_core::panes::ask_dialog::{self as rules, strip::Chips};
+use alfonso_core::panes::ask_dialog::{
+    self as rules,
+    file_news::{FileNews, LooseAnswer},
+    strip::Chips,
+};
 use rune::{Cursor, El, ScrollSpec, col, row};
 
 use super::{Opened, newest, parts};
@@ -27,27 +31,58 @@ pub(super) fn has_files(ask: &Ask) -> bool {
 struct File {
     at: usize,
     shown: rules::AttachmentRow,
+    /// Notes on the file have an answer that this computer hasn't shown.
+    answered: bool,
     width: f32,
 }
 
-fn files(s: &InWindow, ask: &Ask, width: f32) -> Vec<File> {
-    ask.attachments
+enum Chip<'a> {
+    File(File),
+    Loose(&'a LooseAnswer<'a>, f32),
+}
+
+fn files<'a>(
+    s: &InWindow,
+    ask: &Ask,
+    loose: Option<&'a LooseAnswer<'a>>,
+    width: f32,
+) -> Vec<Chip<'a>> {
+    let mut files: Vec<_> = ask
+        .attachments
         .iter()
         .enumerate()
         .filter_map(|(at, attachment)| {
-            let last = crate::panes::document::last(s, s.id(), &ask.id, attachment.index);
+            let last = crate::panes::document::last(s, &ask.id, attachment.index);
             let shown = rules::attachment_row(attachment, last, s.zone());
-            shown.link.is_none().then(|| File {
-                at,
-                width: parts::attachment_chip_width(&shown, &s.palette).min(width),
-                shown,
+            let news = FileNews::of_file(ask, attachment, last, &s.data.seen_reviews);
+            let answered = news.answered;
+            shown.link.is_none().then(|| {
+                Chip::File(File {
+                    at,
+                    width: parts::attachment_chip_width(&shown, answered, &s.palette).min(width),
+                    shown,
+                    answered,
+                })
             })
         })
-        .collect()
+        .collect();
+    if let Some(loose) = loose {
+        files.push(Chip::Loose(
+            loose,
+            parts::loose_chip_width(loose).min(width),
+        ));
+    }
+    files
 }
 
-fn layout(files: &[File], width: f32, folded_lines: Option<usize>) -> Chips {
-    let widths: Vec<_> = files.iter().map(|file| file.width).collect();
+fn layout(files: &[Chip<'_>], width: f32, folded_lines: Option<usize>) -> Chips {
+    let widths: Vec<_> = files
+        .iter()
+        .map(|file| match file {
+            Chip::File(file) => file.width,
+            Chip::Loose(_, width) => *width,
+        })
+        .collect();
     rules::strip::chips(&widths, width, GAP, folded_lines, |hidden| {
         parts::more_chip_width(&format!("+{hidden}"))
     })
@@ -68,13 +103,13 @@ fn inside(width: f32) -> f32 {
 pub(super) fn opening_inset(
     s: &InWindow,
     ask: &Ask,
-    question: bool,
+    (question, loose): (bool, Option<&LooseAnswer<'_>>),
     width: f32,
     height: f32,
 ) -> f32 {
     let width = inside(width);
     let chips = layout(
-        &files(s, ask, width),
+        &files(s, ask, loose, width),
         width,
         Some(room_for_lines(height, question)),
     );
@@ -87,19 +122,25 @@ pub(super) fn draw(
     opened: &Opened,
     viewport: &'static str,
     shared_scroll: bool,
+    top_inset: f32,
+    (loose, can_open): (Option<&LooseAnswer<'_>>, bool),
 ) -> Option<El> {
     let (top, width, height) =
         rune::memo::window_layout_with(viewport, |[_, top, width, height]| (top, width, height))?;
-    let last_attachment = ask
-        .attachments
-        .len()
-        .checked_sub(1)
-        .map(|at| format!("attachment-{at}"));
+    let last_attachment = if loose.is_some() {
+        Some(parts::LOOSE_ANSWER.to_owned())
+    } else {
+        ask.attachments
+            .len()
+            .checked_sub(1)
+            .map(|at| format!("attachment-{at}"))
+    };
     // Only crossing the top edge changes which sections the strip stands for.
     let above =
         |key| rune::memo::window_layout_with(key, move |[_, y, _, h]| y + h <= top) == Some(true);
     let question = shared_scroll && above("ask-prompt");
-    let files = has_files(ask) && last_attachment.as_deref().is_some_and(above);
+    let files =
+        (has_files(ask) || loose.is_some()) && last_attachment.as_deref().is_some_and(above);
     if !question && !files {
         return None;
     }
@@ -109,7 +150,9 @@ pub(super) fn draw(
         .key("ask-pinned-strip")
         .role("group")
         .label(rules::OUT_OF_SIGHT)
-        .pin(Some(0.), Some(0.), Some(0.), None)
+        // The conversation's clip begins this much above its first section, and
+        // nothing of it may show over the strip.
+        .pin(Some(0.), Some(-top_inset), Some(0.), None)
         // Over the conversation it is pinned on, and under anything opened
         // over the ask: a file's reader, a menu.
         .paint_order(1)
@@ -155,7 +198,10 @@ pub(super) fn draw(
         return Some(strip);
     }
     let width = inside(width);
-    let files = self::files(s, ask, width);
+    let files = self::files(s, ask, loose, width);
+    let name = s
+        .agent(&ask.agent)
+        .map_or(&*ask.agent, |agent| &*agent.name);
     let room = room_for_lines(height, question);
     let chips = layout(&files, width, (!expanded).then_some(room));
     let visible_lines = chips.visible_lines().min(room);
@@ -172,9 +218,23 @@ pub(super) fn draw(
             .gap(GAP)
             .center_y()
             .children(files[range].iter().map(|file| {
-                let chip = parts::attachment_chip(file.at, file.shown.clone(), file.width, p);
+                let (chip, key) = match file {
+                    Chip::File(file) => (
+                        parts::attachment_chip(
+                            file.at,
+                            file.shown.clone(),
+                            file.answered,
+                            file.width,
+                            p,
+                        ),
+                        format!("ask-pinned-file-{}", file.at),
+                    ),
+                    Chip::Loose(answer, width) => (
+                        parts::loose_chip(answer, answer.words(name), can_open, *width, p),
+                        parts::LOOSE_CHIP.to_owned(),
+                    ),
+                };
                 if needs_scroll {
-                    let key = format!("ask-pinned-file-{}", file.at);
                     chip.on_focus_change_any(move |focused, tx| {
                         if focused {
                             tx.scroll_into_view_in(CHIP_SCROLL, key.clone());

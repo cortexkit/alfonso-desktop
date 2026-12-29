@@ -1,5 +1,5 @@
 //! The MCP servers' words and membership, over the recorded overviews of
-//! `fixtures/connections-local-mcp-v1.4` and `connections-app-v1.17`.
+//! `fixtures/connections-local-mcp-v1.6` and `connections-app-v1.17`.
 
 use serde_json::{Value, json};
 
@@ -7,7 +7,7 @@ use super::*;
 use crate::panes::catalog::Here;
 use crate::wire::connections::{decode_overview, overview_and_targets};
 
-const LOCAL: &[u8] = fixture_bytes!("connections-local-mcp-v1.4/overview.json");
+const LOCAL: &[u8] = fixture_bytes!("connections-local-mcp-v1.6/overview.json");
 
 fn read(body: &Value) -> (Overview, ToolTargets) {
     overview_and_targets(Ok(serde_json::to_vec(body).unwrap())).unwrap()

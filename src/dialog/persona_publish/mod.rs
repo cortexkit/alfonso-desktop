@@ -1,7 +1,7 @@
 //! Preparing a private persona for the Catalog, from its Catalog card's
 //! Publish…: the publisher it will be published under, chosen from the
 //! names the Catalog service verified on this computer and never typed;
-//! the release's version, license and source; and Prepare preview, which
+//! the release's version, license, source and changes; and Prepare preview, which
 //! writes a release folder and publishes nothing. The release's manifest
 //! is shown before anything else happens to it.
 //!
@@ -25,8 +25,8 @@ mod prepare;
 mod publisher;
 mod release;
 pub(crate) mod source;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -100,6 +100,18 @@ pub struct Opened {
     view: View,
 }
 
+impl Opened {
+    /// Whether the author has entered any release details but has not
+    /// yet sent the publication.
+    pub(super) fn holds_changes(&self) -> bool {
+        use alfonso_core::panes::persona_publish::release::Stage;
+        Field::ALL
+            .iter()
+            .any(|field| !self.fields.get(*field).text.trim().is_empty())
+            && (self.release.as_ref()).is_none_or(|release| matches!(release.stage(), Stage::Ready))
+    }
+}
+
 /// The dialog's views, in the order the person goes through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum View {
@@ -117,6 +129,7 @@ struct Fields {
     version: TextEdit,
     license: TextEdit,
     source: TextEdit,
+    changes: TextEdit,
 }
 
 /// One of the text fields.
@@ -125,16 +138,23 @@ pub(crate) enum Field {
     Version,
     License,
     Source,
+    Changes,
 }
 
 impl Field {
-    const ALL: [Field; 3] = [Field::Version, Field::License, Field::Source];
+    const ALL: [Field; 4] = [
+        Field::Version,
+        Field::License,
+        Field::Source,
+        Field::Changes,
+    ];
 
     fn words(self) -> &'static str {
         match self {
             Field::Version => rules::VERSION,
             Field::License => rules::LICENSE,
             Field::Source => rules::SOURCE,
+            Field::Changes => rules::CHANGES,
         }
     }
 
@@ -143,6 +163,7 @@ impl Field {
             Field::Version => "version",
             Field::License => "license",
             Field::Source => "source",
+            Field::Changes => "changes",
         }
     }
 }
@@ -153,6 +174,7 @@ impl Fields {
             Field::Version => &self.version,
             Field::License => &self.license,
             Field::Source => &self.source,
+            Field::Changes => &self.changes,
         }
     }
 
@@ -161,6 +183,7 @@ impl Fields {
             Field::Version => &mut self.version,
             Field::License => &mut self.license,
             Field::Source => &mut self.source,
+            Field::Changes => &mut self.changes,
         }
     }
 
@@ -169,6 +192,7 @@ impl Fields {
             version: self.version.text.clone(),
             license: self.license.text.clone(),
             source: self.source.text.clone(),
+            changes: self.changes.text.clone(),
         }
     }
 }
@@ -217,17 +241,22 @@ pub(super) fn key(serial: u64, part: &str) -> String {
     format!("persona-publish-{serial}-{part}")
 }
 
-/// The dialog `serial` open on top of window `window`.
+fn is(dialog: &Dialog, serial: u64) -> bool {
+    matches!(dialog, Dialog::PersonaPublish(opened) if opened.serial == serial)
+}
+
+/// The dialog `serial` in window `window`, also under another one, where an
+/// answer still lands in it.
 fn dialog_mut(s: &mut App, window: WindowId, serial: u64) -> Option<&mut Opened> {
-    match s.windows.get_mut(window).dialog.as_mut() {
-        Some(Dialog::PersonaPublish(opened)) if opened.serial == serial => Some(&mut **opened),
+    match s.dialog_in_mut(window, |dialog| is(dialog, serial))? {
+        Dialog::PersonaPublish(opened) => Some(&mut **opened),
         _ => None,
     }
 }
 
 fn dialog_of(s: &App, window: WindowId, serial: u64) -> Option<&Opened> {
-    match s.windows.get(window).dialog.as_ref() {
-        Some(Dialog::PersonaPublish(opened)) if opened.serial == serial => Some(&**opened),
+    match s.dialog_in(window, |dialog| is(dialog, serial))? {
+        Dialog::PersonaPublish(opened) => Some(&**opened),
         _ => None,
     }
 }
@@ -330,8 +359,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         label: title.clone(),
         ground: Ground::Flat(p.sheet),
         focus_surface: true,
-        // A manifest with many rows may be taller than a small window.
-        scroll: matches!(opened.preparation.stage(), Stage::Prepared(_)),
+        // The form and the written notes can both exceed a small window.
+        scroll: true,
         head: Head::new(s, title),
         body: col()
             .key(key(serial, "body"))

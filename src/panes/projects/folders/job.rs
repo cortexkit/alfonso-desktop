@@ -10,6 +10,7 @@ use alfonso_core::panes::projects::folders::{
     jobs::{Cancel, JobView, Shown as Stage, View, cancellable},
     progress::{self, Received},
     root::Root,
+    vault,
 };
 use alfonso_core::wire::projects::folder_jobs::JobState;
 use rune::{Cursor, El, Key, Mods, Phase, PhysicalInput, col, el, row};
@@ -158,6 +159,31 @@ fn job_rows(
     let source = view.attempt.source();
     let review = form.review;
     let mut rows = Vec::new();
+    if job.unreadable {
+        rows.push(notice(s, &note("The folder’s progress couldn’t be read.")));
+        return (
+            rows,
+            None,
+            vec![
+                button(
+                    s,
+                    pane,
+                    progress::BACK_TO_FORM,
+                    Action::BackToForm(review),
+                    Tone::Plain,
+                    true,
+                ),
+                button(
+                    s,
+                    pane,
+                    vault::CHECK_AGAIN,
+                    Action::JobCheckAgain(review),
+                    Tone::Strong,
+                    true,
+                ),
+            ],
+        );
+    }
     let Some(status) = job.status else {
         if job.progress_failed {
             rows.push(notice(s, &note(progress::PROGRESS_FAILED)));
@@ -394,6 +420,11 @@ pub(super) fn controls(
             }
         }
         Stage::Job(job) => {
+            if job.unreadable {
+                keys.push(entry(Action::BackToForm(review)));
+                keys.push(entry(Action::JobCheckAgain(review)));
+                return;
+            }
             let state = job.status.map(|status| &status.state);
             match state {
                 Some(JobState::Done(_)) => {

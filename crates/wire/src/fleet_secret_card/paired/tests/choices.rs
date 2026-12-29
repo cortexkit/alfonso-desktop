@@ -30,21 +30,64 @@ fn pressed(case: &Case, duration: Duration) -> (Operation, Value, Sent) {
         duration,
         ..case.facts()
     };
-    let drawn = review(&case.card, &facts, FILED).unwrap();
+    let drawn = review(&case.card, &facts, case.now).unwrap();
     let (mut gate, now) = window_gate();
     let mut told = None;
     let issued = drawn
         .clone()
-        .activate(Some(&drawn), true, FILED, |op| {
+        .activate(Some(&drawn), true, case.now, |op| {
             told = Some(op.clone());
             gate.press(op, Press::Direct, now).is_ok()
         })
         .unwrap();
     let signature = sign(&case.signer, issued.bytes_to_sign());
-    let signed = issued.verify(Some(&drawn), &signature, FILED).unwrap();
-    let (op, params, sent) = signed.handoff(Some(&drawn), &case.live, FILED).unwrap();
+    let signed = issued.verify(Some(&drawn), &signature, case.now).unwrap();
+    let (op, params, sent) = signed.handoff(Some(&drawn), &case.live, case.now).unwrap();
     assert_eq!(op, Op::ConsentAnswer);
     (told.unwrap(), params, sent)
+}
+
+#[test]
+fn the_other_choices_on_a_card_with_a_new_hour_keep_their_own_duration() {
+    let source = parse(fixture!("grant-hour-v1/key-card.json"));
+    let alternatives = parse(fixture!("grant-hour-v1/key-card-other-choices.json"));
+    let record = &source["paired-desktop"]["get"]["reply"]["result"];
+    let at = record["servedAtMs"].as_i64().unwrap();
+    // The device was registered when the card was filed, not five minutes
+    // later when the person chose a duration.
+    let mut case = Case::on(record, F, 7, record["createdAtMs"].as_i64().unwrap());
+    case.now = at;
+    for (duration, choice) in [(Duration::Once, "once"), (Duration::Session, "session")] {
+        let (_, params, _) = pressed(&case, duration);
+        let mut expected = alternatives["paired-desktop"][choice]["answer"]["params"].clone();
+        // Desktop sends the low-S representation of the recorded signature.
+        let bytes = BASE64
+            .decode(expected["signature_b64url"].as_str().unwrap())
+            .unwrap();
+        let signature = Signature::from_der(&bytes).unwrap();
+        let der = signature.normalize_s().unwrap_or(signature).to_der();
+        expected["signature_b64url"] = json!(BASE64.encode(der.as_bytes()));
+        assert_eq!(params, expected, "{choice}");
+    }
+    let feed = Feed::Paired {
+        computer: F.into(),
+        binding: Some(LINK),
+        pairing: None,
+    };
+    let handoff = decline::review(&case.card, feed, 1).unwrap().hand_off();
+    let body: Value = serde_json::from_slice(handoff.request().body()).unwrap();
+    assert_eq!(
+        body["params"],
+        alternatives["paired-desktop"]["decline"]["answer"]["params"]
+    );
+    let facts = Facts {
+        duration: Duration::Hour,
+        ..case.facts()
+    };
+    assert_eq!(
+        review(&case.card, &facts, at).err(),
+        Some(Refusal::Duration)
+    );
 }
 
 /// Both short durations send the recorded answer, byte for byte, signature

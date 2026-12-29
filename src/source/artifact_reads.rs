@@ -41,8 +41,8 @@ use crate::state::{App, Which};
 use crate::views::Component;
 
 mod pairs;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 fn due(data: &Data, shown: &HashSet<String>) -> Vec<(String, Fetch)> {
     shown
@@ -78,6 +78,10 @@ pub(crate) fn places_in_sight(s: &App) -> HashSet<String> {
         .filter_map(|key| alfonso_core::artifacts_list::plan_of_key(&key, &facts))
         .flat_map(|plan| plan.keys().collect::<Vec<_>>())
         .collect()
+}
+
+pub(super) fn opening_list() -> String {
+    Scope::default().key()
 }
 
 /// What runs each of the place's reads under way on this computer, by the
@@ -308,14 +312,31 @@ impl Live {
         tx: &mut Tx,
     ) {
         self.set_place_demand(shown);
-        let gone = Shown::quiet(&mut data.artifacts).place_demand(shown);
+        use super::first_reads::Place::Artifacts;
+        let opening = opening_list();
+        let mut wanted = shown.clone();
+        if data.first_reads.wants(Artifacts)
+            && !data
+                .artifacts
+                .by_agent
+                .get(&opening)
+                .is_some_and(|list| list.read)
+        {
+            if data.first_reads.needs_call(Artifacts) {
+                // The opening read retries on its own pause, not the longer
+                // interval for refreshing a list someone is looking at.
+                Shown::quiet(&mut data.artifacts).read_again_of([&opening]);
+            }
+            wanted.insert(opening.clone());
+        }
+        let gone = Shown::quiet(&mut data.artifacts).place_demand(&wanted);
         stop_reads(&self.artifact_reads.running, &gone);
         let Some(consumer) = self.consumer.get().cloned() else {
             // No pair opens without a connection.
             self.artifact_reads.pairs.close();
             return;
         };
-        for key in shown {
+        for key in &wanted {
             self.place_queue(data, key, &consumer);
         }
         self.follow_place_watch(data, shown, &consumer);
@@ -325,13 +346,16 @@ impl Live {
             starts = held.place_starts();
             !starts.is_empty()
         });
-        if !starts.is_empty() {
+        if starts.iter().any(|start| shown.contains(&start.key)) {
             // Core measures from the start of the read; if it hasn't
             // answered by then, the answer itself wakes the window.
             tx.wake_after(REREAD);
         }
         let runtime = self.runtime.handle().clone();
         for start in starts {
+            if start.key == opening {
+                data.first_reads.asked(Artifacts);
+            }
             // `place_queue` made the queue of every list in sight above.
             let answers = data
                 .artifacts
@@ -442,7 +466,18 @@ impl Live {
                         return;
                     }
                     let waiting = data.waiting_asks();
-                    match data.apply_artifact_event(&key, event, &waiting) {
+                    let read = matches!(event, SnapshotEvent::Read(_));
+                    let follow = data.apply_artifact_event(&key, event, &waiting);
+                    if read
+                        && key == opening_list()
+                        && let Some(list) = data.artifacts.by_agent.get(&key)
+                        && !list.read
+                        && list.failed.is_some()
+                    {
+                        data.first_reads
+                            .answered(super::first_reads::Place::Artifacts, false);
+                    }
+                    match follow {
                         Some(ListAction::Refresh(fetch)) => {
                             // The list's watch changed its first page while
                             // more pages were loaded: they are read again,

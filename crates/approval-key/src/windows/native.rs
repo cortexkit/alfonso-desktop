@@ -15,7 +15,7 @@ use windows::{
             E_ACCESSDENIED, E_NOINTERFACE, E_NOTIMPL, ERROR_CANCELLED, ERROR_NOT_SUPPORTED,
             REGDB_E_CLASSNOTREG, RPC_E_CHANGED_MODE,
         },
-        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize},
     },
 };
 use windows_core::{Array, Error, HRESULT, HSTRING, Interface, Type, factory};
@@ -37,19 +37,19 @@ const PRIVATE: &str = "dev.cortexkit.alfonso.approval-key/deposit-secret-v1";
 
 impl System for Windows {
     fn hello_is_set_up(&self) -> Result<bool, KeyError> {
-        let _apartment = Apartment::new()?;
+        open_components()?;
         KeyCredentialManager::IsSupportedAsync()
             .and_then(|operation| operation.join())
             .map_err(hello_error)
     }
 
     fn find_approval(&self, name: &str) -> Result<ApprovalPublic, KeyError> {
-        let _apartment = Apartment::new()?;
+        open_components()?;
         public_half(&open_approval(name)?.1)
     }
 
     fn create_approval(&self, name: &str, window: WindowId) -> Result<ApprovalPublic, KeyError> {
-        let _apartment = Apartment::new()?;
+        open_components()?;
         let name = approval_name(name);
         let result = create_for_window(window, &name).map_err(hello_error)?;
         let credential = retrieve(result, false)?;
@@ -65,7 +65,7 @@ impl System for Windows {
     }
 
     fn delete_approval(&self, name: &str) -> Result<(), KeyError> {
-        let _apartment = Apartment::new()?;
+        open_components()?;
         match open_approval(name) {
             Ok((stored, _)) => delete_credential(&stored),
             Err(KeyError::Gone(KeyKind::Approval)) => Ok(()),
@@ -80,7 +80,7 @@ impl System for Windows {
         public: &ApprovalPublic,
         bytes: &[u8],
     ) -> Result<Vec<u8>, KeyError> {
-        let _apartment = Apartment::new()?;
+        open_components()?;
         let (_, credential) = open_approval(name)?;
         if &public_half(&credential)? != public || u32::try_from(bytes.len()).is_err() {
             return Err(KeyError::Backend);
@@ -126,21 +126,14 @@ impl System for Windows {
     }
 }
 
-struct Apartment;
-
-impl Apartment {
-    fn new() -> Result<Self, KeyError> {
-        // SAFETY: Initialization and its matching drop occur on this worker thread.
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(hello_error)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: Every constructed Apartment owns one successful RoInitialize.
-        unsafe { RoUninitialize() };
-    }
+/// Opens Windows' component system for this worker thread, and leaves it open.
+///
+/// The `windows` crate keeps a pointer to each class it has used, for as long as
+/// the program runs. Once the last thread closes the system, Windows may unload
+/// the library behind that pointer, and the next call ends the program.
+fn open_components() -> Result<(), KeyError> {
+    // SAFETY: It has no conditions, and a thread may call it again.
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(hello_error)
 }
 
 fn approval_name(name: &str) -> HSTRING {

@@ -1,13 +1,14 @@
 //! The app's windows as the window file saves them: each window opens from
 //! its saved record (its page, its picks of an Alfonso and of a tab, the
-//! Alfonso it follows, its rail and the rail's line, and its workspace),
-//! runs the same hooks as every other window, and saves its record whenever
-//! one of those changes. `placement.rs` keeps the file and where each window
-//! sits on the screen.
+//! Alfonso it follows, its rail and the rail's line and workspace, and the
+//! page of Settings it showed when it showed Settings), runs the same hooks
+//! as every other window, and saves its record whenever one of those changes.
+//! `placement.rs` keeps the file and where each window sits on the screen.
 
 use std::sync::Arc;
 
-use alfonso_core::placement::WindowRecord;
+use alfonso_core::panes::settings::navigation::Tab;
+use alfonso_core::placement::{KeyboardLeft, WindowRecord};
 use alfonso_core::views::{PageInfo as _, Pages};
 use alfonso_core::wire::fleet::Fleet;
 use rune::{Key, KeyEvent, SharedWindowSpec, Titlebar, Tx, Waker};
@@ -41,7 +42,7 @@ pub(crate) const OPENS_EVERY_RECORD: bool = true;
 /// [`let_tests_open_windows`].
 pub(crate) const OPENS_WINDOWS: bool = true;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Set by a test that opens windows: `Some(true)` as the person will in
     /// a window they look at, `Some(false)` as in a window a script drives.
@@ -52,7 +53,7 @@ thread_local! {
 
 /// Whether the keys and rows that open another window are offered.
 pub(crate) fn opens_windows() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if TESTS_OPEN_WINDOWS.get().is_some() {
         return true;
     }
@@ -67,7 +68,7 @@ fn key_opens_windows(s: &App) -> bool {
     if s.run().is_setup() {
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(person) = TESTS_OPEN_WINDOWS.get() {
         return person;
     }
@@ -77,14 +78,14 @@ fn key_opens_windows(s: &App) -> bool {
 /// Offers this test's thread the keys and rows that open another window,
 /// as [`OPENS_WINDOWS`] will for the person, its window standing for one
 /// they look at.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn let_tests_open_windows() {
     TESTS_OPEN_WINDOWS.set(Some(true));
 }
 
 /// As [`let_tests_open_windows`], with the test's window standing for one
 /// a script drives.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn let_scripted_tests_open_windows() {
     TESTS_OPEN_WINDOWS.set(Some(false));
 }
@@ -102,14 +103,14 @@ impl App {
             .then(alfonso_core::instance::desktop_config_dir)
             .flatten();
         let run = crate::instance::Run::for_window(options.sample);
-        let clock = run.clock(cfg!(test));
+        let clock = run.clock(cfg!(any(test, feature = "test-support")));
         let mut app = Self::with_windows(options, config.as_deref(), run, clock, file);
         *app.presence = run.desktop(crate::presence::Look::default);
         app
     }
 
     /// A window with no saved window to open, for a test.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_clock(
         options: crate::state::Options,
         config: Option<&std::path::Path>,
@@ -124,7 +125,7 @@ impl App {
     /// window that last had the keyboard, or the first while none has had
     /// it yet. Never simply the window whose frame happens to run, which
     /// is often not the one the person is in.
-    pub(crate) fn last_used_window(&self) -> WindowId {
+    pub fn last_used_window(&self) -> WindowId {
         Shown::peek(&self.window_place)
             .last_used()
             .and_then(|number| self.windows.numbered_id(number))
@@ -135,6 +136,18 @@ impl App {
 /// What `window` shows, as its saved record keeps it.
 pub(crate) fn showing(window: &WindowState) -> Showing<'_> {
     let pages = Shown::peek(&window.pages);
+    let on_settings = pages.shown == crate::views::SETTINGS_PLACE;
+    let settings = Shown::peek(&window.panes.settings);
+    let settings_page = on_settings.then(|| settings.page.clone());
+    let settings_tab = match &settings_page {
+        Some(page)
+            if alfonso_core::panes::settings::saved_page::keeps_tab(page)
+                && settings.routing_tab() != Tab::default() =>
+        {
+            Some(settings.routing_tab())
+        }
+        _ => None,
+    };
     Showing {
         page: &pages.shown,
         choices: &pages.choices,
@@ -142,6 +155,10 @@ pub(crate) fn showing(window: &WindowState) -> Showing<'_> {
         rail_open: *Shown::peek(&window.rail_open),
         rail_place_rows: Shown::peek(&window.rail_split).rows,
         rail_list: Shown::peek(&window.rail_list),
+        keyboard: None,
+        settings_page,
+        settings_tab,
+        wayland: window.wayland.get(),
     }
 }
 
@@ -164,8 +181,9 @@ pub(crate) fn save(s: &mut App, event: Save) {
 ///
 /// This runs while the app is built, before anything fills a group, so the
 /// first window's Alfonso, workspace and picks decide what the groups are
-/// filled with. The first window is then marked as the one used last, as
-/// it holds the keyboard once every window has opened.
+/// filled with. The window that holds the keyboard once every one has opened
+/// is then marked as the one used last: the first, or after a restart the one
+/// the person was in.
 pub(crate) fn restore(
     file: &mut WindowFile,
     pages: &Pages,
@@ -173,18 +191,43 @@ pub(crate) fn restore(
     alone: Option<String>,
     looks_only: bool,
 ) -> Windows {
+    let minimized = file.take_minimized();
     let mut records = file.take_opening().into_iter();
-    let first = records.next().unwrap_or_default().restore(pages, fleet);
+    let mut first = records.next().unwrap_or_default().restore(pages, fleet);
+    let mut left = first.keyboard.take();
     let mut windows = Windows::one(state(pages, &first, alone, looks_only));
     let main = windows.number(None);
     file.register(main, first);
-    for record in records {
-        let record = record.restore(pages, fleet);
-        let (number, _) = windows.add(state(pages, &record, None, looks_only));
-        file.register(number, record);
+    if minimized.contains(&0) {
+        file.minimize(main);
     }
-    file.focused(main);
+    let mut used = main;
+    let mut number = main;
+    for (at, record) in records.enumerate() {
+        reopen(&mut windows, number, left.take(), &mut used);
+        let mut record = record.restore(pages, fleet);
+        left = record.keyboard.take();
+        (number, _) = windows.add(state(pages, &record, None, looks_only));
+        file.register(number, record);
+        if minimized.contains(&(at + 1)) {
+            file.minimize(number);
+        }
+    }
+    reopen(&mut windows, number, left, &mut used);
+    file.focused(used);
     windows
+}
+
+/// Has window `number` give the keyboard back to what had it before a restart,
+/// and notes in `used` that the person was in it.
+fn reopen(windows: &mut Windows, number: u64, left: Option<KeyboardLeft>, used: &mut u64) {
+    let Some(left) = left else { return };
+    if left.active {
+        *used = number;
+    }
+    if let Some(id) = windows.numbered_id(number) {
+        windows.get_mut(id).reopened = Some(crate::typing::Reopened::from(left));
+    }
 }
 
 /// A window's own state as it opens from a restored record.
@@ -208,6 +251,13 @@ fn state(
         looks_only,
     });
     state.pages.choices = record.choices.clone();
+    if let Some(page) = &record.settings_page {
+        crate::panes::settings::restore_saved(
+            &mut state.panes.settings,
+            page.clone(),
+            record.settings_tab.unwrap_or_default(),
+        );
+    }
     state
 }
 
@@ -252,10 +302,16 @@ fn state_for_open(s: &App, record: &WindowRecord) -> WindowState {
 /// window's own key preview never hears a key whose focus is in a dialog.
 /// Only a fresh press acts and is taken: a held key opens one window, and
 /// its repeats, like every other key, pass on as before. Every key is heard
-/// first by [`crate::ui::hear_key`], which takes none.
+/// first by [`crate::ui::hear_key`], which takes none. A letter typed while
+/// this copy opened in place of another ends here
+/// ([`crate::typing::takes_no_letter`]).
 pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let _part = crate::hang_watch::enter(crate::hang_watch::Part::Key, tx.window_key());
     crate::ui::hear_key(s, ev, tx);
+    crate::module_health::recovery::restarted::heard(s);
+    if s.windows.has(tx.window_key()) && crate::typing::takes_no_letter(s, ev, tx) {
+        return true;
+    }
     if !chord(ev, 'n')
         || tx.key_repeat()
         || !s.windows.has(tx.window_key())
@@ -271,11 +327,14 @@ pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// open. With one window it does nothing, so quitting stays as it was.
 /// Only a fresh press closes: the repeats of a held key never do, in this
 /// window or in the one that takes the keyboard once this one has gone.
-pub(crate) fn close_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn close_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !chord(ev, 'w') || tx.key_repeat() || s.windows.iter().count() < 2 {
         return false;
     }
-    tx.close_window();
+    let window = s.windows.id_of(tx.window_key());
+    if !crate::dialog::before_closing::window(s, window, tx) {
+        tx.close_window();
+    }
     true
 }
 
@@ -374,7 +433,7 @@ fn show_main(s: &mut App, record: WindowRecord, opening: Opening) -> String {
 
 /// A window sharing the app's state, with the same view, keys and hooks as
 /// the main window. One opened at start (`inactive`) leaves the keyboard
-/// with the window that holds it, so the first saved window keeps it.
+/// with the window that holds it.
 pub(crate) fn spec(key: String, opening: Opening, inactive: bool) -> SharedWindowSpec<App> {
     use alfonso_core::placement::{DEFAULT_SIZE, MIN_SIZE};
 
@@ -397,6 +456,7 @@ pub(crate) fn spec(key: String, opening: Opening, inactive: bool) -> SharedWindo
     // are open; it takes each report once however many windows pass it on.
     .on_event_loop(crate::hang_watch::event_loop)
     .on_key_capture(capture_key)
+    .on_ime(crate::chat::after_click::composed)
     .on_key(on_key)
     .on_focus(focus)
     .on_close_request(placement::close_requested)
@@ -428,6 +488,7 @@ pub(crate) fn frame_drawn(rt: &rune::Runtime<App>) {
     crate::pictures::frame_drawn(rt);
     crate::panes::status_page::frame_drawn(rt);
     crate::dialog::presence_review::frame_drawn(rt);
+    crate::module_health::recovery::restarted::frame_drawn(rt);
 }
 
 fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
@@ -436,7 +497,7 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
         return woken;
     }
     s.native_appearance(tx);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         // Rune has advanced this frame's clock but has not delivered its input yet.
         // The gate's time is one for all windows, as it is outside a test.
@@ -458,6 +519,8 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
     crate::chat::going::poll(s, tx);
     retitle(s, tx);
     keep_least_size(s, tx);
+    minimize_as_left(s, tx);
+    crate::shell::keep_front_tab_in_sight(s, tx);
     crate::panes::sign_ins::poll(s, tx)
         || changed
         || status_page
@@ -582,12 +645,21 @@ fn keep_least_size(s: &mut App, tx: &mut Tx) {
     let told = [0, 1].map(|i| wanted[i].min(screen[i]));
     let was = s.windows.get(key).least_size.map(|least| least.told);
     s.windows.get_mut(key).least_size = Some(LeastSize { wanted, told });
-    // On Windows this would make the window higher with each page: the window
-    // is sized again as if it still had the system's title bar, which Alfonso
-    // draws itself. There it keeps the least size it opened with.
-    if was != Some(told) && !cfg!(windows) {
+    if was != Some(told) {
         tx.set_window_size_limits(Some((told[0], told[1])), None);
     }
+}
+
+/// Minimizes a window that was minimized as the copy before closed by itself,
+/// once it is on the screen. It does so as well where the window manager gave it
+/// the keyboard: the person is in another program, which then has it again.
+fn minimize_as_left(s: &mut App, tx: &mut Tx) {
+    let number = s.windows.number(tx.window_key());
+    if !tx.window_visible() || !Shown::peek(&s.window_place).is_to_minimize(number) {
+        return;
+    }
+    Shown::quiet(&mut s.window_place).minimized(number);
+    tx.minimize();
 }
 
 /// A window became active or stopped being. The input gate hears it (and,
@@ -605,6 +677,7 @@ pub(crate) fn focus(s: &mut App, active: bool, tx: &mut Tx) {
     if reactivated {
         let which = s.windows.id_of(tx.window_key());
         crate::source::approval_key::retry_key_for_review(s, which);
+        crate::panes::document::outside::refresh_copy(s, which);
     }
     let number = s.windows.number(tx.window_key());
     if active {

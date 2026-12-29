@@ -16,7 +16,7 @@ case ${1:-} in
         run() { cargo test --locked --no-fail-fast --release; } ;;
     --without-app)
         note='; app tests not run: no graphics device'
-        run() { cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop; } ;;
+        run() { cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'; } ;;
     --renderer)
         label='renderer tests'
         log=gate-renderer.log
@@ -25,7 +25,7 @@ case ${1:-} in
         run() {
             cargo build --locked -p alfonso-pdf-renderer --bin alfonso-desktop-pdf &&
             cargo build --locked -p alfonso-pdf-client --features test-support --bin alfonso-pdf-fake-renderer &&
-            cargo test --locked --bin alfonso-desktop -- --ignored panes::pdf::tests::real_renderer
+            cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer
         } ;;
     *) exit 2 ;;
 esac
@@ -42,5 +42,5 @@ awk -v label="$label" -v note="$note" -v minimum="$minimum" '
     }' "$log" || exit 1
 (( status == 0 )) || exit "$status"
 if [[ ${1:-} == --without-app ]]; then
-    cargo test --locked -p alfonso-desktop --no-run
+    cargo test --locked -p alfonso-desktop -p alfonso-program -p 'alfonso-ui-*' --no-run
 fi

@@ -12,27 +12,56 @@ use crate::creatures::Drawn;
 use crate::palette::{Palette, Srgb};
 use crate::rail::initials;
 use crate::state::App;
-use crate::ui::scale::{CONTROL_SMALL, KEY_CAP, KEY_CAP_PAD, KEY_CAP_TEXT, RADIUS_CHIP, S2, S10};
+use crate::ui::scale::{
+    CONTROL_SMALL, KEY_CAP, KEY_CAP_PAD, KEY_CAP_TEXT, RADIUS_CHIP, RADIUS_CONTROL, S2, S10,
+};
 
-pub(crate) mod action;
+pub mod action;
 pub(crate) mod app_icon;
 pub(crate) mod choice_card;
 pub(crate) mod faces;
-pub(crate) mod file_dialog;
+pub mod file_dialog;
 pub(crate) mod fold;
 #[cfg(test)]
 mod key_fence;
-pub(crate) mod kit;
+pub(crate) mod keys_withheld;
+pub mod kit;
 pub(crate) mod level;
 pub(crate) mod links;
 #[cfg(test)]
 mod markdown_tests;
-pub(crate) mod open_failure;
+pub(crate) mod menu_field;
+pub mod number_edit;
+pub mod open_failure;
 pub(crate) mod picker;
 pub(crate) mod qr;
-pub(crate) mod scale;
+pub mod scale;
+
+/// Fade content at an edge that has more beyond it. Match the scroll margin
+/// to the fade so a row brought into view stops short of the faded area.
+pub(crate) fn scroll_fade(viewport: El, height: f32) -> El {
+    scroll_fade_only(viewport, height).scroll_margin(height)
+}
+
+/// Fade through the viewport's clip without changing where content lands.
+/// Reading surfaces use this when they manage their own scroll positions.
+pub(crate) fn scroll_fade_only(viewport: El, height: f32) -> El {
+    viewport.scroll_fade(rune::ScrollFade::strength(height).linear().full_at(0.5))
+}
+
+/// Keep Rune's default fade ramp, with the same clearance for revealed rows.
+pub(crate) fn scroll_edge_fade(viewport: El, height: f32) -> El {
+    viewport.scroll_edge_fade(height).scroll_margin(height)
+}
 pub(crate) mod secret_words;
-pub(crate) mod setup_offer;
+pub mod setup_offer;
+pub(crate) mod sight;
+pub(crate) mod tables;
+pub(crate) mod tick;
+/// A two-state mark for checkboxes drawn by the separate page crates.
+pub fn checkbox_mark(p: &Palette, checked: bool) -> El {
+    tick::tick_box(p, checked, true)
+}
 pub(crate) mod typed;
 pub(crate) mod zoom;
 
@@ -45,7 +74,7 @@ pub const BOLD: f32 = 700.;
 /// and the id behind it, which tells it from another of the same name, stays.
 /// Its help has the whole name where the label shortens it. `words` makes the
 /// text of one part.
-pub(crate) fn computer_name(s: &App, label: &str, words: impl Fn(String) -> El) -> El {
+pub fn computer_name(s: &App, label: &str, words: impl Fn(String) -> El) -> El {
     let (name, id, after) = alfonso_core::computer_labels::parts(label);
     let cut = |part: &str| words(part.to_owned()).min_w(0.).shrink().truncate();
     let shown = if id.is_empty() {
@@ -65,7 +94,7 @@ pub(crate) fn computer_name(s: &App, label: &str, words: impl Fn(String) -> El) 
 }
 
 /// `label` as a screen reader says it: with the computer's whole name.
-pub(crate) fn computer_spoken(s: &App, label: &str) -> String {
+pub fn computer_spoken(s: &App, label: &str) -> String {
     let whole = s.data.computer_names().whole(label);
     whole.unwrap_or_else(|| label.to_owned())
 }
@@ -105,12 +134,18 @@ thread_local! {
     /// handlers' `Tx` still read the visibility from before it. Set by
     /// [`hear_key`] as each key goes down, ahead of every handler.
     static NAVIGATING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the key being handled gave a pane its letters back as commands
+    /// ([`let_go`]). Set by [`hear_key`] for each key.
+    static LET_GO: Cell<bool> = const { Cell::new(false) };
+    /// Whether what runs now finishes what a key that navigates began
+    /// ([`finish_key`]).
+    static FINISHING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether `ev` is a key Rune takes as moving focus by the keyboard, after
 /// which it shows focus rings: Tab, an arrow, Home, End, Page Up or Page
 /// Down, with no modifier but Shift.
-fn navigates(ev: &KeyEvent) -> bool {
+pub(crate) fn navigates(ev: &KeyEvent) -> bool {
     !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo)
         && matches!(
             ev.key,
@@ -131,16 +166,35 @@ pub(crate) fn note_key(ev: &KeyEvent) {
     NAVIGATING.set(navigates(ev));
 }
 
+/// Runs `rest`, which finishes what a key that navigates began, after Rune
+/// answered a question of its handler's ([`Tx::read_elements`]). Rune no longer
+/// counts that as the key's doing, so focus would move without its ring.
+pub(crate) fn finish_key(rest: impl FnOnce()) {
+    FINISHING.set(true);
+    rest();
+    FINISHING.set(false);
+}
+
 /// Every window's first look at every key, through its key capture
 /// (`windows::capture_key`): [`note_key`], and a key that navigates turns
 /// the rings on that window's panes' picked rows back on, as it does Rune's
-/// focus rings. It also notes when Return, Space or a typed key goes to
-/// anything but a dialog's ×, for [`means_to_close`]; any other key, such as
-/// Tab, clears that. It takes no key.
+/// focus rings. So does Escape in a chat or a room that a click gave the
+/// keyboard ([`crate::chat::after_click`]). It also notes when Return, Space
+/// or a typed key goes to anything but a dialog's ×, for [`means_to_close`];
+/// any other key, such as Tab, clears that. It takes no key.
 pub(crate) fn hear_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     note_key(ev);
-    if navigates(ev) {
+    let let_go = crate::chat::after_click::lets_go(s, ev, tx);
+    LET_GO.set(let_go);
+    if navigates(ev) || let_go {
         s.pointer_leads(tx.window_key(), false);
+    }
+    // Rune goes on taking focus as the pointer's after Escape, and the next
+    // focus the app moves would make the letters typed words again. Asking
+    // for the ring where the keyboard is makes it the keyboard's there, too.
+    if let_go && let Some(pane) = tx.focused().map(str::to_owned) {
+        NAVIGATING.set(true);
+        tx.focus(pane, true);
     }
     if !s.windows.has(tx.window_key()) {
         return;
@@ -155,6 +209,12 @@ pub(crate) fn hear_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     } else if tx.focused() != Some(crate::dialog::CLOSE_BUTTON) {
         *pressed = Some((now, dialog));
     }
+}
+
+/// Whether the key being handled is the Escape after which the letters typed
+/// in a chat or a room are commands again.
+pub(crate) fn let_go() -> bool {
+    LET_GO.get()
 }
 
 /// How long after the key press that opened a dialog its × ignores Return and
@@ -198,7 +258,9 @@ pub(crate) fn means_to_close(s: &mut App, tx: &Tx) -> bool {
 /// leaves focus where it is (Return sending what a field holds, typing)
 /// doesn't light a ring the pointer put out.
 pub(crate) fn focus_ring(tx: &Tx, key: &str) -> bool {
-    tx.focus_visible() || (tx.by_keys() && (NAVIGATING.get() || tx.focused() != Some(key)))
+    FINISHING.get()
+        || tx.focus_visible()
+        || (tx.by_keys() && (NAVIGATING.get() || tx.focused() != Some(key)))
 }
 
 /// Whether the key `ev` is Return or Space on a control inside the element
@@ -226,7 +288,7 @@ fn return_or_space(ev: &rune::KeyEvent) -> bool {
 /// [`focus_when_shown`], so every control follows one rule for its ring.
 /// Only a key the window never saw (one a native page took) asks Rune for
 /// the ring directly.
-pub(crate) fn focus(tx: &mut Tx, key: impl Into<String>) {
+pub fn focus(tx: &mut Tx, key: impl Into<String>) {
     let key = key.into();
     let ring = focus_ring(tx, &key);
     tx.focus(key, ring);
@@ -234,7 +296,7 @@ pub(crate) fn focus(tx: &mut Tx, key: impl Into<String>) {
 
 /// [`focus`] for an element that may not be shown yet
 /// ([`Tx::focus_when_shown`]).
-pub(crate) fn focus_when_shown(tx: &mut Tx, key: impl Into<String>) {
+pub fn focus_when_shown(tx: &mut Tx, key: impl Into<String>) {
     let key = key.into();
     let ring = focus_ring(tx, &key);
     tx.focus_when_shown(key, ring);
@@ -275,7 +337,8 @@ pub(crate) const MARKDOWN_DIALECT: Dialect = Dialect::new().html_as_text(true);
 /// the theme's border, and the row under the pointer takes the theme's fill
 /// for it. Cells are padded 12 by 7. When the columns' content is wider than
 /// the text, the widest columns narrow first, so a short column of labels or
-/// numbers stays on one line.
+/// numbers stays on one line. What still doesn't fit scrolls sideways
+/// ([`tables::with_tables`]).
 pub fn markdown_style(s: &App) -> MarkdownStyle {
     let p = &s.palette;
     let k = &s.kit;
@@ -347,15 +410,20 @@ pub fn markdown_fonts(style: MarkdownStyle, body: TextStyle) -> MarkdownStyle {
 /// A word wider than the reply's column, such as a path or an address with
 /// no space in it, breaks inside the word instead of running past the
 /// column's edge. Ordinary words still break at spaces.
+///
+/// `id` names the reply for its tables, as [`tables::with_tables`] says.
 pub(crate) fn markdown_reply(
     s: &App,
     source: String,
+    id: impl FnOnce() -> String,
     body: TextStyle,
     open_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
-    links::linked_alone(s, prose(&source), &source, None, open_link)
-        .style(markdown_fonts(markdown_style(s), body))
-        .build(&s.kit)
+    let style = markdown_fonts(markdown_style(s), body);
+    let words = source.clone();
+    tables::with_tables(s, &words, id, style, |style| {
+        links::linked_alone(s, prose(&words), &words, None, open_link).style(style)
+    })
 }
 
 /// The display tag reader can add colour ranges before the Markdown is built.
@@ -421,7 +489,7 @@ pub(crate) fn with_diagrams(
 /// One line of text at `size` points and `weight`, in `color`.
 /// A refusal can quote shell commands. Style only matching backticks as code;
 /// the service's other punctuation is plain text, not markup or a link.
-pub(crate) fn refusal_text(words: &str, selectable: bool, draw: impl FnOnce(&str) -> El) -> El {
+pub fn refusal_text(words: &str, selectable: bool, draw: impl FnOnce(&str) -> El) -> El {
     let mut plain = String::new();
     let mut spans = Vec::new();
     let mut rest = words;
@@ -528,7 +596,7 @@ pub(crate) fn scrolled_by_keys(viewport: El, key: String, line: f32) -> El {
 
 /// Rune activates a button with Space. A control made with this also takes
 /// Return; a Return that is held acts once.
-pub(crate) fn pressable(control: El, action: impl Fn(&mut App, &mut Tx) + Clone + 'static) -> El {
+pub fn pressable(control: El, action: impl Fn(&mut App, &mut Tx) + Clone + 'static) -> El {
     control.on_press(action.clone()).on_key(move |s, ev, tx| {
         // A button inside the control keeps its own Return.
         if ev.key != Key::Enter || ev.mods != Mods::default() || !tx.key_on_focused() {
@@ -546,7 +614,7 @@ pub(crate) fn pressable(control: El, action: impl Fn(&mut App, &mut Tx) + Clone 
 /// window's default gives them the same; but a named cursor wins over the
 /// arrow Rune keeps on a disabled control, so one that names the hand must
 /// drop it with this while disabled.
-pub(crate) fn hand_if(enabled: bool) -> rune::Cursor {
+pub fn hand_if(enabled: bool) -> rune::Cursor {
     if enabled {
         rune::Cursor::Pointer
     } else {
@@ -654,6 +722,21 @@ pub fn field(control: El, p: &Palette) -> El {
         .fill(p.raised)
         .border(1., p.rule_2)
         .border_layout()
+}
+
+/// The frame of a field a dialog's form is filled in on: its edge, which every
+/// other field and choice of the form shares, its corners and its ring.
+pub(crate) fn form_field(control: El, p: &Palette) -> El {
+    control
+        .radius(RADIUS_CONTROL)
+        .border(1., form_edge(p))
+        .border_layout()
+        .focus_visible_within_ring(2., 0., p.picked_rule_strong)
+}
+
+/// The edge of the fields and choices of a dialog's form.
+pub(crate) fn form_edge(p: &Palette) -> Color {
+    p.control_rule
 }
 
 /// The test id every key box carries, so a window test can find each one

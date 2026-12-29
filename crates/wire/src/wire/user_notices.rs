@@ -111,7 +111,8 @@ pub struct Notice {
     pub id: u64,
     pub sender: Sender,
     pub title: String,
-    /// Plain text, not Markdown, up to 2,000 characters.
+    /// Plain text up to 2,000 characters. Of a `say` message it's the Markdown
+    /// the agent wrote, with its display tags where this app can draw them.
     pub body: Option<String>,
     /// Its kind and what it's about, such as `host:restart`; none when the
     /// sender gave none, and then its kind can't be muted alone.
@@ -249,13 +250,26 @@ fn sender(row: &Value) -> Option<Sender> {
     })
 }
 
+/// The message as the agent wrote it, with its display tags. Prefrontal sends
+/// it beside a `body` where each tag's words stand in its place, and says for
+/// which tags it was written. For tags this app doesn't know, that `body` is
+/// what can be shown.
+fn tagged_body(row: &Value) -> Option<String> {
+    let tagged = row.get("taggedBody")?;
+    let known = match tagged.get("richUi") {
+        Some(stamp) => text(stamp, "dialect").as_deref() == Some("1.0"),
+        None => text(tagged, "dialect").as_deref() == Some("rich-ui/1"),
+    };
+    known.then(|| text(tagged, "text"))?
+}
+
 fn notice(row: &Value) -> Option<Notice> {
     let severity = text(row, "severity")?;
     Some(Notice {
         id: row.get("id")?.as_u64()?,
         sender: sender(row)?,
         title: text(row, "title")?,
-        body: text(row, "body"),
+        body: tagged_body(row).or_else(|| text(row, "body")),
         key: text(row, "key"),
         requested_severity: Severity::from(
             text(row, "requestedSeverity")
@@ -753,6 +767,8 @@ impl Notices {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn samples() -> Vec<Value> {
@@ -794,6 +810,52 @@ mod tests {
             Notices::default().apply(full(Page::default())),
             "first empty list"
         );
+    }
+
+    #[test]
+    fn a_tagged_message_is_taken_only_when_its_tags_are_known() {
+        let mut row = samples()[0]["reply"]["result"]["notices"][0].clone();
+        let tagged = r#"<LinkCard href="https://example.test/" title="The guide" />"#;
+        let plain = "The guide (example.test)";
+        row["body"] = plain.into();
+        let mut body = |member: Value| {
+            row["taggedBody"] = member;
+            notice(&row).unwrap().body.unwrap()
+        };
+        for (member, shown) in [
+            (Value::Null, plain),
+            (json!({"text": tagged, "dialect": "rich-ui/1"}), tagged),
+            (json!({"text": tagged, "dialect": "rich-ui/2"}), plain),
+            (
+                json!({"text": tagged, "richUi": {"dialect": "1.0"}}),
+                tagged,
+            ),
+            (json!({"text": tagged, "richUi": {"dialect": "2.0"}}), plain),
+            (json!({"text": tagged}), plain),
+            (json!({"dialect": "rich-ui/1"}), plain),
+        ] {
+            assert_eq!(body(member.clone()), shown, "{member}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_link_card_is_kept_beside_its_plain_title() {
+        let file: Value =
+            serde_json::from_str(fixture!("say-notice-app-v1.1/say-notice-app.json")).unwrap();
+        let page = page(&serde_json::to_vec(&json!({"result": file["list"]["reply"]})).unwrap());
+        let notices = page.unwrap().notices;
+        let body = |id| {
+            let notice = notices.iter().find(|notice| notice.id == id).unwrap();
+            (notice.title.as_str(), notice.body.as_deref().unwrap())
+        };
+        assert_eq!(
+            body(3),
+            (
+                "Report is saved: Read the report (example.test)",
+                "Report is saved: <LinkCard href=\"https://example.test/reports/7\" title=\"Read the report\" />"
+            )
+        );
+        assert_eq!(body(2), ("Build needs input", "Build needs input"));
     }
 
     #[test]

@@ -17,6 +17,7 @@ unsafe extern "system" {
     fn EnumWindows(each: unsafe extern "system" fn(Window, isize) -> i32, data: isize) -> i32;
     fn GetClassNameW(window: Window, name: *mut u16, length: i32) -> i32;
     fn GetLastActivePopup(window: Window) -> Window;
+    fn GetForegroundWindow() -> Window;
     fn GetWindow(window: Window, which: u32) -> Window;
     fn GetWindowLongW(window: Window, index: i32) -> i32;
     fn GetWindowThreadProcessId(window: Window, process: *mut u32) -> u32;
@@ -62,6 +63,10 @@ pub(crate) fn bring_forward(copy: OpenCopy) -> bool {
     let Some(window) = last_used_window(copy.program) else {
         return false;
     };
+    present(window)
+}
+
+fn present(window: Window) -> bool {
     // SAFETY: these take any window handle; a window that has closed since
     // makes them fail.
     unsafe {
@@ -74,6 +79,95 @@ pub(crate) fn bring_forward(copy: OpenCopy) -> bool {
         // without one this is the window itself.
         SetForegroundWindow(GetLastActivePopup(window)) != 0
     }
+}
+
+/// A successful first launch reports a process start, not a visible window.
+/// Setup can give its own place in front directly to the installed program.
+/// Never take it back if the person has gone to another application.
+pub fn finish_setup(program: &Path) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let foreground = || {
+        // SAFETY: this reads a window handle without taking ownership of it.
+        let window = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        if !window.is_null() {
+            // SAFETY: pid is writable until the call returns. If the window
+            // has closed, the call fails and pid stays zero.
+            unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+        }
+        pid == std::process::id()
+    };
+    hand_off(
+        foreground,
+        || last_used_window(program),
+        present,
+        || {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            true
+        },
+    );
+}
+
+fn hand_off<T>(
+    mut foreground: impl FnMut() -> bool,
+    mut find: impl FnMut() -> Option<T>,
+    show: impl FnOnce(T) -> bool,
+    mut wait: impl FnMut() -> bool,
+) {
+    while foreground() {
+        if let Some(window) = find() {
+            // The search can span a change of focus. One attempt is enough:
+            // Windows can deny the request, and the app still opened.
+            if foreground() {
+                show(window);
+            }
+            return;
+        }
+        if !wait() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn setup_waits_for_the_window_but_yields_to_another_app() {
+    for leave in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let mut checks = 0;
+        let mut scans = 0;
+        let mut shown = None;
+        hand_off(
+            || {
+                checks += 1;
+                Some(checks - 1) != leave
+            },
+            || {
+                scans += 1;
+                (scans == 3).then_some(47)
+            },
+            |window| {
+                shown = Some(window);
+                true
+            },
+            || true,
+        );
+        assert_eq!(shown, leave.is_none().then_some(47));
+        assert!(scans <= 3);
+    }
+    let mut scans = 0;
+    hand_off(
+        || true,
+        || {
+            scans += 1;
+            None::<u32>
+        },
+        |_| panic!("no window"),
+        || false,
+    );
+    assert_eq!(scans, 1);
 }
 
 pub(crate) fn tell(_program: &str, title: &str, text: &str) {

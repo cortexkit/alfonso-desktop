@@ -8,9 +8,17 @@ The window is drawn with the Rune UI framework, from CortexKit's fork (`github.c
 
 Rune can draw a frame with no window; the `tooling` feature keeps its headless and script flags (`--scene`, `--snap`, `--tree`, `--script` and `--window-script`) in release builds, all look-only. Tests draw this way on all three systems.
 
+## Files on a disk that refuses them
+
+Files that go through `Saves` (`src/snapshot_writer.rs`) are written away from the window's thread. What the disk refuses is tried again after 2 seconds, then after a pause that grows to 30, at once when something newer is to be saved, and once more as the app closes. After 5 seconds without the drafts on the disk the status bar says so. The question before the app closes makes one more try (`drafts::lost_by_closing`) and names the words when that fails, too.
+
+## Closing and quitting
+
+Closing a window asks first when that would lose something (`src/dialog/before_closing.rs`). Quit asks only on macOS, where Rune gives the app a quit request with its reason. A logout, a restart or a shutdown (`SessionEnd`), and a request whose reason isn't known, are let through, because an app that holds them up calls the whole logout off. Windows and Linux end an app by closing its windows, which ask one by one.
+
 ## Alfonso Setup
 
-**Alfonso Setup** installs CortexKit and opens the installed Alfonso. Its ZIP contains the app under another name, with CortexKit’s `ck` program beside it. On Windows the app declares `asInvoker` so that Windows does not mistake the name “Setup” for a request for administrator rights. On Linux the ZIP also includes `alfonso-desktop-bus` to read the desktop’s appearance and text size. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
+**Alfonso Setup** installs CortexKit and Alfonso together. Each release builds a first-install download and a separate app update for each system. Setup uses the same window code as the app. On macOS it has a separate executable so that local network prompts name the app that asked. On Windows and Linux it uses the app executable under a different name. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
 
 | System | The setup program | Its `ck` |
 |---|---|---|
@@ -24,7 +32,7 @@ The release scripts pack it beside the app, with a `ck` that `script/first-insta
 
 ## Window appearance
 
-Alfonso Setup uses the system’s light or dark appearance. On first launch the regular app takes that preference from Rune before painting and saves it in `appearance.json`. A previous installation with saved windows or views but no appearance file keeps Light. After that, **Settings → Appearance & input** sets Light, Warm or Dark for all windows, independently of the system. The app does not recolor a PDF or a Fonso’s own HTML page.
+Alfonso Setup uses the system’s light or dark appearance. On first launch the regular app takes that preference from Rune before painting and saves it in `appearance.json`. A previous installation with saved windows or views but no appearance file keeps Light. After that, **Settings → Appearance & input** sets Light, Warm or Dark for all windows, independently of the system. PDFs and HTML pages keep their original colors.
 
 ## The picked icon color
 
@@ -53,6 +61,8 @@ When something is missing, no window opens. The app writes one line to standard 
 
 A window that can't open for another reason ends the app with a line in the log and a system notice (`exit_for_window_error`), because nobody reads the error output of a program the desktop started.
 
+On Wayland, Alfonso remembers each window's size and whether it was maximized, and the compositor chooses where it opens.
+
 ## Agent HTML pages
 
 Prefrontal seals a page with every file it references (`page.bundle`). The app reads the whole bundle and checks each file's size and SHA-256 before showing it, so the page never has a route back to the daemon. `crates/page-view` shows it in a fresh, non-persistent system web view per OS (WKWebView with Lockdown Mode, WebKitGTK, WebView2), attached as a native child of the app's window, that gets files only through the app's own scheme. WebRTC, device permissions and loads from this computer and its local network are refused, which the crate's `measure` feature checks in the real view. A page shows only where that check has run and passed: macOS, and Linux under X11. On Windows it is off until measured (`--pages` turns it on), and under Wayland the reader shows the page's source. The app hides the view while a dialog or menu would be under it.
@@ -78,5 +88,7 @@ Only the app's own place says where the files that come with it are (`crates/own
 Settings' Licenses page finds `THIRD-PARTY-NOTICES.md` by the same rule: in `Alfonso.app/Contents/Resources`, or beside the program. It is read once, away from the window's thread, the first time a window shows the page (`src/panes/settings/licenses_page.rs`), and a file core's parser can't follow to its last line shows as unreadable, never as a shorter list.
 
 If the renderer is missing or won't start, the app still starts. The reader reports that previews are unavailable and keeps Open in… wherever it was already available. If measurement fails, the reader reports a file error. If just one page fails, it shows the error in that page's space and keeps the others.
+
+The document reader opens your local copy of a stored file without replacing your changes; Open the original again opens an unchanged copy beside yours.
 
 The renderer's tests run the real program over the pipe. The client's tests run a stand-in renderer (`alfonso-pdf-fake-renderer`) that can delay or corrupt a reply or stop answering. The gate also builds both programs explicitly and runs the window tests in `panes::pdf::tests::real_renderer` on Linux, Windows and macOS (on macOS only when a graphics device is present). `README.md` gives the commands.

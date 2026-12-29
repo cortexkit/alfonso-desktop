@@ -774,6 +774,9 @@ fn notices_stand_as_served_and_an_offer_goes_back_as_it_came() {
         ]);
     });
     let mut rt = showing(&page);
+    // High enough that no notice stands under the hints at the window's foot.
+    rt.set_viewport((1280., 1000.), 1.);
+    settle(&mut rt, 3);
     let boxes: Vec<_> = (0..4)
         .map(|at| element(&rt, &format!("notice-{at}")).rect)
         .collect();
@@ -792,7 +795,8 @@ fn notices_stand_as_served_and_an_offer_goes_back_as_it_came() {
         [
             "40% of delegated jobs have no model.",
             "Choose models",
-            "No allowed model is good enough and has quota. These jobs stop and say why.",
+            "No allowed model is good enough and has quota. Jobs that only lack quota wait until \
+             there is some again. The others stop and say why.",
             "Set 100 to GPT-6.3 Astra"
         ]
     );

@@ -190,7 +190,7 @@ fn what_an_update_drops_stands_on_its_own_row() {
     for (case, role, package) in [
         (
             "phone-update-removes-package",
-            "Flow",
+            "Automation",
             "@example/flow-remind-at",
         ),
         (

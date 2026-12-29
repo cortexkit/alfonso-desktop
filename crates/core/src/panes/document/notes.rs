@@ -22,23 +22,28 @@ pub fn subject(
     bytes: &[u8],
     agent_of_session: impl FnOnce(&str, &str) -> Option<String>,
 ) -> Option<Subject> {
-    let sha256 = format!("{:x}", sha2::Sha256::digest(bytes));
     match document {
-        Document::Attachment { ask, artifact, .. } => Some(Subject::Artifact {
-            artifact: artifact.clone(),
-            ask: ask.clone(),
-            sha256,
-        }),
+        Document::Attachment { ask, artifact, .. } => Some(artifact_subject(ask, artifact, bytes)),
         Document::File {
             path,
             from: Some((harness, session)),
             ..
         } => Some(Subject::File {
             path: path.clone(),
-            sha256,
+            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
             agent: agent_of_session(harness, session)?,
         }),
         _ => None,
+    }
+}
+
+/// Notes on an exact stored version, whether or not the question still
+/// lists that version among its files.
+pub fn artifact_subject(ask: &str, artifact: &str, bytes: &[u8]) -> Subject {
+    Subject::Artifact {
+        artifact: artifact.to_owned(),
+        ask: ask.to_owned(),
+        sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
     }
 }
 

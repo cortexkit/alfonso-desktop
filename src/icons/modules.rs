@@ -35,7 +35,7 @@ fn find(name: &str) -> Option<&'static Icon> {
 }
 
 /// A catalog name can be absent, or be newer than the bundled Lucide release.
-pub(crate) fn module_icon(name: Option<&str>) -> &'static Icon {
+pub fn module_icon(name: Option<&str>) -> &'static Icon {
     name.and_then(find)
         .unwrap_or_else(|| find(GENERIC).expect("Lucide includes the generic module icon"))
 }

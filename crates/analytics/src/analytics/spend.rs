@@ -23,6 +23,7 @@ use super::{
 };
 use crate::wire::analytics::Failure;
 use crate::wire::analytics::computers::{Computers, Coverage};
+use crate::wire::analytics::first_recorded::Origin;
 use crate::wire::analytics::report::{
     Amounts, ComputerReport, Grain, Grouping, IngestFreshness, Range, Report, Request,
     ScopedReport, Tokens, reply_too_large,
@@ -1047,6 +1048,7 @@ fn changes_card<'a>(
 pub struct Overview<'a> {
     pub cards: [MetricCard; 6],
     pub computers: Option<super::coverage::Line>,
+    pub shared_credit: Option<super::coverage::Line>,
     pub comparison_note: Option<super::coverage::Line>,
     pub valuation_notes: Vec<String>,
     /// Why the latest main report failed, when a previous answer is still shown.
@@ -1139,10 +1141,14 @@ pub fn overview<'a>(
     let before_line = previous.map(series);
     Ok(Overview {
         computers: reports.scope_line(&key, computers),
+        shared_credit: reports
+            .coverage(&key)
+            .and_then(super::coverage::credit_line),
         comparison_note,
         cards: Metric::ALL.map(|m| card(m, m == metric)),
         valuation_notes: valuation_notes(main, &figures)
             .into_iter()
+            .chain(super::credit::report_note(main))
             .chain(fee_note(main, &now))
             .collect(),
         stale: analytics
@@ -1274,6 +1280,8 @@ pub struct ExploreRow {
 
 /// Explore's pivot table and the attribution line above it.
 pub struct ExploreTable {
+    pub shared_credit: Option<super::coverage::Line>,
+    pub credit: Option<String>,
     /// How much of the span's work names a group, above the table.
     pub coverage: Option<String>,
     /// The figure picked, or the whole table's, which Show runs opens.
@@ -1311,6 +1319,7 @@ pub struct ExplorePath {
 
 /// Explore's controls remain visible while its table is unread or failed.
 pub struct Explore<'a> {
+    pub origin: Option<Stepper>,
     pub computers: Option<super::coverage::Line>,
     pub rows: DimensionPicker,
     pub columns: DimensionPicker,
@@ -1343,7 +1352,7 @@ pub fn explore<'a>(
     unlinked: bool,
 ) -> Explore<'a> {
     let (down, across) = analytics.explore();
-    let metric = analytics.metric;
+    let metric = analytics.explore_metric();
     let key = analytics.explore_key();
     let table = read(analytics, &key, unlinked).map(|report| {
         let currency = currency(report);
@@ -1426,6 +1435,13 @@ pub fn explore<'a>(
                 steps: Vec::new(),
             });
         ExploreTable {
+            shared_credit: analytics
+                .reports
+                .coverage(&key)
+                .and_then(super::coverage::credit_line),
+            credit: (metric == Metric::Paid)
+                .then(|| super::credit::report_note(report))
+                .flatten(),
             coverage: coverage(report),
             path,
             corner: format!("{} ↓ {} →", split_label(down), split_label(across)),
@@ -1437,12 +1453,28 @@ pub fn explore<'a>(
         }
     });
     Explore {
+        origin: analytics.can_switch_usage().then(|| {
+            stepper(
+                if analytics.unmanaged() {
+                    "Unmanaged"
+                } else {
+                    "CortexKit"
+                },
+                "u",
+            )
+        }),
         computers: analytics.reports.computer_line(&key, computers),
         rows: dimension_picker("Rows", down, across, "y"),
         columns: dimension_picker("Columns", across, down, "x"),
         values_heading: "Values",
         metric: stepper(metric.label(), "m"),
-        table,
+        table: if analytics.outside_unavailable() {
+            Err(Notice::Failed(
+                "Spending Tracker can’t separate outside usage. Check for updates.",
+            ))
+        } else {
+            table
+        },
     }
 }
 
@@ -2212,6 +2244,7 @@ pub enum RowUse {
 /// period, the drill filters (`None` is an unnamed group), and how it is read.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReportKey {
+    pub origin: Option<Origin>,
     pub span: Span,
     pub groups: Vec<Grouping>,
     pub previous: bool,
@@ -2463,9 +2496,15 @@ impl Reports {
             .replace(epoch)
             .is_some_and(|prior| prior != epoch)
         {
-            for entry in self.by.values_mut() {
-                entry.restart();
-            }
+            self.tracker_restarted();
+        }
+    }
+
+    /// Retire in-flight reads and the old refresh deadlines. Keep the last
+    /// figures with their coverage until the visible reports answer again.
+    pub fn tracker_restarted(&mut self) {
+        for entry in self.by.values_mut() {
+            entry.restart();
         }
     }
 
@@ -2862,6 +2901,9 @@ fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
 
 fn request_in(key: &ReportKey, range: Range, grain: Grain, zone: &str) -> Request {
     let mut request = Request::new(grain, zone).range(range);
+    if let Some(origin) = key.origin {
+        request = request.origin(origin);
+    }
     for (dimension, value) in &key.filters {
         request = request.filter(*dimension, vec![value.clone()]);
     }
@@ -2975,6 +3017,146 @@ mod open_day_tests;
 mod tests {
     use super::*;
     use crate::wire::analytics::report::report;
+
+    #[test]
+    fn an_older_tracker_has_no_usage_label_and_never_takes_over_an_outside_selection() {
+        use crate::analytics::Shortcut;
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 21, 12, 0, 0)
+            .unwrap();
+        let clock = Instant::now();
+        let mut held = Analytics::this_computer();
+        held.apply_shortcut(Shortcut::Tab(Tab::Explore));
+        let older = held.begin_reads_on(at, "UTC", clock, 1);
+        assert!(older.reports[0].request.params().get("where").is_none());
+        assert!(!held.can_switch_usage());
+        held.apply_shortcut(Shortcut::Origin);
+        assert!(!held.unmanaged());
+        held.set_separates_usage(true);
+        held.apply_shortcut(Shortcut::Origin);
+        let outside = held.begin_reads_on(at, "UTC", clock, 1);
+        assert_eq!(outside.reports.len(), 1);
+        held.set_separates_usage(false);
+        assert!(held.unmanaged());
+        let lost = held.begin_reads_with_picker(at, "UTC", clock, 2, true);
+        assert!(lost.first_recorded.is_none() && lost.reports.is_empty());
+        assert_eq!(held.read_wait(clock), None);
+        assert!(!held.apply_report_at(
+            &outside.reports[0],
+            Err(Failure::Transport("old".into())),
+            1,
+            at,
+            "UTC"
+        ));
+        held.apply_shortcut(Shortcut::Origin);
+        assert_eq!(held.begin_reads_on(at, "UTC", clock, 2).reports.len(), 1);
+    }
+
+    #[test]
+    fn unmanaged_usage_and_its_calendar_never_inherit_a_cortexkit_answer() {
+        use crate::analytics::Shortcut;
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 21, 12, 0, 0)
+            .unwrap();
+        let clock = Instant::now();
+        let mut held = Analytics::this_computer();
+        held.set_separates_usage(true);
+        held.apply_shortcut(Shortcut::Tab(Tab::Explore));
+        held.request_first_recorded();
+        let managed = held.begin_reads_with_picker(at, "UTC", clock, 1, true);
+        let first = managed.first_recorded.unwrap();
+        let prior = &managed.reports[0];
+        assert_eq!(
+            prior.request.params()["where"]["origin"],
+            serde_json::json!(["cortexkit"])
+        );
+        held.apply_shortcut(Shortcut::Origin);
+        let outside = held.begin_reads_with_picker(at, "UTC", clock, 1, true);
+        let second = outside.first_recorded.unwrap();
+        let request = &outside.reports[0];
+        assert_eq!(
+            request.request.params()["where"]["origin"],
+            serde_json::json!(["unmanaged"])
+        );
+        assert_eq!(second.request.origin, Origin::Unmanaged);
+        assert!(
+            !held.apply_first_recorded_on(
+                &first,
+                first
+                    .request
+                    .decode(br#"{"result":{"first_recorded_ms":70}}"#),
+                1,
+                "UTC"
+            )
+        );
+        assert!(!held.apply_report_at(prior, Err(Failure::Transport("old".into())), 1, at, "UTC"));
+        assert!(
+            held.apply_first_recorded_on(
+                &second,
+                second
+                    .request
+                    .decode(br#"{"result":{"first_recorded_ms":35}}"#),
+                1,
+                "UTC"
+            )
+        );
+        assert_eq!(held.first_recorded_ms(), Some(35));
+        let refused = Failure::Refused {
+            code: "invalid_grouping".into(),
+            message: "unknown grouping dimension 'origin'".into(),
+            detail: None,
+        };
+        assert!(held.apply_report_at(request, Err(refused), 1, at, "UTC"));
+        assert!(
+            held.reports
+                .get(&request.key)
+                .unwrap()
+                .as_ref()
+                .unwrap_err()
+                .contains("Check for updates")
+        );
+        assert!(held.begin_reads_on(at, "UTC", clock, 1).reports.is_empty());
+        for ask in held.begin_reads_on(at, "UTC", clock + REREAD, 1).reports {
+            assert_eq!(
+                ask.request.params()["where"]["origin"],
+                serde_json::json!(["unmanaged"])
+            );
+        }
+        held.open(&target(Place::Column(Key::Unknown), Grouping::Runner, &Key::Unknown).unwrap());
+        assert!(held.unmanaged());
+        let key = held.explore_key();
+        let params = super::request(&key, at, "UTC").params();
+        assert_eq!(
+            params["where"],
+            serde_json::json!({"origin":["unmanaged"],"runner":[null]})
+        );
+        held.apply_shortcut(Shortcut::Tab(Tab::Overview));
+        assert_eq!(held.first_recorded_ms(), None);
+        assert!(
+            held.wanted()
+                .iter()
+                .all(|key| key.origin == Some(Origin::CortexKit))
+        );
+    }
+
+    #[test]
+    fn report_dates_are_kept_separately_for_each_usage_filter_and_computer_choice() {
+        use crate::analytics::Shortcut;
+        let mut held = Analytics::this_computer();
+        held.set_separates_usage(true);
+        held.apply_shortcut(Shortcut::Tab(Tab::Explore));
+        held.note_report_floor(Computers::This, Some(70), false);
+        held.apply_shortcut(Shortcut::Origin);
+        assert_eq!(held.first_recorded_ms(), None);
+        held.note_report_floor(Computers::This, Some(35), false);
+        assert_eq!(held.first_recorded_ms(), Some(35));
+        held.set_computers(Computers::All);
+        assert_eq!(held.first_recorded_ms(), None);
+        held.set_computers(Computers::This);
+        assert_eq!(held.first_recorded_ms(), Some(35));
+        held.apply_shortcut(Shortcut::Origin);
+        assert_eq!(held.first_recorded_ms(), Some(70));
+    }
 
     #[test]
     fn late_local_report_after_reattachment_is_not_applied() {
@@ -3157,6 +3339,7 @@ mod tests {
                             span,
                             previous,
                             groups: groups.clone(),
+                            origin: Some(Origin::CortexKit),
                             filters: vec![(Grouping::Alfonso, Some("agent_1".into()))],
                             row_use,
                         };
@@ -3169,6 +3352,7 @@ mod tests {
                         };
                         let shift = if previous { days * day } else { 0 };
                         let mut old = Request::new(old_grain, "UTC")
+                            .origin(Origin::CortexKit)
                             .range(Range {
                                 from_ms: midnight - (days - 1) * day - shift,
                                 to_ms: end - shift,
@@ -3202,6 +3386,7 @@ mod tests {
             span: Span::Today,
             previous: false,
             groups: vec![Grouping::Model],
+            origin: Some(Origin::CortexKit),
             filters: vec![],
             row_use: RowUse::Buckets,
         };
@@ -3234,6 +3419,7 @@ mod tests {
             groups: vec![Grouping::Workload],
             previous: true,
             row_use: RowUse::Buckets,
+            origin: Some(Origin::CortexKit),
             filters: vec![
                 (Grouping::Alfonso, Some("agent_1".into())),
                 (Grouping::Model, None),
@@ -3242,7 +3428,7 @@ mod tests {
         let params = request(&key, at, "UTC").params();
         assert_eq!(
             params["where"],
-            json!({"alfonso": ["agent_1"], "model": [null]})
+            json!({"alfonso": ["agent_1"], "model": [null], "origin":["cortexkit"]})
         );
         assert_eq!(params["grain"], json!("day"));
         let line = ReportKey {
@@ -3262,6 +3448,7 @@ mod tests {
                 span,
                 groups: vec![Grouping::Model],
                 previous: false,
+                origin: Some(Origin::CortexKit),
                 filters: vec![],
                 row_use: RowUse::Buckets,
             };
@@ -3562,6 +3749,7 @@ mod tests {
             span: Span::Week,
             groups: Vec::new(),
             previous: true,
+            origin: Some(Origin::CortexKit),
             filters: Vec::new(),
             row_use: RowUse::Buckets,
         };
@@ -3596,6 +3784,7 @@ mod tests {
                 span,
                 groups: vec![Grouping::Model, Grouping::Alfonso],
                 previous: false,
+                origin: Some(Origin::CortexKit),
                 filters: vec![],
                 row_use: RowUse::Totals,
             };
@@ -3632,6 +3821,7 @@ mod tests {
             span: Span::Today,
             groups: vec![Grouping::Model],
             previous: false,
+            origin: Some(Origin::CortexKit),
             filters: vec![],
             row_use: RowUse::Buckets,
         };

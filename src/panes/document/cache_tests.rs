@@ -25,6 +25,9 @@ use crate::{
 const FIRST: &str = "art_00000000";
 const SECOND: &str = "art_00000001";
 const REVISED: &str = "art_revised_first";
+const SCRIPT: &str = "art_00000008";
+const JAVASCRIPT: &[u8] =
+    b"const STATE_KEY = 'mail';\nfunction titleFor(address) { return address; }\n";
 
 #[derive(Default)]
 pub(super) struct Calls(Vec<(String, Op)>);
@@ -33,6 +36,11 @@ impl Calls {
     pub(super) fn read(&mut self, address: &Address) -> Result<ReadContent, String> {
         let id = address.artifact_id();
         let (index, bytes, digest) = match id {
+            SCRIPT => (
+                0,
+                JAVASCRIPT,
+                "804b74c1f9b10a518ca6b3a14adba4001a232d46d11a7ca82ddce31ffa7387f1",
+            ),
             FIRST => (
                 0,
                 &b"# First file\n"[..],
@@ -50,12 +58,17 @@ impl Calls {
             ),
             _ => panic!("unexpected attachment read: {address:?}"),
         };
+        let mime = if id == SCRIPT {
+            "text/javascript"
+        } else {
+            "text/markdown"
+        };
         let mut read = pin!(artifacts::read_content_with(address, |op, params| {
             assert_eq!(params["index"], index);
             assert_eq!(params["requestID"], "ask_504c414e");
             let reply = match op {
                 Op::CoreArtifactStat => serde_json::to_vec(&json!({"result": {
-                    "size": bytes.len(), "mime": "text/markdown", "sealed": true,
+                    "size": bytes.len(), "mime": mime, "sealed": true,
                     "sha256": digest, "artifactId": id
                 }}))
                 .unwrap(),
@@ -95,6 +108,50 @@ fn wait_for(rt: &mut Runtime<App>, words: &str) {
 
 fn calls(rt: &Runtime<App>) -> &[(String, Op)] {
     &rt.state.documents.artifact_calls.as_ref().unwrap().0
+}
+
+#[test]
+fn a_link_to_an_attachment_has_its_name_and_colours_on_the_first_frame() {
+    use super::{Body, Document};
+    let mut rt = window_of((1250., 850.));
+    rt.update(|s, tx| {
+        s.documents.artifact_calls = Some(Calls::default());
+        super::open(
+            s,
+            Document::Attachment {
+                ask: "ask_504c414e".into(),
+                index: 0,
+                artifact: SCRIPT.into(),
+                title: "flow.js".into(),
+                mime: None,
+                source_path: Some("/work/example/flow.js".into()),
+            },
+            Some(tx),
+        );
+    });
+    crate::screen_tests::settle(&mut rt, 5);
+    assert_eq!(calls(&rt).len(), 2);
+    rt.update(|s, tx| {
+        s.model.asks.clear();
+        super::open(s, Document::Artifact { id: SCRIPT.into() }, Some(tx));
+        let view = super::active(s, crate::state::FIRST).unwrap();
+        assert_eq!(view.title, "flow.js");
+        assert_eq!(view.mime.as_deref(), Some("text/javascript"));
+        assert_eq!(view.stored_path.as_deref(), Some("/work/example/flow.js"));
+        assert!(!view.needs_description);
+    });
+    rt.frame(0.);
+    let view = super::active(&rt.state, crate::state::FIRST).unwrap();
+    let Body::Source { syntax, lines, .. } = &view.body else {
+        panic!("expected source")
+    };
+    let spans = syntax.get().unwrap().spans(
+        &crate::palette::syntax_theme(&rt.state.kit),
+        0,
+        lines[0].len(),
+    );
+    assert!(spans.iter().any(|span| span.color.is_some()));
+    assert_eq!(calls(&rt).len(), 2);
 }
 
 #[test]

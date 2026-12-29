@@ -23,7 +23,6 @@ const PLAYED: [&str; 9] = [
     "opencode2",
     "pi",
 ];
-pub(in crate::screen_tests) const VIEWPORT: &str = "chat-2";
 /// Messages that stand above the recorded ones, so that there is something to
 /// scroll back to and something to push.
 const EARLIER: usize = 30;
@@ -216,7 +215,9 @@ impl Played {
         settle(&mut own.rt, 6);
         // The control over the chat names the level it is drawn at.
         let elements = own.rt.elements();
-        let named = |one: &rune::ElementInfo| one.text.as_deref() == Some(level.name());
+        let named = |one: &rune::ElementInfo| {
+            one.text.as_deref() == Some(level.name(sentences::Language::English).as_str())
+        };
         assert!(elements.iter().any(named), "the pane is at {level:?}");
         own
     }
@@ -382,6 +383,46 @@ fn a_played_chat_keeps_its_order_and_is_found_as_it_was_left_scrolled_up() {
     every(|name, level| play_list(Played::new, name, level, true));
 }
 
+/// The chat of another Fonso stands at its newest message as soon as its watch
+/// answered: what it missed out of sight doesn't run past the person first.
+#[test]
+fn what_a_chat_missed_out_of_sight_lands_whole_when_it_is_opened_again() {
+    for level in Level::ALL {
+        let (opened, notices) = recorded("anthropic");
+        let mut played = Played::new(&opened, level);
+        let (seen, missed) = notices.split_at(2);
+        for notice in seen {
+            played.hears(notice);
+        }
+        played.rests();
+        let left = played.in_sight();
+        played.leaves();
+        settle(&mut played.rt, 3);
+        let chat = played.chat.clone();
+        played.rt.state.data.hold_kept_chat(&chat, true);
+        played.returns();
+        settle(&mut played.rt, 3);
+        for notice in missed {
+            played.hears(notice);
+        }
+        played.rt.state.data.hold_kept_chat(&chat, false);
+        tick(&mut played.rt);
+        let landed = played.in_sight();
+        // It missed thinking, a note between two calls and a housekeeping
+        // call, which the two lower levels don't show.
+        let shows = matches!(level, Level::Work | Level::Everything);
+        assert_eq!(landed != left, shows, "{level:?}: {landed:?}");
+        for _ in 0..40 {
+            tick(&mut played.rt);
+            same_place(
+                &landed,
+                &played.in_sight(),
+                &format!("{level:?}: it still moves"),
+            );
+        }
+    }
+}
+
 /// What was drawn of a chat goes when nobody has shown it for a while. Its rows
 /// are made anew then, and stand as they were left.
 #[test]
@@ -396,7 +437,7 @@ fn a_chat_that_was_out_of_sight_for_long_is_found_as_it_was_left() {
         if up {
             played
                 .rt
-                .update(|_, tx| tx.scroll_by(VIEWPORT.to_owned(), 0., -260.));
+                .update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., -260.));
             settle(&mut played.rt, 6);
         }
         let left = played.in_sight();

@@ -253,7 +253,7 @@ fn arrows_wrap_and_reveal_rows_but_hovering_a_clipped_row_does_not_scroll() {
     let last = highlighted(&rt).expect("Up from the first shows the last row");
     assert_eq!(
         last.label.as_deref(),
-        Some("Import from Magic Context 0.49\u{2026}")
+        Some(crate::rail::by_command::SHOW_SESSIONS)
     );
     assert!((last.rect[3] - last.visible[3]).abs() < 0.5);
     press(&mut rt, Key::Down);
@@ -359,6 +359,35 @@ fn a_new_room_is_found_once_the_rooms_were_read() {
     ));
 }
 
+#[test]
+fn the_speech_model_command_opens_the_same_dialog_by_keyboard() {
+    let mut rt = window();
+    for query in [
+        "dictation",
+        "voice",
+        "microphone",
+        "transcribe",
+        "Parakeet",
+        "Qwen",
+    ] {
+        press(&mut rt, Key::Command('k'));
+        type_text(&mut rt, query);
+        assert!(
+            words(&rows(&rt)).contains(&alfonso_core::panes::speech_model::TITLE),
+            "{query}"
+        );
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Escape);
+    }
+    press(&mut rt, Key::Command('k'));
+    type_text(&mut rt, "speech model on this computer");
+    press(&mut rt, Key::Enter);
+    assert!(matches!(
+        rt.state.windows.first().dialog.as_ref(),
+        Some(Dialog::SpeechModel(_))
+    ));
+}
+
 /// The command list has the import before any scan of the old store and after a
 /// scan that found nothing, and no longer once every chat found was imported.
 #[test]
@@ -429,7 +458,7 @@ fn the_approvals_command_opens_the_panel_instead_of_listing_individual_cards() {
     assert!(words(&rows(&rt)).is_empty());
     press(&mut rt, Key::Escape);
     type_text(&mut rt, "Approvals");
-    assert_eq!(words(&rows(&rt)), ["Approvals"]);
+    assert_eq!(words(&rows(&rt)), ["Approvals", "Go to Permissions"]);
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.view_of(crate::state::FIRST).title(), "Settings");
     assert!(rt.state.windows.first().dialog.is_none());
@@ -603,13 +632,17 @@ fn the_approvals_command_leaves_an_open_search_with_the_last_approval() {
         .collect();
     press(&mut rt, Key::Command('k'));
     type_text(&mut rt, "Approvals");
-    assert_eq!(words(&rows(&rt)), ["Approvals"]);
+    assert_eq!(words(&rows(&rt)), ["Approvals", "Go to Permissions"]);
     rt.update(|s, _| s.model.asks.retain(|ask| ask.kind == AskKind::Ask));
     rt.frame(0.);
-    assert!(words(&rows(&rt)).is_empty(), "no approvals remain to open");
+    assert_eq!(
+        words(&rows(&rt)),
+        ["Go to Permissions"],
+        "no approvals remain to open"
+    );
     rt.update(|s, _| s.model.asks.extend(approvals));
     rt.frame(0.);
-    assert_eq!(words(&rows(&rt)), ["Approvals"]);
+    assert_eq!(words(&rows(&rt)), ["Approvals", "Go to Permissions"]);
 }
 
 /// The sample split over two workspaces, with Birch Lab's two Alfonsos last
@@ -1070,11 +1103,11 @@ fn the_collapsed_rail_and_the_kit_frames_rail_draw_the_same_order_for_each_sort(
 
 /// The modules' Settings commands follow the Remote Builds answer: without
 /// one there is none for Remote Builds, nor for Prefrontal, whose only
-/// settings are the group the answer hides, while a module with no settings
-/// at all is offered as before. A list already open gains and loses them
-/// with the answer, keeping its pick on the row it was on, and an update
-/// that changes none of its rows leaves the list as it was. A list opened
-/// afterwards follows the answer too.
+/// settings are the group the answer hides. A module with no settings at all
+/// has no page in Settings, so it has no command whatever the answer. A list
+/// already open gains and loses them with the answer, keeping its pick on the
+/// row it was on, and an update that changes none of its rows leaves the list
+/// as it was. A list opened afterwards follows the answer too.
 #[test]
 fn the_remote_builds_settings_command_follows_the_answer_while_the_list_is_open() {
     use crate::source::settings_reads::remote_builds_offline as offline;
@@ -1144,10 +1177,11 @@ fn the_remote_builds_settings_command_follows_the_answer_while_the_list_is_open(
     };
     let module = |id: &str| Page::Module(id.into());
     let hidden = [module("motor"), module("prefrontal")];
-    let offered = [module("aft"), module("quiet")];
+    let offered = [module("aft")];
     let follows = |rt: &Runtime<App>, shown: bool| {
         let pages = pages(rt);
-        offered.iter().all(|page| pages.contains(page))
+        !pages.contains(&module("quiet"))
+            && offered.iter().all(|page| pages.contains(page))
             && hidden.iter().all(|page| pages.contains(page) == shown)
     };
     rt.update(|s, _| open(s, crate::state::FIRST));
@@ -1275,13 +1309,13 @@ fn settings_own_pages_are_found_by_their_names_and_the_safety_level_by_its_level
         .map(|row| row.label.as_str())
         .collect();
     let first = "Appearance & input";
-    assert_eq!(own, [first, "Safety level", "Setup", "Licenses"]);
+    assert_eq!(own, [first, "Safety level", "Setup", "About"]);
     for (typed, found) in [
         ("safety", "Safety level"),
         ("careful", "Safety level"),
         ("locked", "Safety level"),
-        ("licenses", "Licenses"),
-        ("open source", "Licenses"),
+        ("licenses", "About"),
+        ("open source", "About"),
         ("repair", "Setup"),
         ("appearance", first),
         ("theme", first),
@@ -1301,5 +1335,41 @@ fn settings_own_pages_are_found_by_their_names_and_the_safety_level_by_its_level
             labels.iter().any(|label| label == found),
             "{typed}: {labels:?}"
         );
+    }
+}
+
+#[test]
+fn about_is_found_in_the_command_list_by_everyday_words() {
+    let rt = window();
+    let finds = |s: &App, typed: &str| {
+        let sections = vec![Section::new("App", settings_choices(s))];
+        let mut list = Opened::with_choices(COMMANDS, "", sections, Vec::new());
+        list.settings_inputs = Some(settings_inputs(s));
+        list.edit.text = typed.into();
+        list.refresh();
+        list.lines.iter().find_map(|line| match &line.content {
+            Content::Option { row, .. }
+                if matches!(row.action, Pending::Settings(Page::Licenses, _)) =>
+            {
+                Some(row.label.clone())
+            }
+            _ => None,
+        })
+    };
+    for word in [
+        "about",
+        "version",
+        "support",
+        "help",
+        "contact",
+        "bug",
+        "problem",
+        "privacy",
+        "terms",
+        "legal",
+        "licenses",
+        "open source",
+    ] {
+        assert_eq!(finds(&rt.state, word).as_deref(), Some("About"), "{word}");
     }
 }

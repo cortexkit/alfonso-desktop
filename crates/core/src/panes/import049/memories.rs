@@ -141,10 +141,9 @@ pub fn row(group: &Group, picks: &Picks) -> Option<Row> {
     let tick = group.tick(picks)?;
     let into = group.going.as_ref().and_then(|going| going.into.as_ref());
     let counts = group.memories?.counts;
-    let going = into.zip(counts).map(|((_, name), counts)| {
-        let many = counts::row_words(counts).replace(", ", " and ");
-        format!("Its {many} go into {name}, too.")
-    });
+    let going = into
+        .zip(counts)
+        .map(|((_, name), counts)| counts::going_into(counts, name));
     let sub = match tick {
         Tick::Waits if group.chats.is_empty() => places::MEMORIES_FIRST.into(),
         Tick::Waits => places::FIRST.into(),

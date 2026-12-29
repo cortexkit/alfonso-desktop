@@ -1,4 +1,4 @@
-//! The local add, pinned by `fixtures/connections-local-mcp-v1.4`: the
+//! The local add, pinned by `fixtures/connections-local-mcp-v1.6`: the
 //! overview's program not added yet, the add's exact request, its answers
 //! and refusals, and what one opening in local mode lets a press approve.
 
@@ -13,7 +13,7 @@ use crate::panes::connections::tools::shared::Stamp;
 use crate::wire::connections::add_mcp::{Invalid, Outcome, adopt_reply};
 use crate::wire::connections::decode_overview;
 
-const OVERVIEW: &[u8] = fixture_bytes!("connections-local-mcp-v1.4/overview.json");
+const OVERVIEW: &[u8] = fixture_bytes!("connections-local-mcp-v1.6/overview.json");
 const NOTES_DIGEST: &str = "90f4d7a90083e5d92f805b22b3450173e39c7a0816afd34445f3b00330559798";
 const OTHER_DIGEST: &str = "7b62416d792bd53e468c7c678b51c238d54a092dc9c1c047ca3944d725396b6b";
 
@@ -22,12 +22,12 @@ fn sample(bytes: &[u8]) -> Value {
 }
 
 fn adopts() -> Value {
-    sample(fixture_bytes!("connections-local-mcp-v1.4/adopt.json"))
+    sample(fixture_bytes!("connections-local-mcp-v1.6/adopt.json"))
 }
 
 fn refusals() -> Value {
     sample(fixture_bytes!(
-        "connections-local-mcp-v1.4/adopt-refusals.json"
+        "connections-local-mcp-v1.6/adopt-refusals.json"
     ))
 }
 

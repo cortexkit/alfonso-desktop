@@ -7,6 +7,9 @@ pub(super) enum RowRefusal {
     /// The access was saved, but not that the Alfonso may make changes, which
     /// was asked for.
     OnlyReading,
+    /// It was turned on, and its choices answered for another version than
+    /// the list's, so none could be shown.
+    Outdated,
 }
 
 /// Whether the reason describes something about the first ability alone,
@@ -16,7 +19,7 @@ fn specific(reason: &Refusal) -> bool {
         reason,
         Refusal::Changed
             | Refusal::SetupNeeded
-            | Refusal::SourceMissing
+            | Refusal::SourceMissing { .. }
             | Refusal::SetupDeclined
             | Refusal::NothingToPick
             | Refusal::NotInstalled

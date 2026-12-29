@@ -175,9 +175,18 @@ pub fn build_again(kept: &mut Kept, sources: &Sources<'_>, now: i64) -> Model {
         model
             .timeline
             .insert(agent.clone(), details.timeline.clone());
-        model
-            .closed_asks
-            .insert(agent.clone(), all.closed_asks(agent));
+        let mut closed = all.closed_asks(agent);
+        closed.retain(|row| {
+            !model.asks.iter().any(|ask| {
+                ask.agent == *agent
+                    && ask.id == row.id
+                    && (ask.reopening.previous.is_some() || ask.kept.is_some())
+                    && row.revision.is_none_or(|revision| {
+                        ask.reopening.revision.is_some_and(|open| open > revision)
+                    })
+            })
+        });
+        model.closed_asks.insert(agent.clone(), closed);
     }
     model
 }
@@ -205,11 +214,14 @@ pub fn board_change(row: Option<&Residence>) -> i64 {
 /// idle alone doesn't count, so a working Alfonso's details aren't read again
 /// each time it turns.
 pub fn details_change(row: Option<&Residence>) -> i64 {
-    change_of(&(
-        board_change(row),
-        row.and_then(|r| r.work),
-        row.and_then(|r| r.latest_activity_ms),
-    ))
+    change_of(&(work_change(row), row.and_then(|r| r.latest_activity_ms)))
+}
+
+/// The part of [`details_change`] that is read at once: the board and the
+/// delegated work. Activity alone changes with every step of a working
+/// Alfonso, so it is read less often.
+pub fn work_change(row: Option<&Residence>) -> i64 {
+    change_of(&(board_change(row), row.and_then(|r| r.work)))
 }
 
 /// `value` as a number that differs when it does.
@@ -394,6 +406,7 @@ fn approval(
             why: None,
             scope: None,
             attachments: Vec::new(),
+            reviews: Vec::new(),
             answer_photos: false,
             answer: None,
             answer_artifact_ids: Vec::new(),
@@ -403,18 +416,35 @@ fn approval(
             form: None,
             thread: Vec::new(),
             facts: Vec::new(),
+            recipient: None,
             author_texts: Vec::new(),
             laid_out: Default::default(),
             secret: None,
             vault: None,
             hire: None,
             kept: None,
+            reopening: Default::default(),
         };
     }
     let is_access = card.kind == access::KIND;
     // A fleet card's two actions read as their option's id and effect say,
     // never as the card labels them.
     let shown = |choice: &crate::wire::consent::Choice| {
+        // The labels of the buttons and the default answer must agree.
+        // A project can keep the approved values without changing its file.
+        if choice.id == "decline"
+            && choice.effect == "decline"
+            && let Some(plan) = &card.plan
+        {
+            return if plan.answer_note.is_some() {
+                "Keep the approved ones"
+            } else if plan.restores_file {
+                "Undo the change"
+            } else {
+                "Don’t use the new settings"
+            }
+            .to_owned();
+        }
         card.fleet
             .as_ref()
             .and_then(|_| crate::fleet_secret_card::word(choice))
@@ -463,6 +493,7 @@ fn approval(
         id: card.id.clone(),
         agent,
         kind: AskKind::Approval,
+        recipient: None,
         at: card.created_at,
         expires,
         approval: approval(card.target.clone()),
@@ -478,6 +509,7 @@ fn approval(
         why: None,
         scope: None,
         attachments: Vec::new(),
+        reviews: Vec::new(),
         answer_photos: false,
         answer: None,
         answer_artifact_ids: Vec::new(),
@@ -520,6 +552,7 @@ fn approval(
         hire: None,
         // Approval cards come from cingulate; only a question is kept.
         kept: None,
+        reopening: Default::default(),
     }
 }
 
@@ -728,6 +761,9 @@ mod tests {
             board_change(Some(&before)),
             board_change(Some(&row(1, 200)))
         );
+        // Only the board and the work are read at once.
+        assert_eq!(work_change(Some(&before)), work_change(Some(&row(1, 200))));
+        assert_ne!(work_change(Some(&before)), work_change(Some(&after)));
     }
     use crate::wire::fleet::{Owner, Owners};
     use crate::wire::steps::{Bar, Health, Session, Step, Summary};

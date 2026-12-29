@@ -380,6 +380,11 @@ pub(crate) fn observe_offers(s: &mut App) -> bool {
                 .into_iter()
                 .map(|origin| origin.pair.fingerprint),
         );
+        if let Some(worker) = crate::dialog::work::opened(s, window)
+            && let ShownSource::Paired(holder) = s.data.shown_source(&worker.agent)
+        {
+            needed.insert(holder.fingerprint);
+        }
     }
     needed.extend(Shown::peek(&s.data.project_computers).offers().cloned());
     // A paired computer's permissions are read and revoked only through
@@ -390,6 +395,9 @@ pub(crate) fn observe_offers(s: &mut App) -> bool {
     needed.extend(crate::source::quick_sessions::readiness::offers_needed(
         &s.data,
     ));
+    // A login that a paired computer keeps is changed from Sign-ins & keys
+    // here only while that computer shares the changes.
+    needed.extend(crate::panes::sign_ins::offers_needed(s));
     match s.live.as_ref() {
         Some(live) => live.observe_offers(&mut s.data, &needed),
         None => false,

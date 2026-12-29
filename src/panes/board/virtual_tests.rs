@@ -39,6 +39,7 @@ fn long_board(size: (f32, f32)) -> Runtime<App> {
                 status: "Work in progress".into(),
                 items: (0..ITEM_COUNT)
                     .map(|j| Item {
+                        id: Some(format!("item-{j}")),
                         text: item_title(i, j),
                         state: if j == 0 {
                             ItemState::Done
@@ -63,6 +64,46 @@ fn long_board(size: (f32, f32)) -> Runtime<App> {
 
 fn board() -> Runtime<App> {
     long_board((1728., 1080.))
+}
+
+#[test]
+fn a_note_opens_on_demand_and_stays_with_its_item_when_the_board_changes() {
+    let mut rt = board();
+    let agent = fixture_id(&rt);
+    let first = format!("board-note-{PANE}-{agent}-lane-00-item-1");
+    let second = format!("board-note-{PANE}-{agent}-lane-00-item-2");
+    let mut lanes = rt.state.agent_model(&agent).lanes().unwrap();
+    lanes[0].items[1].follow_up = Some("First note".into());
+    lanes[0].items[2].follow_up = Some("Second note".into());
+    let initial = (agent.clone(), lanes.clone());
+    rt.update(move |s, _| {
+        s.model.boards.insert(initial.0, initial.1.into());
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "First note").is_none());
+    assert!(!rt.accessibility_json().to_string().contains("Second note"));
+    let at = rect_of(&rt, &first).unwrap();
+    crate::screen_tests::click(&mut rt, at);
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "First note").is_some());
+    assert!(top_of(&rt, "Second note").is_none());
+    lanes[0].items.swap(1, 2);
+    rt.update(move |s, _| {
+        s.model.boards.insert(agent, lanes.into());
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "First note").is_some());
+    assert!(top_of(&rt, "Second note").is_none());
+    rt.update(move |_, tx| tx.focus(second, false));
+    settle(&mut rt, 2);
+    press(&mut rt, Key::Enter);
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Second note").is_some());
+    assert!(top_of(&rt, "First note").is_none());
+    press(&mut rt, Key::Enter);
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Second note").is_none());
+    assert!(top_of(&rt, &item_title(0, 2)).is_some());
 }
 
 fn title_key(i: usize) -> String {

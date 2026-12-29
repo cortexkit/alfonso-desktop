@@ -2,14 +2,17 @@ use std::path::PathBuf;
 
 use alfonso_core::gate::PickToken;
 use alfonso_core::sign_ins::recovery::{self as create, Ids, Intent};
-use alfonso_core::wire::recovery::{self as wire, Failure, passkey as passkey_wire, password};
+use alfonso_core::wire::recovery::{
+    self as wire, Failure, Prepared, passkey as passkey_wire, password,
+};
 use rune::FileDialogOptions;
 
 use super::{
     App, FileBytes, WindowId, key_words, opened, opened_mut, passkey, passkey_offered,
     passkey_words, rules, words,
 };
-use super::{CONTINUE, FIRST, MAKE, RESTART, SAVE, Scope, Step, Tx, Way};
+use super::{CONTINUE, FIRST, Flow, MAKE, RESTART, SAVE, Scope, Step, Tx, Way};
+use crate::dialog::recovery_one_key::{self, Asked};
 use crate::panes::sign_ins::recovery::{self as page, Answer, Call, Purpose};
 
 /// A reply can advance only the try that asked for it.
@@ -98,6 +101,13 @@ pub(super) fn continue_pressed(s: &mut App, tx: &mut Tx) {
     if !super::super::recovery_key::allowed(s, CONTINUE, operation, tx) {
         return;
     }
+    ask_for_a_key(s, window, tx);
+    tx.instant();
+}
+
+/// Has the vault prepare a key for the way picked in `window`'s dialog, which
+/// the input gate let through.
+fn ask_for_a_key(s: &mut App, window: WindowId, tx: &mut Tx) {
     let attempt = page::next_attempt(s);
     let Some(opened) = opened_mut(s, window) else {
         return;
@@ -114,7 +124,38 @@ pub(super) fn continue_pressed(s: &mut App, tx: &mut Tx) {
         Purpose::Choice(window, attempt, Reply::Prepare),
         tx,
     );
-    tx.instant();
+}
+
+/// Opens the dialog over `window` while the vault prepares a second key, to be
+/// kept by `way`. The person's press for it has passed the input gate.
+pub(in crate::dialog) fn prepare(s: &mut App, window: WindowId, way: Way, tx: &mut Tx) {
+    open_for(s, window, way);
+    ask_for_a_key(s, window, tx);
+}
+
+/// Opens the dialog over `window` and goes on with `prepared`, the key the
+/// vault made before the person chose to make a second one, to be kept by
+/// `way`. For a passkey file this sends the next part of Continue's chain, so
+/// that press has passed the input gate.
+pub(in crate::dialog) fn resume(
+    s: &mut App,
+    window: WindowId,
+    way: Way,
+    prepared: Prepared,
+    tx: &mut Tx,
+) {
+    open_for(s, window, way);
+    let attempt = page::next_attempt(s);
+    if let Some(opened) = opened_mut(s, window) {
+        opened.attempt = attempt;
+    }
+    go_on(s, window, attempt, prepared, tx);
+}
+
+fn open_for(s: &mut App, window: WindowId, way: Way) {
+    let mut flow = Flow::create(passkey_offered(s));
+    flow.way = way;
+    super::open(s, window, flow);
 }
 
 /// Continue on the choice of file for a copy of a kept key: the password
@@ -521,6 +562,24 @@ fn after_prepare(
         opened.abandon(Some(words::EXPIRED));
         return;
     }
+    let way = opened.flow.way;
+    if let Some(target) = recovery_one_key::offered(s, Some(&prepared)) {
+        let asked = Asked::Prepared {
+            intent: Intent::Create,
+            way: Some(way),
+            key: Some(prepared),
+        };
+        recovery_one_key::open(s, window, target, asked);
+        return;
+    }
+    go_on(s, window, attempt, prepared, tx);
+}
+
+/// On from the choice with the key the vault prepared, by the way picked.
+fn go_on(s: &mut App, window: WindowId, attempt: u64, prepared: Prepared, tx: &mut Tx) {
+    let Some(opened) = opened_mut(s, window) else {
+        return;
+    };
     let ids = Ids::of(&prepared);
     let way = opened.flow.way;
     if way == Way::Paper {

@@ -36,11 +36,15 @@ const NOTICE_INSET: f32 = 42.;
 
 mod actions;
 mod approvals;
+#[cfg(test)]
+pub(crate) use approvals::review_key;
 pub(crate) mod approvals_scenes;
 pub(crate) use approvals_scenes::SCENES as APPROVAL_SCENES;
 pub(crate) mod desktop;
 mod device_access;
 mod hub;
+pub(crate) mod hub_move;
+pub(crate) mod identity;
 mod introductions;
 mod list;
 pub(crate) mod local_network;
@@ -70,8 +74,8 @@ pub(crate) use rename::scenes::SCENES as RENAME_SCENES;
 pub(crate) use scenes::{Preview, Storyboard, preview, storyboard, unpaired_scene};
 pub(crate) use unpair::scenes::SCENES as UNPAIR_SCENES;
 
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 
 /// What the Computers panes share in every window: an Add under way, its
 /// match code's second press, and what the poll follows. Each pane's own
@@ -98,6 +102,8 @@ pub struct State {
     pub(crate) one_step: one_step::State,
     /// The computers paired from this app whose rows go on to what follows.
     pub(crate) onward: rules::onward::Ways,
+    pub(crate) resume_sight: rules::main_computer::ResumeSight,
+    resume_pairing_seen: u64,
     /// A pairing with another computer that takes this app along.
     pub(crate) together: crate::source::computer_pairing::together::Held,
     /// The field that renames this computer, and where it is open.
@@ -115,6 +121,7 @@ pub struct State {
 struct Pick {
     id: Option<String>,
     open: Option<String>,
+    pair_again: Option<String>,
     approval_buttons: std::cell::RefCell<approvals::Buttons>,
     show_removed: bool,
     armed: Option<(String, f64)>,
@@ -273,6 +280,18 @@ pub(crate) fn hints(s: &InWindow, pane: u64) -> alfonso_core::pane_keys::Hints {
     }
 }
 
+pub(crate) fn add_save_hint(
+    s: &InWindow,
+    pane: u64,
+    keys: &mut Vec<alfonso_core::pane_keys::Hint>,
+) {
+    if device_access::offers_save(s, pane)
+        && let Some(switch) = keys.iter().position(|(key, _)| *key == "Space")
+    {
+        keys.insert(switch + 1, alfonso_core::pane_keys::COMPUTERS_SAVE);
+    }
+}
+
 /// Navigate to this computer's own row, where its approvals are set up.
 pub(crate) fn open_here(s: &mut App, tx: &mut Tx) {
     open_on(s, rules::LOCAL_ROW, tx);
@@ -295,6 +314,54 @@ pub(crate) fn open_on(s: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(format!("computers-{pane}"), list::row_key(pane, id));
 }
 
+/// Open the existing pairing controls without pressing any of them.
+pub(crate) fn open_pair_again(s: &mut App, id: &str, tx: &mut Tx) {
+    if !s.panes.computers.account.pairings_ended.contains(id) {
+        return;
+    }
+    open_on(s, id, tx);
+    let which = s.windows.id_of(tx.window_key());
+    if let Some((pane, _)) = s
+        .shown_panes(which)
+        .into_iter()
+        .find(|(_, kind)| *kind == Component::Computers)
+    {
+        s.windows
+            .get_mut(which)
+            .panes
+            .computers
+            .panes
+            .entry(pane)
+            .or_default()
+            .pair_again = Some(id.to_owned());
+    }
+}
+
+/// The place's pane, after a press on another page went to the place.
+fn go_to_place(s: &mut App, tx: &mut Tx) -> Option<u64> {
+    s.press_view(crate::views::COMPUTERS_PLACE, tx);
+    s.shown_panes(tx.window_key())
+        .into_iter()
+        .find_map(|(pane, kind)| (kind == Component::Computers).then_some(pane))
+}
+
+/// Shows the place with the keyboard on its list.
+pub(crate) fn open_list(s: &mut App, tx: &mut Tx) {
+    if let Some(pane) = go_to_place(s, tx) {
+        crate::ui::focus_when_shown(tx, pane_key(pane));
+    }
+}
+
+/// Shows the place with its account area in sight and the button that joins
+/// the account under the keyboard. The person presses that one themselves.
+pub(crate) fn open_account(s: &mut App, tx: &mut Tx) {
+    if let Some(pane) = go_to_place(s, tx) {
+        let join = format!("computers-{pane}-desktop-join");
+        tx.scroll_into_view_in(format!("computers-{pane}"), join.clone());
+        crate::ui::focus_when_shown(tx, join);
+    }
+}
+
 fn open_row(s: &mut App, which: impl Which, pane: u64, id: &str) {
     let which = s.windows.id_of(which);
     let own = &mut s.windows.get_mut(which).panes.computers;
@@ -314,7 +381,22 @@ fn disclose(s: &mut App, which: impl Which, pane: u64, id: &str, action: Disclos
     };
     if next != was {
         let next = next.map(str::to_owned);
+        let pair_again = next
+            .clone()
+            .filter(|id| s.panes.computers.account.pairings_ended.contains(id));
+        let window = s.windows.id_of(which);
         put_away(s, which, pane, next);
+        if let Some(id) = pair_again
+            && let Some(pick) = s
+                .windows
+                .get_mut(window)
+                .panes
+                .computers
+                .panes
+                .get_mut(&pane)
+        {
+            pick.pair_again = Some(id);
+        }
     }
 }
 
@@ -360,6 +442,7 @@ fn put_away(s: &mut App, which: impl Which, pane: u64, next: Option<String>) {
     let own = &mut s.windows.get_mut(which).panes.computers;
     let pick = own.panes.entry(pane).or_default();
     pick.open = next;
+    pick.pair_again = None;
     pick.armed = None;
     pick.unpair = None;
     pick.access = Default::default();
@@ -403,15 +486,14 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let pick = s.window().panes.computers.panes.get(&pane);
     let removed = pick.is_some_and(|pick| pick.show_removed);
     let shown = rules::shown(held, removed);
+    let width = if s.panes.computers.storyboard == Some(Storyboard::Narrow) {
+        520.
+    } else {
+        rules::COLUMN
+    };
     let mut content = col()
         .w_full()
-        .max_w(
-            if s.panes.computers.storyboard == Some(Storyboard::Narrow) {
-                520.
-            } else {
-                rules::COLUMN
-            },
-        )
+        .max_w(width)
         .min_w(0.)
         .px(GUTTER)
         .pb(END)
@@ -427,23 +509,13 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .children(introductions::lines(s, pane))
         .children(
             message.map(|message| line(message.words(), 12.5, REGULAR, p.ink_3).pt(S4).wrap()),
-        );
-    // Alone on the page, it stands in the middle of it.
-    let alone = list.is_some_and(|list| list.devices.is_empty());
-    let mut missing = rules::in_account(held).then(|| missing::line_of(s, pane, alone));
-    if !alone {
-        content = content.children(missing.take());
-    }
+        )
+        .children(rules::in_account(held).then(|| missing::line_of(s, pane)));
     let devices = held
         .inventory
         .as_ref()
         .map_or(&[][..], |i| i.devices.as_slice());
-    let devices = rules::device_rows(
-        devices,
-        s.data.computers.names(),
-        cursor(s, s.id(), pane),
-        rules::versions_offered(s.run().uses_sample_data()),
-    );
+    let devices = rules::device_rows(devices, s.data.computers.names(), cursor(s, s.id(), pane));
     let add = crate::dialog::add_phone::offered(s).then(|| add_phone(s, pane));
     if devices.is_some() || add.is_some() {
         let caption = devices
@@ -470,13 +542,17 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         pane,
         list.map_or(&[], |list| &list.devices),
     ));
-    let body = match missing {
-        Some(missing) => missing::in_the_middle(pane, content, missing),
-        None => content,
-    };
+    let scroll =
+        sight::follow(s, s.id(), pane, viewport(pane, format!("computers-{pane}"))).child(content);
     Some(Drawn {
-        body: sight::follow(s, s.id(), pane, viewport(pane, format!("computers-{pane}")))
-            .child(body),
+        body: col()
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .min_h(0.)
+            .child(scroll)
+            .children(device_access::footer(s, pane, width)),
         count: None,
         bare: false,
         trailing: None,
@@ -694,7 +770,6 @@ fn member_line(s: &App, words: &str, button: El) -> El {
         .min_w(0.)
         .center_y()
         .gap(S12)
-        .px(S4)
         .child(
             line(words, 12., REGULAR, s.palette.ink_3)
                 .min_w(0.)
@@ -810,6 +885,11 @@ fn computer_detail(
                         .heard
                         .map(|heard| line(heard, 11.5, REGULAR, p.ink_3).wrap()),
                 )
+                .children(
+                    detail
+                        .version
+                        .map(|version| list::fact(rules::VERSION, version, false, p)),
+                )
                 .child(list::pairing_id(
                     s,
                     list::copy_key(pane, id),
@@ -848,7 +928,11 @@ fn computer_detail(
                                 }
                             },
                         )
-                        .label(spoken::about(item.action, &item.label));
+                        .label(spoken::about(
+                            item.action,
+                            &item.label,
+                            sentences::Language::English,
+                        ));
                         switch(item, button, p)
                     },
                 ))
@@ -879,7 +963,11 @@ fn computer_detail(
                                 );
                             })
                     };
-                    let button = button.label(spoken::about(words, &item.label));
+                    let button = button.label(spoken::about(
+                        words,
+                        &item.label,
+                        sentences::Language::English,
+                    ));
                     switch(item, button, p)
                 }))
                 .children(access_feedback(status, p))
@@ -903,7 +991,13 @@ fn computer_detail(
             group.gap(S8).min_w(0.).shrink().children(buttons)
         }))
         // A computer that added nothing here has no question behind Unpair,
-        // only its second press, so the line stands under that.
+        // only its second press, so its lines stand under that.
+        .children(
+            (armed && !off)
+                .then(|| rules::unpair::main_computer(&s.data.computers, id))
+                .flatten()
+                .map(|words| pairing::strip_words(words, p.ink_2)),
+        )
         .children(
             (armed && !off)
                 .then(|| removal::from_unpair(s, pane, id))
@@ -974,7 +1068,11 @@ fn unproven(
                 true,
             )
             .key(format!("computers-{pane}-check-phone-{id}"))
-            .label(spoken::about(rules::add_phone::CHECK_AGAIN, name)),
+            .label(spoken::about(
+                rules::add_phone::CHECK_AGAIN,
+                name,
+                sentences::Language::English,
+            )),
             move |s: &mut App, tx: &mut Tx| {
                 crate::dialog::add_phone::open(s, check.clone(), tx);
             },
@@ -1024,8 +1122,11 @@ fn device_vault(s: &InWindow, pane: u64, device: DeviceRow) -> Option<El> {
                         line(access::ALLOWING, 11.5, REGULAR, p.ink_2)
                     } else {
                         let words = remote::hold_words(s, vault.action, &target);
-                        remote::hold_control(s, pane, vault.action, target)
-                            .label(spoken::about(words, &device.name))
+                        remote::hold_control(s, pane, vault.action, target).label(spoken::about(
+                            words,
+                            &device.spoken_name,
+                            sentences::Language::English,
+                        ))
                     })
                     .children(
                         vault
@@ -1156,14 +1257,15 @@ fn control_face(label: String, look: &Control, p: &Palette, mark: Option<El>) ->
         )
 }
 
-/// Tab reaches Unpair or its open question, then the buttons about pairs
-/// under the list and the account card. When none remain in this direction,
-/// let Tab go on to the next pane.
+/// Tab reaches the controls in the list and then the foot, before it goes on
+/// to the next pane.
 pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
     let mut controls = unpair::controls(s, window, pane);
     controls.extend(introductions::controls(s, window, pane));
     controls.extend(desktop::controls(s, pane));
+    let in_list = controls.len();
+    device_access::foot_controls(&InWindow::new(s, window), pane, &mut controls);
     let at = controls
         .iter()
         .position(|key| tx.focused() == Some(key.as_str()));
@@ -1172,11 +1274,13 @@ pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
         Some(at) => Some(at + 1),
         None => (!back && tx.focused() == Some(pane_key(pane).as_str())).then_some(0),
     };
-    let Some(key) = next.and_then(|next| controls.get(next)) else {
+    let Some((at, key)) = next.and_then(|at| controls.get(at).map(|key| (at, key))) else {
         return false;
     };
     crate::ui::focus(tx, key.clone());
-    tx.scroll_into_view_in(format!("computers-{pane}"), key.clone());
+    if at < in_list {
+        tx.scroll_into_view_in(format!("computers-{pane}"), key.clone());
+    }
     true
 }
 
@@ -1219,7 +1323,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Enter on a card's stop presses its button, as a click does.
     if key == "enter"
         && let Some(stop) = cursor(s, window, pane).map(str::to_owned)
-        && main_computer::press_stop(s, pane, &stop, tx)
+        && (identity::press_stop(s, pane, &stop, tx)
+            || hub_move::press_stop(s, pane, &stop, tx)
+            || main_computer::press_stop(s, pane, &stop, tx))
     {
         return true;
     }
@@ -1291,7 +1397,10 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ) {
                 let target = if id == rules::hub::PAIR_STOP {
                     hub::pair_key(pane)
-                } else if let Some(key) = main_computer::stop_key(pane, &id) {
+                } else if let Some(key) = identity::stop_key(pane, &id)
+                    .or_else(|| hub_move::stop_key(pane, &id))
+                    .or_else(|| main_computer::stop_key(pane, &id))
+                {
                     key
                 } else if rules::shows_computer(
                     &s.data.computers,

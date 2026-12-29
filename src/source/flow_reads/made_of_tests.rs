@@ -839,7 +839,7 @@ fn a_waiting_first_install_carries_no_switch_and_leaves_the_others_theirs() {
             switches(&reads)
         );
         disclose_waiting(&mut reads);
-        assert!(labelled(&reads.rt, "Open in Flows").is_some());
+        assert!(labelled(&reads.rt, "Open in Automations").is_some());
         assert!(
             switches(&reads)
                 .iter()
@@ -871,7 +871,9 @@ fn a_waiting_first_install_opens_in_flows_and_reads_no_details() {
         flow_scenes::list_reply,
     );
     disclose_waiting(&mut reads);
-    press(&mut reads, "the link", |label| label == "Open in Flows");
+    press(&mut reads, "the link", |label| {
+        label == "Open in Automations"
+    });
     let s = &reads.rt.state;
     assert!(s.windows.first().dialog.is_none(), "the page closed");
     assert_eq!(s.data.flows.picked.as_deref(), Some(ID));

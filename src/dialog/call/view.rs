@@ -13,11 +13,13 @@ use std::{
 use alfonso_core::{
     history::Document,
     links::{self, Target, WorkLink},
+    panes::document::line_offsets::LineOffsets,
     panes::{
         call_dialog::{LaidOut, Piece},
         call_view::{
             Action, CompletionMark, Fact, FileMatches, Format, Icon, MatchLine, Opens, Part,
-            PictureBudget, Row, StateKind, StoredFile, Tone, View, picture_budget, source_runs,
+            PictureBudget, ReadMarkdown, Row, StateKind, StoredFile, Tone, View, picture_budget,
+            source_runs,
         },
     },
     step_log::Syntax,
@@ -30,7 +32,10 @@ use rune_kit::syntax::SyntaxTheme;
 use super::{
     copy,
     draw::{SOURCE_LINE, action, card, code, expand_bar, icon_button, rule, source_code, words},
-    parts::diff::{self, FileDraw},
+    parts::{
+        diff::{self, FileDraw},
+        file::{self, Faces},
+    },
 };
 use crate::state::{InWindow, WindowId};
 use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
@@ -69,6 +74,11 @@ pub(super) struct Controls<'a> {
     pub chat: Option<&'a ChatKey>,
     pub expanded: &'a BTreeSet<usize>,
     pub words_heights: &'a BTreeMap<usize, f32>,
+    /// The path of the page block these parts belong to. A built view's parts
+    /// belong to none.
+    pub block: &'a [usize],
+    /// The sides and folds the reader picked on the files' cards.
+    pub faces: &'a Faces,
     pub syntax: &'a SyntaxCache,
     pub followed_output: Option<usize>,
     pub expand: Expand,
@@ -93,7 +103,7 @@ struct HeldSyntax {
 enum PartSyntax {
     Plain,
     Source(Rc<SourceSyntax>),
-    Numbered(Rc<NumberedSyntax>),
+    Numbered(Rc<NumberedSyntax>, Option<Box<ReadMarkdown>>),
     Matches(Rc<[NumberedSyntax]>),
     Changes(Vec<Vec<HunkSyntax>>),
 }
@@ -141,15 +151,20 @@ impl PartSyntax {
                 format: Format::Source(path),
                 ..
             } => Self::Source(Rc::new(SourceSyntax::new(path, [text.as_str()]))),
-            Part::Lines { path, lines, .. } => Self::Numbered(Rc::new(NumberedSyntax(vec![(
-                0,
-                SourceSyntax::new(path, lines.iter().map(String::as_str)),
-            )]))),
-            Part::LinesAt { path, rows, .. } => {
-                Self::Numbered(Rc::new(NumberedSyntax::new(path, rows, |(n, text)| {
-                    (*n, text.as_str())
-                })))
+            Part::Lines { path, lines, .. } => {
+                // Joining the lines and determining the excerpt's fences cost
+                // a full scan, just like colouring them. Keep both together.
+                let document = ReadMarkdown::of(part).map(Box::new);
+                let fence = document.as_ref().and_then(|md| md.opening_fence.as_deref());
+                let syntax = SourceSyntax::excerpt(path, lines.iter().map(String::as_str), fence);
+                Self::Numbered(Rc::new(NumberedSyntax(vec![(0, syntax)])), document)
             }
+            Part::LinesAt { path, rows, .. } => Self::Numbered(
+                Rc::new(NumberedSyntax::new(path, rows, |(n, text)| {
+                    (*n, text.as_str())
+                })),
+                None,
+            ),
             Part::Matches(files) => Self::Matches(
                 files
                     .iter()
@@ -216,8 +231,13 @@ pub(super) fn draw(s: &InWindow, view: &View, width: f32, controls: Controls<'_>
         .as_ref()
         .filter(|action| available(s, &action.opens))
         .map(|action| action_button(s, controls.key, action));
-    let mut parts = view.parts.iter().enumerate().peekable();
     let pictures = picture_budget(view);
+    let mut parts = view
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !pictures.hidden.contains(at))
+        .peekable();
     let syntax = controls.syntax.prepare(view);
     if !matches!(parts.peek(), Some((_, Part::Facts(_) | Part::Table { .. })))
         && let Some(button) = action.take()
@@ -466,7 +486,7 @@ fn draw_part(
                             s,
                             text,
                             range,
-                            &laid,
+                            &laid.colours,
                             source.map(Rc::as_ref),
                             running && last,
                             line,
@@ -577,23 +597,37 @@ fn draw_part(
             first,
             lines,
             more,
+            ..
         } => {
-            let PartSyntax::Numbered(syntax) = syntax else {
+            let PartSyntax::Numbered(syntax, document) = syntax else {
                 unreachable!()
             };
-            let last = first.saturating_add(lines.len().saturating_sub(1) as u64);
-            let rows = lines
-                .iter()
-                .enumerate()
-                .map(|(index, line)| (first.saturating_add(index as u64), line.as_str()));
-            numbered(
+            let source = || {
+                let last = first.saturating_add(lines.len().saturating_sub(1) as u64);
+                let rows = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| (first.saturating_add(index as u64), line.as_str()));
+                numbered(
+                    s,
+                    &key,
+                    file_bar(p, &format!("Lines {first} to {last}"), None, None).label(path),
+                    rows,
+                    last,
+                    more.as_deref(),
+                    syntax.clone(),
+                )
+            };
+            let Some(document) = document else {
+                return source();
+            };
+            let place: Vec<_> = controls.block.iter().copied().chain([at]).collect();
+            file::read(
                 s,
-                &key,
-                file_bar(p, &format!("Lines {first} to {last}"), None, None).label(path),
-                rows,
-                last,
+                (&key, &place, controls.faces),
+                document,
                 more.as_deref(),
-                syntax.clone(),
+                source,
             )
         }
         Part::LinesAt {
@@ -602,7 +636,7 @@ fn draw_part(
             rows,
             more,
         } => {
-            let PartSyntax::Numbered(syntax) = syntax else {
+            let PartSyntax::Numbered(syntax, _) = syntax else {
                 unreachable!()
             };
             numbered(
@@ -650,7 +684,7 @@ fn draw_part(
                     )
                 }))
         }
-        Part::Picture(file) => picture(
+        Part::Picture(file) | Part::AttachedPicture(file) => picture(
             s,
             &key,
             file,
@@ -884,7 +918,7 @@ fn output_text(
     s: &InWindow,
     text: &str,
     range: Range<usize>,
-    laid: &LaidOut,
+    tokens: &[(Range<usize>, Syntax)],
     source: Option<&SourceSyntax>,
     tail: bool,
     height: f32,
@@ -893,12 +927,54 @@ fn output_text(
         let spans = source.spans_at(&crate::palette::syntax_theme(&s.kit), range);
         return source_code(s, text, spans);
     }
-    let spans = colours(&s.palette, &laid.colours, &range);
+    let spans = colours(&s.palette, tokens, &range);
     if tail {
         live_tail(s, text, spans, height)
     } else {
         literal_code(s, text, spans, height)
     }
+}
+
+struct CopyLines {
+    text: String,
+    offsets: LineOffsets,
+}
+
+impl CopyLines {
+    fn joined<'a>(lines: impl IntoIterator<Item = &'a str>) -> Rc<Self> {
+        let (text, offsets) = LineOffsets::joined(lines);
+        Rc::new(Self { text, offsets })
+    }
+
+    fn on_virtual(self: Rc<Self>, list: El, revision: u64) -> El {
+        list.virtual_document_copy(revision, move |range| {
+            let place = |end: &rune::VirtualDocumentEndpoint| {
+                let row = end.row_index();
+                let line = self.offsets.line(&self.text, row)?;
+                // A running command can draw a caret after its last character.
+                Some((row, end.byte_offset().min(line.len())))
+            };
+            self.offsets
+                .copied(&self.text, place(range.start())?, place(range.end())?)
+        })
+    }
+}
+
+/// In a mounted list Rune joins the selected texts, skipping empty ones.
+/// Ask the next text for those missing breaks without changing what is drawn.
+fn with_copy_breaks<T>(
+    lines: impl Iterator<Item = T>,
+    is_empty: impl Fn(&T) -> bool,
+) -> impl Iterator<Item = (T, u8)> {
+    lines.scan(1_u8, move |breaks, line| {
+        let before = *breaks;
+        *breaks = if is_empty(&line) {
+            before.saturating_add(1)
+        } else {
+            1
+        };
+        Some((line, before))
+    })
 }
 
 /// `window` draws it: Rune builds its rows later, handing each the app.
@@ -913,12 +989,14 @@ fn expanded_output(
 ) -> El {
     let name = format!("{key}-line");
     let version = version((&laid.text, running, format));
-    let mut starts = vec![0];
-    starts.extend(laid.text.match_indices('\n').map(|(i, _)| i + 1));
-    if starts.last().copied() == Some(laid.text.len()) {
-        starts.pop();
-    }
-    col()
+    let offsets = LineOffsets::new(&laid.text);
+    let count = offsets.len() - usize::from(laid.text.is_empty() || laid.text.ends_with('\n'));
+    let lines = Rc::new(CopyLines {
+        text: laid.text,
+        offsets,
+    });
+    let copied = lines.clone();
+    let list = col()
         .key(format!("{key}-lines"))
         .w_full()
         .min_w(0.)
@@ -926,28 +1004,29 @@ fn expanded_output(
         .py(S10)
         .growth(GrowthSpec::default())
         .virtual_rows(
-            starts.len(),
+            count,
             height,
             move |_: &App, index| Cow::Owned(format!("{name}-{index}")),
             move |s: &App, index| {
                 // Rune builds the rows in sight later, handing each the app.
                 let s = &InWindow::new(s, window);
-                let from = starts[index];
-                let to = starts.get(index + 1).copied().unwrap_or(laid.text.len());
-                let line = laid.text[from..to].trim_end_matches(['\n', '\r']);
+                let bytes = lines.offsets.line(&lines.text, index).expect("drawn line");
+                let from = bytes.start;
+                let line = lines.text[bytes].trim_end_matches('\r');
                 output_text(
                     s,
                     line,
                     from..from + line.len(),
-                    &laid,
+                    &laid.colours,
                     source.as_deref(),
-                    running && index + 1 == starts.len(),
+                    running && index + 1 == count,
                     height,
                 )
             },
         )
         .virtual_rows_version(version)
-        .virtual_overscan(0., 0.)
+        .virtual_overscan(0., 0.);
+    copied.on_virtual(list, version)
 }
 
 /// A card of numbered source lines under `bar`, building only the lines in
@@ -989,6 +1068,7 @@ fn numbered<'a>(
                         text,
                         syntax.spans(s, index, text.len()),
                         gutter,
+                        1,
                     )
                 },
             )
@@ -1002,11 +1082,17 @@ fn numbered<'a>(
                 text,
                 syntax.spans(s, index, text.len()),
                 gutter,
+                1,
             )
         }))
     };
     file.child(body)
-        .children(more.map(|text| file_bar(p, text, None, None)))
+        .children(more.map(|text| note_bar(p, text)))
+}
+
+/// What stands below the lines of a file that may not be the whole file.
+pub(super) fn note_bar(p: &Palette, note: &str) -> El {
+    file_bar(p, note, None, None)
 }
 
 /// A line of source beside its number; a line given without one keeps the
@@ -1017,6 +1103,7 @@ fn source_line(
     value: &str,
     spans: Vec<Span>,
     gutter: f32,
+    before: u8,
 ) -> El {
     let p = &s.palette;
     row()
@@ -1035,9 +1122,17 @@ fn source_line(
                 p.faint_words(),
             )
             .w(gutter)
-            .nowrap(),
+            .nowrap()
+            .copy_breaks(before, 0),
         )
-        .child(code_text(s, value, spans).w(0.).grow(1.).min_w(0.).shrink())
+        .child(
+            code_text(s, value, spans)
+                .copy_breaks(if number.is_none() { before } else { 1 }, 0)
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
+                .shrink(),
+        )
 }
 
 fn file_bar(p: &Palette, name: &str, folder: Option<&str>, count: Option<&str>) -> El {
@@ -1161,7 +1256,7 @@ fn match_file(
 
 fn match_line(s: &InWindow, line: &MatchLine, spans: Vec<Span>) -> El {
     let spans = match_marks(&line.text, &line.spans, spans, s.palette.ask_wash);
-    source_line(s, Some(line.number), &line.text, spans, 34.)
+    source_line(s, Some(line.number), &line.text, spans, 34., 1)
 }
 
 fn match_marks(text: &str, marks: &[Range<usize>], mut spans: Vec<Span>, mark: Color) -> Vec<Span> {

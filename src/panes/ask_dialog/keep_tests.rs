@@ -113,6 +113,7 @@ fn list(s: &mut App) {
         revision: 1,
         reply_deliver: Vec::new(),
         revision_deliver: None,
+        review_notice: None,
     };
     s.data.asks.apply(Update::All {
         rows: vec![row],
@@ -395,7 +396,6 @@ fn a_reply_that_comes_under_another_dialog_ends_the_note_step() {
             from: crate::source::reach::WritePlace::Here,
             edition: s.data.asks.edition_of(&ask),
             ask,
-            keep,
             result,
         });
     });

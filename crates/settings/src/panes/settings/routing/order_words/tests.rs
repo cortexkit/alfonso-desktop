@@ -111,7 +111,10 @@ fn saved_caption(document: Value, path: &str) -> String {
 /// What the order at `path` does on the Routing page with `document` as
 /// each setting's value.
 fn about(schema: &Schema, document: &Value, path: &str) -> &'static str {
-    order_about(PAGE, schema, path, &|at| document.pointer(at).cloned()).unwrap()
+    order_about(PAGE, schema, path, Some(false), &|at| {
+        document.pointer(at).cloned()
+    })
+    .unwrap()
 }
 
 fn note(document: &Value, path: &str) -> Option<&'static str> {
@@ -342,6 +345,17 @@ fn each_strategy_says_what_the_list_does_in_each_direction() {
                     if document == &own && path == ORDER {
                         continue;
                     }
+                    let kept = match (strategy, direction) {
+                        ("ordered", "main-first") => KEEP_ORDERED,
+                        ("ordered", "fallback-first") => KEEP_ORDERED_BOTTOM_UP,
+                        _ => words,
+                    };
+                    assert_eq!(
+                        order_about(PAGE, &schema, path, Some(true), &|at| document
+                            .pointer(at)
+                            .cloned()),
+                        Some(kept)
+                    );
                     assert_eq!(
                         about(&schema, document, path),
                         words,
@@ -527,7 +541,7 @@ fn the_copy_follows_an_unsaved_change_and_its_reset() {
         let forms = state.draft_forms(&key).unwrap();
         let schema = served();
         (
-            order_about(PAGE, &schema, path, &|at| forms.preview(at)),
+            order_about(PAGE, &schema, path, Some(false), &|at| forms.preview(at)),
             direction_note(PAGE, &schema, OWN_DIRECTION, &|at| forms.preview(at)),
         )
     };
@@ -570,9 +584,16 @@ fn the_copy_shows_only_on_the_routing_page() {
     let document = accounts(json!({"strategy": "sticky"}), json!({}));
     let value_of = |at: &str| document.pointer(at).cloned();
     for path in [ORDER, OWN] {
-        assert_eq!(order_about(PAGE, &schema, path, &value_of), Some(STICKY));
+        assert_eq!(
+            order_about(PAGE, &schema, path, Some(false), &value_of),
+            Some(STICKY)
+        );
         for role in [DECLARES, CONTESTED, OTHER, NO_CATALOG] {
-            assert_eq!(order_about(role, &schema, path, &value_of), None, "{path}");
+            assert_eq!(
+                order_about(role, &schema, path, Some(false), &value_of),
+                None,
+                "{path}"
+            );
         }
     }
     for path in [DIRECTION, OWN_DIRECTION] {
@@ -596,7 +617,7 @@ fn the_copy_shows_only_on_the_routing_page() {
         "/models/x/accounts/order",
     ] {
         assert_eq!(
-            order_about(PAGE, &schema, other, &value_of),
+            order_about(PAGE, &schema, other, Some(false), &value_of),
             None,
             "{other}"
         );

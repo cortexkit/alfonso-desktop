@@ -45,7 +45,10 @@ pub fn subject<'a>(
             let (Some(record), None) = (records.next(), records.next()) else {
                 return None;
             };
-            if record.approval.as_ref()?.state != ApprovalState::Unapproved {
+            if record.missing()
+                || record.needs_binding()
+                || record.approval.as_ref()?.state != ApprovalState::Unapproved
+            {
                 return None;
             }
             (

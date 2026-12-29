@@ -261,9 +261,17 @@ fn local_card(
     record: &Value,
     choice: &str,
 ) -> (Window, StatusService, Prompt, tokio::runtime::Runtime) {
+    local_card_after(record, choice, None)
+}
+
+fn local_card_after(
+    record: &Value,
+    choice: &str,
+    after: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> (Window, StatusService, Prompt, tokio::runtime::Runtime) {
     let runtime = daemon_runtime();
     let mut w = Window::new();
-    let daemon = StatusService::with_replies(
+    let daemon = StatusService::with_answer_after(
         &runtime,
         json!({"registered": true, "fingerprint": w.approval, "registered_at_ms": 100}),
         vec![
@@ -274,6 +282,7 @@ fn local_card(
                 answered(record, choice, ("answeredSurface", "operator_app")),
             ),
         ],
+        after,
     );
     let epoch = here(&mut w, &daemon, FILER);
     described(&mut w, epoch, MACHINE);
@@ -281,6 +290,63 @@ fn local_card(
     let prompt = prompt(&mut w);
     let _ = crate::gate::take_authorized();
     (w, daemon, prompt, runtime)
+}
+
+#[test]
+fn a_local_automation_that_leaves_the_list_first_never_turns_into_a_refusal() {
+    let record = two_keys_really_filed();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (mut w, daemon, prompt, _runtime) = local_card_after(&record, "approve", Some(wait));
+    w.until("both answers", both);
+    idle(&mut w);
+    read(&mut w);
+    press(&mut w, "permission-answer-1");
+    asked_once(&mut w, &prompt);
+    prompt.answer(CheckOutcome::Approved);
+    w.until("the answer received by Approvals", |_| {
+        daemon.params(ANSWER).len() == 1
+    });
+    leaves_before_reply(&mut w, None);
+    release.send(()).unwrap();
+    closes(
+        &mut w,
+        "the local approval accepted after leaving the pending list",
+    );
+    assert_eq!(daemon.params(ANSWER).len(), 1);
+    assert_eq!(daemon.params(ANSWER)[0]["choiceId"], "approve");
+}
+
+#[test]
+fn a_paired_automation_that_leaves_the_list_first_keeps_the_review_until_its_reply() {
+    let record = two_keys_really_filed();
+    let (mut w, link, prompt) = offered(&record, MACHINE);
+    link.reply(ANSWER, there(&record, "approve"));
+    let release = link.pause_reply(ANSWER);
+    read(&mut w);
+    press(&mut w, "permission-answer-1");
+    asked_once(&mut w, &prompt);
+    prompt.answer(CheckOutcome::Approved);
+    w.until("one answer in transport", |_| answers(&link).len() == 1);
+    leaves_before_reply(&mut w, Some(FILER));
+    release.send(()).unwrap();
+    closes(&mut w, "the paired computer's accepted answer");
+    assert_eq!(writes(&link), [ANSWER]);
+    assert_eq!(answers(&link)[0]["choiceId"], "approve");
+}
+
+fn leaves_before_reply(w: &mut Window, origin: Option<&str>) {
+    w.rt.update(|s, _| {
+        super::served::apply_list(s, origin, br#"{"result":{"records":[]}}"#);
+        assert!(!s.data.approvals.cards.contains_key(CARD));
+    });
+    for _ in 0..4 {
+        w.rt.frame(0.);
+        assert!(top_of(&w.rt, alfonso_core::panes::ask_dialog::NO_LONGER_WAITING).is_none());
+        assert!(top_of(&w.rt, alfonso_core::wire::vault_cards::UNREADABLE).is_none());
+        assert_eq!(status(w).as_deref(), Some(Status::Sending.words()));
+        assert!(rect_of(&w.rt, "permission-answer-1").is_none());
+        assert!(rect_of(&w.rt, "permission-answer-2").is_none());
+    }
 }
 
 /// Connections alone on this computer: its vault takes no signature for them

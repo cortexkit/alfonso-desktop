@@ -89,8 +89,8 @@ pub fn group_list_over<'a>(
 /// Basal lists no flow for it.
 pub fn no_flows(name: &str) -> Empty {
     Empty::new(
-        "No flows yet",
-        format!("Flows that run for {name} show here."),
-        format!("{name} has no flows."),
+        "No automations yet",
+        format!("Automations that run for {name} show here."),
+        format!("{name} has no automations."),
     )
 }

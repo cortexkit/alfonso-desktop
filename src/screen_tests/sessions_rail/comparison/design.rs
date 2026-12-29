@@ -4,7 +4,7 @@
 //! picture, and the boxes of its parts, named to match the reference measurements.
 //! Written by hand, on a computer with a graphics device:
 //!
-//! `SESSIONS_DESIGN_OUT=<folder> cargo test --bin alfonso-desktop -- \
+//! `SESSIONS_DESIGN_OUT=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored comparison::design`
 //!
 //! writes `<folder>/sessions-rail/<state>.png` and `.json` for the states
@@ -117,7 +117,6 @@ fn picture_the_sessions_rail_for_design_check() {
     drop(rig);
 
     let mut rig = Rig::with_service_sized(SIZE);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("no sessions", |rig| {
         notice(&rig.rt).as_deref() == Some(crate::rail::sessions::EMPTY)

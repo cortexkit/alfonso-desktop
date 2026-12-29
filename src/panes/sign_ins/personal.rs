@@ -220,6 +220,14 @@ pub(crate) struct Form {
 }
 
 impl Form {
+    pub(super) fn holds_changes(&self) -> bool {
+        [&self.client_id, &self.client_secret]
+            .into_iter()
+            .any(|edit| !edit.text.trim().is_empty())
+    }
+}
+
+impl Form {
     /// An empty form for `setup`, under `opening`, a number no other form
     /// had ([`super::State::open_personal_form`]).
     pub(crate) fn new(setup: Setup, opening: u64) -> Self {

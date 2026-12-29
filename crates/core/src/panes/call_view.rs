@@ -1,6 +1,6 @@
 //! The call reader's View, arranged from information the reader already holds.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use serde_json::{Map, Value, from_str};
 
@@ -19,9 +19,11 @@ mod archive;
 mod other;
 pub mod page;
 mod prefrontal;
+mod read_file;
 pub mod resumed;
 mod submitted;
 pub use alfonso_chat::summed;
+pub use read_file::ReadMarkdown;
 
 /// A heading and the ordered parts below it in the call reader.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -156,6 +158,9 @@ pub enum Part {
         path: String,
         first: u64,
         lines: Vec<String>,
+        /// The call asked for some of the file's lines, or some are missing.
+        /// Then the page says which lines these are, and not only how many.
+        some_of_file: bool,
         more: Option<String>,
     },
     /// Numbered lines whose positions can be separated, such as file symbols.
@@ -173,6 +178,8 @@ pub enum Part {
     Changes(Vec<Change>),
     /// A picture the call read or made, with the file name beneath it.
     Picture(StoredFile),
+    /// A returned picture the view did not name, with no words of its own to copy.
+    AttachedPicture(StoredFile),
     /// Words in a Markdown card, such as a message or brief.
     Words {
         text: String,
@@ -357,20 +364,85 @@ pub const PICTURE_READ_LIMIT: usize = 8;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PictureBudget {
     pub drawn: Vec<usize>,
+    pub hidden: Vec<usize>,
     pub not_shown: usize,
 }
 
-/// Limits thumbnail reads and picture frames to the first eight pictures.
+/// A picture named by the view claims a place before one added from its media.
 pub fn picture_budget(view: &View) -> PictureBudget {
-    let mut drawn: Vec<_> = view
-        .parts
+    let mut budget = PictureBudget::default();
+    let mut pictures = PictureSelection::default();
+    for attached in [false, true] {
+        for (at, part) in view.parts.iter().enumerate() {
+            let file = match (attached, part) {
+                (false, Part::Picture(file)) | (true, Part::AttachedPicture(file)) => file,
+                _ => continue,
+            };
+            match pictures.take(file.sha256.as_deref()) {
+                PicturePlace::Frame => budget.drawn.push(at),
+                PicturePlace::Duplicate => budget.hidden.push(at),
+                PicturePlace::OverLimit if attached => budget.hidden.push(at),
+                PicturePlace::OverLimit => {}
+            }
+        }
+    }
+    budget.not_shown = pictures.not_shown;
+    budget
+}
+
+#[derive(Default)]
+struct PictureSelection<'a> {
+    seen: HashSet<&'a str>,
+    shown: usize,
+    not_shown: usize,
+}
+
+enum PicturePlace {
+    Frame,
+    Duplicate,
+    OverLimit,
+}
+
+impl<'a> PictureSelection<'a> {
+    fn take(&mut self, digest: Option<&'a str>) -> PicturePlace {
+        if digest.is_some_and(|digest| !self.seen.insert(digest)) {
+            return PicturePlace::Duplicate;
+        }
+        if self.shown == PICTURE_READ_LIMIT {
+            self.not_shown += 1;
+            return PicturePlace::OverLimit;
+        }
+        self.shown += 1;
+        PicturePlace::Frame
+    }
+}
+
+/// Supplement what the page already shows, without adding to its copied words.
+fn attached_pictures(media: &[transcript::ToolFile]) -> impl Iterator<Item = StoredFile> + '_ {
+    media
         .iter()
-        .enumerate()
-        .filter_map(|(at, part)| matches!(part, Part::Picture(_)).then_some(at))
-        .collect();
-    let not_shown = drawn.len().saturating_sub(PICTURE_READ_LIMIT);
-    drawn.truncate(PICTURE_READ_LIMIT);
-    PictureBudget { drawn, not_shown }
+        .filter(|file| is_attachment(file))
+        .filter_map(|file| {
+            let mut picture = returned_picture(file)?;
+            if let Some(name) = file.name.as_ref().filter(|name| !name.trim().is_empty()) {
+                picture.name.clone_from(name);
+            }
+            if let (Some(detail), Some(bytes)) = (&mut picture.detail, file.bytes) {
+                detail.push_str(" · ");
+                detail.push_str(&crate::sizes::size(bytes));
+            }
+            Some(picture)
+        })
+}
+
+fn is_attachment(file: &transcript::ToolFile) -> bool {
+    file.sha256
+        .as_deref()
+        .is_some_and(|digest| !digest.is_empty())
+        && file
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("image/"))
 }
 
 /// A picture a call returned, named by its kind and size. The transcript
@@ -433,6 +505,66 @@ impl View {
         });
     }
 
+    fn add_pictures(&mut self, at: usize, media: &[transcript::ToolFile]) {
+        if !media.iter().any(is_attachment) {
+            return;
+        }
+        let named = self
+            .parts
+            .iter()
+            .filter_map(|part| part.picture()?.sha256.as_deref())
+            .collect::<HashSet<_>>();
+        let extra: Vec<_> = attached_pictures(media)
+            .filter(|file| file.sha256.as_deref().is_some_and(|id| !named.contains(id)))
+            .map(Part::AttachedPicture)
+            .collect();
+        self.parts.splice(at..at, extra);
+    }
+
+    fn first_output(&self, tool: &str) -> usize {
+        // The submitted report displays its input as a document. Only the
+        // receipt at the end comes from the tool's answer.
+        if tool == "submit_result" {
+            return self
+                .parts
+                .iter()
+                .rposition(|part| matches!(part, Part::Caption { label, .. } if label == "Output"))
+                .unwrap_or(self.parts.len());
+        }
+        self.parts
+            .iter()
+            .enumerate()
+            .find_map(|(at, part)| {
+                if !matches!(
+                    part,
+                    Part::Output { .. }
+                        | Part::Words { .. }
+                        | Part::Lines { .. }
+                        | Part::LinesAt { .. }
+                        | Part::Matches(_)
+                        | Part::SourceMatches(_)
+                        | Part::Changes(_)
+                ) {
+                    return None;
+                }
+                match at.checked_sub(1).and_then(|at| self.parts.get(at)) {
+                    Some(Part::Caption { label, .. })
+                        if matches!(label.as_str(), "INPUT" | "COMMAND") =>
+                    {
+                        None
+                    }
+                    Some(Part::Caption { label, .. })
+                        if tool == "codemode" && label == "Program" =>
+                    {
+                        None
+                    }
+                    Some(Part::Caption { .. }) => Some(at - 1),
+                    _ => Some(at),
+                }
+            })
+            .unwrap_or(self.parts.len())
+    }
+
     /// Copy the view in reading order, without repeating the text copied by a caption.
     pub fn copy_text(&self) -> Option<String> {
         let text = self
@@ -447,6 +579,13 @@ impl View {
 }
 
 impl Part {
+    pub fn picture(&self) -> Option<&StoredFile> {
+        match self {
+            Self::Picture(file) | Self::AttachedPicture(file) => Some(file),
+            _ => None,
+        }
+    }
+
     pub fn state(kind: StateKind, words: impl Into<String>, beside: Option<String>) -> Self {
         Self::State {
             kind,
@@ -464,6 +603,9 @@ impl Part {
 
     /// Words that identify a part even when it holds no text or rows.
     pub fn speak(&self) -> String {
+        if let Self::AttachedPicture(file) = self {
+            return file.name.clone();
+        }
         let body = self.body_text();
         if !body.trim().is_empty() {
             return body;
@@ -479,7 +621,7 @@ impl Part {
             Self::Lines { .. } | Self::LinesAt { .. } => "File lines",
             Self::Matches(_) | Self::SourceMatches(_) => "Matches",
             Self::Changes(_) => "Changes",
-            Self::Picture(_) => "Picture",
+            Self::Picture(_) | Self::AttachedPicture(_) => "Picture",
             Self::Words { .. } => "Words",
             Self::Parties { .. } => "Parties",
             Self::Rows(_) => "Rows",
@@ -524,13 +666,17 @@ impl Part {
                 first,
                 lines,
                 more,
+                ..
             } => std::iter::once(path.clone())
-                .chain(
-                    lines
-                        .iter()
-                        .enumerate()
-                        .map(|(i, text)| format!("{} {text}", first.saturating_add(i as u64))),
-                )
+                .chain(lines.iter().enumerate().map(|(i, text)| {
+                    // A document is copied as its own text. The numbers in
+                    // front would make its headings and tables plain lines.
+                    if read_file::is_markdown(path) {
+                        text.clone()
+                    } else {
+                        format!("{} {text}", first.saturating_add(i as u64))
+                    }
+                }))
                 .chain(more.iter().cloned())
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -590,6 +736,7 @@ impl Part {
                 .collect::<Vec<_>>()
                 .join("\n"),
             Self::Picture(file) => join(std::iter::once(&file.name).chain(&file.detail), " · "),
+            Self::AttachedPicture(_) => String::new(),
             Self::Parties { from, to, note } => {
                 [join(std::iter::once(from), ""), join(to, ", ")]
                     .into_iter()
@@ -827,7 +974,7 @@ pub fn choose_with_shell(
     shell: Option<aft::ShellRow<'_>>,
     page: impl FnOnce() -> Option<(Tree, Vec<Slot>)>,
 ) -> Body {
-    let transcript::Part::Tool { tool, .. } = call.part else {
+    let transcript::Part::Tool { tool, media, .. } = call.part else {
         return Body::Nothing;
     };
     let name = crate::tool_label::view_key(crate::tool_label::unqualified(tool));
@@ -870,6 +1017,7 @@ pub fn choose_with_shell(
     };
     if let Some(mut view) = view {
         view.readable_parts();
+        view.add_pictures(view.first_output(name), media);
         return Body::Built(view);
     }
     if let Some((tree, slots)) = page {
@@ -878,7 +1026,7 @@ pub fn choose_with_shell(
     if call.reading_whole && partial(call) {
         return Body::Reading;
     }
-    plain(call.raw).map_or(Body::Nothing, Body::Built)
+    plain(call.raw, media).map_or(Body::Nothing, Body::Built)
 }
 
 /// Whether the dialog holds less than the whole call: its input was
@@ -898,7 +1046,7 @@ fn partial(call: &Call<'_>) -> bool {
     input.value.is_none() || input.shortened || !running && result_missing
 }
 
-fn plain(raw: &Raw) -> Option<View> {
+fn plain(raw: &Raw, media: &[transcript::ToolFile]) -> Option<View> {
     let mut parts = Vec::new();
     if let Some(input) = &raw.input.value {
         if let Ok(Value::Object(fields)) = from_str::<Value>(input) {
@@ -924,6 +1072,7 @@ fn plain(raw: &Raw) -> Option<View> {
             );
         }
     }
+    let first_output = parts.len();
     if let Some(result) = &raw.output.value {
         let laid = LaidOut::new(result);
         output(
@@ -935,11 +1084,12 @@ fn plain(raw: &Raw) -> Option<View> {
             vec![line_count(&laid.text)],
         );
     }
-    (!parts.is_empty()).then_some(View {
-        head: None,
-        action: None,
+    let mut view = View {
         parts,
-    })
+        ..View::default()
+    };
+    view.add_pictures(first_output, media);
+    (!view.parts.is_empty()).then_some(view)
 }
 
 fn plain_fields(parts: &mut Vec<Part>, fields: impl IntoIterator<Item = (String, Value)>) {

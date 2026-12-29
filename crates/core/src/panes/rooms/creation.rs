@@ -8,6 +8,8 @@ pub const MOVE_INVITEE_HINT: &str = "Pick invitee";
 pub const TOGGLE_INVITEE_HINT: &str = "Toggle invite";
 /// Return in the title field starts the room.
 pub const CREATE_HINT: &str = "Create";
+/// The button that leaves the form and creates nothing.
+pub const CANCEL: &str = "Cancel";
 use std::time::{Duration, Instant};
 
 use crate::model::{Agent, Model};
@@ -90,6 +92,15 @@ pub struct Draft {
     /// it was at the press: typing a letter and undoing it ends the wait
     /// even though the title reads the same again.
     edits: u64,
+}
+
+impl Draft {
+    /// Whether the form with `title` holds anything a new one doesn't.
+    pub fn filled(&self, title: &str) -> bool {
+        !title.trim().is_empty()
+            || !self.invited.is_empty()
+            || self.open != Self::new(String::new()).open
+    }
 }
 
 /// What a Create press was reviewed with: the fields of the request it

@@ -9,6 +9,7 @@ use super::{AppPreviewRequest, Commands, Subject};
 
 pub const MODULE: &str = "magic-context";
 pub const MAX_MEMORY_IDS: usize = 200;
+pub const PROJECT_LEFTOVERS_DELETE: &str = "project_leftovers_delete";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvalidArgs {
@@ -131,6 +132,21 @@ impl Commands {
             [("ids", one_id(id)?)],
         ))
     }
+
+    pub fn project_leftovers_delete(
+        project_id: &str,
+        review_digest: &str,
+        groups: &str,
+    ) -> AppPreviewRequest {
+        preview(
+            project(project_id),
+            PROJECT_LEFTOVERS_DELETE,
+            [
+                ("review_digest", review_digest.into()),
+                ("groups", groups.into()),
+            ],
+        )
+    }
 }
 
 fn memory_preview(
@@ -224,6 +240,68 @@ mod tests {
     // Magic Context records the inner success body, not Occipital's envelope.
     fn wrapped(body: &str) -> Vec<u8> {
         format!(r#"{{"result":{body}}}"#).into_bytes()
+    }
+
+    #[test]
+    fn leftovers_delete_recordings_use_the_live_command_readers() {
+        macro_rules! sample {
+            ($file:literal) => {
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/",
+                    $file,
+                    ".json"
+                ))
+            };
+        }
+        let described: DescribeReply = serde_json::from_str(sample!("describe")).unwrap();
+        let declared = described
+            .commands
+            .iter()
+            .find(|row| row.id == PROJECT_LEFTOVERS_DELETE);
+        let listed = json!({"commands":[{"module": MODULE, "command": declared.unwrap()}]});
+        let listed = decode_list(&wrapped(&listed.to_string())).unwrap();
+        let [row] = listed.commands.as_slice() else {
+            panic!("expected one command")
+        };
+        assert_eq!(row.command.effects, ["destroys"]);
+        let params =
+            Commands::project_leftovers_delete("pj-sample", "abc123", "memories_local,notes");
+        params.check(&row.command).unwrap();
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            json!({
+                "module": "magic-context", "id": "project_leftovers_delete",
+                "subject": {"kind": "project", "project_id": "pj-sample"},
+                "args": {"review_digest": "abc123", "groups": "memories_local,notes"}
+            })
+        );
+
+        let preview: Preview = decode(&wrapped(sample!("preview"))).unwrap();
+        assert!(preview.available);
+        assert_eq!(preview.facts.as_ref().unwrap().len(), 3);
+        assert_eq!(
+            preview.effect.as_deref(),
+            Some(
+                "Deletes 7 memories, 2 observations and 2 notes for good on this computer only, not on other computers."
+            )
+        );
+        for (body, reason) in [
+            (sample!("preview-project-exists"), "project_exists"),
+            (sample!("preview-review-expired"), "review_expired"),
+        ] {
+            let preview: Preview = decode(&wrapped(body)).unwrap();
+            assert!(!preview.available);
+            assert_eq!(preview.reason.as_deref(), Some(reason));
+        }
+        for (body, outcome) in [
+            (sample!("run-applied"), "applied"),
+            (sample!("run-started"), "started"),
+            (sample!("run-declined"), "approval_declined"),
+        ] {
+            let run: RunReply = decode(&wrapped(body)).unwrap();
+            assert_eq!(run.outcome, outcome);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Settings' Computer permissions page: one card with a row for each thing a
-//! Fonso can do on this Mac, which opens to the macOS permissions it needs.
+//! Fonso can do on this Mac. A row that needs one macOS permission holds all
+//! of it; one that needs several opens to them.
 //! Its rows, states and words are core's
 //! (`panes::settings::computer_permissions`); its reads and presses go
 //! through `source::permission_setup`.
@@ -15,7 +16,7 @@ use alfonso_core::panes::settings::computer_permissions::{
     self as rules, Feature, Line, Row, Tone,
 };
 use alfonso_core::wire::permission_setup::Gone;
-use rune::{Color, Cursor, El, Icon, Tx, col, el, row};
+use rune::{Color, Cursor, El, Icon, Tx, col, row};
 
 use super::toolbar::styled;
 use super::{Edge, fields, frame, note, query, row_room, scroll, views, views_mut};
@@ -28,20 +29,21 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{Size, Weight};
 use crate::ui::icon;
 use crate::ui::scale::{
-    LABEL, S2, S4, S8, S10, S12, S16, S24, SETTINGS_ROW_MIN, SETTINGS_ROW_TITLE, TOOL_DESCRIPTION,
+    LABEL, S2, S4, S8, S12, S16, S24, SETTINGS_ROW_MIN, SETTINGS_ROW_TITLE, TOOL_DESCRIPTION,
     TOOL_TITLE,
 };
 
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 /// The size of a row's icon and of the room its open part is set in by.
 const GLYPH: f32 = 16.;
 /// The size of a state's mark and of the chevron.
 const MARK: f32 = 14.;
 
-/// The rows one window shows open.
+/// The rows one window shows open. One about a single permission has nothing
+/// to open, whatever this says.
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Opened {
     rows: BTreeSet<Feature>,
@@ -85,13 +87,15 @@ pub(crate) fn wants_local_network(s: &App) -> bool {
 
 /// Whether Settings lists the page: while something needs a permission here,
 /// and while a window still has it open, which then says why its rows went.
+/// A window only tentatively holding the page from its saved record, before
+/// the permission read has said whether it is there, doesn't keep it listed.
 pub(super) fn listed(s: &App) -> bool {
     s.data.permission_setup.listed()
         || local_network_row(s).is_some()
         || s.windows
             .ids()
             .into_iter()
-            .any(|window| in_sight(s, window))
+            .any(|window| in_sight(s, window) && !views(s, window).restoring_page)
 }
 
 /// Whether Settings may go to the page: it is listed, or a hint leads there
@@ -100,20 +104,31 @@ pub(super) fn opens(s: &App) -> bool {
     listed(s) || !s.data.permission_setup.hints.shown().is_empty()
 }
 
+/// Whether what decides this page's listing has been read, or never will on
+/// this system (only macOS keeps these permissions).
+pub(super) fn answered(s: &App) -> bool {
+    source::answered(s)
+}
+
 pub(super) fn row_key(pane: u64, feature: Feature) -> String {
     format!("settings-permission-{pane}-{}", feature.key())
 }
 
-pub(super) fn press_key(pane: u64, feature: Feature, line: &Line, to: To) -> String {
-    let to = match to {
-        To::Settings => "open",
-        To::Finder => "finder",
-    };
+pub(super) fn press_key(pane: u64, feature: Feature, line: &Line) -> String {
+    use alfonso_core::permission_card::Guide;
     format!(
-        "{}-{}-{to}",
+        "{}-{}-open",
         row_key(pane, feature),
-        line.permission.as_str()
+        match line.guide {
+            Guide::MailFolders => "mail-folders",
+            Guide::MessageFolders => "messages-folders",
+            _ => line.permission.as_str(),
+        }
     )
+}
+
+pub(super) fn finder_key(pane: u64, feature: Feature) -> String {
+    format!("{}-finder", row_key(pane, feature))
 }
 
 pub(super) fn local_network_key(pane: u64) -> String {
@@ -163,21 +178,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         views_mut(s, window).permissions = Opened::default();
         return true;
     }
-    let opens = open_local_network(s, window);
-    let opened = &views(s, window).permissions;
     let held = Shown::peek(&s.data.permission_setup);
     let settles = !opened.settled && held.was_checked();
     if !settles && opened.to.is_none() {
-        return opens;
+        return false;
     }
     let Some(Ok(rows)) = held.rows() else {
-        return opens;
+        return false;
     };
     let arrives = opened
         .to
         .filter(|to| rows.iter().any(|row| row.feature == *to));
     if !settles && arrives.is_none() {
-        return opens;
+        return false;
     }
     let opened = &mut views_mut(s, window).permissions;
     if settles {
@@ -198,18 +211,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     true
-}
-
-/// Opens the row about the local network when it comes, unless the person has
-/// opened or closed it on this visit. It comes apart from the first states of
-/// the others, before or after them.
-fn open_local_network(s: &mut App, window: WindowId) -> bool {
-    let row = Feature::LocalNetwork;
-    let opened = &views(s, window).permissions;
-    if opened.rows.contains(&row) || opened.moved.contains(&row) || local_network_row(s).is_none() {
-        return false;
-    }
-    views_mut(s, window).permissions.rows.insert(row)
 }
 
 /// Check again, at the end of the page's title. It waits while a check runs
@@ -234,15 +235,13 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 /// The page under its title.
 pub(super) fn page(s: &InWindow, pane: u64) -> El {
     let p = &s.palette;
-    let about = rules::ABOUT.map(|words| {
-        styled(words, TOOL_DESCRIPTION, p.ink_3)
-            .min_w(0.)
-            .wrap_anywhere()
-    });
+    let about = styled(rules::ABOUT, TOOL_DESCRIPTION, p.ink_3)
+        .min_w(0.)
+        .wrap_anywhere();
     let network = local_network_row(s);
     let (why, rows) = match s.data.permission_setup.rows() {
         None => (Some(rules::State::Checking.words()), Vec::new()),
-        // "Nothing here needs a permission" isn't so while this row is there.
+        // The network row has its own source and remains usable on its own.
         Some(Err(Gone::Empty)) if network.is_some() => (None, Vec::new()),
         Some(Err(why)) => (Some(rules::gone(why)), Vec::new()),
         Some(Ok(rows)) => (None, rows),
@@ -261,13 +260,19 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .w_full()
         .min_w(0.)
         .gap(S12)
-        .children(why.map(|why| note(why, p)))
-        .children((count > 0).then(|| col().w_full().min_w(0.).children(rows)));
+        .children(why.map(|why| note(why, p).key(format!("permission-status-{pane}"))))
+        .children((count > 0).then(|| {
+            col()
+                .key(format!("permission-list-{pane}"))
+                .w_full()
+                .min_w(0.)
+                .children(rows)
+        }));
     col()
         .w_full()
         .min_w(0.)
         .gap(S4)
-        .children(about)
+        .child(about)
         .child(col().w_full().min_w(0.).pt(S24).child(body))
 }
 
@@ -302,12 +307,69 @@ fn state(words: &str, tone: Tone, p: &Palette) -> El {
         .child(styled(words, LABEL, ink).nowrap())
 }
 
-/// One row: its name and state, which open and close it, and its
-/// permissions while it is open.
 fn draw_row(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
+    if held.lines.len() > 1 {
+        folding(s, pane, held, open)
+    } else {
+        plain(s, pane, &held)
+    }
+}
+
+/// A row about one permission, or about the local network. There is nothing
+/// to open: the feature's name stands for the permission too.
+fn plain(s: &InWindow, pane: u64, held: &Row) -> El {
     let p = &s.palette;
     let feature = held.feature;
     let (across, down) = row_room(pane);
+    let line = held.lines.first();
+    let network = (feature == Feature::LocalNetwork).then(|| {
+        col()
+            .min_w(0.)
+            .gap(S8)
+            .child(local_network::sentence(s))
+            .child(row().child(local_network::button(p, local_network_key(pane))))
+    });
+    row()
+        .key(row_key(pane, feature))
+        .role("group")
+        .label(held.spoken())
+        // A hint leads the keyboard here. Tab stops only at the buttons.
+        .focusable(true)
+        .tab_index(-1)
+        .w_full()
+        .min_w(0.)
+        .min_h(SETTINGS_ROW_MIN)
+        .px(across)
+        .py(down)
+        .gap(S12)
+        .center_y()
+        .child(icon(glyph(feature), GLYPH, p.ink_2).a11y_hidden())
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .gap(S2)
+                .child(styled(feature.name(), SETTINGS_ROW_TITLE, p.ink).wrap())
+                .children(line.map(|line| explained(line, p)).unwrap_or_default())
+                .children(finder(s, pane, held))
+                .children(network),
+        )
+        .child(state(&held.words, held.tone, p))
+        .children(line.and_then(|line| way(s, pane, feature, line)))
+}
+
+/// A row about several permissions: its name opens and closes it. The state
+/// for all of them stands there only while each one's own is out of sight.
+fn folding(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
+    let p = &s.palette;
+    let feature = held.feature;
+    let (across, down) = row_room(pane);
+    let chevron = if open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
     let face = row()
         .role("button")
         .label(held.spoken())
@@ -319,7 +381,7 @@ fn draw_row(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
         .min_h(SETTINGS_ROW_MIN)
         .px(across)
         .py(down)
-        .gap(S10)
+        .gap(S12)
         .center_y()
         .hover_fill(p.sheet_2)
         .child(icon(glyph(feature), GLYPH, p.ink_2).a11y_hidden())
@@ -330,19 +392,8 @@ fn draw_row(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
                 .shrink()
                 .wrap(),
         )
-        .child(state(&held.words, held.tone, p))
-        .child(
-            icon(
-                if open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                MARK,
-                p.ink_3,
-            )
-            .a11y_hidden(),
-        );
+        .children((!open).then(|| state(&held.words, held.tone, p)))
+        .child(icon(chevron, MARK, p.ink_3).a11y_hidden());
     let head = fields::activate(face, row_key(pane, feature), move |s: &mut App, tx| {
         toggle(s, feature, tx)
     });
@@ -350,101 +401,100 @@ fn draw_row(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
         col()
             .w_full()
             .min_w(0.)
-            .pl(across + GLYPH + S10)
+            .pl(across + GLYPH + S12)
             .pr(across)
             .pb(S16)
-            .gap(S12)
-            .children(about(feature, pane, s))
-            .children(held.lines.iter().flat_map(|held| {
-                [
-                    el().w_full().h(1.).fill(p.rule),
-                    permission(s, pane, feature, held),
-                ]
+            .gap(S16)
+            .children(held.lines.iter().map(|line| {
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S12)
+                    .center_y()
+                    .child(
+                        col()
+                            .min_w(0.)
+                            .grow(1.)
+                            .shrink()
+                            .gap(S2)
+                            .child(styled(line.name, TOOL_TITLE, p.ink).wrap())
+                            .children(explained(line, p)),
+                    )
+                    .child(state(line.state.words(), line.state.tone(), p))
+                    .children(way(s, pane, feature, line))
             }))
+            .children(finder(s, pane, &held))
     });
     col().w_full().min_w(0.).child(head).children(open)
 }
 
-/// What an open row says first. The local network's says all there is, and has
-/// its button right under it: the row is about one list, which it names.
-fn about(feature: Feature, pane: u64, s: &App) -> Vec<El> {
-    let p = &s.palette;
-    if feature == Feature::LocalNetwork {
-        let key = local_network_key(pane);
-        return vec![
-            local_network::sentence(s),
-            row().child(local_network::button(p, key)),
-        ];
-    }
-    vec![
-        styled(feature.about(), TOOL_DESCRIPTION, p.ink_3)
-            .min_w(0.)
-            .wrap(),
-    ]
+/// What stands under a permission's name, where there is something to say.
+fn explained(line: &Line, p: &Palette) -> Vec<El> {
+    let words = |words: &str, ink| styled(words, TOOL_DESCRIPTION, ink).min_w(0.).wrap();
+    line.sentence
+        .map(|sentence| words(sentence, p.ink_3))
+        .into_iter()
+        .chain(line.note.as_deref().map(|note| words(note, p.ink_2)))
+        .chain(
+            line.failed
+                .then(|| words(rules::PRESS_FAILED, p.danger).role("status")),
+        )
+        .collect()
 }
 
-/// One permission of an open row: its name in System Settings, what it is
-/// for, its state, and the ways on from there.
-fn permission(s: &InWindow, pane: u64, feature: Feature, held: &Line) -> El {
+/// The way to System Settings: a named button where the permission is off,
+/// and a small one where the person may only want to look.
+fn way(s: &InWindow, pane: u64, feature: Feature, line: &Line) -> Option<El> {
+    let held = line.press.clone()?;
+    let ready = !s.data.permission_setup.press_waits();
+    let key = press_key(pane, feature, line);
+    let press = move |s: &mut App, tx: &mut Tx| source::press(s, held.clone(), To::Settings, tx);
+    if line.state != rules::State::Off {
+        let words = format!("{}, {}", rules::OPEN_SETTINGS, line.name);
+        let button =
+            crate::ui::kit::icon_button(s, words, &icons::EXTERNAL_LINK, false, ready, press);
+        return Some(button.key(key).help(rules::OPEN_SETTINGS));
+    }
+    let words = rules::TURN_ON;
+    let face = fields::command(&s.palette, words, Weight::Plain, Size::Compact, ready)
+        .key(key)
+        // Several permissions can offer the same button.
+        .label(format!("{words}, {}", line.name));
+    Some(if ready {
+        crate::ui::pressable(face, press)
+    } else {
+        face
+    })
+}
+
+/// What to do when the list doesn't have the program, once for the row.
+fn finder(s: &InWindow, pane: u64, held: &Row) -> Option<El> {
     let p = &s.palette;
-    let words = |words: &str, ink| styled(words, TOOL_DESCRIPTION, ink).min_w(0.).wrap();
-    let button = |to: To, words: &'static str| {
-        let row = held.press.clone()?;
-        let waits = s.data.permission_setup.press_waits();
-        let face = fields::command(p, words, Weight::Plain, Size::Compact, !waits)
-            .key(press_key(pane, feature, held, to))
-            // Several permissions can offer the same two buttons.
-            .label(format!("{words}, {}", held.name));
-        Some(if waits {
-            face
-        } else {
-            crate::ui::pressable(face, move |s: &mut App, tx: &mut Tx| {
-                source::press(s, row.clone(), to, tx)
-            })
+    let finder = held.finder.as_ref()?;
+    let shown = finder.press.clone();
+    let ready = !s.data.permission_setup.press_waits();
+    let words = rules::SHOW_IN_FINDER;
+    let face = fields::command(p, words, Weight::Plain, Size::Compact, ready)
+        .key(finder_key(pane, held.feature))
+        .label(format!("{words}, {}", held.feature.name()));
+    let face = if ready {
+        crate::ui::pressable(face, move |s: &mut App, tx: &mut Tx| {
+            source::press(s, shown.clone(), To::Finder, tx)
         })
+    } else {
+        face
     };
-    let finder = held
-        .finder
-        .as_ref()
-        .and_then(|_| button(To::Finder, rules::SHOW_IN_FINDER));
-    let ways = button(To::Settings, rules::OPEN_SETTINGS).map(|open| {
+    Some(
         row()
-            .w_full()
             .min_w(0.)
             .flex_wrap()
             .gap(S8)
-            .pt(S8)
-            .child(open)
-            .children(finder)
-    });
-    col()
-        .w_full()
-        .min_w(0.)
-        .gap(S2)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S12)
-                .child(
-                    styled(held.name, TOOL_TITLE, p.ink)
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(state(held.state.words(), held.state.tone(), p)),
-        )
-        .child(words(held.sentence, p.ink_3))
-        .children(held.note.as_deref().map(|note| words(note, p.ink_2)))
-        .children(ways)
-        .children(
-            held.finder
-                .as_deref()
-                .map(|finder| words(finder, p.ink_3).pt(S4)),
-        )
-        .children(
-            held.failed
-                .then(|| words(rules::PRESS_FAILED, p.danger).role("status").pt(S4)),
-        )
+            .center_y()
+            .child(
+                styled(&finder.words, TOOL_DESCRIPTION, p.ink_3)
+                    .min_w(0.)
+                    .wrap(),
+            )
+            .child(face),
+    )
 }

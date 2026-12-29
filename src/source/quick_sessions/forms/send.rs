@@ -5,7 +5,8 @@
 //! input gate once and hands off that one request. A request that never left
 //! is kept by core, and the next review is of that same request, with both
 //! its ids; every other press makes fresh ones. Nothing is sent again on its
-//! own: where no clear answer came, Check again ([`check_again`]) only reads.
+//! own: where no clear answer came, or an error that doesn't prove that
+//! nothing started, Check again ([`check_again`]) only reads.
 //!
 //! How a message ended is core's to say. A session it made opens its chat in
 //! the form's own window, and only while that window still shows the form as
@@ -133,7 +134,7 @@ pub(crate) fn press(s: &mut App, id: OpenDraftId, review: u64, control: &str, tx
         .open_draft(id)
         .is_some_and(|draft| draft.text() == words);
     let operation = operation(&form.picks, words);
-    if !stands || !s.allows(control, &operation, tx) {
+    if !stands || !super::can_start(s, &form.picks) || !s.allows(control, &operation, tx) {
         return false;
     }
     let at = s.app_clock_ms();
@@ -251,7 +252,7 @@ impl Host {
             if !form.as_pressed() {
                 continue;
             }
-            let repeats = matches!(refused, Refused::Said { repeats: true, .. });
+            let repeats = !refused.locks();
             let picks = form.picks.clone();
             let next = match refused {
                 Refused::Model => {
@@ -274,8 +275,8 @@ impl Host {
             };
             form.take_back(next, refused);
             // What it refused may have changed since the form read it. A
-            // folder that didn't answer is in none of those lists, and lists
-            // read anew would make another request of the one that may repeat.
+            // temporary folder or spending check isn't in those lists. Reading
+            // them again would change the request that may repeat unchanged.
             if !repeats && let Some(owner) = form.picks.owner.clone() {
                 self.forms.reads.see(&owner, form.picks.harness);
                 self.refresh.insert(owner);
@@ -295,6 +296,7 @@ pub(super) fn why(code: &RefusalCode, said: Option<String>) -> Refused {
         RefusalCode::FolderNotApproved => Refused::Folder,
         RefusalCode::FolderNotFound | RefusalCode::FolderTooBroad => finished(said, false),
         RefusalCode::FolderUnavailable => finished(said, true),
+        RefusalCode::SpendingNotChecked => Refused::SpendingNotChecked,
         RefusalCode::PersonaNotInstalled => Refused::PersonaMissing,
         RefusalCode::NotASessionPersona | RefusalCode::SessionDeliveryUnsupported => {
             Refused::PersonaUnfit

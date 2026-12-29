@@ -85,13 +85,14 @@ impl Flight {
     ) -> Self {
         let out = live.out.clone();
         let sent = stamp.clone();
+        let settings = keys.settings.asked();
         let paired = bucket
             .as_deref()
             .map(|computer| PairedLifetime::new(keys, computer));
         let abort = live
             .runtime
             .spawn(async move {
-                let reply = read_grant_list(conn, start).await;
+                let reply = read_grant_list(conn, start, settings).await;
                 out.change(move |data| {
                     // A reply from a task cancelled at rebind must not take its successor's slot.
                     if let Some(flight) = data.approval_keys.grant_lists.get_mut(&bucket)

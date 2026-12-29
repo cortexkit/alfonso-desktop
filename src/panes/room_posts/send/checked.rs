@@ -11,7 +11,7 @@
 
 use std::cell::Cell;
 
-use alfonso_core::gate::Operation;
+use alfonso_core::gate::{Operation, Press};
 use alfonso_core::model::Model;
 use alfonso_core::panes::room::{self as rules, posting};
 use alfonso_core::wire::Op;
@@ -184,6 +184,11 @@ impl Agreement {
         })
     }
 
+    /// The number the room stores the post under.
+    pub(in crate::panes::room_posts) fn seq(&self) -> u64 {
+        self.event.seq
+    }
+
     /// The id of the room the post is in.
     pub(in crate::panes::room_posts) fn room(&self) -> &str {
         &self.at.room.id
@@ -191,7 +196,11 @@ impl Agreement {
 
     /// The agreement the window `owner` offers for the post now, if it
     /// still shows the room and the post as they were shown.
-    fn current(&self, s: &App, owner: WindowId) -> Option<Operation> {
+    pub(in crate::panes::room_posts) fn current(
+        &self,
+        s: &App,
+        owner: WindowId,
+    ) -> Option<Operation> {
         let room = still_shown(s, owner, &self.at)?;
         self.holds(&s.data, room)
             .then(|| posting::agree(&room.id, self.event.seq))
@@ -262,6 +271,18 @@ pub(in crate::panes::room_posts) fn agree(
         return;
     }
     let press = s.press_kind(counted, tx);
+    agree_pressed(s, tx, press, offer);
+}
+
+/// [`agree`] on a press whose kind is `press`. A press is counted once, so a
+/// control that looked at the kind before it acts passes it on.
+pub(in crate::panes::room_posts) fn agree_pressed(
+    s: &mut App,
+    tx: &mut Tx,
+    press: Press,
+    offer: Agreement,
+) {
+    let window = s.windows.id_of(tx.window_key());
     let looked = offer.clone();
     let arrival = arrival(
         offer.at.clone(),

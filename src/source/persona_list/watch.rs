@@ -1,8 +1,9 @@
 //! Runs `persona.list_watch` on this computer's connection, one watch for
 //! all windows, while something in sight shows or edits a person's own
 //! private personas: Catalog's All or Personas pages, a private persona's
-//! card on the side, an open persona editor on this computer, or an open
-//! deletion confirmation for one of its versions (`in_sight` below). A page
+//! card on the side, an open persona editor on this computer, an open
+//! deletion confirmation for one of its versions, or an open hire form or
+//! Fonso's details that offers one (`in_sight` below). A page
 //! a quick session covers is not in sight (`App::panes_in_sight`).
 //!
 //! The watch is additive. Page-open, post-write, installed-package and
@@ -74,7 +75,7 @@ impl Held {
 /// Whether a window in sight shows this computer's private personas from
 /// `persona.list`, or edits them through an editor or deletion confirmation.
 fn in_sight(s: &App) -> bool {
-    if crate::dialog::persona_save::source::watch_lists_wanted(s) {
+    if crate::dialog::persona_save::source::watch_lists_wanted(s) || super::offered_in_a_dialog(s) {
         return true;
     }
     for window in s.windows.ids() {

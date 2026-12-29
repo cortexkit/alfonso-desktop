@@ -28,6 +28,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         open_row(s, LAPTOP);
     }),
     ("remove-computer-question", |s| ask(s, LAPTOP, "")),
+    ("remove-computer-main-question", |s| {
+        ask(s, LAPTOP, "");
+        is_main(s, LAPTOP);
+    }),
     ("remove-computer-sign-in", |s| {
         let until_ms = s.model.now + 15 * MINUTE;
         let phrase = Secret::new("K7QF-2MXD-R9TW");
@@ -36,7 +40,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("remove-computer-approval", |s| {
         let removes_at_ms = Some(s.model.now + 48 * 60 * MINUTE);
         step(s, State::Approval { removes_at_ms });
-        s.data.device_approvals.read = Some(Ok(vec![request_card(s.model.now)]));
+        s.data.device_approvals.read = Some(Ok(vec![request_card(s.model.now)].into()));
     }),
     ("remove-computer-removed", |s| removed(s, "", keys(""))),
     ("remove-computer-still-paired", |s| {
@@ -123,6 +127,7 @@ fn paired(id: &str, name: String, class: &str, platform: &str) -> Paired {
         hub_conflict: None,
         introduced_by: None,
         app_version: None,
+        batch_left_out: None,
     }
 }
 
@@ -172,6 +177,16 @@ fn page(s: &mut App, tail: &str) {
             paired(OFFICE, "Office".into(), "computer", "linux"),
             paired(PHONE, phone(tail), "phone", "ios"),
         ];
+        s.data
+            .computers
+            .apply_devices(DeviceEvent::Snapshot(inventory));
+    }
+}
+
+/// `id` is the person's main computer.
+fn is_main(s: &mut App, id: &str) {
+    if let Some(mut inventory) = s.data.computers.inventory.clone() {
+        inventory.hub = Some(id.into());
         s.data
             .computers
             .apply_devices(DeviceEvent::Snapshot(inventory));

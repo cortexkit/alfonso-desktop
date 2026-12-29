@@ -161,5 +161,5 @@ fn api_key() -> Account {
     }
 }
 
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }

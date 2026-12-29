@@ -176,39 +176,10 @@ fn the_sessions_header_sorts_and_leaves_the_fonso_filter_alone() {
     );
 }
 
-/// In a window that doesn't offer Sessions, as every window of an ordinary build
-/// is, the switch is as it was: Sessions disabled with its reason, no choice a
-/// keyboard stop, and a press on Sessions changes nothing. A `sessions-preview`
-/// build offers Sessions in every window, so it has no such window.
+/// The keyboard can reach and press both list choices.
 #[test]
-#[cfg_attr(
-    feature = "sessions-preview",
-    ignore = "a sessions-preview build offers Sessions in every window"
-)]
-fn a_window_that_does_not_offer_sessions_keeps_the_switch_as_it_was() {
+fn the_keyboard_switches_between_fonsos_and_sessions() {
     let mut rig = Rig::sized((1280., 800.));
-    let sessions = element(&rig.rt, SESSIONS).unwrap();
-    assert!(sessions.disabled);
-    assert_eq!(sessions.help.as_deref(), Some(UNAVAILABLE));
-    for key in [SESSIONS, FONSOS] {
-        assert!(!element(&rig.rt, key).unwrap().focusable, "{key}");
-    }
-    press_switch(&mut rig, SESSIONS);
-    rig.settle();
-    assert!(!rig.rt.state.windows.first().quick_sessions.sessions);
-    assert!(element(&rig.rt, LIST).is_none());
-    assert!(rig.rail(1).is_none(), "nothing held for a list never shown");
-}
-
-/// What the switch says of Sessions where it isn't offered.
-const UNAVAILABLE: &str = "Sessions aren\u{2019}t available yet.";
-
-/// In a window offering Sessions, both choices are controls the keyboard
-/// reaches and presses.
-#[test]
-fn the_keyboard_switches_the_list_where_sessions_are_offered() {
-    let mut rig = Rig::sized((1280., 800.));
-    offer(&mut rig);
     for key in [SESSIONS, FONSOS] {
         assert!(element(&rig.rt, key).unwrap().focusable, "{key}");
     }

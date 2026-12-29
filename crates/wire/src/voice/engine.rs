@@ -99,6 +99,22 @@ pub struct Decision {
     pub model: String,
     /// The module that serves the engine, when routing names one.
     pub module: Option<String>,
+    /// How routing names the engine when it is a speech model that runs on
+    /// this computer; none for one the recording is sent out to.
+    pub runs_here: Option<String>,
+}
+
+impl Decision {
+    /// The engine to leave out when routing is asked once more after
+    /// `outcome`. A speech model on this computer costs nothing and sends
+    /// nothing anywhere, so when it couldn't do the recording, the next engine
+    /// the person allows gets it without a press. After any other engine the
+    /// person decides, and a recording nobody spoke in is no failure.
+    pub fn next_without(&self, outcome: &super::Outcome) -> Option<&str> {
+        use super::{End, Outcome};
+        let failed = matches!(outcome, Outcome::Ended(End::Failed | End::NoEngine));
+        self.runs_here.as_deref().filter(|_| failed)
+    }
 }
 
 /// What routing answered for one recording.

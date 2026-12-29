@@ -72,7 +72,7 @@ fn assert_reached(rt: &mut Runtime<App>, shown: bool, case: &str) {
     // and the hidden pages have no row to press.
     click_nav(rt, TWIN);
     wait_for(rt, |rt| control(rt, POOL));
-    assert!(shows(rt, TWIN_SWITCH), "{case}: the twin keeps its group");
+    assert!(shows(rt, TWIN_GROUP), "{case}: the twin keeps its group");
     if shown {
         click_nav(rt, MOTOR);
         wait_for(rt, |rt| drawn_page(rt) == Page::Module(MOTOR.into()));

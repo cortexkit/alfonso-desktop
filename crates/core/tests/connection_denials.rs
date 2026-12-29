@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 fn cases() -> Value {
     let mut records: Value = serde_json::from_slice(include_bytes!(
-        "../../../fixtures/permissions-deny-revoke-plexus-v1/cases.json"
+        "../../../fixtures/permissions-deny-revoke-plexus-v1.1/cases.json"
     ))
     .unwrap();
     assert_eq!(records["cases"].as_object().unwrap().len(), 12);

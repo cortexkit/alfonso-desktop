@@ -171,26 +171,59 @@ pub(super) async fn answer(
     args: Vec<String>,
     reads: bool,
 ) -> Result<(Option<i32>, Vec<u8>), NotRun> {
-    use tokio::io::AsyncReadExt;
     let path = find().map_err(NotRun::NotFound)?;
     let mut command = command(&path, args);
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(reads);
-    let Ok(mut child) = spawn(&mut command) else {
-        return Err(NotRun::CantStart(path));
-    };
-    let mut stdout = Vec::new();
-    if let Some(pipe) = child.stdout.take() {
-        let _ = pipe.take(ANSWER_LIMIT).read_to_end(&mut stdout).await;
-    }
-    let code = child.wait().await.ok().and_then(|status| status.code());
+    command.kill_on_drop(reads);
+    let Said { code, stdout, .. } = said(command, path).await?;
     Ok((code, stdout))
 }
 
-/// A command for the installed `ck` at `path`, with stderr discarded: it is
-/// not part of any of `ck`'s contracts with the app.
+/// What a program printed until it ended, and its exit code.
+pub(super) struct Said {
+    pub(super) code: Option<i32>,
+    pub(super) stdout: Vec<u8>,
+    pub(super) stderr: Vec<u8>,
+}
+
+/// Runs a command of the installed `ck` that changes something, to its own
+/// end, and reads its stderr too. Only for a command whose contract with the
+/// app names what it prints there.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) async fn answer_with_reason(args: Vec<String>) -> Result<Said, NotRun> {
+    let path = find_the(Ck::Installed).map_err(NotRun::NotFound)?;
+    let mut command = command(&path, args);
+    command.stderr(std::process::Stdio::piped());
+    said(command, path).await
+}
+
+async fn said(mut command: tokio::process::Command, path: String) -> Result<Said, NotRun> {
+    use tokio::io::{AsyncRead, AsyncReadExt};
+    async fn whole(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
+        let mut read = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(ANSWER_LIMIT).read_to_end(&mut read).await;
+        }
+        read
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
+    let Ok(mut child) = spawn(&mut command) else {
+        return Err(NotRun::CantStart(path));
+    };
+    // Both at once: a program waits when nobody empties one of its pipes.
+    let (stdout, stderr) = tokio::join!(whole(child.stdout.take()), whole(child.stderr.take()));
+    let code = child.wait().await.ok().and_then(|status| status.code());
+    Ok(Said {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
+/// A command for the installed `ck` at `path`, with stderr discarded: only
+/// one of `ck`'s contracts with the app says anything of it
+/// ([`answer_with_reason`]).
 pub(crate) fn command(path: &str, args: Vec<String>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(path);
     command.args(args).stderr(std::process::Stdio::null());

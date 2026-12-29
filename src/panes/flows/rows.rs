@@ -1,4 +1,5 @@
 use alfonso_core::panes::flows::{Card, Chip, Group, OriginKind};
+use alfonso_core::phrases::Sentences as _;
 use alfonso_core::wire::flows::Scope;
 use rune::{Cursor, El, col, row, text};
 
@@ -8,16 +9,33 @@ use super::{
 };
 use crate::icons;
 use crate::ui::icon;
-use crate::ui::scale::{FLOW_GROUP_PLACE, S4, S6, S8, S10, S16};
+use crate::ui::scale::{FLOW_GROUP_PLACE, S6, S8, S10, S16};
+
+/// The room before every row's words: a group's arrow, then the row's mark, so
+/// all titles start at one edge. Beside groups, a flow that stands alone keeps
+/// the arrow's place empty, and its mark stands under the groups' icons.
+const LEAD: f32 = ARROW + S8 + MARK;
+const ARROW: f32 = 12.;
+/// A row's mark is the avatar of the one Fonso a flow reaches, or an icon.
+const MARK: f32 = 18.;
+pub(super) const GLYPH: f32 = 16.;
+/// How far the flows of an open group are set in. Their room before the words
+/// is smaller by as much.
+const INSET: f32 = S16;
+/// The height of a title's line, in whose middle the arrow, the icon, the
+/// avatar and the count stand.
+const TITLE_LINE: f32 = 13. * super::super::LINE_HEIGHT;
 
 /// Item `item` of the list in pane `pane`, which shows the overview read
-/// for `scope`. `room` is the width and height an empty list's look may
-/// fill.
+/// for `scope`. `groups` is whether the list has any group, whose arrow the
+/// other rows leave room for. `room` is the width and height an empty list's
+/// look may fill.
 pub(super) fn draw(
     s: &App,
     pane: u64,
     scope: &Scope,
     item: &ListItem,
+    groups: bool,
     room: Option<[f32; 2]>,
 ) -> El {
     let p = &s.palette;
@@ -29,13 +47,13 @@ pub(super) fn draw(
         ListItem::Empty(empty) => {
             crate::panes::empty(p, &icons::WORKFLOW, empty, room, |short| note(short, p))
         }
-        ListItem::Flow(flow) => card(s, pane, flow),
+        ListItem::Flow(flow) => card(s, pane, flow, groups),
         ListItem::Group(group) => disclosure(pane, item, group, p),
         ListItem::Removed { count, open } => {
             let (action, label) = if *open {
-                ("Hide", "Hide removed flows")
+                ("Hide", "Hide removed automations")
             } else {
-                ("Show", "Show removed flows")
+                ("Show", "Show removed automations")
             };
             let scope = scope.clone();
             row()
@@ -46,9 +64,8 @@ pub(super) fn draw(
                 .cursor(Cursor::Pointer)
                 .w_full()
                 .min_w(0.)
-                .px(S4)
                 .py(7.)
-                .center_y()
+                .items_baseline()
                 .justify_between()
                 .child(caption(&format!("Removed · {count}"), p))
                 .child(line(action, 12., REGULAR, p.ink_2))
@@ -87,6 +104,7 @@ fn names(words: &str, small: bool, chip: Option<&Chip>, p: &Palette) -> El {
         .w_full()
         .min_w(0.)
         .shrink()
+        .min_h(TITLE_LINE)
         .gap(S6)
         .center_y()
         .flex_wrap()
@@ -100,21 +118,59 @@ fn chip_view(chip: &Chip, p: &Palette) -> El {
         OriginKind::Template => &icons::WORKFLOW,
         OriginKind::Installed => &icons::PACKAGE_CHECK,
     };
+    crate::ui::kit::card_mark(
+        &chip.label,
+        Some((symbol, p.ink_3)),
+        p.ink_2,
+        p.neutral_wash,
+    )
+}
+
+/// What stands before a row's words, `width` wide and as high as the title's
+/// line.
+pub(super) fn lead(width: f32, marks: impl IntoIterator<Item = El>) -> El {
     row()
-        .min_w(0.)
-        .shrink()
-        .gap(3.)
+        .w(width)
+        .h(TITLE_LINE)
+        .shrink_by(0.)
+        .gap(S8)
         .center_y()
-        .px(5.)
-        .radius(7.)
-        .fill(p.neutral_wash)
-        .child(icon(symbol, 10., p.ink_3).a11y_hidden())
+        .children(marks)
+}
+
+/// `inside` in the middle of a mark's place, so that icons and avatars, which
+/// differ in size, stand under each other.
+fn mark(inside: El) -> El {
+    row().size(MARK, MARK).shrink_by(0.).center().child(inside)
+}
+
+/// A row's title with what stands at the row's end on the same line. The words
+/// under it have the row's whole width.
+pub(super) fn heading(title: El, end: El) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .items_start()
+        .gap(S8)
         .child(
-            line(&chip.label, 11., REGULAR, p.ink_2)
-                .min_w(0.)
+            row()
+                .grow(1.)
                 .shrink()
-                .wrap_anywhere(),
+                .min_w(0.)
+                .min_h(TITLE_LINE)
+                .center_y()
+                .child(title),
         )
+        .child(end)
+}
+
+/// What stands at a row's end, on the line of its title.
+pub(super) fn tail(words: &str, p: &Palette) -> El {
+    row()
+        .min_h(TITLE_LINE)
+        .shrink_by(0.)
+        .center_y()
+        .child(line(words, 11.5, REGULAR, p.ink_3).nowrap())
 }
 
 /// A group's or template's mark: the icon Basal names, or Lucide's
@@ -125,7 +181,7 @@ pub(super) fn glyph(name: Option<&str>, row: &str, p: &Palette) -> El {
     let glyph = name
         .and_then(super::glyphs::named)
         .unwrap_or(&icons::WORKFLOW);
-    icon(glyph, 16., p.ink)
+    icon(glyph, GLYPH, p.ink)
         .key(format!("{row}-icon-{}", glyph.name))
         .a11y_hidden()
 }
@@ -149,26 +205,49 @@ fn disclosure(pane: u64, item: &ListItem, group: &Group, p: &Palette) -> El {
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
-    .join(". ");
+    .sentences();
     let row_key = format!("flows-{pane}-{}", item.key());
     let row = surface(false, p)
         .key(row_key.clone())
-        .center_y()
         .role(if group.can_toggle {
             "button"
         } else {
             "heading"
         })
         .label(spoken)
-        .child(icon(arrow, 12., p.ink_3).a11y_hidden())
-        .child(glyph(group.icon.as_deref(), &row_key, p))
+        .child(lead(
+            LEAD,
+            [
+                icon(arrow, ARROW, p.ink_3).a11y_hidden(),
+                mark(glyph(group.icon.as_deref(), &row_key, p)),
+            ],
+        ))
         .child(
             col()
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
                 .gap(3.)
-                .child(names(&group.title, group.small_title, Some(&group.chip), p))
+                .child(heading(
+                    names(&group.title, group.small_title, Some(&group.chip), p),
+                    row()
+                        .min_w(0.)
+                        .shrink()
+                        .center_y()
+                        .justify_end()
+                        .flex_wrap()
+                        .gap(S6)
+                        .child(tail(&group.count, p))
+                        .children(group.failed.as_deref().map(|words| {
+                            row()
+                                .min_w(0.)
+                                .center_y()
+                                .radius(8.)
+                                .px(S6)
+                                .fill(p.danger.alpha(0.10))
+                                .child(line(words, 11.5, REGULAR, p.danger).nowrap())
+                        })),
+                ))
                 .children(group.purpose.as_deref().map(|words| purpose(words, p)))
                 .children(group.place.as_deref().map(|on| {
                     text(rules::sentence(on))
@@ -176,24 +255,6 @@ fn disclosure(pane: u64, item: &ListItem, group: &Group, p: &Palette) -> El {
                         .color(p.ink_3)
                         .min_w(0.)
                         .truncate()
-                })),
-        )
-        .child(
-            row()
-                .min_w(0.)
-                .shrink()
-                .center_y()
-                .flex_wrap()
-                .gap(S6)
-                .child(line(&group.count, 11.5, REGULAR, p.ink_3).wrap())
-                .children(group.failed.as_deref().map(|words| {
-                    row()
-                        .min_w(0.)
-                        .center_y()
-                        .radius(8.)
-                        .px(S6)
-                        .fill(p.danger.alpha(0.10))
-                        .child(line(words, 11.5, REGULAR, p.danger).wrap())
                 })),
         );
     if group.can_toggle {
@@ -223,14 +284,16 @@ fn purpose(words: &str, p: &Palette) -> El {
         .max_lines(3)
 }
 
-fn card(s: &App, pane: u64, card: &Card) -> El {
+fn card(s: &App, pane: u64, card: &Card, groups: bool) -> El {
     let p = &s.palette;
     let (computer, id) = (card.computer.clone(), card.id.clone());
     let key = rules::flow_key(computer.as_deref(), &id);
+    let face = avatar(s, card.avatar.as_deref(), MARK)
+        .unwrap_or_else(|| glyph(None, &format!("flow-{pane}{key}"), p));
     row()
         .w_full()
         .min_w(0.)
-        .pl(if card.nested { S16 } else { 0. })
+        .pl(if card.nested { INSET } else { 0. })
         .child(
             surface(card.picked, p)
                 .key(format!("flow-{pane}{key}"))
@@ -239,7 +302,13 @@ fn card(s: &App, pane: u64, card: &Card) -> El {
                 .focusable(true)
                 .focus_selected(card.picked)
                 .cursor(Cursor::Pointer)
-                .children(avatar(s, card.avatar.as_deref(), 18.))
+                .child(if card.nested {
+                    lead(LEAD - INSET, [mark(face)])
+                } else if !groups {
+                    lead(MARK, [mark(face)])
+                } else {
+                    lead(LEAD, [row().w(ARROW).shrink_by(0.), mark(face)])
+                })
                 .child(
                     col()
                         .w_full()

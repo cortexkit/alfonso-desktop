@@ -7,11 +7,12 @@
 
 use rune::Tx;
 
+use crate::area;
 use crate::state::{App, InWindow};
 use crate::views::Component;
 
 /// One control Tab stops at.
-pub(crate) struct Stop {
+pub struct Stop {
     key: String,
     /// The row that holds the control in a list that builds only the rows near
     /// sight, and the element whose scrolling lists are searched for it. The
@@ -22,7 +23,7 @@ pub(crate) struct Stop {
 }
 
 impl Stop {
-    pub(crate) fn new(key: String) -> Self {
+    pub fn new(key: String) -> Self {
         Self {
             key,
             row: None,
@@ -31,7 +32,7 @@ impl Stop {
     }
 
     /// In row `row` of a list inside the element keyed `scope`.
-    pub(crate) fn in_list(key: String, scope: String, row: String) -> Self {
+    pub fn in_list(key: String, scope: String, row: String) -> Self {
         Self {
             key,
             row: Some((Some(scope), row)),
@@ -93,9 +94,8 @@ fn of(s: &InWindow, component: Component, pane: u64) -> Vec<Stop> {
         Component::RoomList | Component::Room | Component::RoomMembers => {
             super::room_posts::shared::stops::of(s, component, pane)
         }
-        Component::Backup => super::backup::stops::of(s, pane),
         Component::StatusPage => super::status_page::stops(s, pane),
         Component::Fleet => super::fleet::archive_stops(s, pane),
-        _ => Vec::new(),
+        _ => area::pane(component).map_or_else(Vec::new, |given| (given.stops)(s, pane)),
     }
 }

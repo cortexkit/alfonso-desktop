@@ -27,7 +27,11 @@ use crate::{
         Generation, ListDemand, OwnerKey, PageTicket, ReadTicket, Sessions, SubscribeDemand,
         WatchId,
     },
-    wire::{call_options, conn::Conn, quick_sessions::decode_notice},
+    wire::{
+        call_options,
+        conn::{Conn, not_offered_code},
+        quick_sessions::decode_notice,
+    },
 };
 
 mod backoff;
@@ -123,6 +127,8 @@ struct Owner {
     tasks: Tasks,
     /// The subscription in use and the pages read under it.
     epoch: Option<Epoch>,
+    /// The current link explicitly refused its watch or whole list operation.
+    list_unsupported: bool,
     backoff: Backoff,
     /// When the subscription the engine offers may be sent, if it is being
     /// held back after an end.
@@ -143,6 +149,7 @@ impl Owner {
         self.tasks.cancel();
         self.persona = personas::Read::default();
         self.epoch = None;
+        self.list_unsupported = false;
         let Some(active) = self.active.take() else {
             return false;
         };
@@ -214,6 +221,7 @@ impl Driver {
                     owner.tasks.cancel();
                     owner.persona = personas::Read::default();
                     owner.epoch = None;
+                    owner.list_unsupported = false;
                     owner.backoff = Backoff::default();
                     sessions.connect(key, Generation::new(entry.generation));
                     owner.active = Some(Active {
@@ -256,7 +264,16 @@ impl Driver {
             Kind::Notice { watch, body } => self.notice(sessions, &watch, &body, now),
             Kind::Ended { watch, end } => self.watch_ended(sessions, &watch, end, now),
             Kind::Page { ticket, reply } => {
-                sessions.list_reply(&ticket, reply.as_deref()).is_some()
+                let accepted = sessions.list_reply(&ticket, reply.as_deref()).is_some();
+                if accepted
+                    && ticket.is_whole_rail()
+                    && let Some(owner) = self.owners.get_mut(ticket.watch().owner())
+                {
+                    owner.list_unsupported = reply
+                        .as_ref()
+                        .is_err_and(|error| not_offered_code(error).is_some());
+                }
+                accepted
             }
         };
         self.dispatch(sessions, now);
@@ -282,6 +299,14 @@ impl Driver {
         self.owners
             .get(owner)
             .map_or(PersonaStatus::NotRequested, |owner| owner.persona.status())
+    }
+
+    /// Whether this computer explicitly refused the current link's watch or
+    /// whole list as an unknown operation, with no newer read in flight.
+    pub fn list_unsupported(&self, owner: &OwnerKey) -> bool {
+        self.owners
+            .get(owner)
+            .is_some_and(|owner| owner.list_unsupported)
     }
 
     fn statuses(&self) -> BTreeMap<OwnerKey, PersonaStatus> {
@@ -343,6 +368,7 @@ impl Driver {
             let Some((id, request)) = sessions.take_subscribe(&offer) else {
                 continue;
             };
+            owner.list_unsupported = false;
             let conn = active.conn.clone();
             owner.epoch = Some(Epoch::start(
                 &self.runtime,
@@ -370,6 +396,9 @@ impl Driver {
             let Some((ticket, request)) = sessions.take_list(&demand) else {
                 continue;
             };
+            if ticket.is_whole_rail() {
+                owner.list_unsupported = false;
+            }
             epoch.page(
                 &self.runtime,
                 &self.sink,
@@ -428,6 +457,7 @@ impl Driver {
             return false;
         };
         end.report();
+        owner.list_unsupported = end == End::NotOffered;
         let baseline = owner
             .epoch
             .take_if(|epoch| &epoch.id == id)

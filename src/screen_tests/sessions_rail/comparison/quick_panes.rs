@@ -1,7 +1,7 @@
 //! A quick session in all the panes it can have, as its window draws them.
 //! Pictures are written by hand, on a computer with a graphics device:
 //!
-//! `SESSIONS_CAPTURE=<folder> cargo test --bin alfonso-desktop -- \
+//! `SESSIONS_CAPTURE=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_panes`
 //!
 //! writes `<folder>/<state>-<width>.png` at 980, 1280 and 1728 points wide

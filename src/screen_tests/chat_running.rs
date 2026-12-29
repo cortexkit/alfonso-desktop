@@ -223,6 +223,115 @@ fn a_conversation_names_the_newest_running_call_until_the_run_ends() {
 }
 
 #[test]
+fn brief_calls_leave_only_the_newest_description_until_its_reading_time_ends() {
+    use std::time::{Duration, Instant};
+    let mut w = window(Level::Conversation, running_page(), |_| {});
+    let start = Instant::now();
+    let at = |ms| Some(start + Duration::from_millis(ms));
+    w.rt.state.test_reveal_at = at(0);
+    line_becomes(&mut w, "the first call", "Run the example tests");
+    w.rt.state.test_reveal_at = at(80);
+    runs(&w, &running_page(), Value::Null);
+    let left = |w: &mut Paired| w.rt.state.draw_chat_lists().1;
+    let key = w.rt.state.data.chat_of(&w.agent).unwrap();
+    w.until("the first call ended", |rt| {
+        rt.state
+            .data
+            .chat_drawn
+            .now(&key)
+            .is_some_and(|now| now.running().is_none())
+    });
+    assert!(line_says(&w.rt, "Run the example tests"));
+    assert_eq!(left(&mut w), Some(Duration::from_millis(1420)));
+    w.rt.state.test_reveal_at = at(115);
+    runs(&w, &running_page(), newer_read());
+    line_becomes(&mut w, "the next call, without waiting", "Using read");
+    w.rt.state.test_reveal_at = at(200);
+    runs(&w, &running_page(), Value::Null);
+    w.until("the newer call ended", |rt| {
+        rt.state
+            .data
+            .chat_drawn
+            .now(&key)
+            .is_some_and(|now| now.running().is_none())
+    });
+    assert_eq!(left(&mut w), Some(Duration::from_millis(1415)));
+    w.rt.state.test_reveal_at = at(1614);
+    assert_eq!(left(&mut w), Some(Duration::from_millis(1)));
+    assert!(line_says(&w.rt, "Using read"));
+    w.rt.state.test_reveal_at = at(1615);
+    line_becomes(&mut w, "the deadline without a new chat event", "Thinking");
+    assert!(left(&mut w).is_none());
+}
+
+#[test]
+fn no_reading_delay_after_a_long_call_a_pause_a_new_turn_or_a_reply() {
+    use std::time::{Duration, Instant};
+    for case in ["long", "pause", "new", "reply"] {
+        let mut w = window(Level::Conversation, running_page(), |_| {});
+        let start = Instant::now();
+        w.rt.state.test_reveal_at = Some(start);
+        line_becomes(&mut w, "the running call", "Run the example tests");
+        let key = w.rt.state.data.chat_of(&w.agent).unwrap();
+        let ms = if case == "long" { 2200 } else { 70 };
+        w.rt.state.test_reveal_at = Some(start + Duration::from_millis(ms));
+        runs(&w, &running_page(), Value::Null);
+        match case {
+            "pause" | "new" => {
+                let state = if case == "pause" { "paused" } else { "active" };
+                let mut run = json_of(&running_page())["result"]["lastRun"].clone();
+                run["state"] = state.into();
+                if case == "new" {
+                    run["runId"] = "different-run".into();
+                }
+                w.here
+                    .chat_goes_on(&key.1, |list| list.stands(json!({"lastRun":run})));
+            }
+            "reply" => {
+                // Conversation shows an assistant message while it is being
+                // written. A passage between two calls is not a message.
+                w.here.chat_goes_on(&key.1, |list| {
+                    list.writes(&json!({
+                        "messageId": "next", "role": "assistant", "replyMethod":"say",
+                        "parts": [{"type":"message", "callId":"saying", "text":"I found it. "}]
+                    }))
+                });
+                // Receiving the message starts the word clock. Advance it only
+                // after receipt and well short of the call's reading deadline.
+                w.until("the new message arrived", |rt| {
+                    rt.state
+                        .data
+                        .held_chat_list(&key)
+                        .is_some_and(|list| list.held().entry("next#csaying").is_some())
+                });
+                // A frame reveals only the next words due. Drive successive
+                // frames rather than jumping once and leaving the clock stopped.
+                let mut visible = false;
+                for frame in 1..=50 {
+                    w.rt.state.test_reveal_at =
+                        Some(start + Duration::from_millis(ms + frame * 20));
+                    w.rt.invalidate();
+                    w.rt.frame(0.02);
+                    if every_text(&w.rt)
+                        .iter()
+                        .any(|text| text.contains("I found it."))
+                    {
+                        visible = true;
+                        break;
+                    }
+                }
+                assert!(visible, "reply not shown: {:?}", every_text(&w.rt));
+                assert_eq!(doing(&w.rt, &w.agent).as_deref(), Some("Thinking"));
+            }
+            _ => {}
+        }
+        let agent = w.agent.clone();
+        w.until(case, |rt| doing(rt, &agent).as_deref() == Some("Thinking"));
+        assert!(!line_says(&w.rt, "Run the example tests"), "{case}");
+    }
+}
+
+#[test]
 fn a_second_window_can_need_the_call_even_when_the_first_shows_the_work() {
     use alfonso_core::views::PageAction;
 
@@ -350,7 +459,7 @@ fn the_line_and_stop_fit_at_both_detail_levels() {
                 .chats_beside
                 .of(&alfonso_chat::list::screens::Reading::own(&chat))
                 .unwrap();
-        assert!(!beside.elapsed.is_empty(), "Working says for how long");
+        assert!(beside.since().is_some(), "Working says for how long");
     }
 }
 

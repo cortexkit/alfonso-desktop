@@ -17,13 +17,13 @@ mod error;
 mod pair;
 mod settings;
 pub(crate) mod source;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use alfonso_core::panes::persona_authoring::{
-    ComputerId, OpeningToken, PreviewTicket, ShownPreview,
+    ComputerId, Dimension, OpeningToken, PreviewTicket, ShownPreview,
 };
 use alfonso_core::panes::persona_template::options::Options;
 use alfonso_core::panes::persona_template::preview::{
@@ -186,10 +186,25 @@ fn ask(s: &mut App, window: WindowId, token: OpeningToken, serial: u64) {
     };
     let setup = opened.setup.clone();
     let dimension = opened.pair.as_ref().map(Pair::dimension);
+    let result = issue(s, window, token, serial, setup.as_ref(), dimension);
+    if let Some(opened) = dialog_mut(s, window, token, serial) {
+        opened.issued = result.ok();
+        opened.said = result.err();
+    }
+}
+
+/// A picker needs only the first answer. A comparison is requested only
+/// by the Preview window, never as a side effect of opening a picker.
+fn issue(
+    s: &mut App,
+    window: WindowId,
+    token: OpeningToken,
+    serial: u64,
+    setup: Option<&Setup>,
+    dimension: Option<Dimension>,
+) -> Result<Issued, &'static str> {
     give_installed(s, window, token);
-    let Some(editor) = covered_editor_mut(s, window, token) else {
-        return;
-    };
+    let editor = covered_editor_mut(s, window, token).ok_or(OUTDATED)?;
     // Only this computer's own connection carries a preview: the editor
     // opens on this computer's personas.
     let local = editor.opening.binding().computer == ComputerId::new(HERE);
@@ -200,9 +215,7 @@ fn ask(s: &mut App, window: WindowId, token: OpeningToken, serial: u64) {
         &editor.instructions.rules,
     )
     .map_err(|unknown| unknown_words(&unknown))
-    .and_then(|draft| {
-        inputs(draft, editor.opening.installed(), setup.as_ref()).map_err(|_| BLOCKED)
-    });
+    .and_then(|draft| inputs(draft, editor.opening.installed(), setup).map_err(|_| BLOCKED));
     let tickets: Result<Vec<PreviewTicket>, &'static str> = asked.and_then(|inputs| {
         editor.opening.set_preview(Some(inputs));
         match dimension {
@@ -223,34 +236,77 @@ fn ask(s: &mut App, window: WindowId, token: OpeningToken, serial: u64) {
         .opening
         .preview_inputs()
         .is_some_and(|inputs| inputs.draft.selection_revision().is_some());
-    let said = match tickets {
-        Ok(tickets) => {
-            let sent = tickets
-                .into_iter()
-                .all(|ticket| local && source::send(s, token, serial, ticket));
-            if sent {
-                None
-            } else {
-                // Nothing could leave the app: nothing is waited for.
-                if let Some(editor) = covered_editor_mut(s, window, token) {
-                    editor.opening.cancel_preview();
-                }
-                Some(NOT_CONNECTED)
-            }
+    let tickets = tickets.inspect_err(|_| editor.opening.set_preview(None))?;
+    if !local
+        || !tickets
+            .into_iter()
+            .all(|ticket| source::send(s, token, serial, ticket))
+    {
+        if let Some(editor) = covered_editor_mut(s, window, token) {
+            editor.opening.cancel_preview();
         }
-        Err(said) => {
-            editor.opening.set_preview(None);
-            Some(said)
-        }
-    };
-    let issued = said.is_none().then(|| Issued {
+        return Err(NOT_CONNECTED);
+    }
+    Ok(Issued {
         freshness,
         generation: s.data.persona_list.generation,
         catalog: uses_catalog.then(|| Catalog::current(s)),
-    });
-    if let Some(opened) = dialog_mut(s, window, token, serial) {
-        opened.issued = issued;
-        opened.said = said;
+    })
+}
+
+/// One opening of a template control, independent of the editor's lifetime.
+/// Reopening the same control while a reply is on the way starts a new read.
+#[derive(Clone, Copy)]
+pub(super) struct InputRead {
+    pub(super) token: OpeningToken,
+    pub(super) serial: u64,
+    request: Result<Issued, &'static str>,
+}
+
+impl InputRead {
+    pub(super) fn start(s: &mut App, window: WindowId, token: OpeningToken) -> Self {
+        let serial = PREVIEWS.fetch_add(1, Ordering::Relaxed) + 1;
+        let request = issue(s, window, token, serial, None, None);
+        Self {
+            token,
+            serial,
+            request,
+        }
+    }
+
+    pub(super) fn problem(self) -> Option<&'static str> {
+        self.request.err()
+    }
+
+    fn finish(
+        self,
+        s: &mut App,
+        window: WindowId,
+        ticket: &PreviewTicket,
+        answer: Result<&[u8], &subc_client_rs::CallError>,
+    ) -> Result<(), &'static str> {
+        let issued = self.request?;
+        if issued.catalog.is_some_and(|was| was != Catalog::current(s)) {
+            give_installed(s, window, self.token);
+        }
+        let generation = s.data.persona_list.generation;
+        let editor = covered_editor_mut(s, window, self.token).ok_or(OUTDATED)?;
+        if generation != issued.generation || editor.opening.preview_freshness() != issued.freshness
+        {
+            editor.opening.cancel_preview();
+            return Err(OUTDATED);
+        }
+        if editor.opening.preview_landed(ticket, answer)
+            != alfonso_core::panes::persona_authoring::PreviewLanded::Shown
+        {
+            return Err(OUTDATED);
+        }
+        let served = editor
+            .opening
+            .shown_preview()
+            .and_then(|shown| previews_of(shown).first().map(|p| Served::of(p)));
+        editor.served = Some(served.ok_or("Couldn’t read the template inputs.")?);
+        Ok(())
     }
 }
 

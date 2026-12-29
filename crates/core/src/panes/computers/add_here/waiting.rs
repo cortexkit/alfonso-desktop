@@ -33,6 +33,13 @@ impl WaitingWords {
     }
 }
 
+pub(super) fn email() -> Part {
+    line(
+        "One of your devices has to allow this computer. If nobody answers, it gets in after 48 hours, or 7 days.",
+        Tone::Quiet,
+    )
+}
+
 pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
     let (title, parts) = match request.state {
         JoinState::Waiting => (
@@ -95,4 +102,15 @@ pub(super) fn deadline(place: Place<'_>, facts: WaitingWords) -> Option<Part> {
         format!("Without an answer, it's added by itself {when}."),
         Tone::Quiet,
     ))
+}
+
+pub(super) fn before_cancel(place: Place<'_>, facts: WaitingWords) -> Part {
+    let at = match place {
+        Place::Joining(request) => request.by_itself_at_ms,
+        _ => None,
+    };
+    line(
+        super::super::desktop::waiting_words("this computer", at, facts.now_ms, facts.zone),
+        Tone::Quiet,
+    )
 }

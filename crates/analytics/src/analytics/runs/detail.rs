@@ -75,6 +75,7 @@ pub fn third_field(row: &Execution, layout: Layout, names: &Names) -> (String, V
 
 pub struct FigureRow {
     pub label: String,
+    pub credit: Option<String>,
     pub calls: String,
     pub cache: String,
     pub cost: Cost,
@@ -102,6 +103,9 @@ fn figure(
     };
     FigureRow {
         label,
+        credit: part
+            .and_then(|scope| scope.paid_extras)
+            .map(crate::analytics::credit::dollars),
         calls: part.map_or_else(
             || DASH.into(),
             |value| crate::model::number(value.calls as f64),
@@ -149,11 +153,30 @@ pub fn full_run_by_model(row: &Execution, names: &Names) -> Option<Vec<FigureRow
     (row.models.len() > 1).then(|| models(row, names))
 }
 
-pub fn fee_share(whole: &Figures) -> String {
-    whole
-        .fee_share
-        .as_ref()
-        .map_or_else(|| DASH.into(), |amount| cost::fee(amount).words)
+/// `value`, unless it is the dash of a figure nobody knows. A line or field
+/// that stands by itself is left out then: its dash would say nothing. Only a
+/// table's column keeps the dash, where the other rows need the place.
+pub fn known(value: String) -> Option<String> {
+    (value != DASH).then_some(value)
+}
+
+/// The whole run's figures that stand under the tables, each with its name:
+/// only those the service gave.
+pub fn lines(whole: &Figures) -> Vec<(&'static str, String)> {
+    [
+        (READ_FROM_CACHE, known(words::cache_read(&whole.tokens))),
+        (OUTPUT, known(words::output(&whole.tokens))),
+        (
+            FEE_SHARE,
+            whole
+                .fee_share
+                .as_ref()
+                .map(|amount| cost::fee(amount).words),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| Some((label, value?)))
+    .collect()
 }
 
 pub fn explanation(row: &Execution, layout: Layout, range: Range, zone: Zone) -> Option<String> {

@@ -193,6 +193,44 @@ fn delete(rt: &mut Runtime<App>) {
     press(rt, draw::CONFIRM);
 }
 
+#[test]
+fn a_storage_error_after_saving_reads_the_list_without_requesting_the_secret_again() {
+    for transport in [false, true] {
+        let mut rt = local_window();
+        store(&mut rt);
+        if transport {
+            let (purpose, message) = REQUESTS.with_borrow_mut(|calls| calls.pop().unwrap());
+            assert_eq!(message["params"]["op"], "admin.secret_put");
+            let failure = Failure::Refused {
+                code: "store_error".into(),
+                remedy_member: None,
+                key_unusable: None,
+            };
+            rt.update(|s, tx| driver::receive(s, purpose, Err(failure), tx));
+        } else {
+            reply(
+                &mut rt,
+                "operator.op",
+                r#"{"reply":{"result":{"error":{"code":"store_error","class":"transient"}}}}"#,
+            );
+        }
+        assert_eq!(asked(), 1, "a storage error must refresh the list");
+        reply(&mut rt, "secret.list", LIST);
+        wait(&mut rt, "no proof of rollback", |rt| {
+            has_words(rt, rules::STORE_UNANSWERED)
+        });
+        assert!(!rt.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Nothing changed") || t.contains("type it again"))
+        }));
+        quiet("a new list cannot trigger a second save");
+        disconnect(&mut rt);
+        back(&mut rt);
+        assert!(has_words(&rt, rules::STORE_UNANSWERED));
+    }
+}
+
 /// A save whose connection goes closes the form, as a save that went through
 /// does: the page says that it may not have, also when the failed call is
 /// heard of before the connection is seen to go.
@@ -209,6 +247,43 @@ fn secrets_window_a_store_lost_with_its_connection_is_named() {
         back(&mut rt);
         assert!(has_words(&rt, rules::STORE_UNANSWERED), "{heard_first}");
     }
+}
+
+#[test]
+fn a_storage_error_on_the_preview_never_initiates_a_deletion() {
+    let mut rt = local_window();
+    press(&mut rt, "secrets-1-disclose-desktop-key");
+    press(&mut rt, "secrets-delete");
+    reply(
+        &mut rt,
+        "secret.delete",
+        r#"{"reply":{"result":{"error":{"code":"store_error"}}}}"#,
+    );
+    let page = &rt.state.panes.sign_ins.secrets;
+    assert!(page.question.is_none());
+    assert!(page.notice.is_some());
+    assert_ne!(page.notice.as_deref(), Some(DELETE_UNSURE));
+    quiet("a preview cannot issue the deletion");
+}
+
+#[test]
+fn a_storage_error_after_delete_confirmation_does_not_prove_rollback() {
+    let mut rt = local_window();
+    delete(&mut rt);
+    reply(
+        &mut rt,
+        "secret.delete",
+        r#"{"reply":{"result":{"error":{"code":"store_error"}}}}"#,
+    );
+    reply(&mut rt, "secret.list", LIST);
+    assert_eq!(
+        rt.state.panes.sign_ins.secrets.notice.as_deref(),
+        Some(DELETE_UNSURE)
+    );
+    quiet("read the list once without reissuing the deletion");
+    disconnect(&mut rt);
+    back(&mut rt);
+    assert!(has_words(&rt, DELETE_UNSURE));
 }
 
 /// The line of an earlier delete never stands for one whose answer was lost.

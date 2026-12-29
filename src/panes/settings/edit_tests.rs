@@ -122,6 +122,7 @@ pub(super) fn answer_routing(rt: &mut Runtime<App>, pairs: &[(&str, &str)]) {
             provider: (*provider).into(),
             model: (*model).into(),
             billing: alfonso_core::wire::head_model::Billing::Subscription,
+            title: None,
         })
         .collect();
     rt.update(move |s, _| {
@@ -144,6 +145,43 @@ fn hints(scene: scenes::hints::Scene) -> Runtime<App> {
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
     });
     rt
+}
+
+#[test]
+fn page_fault_table_centres_controls_on_the_first_line_and_pads_the_last_row() {
+    let mut rt = hints(scenes::hints::Scene::Table);
+    let first = "anthropic~1claude-sonnet-5";
+    let number = value(&rt, &format!("/output_limits/{first}"));
+    let switch = value(&rt, &format!("/streaming/{first}"));
+    let pane = pane_id(&rt.state);
+    let bin = format!("settings-table-remove-{pane}-/output_limits/{first}");
+    wait_for(&mut rt, |rt| rect_of(rt, &bin).is_some());
+    let elements = rt.elements();
+    let rect = |name| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(name))
+            .unwrap()
+            .rect
+    };
+    let centre = |[_, y, _, h]: [f32; 4]| y + h / 2.;
+    let y = centre(rect("anthropic/claude-sonnet-5"));
+    for key in [number, switch, bin] {
+        assert!(
+            (centre(rect_of(&rt, &key).unwrap()) - y).abs() <= 1.,
+            "{key}"
+        );
+    }
+
+    let last = fields::table_row_key(pane, "/output_limits", "openai/gpt-5-5-fast");
+    let [_, y, _, h] = rect_of(&rt, &last).unwrap();
+    let hint = elements
+        .iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some("Set here"))
+        .find(|e| e.rect[1] >= y && e.rect[1] < y + h)
+        .expect("the final row's source tag")
+        .rect;
+    assert!(y + h - hint[1] - hint[3] >= crate::ui::scale::S8 - 1.);
 }
 
 #[test]
@@ -336,6 +374,59 @@ fn settings_scope_picker_reads_its_registry_and_selects_a_workspace_by_keyboard(
     wait_for(&mut rt, |rt| {
         calls(rt).iter().any(|r| matches!(r, Request::Shows(read) if read.key().level == Level::Workspace("W".into())))
     });
+}
+
+#[test]
+fn settings_scope_picker_refreshes_a_successful_list_once_and_keeps_the_search() {
+    let mut rt = ready(sample::READER);
+    let trigger = level_control(&rt);
+    let listed = |rt: &Runtime<App>| {
+        calls(rt)
+            .iter()
+            .filter(|r| **r == Request::Registry)
+            .count()
+    };
+    let answer = |rt: &mut Runtime<App>, projects: Value| {
+        rt.update(|s, _| {
+            let list = serde_json::from_value(json!({
+                "workspaces": [{"workspaceId":"W", "name":"Home"}],
+                "projects": projects,
+            }))
+            .unwrap();
+            take_registry(&mut s.data, Some(list));
+        });
+    };
+    let shows = |rt: &Runtime<App>, label: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.role == "option" && e.label.as_deref() == Some(label))
+    };
+    enter(&mut rt, &trigger);
+    wait_for(&mut rt, |rt| listed(rt) == 1);
+    answer(&mut rt, json!([]));
+    wait_for(&mut rt, |rt| shows(rt, "Workspace: Home"));
+    push(&mut rt, Key::Escape);
+    enter(&mut rt, &trigger);
+    wait_for(&mut rt, |rt| {
+        listed(rt) == 2 && shows(rt, "Workspace: Home")
+    });
+    for c in "plot".chars() {
+        push(&mut rt, Key::Text(c.to_string()));
+    }
+    wait_for(&mut rt, |rt| has(rt, words::NO_SCOPE_MATCHES));
+    answer(
+        &mut rt,
+        json!([{"projectId":"P", "workspaceId":"W", "name":"plot"}]),
+    );
+    wait_for(&mut rt, |rt| shows(rt, "Project: Home / plot"));
+    assert!(!shows(&rt, "Workspace: Home"));
+    settle(&mut rt, 5);
+    assert_eq!(listed(&rt), 2, "typing and redraws must not keep reading");
+    push(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.windows.first().panes.settings.level,
+        Level::Project("P".into())
+    );
 }
 
 /// The sample reader's limit is set under Everywhere, so its one arrow

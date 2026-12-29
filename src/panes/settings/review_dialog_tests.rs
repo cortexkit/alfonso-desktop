@@ -389,6 +389,32 @@ fn settings_review_names_projects_as_the_scope_picker_does() {
     assert_eq!(name("B"), "Studio / Billing (2)");
 }
 
+#[test]
+fn settings_review_shows_one_comparison_and_names_the_inheriting_project() {
+    let mut rt = window();
+    rt.update(|s, _| scenes::review_dialog::show(s, scenes::review_dialog::Scene::Inherited));
+    wait_for(&mut rt, |rt| rect_of(rt, dialog::CARD).is_some());
+    assert!(group_says(
+        &rt,
+        &["Everywhere", "Affects Home / plot.", "Saved", "Your draft"]
+    ));
+    for text in [
+        words::YOUR_DRAFT,
+        "Affects Home / plot.",
+        "1 setting · 1 project",
+    ] {
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.text.as_deref() == Some(text))
+                .count(),
+            1,
+            "{text}"
+        );
+    }
+    assert_eq!(applies(&rt), 0);
+}
+
 /// Every value in the review is written out whole: a long account name
 /// wraps onto more lines rather than being cut short, and every item of
 /// the long list is there on both sides.

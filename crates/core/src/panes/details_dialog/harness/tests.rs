@@ -59,6 +59,7 @@ fn story(state: State, steps: &[(StepName, StepState)]) -> Switch {
             state: state.clone(),
             until_ms: None,
             figures: None,
+            why: None,
             blocker: None,
         })
         .collect();
@@ -461,9 +462,32 @@ fn empty_model_reasons_in_the_harness_change_use_the_picked_program() {
         lists.finish_read(OPENCODE, Ok(choices));
         chooser.list_changed(OPENCODE, &lists);
         let here = chooser.empty_models(None).unwrap();
-        assert!(here.words.contains("OpenCode 2"));
+        // Withheld keys are withheld from every program alike.
+        assert_eq!(here.words.contains("OpenCode 2"), here.withheld.is_empty());
         assert_eq!(here.open, open);
         assert_eq!(chooser.empty_models(Some("Birch")).unwrap().open, None);
+    }
+}
+
+/// Once the person answered the request, routing may offer models. The list
+/// is asked for again, and what it said stands until the answer comes.
+#[test]
+fn a_list_empty_over_withheld_keys_is_read_again_without_going_away() {
+    use crate::wire::head_model::EmptyReason;
+    let now = std::time::Instant::now();
+    for (list, _) in crate::panes::empty_models::examples() {
+        let withheld = matches!(list.empty_reason, Some(EmptyReason::KeysWithheld(_)));
+        let mut lists = lists_for(CLAUDE_CODE);
+        let mut chooser = chooser_on(CLAUDE_CODE, None, &mut lists);
+        lists.finish_read(OPENCODE, Ok(list));
+        chooser.list_changed(OPENCODE, &lists);
+        lists.reread_withheld(now);
+        assert_eq!(lists.pending_at(OPENCODE), withheld.then_some(now));
+        if withheld {
+            lists.retry_pending(OPENCODE, None);
+            assert!(lists.due());
+            assert!(!chooser.empty_models(None).unwrap().withheld.is_empty());
+        }
     }
 }
 
@@ -588,6 +612,89 @@ fn pinned_steps_have_words_and_an_unknown_one_reads_one_more_step() {
         waiting[1].note.as_deref(),
         Some("Waits until 22:14 \u{b7} 8 of 20")
     );
+    assert_eq!(waiting[1].why, None);
+}
+
+/// A summary that no model may write waits until the person changes a setting.
+/// The step says so in Magic Context's own sentence, which comes with the row
+/// that Agent Coordination hands on.
+#[test]
+fn a_waiting_summary_says_what_it_waits_for() {
+    let paused: Value = serde_json::from_str(fixture!(
+        "mc-app-read-summarizer-cause-v2-pretag/paused.session-data.reply.json"
+    ))
+    .unwrap();
+    let row = &paused["response"]["result"]["row"]["summarizer"];
+    let step = |state: &str, row: &Value| {
+        let step = json!({"name": "wrap_up", "state": state, "progress": row});
+        let mut moving = record("status-wrap-up-waiting.json");
+        moving.steps[1] = serde_json::from_value(step).unwrap();
+        step_lines(&moving, "Clio", NOW, Zone::Utc).remove(1)
+    };
+    let sentence = row["cause"]["message"].as_str().unwrap();
+    let line = step("waiting", row);
+    assert_eq!(line.why.as_deref(), Some(sentence));
+    assert!(line.spoken().ends_with(sentence));
+    assert_eq!(step("running", row).why, None, "it goes on");
+    let mut long = row.clone();
+    long["cause"]["message"] = "a".repeat(301).into();
+    assert_eq!(step("waiting", &long).why, None);
+}
+
+#[test]
+fn a_switch_explains_a_waiting_or_paused_summary_only_during_the_wait() {
+    let sample: Value = serde_json::from_str(fixture!(
+        "harness-switch-app-v2/status-wrap-up-waiting.json"
+    ))
+    .unwrap();
+    // Agent Coordination copies the summarizer row into progress, even
+    // when the step has since ended. Exercise the full status reader with
+    // the two services' recordings, not a separately constructed Step.
+    for (inner, source) in [
+        (
+            "waiting",
+            fixture!("mc-app-read-summarizer-cause-v3/waiting.session-data.reply.json"),
+        ),
+        (
+            "paused",
+            fixture!("mc-app-read-summarizer-cause-v3/paused.session-data.reply.json"),
+        ),
+        (
+            "paused",
+            fixture!(
+                "mc-app-read-summarizer-cause-v3/spending-placement-changed.session-data.reply.json"
+            ),
+        ),
+    ] {
+        let session: Value = serde_json::from_str(source).unwrap();
+        let summary = &session["response"]["result"]["row"]["summarizer"];
+        assert_eq!(summary["state"], inner);
+        let reason = summary["cause"]["message"].as_str().unwrap();
+        assert!(!reason.is_empty());
+        let now = session["response"]["result"]["as_of_ms"].as_i64().unwrap();
+        for state in ["waiting", "running", "done", "failed", "pending"] {
+            let mut body = json!({"result": sample["replies"][0]});
+            let step = &mut body["result"]["switch"]["steps"][1];
+            assert_eq!(step["name"], "wrap_up");
+            step["state"] = json!(state);
+            step["progress"] = summary.clone();
+            step["untilMs"] = summary["until_ms"].clone();
+            let record = status_reply(Ok(serde_json::to_vec(&body).unwrap()))
+                .unwrap()
+                .unwrap();
+            let line = step_lines(&record, "Clio", now, Zone::Utc).remove(1);
+            assert_eq!(
+                line.why.as_deref(),
+                (state == "waiting").then_some(reason),
+                "{inner}/{state}"
+            );
+            assert_eq!(
+                line.spoken().contains(reason),
+                state == "waiting",
+                "{inner}/{state}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -780,6 +887,37 @@ fn an_aborted_move_whose_step_stalled_says_how_long_it_waited() {
 }
 
 #[test]
+fn a_summary_spending_limit_replaces_the_generic_stop_without_claiming_a_stall() {
+    let recorded: Value = serde_json::from_str(fixture!(
+        "harness-switch-app-v2/status-aborted-spend-limit.json"
+    ))
+    .unwrap();
+    let mut reply = recorded["replies"][0].clone();
+    let message = "This chat needs a summary before it can move, but a spending limit is \
+                   reached. Nothing moved; raise the limit, or try again when it starts anew.";
+    let status = |reply: &Value| {
+        let body = json!({"result": reply});
+        let record = status_reply(Ok(body.to_string().into_bytes()))
+            .unwrap()
+            .unwrap();
+        let Shown::Stopped { first, second, .. } =
+            row(Some(&record), &Presses::default(), &Names::new()).shown()
+        else {
+            panic!("expected a stopped move");
+        };
+        (first, second)
+    };
+    assert_eq!(status(&reply), (message.into(), None));
+    reply["switch"]["stopped"]["detail"]["reason"] = json!("other");
+    let (first, second) = status(&reply);
+    assert_eq!(first, "The move stopped. Clio carries on as before.");
+    assert_eq!(
+        second.as_deref(),
+        Some("It stopped while summarizing its history.")
+    );
+}
+
+#[test]
 fn a_stopped_move_names_the_step_it_stopped_in() {
     let check = record("status-aborted-check-failed.json");
     assert_eq!(
@@ -915,7 +1053,7 @@ fn a_followed_record_drives_the_row_until_it_ends() {
     let names = Names::new();
     let presses = Presses::default();
     let mut followed = Followed::default();
-    followed.apply(Some(record("status-check.json")));
+    followed.apply(Some(record("status-check.json")), 1_700_000_060_000);
     let shown = row(followed.record.as_ref(), &presses, &names).shown();
     assert!(matches!(shown, Shown::Moving { .. }));
 }

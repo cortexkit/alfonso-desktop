@@ -21,7 +21,8 @@ use std::time::Instant;
 use alfonso_core::gate::{Awaiting, Operation, PresenceFacts, Press};
 use alfonso_core::panes::approval_key::{self as words, System};
 use alfonso_core::presence_approval::{
-    AnswerError, Availability, Decision, ExitReason, ReviewAnswerStatus, SignError, hard_end_ms,
+    self as presence, AnswerError, Availability, Decision, ExitReason, ReviewAnswerStatus,
+    SignError, hard_end_ms,
 };
 use alfonso_core::wire::consent::served_time::Clock;
 use alfonso_core::wire::paired_approval::presence::PresenceRequest;
@@ -66,10 +67,51 @@ pub(crate) enum Phase {
         words: &'static str,
         until: i64,
     },
+    NotCounted(words::AnswerFailure),
     /// This computer no longer answers for the asking computer (Turn off):
     /// it shows nowhere, and is kept until the request's hard end, only so
     /// the rules' copy isn't taken for a new request.
     Dropped,
+}
+
+pub(super) fn answer_outcome(keys: &mut ApprovalKeys, outcome: presence::AnswerOutcome) {
+    let failure = (!outcome.counted).then(|| words::AnswerFailure::from_causes(&outcome.causes));
+    if failure.is_some() {
+        alfonso_core::log_line!(
+            "approval key: answer from {} did not count: {:?}",
+            outcome.computer,
+            outcome.causes
+        );
+    }
+    match outcome.answer_for {
+        presence::AnswerFor::Short(request) => {
+            let key = (outcome.computer.clone(), request.request_id.clone());
+            if keys
+                .requests
+                .get(&key)
+                .is_some_and(|held| held.request != *request || held.phase == Phase::Dropped)
+            {
+                return;
+            }
+            if let Some(failure) = failure {
+                keys.requests.insert(
+                    key,
+                    Request {
+                        computer: outcome.computer,
+                        request: *request,
+                        phase: Phase::NotCounted(failure),
+                        refusal: None,
+                        details_open: false,
+                        offered: false,
+                        card: None,
+                    },
+                );
+            } else {
+                keys.requests.remove(&key);
+            }
+        }
+        presence::AnswerFor::Review(facts) => review_gate::answer_outcome(keys, &facts, failure),
+    }
 }
 
 pub(super) fn exited(
@@ -210,6 +252,7 @@ fn plain(words: &str) -> words::Refusal {
     words::Refusal {
         words: words.into(),
         code: None,
+        waits: false,
     }
 }
 
@@ -217,6 +260,7 @@ fn coded(words: &str, code: &str) -> words::Refusal {
     words::Refusal {
         words: words.into(),
         code: Some(code.into()),
+        waits: false,
     }
 }
 
@@ -429,6 +473,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let now_on = |computer: &str| filing_now(approvals.clock_on(Some(computer)), now);
     let keys = &mut s.data.approval_keys;
     let mut changed = false;
+    let monotonic = Instant::now();
+    if let Some(until) = keys.presence.expire_answer_results(monotonic) {
+        tx.wake_at(tx.clock() + until.saturating_duration_since(monotonic).as_secs_f64());
+    }
     for exit in keys.presence.expire(now_on) {
         keys.exited(exit, now);
         changed = true;
@@ -450,7 +498,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let before = keys.requests.len();
     keys.requests.retain(|(computer, id), held| {
         held.request.broadcast_name().is_none()
-            || matches!(held.phase, Phase::Ended { .. } | Phase::Dropped)
+            || matches!(
+                held.phase,
+                Phase::Ended { .. } | Phase::NotCounted(_) | Phase::Dropped
+            )
             || rows
                 .iter()
                 .any(|(source, request)| source == computer && request.request_id == *id)
@@ -517,7 +568,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .approval_keys
         .requests
         .iter()
-        .filter(|(_, held)| !held.offered && held.phase == Phase::Open)
+        .filter(|(_, held)| {
+            !held.offered && matches!(held.phase, Phase::Open | Phase::NotCounted(_))
+        })
         .map(|(key, _)| key.clone())
         .collect();
     for key in again {
@@ -548,6 +601,7 @@ fn wake_for_countdown(s: &mut App, tx: &mut Tx, now: i64) {
         let remaining = left(now);
         let delay = match held.phase {
             Phase::Ended { until, .. } => i128::from(until) - i128::from(now),
+            Phase::NotCounted(_) => continue,
             _ if remaining > 0 && held.phase != Phase::Dropped => {
                 // The countdown rounds up, so its next tick is measured back
                 // from the filing computer's deadline, not a local second.
@@ -1209,19 +1263,25 @@ pub(super) mod review_answers {
                         return None;
                     }
                     let (_, _, body) = alfonso_core::wire::request(op, &params);
-                    Some(PreparedCall {
-                        deadline: row.deadline,
-                        write,
-                        reply_route: self.route.reply_route.clone(),
-                        body,
-                    })
+                    Some((
+                        PreparedCall {
+                            deadline: row.deadline,
+                            write,
+                            reply_route: self.route.reply_route.clone(),
+                            body,
+                        },
+                        params,
+                    ))
                 });
-            if let Some(call) = &call {
+            let call = call.map(|(call, params)| {
+                keys.presence
+                    .review_answer_dispatched(&receipt, &params, &keys.registration, now);
                 keys.full_reviews
                     .waiting
                     .0
                     .push((self.route, call.write.canceller()));
-            }
+                call
+            });
             ReviewCall { call, receipt }
         }
     }

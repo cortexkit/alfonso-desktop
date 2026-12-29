@@ -98,7 +98,7 @@ impl Vaulted {
                 Effect::WatchSession(watch) => self.sessions.push(watch),
                 Effect::OpenPage(_) => self.pages += 1,
                 Effect::WatchInventory(watch) => self.watch = Some(watch),
-                Effect::CopyText(_) => {}
+                Effect::AtHome { .. } | Effect::CopyText(_) => {}
             }
         }
     }

@@ -218,7 +218,7 @@ fn search_unavailable_shows_one_continue_button_and_keeps_both_answers() {
     for (key, choice) in [(Key::Enter, Some(0)), (Key::Escape, None)] {
         let mut rt = with(scenes::not_set_up);
         admit(&mut rt);
-        record(&mut rt, SEARCH_UNAVAILABLE, 43, None);
+        record(&mut rt, SEARCH_UNAVAILABLE, 41, None);
         press(&mut rt, Key::Enter);
         wait_for(&mut rt, "Search by meaning");
         assert!(full(&rt));
@@ -407,6 +407,41 @@ fn stop_setup_in_the_whole_window_takes_the_whole_hold() {
     seconds(&mut rt, 2.);
     assert!(inputs(&mut rt).is_empty(), "one hold stopped setup twice");
     assert!(full(&rt));
+}
+
+/// Closing the window asks over setup, which stays the whole window under the
+/// question, and says what becomes of it.
+#[test]
+fn closing_the_window_during_setup_asks_and_says_what_becomes_of_it() {
+    use crate::dialog::before_closing::KEEP_OPEN;
+
+    for (scene, says) in [
+        ("setup-plan", "If you close, it changes nothing."),
+        ("setup-computer", "it skips this question and any later one"),
+        ("setup-progress", "It goes on without Alfonso"),
+    ] {
+        let mut rt = with(|s| scenes::window(s, scene));
+        assert!(full(&rt));
+        let close = |rt: &mut Runtime<App>| {
+            let mut answer = None;
+            rt.update(|s, tx| answer = Some(crate::placement::close_requested(s, tx)));
+            settle(rt, 3);
+            answer.unwrap()
+        };
+        assert_eq!(close(&mut rt), rune::CloseResponse::Defer, "{scene}");
+        assert!(shows_in(&rt, says), "{scene}");
+        let drawn = rect_of(&rt, super::FOOT).is_some() && !frame_drawn(&rt);
+        assert!(drawn, "{scene}: setup went from under it");
+        tap(&mut rt, KEEP_OPEN);
+        assert!(full(&rt) && !shows_in(&rt, says), "{scene}");
+        assert!(
+            inputs(&mut rt).is_empty(),
+            "{scene}: setup was told something"
+        );
+        // A window that a script drives closes as it always has.
+        rt.update(|s, _| s.windows.first_mut().gate.look_only());
+        assert_eq!(close(&mut rt), rune::CloseResponse::Close, "{scene}");
+    }
 }
 
 /// Opens setup as the whole window on the plan of a live run with more

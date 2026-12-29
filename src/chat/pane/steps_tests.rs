@@ -9,12 +9,11 @@ use super::checked::NAMES_READ;
 use super::*;
 use crate::screen_tests::gpu::Pictures;
 use crate::screen_tests::kept_rows::List as Counted;
-use crate::screen_tests::{rect_of, settle, window_at_scale};
+use crate::screen_tests::{chat_area, rect_of, settle, window_at_scale};
 use crate::shown::ShownBy;
 use crate::views::Component;
 
 const PANE: u64 = 2;
-const VIEW: &str = "chat-2";
 const SIZE: (f32, f32) = (840., 900.);
 
 fn call(id: &str, done: bool) -> Entry {
@@ -180,7 +179,7 @@ impl Window {
 
     /// Where the row with this name is, in its viewport.
     fn top(&self, name: &str) -> f32 {
-        let [_, view, ..] = rect_of(&self.rt, VIEW).unwrap();
+        let [_, view, ..] = rect_of(&self.rt, &chat_area(&self.rt.state, 2)).unwrap();
         let [_, top, ..] = rect_of(&self.rt, name).unwrap_or_else(|| panic!("{name} isn't built"));
         top - view
     }
@@ -468,15 +467,19 @@ fn the_ground_is_whole_while_its_rows_leave_the_top_of_the_pane() {
             .update(|_, tx| tx.scroll_key_to(format!("rows-{PANE}/a"), 0.));
         settle(&mut window.rt, 8);
         for step in 0..80 {
-            window.rt.update(|_, tx| tx.scroll_by(VIEW, 0., 1.));
+            window
+                .rt
+                .update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., 1.));
             settle(&mut window.rt, 2);
-            let [_, view, ..] = rect_of(&window.rt, VIEW).unwrap();
+            let [_, view, ..] = rect_of(&window.rt, &chat_area(&window.rt.state, 2)).unwrap();
             let [x, y, _, h] = rect_of(&window.rt, "row-c").unwrap();
             let picture = pictures.capture(&mut window.rt);
             let [_, top, ..] = rect_of(&window.rt, "row-a").unwrap_or_default();
             // Between the ground's rounded corners, while they are in sight.
             let round = crate::ui::scale::RADIUS_PANEL;
-            let from = ((top + round).max(view + 1.) * scale).ceil() as usize;
+            // The rows fade out under the pane's head.
+            let faded = view + crate::ui::scale::CONVERSATION_FADE;
+            let from = ((top + round).max(faded + 1.) * scale).ceil() as usize;
             let to = ((y + h - round) * scale) as usize;
             // Between the ground's line and what stands on it.
             let x = ((x - 2.) * scale) as usize;

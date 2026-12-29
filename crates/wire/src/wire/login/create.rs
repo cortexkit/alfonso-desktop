@@ -577,6 +577,23 @@ pub struct Created {
     /// the key was saved either way.
     #[serde(default, deserialize_with = "super::only_true")]
     pub media_dropped: bool,
+    /// For a gateway's key: no model of its vendor can be used through a
+    /// gateway yet, so the key has no effect. The vault sends the word `none`
+    /// for that and leaves the member out in every other case, as a vault
+    /// older than the member always does. A word this app doesn't know counts
+    /// as absent, since the key was saved either way.
+    #[serde(
+        default,
+        rename = "gateway_model_coverage",
+        deserialize_with = "only_none"
+    )]
+    pub no_gateway_model: bool,
+}
+
+/// `true` only for the word `none`; any other value reads as `false`, so it
+/// never makes a saved key's answer unreadable.
+fn only_none<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(value)? == "none")
 }
 
 /// Why the vault didn't keep the key. Nothing was saved in any of these.

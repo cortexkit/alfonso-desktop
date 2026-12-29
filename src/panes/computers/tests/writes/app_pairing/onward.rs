@@ -668,6 +668,7 @@ fn onward_the_account_card_stays_true_with_another_computer_paired() {
 #[test]
 fn onward_a_missing_computer_has_its_commands_under_the_list() {
     let seen = CallsSeen::default();
+    let mut left = None;
     for count in [0usize, 1, 6] {
         let mut rt = pairing_window(&seen, "available", Some(APP));
         rt.update(|s, _| {
@@ -687,29 +688,23 @@ fn onward_a_missing_computer_has_its_commands_under_the_list() {
         rt.use_clipboard(&clipboard);
         let ask = top_of(&rt, "Is a computer missing? Run").expect("the question");
         assert!(shows(&rt, "If CortexKit is already set up there, run"));
-        assert!(shows(&rt, "ck setup") && shows(&rt, "ck account login"));
+        assert!(shows(&rt, "ck setup") && shows(&rt, "ck account login --pair"));
+        let words = format!("computers-{}-missing", pane_id(&rt));
+        let words = crate::screen_tests::rect_of(&rt, &words).unwrap();
+        // They keep one place at the left of the page, however many there are.
+        assert_eq!(words[0], *left.get_or_insert(words[0]));
         if let Some(last) = count.checked_sub(1) {
             assert!(ask > top_of(&rt, &format!("Computer {last}")).unwrap());
             assert!(!shows(&rt, "No other computers on this account."));
         } else {
-            // Alone on the page, it stands in the middle of it.
-            let words = rt
-                .elements()
-                .into_iter()
-                .find(|e| {
-                    !e.exiting
-                        && e.key.as_deref() == Some(&format!("computers-{}-missing", pane_id(&rt)))
-                })
-                .unwrap()
-                .rect;
-            let pane = crate::screen_tests::rect_of(&rt, &pane_key(pane_id(&rt))).unwrap();
-            let middle = |[x, _, w, _]: [f32; 4]| x + w / 2.;
+            let list = top_of(&rt, "No other computers on this account.").unwrap();
             assert!(
-                (middle(words) - middle(pane)).abs() < 2.,
-                "{words:?} {pane:?}"
+                ask > list && ask - list < 60.,
+                "the lines stand {} points under the empty list",
+                ask - list
             );
         }
-        for command in ["ck setup", "ck account login"] {
+        for command in ["ck setup", "ck account login --pair"] {
             hit(&mut rt, &format!("Copy {command}"));
             settle(&mut rt, 1);
             assert_eq!(clipboard.content().unwrap().text(), command);

@@ -14,7 +14,7 @@ use crate::wire::computers::Computers;
 
 use super::desktop::Way;
 use super::{
-    Card, LOCAL_ROW, RowButton, add_here, details, device_kind, device_name, introductions,
+    Card, LOCAL_ROW, RowButton, add_here, details, device_kind, device_name, hub, introductions,
     platform,
 };
 
@@ -86,7 +86,7 @@ pub fn device(held: &Computers, id: &str) -> Option<Device> {
         })
         .map(|device| Device {
             fingerprint: id.to_owned(),
-            name: device_name(device),
+            name: device_name(device.name.as_deref(), id, &device.class).spoken(),
             kind: Kind::Phone,
             fonsos: Vec::new(),
         })
@@ -340,14 +340,18 @@ pub struct Question {
     pub lead: &'static str,
     /// Each heading with its points.
     pub blocks: [(&'static str, Vec<String>); 2],
+    /// What removing the person's main computer costs the others.
+    pub main: Option<String>,
 }
 
-pub fn question(device: &Device) -> Question {
+pub fn question(held: &Computers, device: &Device) -> Question {
     let (lead, loses): (_, [&str; 2]) = match device.kind {
         Kind::Computer => (
             "For a computer you lost, sold or gave away.",
             [
-                "Use your account: cloud backup, remote builds, GitHub events",
+                // Cloud backup isn't among them: Backup & Restore keeps a list
+                // of its own, and this removal doesn't change it.
+                "Use your account: remote builds, GitHub events",
                 "Reach your other computers and phones, or be reached by them",
             ],
         ),
@@ -374,6 +378,13 @@ pub fn question(device: &Device) -> Question {
             ),
             ("What stays on it", stays),
         ],
+        main: hub::is_main(held, &device.fingerprint).then(|| {
+            format!(
+                "{} is your main computer. Your other computers share no rooms, Fonso moves or \
+                 memories until you choose a new one.",
+                device.name
+            )
+        }),
     }
 }
 

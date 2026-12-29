@@ -71,6 +71,9 @@ const KEPT: [(&str, &str); 3] = [
     (NESTED, "Local remote switch"),
 ];
 const TWIN_SWITCH: &str = "Twin remote switch";
+/// What the twin's own group is called. Its page shows the group's only
+/// setting, which turns it on, under this name.
+const TWIN_GROUP: &str = "Twin remote runs";
 
 const START: i64 = 1_800_000_000_000;
 const VALID: i64 = 660_000;
@@ -98,7 +101,7 @@ fn properties(module: &str) -> Value {
         MOTOR => json!({"pool": pool()}),
         TWIN => json!({
             "pool": pool(),
-            "remote_exec": {"type": "object", "title": "Twin remote runs", "properties": {
+            "remote_exec": {"type": "object", "title": TWIN_GROUP, "properties": {
                 "enabled": {"type": "boolean", "title": TWIN_SWITCH, "default": false}
             }}
         }),

@@ -96,6 +96,7 @@ fn seed_destination(s: &mut App, agent: &str, action: Option<&call_view::Action>
                     outcome: "answered".into(),
                     answer: Some("The coastal gauge".into()),
                     closed_at: 60_000,
+                    ..ClosedAsk::default()
                 });
         }
         _ => {}

@@ -7,6 +7,8 @@
 //! matches nothing, a read still on its way and a failed read each keep
 //! their own one line.
 
+use crate::phrases::Sentences as _;
+
 /// An empty pane's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Empty {
@@ -34,7 +36,7 @@ impl Empty {
     /// What a screen reader says for the title and line together, read as
     /// one: the title, then the line.
     pub fn spoken(&self) -> String {
-        format!("{}. {}", self.title, self.line)
+        [&self.title, &self.line].sentences()
     }
 }
 

@@ -21,6 +21,7 @@ use crate::{
 };
 
 pub mod first_allow;
+pub mod shared_settings;
 #[cfg(test)]
 mod tests;
 pub mod turned_off;
@@ -50,7 +51,8 @@ pub const APPROVE: &str = "Approve";
 pub const DIALOG_TITLE: &str = computer_check::VERIFY;
 pub const DECLINE: &str = "Decline";
 pub const SHARED_GUIDE: &str = "Close hides it here. Decline ends it on all devices.";
-pub const SHARED_ENDED: &str = "This request was answered on another device or withdrawn.";
+pub const SHARED_ENDED: &str = "This request was answered or withdrawn.";
+pub const LOCAL_WATCH_CLOSED: &str = "CortexKit isn’t connected right now.";
 pub const APPROVING: &str = "Approving\u{2026}";
 pub const DECLINING: &str = "Declining\u{2026}";
 /// The vault refused the paired card's signed answer.
@@ -60,7 +62,7 @@ pub const VAULT_REFUSED: &str = "The vault didn\u{2019}t accept your answer.";
 pub const VAULT_UNCONFIRMED: &str =
     "The vault didn\u{2019}t confirm whether it received your answer.";
 pub const DETAILS: &str = "Details";
-pub const FOOT: &str = "Only this computer can answer this request.";
+pub const FOOT: &str = "You can answer only on the computer showing this window.";
 pub const EXPIRED: &str = "The request expired.";
 pub const WITHDRAWN: &str = "The request was withdrawn.";
 pub const ALREADY_ANSWERED: &str = "This request was already answered or withdrawn.";
@@ -127,6 +129,43 @@ pub const WAIT: &str = "Wait before trying again.";
 /// The note under this computer's row after a Turn off that didn't go
 /// through.
 pub const TURN_OFF_FAILED: &str = "Couldn\u{2019}t turn off approvals.";
+
+pub const SAVED_SIGN_INS_AND_KEYS: &str = "Saved sign-ins and keys";
+pub const TRY_VAULT_AGAIN: &str = "Try again";
+
+pub struct VaultRow {
+    pub status: String,
+    pub retry: bool,
+}
+
+pub fn vault_setup_row(facts: &Facts<'_>) -> Option<VaultRow> {
+    if !facts.set_up() {
+        return None;
+    }
+    let other = facts.other;
+    let (status, retry) = match facts.vault? {
+        Vault::Ready => return None,
+        Vault::Registering => (format!("Setting up access on {other}…"), false),
+        Vault::Held => (
+            format!("The Credential Vault is on hold on {other}."),
+            false,
+        ),
+        Vault::None => (format!("Access hasn’t been set up on {other}."), true),
+        Vault::Failed(Failure::Unreachable) | Vault::OutcomeUnknown => (
+            format!("The Credential Vault on {other} hasn’t confirmed access."),
+            true,
+        ),
+        Vault::Conflict => (
+            format!("The Credential Vault on {other} already has different keys for this app."),
+            true,
+        ),
+        Vault::Failed(_) => (
+            format!("The Credential Vault on {other} couldn’t set up access."),
+            true,
+        ),
+    };
+    Some(VaultRow { status, retry })
+}
 
 /// The system this computer runs, which decides what its check is called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +333,9 @@ fn check_of(system: System, key: KeyState) -> Check {
 pub struct Refusal {
     pub words: String,
     pub code: Option<String>,
+    /// Set-up went through, and only the other computer's vault waits for a
+    /// yes there: something left to do, not a failure.
+    pub waits: bool,
 }
 
 impl Refusal {
@@ -301,6 +343,14 @@ impl Refusal {
         Self {
             words: words.into(),
             code: None,
+            waits: false,
+        }
+    }
+
+    fn waiting(words: impl Into<String>) -> Self {
+        Self {
+            waits: true,
+            ..Self::plain(words)
         }
     }
 
@@ -308,6 +358,7 @@ impl Refusal {
         Self {
             words: words.into(),
             code: Some(code.into()),
+            waits: false,
         }
     }
 }
@@ -685,7 +736,7 @@ pub fn refusal(f: &Facts) -> Option<Refusal> {
         _ => {}
     }
     match f.vault? {
-        Vault::Held => Some(Refusal::plain(held_back_setup(f.other, f.app))),
+        Vault::Held => Some(Refusal::waiting(held_back_setup(f.other, f.app))),
         Vault::Conflict => Some(Refusal::plain(format!(
             "{}\u{2019}s vault already holds other keys for this computer. Unpair and pair again to set up.",
             f.other
@@ -746,6 +797,17 @@ fn confirm_refusal(f: &Facts, failure: &Failure<ConfirmReason>) -> Refusal {
         Failure::Refused(reason) => reason,
     };
     match reason {
+        ConfirmReason::AppOnly => Refusal::plain(match f.system {
+            System::Windows => {
+                "CortexKit doesn’t recognize this copy of Alfonso. Close it and open Alfonso from the Start menu. If Windows asks, confirm that you want to open Alfonso."
+            }
+            System::Linux => {
+                "CortexKit doesn’t recognize this copy of Alfonso. Close it and open Alfonso from the applications menu. If asked, confirm that you want to open Alfonso."
+            }
+            System::Mac => {
+                "CortexKit doesn’t recognize this copy of Alfonso. Close it and open the installed copy from Applications."
+            }
+        }),
         ConfirmReason::PeerUnreachable { .. } => unreachable(f.other),
         ConfirmReason::ConfirmationRefused => Refusal::plain(DECLINED_CHECK),
         ConfirmReason::Unconfirmed { sentence, .. } => Refusal::plain(sentence),
@@ -1127,6 +1189,43 @@ pub fn answer_refusal(other: &str, refusal: &AnswerRefusal) -> Refusal {
 }
 
 /// Why a request left before it was answered here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerFailure {
+    KeyWaits,
+    InvalidProof,
+    AnsweredElsewhere,
+    Other,
+}
+
+impl AnswerFailure {
+    pub fn from_causes(causes: &[String]) -> Self {
+        causes
+            .iter()
+            .find_map(|cause| match cause.as_str() {
+                "approval_key_waits" => Some(Self::KeyWaits),
+                "approval_proof_invalid" => Some(Self::InvalidProof),
+                "answered_elsewhere" => Some(Self::AnsweredElsewhere),
+                _ => None,
+            })
+            .unwrap_or(Self::Other)
+    }
+
+    pub fn words(self, computer: &str) -> String {
+        match self {
+            Self::KeyWaits => format!(
+                "Your answer didn’t count. {computer} first asks whether this computer may approve for it. Confirm it there, or on another device that may."
+            ),
+            Self::InvalidProof => format!(
+                "Your answer didn’t count, because {computer} couldn’t check it. Answer on {computer} instead."
+            ),
+            Self::AnsweredElsewhere => {
+                "Your answer didn’t count. Someone answered on another device first.".into()
+            }
+            Self::Other => format!("Your answer didn’t count. Answer on {computer} instead."),
+        }
+    }
+}
+
 pub fn ended(reason: &EndReason) -> &'static str {
     match reason {
         EndReason::Withdrawn => WITHDRAWN,

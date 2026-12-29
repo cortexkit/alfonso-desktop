@@ -20,6 +20,8 @@ mod changed;
 mod edits;
 #[path = "magic_context/pane_lists.rs"]
 mod pane_lists;
+#[path = "magic_context/removed.rs"]
+mod removed;
 #[path = "magic_context/simulator.rs"]
 mod simulator;
 #[path = "magic_context/windows.rs"]

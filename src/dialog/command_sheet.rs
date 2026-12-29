@@ -41,6 +41,8 @@ pub struct Opened {
     agent: String,
     name: String,
     fields: Vec<Field>,
+    /// What the settings were when the sheet opened.
+    began: Vec<Given>,
     pub(crate) params: Option<AppPreviewRequest>,
     shown: Option<AppPreviewRequest>,
     settle_at: Option<f64>,
@@ -83,6 +85,11 @@ impl Field {
 }
 
 impl Opened {
+    /// Whether a setting was changed and the command hasn't run with it.
+    pub(super) fn holds_changes(&self) -> bool {
+        self.attempt.is_none() && !self.fields.iter().map(Field::given).eq(self.began.clone())
+    }
+
     pub(super) fn left(&self, s: &App) -> bool {
         self.at != s.data.chat_at(&self.agent)
     }
@@ -188,16 +195,15 @@ fn sheet(
         .agent(agent)
         .map_or_else(|| agent.to_owned(), |agent| agent.name.clone());
     let revision = Some(s.data.chat_list_revision(chat));
+    let settings = rules::initial_settings(&command.args, rest);
     let mut opened = Opened {
+        began: settings.clone(),
         at: s.data.chat_at(agent),
         chat: chat.clone(),
         params: None,
         subject: subject.clone(),
         module: module.into(),
-        fields: rules::initial_settings(&command.args, rest)
-            .into_iter()
-            .map(Field::new)
-            .collect(),
+        fields: settings.into_iter().map(Field::new).collect(),
         command,
         agent: agent.to_owned(),
         name,

@@ -152,7 +152,7 @@ pub(crate) fn step(s: &mut App, forward: bool, tx: &mut Tx) -> bool {
     let document = on_its_computer(s, &row, document);
     let listed = Listed { row, ..listed };
     let window = s.windows.id_of(tx.window_key());
-    let mut next = Opened::new(s, window, document);
+    let mut next = Opened::new(s, document);
     next.return_to_pane = Some(listed.pane);
     pick(s, &listed, tx);
     next.listed = Some(listed);

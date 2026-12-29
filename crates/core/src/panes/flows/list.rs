@@ -1,3 +1,4 @@
+use crate::phrases::Sentences as _;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -187,11 +188,55 @@ pub(crate) fn failed(flow: &Flow) -> bool {
         .is_some_and(|run| run.outcome == "failed")
 }
 
-fn waiting(flow: &Flow) -> bool {
+fn waiting(flow: &Flow, now: i64) -> bool {
     flow.state == "enabled"
         && flow.hold.is_none()
         && flow.display.expires_at_ms.is_some()
         && flow.last_run.is_none()
+        && !missed(flow, now)
+}
+
+/// How long after its time a flow with one time may still be about to run:
+/// Basal starts a late one within a minute, or right after it is back itself.
+const LATE_MS: i64 = 3 * 60 * 1000;
+
+/// A one-time schedule can be in the past with no completed run. The list
+/// does not tell us whether a late run is already pending.
+fn missed(flow: &Flow, now: i64) -> bool {
+    flow.state == "enabled"
+        && flow.hold.is_none()
+        && flow.last_run.is_none()
+        && only_time(flow).is_some_and(|at| at.saturating_add(LATE_MS) < now)
+}
+
+/// The instant at which `flow` runs, when it runs at one instant alone.
+pub(super) fn only_time(flow: &Flow) -> Option<i64> {
+    let schedule = flow.display.when.as_ref()?.schedule.as_ref()?;
+    (schedule.cron.is_none() && schedule.interval.is_none())
+        .then(|| schedule.at_ms())
+        .flatten()
+}
+
+/// A stored automation's end, as distinct from the time of a one-off reminder.
+pub(super) fn ends_at(flow: &Flow) -> Option<i64> {
+    (flow.stored() && flow.state != "removed" && only_time(flow).is_none())
+        .then_some(flow.display.expires_at_ms)
+        .flatten()
+}
+
+fn ended(flow: &Flow, now: i64) -> bool {
+    ends_at(flow).is_some_and(|at| at <= now)
+}
+
+/// The Alfonso whose automation `flow` is, when it is archived and the flow
+/// would run otherwise. Automations lists such a flow as if it ran.
+fn resting<'a>(flow: &Flow, model: &'a Model) -> Option<&'a str> {
+    let owner = model.agent(flow.owner.as_deref()?)?;
+    let archived = owner
+        .place
+        .as_ref()
+        .is_some_and(|place| place.is_archived());
+    (flow.stored() && flow.state == "enabled" && archived).then_some(&owner.name)
 }
 
 /// How a flow stands, as its row in a list says it.
@@ -202,6 +247,9 @@ pub fn display_state(flow: &Flow, model: &Model) -> String {
     if let Some(attempt) = unsettled(flow) {
         return first_attempt_line(attempt).into();
     }
+    if ended(flow, model.now) {
+        return "Ended".into();
+    }
     if flow
         .display
         .persona
@@ -211,8 +259,14 @@ pub fn display_state(flow: &Flow, model: &Model) -> String {
     {
         return format!("Turned off for {}", agent_name(model, agent));
     }
-    if waiting(flow) {
+    if let Some(name) = resting(flow, model) {
+        return format!("Rests while {name} is archived");
+    }
+    if waiting(flow, model.now) {
         return "Waiting".into();
+    }
+    if missed(flow, model.now) {
+        return "Scheduled time passed".into();
     }
     if flow.state == "enabled" && flow.hold.is_none() && failed(flow) {
         return "Last run failed".into();
@@ -229,19 +283,29 @@ pub(super) fn state_words_in_full(flow: &Flow, model: &Model) -> String {
     }
 }
 
-fn matches_state(filter: StateFilter, flow: &Flow) -> bool {
+fn matches_state(filter: StateFilter, flow: &Flow, model: &Model) -> bool {
+    let now = model.now;
     // A first install that waits, was refused or can't be made out neither
     // runs nor is paused, whatever else its row says.
-    if matches!(filter, StateFilter::Running | StateFilter::Paused) && unsettled(flow).is_some() {
+    if matches!(filter, StateFilter::Running | StateFilter::Paused)
+        && (unsettled(flow).is_some() || ended(flow, now))
+    {
         return false;
     }
     match filter {
         StateFilter::All => true,
         StateFilter::Running => {
-            flow.state == "enabled" && flow.hold.is_none() && !failed(flow) && !waiting(flow)
+            flow.state == "enabled"
+                && flow.hold.is_none()
+                && !failed(flow)
+                && !waiting(flow, now)
+                && !missed(flow, now)
+                && resting(flow, model).is_none()
         }
         StateFilter::Paused => {
             flow.state == "disabled"
+                || (flow.state == "pending_approval" && flow.move_stopped())
+                || resting(flow, model).is_some()
                 || flow
                     .display
                     .persona
@@ -274,7 +338,7 @@ fn matches_flow(
     query: &str,
     at: NameClock,
 ) -> bool {
-    if !matches_state(filter, flow) {
+    if !matches_state(filter, flow, model) {
         return false;
     }
     if query.is_empty()
@@ -512,7 +576,7 @@ impl Card {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(". ")
+        .sentences()
     }
 
     /// The row's quiet line: how the flow stands, and last where it runs.
@@ -541,22 +605,30 @@ fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card
     if flow.state == "removed" {
         status.push(last_run(flow, at.now));
     } else if !state.starts_with("Turned off for ") {
-        status.push(reach_line(flow, |agent| agent_name(model, agent)));
-        if state != "Last run failed" && !waiting(flow) && flow.stored() {
+        // In a group a row carries the avatar of the Fonso it reaches, and
+        // its title mostly the name, as in "Tidy Mae’s board".
+        let named = nested
+            && reaches_agent(flow).is_some_and(|agent| title.contains(&agent_name(model, agent)));
+        if !named {
+            status.push(reach_line(flow, |agent| agent_name(model, agent)));
+        }
+        if state != "Last run failed" && !waiting(flow, model.now) && flow.stored() {
             status.push(last_run(flow, at.now));
         }
     }
     // Nothing is installed for a hold to keep from running, or for anyone
     // to have installed, on a row that stands for an attempt alone.
     let hold = flow.hold.as_ref().filter(|_| flow.stored());
-    let tone = if hold.is_some() {
+    let tone = if hold.is_some() || ended(flow, model.now) {
         Tone::Muted
     } else if let Some(attempt) = flow.first_attempt() {
         first_attempt_tone(attempt)
     } else {
         match flow.state.as_str() {
+            "enabled" if resting(flow, model).is_some() => Tone::Muted,
             "enabled" if failed(flow) => Tone::Failed,
-            "enabled" if waiting(flow) => Tone::Warning,
+            "enabled" if waiting(flow, model.now) => Tone::Warning,
+            "enabled" if missed(flow, model.now) => Tone::Muted,
             "enabled" => Tone::Running,
             "needs_reconcile" => Tone::Warning,
             _ => Tone::Muted,
@@ -593,6 +665,7 @@ pub struct Group {
     pub chip: Chip,
     pub open: bool,
     pub can_toggle: bool,
+    /// How many there are, always with the word for them.
     pub count: String,
     pub failed: Option<String>,
     /// Where all its flows run, "on Reef", once more than one computer is
@@ -684,6 +757,30 @@ pub(super) fn group_origin(flows: &[&Flow], modules: &ModuleNames) -> Chip {
     match chips.next().flatten() {
         Some(first) if chips.all(|other| other.as_ref() == Some(&first)) => first,
         _ => group_chip(OriginKind::Template),
+    }
+}
+
+/// `count` with its word: "1 Fonso", "2 Fonsos".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// How many copies of `package` there are, by what one of them is: a reminder
+/// or a watch, as CortexKit's own templates are called, or else a flow.
+fn copies(package: &str, count: usize) -> String {
+    let words = package.rsplit(['/', '@']).find(|part| !part.is_empty());
+    let is = |word: &str| {
+        words
+            .into_iter()
+            .flat_map(|name| name.split(['-', '_', ' ']))
+            .any(|part| part == word)
+    };
+    if is("remind") || is("reminder") {
+        counted(count, "reminder", "reminders")
+    } else if is("watch") {
+        counted(count, "watch", "watches")
+    } else {
+        counted(count, "automation", "automations")
     }
 }
 
@@ -809,7 +906,7 @@ pub(super) fn list_of<'a>(
     };
     let mut items = Vec::new();
     if read.iter().any(|(_, overview)| overview.membership_unknown) {
-        items.push(ListItem::Warning(concat!(crate::module_name!(BASAL), " couldn’t read which workspaces Fonsos belong to, so flows for a workspace may be missing.")));
+        items.push(ListItem::Warning(concat!(crate::module_name!(BASAL), " couldn’t read which workspaces Fonsos belong to, so automations for a workspace may be missing.")));
     }
     let (groups, singles) = groups(&read, modules);
     let count = singles.len() + groups.iter().map(|group| group.flows.len()).sum::<usize>();
@@ -842,20 +939,17 @@ pub(super) fn list_of<'a>(
         // group counts its copies.
         let is_persona = members.chip.kind == OriginKind::Persona;
         let count = if is_persona {
-            let count = shown
+            let served = shown
                 .iter()
                 .filter_map(|(_, flow)| flow.owner.as_deref())
-                .collect::<HashSet<_>>()
-                .len();
-            if count == 1 {
-                "1 Fonso".into()
-            } else {
-                format!("{count} Fonsos")
-            }
+                .collect::<HashSet<_>>();
+            counted(served.len(), "Fonso", "Fonsos")
         } else {
-            shown.len().to_string()
+            copies(package, shown.len())
         };
         let open = filtered || place.opened.contains(&members.key);
+        // What the group says of all its flows, no row in it says again.
+        let said = purpose.map(str::to_owned);
         let purpose = if filtered {
             let suffix = if filter == StateFilter::Failed {
                 "failed"
@@ -883,7 +977,11 @@ pub(super) fn list_of<'a>(
             items.extend(
                 shown
                     .into_iter()
-                    .map(|(source, flow)| ListItem::Flow(card(&rows, &source, flow, true))),
+                    .map(|(source, flow)| card(&rows, &source, flow, true))
+                    .map(|mut card| {
+                        card.purpose = card.purpose.filter(|own| Some(own) != said.as_ref());
+                        ListItem::Flow(card)
+                    }),
             );
         }
     }
@@ -901,7 +999,7 @@ pub(super) fn list_of<'a>(
         items.extend(if read.is_empty() {
             None
         } else if filtered {
-            Some(ListItem::Note("No matching flows.".into()))
+            Some(ListItem::Note("No matching automations.".into()))
         } else if !behind.is_empty() {
             // A computer's flows are missing, so there may be some: only its
             // own line says so.
@@ -910,18 +1008,18 @@ pub(super) fn list_of<'a>(
             Some(ListItem::Empty(no_flows(&agent_name(model, agent))))
         } else if let Some(agent) = scope {
             let name = agent_name(model, agent);
-            Some(ListItem::Note(format!("No flows reach {name}.")))
+            Some(ListItem::Note(format!("No automations reach {name}.")))
         } else if sources.named {
             Some(ListItem::Empty(Empty::new(
-                "No flows installed",
-                "Flows installed on your computers show here.",
-                "No flows are installed on your computers.",
+                "No automations installed",
+                "Automations installed on your computers show here.",
+                "No automations are installed on your computers.",
             )))
         } else {
             Some(ListItem::Empty(Empty::new(
-                "No flows installed",
-                "Flows installed on this computer show here.",
-                "No flows are installed on this computer.",
+                "No automations installed",
+                "Automations installed on this computer show here.",
+                "No automations are installed on this computer.",
             )))
         });
     }

@@ -325,6 +325,8 @@ fn cancel_and_escape_close_the_sheet_back_to_add_account() {
             Some(cancel) => click_on(&mut rt, cancel),
             None => push(&mut rt, Key::Escape),
         }
+        // The account picked and not added is asked about first.
+        crate::dialog::discard::let_go(&mut rt);
         wait_for(&mut rt, |rt| !sheet_open(rt));
         wait_for(&mut rt, |rt| focused(rt, &add));
         assert_eq!(plan(&rt), None);
@@ -559,6 +561,25 @@ fn a_module_that_only_declares_routing_shows_the_order_read_only() {
     assert!(!shows(&rt, order_words::STICKY));
     assert!(account_calls(&rt).is_empty());
     assert_eq!(plan(&rt), None);
+}
+
+#[test]
+fn fixed_order_without_the_routing_page_makes_no_promise_about_existing_chats() {
+    for (direction, end) in [("main-first", "first"), ("fallback-first", "last")] {
+        let user =
+            json!({"accounts": {"strategy":"ordered", "ordered":direction,"order":["a","b"]}});
+        let mut rt = open(user, Some(routing()));
+        let line = format!("New chats use the {end} available account in this list.");
+        assert!(rt.state.data.routing_page.draft().page().is_none());
+        assert!(
+            !shows(&rt, order_words::ORDERED) && !shows(&rt, order_words::ORDERED_BOTTOM_UP),
+            "no Routing page has answered"
+        );
+        assert!(shows(&rt, &line));
+        visit(&mut rt, GLOBAL);
+        assert!(shows(&rt, &line));
+        assert_eq!(plan(&rt), None);
+    }
 }
 
 /// On the Routing page the order's row says what it holds in the order's

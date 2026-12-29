@@ -12,6 +12,7 @@ use crate::approval_registration::{
 use super::{Approvals, Card, Conn, Update};
 
 mod corroboration;
+mod issue_time;
 mod list_transport;
 mod parsing;
 mod timeline;
@@ -19,6 +20,8 @@ mod visit;
 mod watch;
 
 pub use corroboration::GrantListFlight;
+use issue_time::IssueTime;
+pub(crate) use issue_time::Tick;
 pub(super) use list_transport::call_list_page;
 pub use list_transport::read_grant_list;
 pub(super) use parsing::{ListEvidence, ListPageMode, read_row};
@@ -50,6 +53,7 @@ pub struct ObservedRead {
     origin: Arc<AtomicU64>,
     number: u64,
     evidence: ReadEvidence,
+    get_time: Option<IssueTime>,
 }
 
 impl ObservedRead {
@@ -80,6 +84,7 @@ impl ReadStart {
             origin: self.origin.clone(),
             number: self.number,
             evidence,
+            get_time: None,
         }
     }
 
@@ -156,6 +161,7 @@ struct GrantEntry {
     retirement: u64,
     event: u64,
     observation: Option<GrantObservation>,
+    time: Option<IssueTime>,
     was_grant: bool,
 }
 
@@ -205,7 +211,14 @@ impl GrantObservations {
         self.route(computer)?.entries.get(id)
     }
 
-    fn observe(&mut self, event: u64, id: &str, observation: GrantObservation, replaced: bool) {
+    fn observe(
+        &mut self,
+        event: u64,
+        id: &str,
+        observation: GrantObservation,
+        replaced: bool,
+        time: Option<IssueTime>,
+    ) {
         let computer = observation.route.paired_computer();
         let same = self
             .entry(computer, id)
@@ -219,6 +232,9 @@ impl GrantObservations {
             .or_default();
         entry.was_grant = true;
         entry.event = event;
+        // A fresh reply about the same permission can give a newer clock
+        // reading, or none at all. Never carry the previous reading over.
+        entry.time = time;
         if let Some(opening) = opening {
             entry.opening = opening;
             if replaced {
@@ -267,6 +283,7 @@ impl GrantEntry {
         self.retirement = opening;
         self.event = event;
         self.observation = None;
+        self.time = None;
     }
 }
 
@@ -316,6 +333,22 @@ impl Approvals {
         let selected = || ReadRoute::selected(route, live, rules).unwrap();
         let start = self.begin_on(selected(), ReadKind::List);
         let parsed = start.parse_list(&[body]).unwrap();
+        self.apply_on_observed(selected(), start, parsed).unwrap();
+    }
+
+    /// A single pending card, timed as a status read would be on this route.
+    #[cfg(test)]
+    pub(crate) fn timed_get_for_test(
+        &mut self,
+        route: &LiveRoute,
+        id: &str,
+        body: &[u8],
+        live: &dyn LiveRoutes,
+        rules: &Rules,
+    ) {
+        let selected = || ReadRoute::selected(route, live, rules).unwrap();
+        let start = self.begin_on(selected(), ReadKind::Get(id.into()));
+        let parsed = start.parse_get_at(Some(body), Tick::now()).unwrap();
         self.apply_on_observed(selected(), start, parsed).unwrap();
     }
 
@@ -372,7 +405,7 @@ impl Approvals {
                 Some(self.apply_on(route.paired_computer(), Update::Failed(reason)))
             }
             (ReadKind::Get(id), ReadEvidence::Get(card)) => {
-                self.apply_get_observation(&route, start.number, &id, card)
+                self.apply_get_observation(&route, start.number, &id, card, parsed.get_time)
             }
             _ => None,
         }
@@ -466,7 +499,13 @@ impl Approvals {
         }
         for id in grant_ids {
             if list.authoritative(&id) {
-                self.observe_displayed_grant(route, event, &id, replaced.contains(&id));
+                self.observe_displayed_grant(
+                    route,
+                    event,
+                    &id,
+                    replaced.contains(&id),
+                    list.issue_time(&id),
+                );
             } else {
                 self.grant_observations
                     .retire(computer, &id, Some(event), true);
@@ -481,6 +520,7 @@ impl Approvals {
         event: u64,
         id: &str,
         card: Option<Box<Card>>,
+        time: Option<IssueTime>,
     ) -> Option<bool> {
         let computer = route.paired_computer();
         let current = self.grant_observations.route(computer).unwrap();
@@ -499,7 +539,7 @@ impl Approvals {
         self.grant_observations.remember_deadline(route, &card);
         self.invalidate_displaced(computer, [&*card]);
         let changed = self.apply_on_display(computer, Update::Changed(card));
-        self.observe_displayed_grant(route, event, id, replaced);
+        self.observe_displayed_grant(route, event, id, replaced, time);
         Some(changed)
     }
 
@@ -511,7 +551,14 @@ impl Approvals {
         })
     }
 
-    fn observe_displayed_grant(&mut self, route: &ReadRoute, event: u64, id: &str, replaced: bool) {
+    fn observe_displayed_grant(
+        &mut self,
+        route: &ReadRoute,
+        event: u64,
+        id: &str,
+        replaced: bool,
+        time: Option<IssueTime>,
+    ) {
         let computer = route.paired_computer();
         let frame = self
             .held_on(id, computer)
@@ -527,6 +574,7 @@ impl Approvals {
                     frame,
                 },
                 replaced,
+                time,
             ),
             None => self
                 .grant_observations

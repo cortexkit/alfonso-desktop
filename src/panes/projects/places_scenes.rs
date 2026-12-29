@@ -74,6 +74,14 @@ pub(crate) const PLACEMENT_SCENES: &[crate::Scene] = &[
     ("placement-second-window", |s| offline(s, second_window)),
     ("placement-paths-macos", |s| offline(s, paths_macos)),
     ("placement-paths-linux", |s| offline(s, paths_linux)),
+    ("new-fonso-elsewhere-step", |s| offline(s, elsewhere_step)),
+    ("new-fonso-elsewhere-form", |s| {
+        offline(s, |s| elsewhere_form(s, true))
+    }),
+    ("new-fonso-elsewhere-missing", |s| {
+        offline(s, |s| elsewhere_form(s, false))
+    }),
+    ("new-fonso-elsewhere-added", |s| offline(s, elsewhere_added)),
 ];
 
 /// Sets up the picture `scene` in the sample window only. A window run
@@ -87,6 +95,89 @@ pub(super) fn offline(s: &mut App, scene: fn(&mut App)) {
     } else {
         s.show_view_keyed(rules::TITLE);
     }
+}
+
+fn harbor(s: &mut App, has_workspace: bool) {
+    let pairs = [(WORKSHOP_PAIRING, WORKSHOP, true, "Harbor")];
+    inventory(s, &pairs);
+    let mut directory = locations();
+    let mut name = |computer: &mut directory::Computer| {
+        if computer.machine == WORKSHOP {
+            computer.name = Some("Harbor".into());
+        }
+        computer.machine != LAPTOP && (computer.machine != WORKSHOP || has_workspace)
+    };
+    for copies in directory.projects.values_mut() {
+        copies.retain_mut(|copy| name(&mut copy.computer));
+    }
+    for copies in directory.workspaces.values_mut() {
+        copies.retain_mut(&mut name);
+    }
+    let mut listing = workshop_listing();
+    if !has_workspace {
+        listing.workspaces = Some(Vec::new());
+        listing.projects = Some(Vec::new());
+    }
+    crate::source::project_computers::scene(
+        s,
+        directory,
+        &[(WORKSHOP_PAIRING, WORKSHOP, true)],
+        [(WORKSHOP.into(), listing)],
+    );
+}
+
+fn elsewhere_step(s: &mut App) {
+    use crate::panes::commands::new_alfonso::{Flow as ShownFlow, scene_list};
+    use alfonso_core::panes::new_alfonso::{Flow, Space};
+
+    super::scene(s, "narrow");
+    harbor(s, true);
+    let mut flow = Flow::new("");
+    flow.enter_project(
+        Space::Listed {
+            id: CK.into(),
+            name: "Bakehouse".into(),
+        },
+        "",
+    );
+    scene_list(s, ShownFlow::standing(flow), "");
+}
+
+fn elsewhere_form(s: &mut App, has_workspace: bool) {
+    super::scene(s, "adding");
+    let own = &mut *s.windows.scene_mut().panes.projects;
+    own.cursor = None;
+    own.opened = false;
+    harbor(s, has_workspace);
+    on(s, WORKSHOP, |form| {
+        form.project_name = TextEdit::default();
+        form.project_folder = None;
+        form.git = None;
+    });
+}
+
+fn elsewhere_added(s: &mut App) {
+    super::scene(s, "narrow");
+    harbor(s, true);
+    let window = s.windows.first_id();
+    let pane = visible(s, window).expect("the Projects pane in the picture");
+    s.panes.projects.made = Some(paired::Made {
+        window,
+        pane,
+        words: said_added(),
+        hire: Some(paired::AddedProject {
+            attempt: 1,
+            id: "pj-orchard".into(),
+            name: "Orchard".into(),
+            fingerprint: WORKSHOP_PAIRING.into(),
+            computer: "Harbor".into(),
+        }),
+    });
+}
+
+fn said_added() -> String {
+    alfonso_core::panes::projects::paired::Change::Project { project: "Orchard" }
+        .done("Harbor", false)
 }
 
 /// phrasebook's page: its two folders here, its folder on Workshop and

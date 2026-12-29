@@ -207,7 +207,7 @@ fn row(entry: &Entry<'_>, agent: &dyn Fn(&str) -> String) -> Value {
         "holder": holder,
         "id": entry.id,
         "module": entry.module,
-        "scope": "action_rule",
+        "scope": if entry.subject == "Open websites" { "site" } else { "action_rule" },
         "scope_label": entry.scope,
         "subject_label": entry.subject,
     });

@@ -9,8 +9,8 @@ use alfonso_core::panes::details_dialog::window as rules;
 use rune::{El, Tx, row, text};
 
 use super::super::draw::button;
-use super::{opened, opened_mut, over};
-use crate::dialog::persona_config::{self, Opened as MadeOf};
+use super::{Opened, about_changes, opened, opened_mut, over};
+use crate::dialog::persona_config;
 use crate::dialog::{Weight, close_now};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::scale::{BODY, S8, S12};
@@ -31,8 +31,21 @@ pub(super) struct Closing {
 }
 
 /// Whether the bar's place holds the question now.
-pub(super) fn asks(held: &super::Window) -> bool {
+fn asks(held: &super::Window) -> bool {
     held.closing.as_ref().is_some_and(|closing| !closing.saving)
+}
+
+fn counts(s: &App, opened: &Opened) -> (usize, usize) {
+    (
+        about_changes(s, opened).count(),
+        persona_config::unsaved(s, opened.made_of()),
+    )
+}
+
+/// The shared Save cannot save the About rows named in the close question.
+pub(in crate::dialog) fn blocks_shared_save(s: &App, which: WindowId) -> bool {
+    opened(s, which)
+        .is_some_and(|held| asks(&held.window) && about_changes(s, held).next().is_some())
 }
 
 /// Does `then`, which takes the details away, at once or, where changes would
@@ -75,8 +88,7 @@ fn hold(s: &mut App, tx: &mut Tx, then: &Then) -> bool {
         // Asked for a second time, the window doesn't wait for the answer.
         return false;
     }
-    let lost = persona_config::unsaved(s, &window.made) > 0
-        && persona_config::can_discard(s, &window.made);
+    let lost = about_changes(s, held).next().is_some() || persona_config::loses(s, &window.made);
     if !saving && !lost {
         return false;
     }
@@ -105,6 +117,18 @@ fn end(s: &mut App, which: WindowId) -> Option<Closing> {
     opened_mut(s, which)?.window.closing.take()
 }
 
+/// A row can be saved or reset while the question is open. Once no change
+/// remains, forget the request to close rather than leave an empty question.
+pub(in crate::dialog) fn settle_close_question(s: &mut App, tx: &mut Tx) -> bool {
+    let which = s.windows.id_of(tx.window_key());
+    if opened(s, which).is_some_and(|held| asks(&held.window) && counts(s, held) == (0, 0)) {
+        end(s, which);
+        tx.instant();
+        return true;
+    }
+    false
+}
+
 /// The window doesn't go: something was refused or is still missing.
 pub(in crate::dialog) fn keep_open(s: &mut App, which: WindowId) {
     end(s, which);
@@ -127,6 +151,9 @@ pub(super) fn keep(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn discard(s: &mut App, tx: &mut Tx) {
+    if settle_close_question(s, tx) {
+        return;
+    }
     let which = s.windows.id_of(tx.window_key());
     persona_config::discard(s, tx);
     if let Some(closing) = end(s, which) {
@@ -159,9 +186,18 @@ pub(in crate::dialog) fn save_over(s: &mut App, which: WindowId, taken: bool, tx
     }
 }
 
-pub(super) fn draw(s: &InWindow, made: &MadeOf, tab: i32) -> El {
-    let words = rules::not_saved(persona_config::unsaved(s, made));
-    let titles = persona_config::changed_titles(s, made);
+pub(super) fn draw(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
+    if !asks(&opened.window) {
+        return None;
+    }
+    let made = opened.made_of();
+    let (about, shared) = counts(s, opened);
+    if about + shared == 0 {
+        return None;
+    }
+    let words = rules::not_saved(about + shared);
+    let mut titles = persona_config::changed_titles(s, made);
+    titles.extend(about_changes(s, opened).map(str::to_owned));
     let note = text(words.clone())
         .key(persona_config::NOTE)
         .font(BODY)
@@ -175,30 +211,35 @@ pub(super) fn draw(s: &InWindow, made: &MadeOf, tab: i32) -> El {
             .control
             .tab_index(tab)
     };
-    row()
-        .key(QUESTION)
-        .role("alertdialog")
-        .label(words)
-        .w_full()
-        .min_w(0.)
-        .grow(1.)
-        .gap(S8)
-        .center_y()
-        .child(note)
-        .child(row().grow(1.))
-        .child(press(
-            DISCARD,
-            rules::DISCARD,
-            persona_config::can_discard(s, made),
-            discard,
-        ))
-        .child(
-            press(KEEP, rules::KEEP_EDITING, true, |s, tx| {
-                keep(s, tx);
-            })
-            .autofocus(),
-        )
-        .children(
-            persona_config::save_action(s, made, tab).map(|save| save.into_control().ml(S12 - S8)),
-        )
+    Some(
+        row()
+            .key(QUESTION)
+            .role("alertdialog")
+            .label(words)
+            .w_full()
+            .min_w(0.)
+            .grow(1.)
+            .gap(S8)
+            .center_y()
+            .child(note)
+            .child(row().grow(1.))
+            .child(press(
+                DISCARD,
+                rules::DISCARD,
+                about > 0 || persona_config::can_discard(s, made),
+                discard,
+            ))
+            .child(
+                press(KEEP, rules::KEEP_EDITING, true, |s, tx| {
+                    keep(s, tx);
+                })
+                .autofocus(),
+            )
+            .children(
+                (about == 0)
+                    .then(|| persona_config::save_action(s, made, tab))
+                    .flatten()
+                    .map(|save| save.into_control().ml(S12 - S8)),
+            ),
+    )
 }

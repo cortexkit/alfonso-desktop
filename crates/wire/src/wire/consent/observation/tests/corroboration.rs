@@ -191,6 +191,64 @@ impl Case {
 }
 
 #[test]
+fn a_press_uses_only_its_own_current_cards_reading_in_a_paged_list() {
+    let a = Row::migration();
+    let b = a.variant("sibling", EXPIRY);
+    let timed = |row: &Row, at| {
+        let mut value: Value = serde_json::from_str(&row.raw).unwrap();
+        value["servedAtMs"] = Value::from(at);
+        value.to_string()
+    };
+    let mut case = Case::new();
+    case.display(vec![a.card(), b.card()]);
+    let mut list = ListEvidence::default();
+    for (row, sent, served, more) in [(&a, 10, NOW, true), (&b, 70, NOW + 100, false)] {
+        list.fold_page(
+            page(&[&timed(row, served)], more).as_bytes(),
+            ListPageMode::Auxiliary(Some(Tick::at(sent))),
+            |_| panic!("a recorded row was skipped"),
+        )
+        .unwrap();
+    }
+    let (start, _) = case.begin();
+    let reply = start.observed(ReadEvidence::List(list));
+    assert_eq!(case.settle(start, reply, NOW).len(), 2);
+    let at = |case: &Case, row: &Row| case.grant_route().entries[&row.id].time?.at(Tick::at(80));
+    assert_eq!(at(&case, &a), Some(NOW + 70));
+    assert_eq!(at(&case, &b), Some(NOW + 110));
+    let opening = case.opening(&a.id).unwrap();
+    let route = case.routes.paired(A).unwrap();
+    assert!(
+        case.approvals
+            .grant_issued_at(&route, &a.id, opening, &case.routes, &case.rules)
+            .is_some()
+    );
+    assert!(
+        case.approvals
+            .grant_issued_at(&route, &a.id, opening + 1, &case.routes, &case.rules)
+            .is_none()
+    );
+    let old = case.typed(ReadKind::Get(a.id.clone()));
+    let fresh = case.typed(ReadKind::Get(a.id.clone()));
+    let body = format!(r#"{{"result":{}}}"#, timed(&a, NOW + 200));
+    let read = fresh
+        .parse_get_at(Some(body.as_bytes()), Some(Tick::at(75)))
+        .unwrap();
+    assert!(case.apply_typed(fresh, read).is_some());
+    assert_eq!(at(&case, &a), Some(NOW + 205));
+    let late = old
+        .parse_get_at(Some(body.as_bytes()), Some(Tick::at(20)))
+        .unwrap();
+    assert!(case.apply_typed(old, late).is_none());
+    assert_eq!(at(&case, &a), Some(NOW + 205));
+    case.typed_get(&a);
+    assert_eq!(at(&case, &a), None);
+    assert_eq!(at(&case, &b), Some(NOW + 110));
+    case.approvals.apply_there(A, Update::Removed(b.id.clone()));
+    assert_eq!(at(&case, &b), None);
+}
+
+#[test]
 fn a_complete_list_corroborates_exact_displayed_grants_and_their_identical_repeats() {
     let a = Row::migration();
     let b = a.variant("sibling", EXPIRY);

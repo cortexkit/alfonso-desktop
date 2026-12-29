@@ -66,12 +66,12 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     };
     let p = &s.palette;
     let key = format!("device-approvals-{pane}");
-    // What stands under the cards: the answers that ended here, and a note
-    // when the latest read failed. Kept in one column whose height an empty
+    // Keep what stands under the cards in one column whose height an empty
     // list's look leaves room for.
     let below = format!("device-approvals-below-{pane}");
     let mut tail = col().key(below.clone()).w_full().min_w(0.).gap(S8);
-    let has_tail = shown.ended.is_some() || shown.stale.is_some();
+    let has_tail = shown.unreadable.is_some() || shown.ended.is_some() || shown.stale.is_some();
+    tail = tail.children(shown.unreadable.as_deref().map(|line| note(line, p)));
     if let Some(ended) = shown.ended {
         tail = tail
             .child(el().pt(S8).child(caption(ended.heading, p)))
@@ -134,7 +134,11 @@ fn card(
             .child(
                 row().child(
                     button(format!("device-check-{pane}-{index}"), label, false, p)
-                        .label(spoken::about(label, &item.name))
+                        .label(spoken::about(
+                            label,
+                            &item.name,
+                            sentences::Language::English,
+                        ))
                         .on_press(check_again),
                 ),
             ),
@@ -153,7 +157,11 @@ fn card(
                     let key = format!("device-{suffix}-{pane}-{index}");
                     let control_key = key.clone();
                     button(key, control.label, primary, p)
-                        .label(spoken::about(control.label, &item.name))
+                        .label(spoken::about(
+                            control.label,
+                            &item.name,
+                            sentences::Language::English,
+                        ))
                         .on_press(move |s: &mut App, tx: &mut Tx| {
                             let Some(card) = &target else {
                                 return;

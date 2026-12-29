@@ -5,13 +5,23 @@ use alfonso_core::wire::transcript::{self, Readable};
 use rune::accesskit::Action;
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 
-use super::super::{click, composer_stop, let_go, pass, press_and_hold, rect_of};
+use super::super::{chat_area, click, composer_stop, let_go, pass, press_and_hold, rect_of};
 use super::*;
 use crate::source::Data;
 use crate::source::screen_reader::Recorder as Checks;
 
 /// These tests hold the message themselves, so no file has to keep its new id.
 async fn kept(_: String, _: Vec<alfonso_core::wire::outbox::Upload>) {}
+
+/// The recorded uploads went out at once. Let the writer use the recording's
+/// clock, not the time since the epoch as the age of the message.
+async fn deliver_at_once(
+    write: alfonso_core::wire::conn::Write,
+    sent: outbox::Sent,
+) -> outbox::Delivery {
+    let at = sent.at;
+    outbox::deliver_with_limit(write, sent, &Default::default(), || at, kept).await
+}
 
 mod resending;
 mod restart_wait;
@@ -219,7 +229,7 @@ async fn a_photo_alone_is_tried_as_an_attachment_before_the_chat_has_reported_it
         let id = expected["clientMessageId"].as_str().unwrap();
         sent.id = id.into();
         let write = Write::new(workshop.conn(WORKSHOP), Default::default());
-        let result = outbox::deliver(write, sent.clone(), kept).await;
+        let result = deliver_at_once(write, sent.clone()).await;
         let requests = writes(&workshop, SEND);
         assert_eq!(requests.first(), Some(expected));
         if matches!(answer, Answer::NeedsText) {
@@ -556,7 +566,7 @@ fn press_send_now(w: &mut Paired, workshop: &Recorder) -> String {
         let held = rt.state.data.held_chat_list(&chat).unwrap().held();
         held.entry(&client).is_some()
     });
-    w.rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-2"));
+    w.rt.update(|s, tx| tx.scroll_to_bottom_instant(chat_area(s, 2)));
     w.until("Send now in the paired chat", |rt| {
         rect_of(rt, &control).is_some()
     });
@@ -645,8 +655,68 @@ fn model_choices_and_the_change_go_to_the_paired_holder() {
     assert!(!w.here.asked().iter().any(|asked| asked.method == CHOICES));
 }
 
-/// What the computer check is asked for a press on Change in Model.
-const MODEL_SUMMARY: &str = "Change the selected Fonso\u{2019}s model";
+#[test]
+fn model_moment_reads_costs_and_writes_the_chosen_basis_over_the_same_pairing() {
+    const COSTS: &str = "runner_head.model_change_costs";
+    let agent = focus_agent();
+    let workshop = computer(&[&agent]);
+    let details = json_of(include_str!(
+        "../../../fixtures/runner-head-set-model-v1/details-runner-head.json"
+    ));
+    workshop.replace_reply_when(
+        "agent.details",
+        json!({}),
+        &bytes(&json!({"result":details["reply"]})),
+    );
+    let choices = json_of(include_str!(
+        "../../../fixtures/route-head-choices-v1/with-tiers.json"
+    ));
+    workshop.reply(CHOICES, bytes(&choices["reply"]));
+    let changed = json_of(include_str!(
+        "../../../fixtures/runner-head-set-model-v1/next-step.json"
+    ));
+    workshop.reply(CHANGE, bytes(&json!({"result":changed["reply"]})));
+    workshop.reply(
+        COSTS,
+        bytes(&json!({"result":{
+            "ask":true,"agent_id":agent,"run_id":"r1","basis":"only-this-pairing",
+            "model":{"provider":"openai","model":"a-head"},
+            "current":details["reply"]["runnerHeadModel"],
+            "next_step":[{"code":"reasoning_lost"}],"next_run":[],
+        }})),
+    );
+    let mut w = linked(&workshop);
+    running(&w, &workshop);
+    w.until("the holder's turn and model details", |rt| {
+        rect_of(rt, "stop").is_some()
+            && rt
+                .state
+                .data
+                .details_of(&agent)
+                .is_some_and(|details| details.head.is_some())
+    });
+    w.rt.update(|s, tx| crate::dialog::model::open(s, &agent, tx));
+    let picked = crate::dialog::model::choice_key("openai", "a-head");
+    w.until("the holder's model choices", |rt| {
+        rect_of(rt, &picked).is_some()
+    });
+    press(&mut w, &picked);
+    press(&mut w, "change-model");
+    w.until("the holder's cost answer", |rt| {
+        rect_of(rt, "model-time-now").is_some()
+    });
+    assert_eq!(workshop.answered(COSTS), 1);
+    assert!(!w.here.asked().iter().any(|asked| asked.method == COSTS));
+    assert_eq!(workshop.answered(CHANGE), 0);
+    press(&mut w, "model-time-now");
+    w.until("the holder's model change", |_| {
+        workshop.answered(CHANGE) > 0
+    });
+    let sent = assert_only_paired(&w, &workshop, CHANGE);
+    assert_eq!(sent["agent_id"], agent);
+    assert_eq!(sent["model_from"], "next_step");
+    assert_eq!(sent["model_basis"], "only-this-pairing");
+}
 
 /// The model dialog for the Alfonso the workshop holds, its first choice
 /// picked, with this window's computer checks going to a recorded
@@ -695,7 +765,9 @@ fn waiting_model_check() -> (Paired, Arc<Recorder>) {
         "Change is drawn"
     );
     w.rt.frame(0.);
-    assert_eq!(model_checks(&mut w), [MODEL_SUMMARY]);
+    let name = &w.rt.state.agent(&agent).unwrap().name;
+    let summary = format!("Change {name}’s model to a-head");
+    assert_eq!(model_checks(&mut w), [summary]);
     (w, workshop)
 }
 

@@ -37,6 +37,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         fleet(s, Fleet::Templates)
     }),
     ("flows-managed", |s| managed(s, false)),
+    ("flows-reminders", reminders),
+    ("flows-ended-automation", |s| ends_at(s, END_TIME, END_TIME)),
     ("flows-managed-long", |s| managed(s, true)),
     ("flows-picker", |s| picker(s, "")),
     ("flows-picker-typed", |s| picker(s, "ck")),
@@ -232,6 +234,90 @@ pub(crate) fn long(s: &mut App) {
     {
         details.flow.purpose = text.clone();
     }
+}
+
+pub(super) const END_TIME: i64 = 1_777_593_600_000;
+
+pub(super) fn ends_at(s: &mut App, now: i64, end: i64) {
+    let agent = s.model.agents[0].id.clone();
+    let row = json!({
+        "flow_id": "daily-check-in", "title": "Daily check-in", "state": "enabled", "version": 1,
+        "purpose": "Checks for changes that need your attention.",
+        "trigger": "daily at 09:47", "owner": agent,
+        "audience": {"kind": "agent", "id": agent},
+        "expires_at_ms": end,
+        "when": {"repeats": true, "schedule": {"cron": "47 9 * * *", "tz": "UTC"}},
+        "last_run": {"at_ms": end - 3_600_000, "outcome": "succeeded"},
+        "allowed_actions": ["uninstall"],
+    });
+    s.model.now = now;
+    s.show_view_keyed("Flows");
+    let held = &mut s.data.flows;
+    held.apply_list(
+        None,
+        flows::overview(&json!({"as_of_ms": now, "flows": [&row]})),
+    );
+    super::rules::pick(held, "daily-check-in".into());
+    let mut detail = row;
+    detail["runs"] = json!([{
+        "run_id": "daily-check-in-last-run", "outcome": "succeeded", "trigger": "schedule",
+        "admitted_at_ms": end - 3_600_000,
+    }]);
+    held.apply_details("daily-check-in".into(), flows::details(&detail));
+}
+
+/// Two reminders of one Fonso for the same time, and a third whose time went
+/// by while it was paused. The first is picked, so its details say what it
+/// is about.
+fn reminders(s: &mut App) {
+    let now = 1_777_593_600_000_i64;
+    let agent = s.model.agents[0].id.clone();
+    let row = |id: &str, note: &str, at: &str| {
+        json!({
+            "flow_id": id, "title": "Reminder", "state": "enabled", "version": 7,
+            "purpose": "Wake a Fonso once at a requested time.", "trigger": format!("at {at}"),
+            "template": "reminder", "params": {"note": note, "at": at},
+            "made_by": {"kind": "agent", "agent_id": agent}, "owner": agent,
+            "audience": {"kind": "agent", "id": agent},
+            "expires_at_ms": now + 172_800_000,
+            "when": {"repeats": false, "schedule": {"at": at}},
+            "allowed_actions": ["pause", "uninstall"],
+        })
+    };
+    let rows = [
+        row(
+            "reminder_06b2bde9",
+            "Pay the electricity bill. The invoice is in the kitchen folder, and the \
+             amount has to match the meter reading from Monday.",
+            "2026-05-01T18:00:00Z",
+        ),
+        row(
+            "reminder_41c0aa17",
+            "Call the dentist",
+            "2026-05-01T18:00:00Z",
+        ),
+        row(
+            "reminder_9e52f3d8",
+            "Water the plants",
+            "2026-04-30T18:00:00Z",
+        ),
+    ];
+    let picked = rows[0].clone();
+    let shown = flows::overview(&json!({"as_of_ms": now, "flows": rows, "removed_count": 0}))
+        .expect("three reminders");
+    assert!(shown.1.is_empty(), "{:?}", shown.1);
+    s.model.now = now;
+    s.show_view_keyed("Flows");
+    let held = &mut s.data.flows;
+    held.apply_list(None, Ok(shown));
+    held.templates = Some(flows::templates(&json!({"templates": [{
+        "name": "reminder", "title": "Reminder", "version": 7, "copies": 3,
+        "purpose": "Wake a Fonso once at a requested time.",
+        "params": [{"name": "note", "title": "Note"}, {"name": "at", "title": "When"}],
+    }]})));
+    super::rules::pick(held, "reminder_06b2bde9".into());
+    held.apply_details("reminder_06b2bde9".into(), flows::details(&picked));
+    held.opened.insert(GroupKey("reminder".into()));
 }
 
 /// Basal's samples of who keeps a copy in place, in one list: a copy a

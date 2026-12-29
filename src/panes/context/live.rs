@@ -5,7 +5,7 @@ use alfonso_core::model::Agent;
 use alfonso_core::panes::context::summarizer::{self, PaneLine, Tone as Phase};
 use alfonso_core::panes::context::{self as rules, Body, Figure};
 use alfonso_core::wire::context::{Breakdown, Meta, SessionRef};
-use rune::{Color, El, ScrollFade, ScrollSpec, col, row};
+use rune::{Color, El, ScrollSpec, col, row};
 
 use super::{
     About, Drawn, END, FADE, GUTTER, MEDIUM, Palette, REGULAR, ROW_GAP, STRIP_GAP, accent,
@@ -112,14 +112,7 @@ pub(super) fn status(s: &App, pane: u64, agent: &Agent) -> Drawn {
     // paused, or has just finished a "Summarize history" run.
     let summarizing = rules::live_answer(&session, |session| s.data.summarizer(session))
         .ok()
-        .and_then(|read| {
-            summarizer::pane_line(
-                read,
-                s.fleet_model().now,
-                s.zone(),
-                *s.data.sample_context_commands,
-            )
-        });
+        .and_then(|read| summarizer::pane_line(read, s.fleet_model().now, s.zone()));
     let status = rules::live_status(breakdown, meta, s.fleet_model().now, room(pane));
     match status {
         Ok(status) => {
@@ -224,15 +217,15 @@ fn draw(
                 .children(summarizing.map(|line| summarizer_line(line, p)))
                 .child(rows)
                 .children(error.map(|error| words(error, 11.5, REGULAR, p.ink_3).mt(10.).wrap()));
-            scrolls(
+            scrolls(crate::ui::scroll_fade(
                 col()
                     .key(scroll_key(pane))
                     .w_full()
                     .grow(1.)
                     .min_h(0.)
-                    .scroll(ScrollSpec::default())
-                    .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5)),
-            )
+                    .scroll(ScrollSpec::default()),
+                FADE,
+            ))
             .child(content)
         }
         Body::Card { .. } | Body::Full { .. } => unreachable!(),
@@ -292,6 +285,53 @@ mod tests {
         }
         assert!(top_of(&strip, "<1%").is_none());
         assert!(top_of(&strip, "Queued stamps").is_none());
+    }
+
+    /// Without a model for summaries: what waits stands at the end of the
+    /// headline's line, the reason under it, and the button and the time of
+    /// the next try on one line under that.
+    #[test]
+    fn a_missing_summary_model_has_its_button_and_the_next_try_on_one_line() {
+        for size in [(1280., 900.), (420., 700.)] {
+            let show = crate::dialog::command_sheet::scenes::SUMMARIZER_SCENES
+                .iter()
+                .find(|(name, _)| *name == "pane-context-summarizer-no-model")
+                .unwrap()
+                .1;
+            let mut rt = window_of(size);
+            rt.update(|s, _| show(s));
+            settle(&mut rt, 3);
+            let elements = rt.elements();
+            let at = |words: &str| {
+                let found = elements.iter().find(|e| {
+                    !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with(words))
+                });
+                found.unwrap_or_else(|| panic!("{words:?} is drawn")).rect
+            };
+            let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.;
+            let (head, count) = (at("No model for summaries"), at("36 messages wait"));
+            assert!((middle(head) - middle(count)).abs() < 1.);
+            assert!(count[0] >= head[0] + head[2]);
+            let why = at("The pay-per-use key");
+            let button = rect_of(&rt, "summarizer-model-routing").unwrap();
+            let next = at("Tries again at 11:08");
+            assert!(why[1] >= head[1] + head[3]);
+            assert!(button[1] >= why[1] + why[3]);
+            assert!(
+                (middle(button) - middle(next)).abs() < 1.,
+                "{button:?} {next:?}"
+            );
+            assert_eq!(button[0], why[0]);
+            assert!(next[0] >= button[0] + button[2] + 6.);
+            // As far from the meter over it as from the figures under it.
+            let block = rect_of(&rt, "context-summarizer").unwrap();
+            let figures = at("Compartments");
+            assert!((figures[1] - (block[1] + block[3]) - 14.).abs() < 1.);
+            // The figures of a chat somebody uses.
+            for words in ["142k", "/ 200k", "38 · newest 5h ago"] {
+                assert!(top_of(&rt, words).is_some(), "missing {words:?}");
+            }
+        }
     }
 
     #[test]

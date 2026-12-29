@@ -1,0 +1,30 @@
+[
+  {
+    "request": {
+      "op": "restore.hold",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.hold"
+    }
+  },
+  {
+    "request": {
+      "module": "example",
+      "op": "restore.release",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.release"
+    }
+  },
+  {
+    "request": {
+      "op": "restore.release_all",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.release_all"
+    }
+  }
+]

@@ -285,7 +285,11 @@ pub(super) fn mark_line(
     let undo = mark.undo.then(|| {
         let (on, note, key) = (on.clone(), note.to_owned(), control(pane, "undo", note));
         text_button(key, review_send::UNDO, p.link_ink)
-            .label(spoken::about_text(review_send::UNDO, about))
+            .label(spoken::about_text(
+                review_send::UNDO,
+                about,
+                sentences::Language::English,
+            ))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 undo(s, tx.window_key(), &on, &note);
                 crate::ui::focus(tx, crate::holder::pane_key(pane));
@@ -371,7 +375,11 @@ pub(super) fn thread_reply(
             let key = control(pane, "edit", &draft.id);
             let back = key.clone();
             text_button(key, review_send::EDIT, p.ink_2)
-                .label(spoken::about_text(review_send::EDIT, &text))
+                .label(spoken::about_text(
+                    review_send::EDIT,
+                    &text,
+                    sentences::Language::English,
+                ))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     let field = Field::Reply {
                         on: on.clone(),
@@ -391,7 +399,11 @@ pub(super) fn thread_reply(
                 review_send::DELETE,
                 p.ink_2,
             )
-            .label(spoken::about_text(review_send::DELETE, &text))
+            .label(spoken::about_text(
+                review_send::DELETE,
+                &text,
+                sentences::Language::English,
+            ))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 change_drafts(s, tx.window_key(), &on.key, &on.subject, |notes| {
                     notes.remove_reply(&id)
@@ -418,7 +430,7 @@ pub(super) fn thread_reply(
 }
 
 /// The field under a note that writes a reply, then Add reply and Cancel.
-/// Return adds it, and Escape cancels.
+/// Escape cancels without adding it to the drafts.
 pub(super) fn reply_field(s: &InWindow, pane: u64, note: &str, p: &Palette) -> El {
     let window = s.id();
     let Some(Field::Reply { text, .. }) = held(s, window, pane) else {
@@ -432,11 +444,13 @@ pub(super) fn reply_field(s: &InWindow, pane: u64, note: &str, p: &Palette) -> E
         .placeholder(review_send::REPLY_PLACEHOLDER, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
-        .autofocus()
-        .on_edit(move |s: &mut App| {
-            s.editor_or_spare(|s| held_mut(s, window, pane).map(|field| field.text_mut()))
-        })
-        .on_submit(move |s: &mut App, tx: &mut Tx| add_reply(s, pane, tx));
+        .autofocus();
+    let input = crate::chat::composer::message_input(
+        input,
+        move |s| s.editor_or_spare(|s| held_mut(s, window, pane).map(|field| field.text_mut())),
+        |_, _| {},
+        move |s, tx| add_reply(s, pane, tx),
+    );
     let add = note_button(review_send::ADD_REPLY, p)
         .key(control(pane, "add", note))
         .role("button")
@@ -481,6 +495,12 @@ pub(super) fn reply_field(s: &InWindow, pane: u64, note: &str, p: &Palette) -> E
                 .child(input),
         )
         .child(row().gap(S8).child(add).child(cancel))
+        .child(
+            row().gap(S8).flex_wrap().children(
+                crate::chat::composer::message_hints(s, review_send::ADD_REPLY)
+                    .map(|hint| crate::dialog::hint_line(s, hint)),
+            ),
+        )
 }
 
 /// A new note that waits to be sent, at the end of the review's notes:
@@ -634,6 +654,7 @@ fn note_field(s: &InWindow, pane: u64, p: &Palette) -> El {
                 .border(1., p.rule_2)
                 .border_layout()
                 .focus_visible_within_ring(2., 0., p.ink_4)
+                .role("textbox")
                 .child(rune::auto_grow(input, 2, 8)),
         )
         .child(row().justify_end().child(keep))

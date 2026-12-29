@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use alfonso_core::panes::quick_sessions::{OwnerKey, RowKey, ScopeStatus};
+use alfonso_core::panes::stopped_by_error;
 use alfonso_core::wire::Link;
 use alfonso_core::wire::quick_sessions::Activity;
 use rune::{Align, El, GrowthSpec, Key, KeyEvent, Mods, Orientation, Tx, col, el, row, text};
@@ -42,6 +43,9 @@ pub(crate) const RECENT: &str = "RECENT SESSIONS";
 /// What the list says once every computer it lists has been read in full
 /// and none has a session.
 pub(crate) const EMPTY: &str = "No sessions yet";
+/// What the list says when this computer doesn't recognize a session read.
+pub(crate) const NEEDS_UPDATE: &str =
+    "Quick sessions need a newer CortexKit on this computer. Update it in Settings, under Updates.";
 /// What the list says while it waits for a first read: the same words the
 /// Fonso list's Fleet shows before its first answer.
 pub(crate) const READING: &str = "Reading\u{2026}";
@@ -85,6 +89,8 @@ pub(crate) enum Shows<'a> {
     Loading(&'a str),
     /// Every listed computer was read in full and none has a session.
     Empty,
+    /// This computer explicitly refused the list or watch as an unknown operation.
+    NeedsUpdate,
     /// No row is known, and no computer is being read for the first time:
     /// one can't be reached, is out of date, or answered only in part.
     Blank,
@@ -111,12 +117,15 @@ pub(crate) fn shows<'a>(rail: Option<&Rail>, link: &'a Link) -> Shows<'a> {
         return Shows::Empty;
     }
     let reading = rail.owners.is_empty()
-        || rail
-            .owners
-            .values()
-            .any(|held| held.bound && matches!(held.status, None | Some(ScopeStatus::NotYetRead)));
+        || rail.owners.values().any(|held| {
+            held.bound
+                && !held.needs_update
+                && matches!(held.status, None | Some(ScopeStatus::NotYetRead))
+        });
     if reading {
         Shows::Loading(READING)
+    } else if rail.owners.values().any(|held| held.needs_update) {
+        Shows::NeedsUpdate
     } else {
         Shows::Blank
     }
@@ -292,6 +301,7 @@ pub(crate) fn list(s: &InWindow) -> El {
         Shows::Rows => None,
         Shows::Loading(words) => Some(words),
         Shows::Empty => Some(EMPTY),
+        Shows::NeedsUpdate => Some(NEEDS_UPDATE),
         Shows::Blank => return frame,
     };
     if let Some(words) = words {
@@ -336,6 +346,7 @@ pub(crate) fn list(s: &InWindow) -> El {
         Arc::as_ptr(&rows) as usize,
         // The rows name their computers, which a rename changes.
         s.data.computer_names_stamp(),
+        s.session_failure_seen_version(),
         choice.sort == Sort::Folder,
         &selection,
         s.model.now,
@@ -372,10 +383,7 @@ pub(crate) fn list(s: &InWindow) -> El {
     } else {
         stack
     };
-    frame
-        .scroll(rune::ScrollSpec::default())
-        // The list fades into the ground at an edge with more beyond it.
-        .scroll_edge_fade(18.)
+    crate::ui::scroll_edge_fade(frame.scroll(rune::ScrollSpec::default()), 18.)
         .on_key(move |_: &mut App, ev: &KeyEvent, tx: &mut Tx| arrows(&order, ev, tx))
         .child(stack)
 }
@@ -480,11 +488,13 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
     let age_from = line.last_activity_at_ms.unwrap_or(line.created_at_ms);
     let age = alfonso_core::model::ago(s.model.now, i64::try_from(age_from).unwrap_or(i64::MAX));
     let working = fresh && line.activity == Some(Activity::Working);
+    let stopped = s.session_stopped_by_error(&line.key, line.last_turn_failed.as_ref(), working);
     let age = label(age, LINE_SIZE, ui::REGULAR, p.ink_3);
     // The text still sizes its slot when covered by the ring, without painting
     // or being spoken. The slot is never narrower than the ring.
     let trailing = row()
         .min_w(LINE_SIZE)
+        .shrink_by(0.)
         .child(row().grow(1.0))
         .child(if working {
             age.opacity(0.).a11y_hidden()
@@ -539,11 +549,24 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         .h(UNDER_HEIGHT)
         .gap(UNDER_GAP)
         .min_w(0.)
-        .center_y()
-        .children((!line.own_folder).then(|| icon(&icons::FOLDER, 10., p.ink_3)))
-        .child(ui::computer_name(s, &under, |part| {
-            label(part, LINE_SIZE, ui::REGULAR, p.ink_3)
-        }));
+        .shrink()
+        .center_y();
+    let second = if let Some(mark) = stopped {
+        second.child(
+            label(stopped_by_error::WORDS, LINE_SIZE, ui::REGULAR, p.danger)
+                .key("stopped-by-error")
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help(format!("{}\n{under}", mark.help())),
+        )
+    } else {
+        second
+            .children((!line.own_folder).then(|| icon(&icons::FOLDER, 10., p.ink_3)))
+            .child(ui::computer_name(s, &under, |part| {
+                label(part, LINE_SIZE, ui::REGULAR, p.ink_3)
+            }))
+    };
     // The row has the folder's name; its whole path is shown when the pointer
     // rests on it. A folder made for the session alone has an id for a name.
     let path = (!line.own_folder && !line.folder.is_empty()).then(|| line.folder.clone());
@@ -552,6 +575,8 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         .role("option")
         .label(if working {
             format!("{spoken}, working")
+        } else if stopped.is_some() {
+            format!("{spoken}, {}", stopped_by_error::WORDS)
         } else {
             spoken
         })

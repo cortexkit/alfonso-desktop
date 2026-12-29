@@ -76,6 +76,8 @@ type Transcript = Arc<Mutex<Vec<(String, Value)>>>;
 struct Consent {
     lists: ListScript,
     gets: Option<GetScript>,
+    /// An answered card can leave the pending list before its reply arrives.
+    answer_after: Option<tokio::sync::oneshot::Receiver<()>>,
     /// The raw reply bodies of an operation of Approvals or the vault, in
     /// order. The last one is given again each time after it.
     replies: HashMap<&'static str, VecDeque<Vec<u8>>>,
@@ -153,7 +155,19 @@ impl StatusService {
         status: Value,
         replies: Vec<(&'static str, Vec<u8>)>,
     ) -> Self {
-        let mut consent = Consent::default();
+        Self::with_answer_after(runtime, status, replies, None)
+    }
+
+    pub(in crate::source) fn with_answer_after(
+        runtime: &tokio::runtime::Runtime,
+        status: Value,
+        replies: Vec<(&'static str, Vec<u8>)>,
+        answer_after: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Self {
+        let mut consent = Consent {
+            answer_after,
+            ..Consent::default()
+        };
         for (op, body) in replies {
             consent.replies.entry(op).or_default().push_back(body);
         }
@@ -352,6 +366,11 @@ async fn serve(
             _ if frame.header.channel != 0
                 && let Some(body) = consent.as_mut().and_then(|consent| consent.reply(&op)) =>
             {
+                if op == ANSWER
+                    && let Some(wait) = consent.as_mut().and_then(|c| c.answer_after.take())
+                {
+                    let _ = wait.await;
+                }
                 answer_list(&mut writer, &frame, body).await;
                 continue;
             }

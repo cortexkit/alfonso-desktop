@@ -12,6 +12,9 @@ use subc_control::config::{ConfigControlResponse, ConfigStatus};
 
 use super::{PlanView, member, optional, reencoded};
 
+mod capture;
+pub use capture::{SkippedFile, capture_files, skipped_files};
+
 /// What `config.status` says about a change waiting in the settings files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusCard {
@@ -21,6 +24,14 @@ pub struct StatusCard {
     /// Why Subconscious filed no card for the change that waits, in its own
     /// words, such as a change too big for the phone's card.
     pub no_card: Option<String>,
+    pub waiting_project_files: Vec<WaitingProjectFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WaitingProjectFile {
+    pub module_id: String,
+    pub project_id: String,
+    pub path: String,
 }
 
 /// `config.status` as the typed call reads it.
@@ -35,6 +46,7 @@ pub fn decode_status(body: &[u8]) -> Result<StatusCard, serde_json::Error> {
     Ok(StatusCard {
         card: optional(&status, "pending_settings_card")?,
         no_card: optional(&status, "pending_settings_card_reason")?,
+        waiting_project_files: optional(&status, "waiting_project_files")?.unwrap_or_default(),
     })
 }
 
@@ -48,6 +60,7 @@ pub struct ChangedFile {
     pub layer: String,
     pub path: String,
     pub workspace_id: Option<String>,
+    pub project_id: Option<String>,
     /// The projects that take a workspace file's settings.
     #[serde(default)]
     pub affected_projects: Vec<String>,
@@ -152,6 +165,7 @@ mod tests {
                 layer: "user".into(),
                 path: "/home/example/cortexkit/demo.jsonc".into(),
                 workspace_id: None,
+                project_id: None,
                 affected_projects: Vec::new(),
             }]
         );
@@ -245,6 +259,73 @@ mod tests {
         assert!(refused_files(unknown["reply"]["detail"].get("files")).is_empty());
         let restored = sample("revert-success.json");
         assert!(refused_files(restored["reply"].get("files")).is_empty());
+    }
+
+    #[test]
+    fn project_file_status_recordings_name_the_waiting_file_but_no_card() {
+        for recording in [
+            include_bytes!(
+                "../../../../../fixtures/config-project-files-v1-pretag/status-stamped.json"
+            )
+            .as_slice(),
+            include_bytes!(
+                "../../../../../fixtures/config-project-files-v1-pretag/status-hand-edited.json"
+            )
+            .as_slice(),
+        ] {
+            let exchange: Value = serde_json::from_slice(recording).unwrap();
+            let status = decode_status(exchange["reply"].to_string().as_bytes()).unwrap();
+            let typed: ConfigStatus =
+                serde_json::from_value(exchange["reply"]["status"].clone()).unwrap();
+            assert_eq!(status_of(typed).unwrap(), status);
+            assert_eq!(status.card, None);
+            assert_eq!(
+                status.waiting_project_files,
+                [WaitingProjectFile {
+                    module_id: "a".into(),
+                    project_id: "project-one".into(),
+                    path: "/home/example/repos/project/.cortexkit/a.jsonc".into(),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn project_file_capture_recordings_keep_the_files_through_the_typed_reply() {
+        let decode = |recording: &[u8]| {
+            let exchange: Value = serde_json::from_slice(recording).unwrap();
+            assert_eq!(exchange["request"], serde_json::json!({"op":"config.plan"}));
+            let ConfigControlResponse::Plan { view } =
+                serde_json::from_value(exchange["reply"].clone()).unwrap()
+            else {
+                panic!("expected a bare config.plan reply")
+            };
+            super::super::plan_of(view).unwrap()
+        };
+        let plan = decode(include_bytes!(
+            "../../../../../fixtures/config-project-files-v1-pretag/project-plan-capture.json"
+        ));
+        let files = capture_files(&plan).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].project_id.as_deref(), Some("A"));
+        assert_eq!(files[1].workspace_id.as_deref(), Some("W"));
+        let skipped = skipped_files(&plan);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].project_id.as_deref(), Some("B"));
+        assert_eq!(skipped[0].code, "config_unavailable");
+
+        let plan = decode(include_bytes!(
+            "../../../../../fixtures/config-project-files-v1-pretag/pending-proposal.json"
+        ));
+        let files = capture_files(&plan).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "/home/example/cortexkit/a.jsonc");
+        assert_eq!(
+            files[1].path,
+            "/home/example/repos/project/.cortexkit/a.jsonc"
+        );
+        assert_eq!(files[1].project_id.as_deref(), Some("project-one"));
+        assert_eq!(plan.fields.len(), 2);
     }
 
     fn json_view(view: &Value) -> PlanView {

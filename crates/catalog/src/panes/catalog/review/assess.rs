@@ -175,9 +175,11 @@ impl Blocker {
             Self::Proposal => PROPOSAL,
             Self::Choice(_) => NEEDS_CARD,
             Self::AccessUnchecked(_) => ACCESS_UNCHECKED,
-            Self::ClearsValues(_) => "Update is unavailable because a flow would erase saved data.",
+            Self::ClearsValues(_) => {
+                "Update is unavailable because an automation would erase saved data."
+            }
             Self::WiderAccess(_) => {
-                "Update is unavailable because a flow needs access that Alfonso can\u{2019}t describe."
+                "Update is unavailable because an automation needs access that Alfonso can\u{2019}t describe."
             }
             Self::TooLarge(_) => TOO_LARGE,
             Self::Script { .. } | Self::Archives(_) => MISMATCH,
@@ -1022,7 +1024,7 @@ fn card(
         if let Some(proof) = &update.access {
             if proof.clears_values {
                 push(blockers, Blocker::ClearsValues(fact.package.clone()));
-                details.push(super::present::Fact {label:"Saved data", words:"This flow will erase its saved data the first time it runs after the update.".into()});
+                details.push(super::present::Fact {label:"Saved data", words:"This automation will erase its saved data the first time it runs after the update.".into()});
             }
             if proof.wider {
                 let (lines, all) = growth::describe(update);

@@ -203,6 +203,7 @@ fn scenes_put_accent_on_choices_rings_buttons_and_links_but_not_status() {
                 opens: None,
                 question: "Which route should I use?".into(),
                 wake_words: None,
+                recipient: None,
                 stub: false,
                 count: None,
                 answers: Vec::new(),

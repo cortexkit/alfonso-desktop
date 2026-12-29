@@ -30,7 +30,7 @@ pub const TOKENS: &str = "tokens";
 pub const SETTING: &str = "Setting";
 pub const NO_ALFONSO: &str = "No Fonso, only a limit";
 pub const CHANGE_IN_SETTINGS: &str = "Change the limit in Settings\u{2026}";
-pub const IN_CONTEXT: &str = "In its context";
+pub const IN_CONTEXT: &str = "Fits into its context";
 pub const LEFT_OUT: &str = "Left out";
 pub const LEFT_OUT_WHY: &str = "Each one didn\u{2019}t fit in what was left.";
 pub const NOT_SET: &str = "Not set";
@@ -229,16 +229,16 @@ impl Held {
         before != self.answers.len()
     }
 
-    /// Keeps only the answers `keep` names.
-    pub fn keep(&mut self, keep: impl Fn(&Query) -> bool) -> bool {
+    /// Keeps only the answers to the queries in `kept`, and what the contexts
+    /// of their sessions hold. That is read by itself and can be here first,
+    /// while Magic Context still ranks.
+    pub fn keep(&mut self, kept: &[Query]) -> bool {
         let before = self.answers.len();
-        self.answers.retain(|(query, _)| keep(query));
+        self.answers.retain(|(query, _)| kept.contains(query));
         let sessions = self.has_now.len();
-        let answers = &self.answers;
         self.has_now.retain(|(session, _)| {
-            answers
-                .iter()
-                .any(|(query, _)| query.session.as_ref() == Some(session))
+            kept.iter()
+                .any(|query| query.session.as_ref() == Some(session))
         });
         before != self.answers.len() || sessions != self.has_now.len()
     }
@@ -479,7 +479,13 @@ pub fn band(seen: Seen, zone: Zone) -> Band {
     let project = gets.replace("{whose}", "this project\u{2019}s");
     let its = gets.replace("{whose}", "its");
     let head = match (seen.name, seen.at_setting()) {
-        (Some(name), true) => format!("{name} gets {project}"),
+        // Only a context that was built holds anything.
+        // What the chat has now can differ, and each memory's words in it can be
+        // older, so this is said of the next rebuild.
+        (Some(name), true) if seen.has_now.memories.is_some() => {
+            format!("At its next rebuild, {name} gets {project}")
+        }
+        (Some(name), true) => format!("{name} would get {project}"),
         (Some(name), false) => format!("At {limit} tokens, {name} would get {project}"),
         (None, true) => format!("A Fonso of this project would get {its}"),
         (None, false) => format!("At {limit} tokens, a Fonso of this project would get {its}"),
@@ -589,6 +595,9 @@ fn chosen_line(seen: Seen, zone: Zone) -> String {
             )),
             _ => line.push_str(&format!(" It has {} of these now.", number(now as f64))),
         }
+        // The count alone doesn't tell a corrected text from the one the
+        // context still holds.
+        line.push_str(" One corrected since then keeps its older words until the next rebuild.");
     }
     line
 }
@@ -949,7 +958,13 @@ pub fn typed_limit(text: &str) -> Typed {
     if text.is_empty() {
         return Typed::Empty;
     }
-    ungrouped(text)
+    let plain = if text.contains(',') {
+        crate::typed_number::normalize(text)
+    } else {
+        ungrouped(text).map(std::borrow::Cow::Owned)
+    };
+    plain
+        .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|digits| digits.parse::<u64>().ok())
         .and_then(|value| u32::try_from(value).ok())
         .filter(|value| (LOWEST..=HIGHEST).contains(value))
@@ -965,7 +980,7 @@ fn ungrouped(text: &str) -> Option<String> {
         return Some(text.to_owned());
     }
     let separator = text.chars().find(|c| !c.is_ascii_digit())?;
-    if !matches!(separator, ',' | '.' | ' ' | '\u{a0}' | '\u{202f}') {
+    if !matches!(separator, '.' | ' ' | '\u{a0}' | '\u{202f}') {
         return None;
     }
     let groups: Vec<&str> = text.split(separator).collect();

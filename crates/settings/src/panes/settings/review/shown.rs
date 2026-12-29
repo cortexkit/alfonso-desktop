@@ -9,10 +9,10 @@
 use serde_json::Value;
 
 use crate::panes::settings::state::SettingsState;
-use crate::wire::settings::{DraftKey, EditAction, Field, Level, PlanView, Schema};
+use crate::wire::settings::{ChangedField, DraftKey, EditAction, Field, Level, PlanView, Schema};
 
 use super::super::{NOT_SET, Page, editing, label_of, navigation, rows, setup, words};
-use super::{Change, change_label, levels};
+use super::{Change, change_label, levels, models};
 
 /// One side of a change: the value written out whole, and where it comes
 /// from.
@@ -26,6 +26,10 @@ pub struct Side {
     /// there, inherited from a scope above, or the module's default. None
     /// while nothing sets it.
     pub source: Option<String>,
+    /// The plain texts among the values, as stored, each with its line.
+    pub(super) ids: Vec<(usize, String)>,
+    /// Whether the lines are a list's items, each after its number.
+    pub(super) numbered: bool,
 }
 
 /// The name the review gives the setting at `path`: its title where the
@@ -47,8 +51,12 @@ pub(super) fn label(schema: Option<&Schema>, path: &str) -> String {
 /// not counting the module: each setting on the way whose values have a
 /// page of their own, and each map entry the path passes through, as the
 /// links over the setting's own page name them.
-pub(super) fn trail(schema: Option<&Schema>, module: &str, path: &str) -> Vec<String> {
-    navigation::trail(schema, "", &Page::Values(module.into(), path.into()))
+pub(in crate::panes::settings) fn trail(
+    schema: Option<&Schema>,
+    module: &str,
+    path: &str,
+) -> Vec<String> {
+    navigation::full_trail(schema, "", &Page::Values(module.into(), path.into()))
         .into_iter()
         .skip(1)
         .map(|crumb| crumb.title)
@@ -58,7 +66,7 @@ pub(super) fn trail(schema: Option<&Schema>, module: &str, path: &str) -> Vec<St
 /// One side of a change at the setting `field`: `value` written out whole,
 /// and `source` as seen from `level`, the scope being changed. A null value
 /// is an absent side, as Subconscious records one, and has no source.
-pub(super) fn side(
+pub(in crate::panes::settings) fn side(
     state: &SettingsState,
     field: Option<&Field>,
     value: Option<&Value>,
@@ -68,6 +76,8 @@ pub(super) fn side(
     let value = value.filter(|value| !value.is_null());
     Side {
         lines: lines(state, field, value),
+        ids: models::ids(value),
+        numbered: value.is_some_and(Value::is_array),
         source: value.and(source).map(|source| source_words(source, level)),
     }
 }
@@ -168,6 +178,63 @@ fn source_words(source: &str, level: &Level) -> String {
     .to_owned()
 }
 
+/// A plan describes each project's effective values, not just the edited
+/// file. Attach an identical inherited effect to its Everywhere row even if
+/// the project came first. Never group by formatted text: two equal-looking
+/// values can have different sources, timing or reasons. The app still
+/// checks and applies the full plan.
+pub(super) fn effects<'a>(
+    plan: &'a PlanView,
+    level: &Level,
+) -> impl Iterator<Item = (&'a ChangedField, Vec<String>)> {
+    let mut rows: Vec<_> = plan
+        .fields
+        .iter()
+        .map(|field| Some((field, Vec::new())))
+        .collect();
+    if *level == Level::User {
+        let mut everywhere = std::collections::BTreeMap::new();
+        for (i, field) in plan.fields.iter().enumerate() {
+            if field.project_id.is_none() {
+                everywhere
+                    .entry((&field.module_id, &field.path))
+                    .and_modify(|index| *index = None)
+                    .or_insert(Some(i));
+            }
+        }
+        for (i, field) in plan.fields.iter().enumerate() {
+            let Some(project) = &field.project_id else {
+                continue;
+            };
+            let Some(&Some(at)) = everywhere.get(&(&field.module_id, &field.path)) else {
+                continue;
+            };
+            let base = &plan.fields[at];
+            if field.reasons.is_empty()
+                && base.reasons.is_empty()
+                && matches!(
+                    field.old_source.as_deref(),
+                    Some("user" | "fleet" | "default")
+                )
+                && matches!(
+                    field.new_source.as_deref(),
+                    Some("user" | "fleet" | "default")
+                )
+                && field.old_source == base.old_source
+                && field.new_source == base.new_source
+                && field.old == base.old
+                && field.new == base.new
+                && field.apply == base.apply
+                && let Some((_, inherited)) = &mut rows[at]
+            {
+                inherited.push(project.clone());
+                rows[i] = None;
+            }
+        }
+    }
+    rows.into_iter().flatten()
+}
+
 /// The projects a plan names, by id, each once in the order it names them:
 /// those its rows are about, then those it says the change affects.
 pub(super) fn readers(plan: &PlanView) -> Vec<String> {
@@ -235,9 +302,11 @@ pub fn compared(state: &SettingsState, reads: &levels::Reads, key: &DraftKey) ->
                 ),
                 draft: side(state, field, value.as_ref(), source, level),
                 reader: None,
+                inherited_by: Vec::new(),
                 takes_effect: None,
                 reasons: Vec::new(),
                 also: Vec::new(),
+                models: models::Mentions::of(Some(schema), path),
             }
         })
         .collect()

@@ -40,7 +40,23 @@ fn reply_of(name: &str, agent: &str) -> Result<Vec<u8>, CallError> {
         body["result"]["detail"]["message"] = json!("A service declined.  **Unchanged** <Notice>");
         return Ok(body.to_string().into_bytes());
     }
-    let case = samples::case(name);
+    // The different import outcomes reuse the same case names. Pick the
+    // recording first, then the status the app follows from either computer.
+    let case = match name {
+        "diverged-import-local-advanced"
+        | "diverged-import-local-advanced-no-ref"
+        | "import-participant-failed"
+        | "diverged-unknown" => {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("fixtures/agent-move-v1/{name}.json"));
+            let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            cases
+                .into_iter()
+                .find(|row| row["case"].as_str().unwrap().starts_with("source-status-"))
+                .unwrap()
+        }
+        _ => samples::case(name),
+    };
     let mut body: Value = serde_json::from_str(case["reply_bytes"].as_str().unwrap()).unwrap();
     if case["outcome"] == "error" {
         return Err(scenes::refusal(body));
@@ -302,15 +318,99 @@ fn a_move_retry_uses_the_line_below_its_step() {
 fn a_move_refusal_replaces_the_wait_and_discloses_the_exact_message_only_on_request() {
     refusal_detail(
         "status-participant-refused",
+        "Agent Coordination couldn’t prepare Clio’s data for the move.",
         "Agent agent_0000000000000042 can't move: no_runner_head_binding.",
     );
     refusal_detail(
         "participant-refused",
+        "Agent Coordination couldn’t prepare Clio’s data for the move.",
         "A service declined.  **Unchanged** <Notice>",
     );
 }
 
-fn refusal_detail(status: &'static str, message: &str) {
+#[test]
+fn the_plugin_refusal_on_either_computer_is_final_and_keeps_the_services_name() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/agent-move-v1/import-participant-failed.json");
+    let replies: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    for (side, here) in [("source", "Computer A"), ("receiver", "Computer B")] {
+        let case = replies
+            .iter()
+            .find(|r| r["case"] == format!("{side}-status-participant-failed"))
+            .unwrap();
+        let body = case["reply_bytes"].as_str().unwrap();
+        // The service can name a plugin by package ID or by display name.
+        // Details must keep the original spelling, not look it up locally.
+        for plugin in ["Word Guard", "word-guard"] {
+            let bytes = body.replace("Word Guard", plugin).into_bytes();
+            let mut record = alfonso_core::wire::agent_move::status_reply(Ok(bytes)).unwrap();
+            assert_eq!(record.side, side);
+            let message = record.refusal().unwrap().message.unwrap().to_owned();
+            assert!(message.contains(plugin));
+            let mut rt = window_of((1440., 1050.));
+            rt.update(|s, _| {
+                scenes::start(s, false, false);
+                *s.data.this_computer = Some(here.into());
+                let id = opened(s, crate::state::SCENE).unwrap().agent().to_owned();
+                record.agent_id = id.clone();
+                let agent = s.model.agents.iter_mut().find(|a| a.id == id).unwrap();
+                agent.place = Some(place(
+                    if side == "source" {
+                        "held_here"
+                    } else {
+                        "held_elsewhere"
+                    },
+                    HERE,
+                    None,
+                ));
+                let dialog = opened_mut(s, crate::state::SCENE).unwrap();
+                dialog.change_page(Page::Rows);
+                dialog.computer = rules::Follow::showing(record);
+            });
+            settle(&mut rt, 5);
+            assert!(text(&rt, rules::STOPPED), "{side}");
+            assert!(!text(&rt, &message));
+            assert!(!shows(&rt, "details-computer-step-0"));
+            press(&mut rt, row::REFUSAL);
+            assert!(text(&rt, &message), "{side}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_stopped_import_explains_the_missing_messages_or_plugin_in_details() {
+    for name in [
+        "diverged-import-local-advanced",
+        "diverged-import-local-advanced-no-ref",
+    ] {
+        let reply: Value = serde_json::from_slice(&reply_of(name, "test").unwrap()).unwrap();
+        let message = reply["result"]["detail"]["message"].as_str().unwrap();
+        assert!(message.contains("messages"));
+        refusal_detail(
+            name,
+            "Runner has newer data for Clio on Computer B.",
+            message,
+        );
+    }
+    let name = "import-participant-failed";
+    let reply: Value = serde_json::from_slice(&reply_of(name, "test").unwrap()).unwrap();
+    let message = reply["result"]["detail"]["message"].as_str().unwrap();
+    assert!(message.contains("Word Guard"));
+    refusal_detail(
+        name,
+        "Agent Coordination refused the move to Computer B.",
+        message,
+    );
+    let (mut rt, id, _, answers) = computer_window();
+    start(&mut rt, &id);
+    notice(&mut rt, &answers, "diverged-unknown");
+    until(&mut rt, "unverified, not newer", |rt| {
+        text(rt, "Automations couldn’t verify Clio’s data on Computer B.")
+    });
+    assert!(!shows(&rt, row::REFUSAL));
+}
+
+fn refusal_detail(status: &'static str, summary: &str, message: &str) {
     let (mut rt, id, calls, answers) = computer_window();
     answers.borrow_mut().status = "status-lease-acquiring";
     start(&mut rt, &id);
@@ -332,10 +432,7 @@ fn refusal_detail(status: &'static str, message: &str) {
         .is_none()
     );
     assert!(!shows(&rt, "details-computer-step-0"));
-    assert!(text(
-        &rt,
-        "Agent Coordination couldn’t prepare Clio’s data for the move."
-    ));
+    assert!(text(&rt, summary), "{summary}");
     assert!(!text(&rt, message));
     let details = "details-computer-refusal";
     assert_eq!(spoken(&rt, details).as_deref(), Some("Details"));

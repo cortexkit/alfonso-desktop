@@ -1,11 +1,14 @@
 //! What a quick session's chat lets this app do, from its details: the
 //! runner's grant to this app as a sender (whether Stop is offered, which
 //! ways a message may go) and how many files a message may carry. The
-//! details are read once over each route the chat is followed over, with the
+//! details are read over each route the chat is followed over, with the
 //! request every runner's quick session answers: the chat's harness and
 //! session, the attachment limits and the command subject. A quick session
 //! names no command subject, so its box lists no commands.
 
+use std::time::Duration;
+
+use alfonso_core::log_line;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::transcript::{AttachmentLimits, Sender};
 use alfonso_core::wire::{Op, call_options};
@@ -22,9 +25,26 @@ use crate::source::reach::QuickReached;
 pub(crate) struct Read {
     route: QuickReached,
     claim: u64,
-    /// None until the answer comes, and when it couldn't be read.
+    /// None until an answer came that could be read.
     answer: Option<Details>,
+    /// Asks until then. It ends with this read, which is let go of when the
+    /// chat is no longer followed over the route.
+    _asking: Option<Asking>,
 }
+
+/// The task that asks for a chat's details.
+struct Asking(tokio::task::JoinHandle<()>);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The pause before the details are asked for again, after the first try
+/// failed. Each further one is twice as long, up to [`MOST`].
+const FIRST: Duration = Duration::from_secs(2);
+const MOST: Duration = Duration::from_secs(60);
 
 /// What a chat's details say, as far as a quick session's box needs.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -79,7 +99,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Details> {
 }
 
 /// Reads `chat`'s details over `route` under claim `claim`, in place of any
-/// read before.
+/// read before. Without them the box takes no file and no Stop, so a read that
+/// failed goes again after a pause, for as long as the chat is followed over
+/// that route.
 pub(super) fn read(
     live: &Live,
     chats: &mut Chats,
@@ -87,36 +109,48 @@ pub(super) fn read(
     route: &QuickReached,
     claim: u64,
 ) {
+    let (out, of, over) = (live.out.clone(), chat.clone(), route.clone());
+    let asking = live.runtime.spawn(async move {
+        let mut pause = FIRST;
+        let details = loop {
+            let reply = over
+                .conn
+                .call(Op::OccipitalSessionDetails, &params(&of), call_options())
+                .await;
+            let failed = match reply {
+                Ok(bytes) => match decode(&bytes) {
+                    Some(details) => break details,
+                    None => "the answer couldn't be read".to_owned(),
+                },
+                Err(error) => error.to_string(),
+            };
+            log_line!("session {}: its details: {failed}", of.session());
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(MOST);
+        };
+        out.change(move |data| {
+            // An answer over a link since replaced, or to a claim since let
+            // go of or no longer proved, is dropped: it would grant what a
+            // later read may refuse.
+            if !over.current(data) || !data.quick_sessions.chats.claims(&of, claim) {
+                return;
+            }
+            if let Some(read) = data.quick_sessions.chats.details.get_mut(&of)
+                && read.claim == claim
+            {
+                read.answer = Some(details);
+            }
+        });
+    });
     chats.details.insert(
         chat.clone(),
         Read {
             route: route.clone(),
             claim,
             answer: None,
+            _asking: Some(Asking(asking)),
         },
     );
-    let (out, chat, route) = (live.out.clone(), chat.clone(), route.clone());
-    live.runtime.spawn(async move {
-        let reply = route
-            .conn
-            .call(Op::OccipitalSessionDetails, &params(&chat), call_options())
-            .await;
-        let answer = reply.ok().and_then(|bytes| decode(&bytes));
-        out.change(move |data| {
-            // An answer over a link since replaced, or to a claim since let
-            // go of or no longer proved, is dropped: it would grant what a
-            // later read may refuse.
-            if !route.current(data) || !data.quick_sessions.chats.claims(&chat, claim) {
-                return;
-            }
-            if let Some(read) = data.quick_sessions.chats.details.get_mut(&chat)
-                && read.claim == claim
-                && read.answer != answer
-            {
-                read.answer = answer;
-            }
-        });
-    });
 }
 
 impl Chats {
@@ -142,6 +176,7 @@ impl Chats {
                     route,
                     claim,
                     answer: Some(details),
+                    _asking: None,
                 },
             );
         }

@@ -49,6 +49,8 @@ pub use unknown_payer::UnknownPayer;
 /// one is set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Period {
+    /// Part of the priced amount, separate from the fallback for unpriced jobs.
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     /// Charges the Spending Tracker has priced.
     pub priced_nanos: u64,
     /// Money reserved for jobs that are still running.
@@ -244,6 +246,7 @@ fn period(value: &Value) -> Result<(Period, Option<String>), String> {
     };
     let period = Period {
         priced_nanos: amount("priced_nanos")?,
+        paid_extras: crate::wire::paid_extras::from_period(value),
         held_nanos: amount("held_nanos")?,
         estimated_nanos: amount("estimated_nanos")?,
         limit_nanos,

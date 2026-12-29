@@ -16,7 +16,7 @@ fn a_revoke_not_confirmed_there_shows_until_that_computers_list_says_it_is_over(
     workshop.replace_reply_when(REVOKE, json!({}), &bytes(&unconfirmed_reply()));
     let mut w = on_workshop(&workshop);
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Work \u{b7} 1")
+        changeable(rt) && drawn(rt, READS_WORK)
     });
     click_on(&mut w, CALENDAR, "check");
     let mut open = sample("list.none");

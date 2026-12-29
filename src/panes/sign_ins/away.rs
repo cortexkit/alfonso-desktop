@@ -162,6 +162,7 @@ fn pane(s: &App, tx: &Tx) -> Option<u64> {
 pub(super) fn boxed(s: &App) -> Option<&Panel> {
     s.panes.sign_ins.vault.panel().filter(|panel| {
         panel.connect().is_some()
+            || panel.restores_lost_login()
             || (add::is_add(panel)
                 && !panel.types_key()
                 && !s

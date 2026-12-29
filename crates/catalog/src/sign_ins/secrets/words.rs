@@ -1,7 +1,7 @@
 use crate::phrases::and_list;
 use crate::wire::secret_rule;
 use crate::wire::secrets::{
-    DeleteStatement, Entry, Failure, FlowGrant, Grant, HostRule, SecretState, Unusable,
+    DeleteStatement, Entry, Failure, FlowGrant, Grant, HostRule, SecretState, Unusable, UserTarget,
 };
 
 use super::{Kind, grant_live};
@@ -10,16 +10,28 @@ pub const EMPTY: &str = "No secrets are stored on this computer yet.";
 pub const SEARCH: &str = "Search secrets";
 pub const ADD: &str = "Add a secret…";
 pub const CORRUPT: &str = "The computer can’t read this secret. Delete it and store it again.";
-pub const NO_ACCESS: &str = "No Fonso may use it yet.";
-/// What stands there while the person has paired computers: one of them may
-/// hold a permission that this computer hasn't heard of or can't check.
-pub const NO_ACCESS_HERE: &str = "No Fonso on this computer may use it yet.";
+/// A forwarded list comes from the vault that serves this computer.
+pub const NONE_LISTED: &str = "No active Fonso permissions listed by the vault.";
+/// Even a complete local list cannot rule out permission on another computer.
+pub const NONE_LISTED_HERE: &str = "No active Fonso permissions listed for this computer.";
 pub const DELETE_ON_PHONE: &str = "Delete this secret on your phone.";
 /// A key for a port or an IP address that the vault wouldn't take now.
 pub const NO_PORTS: &str =
     "This computer’s Credential Vault can’t take a port or an IP address yet.";
 const ADDRESS_REFUSED: &str =
     "This key can’t be used: its address isn’t allowed any more. Delete it and save it again.";
+/// A sudo password in a vault that was restored onto another computer.
+const OTHER_COMPUTER: &str = "This password belongs to another computer and can’t be used here. Delete it and store it again.";
+
+/// Why the vault can read `entry` and still not use it, with what to do; none
+/// where it gives no reason this app knows.
+pub fn unusable(entry: &Entry) -> Option<&'static str> {
+    match entry.unusable_reason? {
+        Unusable::AddressRefused => Some(ADDRESS_REFUSED),
+        Unusable::OtherComputer => Some(OTHER_COMPUTER),
+        Unusable::Unknown => None,
+    }
+}
 
 /// The line under a secret's name on its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,9 +45,9 @@ pub struct StateLine {
 /// be used any more, or which computers don't hold it yet. `name_of` gives
 /// the paired name of a computer by the vault's member id for it.
 pub fn state_line(entry: &Entry, name_of: &dyn Fn(&str) -> Option<String>) -> Option<StateLine> {
-    if entry.unusable_reason == Some(Unusable::AddressRefused) {
+    if let Some(words) = unusable(entry) {
         return Some(StateLine {
-            words: ADDRESS_REFUSED.into(),
+            words: words.into(),
             warns: true,
         });
     }
@@ -66,9 +78,9 @@ pub fn state_line(entry: &Entry, name_of: &dyn Fn(&str) -> Option<String>) -> Op
 /// computer, `computer`, every use goes through that computer. In both, the
 /// line about copies follows the vault's `secrets_sync` setting: `sync` is
 /// None while it hasn't been read or couldn't be, and then nothing is
-/// claimed. Sudo passwords never sync, and the person may keep any key or
-/// login on this computer alone, so no line says every secret is on every
-/// computer. In every mode a Fonso needs the person's approval before its
+/// claimed. A sudo password works on its own computer alone, and the person
+/// may keep any key or login on this one, so no line says every secret is on
+/// every computer. In every mode a Fonso needs the person's approval before its
 /// first use, which can last, so no line says each use is approved.
 pub fn intro(fleet: bool, sync: Option<bool>, computer: &str) -> String {
     const APPROVAL: &str = "a Fonso needs your approval before it can use one.";
@@ -128,18 +140,27 @@ pub fn destinations(entry: &Entry) -> String {
             .origin
             .as_deref()
             .map_or_else(String::new, |site| format!("Signs in at {site}")),
-        Kind::LocalProgram => entry
-            .targets
-            .iter()
-            .map(|target| format!("For sudo as {}", target.user))
-            .collect::<Vec<_>>()
-            .join(" · "),
+        Kind::LocalProgram => return sudo_as(&entry.targets),
         Kind::Unknown => String::new(),
     };
-    if result.is_empty() {
+    or_unknown_use(result)
+}
+
+/// The accounts sudo may run as with a password.
+pub fn sudo_as(targets: &[UserTarget]) -> String {
+    let each: Vec<_> = targets.iter().map(sudo_as_one).collect();
+    or_unknown_use(each.join(" · "))
+}
+
+pub(super) fn sudo_as_one(target: &UserTarget) -> String {
+    format!("For sudo as {}", target.user)
+}
+
+fn or_unknown_use(words: String) -> String {
+    if words.is_empty() {
         "This app can’t show where it’s used.".into()
     } else {
-        result
+        words
     }
 }
 
@@ -172,15 +193,8 @@ pub fn location(entry: &Entry) -> Option<String> {
     })
 }
 
-/// That no Fonso may use a secret, by whether the person has `paired`
-/// computers.
-pub fn no_access(paired: bool) -> &'static str {
-    if paired { NO_ACCESS_HERE } else { NO_ACCESS }
-}
-
-/// Who may use a secret, for its line in the list. `paired` is whether the
-/// person has other computers paired with this one.
-pub fn who(entry: &Entry, now_ms: i64, paired: bool) -> String {
+/// Who the serving vault lists for this secret in forwarded mode.
+pub fn who(entry: &Entry, now_ms: i64) -> String {
     if entry.state == SecretState::Corrupt {
         return CORRUPT.into();
     }
@@ -190,7 +204,7 @@ pub fn who(entry: &Entry, now_ms: i64, paired: bool) -> String {
         .filter(|grant| grant_live(grant, now_ms))
         .collect();
     match (ordinary.as_slice(), entry.flow_grants.as_slice()) {
-        ([], []) => no_access(paired).into(),
+        ([], []) => NONE_LISTED.into(),
         ([], [flow]) => flow_holder(flow),
         ([grant], _) => format!(
             "{} may use it",
@@ -227,16 +241,17 @@ pub fn timing(grant: &Grant, now_ms: i64) -> String {
     timing_of(
         &grant.duration,
         grant.expires_at_ms,
-        grant.last_use_ms,
+        Some(last_used(grant.last_use_ms, now_ms)),
         now_ms,
     )
 }
 
-/// How long a grant lasts, when it ends and when it was last used.
+/// How long a grant lasts, when it ends and, where the vault can know it, the
+/// `last_used` words about its use.
 pub(super) fn timing_of(
     duration: &str,
     expires_at_ms: Option<i64>,
-    last_use_ms: Option<i64>,
+    last_used: Option<String>,
     now_ms: i64,
 ) -> String {
     let duration = match duration {
@@ -255,7 +270,7 @@ pub(super) fn timing_of(
             format!("Ends in {}", span(expires.saturating_sub(now_ms)))
         });
     }
-    parts.push(last_used(last_use_ms, now_ms));
+    parts.extend(last_used);
     parts.join(" · ")
 }
 
@@ -269,7 +284,9 @@ fn span(ms: i64) -> String {
     }
 }
 
-fn last_used(last: Option<i64>, now_ms: i64) -> String {
+/// When a grant was last used. Without a time it wasn't yet, which only the
+/// computer that the grant is on can say.
+pub(super) fn last_used(last: Option<i64>, now_ms: i64) -> String {
     match last.map(|ms| now_ms.saturating_sub(ms)) {
         None => "Not used yet".into(),
         Some(age) if age < 60_000 => "Last used just now".into(),
@@ -282,7 +299,7 @@ pub fn flow_holder(grant: &FlowGrant) -> String {
 }
 
 pub(super) fn flow_holder_of(flow: &crate::wire::secrets::Flow) -> String {
-    format!("The flow {} may use it", flow.flow_id)
+    format!("The automation {} may use it", flow.flow_id)
 }
 
 pub fn flow_timing(grant: &FlowGrant, now_ms: i64) -> String {
@@ -306,9 +323,9 @@ pub(super) fn flow_timing_of(
     parts.join(" · ")
 }
 
-/// Under the form that adds a secret, once a save got no answer that can be
-/// read: the vault may hold the secret, so saving it again could keep it twice.
-pub const STORE_UNANSWERED: &str = "The vault didn’t answer, so it may have saved the secret. Look at the list before you save it again.";
+/// A lost result and a storage error can both leave a saved secret.
+pub const STORE_UNANSWERED: &str =
+    "Couldn’t tell whether the secret was saved. Look at the list before trying again.";
 
 /// Once a delete of the secret `name` got no answer that can be read.
 pub fn delete_unanswered(name: &str) -> String {

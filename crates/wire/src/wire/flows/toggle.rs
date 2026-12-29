@@ -14,7 +14,7 @@ pub(super) use settle::PendingToggle;
 pub use settle::ToggleAttempt;
 
 /// Said of a flow whose change got no answer and that couldn't be read either.
-pub(super) const UNCHECKED: &str = "Couldn’t check how the flow stands.";
+pub(super) const UNCHECKED: &str = "Couldn’t check how the automation stands.";
 
 /// The actions Automations allows on one row. Unknown actions are ignored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,12 +98,15 @@ impl Toggle {
             Err(CallError::Module(refusal)) => {
                 super::super::log_write_refusal("basal", self.op().name(), &refusal);
                 let fallback = match self {
-                    Self::Pause => "This computer refused to pause the flow.",
-                    Self::Resume => "This computer refused to resume the flow.",
+                    Self::Pause => "This computer refused to pause the automation.",
+                    Self::Resume => "This computer refused to resume the automation.",
                 };
                 ToggleReply::Refused(match refusal.code.as_str() {
-                    "not_found" => "This flow is gone.".into(),
-                    _ => super::super::refusal_words(refusal.detail.as_ref(), fallback).into(),
+                    "not_found" => "This automation is gone.".into(),
+                    code => still_paused(self, code).map_or_else(
+                        || super::super::refusal_words(refusal.detail.as_ref(), fallback).into(),
+                        str::to_owned,
+                    ),
                 })
             }
             Err(error) => {
@@ -112,6 +115,55 @@ impl Toggle {
             }
         }
     }
+}
+
+/// What became of Resume on an automation that came back from a backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeWait {
+    /// Its approval waits in Approvals.
+    ForApproval,
+    /// It was approved and waits for access to a saved key.
+    ForKey,
+    Declined,
+    Expired,
+    KeyNotGranted,
+}
+
+impl ResumeWait {
+    /// Reads it from an automation's row. Only a paused one can wait for its
+    /// Resume: a first install that waits names the same causes in a state of
+    /// its own, and an update names what it waits for beside the row.
+    pub(super) fn of(row: &Value) -> Option<Self> {
+        if row["state"] != "disabled" {
+            return None;
+        }
+        row["causes"].as_array()?.iter().find_map(|cause| {
+            Some(match cause["code"].as_str()? {
+                "waiting_for_card" => Self::ForApproval,
+                "waiting_for_key" => Self::ForKey,
+                "approval_declined" => Self::Declined,
+                "approval_expired" => Self::Expired,
+                "key_not_granted" => Self::KeyNotGranted,
+                _ => return None,
+            })
+        })
+    }
+}
+
+/// Why an automation brought back from a backup is still paused after Resume:
+/// it has to be approved again there, or lacks a key. The computer refused
+/// nothing, so the sentence says what helps.
+fn still_paused(toggle: Toggle, code: &str) -> Option<&'static str> {
+    if toggle != Toggle::Resume {
+        return None;
+    }
+    Some(match code {
+        "waiting_for_card" => "It’s still paused. Open Approvals to review it.",
+        "approval_delivery_unknown" => "It’s still paused. Check Approvals before you try again.",
+        "waiting_for_key" => "It’s still paused, because it needs a saved key.",
+        "consent_unavailable" => "It’s still paused. Try Resume again.",
+        _ => return None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -203,6 +255,50 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn flow_toggle_a_restored_automation_says_what_it_waits_for() {
+        let refused = |toggle: Toggle, code: &str| {
+            let refusal = subc_protocol::ErrorBody {
+                code: code.into(),
+                message: "Words of the module".into(),
+                detail: Some(json!({"causes": [{"code": code, "group": "wait"}]})),
+            };
+            match toggle.outcome(Err(CallError::Module(refusal))) {
+                ToggleReply::Refused(words) => words,
+                other => panic!("{other:?}"),
+            }
+        };
+        for (code, words) in [
+            (
+                "waiting_for_card",
+                "It’s still paused. Open Approvals to review it.",
+            ),
+            (
+                "approval_delivery_unknown",
+                "It’s still paused. Check Approvals before you try again.",
+            ),
+            (
+                "waiting_for_key",
+                "It’s still paused, because it needs a saved key.",
+            ),
+            (
+                "consent_unavailable",
+                "It’s still paused. Try Resume again.",
+            ),
+            // The module's own words name its parts, so they are never shown.
+            (
+                "consent_refused",
+                "This computer refused to resume the automation.",
+            ),
+        ] {
+            assert_eq!(refused(Toggle::Resume, code), words);
+        }
+        assert_eq!(
+            refused(Toggle::Pause, "waiting_for_card"),
+            "This computer refused to pause the automation."
+        );
     }
 
     #[test]

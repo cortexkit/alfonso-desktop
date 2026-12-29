@@ -102,6 +102,24 @@ pub fn finds_service(typed: &str, name: &str, account: Option<&str>) -> bool {
         .any(|text| query.finds(text))
 }
 
+pub fn finds_lost_login(
+    typed: &str,
+    name: &str,
+    computer: Option<&str>,
+    resource: Option<&str>,
+) -> bool {
+    let query = Query::new(typed);
+    [
+        Some(super::other_computers::LOST),
+        Some(name),
+        computer,
+        resource,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| query.finds(text))
+}
+
 /// The line shown in place of the groups when the search finds no row.
 pub fn nothing_matches(typed: &str) -> String {
     format!("Nothing matches “{}”.", typed.trim())

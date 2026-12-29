@@ -125,6 +125,10 @@ pub struct Preview {
     pub also_on: Vec<UseRef>,
     pub also_off: Vec<UseRef>,
     pub refused: Vec<Refusal>,
+    /// Whether saving these changes asks the person at this computer first.
+    /// Older versions of Connected Devices don't send it and never ask.
+    #[serde(default)]
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -237,10 +241,17 @@ impl Write {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Failure {
     Conflict,
     Rejected,
+    /// The person said no when this computer asked, or it couldn't ask, in
+    /// the service's own words. Nothing changed.
+    NotConfirmed {
+        words: String,
+        /// This computer can't ask until that is set up.
+        setup_required: bool,
+    },
     NotSent,
     Unknown,
 }
@@ -263,6 +274,11 @@ fn failure(op: Op, error: &CallError) -> Failure {
         super::log_write_refusal("callosum", op.name(), refusal);
         if refusal.code == "fed_conflict" {
             Failure::Conflict
+        } else if let Some(words) = super::operator_confirmation::sentence(refusal) {
+            Failure::NotConfirmed {
+                words,
+                setup_required: super::operator_confirmation::setup_required(refusal),
+            }
         } else {
             Failure::Rejected
         }
@@ -310,12 +326,21 @@ pub async fn preview(
 }
 
 /// Only the window's authorized press calls this. A failed call is not resent.
+/// From Connected Devices 0.1.1 on, a change that switches something on again
+/// asks the person at this computer first.
 pub async fn send(consumer: &SubcConsumer, write: &Write) -> Result<Saved, Failure> {
     let op = write.op();
     let (target, identity, body) = request(op, &write.params());
     decode_write(
         op,
-        super::call(consumer, target, identity, body, call_options()).await,
+        super::call(
+            consumer,
+            target,
+            identity,
+            body,
+            super::confirmation_options(),
+        )
+        .await,
     )
 }
 

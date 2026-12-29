@@ -1,0 +1,14 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "unknown_model",
+      "details": {
+        "model_id": "no-such-model"
+      },
+      "message": "unknown model 'no-such-model'",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 240
+  }
+}

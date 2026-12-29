@@ -1,0 +1,10 @@
+{
+  "result": {
+    "download_bytes": 4703055333,
+    "job_id": "job_00000000000000000000000000000001",
+    "kind": "models.download",
+    "state": "downloading",
+    "bytes_done": 2100000000,
+    "bytes_total": 4703055333
+  }
+}

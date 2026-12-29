@@ -14,6 +14,90 @@ const LAPTOP: &str = "a94e3b17c0d258f671ab9e04d3c5620f";
 const SERVER: &str = "51c309aa7e42d1b86f03c4d72a90e6f5";
 const JOIN: &str = "Join server";
 
+#[test]
+fn computers_resume_go_on_stays_put_during_typing_or_scrolling() {
+    for typing in [true, false] {
+        let mut rt = window_of((980., 640.));
+        rt.update(|s, _| {
+            let (_, scene) = super::super::main_computer::scenes::SCENES
+                .iter()
+                .find(|(name, _)| *name == "computers-main-failed-later")
+                .unwrap();
+            scene(s);
+            if let Some(Ok(list)) = &mut s.data.computers.read {
+                let template = list.devices[0].clone();
+                list.devices.extend((1..25).map(|id| Candidate {
+                    fingerprint: format!("{id:032x}"),
+                    name: format!("Computer {id}"),
+                    ..template.clone()
+                }));
+            }
+        });
+        settle(&mut rt, 4);
+        let pane = pane_id(&rt);
+        let scroll = format!("computers-{pane}");
+        let target = rt
+            .state
+            .data
+            .main_computer
+            .cards(&rt.state.data.computers, &rt.state.data.computer_pairing)
+            .into_iter()
+            .find(|card| {
+                card.buttons()
+                    .iter()
+                    .any(|button| button.action == rules::Action::GoOn)
+            })
+            .expect("an unfinished main computer card")
+            .hub;
+        if typing {
+            rt.update(|s, tx| {
+                let window = s.windows.id_of(tx.window_key());
+                crate::panes::computers::open_row(
+                    s,
+                    window,
+                    pane,
+                    alfonso_core::panes::computers::LOCAL_ROW,
+                );
+                crate::panes::computers::rename::show_for_scene(s, window, pane, "My laptop", true);
+            });
+            settle(&mut rt, 3);
+            assert!(rt.elements().iter().any(|el| el.focused
+                && el.key.as_deref() == Some(&crate::panes::computers::rename::field_key(pane))));
+            rt.ime(rune::Ime::Commit(" at home".into()));
+        }
+        rt.update(|_, tx| tx.scroll_by(scroll.clone(), 0., -720.));
+        settle(&mut rt, 2);
+        if !typing {
+            let [x, y, w, h] = rect_of(&rt, &scroll).unwrap();
+            rt.wheel_event(rune::WheelEvent::new(0., -60.).at(x + w - 24., y + h / 2.));
+            settle(&mut rt, 1);
+        }
+        rt.update(|s, _| s.panes.computers.resume_sight.paired(target.clone()));
+        settle(&mut rt, 2);
+        assert_eq!(
+            rt.state.panes.computers.resume_sight.target(),
+            Some(target.as_str()),
+            "moved while {}",
+            if typing { "typing" } else { "scrolling" }
+        );
+        if typing {
+            press(&mut rt, Key::Escape);
+        }
+        rt.frame(1.2);
+        settle(&mut rt, 3);
+        assert_eq!(
+            rt.state.panes.computers.resume_sight.target(),
+            Some(target.as_str())
+        );
+        rt.update(|s, _| crate::pane_alone(s, Component::Board));
+        settle(&mut rt, 2);
+        rt.update(|s, _| crate::pane_alone(s, Component::Computers));
+        settle(&mut rt, 4);
+        assert!(rt.state.panes.computers.resume_sight.target().is_none());
+        assert!(labelled(&rt, "Go on").is_some());
+    }
+}
+
 fn device(conflict: bool) -> Device {
     Device {
         fingerprint: SERVER.into(),
@@ -35,6 +119,7 @@ fn device(conflict: bool) -> Device {
             their_hub_name: Some("server".into()),
         }),
         app_version: None,
+        batch_left_out: None,
     }
 }
 
@@ -46,6 +131,8 @@ fn inventory(s: &mut App, conflict: bool) {
             name: Some("laptop".into()),
             devices: vec![device(conflict)],
             unpaired_hub: None,
+            hub: None,
+            identity_in_use_elsewhere: false,
             local_network_refused: false,
             local_network_name: None,
             missing_links: None,

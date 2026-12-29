@@ -323,6 +323,7 @@ fn escape(rt: &mut Runtime<App>) {
         mods: Mods::default(),
     });
     rt.frame(0.);
+    crate::dialog::discard::let_go_if_asked(rt);
     wait(rt, "the dialog closes", |rt| {
         rt.state.windows.first().dialog.is_none()
     });

@@ -38,7 +38,9 @@ pub(crate) fn record_checks(rt: &mut Runtime<App>) {
         // One read just landed keeps that read, which no test here is
         // about, out of the recorded requests.
         s.data.device_approvals.begin_read();
-        s.data.device_approvals.landed(Ok((Vec::new(), Vec::new())));
+        s.data
+            .device_approvals
+            .landed(Ok((Vec::new().into(), Vec::new())));
         *s.data.link = Link::Connected {
             modules: 4,
             ready: 4,
@@ -426,7 +428,7 @@ fn a_failed_device_check_keeps_the_mail_block_and_refreshes_once() {
             revoke_request("apple-mail-deny"),
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"],"since_version":"apple-deny"}})
+                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"],"since_version":"apple-deny"}})
             )
         ]
     );
@@ -498,6 +500,74 @@ fn now_grant(rt: &Runtime<App>, at: usize) -> Grant {
         Some(at),
     )
     .unwrap()
+}
+
+#[test]
+fn restored_permissions_need_a_press_on_the_current_notice() {
+    let mut rt = window_of((900., 700.));
+    rt.update(|s, _| scenes::restored(s));
+    settle(&mut rt, 4);
+    let notice = rt
+        .state
+        .data
+        .permissions
+        .inventory
+        .as_ref()
+        .unwrap()
+        .restored
+        .unwrap();
+    let target = crate::source::permission_reads::paired::dismissal::Target::for_notice(
+        &rt.state.data,
+        None,
+        notice,
+    )
+    .expect("current local notice");
+    let key = format!(
+        "dismiss-permission-restored-2-here-{}-{}-Some({})",
+        notice.noticed_at_ms,
+        notice.to_ms,
+        target.binding()
+    );
+    let button = rect_of(&rt, &key).expect("Dismiss on the restored inventory");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(
+                |entry| entry.text.as_deref().is_some_and(|text| text.contains(
+                    "The permissions on this computer were restored from 20 December 2026."
+                ))
+            )
+    );
+    crate::gate::take_authorized();
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::default());
+    click(&mut rt, button);
+    assert!(crate::gate::take_authorized().is_empty());
+    rt.update(|s, _| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        *s.windows.first_mut().presses = Default::default();
+    });
+    click(&mut rt, button);
+    assert_eq!(crate::gate::take_authorized(), [target.operation()]);
+    assert_eq!(
+        rt.state
+            .data
+            .permissions
+            .inventory
+            .as_ref()
+            .unwrap()
+            .restored,
+        Some(notice)
+    );
+    let mut next: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/permissions-went-back-v1-pretag/list-local-desktop.json"
+    ))
+    .unwrap();
+    next["reply"]["went_back"]["noticed_at_ms"] = (notice.noticed_at_ms + 1).into();
+    next["reply"]["version"] = "restored-again".into();
+    rt.update(|s, _| scenes::land(s, &next["reply"]));
+    settle(&mut rt, 3);
+    assert!(!target.current(&rt.state.data));
+    assert!(rect_of(&rt, &key).is_none());
 }
 
 #[test]
@@ -698,7 +768,7 @@ fn every_revoke_outcome_reads_again_and_only_the_read_can_remove_a_row() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"],"since_version":version}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"],"since_version":version}})
                 ),
             ],
             "a revoke outcome always reads, never writes again"
@@ -726,6 +796,23 @@ fn every_revoke_outcome_reads_again_and_only_the_read_can_remove_a_row() {
         );
         assert_eq!(top_of(&rt, "Whole computer").is_some(), still_listed);
         assert_eq!(top_of(&rt, words).is_some(), still_listed);
+        if !still_listed {
+            // The row below stands under the pointer now. A press that was
+            // meant for the one before must not take it, too.
+            press(&mut rt, Key::Home);
+            let next = rect_of(&rt, "permission-revoke-2-0").expect("the next row's Revoke");
+            let sent = requests(&rt).len();
+            let asked = summaries(&mut rt).len();
+            click(&mut rt, next);
+            press(&mut rt, Key::Delete);
+            settle(&mut rt, 2);
+            assert_eq!(
+                requests(&rt).len(),
+                sent,
+                "a press took the row that moved up"
+            );
+            assert_eq!(summaries(&mut rt).len(), asked, "a press asked about it");
+        }
     }
 }
 
@@ -833,7 +920,9 @@ fn permissions_in_a_group_list_only_its_alfonsos_grants() {
 fn a_long_site_keeps_its_access_level_above_the_scope_and_away_from_revoke() {
     let subject = "verylongsubdomain.collects-observations.from-the-northern-ridge.example.org and its subdomains: Edit";
     let scope = "Eligible public sites in the agent browser. Ends early if Browser and Computer Use restarts.";
-    let mut rt = window_of((980., 640.));
+    // Keep the permission narrow enough to require several lines even
+    // when it has a whole page rather than a column beside Computers.
+    let mut rt = window_of((620., 640.));
     rt.update(|s, _| {
         crate::live_permission_readings(s);
         let held = s.data.permissions.inventory.as_mut().unwrap();
@@ -844,7 +933,7 @@ fn a_long_site_keeps_its_access_level_above_the_scope_and_away_from_revoke() {
         assert!(site.danger);
         site.subject = subject.into();
         site.scope = scope.into();
-        s.show_view_keyed("Computers");
+        s.show_view_keyed("Permissions");
     });
     settle(&mut rt, 6);
     let els = rt.elements();
@@ -939,6 +1028,10 @@ fn long_permissions(size: (f32, f32)) -> Runtime<App> {
                 methods: Vec::new(),
                 waiting: false,
                 stopped_by: None,
+                plugin: None,
+                service: None,
+                ends_with_row: None,
+                dependents: Vec::new(),
                 line: None,
             })
             .collect();
@@ -1331,9 +1424,9 @@ fn permission_screen_reader_gets_list_size_positions_and_only_built_rows() {
     // which one it takes back.
     let (what, who) = built[1]["name"].as_str().unwrap().split_once(", ").unwrap();
     assert_eq!(revoke["name"], format!("Revoke {what} for {who}"));
-    // The heading shows an agent without a name by its id, which the names of
-    // the row and its button leave out.
-    assert_eq!(built[0]["name"], "Test holder 00", "the heading over it");
+    // An agent the app has no name for is a Fonso, in the heading as in the
+    // names of the row and its button.
+    assert_eq!(built[0]["name"], "A Fonso", "the heading over it");
     assert_eq!(who, "A Fonso");
     assert!(a11y_at(list, "permission-revoke-2-299").is_none());
 }
@@ -1524,7 +1617,7 @@ fn a_pending_revoke_names_the_wait_over_the_list_and_reads_again() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}})
                 ),
             ],
             "a pending revoke requests the full list once, never writes again"
@@ -2120,7 +2213,7 @@ fn a_direct_press_on_one_checked_control_ends_the_others_waiting_check() {
             }
             assert_eq!(
                 summaries(&mut rt),
-                [("Uninstall the flow Synthetic flow".to_owned(), false)]
+                [("Uninstall the automation Synthetic flow".to_owned(), false)]
             );
             let rect = rect_of(&rt, "permission-revoke-2-0").unwrap();
             click(&mut rt, rect);
@@ -2169,7 +2262,7 @@ fn a_key_for_a_fonso_and_its_workers_is_drawn_under_its_own_heading() {
     let headings = [
         format!("{name} and its workers"),
         name,
-        "The flow flow_web_index, version 3".to_owned(),
+        "The automation flow_web_index, version 3".to_owned(),
     ];
     for heading in &headings[..2] {
         let key = format!("permission-holder-avatar-2-0-{heading}");
@@ -2203,11 +2296,12 @@ fn a_key_for_a_fonso_and_its_workers_is_drawn_under_its_own_heading() {
             .apply_read(alfonso_core::wire::permissions::inventory(&reply));
     });
     settle(&mut rt, 3);
-    for heading in [format!("{retired} and its workers"), retired.to_owned()] {
-        assert!(top_of(&rt, &heading).is_some());
+    assert!(top_of(&rt, retired).is_none(), "its id is no name");
+    for heading in ["A Fonso and its workers", "A Fonso"] {
+        assert!(top_of(&rt, heading).is_some());
         assert!(
             rect_of(&rt, &format!("permission-holder-avatar-2-0-{heading}")).is_none(),
-            "a Fonso absent from the fleet keeps its name alone"
+            "a Fonso absent from the fleet has no avatar"
         );
     }
 }

@@ -14,7 +14,7 @@
 //! all-models one), so a plan's limits are listed under it and never added.
 
 use crate::phrases::capitalized;
-use crate::wire::analytics::multiplier::{Observation, Report};
+use crate::wire::analytics::multiplier::{Head, Point, Table};
 use crate::wire::model_names::Names;
 
 /// One plan: its fee once, and each limit Astrocyte measures for it.
@@ -75,7 +75,7 @@ pub struct Limit {
 /// The table's plans, in Astrocyte's order, each with its limits. A head
 /// with no plan is a pooled or diagnostic figure, not a plan, so it isn't
 /// listed.
-pub fn plans(report: &Report) -> Vec<Plan> {
+pub fn plans(report: &Table) -> Vec<Plan> {
     let mut plans: Vec<((&str, &str), Plan)> = Vec::new();
     for latest in &report.latest {
         let Some(plan) = latest.plan.as_deref() else {
@@ -85,7 +85,7 @@ pub fn plans(report: &Report) -> Vec<Plan> {
         // have other figures for the same days. Days from before limits were
         // measured apart have no scope, and were worked out another way, so
         // they don't continue an all-models limit's line either.
-        let mut days: Vec<&Observation> = report
+        let mut days: Vec<&Point> = report
             .series
             .iter()
             .filter(|o| {
@@ -142,7 +142,7 @@ pub fn plans(report: &Report) -> Vec<Plan> {
 /// sends 0 for a price it doesn't know and for a limit it hasn't measured. A
 /// plan that really is free sends 0 as well, with the reason a measured limit
 /// always has then: nothing was paid, so there is no multiple.
-fn fee(head: &Observation) -> Option<i64> {
+fn fee(head: &Head) -> Option<i64> {
     let because = |code: &str| head.eligibility_reasons.iter().any(|reason| reason == code);
     let free = because("nonpositive_ratio") && !because("unpriced_plan");
     (head.fee_paid_nanos > 0 || free).then_some(head.fee_paid_nanos)
@@ -151,7 +151,7 @@ fn fee(head: &Observation) -> Option<i64> {
 /// Which calls a head's limit counts. A head with no scope is from before
 /// Astrocyte measured limits apart: it counted every call on the plan, so
 /// it is the plan's own figure, whichever counter it was measured against.
-fn covers(head: &Observation) -> Covers {
+fn covers(head: &Head) -> Covers {
     match (head.pool_scope.as_deref(), &head.pool_models) {
         (Some("all") | None, _) => Covers::All,
         (Some("subset"), Some(models)) if !models.is_empty() => Covers::Models(models.clone()),
@@ -161,7 +161,7 @@ fn covers(head: &Observation) -> Covers {
 
 /// The catalog ids of the models the plans' limits name, each once, for
 /// reading their display names.
-pub fn limit_models(report: &Report) -> Vec<String> {
+pub fn limit_models(report: &Table) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for head in &report.latest {
         if let Covers::Models(models) = covers(head) {
@@ -275,7 +275,7 @@ pub fn reason_words(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::analytics::multiplier::report;
+    use crate::wire::analytics::multiplier::{self, full_table as report};
 
     #[test]
     fn a_plan_keeps_an_unestablished_quota_multiple_and_says_why() {
@@ -370,7 +370,7 @@ mod tests {
     // Astrocyte's 0 means three things, and only a free plan costs nothing.
     #[test]
     fn a_fee_of_zero_is_only_shown_for_a_plan_that_is_free() {
-        let fees = |edit: &dyn Fn(&mut Observation)| -> Vec<Option<i64>> {
+        let fees = |edit: &dyn Fn(&mut Head)| -> Vec<Option<i64>> {
             let mut report =
                 report(fixture_bytes!("spend-multiplier-report-v3/pool-heads.json")).unwrap();
             report
@@ -440,18 +440,21 @@ mod tests {
     // and not a limit on some models, whichever counter it names.
     #[test]
     fn a_head_from_before_limits_were_measured_apart_is_the_plans_own_figure() {
-        let mut report = report(fixture_bytes!(
+        let mut report = multiplier::report(fixture_bytes!(
             "spend-multiplier-report-v3/legacy-only.json"
         ))
         .unwrap();
-        assert!(plans(&report).is_empty(), "history alone lists no plan");
+        assert!(
+            plans(&report.clone().into()).is_empty(),
+            "history alone lists no plan"
+        );
         let head = report.series[0].clone();
         assert_eq!(
             (head.pool_scope.as_deref(), head.window_pool_key.as_deref()),
             (None, Some("primary"))
         );
         report.latest.push(head);
-        let plans = plans(&report);
+        let plans = plans(&report.into());
         let whole = plans[0].whole().expect("one line for the plan");
         assert_eq!(limit_words(whole, &Names::new()), "All models, each week");
         assert_eq!(whole.trend, [Some(1.0)]);

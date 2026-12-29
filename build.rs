@@ -7,8 +7,8 @@
 use std::{env, fs, path::Path};
 
 /// The areas of the window's tests that a run can leave out. A test file
-/// belongs to the area its `#[cfg(tests_in = "…")]` names; the tests of small
-/// areas name none and are always compiled.
+/// belongs to the area named where it is declared, `tests_in! { area: mod
+/// tests; }`; the tests of small areas name none and are always compiled.
 const TEST_AREAS: [&str; 21] = [
     "add_server",
     "analytics",
@@ -37,10 +37,14 @@ const TEST_AREAS: [&str; 21] = [
 /// compile, separated by spaces or commas; without it all of them are. The
 /// tests are larger than the window itself, so a run that needs one area
 /// builds in a fraction of the time and the memory.
-fn test_areas() {
+///
+/// The choice is a macro in a generated file and not a `cfg` for each area:
+/// the compiler throws away everything it kept of the last build when its
+/// `cfg`s change, and would compile the whole window again each time a run
+/// names another area. Each of the macro's lines stands at the same place
+/// whatever was chosen, so that nothing else looks changed.
+fn test_areas(out: &Path) {
     println!("cargo:rerun-if-env-changed=ALFONSO_TESTS");
-    let known = TEST_AREAS.map(|area| format!("{area:?}")).join(", ");
-    println!("cargo:rustc-check-cfg=cfg(tests_in, values({known}))");
     println!("cargo:rustc-check-cfg=cfg(some_tests)");
     let named = env::var("ALFONSO_TESTS").unwrap_or_default();
     let named: Vec<&str> = named
@@ -50,21 +54,30 @@ fn test_areas() {
     for area in &named {
         assert!(
             *area == "none" || TEST_AREAS.contains(area),
-            "ALFONSO_TESTS names {area:?}. It takes `none` or: {known}"
+            "ALFONSO_TESTS names {area:?}. It takes `none` or: {}",
+            TEST_AREAS.join(", ")
         );
     }
     if !named.is_empty() {
         println!("cargo:rustc-cfg=some_tests");
     }
+    let mut choice = String::from("macro_rules! tests_in {\n");
     for area in TEST_AREAS {
-        if named.is_empty() || named.contains(&area) {
-            println!("cargo:rustc-cfg=tests_in={area:?}");
-        }
+        let items = if named.is_empty() || named.contains(&area) {
+            "$($items)*"
+        } else {
+            "          "
+        };
+        choice += &format!("    ({area}: $($items:tt)*) => {{ {items} }};\n");
     }
+    choice += "}\n";
+    fs::write(out.join("test_areas.rs"), choice).expect("OUT_DIR is writable");
 }
 
 fn main() {
-    test_areas();
+    let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    let out = Path::new(&out);
+    test_areas(out);
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let dir = Path::new(&manifest).join("fixtures/avatars");
     println!("cargo:rerun-if-changed={}", dir.display());
@@ -86,38 +99,11 @@ fn main() {
     }
     table += "]\n";
 
-    let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    fs::write(Path::new(&out).join("sample_avatars.rs"), table).expect("OUT_DIR is writable");
-    sign_in_marks(Path::new(&manifest), Path::new(&out));
-    #[cfg(windows)]
-    windows_resources(Path::new(&manifest));
-}
-
-/// Embeds the finished icon unchanged and the package version in Windows
-/// programs. The build script itself is compiled for the host, so the target
-/// check must read Cargo's target environment rather than use `cfg!`.
-#[cfg(windows)]
-fn windows_resources(manifest: &Path) {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
-    let icon = manifest.join("assets/icon/Alfonso.ico");
-    println!("cargo:rerun-if-changed={}", icon.display());
-    // The same executable ships as Alfonso Setup.exe. Without an explicit
-    // level Windows can treat that name as a request to install as an admin,
-    // which would put CortexKit in the wrong user's account.
-    let level = manifest.join("assets/windows/Alfonso.manifest");
-    println!("cargo:rerun-if-changed={}", level.display());
-    let mut resource = winresource::WindowsResource::new();
-    resource
-        .set_icon(icon.to_str().expect("the repository path is UTF-8"))
-        .set_manifest_file(level.to_str().expect("the repository path is UTF-8"))
-        .set("ProductName", "Alfonso")
-        .set("FileDescription", "Alfonso")
-        .set("CompanyName", "CortexKit");
-    resource
-        .compile()
-        .expect("Windows icon, manifest and version resource");
+    fs::write(out.join("sample_avatars.rs"), table).expect("OUT_DIR is writable");
+    sign_in_marks(Path::new(&manifest), out);
+    // For the program's build script, which writes it into the Windows program.
+    let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    println!("cargo:version={version}");
 }
 
 fn sign_in_marks(manifest: &Path, out: &Path) {

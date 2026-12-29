@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/account-read-v1-pretag/cases.json",
+    "category": "account-id",
+    "sha256": "89526ec20ef2263fe5a6634eb0d0cadf23c7b96305e23af94ab431dbba897913",
+    "reason": "Connected Devices uses one synthetic account for its signed-in and deleted-account examples, as documented in the recording's README."
+  }
+]

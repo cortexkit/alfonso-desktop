@@ -45,6 +45,7 @@ struct Pressed {
     /// The note's words, for a keep.
     words: Option<String>,
     keep: Keep,
+    revision: Option<u64>,
 }
 
 impl Pressed {
@@ -72,6 +73,11 @@ impl Pressed {
             step: opened.keep.revision,
             words,
             keep,
+            revision: opened.write_at.as_ref().and_then(|at| {
+                s.data
+                    .asks
+                    .parking_revision(at.place.computer(), &opened.id)
+            }),
         })
     }
 
@@ -96,7 +102,7 @@ impl Pressed {
         Some(super::super::send::bound(
             s,
             owner,
-            answer::keeping(&id, &self.keep),
+            answer::keeping_at(&id, &self.keep, self.revision),
         ))
     }
 }
@@ -143,6 +149,7 @@ pub(super) fn submit(s: &mut App, action: Action, press: Press, tx: &mut Tx) {
                 tx.window_key(),
                 pressed.filed.id.clone(),
                 pressed.keep.clone(),
+                pressed.revision,
             )
         },
     );

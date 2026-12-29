@@ -51,7 +51,9 @@ fn record(effect: Effect) {
             .push((id, kind, serde_json::from_slice(&body).unwrap())),
         Effect::Write { .. } => panic!("a card's sign-in sends no secret"),
         Effect::Read(_) | Effect::WatchInventory(_) => {}
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 

@@ -33,6 +33,8 @@ mod conflict_tests;
 /// The rows a draft's edits predict.
 mod effects;
 mod interlock;
+/// The models a change is about, named for the person.
+pub mod models;
 pub use interlock::{PageDisplay, PagePress};
 #[cfg(test)]
 mod media_admission_tests;
@@ -42,7 +44,7 @@ mod named_admission_tests;
 mod personal_card_tests;
 /// Each change as the review dialog shows it: both sides written out whole,
 /// where each comes from, and the setting's parents.
-mod shown;
+pub(super) mod shown;
 #[cfg(test)]
 mod shown_tests;
 #[cfg(test)]
@@ -87,6 +89,8 @@ pub struct Change {
     /// The project whose settings this row is about, by id; none for the
     /// scope being changed itself.
     pub reader: Option<String>,
+    /// Projects for which this exact Everywhere change also takes effect.
+    pub inherited_by: Vec<String>,
     /// When the change takes effect; nothing for an apply class this app
     /// does not know, so the card makes no claim it can't back.
     pub takes_effect: Option<String>,
@@ -94,6 +98,8 @@ pub struct Change {
     pub reasons: Vec<String>,
     /// The settings the change shows or hides, one line each.
     pub also: Vec<String>,
+    /// The models the change names, for [`Change::name_models`].
+    models: models::Mentions,
 }
 
 /// The button that approves an applicable plan.
@@ -179,10 +185,8 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
     } else {
         words::review_title(edits)
     };
-    let changes = plan
-        .fields
-        .iter()
-        .map(|field| {
+    let changes = shown::effects(plan, level)
+        .map(|(field, inherited_by)| {
             let name = name_of(&field.module_id);
             let setting = schema.and_then(|schema| editing::known_field(schema, &field.path));
             Change {
@@ -204,6 +208,7 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
                     level,
                 ),
                 reader: field.project_id.clone(),
+                inherited_by,
                 takes_effect: apply_label(&field.apply, &name),
                 reasons: field.reasons.clone(),
                 also: state
@@ -212,6 +217,7 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
                     .and_then(|schema| schema.as_ref().ok())
                     .map(|schema| dependencies::review_lines(schema, field))
                     .unwrap_or_default(),
+                models: models::Mentions::of(schema, &field.path),
             }
         })
         .collect();
@@ -255,7 +261,7 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
             "Approving opens the system prompt on this computer for a small change, \
              or a card on your phone."
         } else if !plan.asks() {
-            "This computer may apply this change without asking you to verify it\u{2019}s you."
+            "This computer may ask you to verify it\u{2019}s you."
         } else {
             "This computer asks you to verify it\u{2019}s you."
         },
@@ -460,9 +466,11 @@ pub enum Waiting {
 }
 
 impl Waiting {
-    pub fn notice(&self, state: &SettingsState) -> Option<String> {
+    pub fn notice(&self, state: &SettingsState, names: &super::ModuleNames) -> Option<String> {
         match self {
-            Self::Applying(key) => Some(words::apply_in_progress(&name_of(state, &key.module_id))),
+            Self::Applying(key) => Some(words::apply_in_progress(
+                &super::file_change::module_name(state, names, &key.module_id),
+            )),
             Self::Elsewhere => Some(words::REVIEWED_ELSEWHERE.into()),
             Self::Busy => Some(words::REVIEW_ELSEWHERE_FIRST.into()),
             Self::Above => Some(words::LEVELS_ABOVE_LOADING.into()),
@@ -1800,6 +1808,15 @@ mod level_tests {
     }
 
     #[test]
+    fn the_applying_notice_uses_the_settings_page_name() {
+        let applying = Waiting::Applying(DraftKey::new("basal", Level::User));
+        assert_eq!(
+            applying.notice(&SettingsState::default(), &Default::default()),
+            Some(words::apply_in_progress("Automations"))
+        );
+    }
+
+    #[test]
     fn module_edit_names_the_computer_not_a_phone_before_and_during_apply() {
         let body = include_bytes!(
             "../../../../../fixtures/config-settings-v1/plan-edit-titled-values.json"
@@ -1833,7 +1850,7 @@ mod level_tests {
             assert_eq!(
                 before.sentence,
                 if tighter {
-                    "This computer may apply this change without asking you to verify it\u{2019}s you."
+                    "This computer may ask you to verify it\u{2019}s you."
                 } else {
                     "This computer asks you to verify it\u{2019}s you."
                 }
@@ -1849,16 +1866,14 @@ mod level_tests {
         let ordinary = serde_json::json!({"direction": "ordinary"});
         let all = vec![ordinary; fields.unwrap().len()];
         plan.raw["field_directions"] = all.into();
-        assert!(
-            card("demo", &plan, false)
-                .sentence
-                .contains("without asking")
+        assert_eq!(
+            card("demo", &plan, false).sentence,
+            "This computer may ask you to verify it\u{2019}s you."
         );
         plan.raw["field_directions"][0]["direction"] = "unknown".into();
-        assert!(
-            !card("demo", &plan, false)
-                .sentence
-                .contains("without asking")
+        assert_eq!(
+            card("demo", &plan, false).sentence,
+            "This computer asks you to verify it\u{2019}s you."
         );
         plan.fields[0].module_id = "daemon".into();
         assert!(card("daemon", &plan, false).sentence.contains("phone"));

@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use super::line_offsets::LineOffsets;
+
 /// How many short lines stand in one row.
 pub const LINES: usize = 16;
 
@@ -66,14 +68,19 @@ impl SourceRow {
 #[derive(Debug, Default)]
 pub struct SourceRows {
     rows: Vec<SourceRow>,
+    lines: LineOffsets,
     cut: bool,
 }
 
 impl SourceRows {
-    pub fn new(lines: &[String]) -> Self {
-        let mut made = Self::default();
+    pub fn new(text: &str) -> Self {
+        let mut made = Self {
+            lines: LineOffsets::new(text),
+            ..Self::default()
+        };
         let mut short = 0;
-        for (line, words) in lines.iter().enumerate() {
+        for (line, raw) in text.split('\n').enumerate() {
+            let words = drawn_line(raw);
             if words.len() <= PIECE {
                 continue;
             }
@@ -81,7 +88,7 @@ impl SourceRows {
             made.pieces(line, words);
             short = line + 1;
         }
-        made.short_lines(short..lines.len());
+        made.short_lines(short..made.lines.len());
         made
     }
 
@@ -153,27 +160,30 @@ impl SourceRows {
     /// drawn there. None for ends this file doesn't have.
     pub fn copied(
         &self,
-        lines: &[String],
+        text: &str,
         from: (usize, Option<usize>, usize),
         to: (usize, Option<usize>, usize),
     ) -> Option<String> {
-        let place = |(row, line, byte): (usize, Option<usize>, usize)| match self.rows.get(row)? {
-            SourceRow::Lines(all) => line.filter(|line| all.contains(line)).map(|at| (at, byte)),
-            SourceRow::Piece { line, bytes, .. } => Some((*line, bytes.start + byte)),
+        let place = |(row, line, byte): (usize, Option<usize>, usize)| {
+            let (line, byte) = match self.rows.get(row)? {
+                SourceRow::Lines(all) => (line.filter(|line| all.contains(line))?, byte),
+                SourceRow::Piece { line, bytes, .. } if byte <= bytes.len() => {
+                    (*line, bytes.start + byte)
+                }
+                SourceRow::Piece { .. } => return None,
+            };
+            drawn_line(text.get(self.lines.line(text, line)?)?).get(..byte)?;
+            Some((line, byte))
         };
-        let ((first, start), (last, end)) = (place(from)?, place(to)?);
-        if first == last {
-            return lines[first].get(start..end).map(str::to_owned);
-        }
-        let mut copied = lines[first].get(start..)?.to_owned();
-        for line in lines.get(first + 1..last)? {
-            copied.push('\n');
-            copied.push_str(line);
-        }
-        copied.push('\n');
-        copied.push_str(lines[last].get(..end)?);
-        Some(copied)
+        // Slice the file rather than joining the drawn texts: the file has
+        // the line endings, and drawing cuts long lines without adding any.
+        self.lines.copied(text, place(from)?, place(to)?)
     }
+}
+
+/// A source line as the reader draws it, without its carriage return.
+pub fn drawn_line(raw: &str) -> &str {
+    raw.trim_end_matches('\r')
 }
 
 /// Where the piece of `words` that starts at `from` ends: after a space or a
@@ -207,8 +217,7 @@ mod tests {
 
     #[test]
     fn short_lines_stand_sixteen_to_a_row() {
-        let all = vec!["a line".to_owned(); 40];
-        let rows = SourceRows::new(&all);
+        let rows = SourceRows::new(&format!("{}a line", "a line\n".repeat(39)));
         assert!(!rows.is_cut());
         let drawn: Vec<_> = (0..rows.len()).map(|at| rows.get(at).clone()).collect();
         assert_eq!(drawn, [0..16, 16..32, 32..40].map(SourceRow::Lines));
@@ -230,7 +239,7 @@ mod tests {
     fn a_long_line_is_cut_between_words_and_stays_one_line() {
         let long = data();
         let all = lines(&["first", &long, "third", "fourth"]);
-        let rows = SourceRows::new(&all);
+        let rows = SourceRows::new(&all.join("\n"));
         assert!(rows.is_cut());
         assert_eq!(*rows.get(0), SourceRow::Lines(0..1));
         assert_eq!(*rows.get(rows.len() - 1), SourceRow::Lines(2..4));
@@ -259,7 +268,7 @@ mod tests {
     #[test]
     fn a_long_line_without_a_place_to_cut_is_cut_between_characters() {
         let long = "ü".repeat(10_000);
-        let rows = SourceRows::new(&lines(&[&long]));
+        let rows = SourceRows::new(&long);
         let ends: Vec<_> = (0..rows.len()).map(|at| rows.get(at).start().1).collect();
         assert_eq!(ends, [0, 4_096, 8_192, 12_288, 16_384]);
     }
@@ -267,7 +276,7 @@ mod tests {
     #[test]
     fn a_copy_over_the_cuts_gives_the_file_as_it_is() {
         let long = data();
-        let all = lines(&["first", &long, "third", "fourth"]);
+        let all = format!("first\n{long}\nthird\nfourth");
         let rows = SourceRows::new(&all);
         let last = rows.len() - 1;
         let SourceRow::Piece { bytes, .. } = rows.get(3) else {
@@ -288,5 +297,35 @@ mod tests {
             "hi"
         );
         assert_eq!(rows.copied(&all, (0, Some(9), 0), (1, None, 1)), None);
+    }
+
+    #[test]
+    fn a_copy_keeps_blank_lines_and_whitespace_to_the_files_end() {
+        for ending in ["\n", "\r\n"] {
+            let file = ["", "  élan\t  ", "", "", "語尾\t "].join(ending);
+            let rows = SourceRows::new(&file);
+            let at = |line, byte| (0, Some(line), byte);
+            assert_eq!(rows.copied(&file, at(0, 0), at(4, 8)).unwrap(), file);
+            assert_eq!(
+                rows.copied(&file, at(1, 4), at(4, 3)).unwrap(),
+                ["lan\t  ", "", "", "語"].join(ending)
+            );
+            assert_eq!(rows.copied(&file, at(2, 0), at(3, 0)).unwrap(), ending);
+            assert_eq!(rows.copied(&file, at(1, 3), at(4, 3)), None);
+
+            let file = format!("{file}{ending}{ending}");
+            let rows = SourceRows::new(&file);
+            assert_eq!(rows.copied(&file, at(0, 0), at(6, 0)).unwrap(), file);
+        }
+    }
+
+    #[test]
+    fn a_copy_from_the_end_of_one_block_to_the_start_of_the_next() {
+        let file = format!("{}left\r\nright", "\r\n".repeat(15));
+        let rows = SourceRows::new(&file);
+        assert_eq!(
+            rows.copied(&file, (0, Some(15), 4), (1, Some(16), 0)),
+            Some("\r\n".into())
+        );
     }
 }

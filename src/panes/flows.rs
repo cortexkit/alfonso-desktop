@@ -6,8 +6,7 @@ use alfonso_core::model::{Agent, Model};
 use alfonso_core::panes::flows::{self as rules, ListItem, NameClock, Notice, Selection, Tone};
 use alfonso_core::wire::flows::{Flows, Scope, StateFilter, Tab};
 use rune::{
-    Color, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextEdit, TextStyle, Tx,
-    col, el, text,
+    Color, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, text,
 };
 
 use super::{Drawn, GUTTER, HEAD, LINE_HEIGHT, note, room};
@@ -78,22 +77,22 @@ pub(crate) fn selection(s: &App, which: impl Which) -> Selection<'_> {
 /// The flows a list read for `scope` shows, of this computer and the paired
 /// ones.
 pub(crate) fn sources<'a>(s: &'a App, scope: &Scope) -> rules::Sources<'a> {
-    s.data.flow_sources(s.sample(), scope, None)
+    s.data.flow_sources(scope, None)
 }
 
 /// The flows among which `data` holds the place's pick: those of the picked
 /// flow's computer alone, so no other computer's news builds its details
 /// again. With nothing picked, all of them, as a details pane on its own then
 /// shows a first one.
-pub(crate) fn pick_sources(data: &Data, sample: bool) -> rules::Sources<'_> {
+pub(crate) fn pick_sources(data: &Data) -> rules::Sources<'_> {
     let held = &data.flows;
     let on = held
         .picked
         .is_some()
         .then_some(held.picked_on.as_deref())
-        .map(|on| data.flow_sources(sample, &held.scope, Some(on)))
+        .map(|on| data.flow_sources(&held.scope, Some(on)))
         .filter(|sources| !sources.list.is_empty());
-    on.unwrap_or_else(|| data.flow_sources(sample, &held.scope, None))
+    on.unwrap_or_else(|| data.flow_sources(&held.scope, None))
 }
 
 /// The flow the details in the window `which` show, with its computer.
@@ -102,13 +101,12 @@ pub(crate) fn picked(
     which: impl Which,
 ) -> Option<(rules::Source<'_>, &alfonso_core::wire::flows::Flow)> {
     let selection = selection(s, which);
-    picked_in(&s.data, s.sample(), &s.model, selection)
+    picked_in(&s.data, &s.model, selection)
 }
 
 /// [`picked`] from `data` and `model`, for `selection`.
 pub(super) fn picked_in<'a>(
     data: &'a Data,
-    sample: bool,
     model: &Model,
     selection: Selection<'_>,
 ) -> Option<(rules::Source<'a>, &'a alfonso_core::wire::flows::Flow)> {
@@ -116,7 +114,7 @@ pub(super) fn picked_in<'a>(
     if !selection.alone && held.tab == Tab::Templates {
         return None;
     }
-    rules::picked_over(held, &pick_sources(data, sample), model, selection)
+    rules::picked_over(held, &pick_sources(data), model, selection)
 }
 
 /// Picks the flow `id` of the paired computer `computer`, or of this one, in
@@ -242,7 +240,7 @@ pub(crate) fn show(
     if !own.query.text.is_empty() {
         own.query = TextEdit::new("");
     }
-    s.open_view_keyed(rules::LIST_TITLE, tx);
+    s.open_view_keyed(rules::SAVED_PLACE_ID, tx);
 }
 
 fn watch_end(s: &InWindow, pane: u64, scope: &Scope, scroll: El, present: bool) -> El {
@@ -302,6 +300,10 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
                     .items
                     .iter()
                     .any(|item| matches!(item, ListItem::RemovedEnd(_)));
+                let groups = list
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, ListItem::Group(_)));
                 let items = Rc::new(list.items);
                 let keys = items.clone();
                 // An empty list's look fills the scrolling viewport inside
@@ -331,6 +333,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
                                     pane,
                                     &listed_for,
                                     &items[i],
+                                    groups,
                                     room,
                                 ))
                             },
@@ -422,14 +425,16 @@ pub(super) fn code(words: impl Into<String>, p: &Palette) -> El {
 
 pub(super) fn viewport(pane: u64, key: String) -> El {
     let fade = room(pane).map_or(FADE, |[_, h]| FADE.min((h - HEAD).max(0.) / 2.));
-    col()
-        .key(key)
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(fade).linear().full_at(0.5))
+    crate::ui::scroll_fade(
+        col()
+            .key(key)
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        fade,
+    )
 }
 
 pub(super) fn line(words: impl Into<String>, size: f32, weight: f32, colour: Color) -> El {

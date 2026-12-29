@@ -14,31 +14,35 @@
 //! area modules). This also holds the smaller dialogs of the editor's steps
 //! ([`Step`]) that open over it.
 
-pub(super) mod discard;
 mod frame;
 mod overview;
+pub(in crate::dialog) use overview::base_words;
 pub(crate) mod renewal_scenes;
 pub(crate) mod scenes;
 mod source;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use alfonso_core::panes::persona_authoring::{Opening, OpeningToken};
+use alfonso_core::panes::catalog::installed_row;
+use alfonso_core::panes::persona_authoring::{ComputerId, Opening, OpeningToken};
 use alfonso_core::panes::persona_editor::discard::Baseline;
 use alfonso_core::panes::persona_editor::draft::{Draft, Field, SourceFacts};
 use alfonso_core::panes::persona_editor::lists::{Inputs, Lists, TRY_AGAIN};
+use alfonso_core::panes::persona_editor::names;
 use alfonso_core::panes::persona_editor::served::InputsRead;
 use alfonso_core::panes::persona_editor::{Entry, Origin, Start, Tab, Unread};
 use alfonso_core::panes::persona_template::options::Options;
 use alfonso_core::panes::persona_template::vocabulary::Served;
+use alfonso_core::wire::cloud_catalog::browse::Kind;
+use alfonso_core::wire::persona_authoring::Slug;
 use rune::{El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, row, text};
 
 pub(in crate::dialog) use frame::ACTION_KEY;
 pub(super) use frame::draw;
-#[cfg(all(test, tests_in = "persona"))]
-pub(in crate::dialog) use overview::use_key;
+#[cfg(test)]
+tests_in! { persona: pub(in crate::dialog) use overview::use_key; }
 
 use super::{Dialog, Foot, Frame, Ground, Head, Hint, persona_instructions};
 use crate::shown::Shown;
@@ -79,6 +83,8 @@ pub struct Opened {
     /// The persona's options as the person has them now, and what the
     /// service says of them, drawn and changed by `persona_options`.
     pub(in crate::dialog) options: Options,
+    options_open: bool,
+    problem: Option<Problem>,
     /// The persona's instructions as the person has them now, drawn and
     /// changed by `persona_instructions`.
     pub(in crate::dialog) instructions: persona_instructions::Instructions,
@@ -94,20 +100,141 @@ pub struct Opened {
     pub(crate) return_focus: String,
 }
 
+impl Opened {
+    fn revision(&self, field: &str) -> u64 {
+        match field {
+            "prompt" => self.instructions.rules.revision(),
+            "options" => self.options.revision(),
+            "capabilities" | "skills" | "flows" => self.lists.revision(),
+            _ => self.draft.revision(),
+        }
+    }
+
+    fn problem(&self) -> Option<&Problem> {
+        self.problem
+            .as_ref()
+            .filter(|problem| self.revision(problem.field) == problem.revision)
+    }
+
+    pub(in crate::dialog) fn show_problem(&mut self, tab: Tab, field: &'static str, words: String) {
+        self.problem = Some(Problem {
+            tab,
+            field,
+            words,
+            revision: self.revision(field),
+        });
+        self.tab = tab;
+    }
+
+    fn changed(&self, tab: Tab) -> bool {
+        self.baseline.changed(
+            tab,
+            &self.draft,
+            &self.lists,
+            &self.options,
+            &self.instructions.rules,
+        )
+    }
+
+    pub(in crate::dialog) fn duplicate_name(&self, s: &App) -> bool {
+        use crate::panes::catalog::personas::HERE;
+        let Some(title) = self.draft.text(Field::Title) else {
+            return false;
+        };
+        if self.entry.computer != ComputerId::new(HERE) {
+            return false;
+        }
+        let own = match &self.entry.start {
+            Start::Edit { slot, .. } => Some(&slot.slug),
+            _ => None,
+        };
+        let catalog = &s.data.cloud_catalog;
+        let installed = catalog.packages.iter().flatten().filter_map(|package| {
+            (package.kind == Kind::Persona
+                && installed_row(package, catalog.installed.as_ref()).is_some())
+            .then_some(package.title.as_deref())
+            .flatten()
+        });
+        let private = self.opening.list().or_else(|| s.data.persona_list.list());
+        let titles = private
+            .iter()
+            .flat_map(|list| list.rows())
+            .filter_map(|row| {
+                (row.is_latest() && Some(&row.slot().slug) != own).then_some(row.title())
+            });
+        names::duplicate(title, titles.chain(installed))
+    }
+
+    pub(in crate::dialog) fn save_slug(&self) -> Option<Slug> {
+        self.draft.save_slug(|slug| {
+            self.opening
+                .list()
+                .is_some_and(|list| list.rows().iter().any(|row| &row.slot().slug == slug))
+        })
+    }
+
+    /// Whether the person changed the persona and no save of it is on its way.
+    /// A read may still fill a copy's source, which is no change of theirs.
+    pub(super) fn holds_changes(&self, s: &App) -> bool {
+        let owner = &s.data.persona_list.owner;
+        let computer = &self.entry.computer;
+        let saving = !owner.is_free(computer) && owner.unresolved(computer).is_none();
+        let now = (
+            &self.draft,
+            &self.lists,
+            &self.options,
+            &self.instructions.rules,
+        );
+        !saving && self.baseline.differs(now.0, now.1, now.2, now.3)
+    }
+}
+
+struct Problem {
+    tab: Tab,
+    field: &'static str,
+    words: String,
+    revision: u64,
+}
+
+fn alert(s: &InWindow, words: &str) -> El {
+    text(words.to_owned())
+        .font(UNREAD_WORDS)
+        .color(s.palette.danger)
+        .role("alert")
+        .min_w(0.)
+        .wrap()
+}
+
+pub(in crate::dialog) fn problem_at(s: &InWindow, opened: &Opened, field: &str) -> Option<El> {
+    let problem = opened.problem().filter(|problem| problem.field == field)?;
+    Some(alert(s, &problem.words))
+}
+
+fn field_problem(s: &InWindow, opened: &Opened, field: Field) -> Option<El> {
+    match field {
+        Field::Title if opened.duplicate_name(s) => Some(alert(s, names::DUPLICATE)),
+        Field::Title => problem_at(s, opened, "title"),
+        Field::Summary => problem_at(s, opened, "summary"),
+        Field::BuildsOn => problem_at(s, opened, "extends"),
+    }
+}
+
 /// The editors of the Overview's text fields. Each holds what the field
 /// shows; the draft hears each change.
 pub(crate) struct Edits {
     title: TextEdit,
-    name: TextEdit,
     summary: TextEdit,
 }
 
 impl Edits {
-    fn of(draft: &Draft) -> Self {
+    fn of(draft: &Draft, copy: bool) -> Self {
         let edit = |field| TextEdit::new(draft.text(field).unwrap_or_default());
+        let mut title = edit(Field::Title);
+        if copy {
+            title.set_selection(0, title.text.len());
+        }
         Self {
-            title: edit(Field::Title),
-            name: edit(Field::Name),
+            title,
             summary: edit(Field::Summary),
         }
     }
@@ -115,7 +242,6 @@ impl Edits {
     fn get(&self, field: Field) -> Option<&TextEdit> {
         match field {
             Field::Title => Some(&self.title),
-            Field::Name => Some(&self.name),
             Field::Summary => Some(&self.summary),
             Field::BuildsOn => None,
         }
@@ -124,7 +250,6 @@ impl Edits {
     fn get_mut(&mut self, field: Field) -> Option<&mut TextEdit> {
         match field {
             Field::Title => Some(&mut self.title),
-            Field::Name => Some(&mut self.name),
             Field::Summary => Some(&mut self.summary),
             Field::BuildsOn => None,
         }
@@ -155,7 +280,7 @@ impl Opened {
     /// filled it. A field that already shows the draft's text keeps its
     /// caret.
     pub(in crate::dialog) fn show_draft(&mut self) {
-        for field in [Field::Title, Field::Name, Field::Summary] {
+        for field in [Field::Title, Field::Summary] {
             let text = self.draft.text(field).unwrap_or_default();
             if let Some(edit) = self.edits.get_mut(field)
                 && edit.text != text
@@ -169,6 +294,10 @@ impl Opened {
     pub(crate) fn on(mut self, tab: Tab) -> Self {
         self.tab = tab;
         self
+    }
+
+    pub(in crate::dialog) fn open_options(&mut self) {
+        self.options_open = true;
     }
 
     /// The same opening with `words` typed into text field `field`, for a
@@ -285,7 +414,7 @@ fn opened_from(
     let opening = Opening::new(token, entry.computer.clone(), entry.generation);
     let draft = Draft::new(&entry.start, source);
     let baseline = Baseline::new(&entry.start, &draft);
-    let edits = Edits::of(&draft);
+    let edits = Edits::of(&draft, draft.copied().is_some());
     let lists = Lists::new(&entry.start);
     let options = Options::new(&entry.start);
     let instructions = persona_instructions::Instructions::new(&entry.start);
@@ -302,6 +431,8 @@ fn opened_from(
         inputs: Inputs::default(),
         inputs_read: InputsRead::default(),
         options,
+        options_open: false,
+        problem: None,
         instructions,
         served: None,
         unread,

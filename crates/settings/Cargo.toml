@@ -8,8 +8,11 @@ publish = false
 [dependencies]
 alfonso-analytics = { path = "../analytics" }
 alfonso-wire = { path = "../wire" }
+approval-words.workspace = true
 base64.workspace = true
 hex.workspace = true
+phone-approval.workspace = true
+sentences.workspace = true
 serde.workspace = true
 regex.workspace = true
 # preserve_order: a tool's parameters show in the order its schema lists

@@ -278,6 +278,62 @@ pub(super) fn runs_tab(s: &mut App) {
     s.data.analytics.tab = Tab::Runs;
 }
 
+pub(crate) fn shared_credit(s: &mut App) {
+    use crate::shown::{Change, ShownBy};
+    use alfonso_core::wire::{
+        analytics::computers::Computers,
+        runs::v2::{self, ScopedRead},
+    };
+
+    runs_tab(s);
+    let fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/shared-credit-history-v1/disputed-runs.json"
+    ))
+    .unwrap();
+    let pages = fixture["pages"].as_array().unwrap();
+    let range = v2::Range {
+        from_ms: pages[0]["params"]["from_ms"].as_i64().unwrap(),
+        to_ms: pages[0]["params"]["to_ms"].as_i64().unwrap(),
+    };
+    s.panes.analytics.replay_at = s.zone().timestamp_millis_opt(range.to_ms).single();
+    s.data.analytics.set_computers(Computers::All);
+    s.data.analytics.set_shared_credit_history(true);
+    let window = s.windows.first_id();
+    let link = live::Link {
+        connection: 0,
+        epoch: 1,
+    };
+    let sight = live::Sight::Shown(Ok(range));
+    let analytics = &s.data.analytics;
+    let receipt = live::Receipt {
+        analytics,
+        sight,
+        link: Some(link),
+        sent: link,
+    };
+    let clock = std::time::Instant::now();
+    ShownBy::apply(&mut s.data.runs_tab, |held| {
+        held.live
+            .sync_scoped(vec![(window, sight)], Some(link), analytics);
+        for (index, page) in pages.iter().enumerate() {
+            if index != 0 {
+                held.live.window_mut(window).in_sight(0..index);
+            }
+            let [(owner, ScopedRead::Page(ticket, request))]: [_; 1] =
+                held.live.scoped_reads(clock).try_into().unwrap()
+            else {
+                panic!("expected a recorded runs page");
+            };
+            let body = serde_json::to_vec(&json!({"result": page["result"]})).unwrap();
+            let page =
+                v2::ScopedListPage::decode(&body, &request).expect("recorded shared-credit runs");
+            held.live
+                .apply_scoped_page(&owner, &receipt, ticket, Ok(page), clock);
+        }
+        Change::Keys(vec![window])
+    });
+}
+
 /// The Runs tab with `sample`'s list, as read after `pages` answered.
 pub(crate) fn listed(s: &mut App, sample: Sample, pages: &[Result<(), Failure>]) {
     runs_tab(s);
@@ -1032,6 +1088,48 @@ fn hold_module_page(s: &mut App, messages: &[Value], earlier: bool) {
     let before = first.filter(|_| earlier);
     let page = json!({"messages": messages, "nextBeforeOrdinal": before});
     crate::panes::step_log::scene::hold(s, &module_chat(), &page);
+}
+
+/// The two-day list and the second day's detail have different scopes.
+/// Keep the request dates with each recording so the period table distinguishes them.
+pub(crate) fn credit(s: &mut App, detail: bool) {
+    use alfonso_core::wire::runs::v2::Range;
+    let reply = |bytes: &[u8]| {
+        let record: Value = serde_json::from_slice(bytes).unwrap();
+        let params = &record["request"]["params"];
+        (
+            Range {
+                from_ms: params["from_ms"].as_i64().unwrap(),
+                to_ms: params["to_ms"].as_i64().unwrap(),
+            },
+            serde_json::to_vec(&record["reply"]).unwrap(),
+        )
+    };
+    runs_tab(s);
+    let (period, listed) = reply(recorded!("paid-extras-v1-pretag", "runs-list"));
+    let (narrow, opened) = reply(recorded!("paid-extras-v1-pretag", "runs-detail"));
+    let (range, body) = if detail {
+        (narrow, recorded_list(&[&opened]))
+    } else {
+        (period, listed)
+    };
+    let date = |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .date_naive()
+    };
+    s.data
+        .analytics
+        .set_span(alfonso_core::analytics::Span::Custom {
+            first: date(range.from_ms),
+            last: date(range.to_ms - 1),
+        });
+    let window = s.windows.first_id();
+    runs_tab::hold_for_scene(s, window, range, false, vec![Ok(body)]);
+    if detail {
+        open_detail(s, detail_key(&opened), vec![Ok(opened)]);
+        recorded_steps(s);
+    }
 }
 
 /// A run's detail inside the dates shown: its duration and its models,

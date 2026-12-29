@@ -1,0 +1,15 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "invalid_request",
+      "details": {
+        "catalog_id": "qwen3-embedding-0.6b",
+        "model_id": "qwen3-embedding-0.6b-ane"
+      },
+      "message": "use a catalog id, not a derived lane id",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 240
+  }
+}

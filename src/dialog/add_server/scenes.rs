@@ -249,6 +249,7 @@ fn added(core: &mut Core, candidates: &[Candidate]) {
             missing_access: Vec::new(),
             ask_for_access: None,
             needs_access: None,
+            change: None,
             problem: None,
             state: Health::AuthRequired,
         }],

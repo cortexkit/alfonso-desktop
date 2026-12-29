@@ -371,8 +371,7 @@ fn a_chip_and_its_row_open_the_same_file_without_a_gate_operation() {
             });
         }
         let old = alfonso_core::panes::document::attachment_at(&old, 0).unwrap();
-        let first = s.windows.first_id();
-        let _ = super::super::document::Opened::new(s, first, old);
+        let _ = super::super::document::Opened::new(s, old);
         scenes::show_long(s, ask, WIDTH, None);
     });
     let _ = crate::gate::take_authorized();
@@ -920,10 +919,14 @@ fn the_two_column_form_pins_files_and_leaves_the_question_in_its_own_column() {
             lines.len() as f32 * strip::HEIGHT
         ]
     );
-    assert!(nearest(
-        entry(&rt, scenes::FIRST_NEW).rect[1],
-        bottom(strip.rect)
-    ));
+    let (first, end) = (entry(&rt, scenes::FIRST_NEW).rect[1], bottom(strip.rect));
+    // The words go right under the files as they scroll, and stand clear of
+    // them at rest.
+    let clear = crate::ui::scale::S16;
+    assert!(
+        nearest(first, end + clear),
+        "the first entry at {first}, the files end at {end}"
+    );
     assert!(rect_of(&rt, BACK).is_none());
     assert!(rect_of(&rt, "ask-pinned-file-2").is_some());
     assert!(element(&rt, "ask-prompt").rect[0] < view.rect[0]);

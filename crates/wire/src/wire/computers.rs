@@ -272,9 +272,14 @@ pub struct Device {
     /// itself: never decide anything by it. None when Callosum doesn't send
     /// it or sends a malformed member, which never costs the device its row.
     pub app_version: Option<AppVersion>,
+    /// Why pairing a phone or an app with all computers at once leaves this
+    /// one out: "older_version" or "too_many"; open. Callosum omits it for a
+    /// computer that takes part and for one that isn't connected, and older
+    /// builds never send it.
+    pub batch_left_out: Option<String>,
 }
 
-/// The version a paired phone or app says it runs, from the optional
+/// The version a paired phone, app or computer says it runs, from the optional
 /// `app_version` member of a device row in `callosum.devices_read` and
 /// `callosum.devices_watch`. Only what the app says about itself: the app
 /// shows it and never compares versions or uses them in a rule or a gate.
@@ -326,6 +331,10 @@ pub struct UnpairedHub {
     pub fingerprint: String,
     /// Its name in the account, or its fingerprint if the name is not known.
     pub name: String,
+    /// Why this computer isn't paired with it: "never_paired", "unpaired" or
+    /// "removed" from the account; open. Older Callosum builds never send it.
+    #[serde(default, deserialize_with = "text_or_none")]
+    pub reason: Option<String>,
 }
 
 /// Which classes the paired computer may confirm, and which devices it confirmed.
@@ -369,6 +378,13 @@ pub struct Inventory {
     /// Callosum omits this unless it knows of a hub it is not paired with.
     /// Older Callosum builds never send it.
     pub unpaired_hub: Option<UnpairedHub>,
+    /// The fingerprint of the hub this computer uses, which can be its own.
+    /// None while it has none that it can use.
+    pub hub: Option<String>,
+    /// Another computer signs in to the account with this computer's own key,
+    /// so the two push each other off the connection. Callosum says so of
+    /// itself, and leaves the member out otherwise, as older builds always do.
+    pub identity_in_use_elsewhere: bool,
     /// macOS refuses this computer's Callosum the local network, so it
     /// reaches other computers on the same network over the internet.
     /// Callosum says so with `"local_network": "refused"` about itself and
@@ -441,6 +457,7 @@ pub fn inventory(bytes: &[u8]) -> Result<(Inventory, Vec<String>), String> {
                     .get("introduced_by")
                     .and_then(|value| IntroducedBy::deserialize(value).ok()),
                 app_version: app_version(device),
+                batch_left_out: text(Some(device), "batch_left_out"),
             }),
             _ => {
                 introduction_rows_incomplete = true;
@@ -459,6 +476,9 @@ pub fn inventory(bytes: &[u8]) -> Result<(Inventory, Vec<String>), String> {
             unpaired_hub: value
                 .get("unpaired_hub")
                 .and_then(|value| UnpairedHub::deserialize(value).ok()),
+            hub: text(value.get("hub"), "fingerprint"),
+            identity_in_use_elsewhere: me.and_then(|me| me.get("identity_in_use_elsewhere"))
+                == Some(&Value::Bool(true)),
             local_network_refused,
             local_network_name: local_network_refused
                 .then(|| text(me, "local_network_name"))
@@ -2288,6 +2308,7 @@ mod tests {
                 ..Device::default()
             }],
             unpaired_hub: None,
+            hub: Some("f05fcd1fe8d7be51f79bf91c6b7cf285".into()),
             local_network_refused: false,
             ..Inventory::default()
         }
@@ -2493,9 +2514,65 @@ mod tests {
                 unpaired_hub: Some(UnpairedHub {
                     fingerprint: "4113d54b0b611294b7f595b691c9db54".into(),
                     name: "Workshop".into(),
+                    reason: None,
                 }),
+                hub: None,
                 ..unmarked_inventory()
             }
+        );
+    }
+
+    /// A recorded `callosum.devices_read` reply as the app reads it.
+    fn read(reply: &Value) -> Inventory {
+        let (held, unreadable) = inventory(&serde_json::to_vec(reply).unwrap()).unwrap();
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        held
+    }
+
+    #[test]
+    fn an_unpaired_hub_says_why_it_is_not_paired() {
+        let cases: Value =
+            serde_json::from_str(fixture!("hub-conflicts-v1.3-pretag/cases-v1.3.json")).unwrap();
+        for reason in ["never_paired", "unpaired", "removed"] {
+            let held = read(&cases[reason]);
+            assert_eq!(held.hub, None);
+            let hub = held.unpaired_hub.unwrap();
+            assert_eq!(
+                (hub.name.as_str(), hub.reason.as_deref()),
+                ("Workshop", Some(reason))
+            );
+        }
+        // A reason that isn't text costs only the reason.
+        let mut odd = cases["removed"].clone();
+        odd["unpaired_hub"]["reason"] = serde_json::json!({"why": 1});
+        assert_eq!(read(&odd).unpaired_hub.unwrap().reason, None);
+    }
+
+    #[test]
+    fn this_computer_says_when_another_one_uses_its_identity() {
+        let cases: Value =
+            serde_json::from_str(fixture!("devices-identity-in-use-v1-pretag/cases.json")).unwrap();
+        let mut reply = cases["cases"][0]["reply"].clone();
+        assert!(read(&reply).identity_in_use_elsewhere);
+        for other in [Value::Null, false.into(), "true".into(), 1.into()] {
+            reply["self"]["identity_in_use_elsewhere"] = other;
+            assert!(!read(&reply).identity_in_use_elsewhere);
+        }
+        assert!(!read(&hub_case("no_conflict")).identity_in_use_elsewhere);
+    }
+
+    #[test]
+    fn a_computer_says_why_pairing_with_all_leaves_it_out() {
+        let cases: Value =
+            serde_json::from_str(fixture!("devices-batch-left-out-v1-pretag/cases.json")).unwrap();
+        let held = read(&cases["cases"][0]["reply"]);
+        assert_eq!(
+            held.devices[0].batch_left_out.as_deref(),
+            Some("older_version")
+        );
+        assert_eq!(
+            read(&hub_case("no_conflict")).devices[0].batch_left_out,
+            None
         );
     }
 

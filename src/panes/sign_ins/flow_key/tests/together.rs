@@ -229,6 +229,11 @@ fn an_approval_cards_button_waits_for_the_form() {
     assert!(enabled(&rig));
 }
 
+/// What Sign-ins & keys reads when these tests open it. They open its route
+/// before the window is known to show the list, so the poll reads the list once
+/// more, as it does for a window that comes back to a list still being watched.
+const PLACES_READS: [&str; 3] = ["connectors.list", "login.providers", "connectors.list"];
+
 /// Sign-ins & keys opened and closed in another window meanwhile reads and
 /// watches its list for itself alone. The form's session is followed right
 /// through, and Flows never asks for the list.
@@ -248,11 +253,7 @@ fn sign_ins_opened_and_closed_elsewhere_changes_nothing_for_the_form() {
         }
     });
     settle(&mut rig.rt, 3);
-    assert_eq!(
-        rig.asked(),
-        ["connectors.list", "login.providers"],
-        "the place's own reads"
-    );
+    assert_eq!(rig.asked(), PLACES_READS, "the place's own reads");
     assert_eq!(ROUTE.with_borrow(|route| route.lists_watched), 1);
     in_window(&mut rig.rt, &b, |s, tx| {
         s.press_view("Focus", tx);
@@ -372,11 +373,7 @@ fn the_list_is_read_once_for_a_name_whatever_sign_ins_does() {
         });
         settle(&mut rig.rt, 3);
         assert_eq!(own(), 0, "{ending}");
-        assert_eq!(
-            rig.asked(),
-            ["connectors.list", "login.providers"],
-            "{ending}: the place's own reads"
-        );
+        assert_eq!(rig.asked(), PLACES_READS, "{ending}: the place's own reads");
         in_window(&mut rig.rt, &b, |s, tx| {
             s.press_view("Focus", tx);
         });

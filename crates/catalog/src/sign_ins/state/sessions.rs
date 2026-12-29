@@ -16,7 +16,7 @@ use crate::sign_ins::add_permission::ADD_PERMISSION;
 use crate::sign_ins::rows::RowAction;
 use crate::sign_ins::{PageLink, key_name, sign_in_page, words};
 use crate::wire::connect::{Answer, Service};
-use crate::wire::connectors::{Kind, RefusalCode, ReplyError};
+use crate::wire::connectors::{Kind, LostLogin, RefusalCode, ReplyError};
 use crate::wire::login::create::{
     GOOGLE_WORKSPACE, KeyText, Personal, PersonalRefusal, client, eligible_entry, eligible_service,
     personal_need, personal_request, reviewed_scopes,
@@ -132,10 +132,14 @@ enum Form {
         /// media; `None` for an entry the vault doesn't ask it for.
         media: Option<bool>,
     },
+    Restore(LostLogin),
     /// Keep the card's whole need, reference and server address included,
     /// for matching the open panel to its row, even for browser sign-ins,
     /// which must not send the reference to the vault.
-    Connect { need: Need, how: Connecting },
+    Connect {
+        need: Need,
+        how: Connecting,
+    },
     /// A card row's saved account signed in to again to allow the plugin
     /// update's new permissions `scopes`, under the row's need. `account`
     /// is the saved sign-in's id.
@@ -174,6 +178,7 @@ impl Form {
         match self {
             Self::Row { key, .. } => Some(key.id()),
             Self::Add { .. }
+            | Self::Restore(_)
             | Self::Connect { .. }
             | Self::Rescope { .. }
             | Self::Personal { .. } => None,
@@ -187,7 +192,7 @@ impl Form {
             Self::Row { action, .. } => *action == RowAction::ReplaceKey,
             Self::Add { entry, .. } => entry.mode == ProviderMode::Key,
             Self::Connect { how, .. } => matches!(how, Connecting::Key(_)),
-            Self::Rescope { .. } | Self::Personal { .. } => false,
+            Self::Restore(_) | Self::Rescope { .. } | Self::Personal { .. } => false,
         }
     }
 
@@ -254,6 +259,14 @@ impl Form {
                 account_id: account_id.as_deref(),
                 media: *media,
             },
+            Self::Restore(lost) => {
+                let sign_in = lost.sign_in.as_ref()?;
+                Start::Restore {
+                    provider: &sign_in.provider,
+                    id: &lost.id,
+                    resource: sign_in.resource.as_deref(),
+                }
+            }
             Self::Connect {
                 need,
                 how: Connecting::SignIn,
@@ -325,6 +338,16 @@ impl Form {
             // The press authorises the exact id the key is added under, so
             // a press for one name never adds the key under another.
             Self::Add { id, .. } => (id.clone(), retry.unwrap_or(name)),
+            Self::Restore(lost) => {
+                let sign_in = lost.sign_in.as_ref().expect("a restore has a sign-in");
+                // A restore is a different press from replacing a saved
+                // login, and an absent resource can't stand for a sent one.
+                let target = framed(
+                    "restore",
+                    &serde_json::json!([lost.id, sign_in.provider, sign_in.resource]).to_string(),
+                );
+                (target, retry.unwrap_or(words::SIGN_IN_AGAIN))
+            }
             // A server's name is only for showing: two rows may share one,
             // and a title may arrive later. The press authorises the exact
             // server address in `target` and the button that was pressed.
@@ -486,6 +509,7 @@ impl Panel {
         match &self.form {
             Form::Add { account_id, .. } => account_id.as_deref(),
             Form::Row { .. }
+            | Form::Restore(_)
             | Form::Connect { .. }
             | Form::Rescope { .. }
             | Form::Personal { .. } => None,
@@ -502,7 +526,10 @@ impl Panel {
             | Form::Personal {
                 need: Some(need), ..
             } => Some(need),
-            Form::Row { .. } | Form::Add { .. } | Form::Personal { need: None, .. } => None,
+            Form::Row { .. }
+            | Form::Add { .. }
+            | Form::Restore(_)
+            | Form::Personal { need: None, .. } => None,
         }
     }
 
@@ -513,10 +540,20 @@ impl Panel {
     pub fn opening(&self) -> Option<u64> {
         match self.form {
             Form::Personal { opening, .. } => Some(opening),
-            Form::Row { .. } | Form::Add { .. } | Form::Connect { .. } | Form::Rescope { .. } => {
-                None
-            }
+            Form::Row { .. }
+            | Form::Add { .. }
+            | Form::Restore(_)
+            | Form::Connect { .. }
+            | Form::Rescope { .. } => None,
         }
+    }
+
+    pub fn restores_lost_login(&self) -> bool {
+        matches!(self.form, Form::Restore(_))
+    }
+
+    pub(super) fn restoring(&self, id: &str) -> bool {
+        matches!(&self.form, Form::Restore(lost) if lost.id == id)
     }
 
     /// Whether the page the vault gave carries the device code in its
@@ -627,9 +664,9 @@ pub(super) struct Sessions {
     /// How the last sign-in an approval card's button started ended, with the
     /// card's id, until the window takes it.
     card_ended: Option<(String, Ending)>,
-    /// A sign-in of the list's own ended, and the list may not have been in
-    /// sight since: the row it opened, or the line that says why it ended,
-    /// waits for the person.
+    /// A sign-in of the list's own ended, or a key was saved with something to
+    /// say about it, and the list may not have been in sight since: the row
+    /// it opened, or the line that says why it ended, waits for the person.
     unseen: bool,
 }
 
@@ -903,6 +940,16 @@ impl State {
         self.sessions.unseen = false;
     }
 
+    /// Opens the row `id` with `notes` on it, for a key or sign-in the vault
+    /// just saved. The row waits until the vault lists it, and for the person
+    /// while the list is out of sight.
+    pub(super) fn show_saved(&mut self, id: String, notes: Vec<Cow<'static, str>>) {
+        self.done.insert(id.clone(), notes);
+        self.opened_row = Some(id);
+        self.sessions.unseen = true;
+        self.drop_confirmations();
+    }
+
     /// Lets go of a sign-in that failed, for the one the person starts now.
     pub fn let_go_of_failure(&mut self) {
         if let Some(panel) = self.sessions.panel.take_if(|panel| panel.ended()) {
@@ -927,6 +974,7 @@ impl State {
         }
         self.done.clear();
         self.row_notice.clear();
+        self.moves.forget_said();
         self.list_notice = None;
     }
 
@@ -970,7 +1018,7 @@ impl State {
                 }
                 entry.note.as_deref()
             }
-            Form::Rescope { .. } | Form::Personal { .. } => None,
+            Form::Restore(_) | Form::Rescope { .. } | Form::Personal { .. } => None,
         }
     }
 
@@ -1366,6 +1414,32 @@ impl State {
         self.sessions.finished.take()
     }
 
+    /// The vault must still offer exactly the sign-in drawn on the lost row.
+    pub fn can_restore(&self, drawn: &LostLogin) -> bool {
+        self.current_lost_login(drawn)
+            && !self.actions.dropping_lost(&drawn.id)
+            && drawn.sign_in.as_ref().is_some_and(|sign_in| {
+                !sign_in.provider.trim().is_empty()
+                    && (sign_in.provider != server::PROVIDER
+                        || sign_in.resource.as_deref().is_some_and(server::admissible))
+            })
+    }
+
+    pub fn start_lost_login(&mut self, drawn: &LostLogin, input: Input<'_>) -> Option<Effect> {
+        let name = crate::sign_ins::other_computers::lost_name(drawn, self.providers());
+        if self.sign_in_open() || !self.can_restore(drawn) {
+            return None;
+        }
+        self.start(
+            Form::Restore(drawn.clone()),
+            name.clone(),
+            name,
+            None,
+            false,
+            input,
+        )
+    }
+
     pub fn start_again(&mut self, id: WriteId, input: Input<'_>) -> Option<Effect> {
         let panel = self.panel().filter(|panel| panel.start == id)?;
         let label = panel.start_again_label()?;
@@ -1374,6 +1448,11 @@ impl State {
             if !has_row_action(row, self.opened_row() == Some(key.id()), action.clone()) {
                 return None;
             }
+        }
+        if let Form::Restore(lost) = &panel.form
+            && !self.can_restore(lost)
+        {
+            return None;
         }
         self.start(
             panel.form.clone(),
@@ -1582,12 +1661,17 @@ impl State {
                 id,
                 identity,
                 notes,
+                automations_waiting,
+                automations_kept,
             })) => {
-                // A personal sign-in named its credential id. A done event
-                // for another id tells nothing this app can show as done.
-                if let Form::Personal { id: asked, .. } = &panel.form
-                    && *asked != id
-                {
+                // These sign-ins must keep the id they named; a different
+                // id in the vault's answer cannot show that one as done.
+                let asked = match &panel.form {
+                    Form::Personal { id, .. } => Some(id),
+                    Form::Restore(lost) => Some(&lost.id),
+                    _ => None,
+                };
+                if asked.is_some_and(|asked| *asked != id) {
                     crate::log_line!("vault sign-in ended: unknown");
                     panel.fail(Some(mode), false, words::UNKNOWN_ENDING.into(), None);
                     return None;
@@ -1599,7 +1683,9 @@ impl State {
                         crate::log_line!("vault sign-in note: {note:?}");
                     }
                 }
-                let notes = words::done_notes(&notes, &panel.name);
+                let mut notes = words::done_notes(&notes, &panel.name);
+                notes.extend(words::automations_waiting(automations_waiting));
+                notes.extend(words::automations_kept(automations_kept));
                 let from_card = panel.form.started_on_card();
                 let card = panel.form.card().map(str::to_owned);
                 let rescoped = match &panel.form {
@@ -1644,6 +1730,7 @@ impl State {
                     added: match panel.form {
                         Form::Add { .. } | Form::Personal { need: None, .. } => true,
                         Form::Row { .. }
+                        | Form::Restore(_)
                         | Form::Connect { .. }
                         | Form::Rescope { .. }
                         | Form::Personal { .. } => false,
@@ -1668,15 +1755,13 @@ impl State {
                 // Connected once the vault's list says so, and the Sign-ins
                 // & keys list opens nothing for it.
                 if !from_card {
-                    self.done.insert(id.clone(), notes);
-                    self.opened_row = Some(id);
-                    self.sessions.unseen = true;
-                    self.drop_confirmations();
+                    self.show_saved(id, notes);
                 }
                 return Some(effect);
             }
             Ok(Ok(Event::Failed {
                 reason,
+                message,
                 missing_scopes,
             })) => {
                 if reason == Failure::Unknown {
@@ -1684,7 +1769,7 @@ impl State {
                 } else {
                     crate::log_line!("vault sign-in ended: {reason:?}");
                 }
-                if reason == Failure::AccountChanged && self.ask_about_account() {
+                if reason == Failure::AccountChanged && self.ask_about_account(message.as_deref()) {
                     return None;
                 }
                 let panel = self.sessions.panel.as_mut()?;
@@ -1907,13 +1992,16 @@ impl State {
         {
             self.done.remove(&id);
             self.row_notice.remove(&id);
+            self.homes.row_closed(&id);
+            self.moves.row_closed(&id);
         }
         if leaving {
             self.open = false;
             self.forget_create();
             self.kept_keys.clear();
             self.reads.watch = None;
-            self.actions.pending.clear();
+            self.actions.clear_pending();
+            self.moves = Default::default();
             self.sessions.cancelled.clear();
             self.sessions.name_refused = None;
             self.sessions.rescoped = None;

@@ -22,6 +22,7 @@ use crate::shown::Shown;
 use crate::source::quick_sessions::Sort;
 use crate::source::quick_sessions::area::{self, visit::At};
 use crate::source::quick_sessions::deletes::Asked;
+use crate::source::quick_sessions::readiness::entry_ready;
 use crate::state::{App, InWindow, Which};
 use crate::ui::icon;
 use crate::ui::scale::{
@@ -352,7 +353,7 @@ fn line_keys(s: &App, which: impl Which) -> Vec<String> {
             kind: Kind::New, ..
         }) => {
             let mut keys: Vec<String> = (0..NEW_LINES).map(line_key).collect();
-            if quick_entry(s, which) {
+            if entry_ready(s) {
                 keys.insert(1, QUICK_LINE.to_owned());
             }
             return keys;
@@ -370,13 +371,6 @@ fn line_keys(s: &App, which: impl Which) -> Vec<String> {
         _ => 0,
     };
     (0..count).map(line_key).collect()
-}
-
-/// Whether window `which`'s New menu offers a quick session: only where the
-/// window offers the Sessions list and a computer is ready for one, which
-/// no real link is yet.
-fn quick_entry(s: &App, which: impl Which) -> bool {
-    crate::source::quick_sessions::readiness::entry_ready(s, which)
 }
 
 /// How many lines the New menu always holds, and the collapsed rail's menu
@@ -572,7 +566,7 @@ fn menu_frame(label: &'static str) -> El {
 /// nothing itself.
 fn new_menu(s: &InWindow) -> El {
     let p = &s.palette;
-    let quick = quick_entry(s, s.id());
+    let quick = entry_ready(s);
     let heading = row()
         .h(RAIL_MENU_HEADING)
         .my(S6)

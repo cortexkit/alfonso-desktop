@@ -18,7 +18,7 @@ use crate::dialog::persona_config::skill_scenes::{
     self as given, CHARTS, KNOTS, LETTERS, MAPS, SIGNALS, TIDES,
 };
 use crate::dialog::persona_config::skills::{NONE, NOT_AVAILABLE, ROWS, SOME_MISSING, skill_key};
-use crate::screen_tests::{click, rect_of, window_of};
+use crate::screen_tests::{assert_put_back, click, let_pass, look, rect_of, window_of};
 use crate::source::reach::fake::Recorder;
 
 /// The smallest window the app has, a common one, and one narrower than any
@@ -334,12 +334,94 @@ fn now(s: &App) -> &Opened {
 /// The page over `inventory` on its Skills tab, as its pictures draw it.
 fn window_on(inventory: Option<Value>, size: (f32, f32), long: bool) -> Runtime<App> {
     let mut rt = window_of(size);
+    show_on(&mut rt, inventory, long);
+    rt
+}
+
+fn show_on(rt: &mut Runtime<App>, inventory: Option<Value>, long: bool) {
     rt.update(|s, _| {
         given::open(s, inventory, long);
     });
-    settle(&mut rt, 8);
+    settle(rt, 8);
     crate::gate::take_authorized();
-    rt
+}
+
+#[test]
+fn shared_skill_provenance_moves_to_the_line_over_the_rows() {
+    let first = || {
+        given::skill(
+            CHARTS,
+            "Harbour charts",
+            ("shared", "Shared folder"),
+            json!({"personaNeed": "recommended"}),
+        )
+    };
+    let second = |source, need| {
+        given::skill(
+            LETTERS,
+            "Lighthouse letters",
+            source,
+            json!({"personaNeed": need}),
+        )
+    };
+    let both = window_on(
+        Some(given::inventory(vec![
+            first(),
+            second(("shared", "Shared folder"), "recommended"),
+        ])),
+        USUAL,
+        false,
+    );
+    let recommendation = format!(
+        "Recommended by {}",
+        now(&both.state).persona.as_deref().unwrap()
+    );
+    let says = |rt: &Runtime<App>, words: &str| {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(words)))
+    };
+    assert!(says(
+        &both,
+        &format!("also puts a shortcut in the prompt. · Shared folder · {recommendation}")
+    ));
+    let check = |rt: &Runtime<App>, id, keeps_source, keeps_recommendation| {
+        let row = keyed(rt, &skill_key(id, "words"));
+        let visible = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&format!("{}/", row.path)))
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let spoken = row.label.unwrap();
+        for copy in [&visible, &spoken] {
+            assert_eq!(copy.contains("Shared folder"), keeps_source, "{copy}");
+            assert_eq!(
+                copy.contains(&recommendation),
+                keeps_recommendation,
+                "{copy}"
+            );
+        }
+        if keeps_source && keeps_recommendation {
+            assert!(visible.contains(&format!("Shared folder · {recommendation}")));
+        }
+    };
+    check(&both, CHARTS, false, false);
+    check(&both, LETTERS, false, false);
+
+    for (source, need, keeps_source, keeps_recommendation) in [
+        (("shared", "Shared folder"), "optional", false, true),
+        (("project", "This project"), "recommended", true, false),
+        (("project", "This project"), "optional", true, true),
+    ] {
+        let rt = window_on(
+            Some(given::inventory(vec![first(), second(source, need)])),
+            USUAL,
+            false,
+        );
+        check(&rt, CHARTS, keeps_source, keeps_recommendation);
+    }
 }
 
 fn keyed(rt: &Runtime<App>, key: &str) -> ElementInfo {
@@ -457,31 +539,78 @@ fn in_sight(rt: &Runtime<App>, case: &str) {
 
 /* ----------------------------------------------- what is drawn and heard */
 
-/// Every state, at each size and with names that run on.
-#[test]
-fn every_state_is_whole_and_in_reach_at_every_size() {
+/// Every state in a window `size` large, with names that run on if `long`,
+/// and with Tab walked through its controls if `walk`. The states share a
+/// window: before each the page of the one before it is closed, and the
+/// window must then show what it did before the first. The last state moves the
+/// Alfonso to another computer, which nothing puts back, so no state may
+/// follow it.
+fn every_state_in(size: (f32, f32), long: bool, walk: bool) {
+    let mut rt = window_of(size);
+    // The first page opened leaves a step to go back to, so the window is
+    // looked at after one.
+    show_on(&mut rt, None, long);
+    close_page(&mut rt);
+    let bare = look(&rt);
     for state in STATES {
-        for (size, long) in [
-            (SMALL, false),
-            (USUAL, false),
-            (NARROW, false),
-            (SMALL, true),
-            (NARROW, true),
-        ] {
-            let case = format!("{} at {size:?}, long names: {long}", state.name);
-            let mut inventory = (state.given)();
-            if long {
-                inventory = inventory.map(given::lengthened);
-            }
-            let mut rt = window_on(inventory, size, long);
-            (state.then)(&mut rt);
-            check(&mut rt, state, size == NARROW, long, &case);
-            assert!(
-                crate::gate::take_authorized().is_empty(),
-                "{case}: a press was let through"
-            );
+        let case = format!("{} at {size:?}, long names: {long}", state.name);
+        close_page(&mut rt);
+        assert_put_back(&rt, &bare, &format!("before {case}"));
+        let mut inventory = (state.given)();
+        if long {
+            inventory = inventory.map(given::lengthened);
         }
+        show_on(&mut rt, inventory, long);
+        (state.then)(&mut rt);
+        check(&mut rt, state, size == NARROW, long, &case);
+        if walk {
+            walk_with_tab(&mut rt, state, size == NARROW, &case);
+        }
+        assert!(
+            crate::gate::take_authorized().is_empty(),
+            "{case}: a press was let through"
+        );
     }
+}
+
+/// Closes the page without asking about what was picked in it, and moves the
+/// pointer away.
+fn close_page(rt: &mut Runtime<App>) {
+    rt.update(|s, tx| {
+        tx.blur();
+        *s.windows.first_mut().dialog = None;
+    });
+    rt.pointer_move(-1., -1.);
+    let_pass(rt, 1.);
+    settle(rt, 3);
+}
+
+// A row has the same controls at every size, and only a narrow window has
+// others after the page, so Tab is walked once in a wide window and once in a
+// narrow one.
+#[test]
+fn every_state_is_whole_and_in_reach_in_a_small_window() {
+    every_state_in(SMALL, false, true);
+}
+
+#[test]
+fn every_state_is_whole_in_a_common_window() {
+    every_state_in(USUAL, false, false);
+}
+
+#[test]
+fn every_state_is_whole_in_a_narrow_window() {
+    every_state_in(NARROW, false, false);
+}
+
+#[test]
+fn every_state_with_long_names_is_whole_in_a_small_window() {
+    every_state_in(SMALL, true, false);
+}
+
+#[test]
+fn every_state_with_long_names_is_whole_and_in_reach_in_a_narrow_window() {
+    every_state_in(NARROW, true, true);
 }
 
 fn check(rt: &mut Runtime<App>, state: &State, narrow: bool, long: bool, case: &str) {
@@ -497,56 +626,14 @@ fn check(rt: &mut Runtime<App>, state: &State, narrow: bool, long: bool, case: &
     );
     assert_eq!(text(rt, &about), !state.rows.is_empty(), "{case}");
 
-    // From the tab, Tab goes to each control in the order it stands on the
-    // page, then to the foot.
-    let expected: Vec<String> = state
-        .rows
-        .iter()
-        .flat_map(|row| row.stops.iter().map(|(part, _)| skill_key(row.id, part)))
-        .collect();
-    let shows = control_of(rt, Tab::Skills);
-    rt.update(move |_, tx| {
-        tx.scroll_to_instant(list_key(Tab::Skills), 0., 0.);
-        crate::ui::focus(tx, shows);
-    });
-    settle(rt, 3);
-    for stop in &expected {
-        tap(rt, Key::Tab);
-        assert_eq!(&holder(rt), stop, "{case}: the order of Tab");
-        in_sight(rt, case);
-        nothing_cut(rt, case);
-    }
-    tap(rt, Key::Tab);
-    // Then the save bar, where something waits, or what stands after the page.
-    let after = if rect_of(rt, "details-discard").is_some() {
-        "details-discard"
-    } else if narrow {
-        crate::dialog::CLOSE_BUTTON
-    } else {
-        "details-archive"
-    };
-    assert_eq!(holder(rt), after, "{case}: after the rows");
-    // And back the same way.
-    for stop in expected.iter().rev() {
-        rt.key(KeyEvent {
-            key: Key::Tab,
-            mods: Mods {
-                shift: true,
-                ..Mods::default()
-            },
-        });
-        settle(rt, 4);
-        assert_eq!(&holder(rt), stop, "{case}: back with Shift");
-    }
-
     let Some(first) = state.rows.first() else {
         assert!(!choice_in(rt, Tab::Skills), "{case}: nothing to choose");
         return;
     };
     // Down goes to every row, those with nothing to press as well.
     let words = |row: &Row| skill_key(row.id, "words");
-    // The walk back left the first row's top just out of sight; the arrow
-    // keys bring a whole row into it, and here the keyboard is put there.
+    // The arrow keys bring a whole row into sight; the keyboard is put on the
+    // first with the list at its top.
     rt.update(|_, tx| {
         tx.scroll_to_instant(list_key(Tab::Skills), 0., 0.);
         crate::ui::focus(tx, skill_key(first.id, "words"));
@@ -618,6 +705,52 @@ fn check(rt: &mut Runtime<App>, state: &State, narrow: bool, long: bool, case: &
         state.note,
         "{case}: walking changes nothing"
     );
+}
+
+/// Tab goes from the tab to each control of every row in turn and then to
+/// what stands after the page, and Shift with it back the same way.
+fn walk_with_tab(rt: &mut Runtime<App>, state: &State, narrow: bool, case: &str) {
+    // From the tab, Tab goes to each control in the order it stands on the
+    // page, then to the foot.
+    let expected: Vec<String> = state
+        .rows
+        .iter()
+        .flat_map(|row| row.stops.iter().map(|(part, _)| skill_key(row.id, part)))
+        .collect();
+    let shows = control_of(rt, Tab::Skills);
+    rt.update(move |_, tx| {
+        tx.scroll_to_instant(list_key(Tab::Skills), 0., 0.);
+        crate::ui::focus(tx, shows);
+    });
+    settle(rt, 3);
+    for stop in &expected {
+        tap(rt, Key::Tab);
+        assert_eq!(&holder(rt), stop, "{case}: the order of Tab");
+        in_sight(rt, case);
+        nothing_cut(rt, case);
+    }
+    tap(rt, Key::Tab);
+    // Then the save bar, where something waits, or what stands after the page.
+    let after = if rect_of(rt, "details-discard").is_some() {
+        "details-discard"
+    } else if narrow {
+        crate::dialog::CLOSE_BUTTON
+    } else {
+        "details-archive"
+    };
+    assert_eq!(holder(rt), after, "{case}: after the rows");
+    // And back the same way.
+    for stop in expected.iter().rev() {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(rt, 4);
+        assert_eq!(&holder(rt), stop, "{case}: back with Shift");
+    }
 }
 
 /// A read with nothing in it says there are none, which one that couldn't

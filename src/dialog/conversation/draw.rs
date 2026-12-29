@@ -15,6 +15,7 @@ use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
+use crate::ui::tables::id_of;
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, accent, avatar, icon, pressable};
 
 const INSET: f32 = 18.;
@@ -386,19 +387,27 @@ fn quoted(s: &App, parties: &Parties<'_>, quote: Quote<'_>) -> El {
 
 fn markdown(s: &InWindow, words: &str) -> El {
     let window = s.id();
-    Markdown::new(words.to_owned())
-        .html_as_text(true)
-        .style(crate::ui::markdown_fonts(
-            crate::ui::markdown_style(s),
-            TextStyle::new(FONT, REGULAR).lh(FONT * LINE_HEIGHT),
-        ))
-        .link_menu(false)
-        .tasks_read_only()
-        .wrap_anywhere(true)
-        .selectable(!s.windows.get(window).gate.looks_only())
-        .build(&s.kit)
-        .w_full()
-        .min_w(0.)
+    let style = crate::ui::markdown_fonts(
+        crate::ui::markdown_style(s),
+        TextStyle::new(FONT, REGULAR).lh(FONT * LINE_HEIGHT),
+    );
+    crate::ui::tables::with_tables(
+        s,
+        words,
+        || id_of(words),
+        style,
+        |style| {
+            Markdown::new(words.to_owned())
+                .html_as_text(true)
+                .style(style)
+                .link_menu(false)
+                .tasks_read_only()
+                .wrap_anywhere(true)
+                .selectable(!s.windows.get(window).gate.looks_only())
+        },
+    )
+    .w_full()
+    .min_w(0.)
 }
 
 fn arrow(chip: El, label: &'static str, earlier: bool, enabled: bool, hover: Color) -> El {

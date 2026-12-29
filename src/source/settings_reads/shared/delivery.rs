@@ -4,11 +4,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use alfonso_core::{
     model::Source,
-    panes::spending::{Scope, Span, draft, settings as limits, shared::Change},
+    panes::spending::{
+        Scope, Span, draft, settings as limits,
+        shared::{Change, SharedEdit},
+    },
     wire::{
-        setting_status::{Error, RecordKey, RecordSet, RecordStatus, SettingRecords, Snapshot},
+        setting_status::{
+            Error, RecordKey, RecordSet, RecordStatus, SettingRecords, Snapshot, TargetState,
+        },
         settings::WatchEvent,
-        spend_limits::{Computer, Sent},
+        spend_limits::{Computer, Difference, Sent},
     },
 };
 use tokio::task::AbortHandle;
@@ -25,8 +30,8 @@ use crate::{
     state::{App, WindowId},
 };
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 mod transport;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,18 +40,24 @@ pub(crate) enum Unit {
     OverallMonth,
     DefaultDay,
     DefaultMonth,
+    /// The time zone whose midnight starts the day.
+    DayStart,
 }
 
 impl Unit {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::OverallDay,
         Self::OverallMonth,
         Self::DefaultDay,
         Self::DefaultMonth,
+        Self::DayStart,
     ];
 
-    pub(super) fn of(scope: &Scope, span: Span) -> Self {
-        match (scope, span) {
+    pub(super) fn of(edit: &SharedEdit) -> Self {
+        let Some(limit) = edit.limit() else {
+            return Self::DayStart;
+        };
+        match (limit.scope(), limit.span()) {
             (Scope::Overall, Span::Day) => Self::OverallDay,
             (Scope::Overall, Span::Month) => Self::OverallMonth,
             (Scope::EveryAlfonso, Span::Day) => Self::DefaultDay,
@@ -55,30 +66,37 @@ impl Unit {
         }
     }
 
-    pub(crate) fn scope(self) -> Scope {
-        match self {
-            Self::OverallDay | Self::OverallMonth => Scope::Overall,
-            Self::DefaultDay | Self::DefaultMonth => Scope::EveryAlfonso,
-        }
-    }
-
-    pub(crate) fn span(self) -> Span {
-        match self {
-            Self::OverallDay | Self::DefaultDay => Span::Day,
-            Self::OverallMonth | Self::DefaultMonth => Span::Month,
-        }
+    /// The limit it is; none for the zone.
+    pub(crate) fn limit(self) -> Option<(Scope, Span)> {
+        Some(match self {
+            Self::OverallDay => (Scope::Overall, Span::Day),
+            Self::OverallMonth => (Scope::Overall, Span::Month),
+            Self::DefaultDay => (Scope::EveryAlfonso, Span::Day),
+            Self::DefaultMonth => (Scope::EveryAlfonso, Span::Month),
+            Self::DayStart => return None,
+        })
     }
 
     fn pointer(self) -> String {
-        draft::period_path(&self.scope(), self.span())
+        match self.limit() {
+            Some((scope, span)) => draft::period_path(&scope, span),
+            None => limits::TIME_ZONE.to_owned(),
+        }
     }
+}
+
+/// What a review saved for all computers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Saved {
+    Limit(Change),
+    Zone(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Published {
     pub(super) unit: Unit,
     pub(super) key: RecordKey,
-    pub(super) change: Change,
+    pub(super) value: Saved,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,7 +111,7 @@ enum Status {
     #[default]
     Unread,
     Failed,
-    Ready(Box<[Subject; 4]>),
+    Ready(Box<[Subject; 5]>),
 }
 
 impl Status {
@@ -173,6 +191,9 @@ struct Group {
 #[derive(Default)]
 pub(in crate::source::settings_reads) struct Reads {
     pages: HashSet<(WindowId, u64)>,
+    /// The page says of a computer that its day starts at another hour, so
+    /// what became of the shared zone there is followed, too.
+    zones_differ: bool,
     views: HashMap<WindowId, Viewing>,
     epoch: Option<u64>,
     machine: Option<String>,
@@ -276,6 +297,7 @@ impl Reads {
             .views
             .values()
             .map(|view| keys(&self.status, view.pin.as_ref()))
+            .chain(self.zones_differ.then(|| zone_keys(&self.status)))
             .filter(|keys| !keys.is_empty())
             .collect();
         self.groups.retain(|keys, _| wanted.contains(keys));
@@ -322,14 +344,17 @@ fn refresh(data: &mut Data) {
     });
 }
 
+/// The panes of `window` that show Budgets with the limits for all computers.
 fn panes(s: &App, window: WindowId) -> impl Iterator<Item = u64> + '_ {
+    budgets_panes(s, window).filter(move |pane| budget_shared::selected(s, window, *pane))
+}
+
+fn budgets_panes(s: &App, window: WindowId) -> impl Iterator<Item = u64> + '_ {
     s.shown_panes(window)
         .into_iter()
         .filter_map(move |(pane, component)| {
-            (component == crate::views::Component::Analytics
-                && budgets::shown_in(s, window)
-                && budget_shared::selected(s, window, pane))
-            .then_some(pane)
+            (component == crate::views::Component::Analytics && budgets::shown_in(s, window))
+                .then_some(pane)
         })
 }
 
@@ -391,6 +416,57 @@ fn usable(pin: Option<&Published>, unit: Unit, key: &RecordKey) -> bool {
     pin.is_none_or(|pin| key.id() != pin.key.id() || (unit == pin.unit && *key == pin.key))
 }
 
+/// The record of the zone that this computer took in for all computers.
+fn zone_keys(status: &Status) -> Keys {
+    accepted_key(status, Unit::DayStart)
+        .cloned()
+        .into_iter()
+        .collect()
+}
+
+/// Whether the last report names a computer whose day starts at another hour.
+fn zones_differ(s: &App) -> bool {
+    let Some(Ok(read)) = &s.data.spending.read else {
+        return false;
+    };
+    let Sent::Read(computers) = &read.status.fleet.computers else {
+        return false;
+    };
+    computers
+        .iter()
+        .flat_map(|computer| computer.differs.iter().flatten())
+        .any(|difference| matches!(difference, Difference::TimeZone(_)))
+}
+
+/// The computers whose settings hold a time zone of their own in place of the
+/// one that all share, by what each answered when the shared one reached it.
+/// Until then, and while nobody shares a zone, a computer isn't among them.
+pub(crate) fn own_zones(s: &App) -> BTreeSet<String> {
+    zone_targets(s, TargetState::AppliedOverridden)
+}
+
+/// Only the delivery record proves that a computer is still waiting for the
+/// shared time zone. Different reset times can also mean a local override.
+pub(crate) fn pending_zones(s: &App) -> BTreeSet<String> {
+    zone_targets(s, TargetState::Pending)
+}
+
+fn zone_targets(s: &App, state: TargetState) -> BTreeSet<String> {
+    let reads = &s.data.settings_reads.delivery;
+    let keys = zone_keys(&reads.status);
+    let snapshot = reads
+        .groups
+        .get(&keys)
+        .and_then(|group| group.snapshot.as_ref());
+    keys.first()
+        .and_then(|key| snapshot?.setting(key))
+        .into_iter()
+        .flat_map(|record| &record.targets)
+        .filter(|(_, target)| target.state == state)
+        .map(|(computer, _)| computer.clone())
+        .collect()
+}
+
 fn keys(status: &Status, pin: Option<&Published>) -> Keys {
     let mut keys = Keys::new();
     keys.extend(pin.map(|pin| pin.key.clone()));
@@ -412,11 +488,16 @@ fn keys(status: &Status, pin: Option<&Published>) -> Keys {
 pub(super) fn poll(s: &mut App) {
     let mut pages = HashSet::new();
     let mut views = HashMap::new();
+    let zones_differ = zones_differ(s);
     if s.model.source == Source::Live {
         for window in s.windows.ids() {
             let held = s.windows.get(window);
             if held.on_screen || held.gate.looks_only() {
-                pages.extend(panes(s, window).map(|pane| (window, pane)));
+                // Which computers share the limits stands under both, and so
+                // does the hour at which the day of one of them starts.
+                let shown = budgets_panes(s, window)
+                    .filter(|pane| zones_differ || budget_shared::selected(s, window, *pane));
+                pages.extend(shown.map(|pane| (window, pane)));
                 views.extend(viewing(s, window).map(|view| (window, view)));
             }
         }
@@ -445,6 +526,7 @@ pub(super) fn poll(s: &mut App) {
             || views
                 .iter()
                 .any(|(window, view)| reads.views.get(window) != Some(view));
+        reads.zones_differ = zones_differ && !pages.is_empty();
         reads.pages = pages;
         reads.views = views;
         let (Some(live), Some(route)) = (live, route) else {
@@ -469,7 +551,7 @@ pub(super) fn poll(s: &mut App) {
 pub(crate) struct Section<'a> {
     pub(crate) unit: Unit,
     pub(crate) key: Option<&'a RecordKey>,
-    pub(crate) change: Option<Change>,
+    pub(crate) value: Option<&'a Saved>,
     pub(crate) accepted: bool,
     pub(crate) newer: bool,
     pub(crate) status: Option<&'a RecordStatus>,
@@ -489,10 +571,10 @@ fn sections<'a>(reads: &'a Reads, pin: Option<&'a Published>) -> Vec<Section<'a>
         .groups
         .get(&keys)
         .and_then(|group| group.snapshot.as_ref());
-    let make = |unit, key: Option<&'a RecordKey>, accepted, newer, change| Section {
+    let make = |unit, key: Option<&'a RecordKey>, accepted, newer, value| Section {
         unit,
         key,
-        change,
+        value,
         accepted,
         newer,
         status: key.and_then(|key| snapshot?.setting(key)),
@@ -512,7 +594,7 @@ fn sections<'a>(reads: &'a Reads, pin: Option<&'a Published>) -> Vec<Section<'a>
             Some(&pin.key),
             accepted,
             newer,
-            Some(pin.change),
+            Some(&pin.value),
         ));
     }
     for (unit, subject) in reads.status.subjects() {
@@ -597,6 +679,7 @@ fn proven(
     key: &RecordKey,
     cents: u64,
 ) -> bool {
-    pin.is_some_and(|pin| pin.unit == unit && pin.key == *key && pin.change == Change::Set(cents))
-        && accepted_key(status, unit) == Some(key)
+    pin.is_some_and(|pin| {
+        pin.unit == unit && pin.key == *key && pin.value == Saved::Limit(Change::Set(cents))
+    }) && accepted_key(status, unit) == Some(key)
 }

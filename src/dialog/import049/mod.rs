@@ -14,16 +14,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use alfonso_core::panes::import049::chats::{self, Group, GroupKey, Picks, Place};
 use alfonso_core::panes::import049::launch::{Launch, Refusal, Served};
-use alfonso_core::panes::import049::memories;
 use alfonso_core::panes::import049::no_model as no_model_rules;
 use alfonso_core::panes::import049::places::{Choices, Places};
 use alfonso_core::panes::import049::programs::{Installs, Missing};
 use alfonso_core::panes::import049::run::{self as rows, Button};
 use alfonso_core::panes::import049::setup::{self, Listing, Setup, Workspace};
 use alfonso_core::panes::import049::{self as rules, ChatRef, Known, Stage};
+use alfonso_core::panes::import049::{found, memories};
 use alfonso_core::panes::model_dialog::Offers;
 use alfonso_core::wire::head_model::Selection;
-use alfonso_core::wire::import_run::NewAvatar;
+use alfonso_core::wire::import_run::{NewAvatar, RetryFailure};
 use alfonso_core::wire::mc_import::Scan;
 use alfonso_core::wire::outbox;
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
@@ -43,8 +43,8 @@ mod numbered;
 pub(crate) mod places;
 pub(crate) mod programs;
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 pub(super) use draw::draw;
 
@@ -158,7 +158,7 @@ pub struct Opened {
     pub(super) retags: HashMap<String, TextEdit>,
     /// The rows whose Try again is on its way, and why one was refused.
     pub(super) retrying: BTreeSet<String>,
-    pub(super) retry_failed: BTreeMap<String, String>,
+    pub(super) retry_failed: BTreeMap<String, RetryNotice>,
     /// What the person said of the folders that can't be projects as they
     /// stand, and where the chats went when they left the chats' page: what is
     /// read later doesn't move a project whose page they are on.
@@ -178,6 +178,9 @@ pub struct Opened {
     /// projects set up went along with last ([`numbered`]).
     numbered: u64,
     art: art::Art,
+    /// The room under the program on each card that a missing model's line
+    /// took.
+    pub(super) rooms: crate::dialog::empty_models::Rooms<ChatRef>,
     /// The creature picker open under an Alfonso's card on a project's
     /// page, with the chat that Alfonso continues.
     pub(super) choosing: Option<(ChatRef, Box<crate::dialog::avatar_picker::Choosing>)>,
@@ -186,6 +189,11 @@ pub struct Opened {
     key: fn() -> String,
     /// Draws each new Alfonso's avatar; a test draws the same ones.
     avatar: fn() -> Option<NewAvatar>,
+}
+
+pub(super) struct RetryNotice {
+    words: &'static str,
+    cannot_ask: bool,
 }
 
 fn new_avatar() -> Option<NewAvatar> {
@@ -224,6 +232,7 @@ impl Opened {
             row_at: None,
             numbered: 0,
             art: art::Art::default(),
+            rooms: Default::default(),
             choosing: None,
             key: outbox::new_id,
             avatar: new_avatar,
@@ -352,7 +361,7 @@ pub(super) fn model_choice<'a>(
                 choose_model::List::Read(Offers::Listed(list))
             }),
         },
-        model: setup::model(models, alfonso),
+        model: setup::model_for_picker(models, alfonso),
     })
 }
 
@@ -947,10 +956,23 @@ fn reviewed(s: &App, opened: &Opened) -> Option<Launch> {
     )
 }
 
+/// A routing reply can change a recommendation while the review is open.
+/// The button only acts on the model choices shown when it was drawn.
+fn review_models(s: &App, opened: &Opened) -> Vec<(ChatRef, Option<Selection>)> {
+    let models = &s.data.import049.models;
+    opened
+        .setup
+        .projects
+        .iter()
+        .flat_map(|project| &project.alfonsos)
+        .map(|one| (one.chat.clone(), setup::model(models, one)))
+        .collect()
+}
+
 /// The one press on Import: the gate lets it through once for everything
 /// the review shows now, and for installing the programs its first lines
 /// name.
-pub(super) fn import(s: &mut App, tx: &mut Tx) {
+fn import(s: &mut App, tx: &mut Tx, shown_models: &[(ChatRef, Option<Selection>)]) {
     let which = s.windows.id_of(tx.window_key());
     let Some(opened) = opened(s, which) else {
         return;
@@ -958,6 +980,7 @@ pub(super) fn import(s: &mut App, tx: &mut Tx) {
     if opened.stage != Stage::Review
         || opened.launching.as_ref().is_some_and(|one| one.sending)
         || programs::off_words(s, opened).is_some()
+        || review_models(s, opened).as_slice() != shown_models
         || opened
             .setup
             .projects
@@ -1020,7 +1043,7 @@ pub(super) fn retry(s: &mut App, row: &str, tx: &mut Tx) {
     let Some(import) = opened.run.clone() else {
         return;
     };
-    if opened.retrying.contains(row) {
+    if opened.retrying.contains(row) || s.data.import049.checking(&import, row) {
         return;
     }
     let Some(line) = s
@@ -1038,9 +1061,13 @@ pub(super) fn retry(s: &mut App, row: &str, tx: &mut Tx) {
     };
     if !source::can_call(s) {
         let opened = opened_mut(s, which).expect("the sheet that retried");
-        opened
-            .retry_failed
-            .insert(row.to_owned(), rules::NOT_CONNECTED.into());
+        opened.retry_failed.insert(
+            row.to_owned(),
+            RetryNotice {
+                words: rules::NOT_CONNECTED,
+                cannot_ask: false,
+            },
+        );
         tx.instant();
         return;
     }
@@ -1050,7 +1077,7 @@ pub(super) fn retry(s: &mut App, row: &str, tx: &mut Tx) {
     let opened = opened_mut(s, which).expect("the sheet that retried");
     opened.retrying.insert(row.to_owned());
     opened.retry_failed.remove(row);
-    source::retry(s, request, row.to_owned());
+    source::retry(s, request, import, row.to_owned());
     tx.instant();
 }
 
@@ -1352,9 +1379,21 @@ fn take_answers(s: &mut App, which: WindowId) -> bool {
             Answer::Retried(row, result) if sheet.retrying.contains(&row) => {
                 sheet.retrying.remove(&row);
                 if let Err(failure) = result {
-                    sheet
-                        .retry_failed
-                        .insert(row.clone(), rows::retry_words(&failure).into());
+                    let stopped = matches!(
+                        failure,
+                        RetryFailure::Refused {
+                            cannot_ask: true,
+                            ..
+                        }
+                    );
+                    cannot_ask |= stopped;
+                    sheet.retry_failed.insert(
+                        row.clone(),
+                        RetryNotice {
+                            words: rows::retry_words(&failure),
+                            cannot_ask: stopped,
+                        },
+                    );
                 } else {
                     sheet.renames.remove(&row);
                     sheet.retags.remove(&row);
@@ -1376,6 +1415,39 @@ fn take_answers(s: &mut App, which: WindowId) -> bool {
     changed
 }
 
+pub(crate) fn drop_cannot_ask(opened: &mut Opened) -> bool {
+    let install_stopped = opened
+        .preparing
+        .as_ref()
+        .is_some_and(|preparing| preparing.installs.cannot_ask_step().is_some());
+    if install_stopped {
+        // The old press already stopped. Return to the review rather than
+        // letting the unfinished installation or import run on that press.
+        opened.preparing = None;
+        opened.stage = Stage::Review;
+        opened.returns_to = Some(IMPORT.into());
+    }
+    let retries = opened.retry_failed.len();
+    opened.retry_failed.retain(|_, notice| !notice.cannot_ask);
+    let changed = install_stopped || retries != opened.retry_failed.len();
+    let Some(launching) = opened.launching.as_mut() else {
+        return changed;
+    };
+    if !launching
+        .failure
+        .as_ref()
+        .is_some_and(|refusal| refusal.cannot_ask)
+    {
+        return changed;
+    }
+    // Keep the launch: it records the project changes that already went through.
+    launching.failure = launching
+        .failure
+        .take()
+        .and_then(Refusal::after_operator_setup);
+    true
+}
+
 /// What every window wants read for the sheet.
 fn wanted(s: &App) -> source::Wanted {
     use crate::views::Component;
@@ -1392,10 +1464,25 @@ fn wanted(s: &App) -> source::Wanted {
         if opened.stage == Stage::Import {
             wanted.follow = wanted.follow.take().or_else(|| opened.run.clone());
         }
+        if opened.stage == Stage::Found {
+            add_lists(&mut wanted.models, found_model_harnesses(s, opened));
+        }
         add_lists(&mut wanted.models, setup::models_needed(&opened.setup));
         add_lists(&mut wanted.unmet, unmet(s, opened));
     }
     wanted
+}
+
+/// The first page may make a claim about sign-ins only on a routing version
+/// that can answer definitively, and only about the programs that can import.
+fn found_model_harnesses(s: &App, opened: &Opened) -> Vec<&'static str> {
+    let routing = programs::stands(s, opened).routing;
+    if alfonso_core::wire::head_model::EmptyReason::definite_no_login_fits(routing)
+        && let Some(Ok(scan)) = s.data.import049.fresh_scan()
+    {
+        return found::model_harnesses(scan, &programs::kept_out(s, opened));
+    }
+    Vec::new()
 }
 
 /// Adds `harnesses` to `lists`, each once, with the runner that routing lists
@@ -1437,6 +1524,13 @@ pub(crate) fn models_due(s: &App) -> Option<std::time::Duration> {
         }
     }
     source::unmet_due(s, &lists)
+}
+
+/// How long until the sheet has something to read again: such a list, or the
+/// import after a Try again whose answer got lost.
+pub(crate) fn reads_due(s: &App) -> Option<std::time::Duration> {
+    let check = source::check_due(s, || wanted(s).follow);
+    models_due(s).into_iter().chain(check).min()
 }
 
 /// The project list may catch up after the registry writes succeeded but

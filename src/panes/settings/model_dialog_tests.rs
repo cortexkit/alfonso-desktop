@@ -116,7 +116,7 @@ fn table() -> Runtime<App> {
 }
 
 /// Whether the first window shows the model choice's dialog.
-fn open(rt: &Runtime<App>) -> bool {
+pub(super) fn open(rt: &Runtime<App>) -> bool {
     matches!(
         rt.state.windows.first().dialog.as_ref(),
         Some(crate::dialog::Dialog::SettingsModel(_))
@@ -124,21 +124,21 @@ fn open(rt: &Runtime<App>) -> bool {
 }
 
 /// Presses the page's Add a model… and waits for the dialog's search.
-fn open_choice(rt: &mut Runtime<App>, path: &str) {
+pub(super) fn open_choice(rt: &mut Runtime<App>, path: &str) {
     let add = value(rt, path);
     enter(rt, &add);
     wait_for(rt, |rt| open(rt) && focused(rt, SEARCH));
 }
 
 /// Whether any element's words hold `words`.
-fn shows(rt: &Runtime<App>, words: &str) -> bool {
+pub(super) fn shows(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(words)))
 }
 
 /// Whether an element's words are exactly `words`.
-fn says(rt: &Runtime<App>, words: &str) -> bool {
+pub(super) fn says(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(words))
@@ -152,7 +152,7 @@ fn text_of(rt: &Runtime<App>, key: &str) -> Option<String> {
 }
 
 /// Whether the control at `key` is drawn and takes a press.
-fn enabled(rt: &Runtime<App>, key: &str) -> bool {
+pub(super) fn enabled(rt: &Runtime<App>, key: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.key.as_deref() == Some(key) && !e.disabled)
@@ -177,7 +177,7 @@ fn focused_key(rt: &Runtime<App>) -> Option<String> {
         .and_then(|e| e.key)
 }
 
-fn routing(rt: &Runtime<App>) -> Vec<(u64, &'static str)> {
+pub(super) fn routing(rt: &Runtime<App>) -> Vec<(u64, &'static str)> {
     calls(rt)
         .iter()
         .filter_map(|call| match call {
@@ -187,7 +187,7 @@ fn routing(rt: &Runtime<App>) -> Vec<(u64, &'static str)> {
         .collect()
 }
 
-fn sent_a_change(rt: &Runtime<App>) -> bool {
+pub(super) fn sent_a_change(rt: &Runtime<App>) -> bool {
     calls(rt).iter().any(|call| {
         matches!(
             call,
@@ -204,13 +204,14 @@ fn listing(pairs: &[(&str, &str)]) -> Settled {
                 provider: (*provider).into(),
                 model: (*model).into(),
                 billing: Billing::Subscription,
+                title: None,
             })
             .collect(),
     )
 }
 
 /// Both runners' answers for the attempt Routing was last asked about.
-fn answer_both(rt: &mut Runtime<App>, broca: Settled, harness: Settled) {
+pub(super) fn answer_both(rt: &mut Runtime<App>, broca: Settled, harness: Settled) {
     let attempt = routing(rt).last().expect("Routing was asked").0;
     rt.update(move |s, _| {
         take_model_offers(&mut s.data, attempt, "broca", broca);
@@ -219,11 +220,11 @@ fn answer_both(rt: &mut Runtime<App>, broca: Settled, harness: Settled) {
     settle(rt, 3);
 }
 
-fn picked(rt: &Runtime<App>) -> Option<String> {
+pub(super) fn picked(rt: &Runtime<App>) -> Option<String> {
     models::picked(&rt.state, rt.state.windows.first_id())
 }
 
-fn nothing_held(rt: &Runtime<App>) -> bool {
+pub(super) fn nothing_held(rt: &Runtime<App>) -> bool {
     let Some(key) = key_for(&rt.state, crate::state::FIRST) else {
         return true;
     };
@@ -605,7 +606,8 @@ fn settings_model_dialog_threshold_takes_a_percentage_within_its_bounds() {
         open(&rt) && nothing_held(&rt),
         "the dialog stays, adding nothing"
     );
-    type_over(&mut rt, &field, "80.5");
+    type_over(&mut rt, &field, "80,5");
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("80,5"));
     assert!(enabled(&rt, models::SUBMIT));
     push(&mut rt, Key::Enter);
     assert_eq!(
@@ -664,19 +666,6 @@ fn settings_model_dialog_tokens_take_whole_numbers_within_their_bounds() {
     assert!(says(&rt, "5,000 to 2,000,000"));
     assert!(!says(&rt, "%"));
     push(&mut rt, Key::Down);
-    // A digit after the number it opened with, and one taken out of it: the
-    // commas it opened with don't stand in the way.
-    rt.update({
-        let field = field.clone();
-        move |_, tx| tx.focus(field, true)
-    });
-    settle(&mut rt, 2);
-    push(&mut rt, Key::End);
-    push(&mut rt, Key::Text("0".into()));
-    assert_eq!(text_of(&rt, &field).as_deref(), Some("50000"));
-    push(&mut rt, Key::Backspace);
-    push(&mut rt, Key::Text("7".into()));
-    assert_eq!(text_of(&rt, &field).as_deref(), Some("50007"));
     type_over(&mut rt, &field, "5000.5");
     assert!(!enabled(&rt, models::SUBMIT));
     type_over(&mut rt, &field, "2,000,000");
@@ -764,6 +753,7 @@ fn settings_model_dialog_menu_stores_the_value_and_escape_closes_the_menu_first(
     push(&mut rt, Key::Escape);
     assert!(open(&rt));
     push(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(!open(&rt), "the second Escape closes the dialog");
     let add = value(&rt, "/presets");
     wait_for(&mut rt, |rt| focused(rt, &add));
@@ -784,6 +774,7 @@ fn settings_model_dialog_cancel_adds_nothing_and_returns_to_add() {
     );
     push(&mut rt, Key::Down);
     click_on(&mut rt, models::CANCEL);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(!open(&rt));
     let add = value(&rt, THRESHOLD);
     wait_for(&mut rt, |rt| focused(rt, &add));

@@ -1,7 +1,7 @@
 //! The GitHub connection's row, alongside the vault's individual keys.
 
 use alfonso_core::sign_ins::{
-    connect_github::{Action, Dot, NAME, Row},
+    connect_github::{Action, Dot, INSTALLATIONS, NAME, Row, STILL_SENT, UNINSTALL},
     search::finds_service,
 };
 use rune::{Cursor, El, Key, Mods, Tx, col, el, row, text};
@@ -82,6 +82,36 @@ fn button(s: &App, pane: u64, action: Action, opened: bool) -> El {
         },
     )
     .key(key)
+}
+
+/// What GitHub goes on doing after a disconnect, with the link to the page
+/// where the person ends that.
+fn still_sent(s: &App, pane: u64) -> El {
+    row()
+        .min_w(0.)
+        .flex_wrap()
+        .center_y()
+        .gap(S8)
+        .child(
+            text(STILL_SENT)
+                .font(BODY)
+                .color(s.palette.ink)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+        .child(
+            super::key_form::page_link(
+                s,
+                format!("sign-ins-{pane}-github-uninstall"),
+                UNINSTALL,
+                format!("{UNINSTALL}, opens in the browser"),
+                INSTALLATIONS.into(),
+                |_| true,
+            )
+            // Where it goes to a line of its own it starts under the words.
+            .px(0.),
+        )
 }
 
 pub(super) fn draw(s: &InWindow, pane: u64, last: bool, narrow: bool) -> El {
@@ -189,6 +219,7 @@ pub(super) fn draw(s: &InWindow, pane: u64, last: bool, narrow: bool) -> El {
                     body.quiet
                         .map(|words| text(words).font(QUESTION).color(p.ink_3).wrap_anywhere()),
                 )
+                .children(body.uninstall.then(|| still_sent(s, pane)))
                 .child(
                     row().min_w(0.).gap(S6).flex_wrap().children(
                         body.buttons

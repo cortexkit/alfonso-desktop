@@ -267,7 +267,13 @@ fn the_recorded_rows_of_an_email_permission_are_those_of_the_page() {
             InventoryRead::Unchanged(_) => panic!("a list"),
         }
     };
-    let page = rows(exchange("permissions-list")["reply"]["result"]["grants"].clone());
+    let tools = rows(exchange("permissions-list")["reply"]["result"]["grants"].clone());
+    assert_eq!(tools.len(), 1);
+    assert_eq!(
+        tools[0].scope,
+        "Cedar may use “Save note” in Mail without asking"
+    );
+    let page = rows(exchange("email-permissions-list")["reply"]["result"]["grants"].clone());
     assert_eq!(page.len(), 3);
     for name in ["add-email", "add-email-again"] {
         let added = rows(exchange(name)["reply"]["rules"].clone());

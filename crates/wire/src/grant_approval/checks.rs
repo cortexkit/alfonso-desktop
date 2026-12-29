@@ -46,6 +46,10 @@ pub(super) struct Picked {
 }
 
 impl OpenFacts {
+    pub(super) fn pick(&self) -> Option<&str> {
+        self.picked.as_ref().map(|one| one.grant_id.as_str())
+    }
+
     /// Whether `now` is the same request of the same computer, whichever
     /// connection it was read over and however often it was read since.
     pub(super) fn same_filing(&self, now: &Self) -> bool {
@@ -221,6 +225,18 @@ impl<Z: TimeZone> Current<'_, Z> {
             (PendingGrant::Offered(choices), Some(pick)) => {
                 let record = choices.record(pick)?;
                 let review = record.signable();
+                if review.hour_id().is_some() {
+                    let at = self.approvals.grant_issued_at(
+                        &route,
+                        id,
+                        number,
+                        self.routes,
+                        self.registration,
+                    )?;
+                    if at < review.issued_at_ms() || at >= card.grant_deadline_ms()? {
+                        return None;
+                    }
+                }
                 if there >= review.deliver_until_ms() || !review.in_answer_scope() {
                     return None;
                 }
@@ -274,11 +290,7 @@ impl<Z: TimeZone> Current<'_, Z> {
 
     /// The facts of `opening`'s card now, for the record picked there.
     fn facts_again(&self, opening: &OpenFacts) -> Option<(OpenFacts, PendingGrant<'_>)> {
-        let picked = opening.picked.as_ref();
-        self.open_facts(
-            &opening.key.id,
-            picked.map(|picked| picked.grant_id.as_str()),
-        )
+        self.open_facts(&opening.key.id, opening.pick())
     }
 
     pub(super) fn choice_facts(
@@ -306,6 +318,23 @@ impl<Z: TimeZone> Current<'_, Z> {
     /// When an envelope for the vault that filed card `id` is issued now.
     pub(super) fn vault_issued_at(&self, id: &str) -> i64 {
         self.approvals.clock_of(id).vault_issued_at(self.now_ms)
+    }
+
+    pub(super) fn hour_start(&self, opening: &OpenFacts) -> Option<i64> {
+        let route = match opening.route.generation() {
+            RouteGeneration::Here(_) => self.routes.here()?,
+            RouteGeneration::Paired(_) => self.routes.paired(&opening.key.computer)?,
+        };
+        if route.identity() != opening.route {
+            return None;
+        }
+        self.approvals.grant_issued_at(
+            &route,
+            &opening.key.id,
+            opening.number,
+            self.routes,
+            self.registration,
+        )
     }
 
     pub(super) fn signs_list(&self, opening: &OpenFacts) -> bool {

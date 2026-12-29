@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use alfonso_core::live::{board_change, details_change};
+use alfonso_core::live::{board_change, details_change, work_change};
 use alfonso_core::wire::{
     board,
     details::{self, List},
@@ -210,6 +210,13 @@ pub(crate) fn poll_pages(
                     .unwrap_or_else(|error| Err((format!("The read stopped: {error}"), false)));
                 out.change(move |data| {
                     if guard.current(data) {
+                        if let Ok((read, _)) = &result {
+                            note_parking_revisions(
+                                data,
+                                guard.conn.paired_fingerprint(),
+                                &read.closed_asks,
+                            );
+                        }
                         page.apply(data, result);
                     }
                 });
@@ -228,7 +235,7 @@ pub(super) enum Read {
 
 /// A pane may redraw without anything changing in Prefrontal. Decide which
 /// reads are due without touching the state that tracks them.
-pub(super) fn due(data: &Data, shown: &HashSet<String>) -> Vec<Read> {
+pub(super) fn due(data: &Data, shown: &HashSet<String>, now: Instant) -> Vec<Read> {
     let mut reads = Vec::new();
     for agent in shown {
         let row = data.residences.rows.get(agent);
@@ -244,7 +251,8 @@ pub(super) fn due(data: &Data, shown: &HashSet<String>) -> Vec<Read> {
             continue;
         }
         let change = details_change(row);
-        if data.details.wants(agent, change) {
+        if data.details.wants(agent, change) && data.details.may_read(agent, work_change(row), now)
+        {
             reads.push(Read::Details {
                 agent: agent.clone(),
                 change,
@@ -261,13 +269,17 @@ pub(super) fn named_due(
     data: &Data,
     shown: &HashSet<String>,
     named: &HashSet<String>,
+    now: Instant,
 ) -> Vec<Read> {
     named
         .iter()
         .filter(|agent| !shown.contains(*agent) && data.chat_of(agent).is_some())
         .filter_map(|agent| {
-            let change = details_change(data.residences.rows.get(agent));
-            data.details.wants(agent, change).then(|| Read::Details {
+            let row = data.residences.rows.get(agent);
+            let change = details_change(row);
+            let due = data.details.wants(agent, change)
+                && data.details.may_read(agent, work_change(row), now);
+            due.then(|| Read::Details {
                 agent: agent.clone(),
                 change,
             })
@@ -300,8 +312,9 @@ impl Live {
         if self.here_conn().is_none() {
             return;
         }
-        let mut reads = due(data, shown);
-        reads.extend(named_due(data, shown, named));
+        let now = Instant::now();
+        let mut reads = due(data, shown, now);
+        reads.extend(named_due(data, shown, named, now));
         for read in reads {
             match read {
                 Read::Board { agent, change } => self.read_board(data, agent, change),
@@ -353,9 +366,14 @@ impl Live {
         let Some(reached) = self.reach(data, &agent) else {
             return;
         };
-        let Some((id, params)) = ShownBy::quiet(&mut data.details).ask(&agent, change) else {
+        let work = work_change(data.residences.rows.get(&agent));
+        let details = ShownBy::quiet(&mut data.details);
+        let Some((id, params)) = details.ask(&agent, change) else {
             return;
         };
+        details.read_at(&agent, work, Instant::now());
+        // Activity that comes until then is read by the poll this wakes.
+        self.wake_in(details::ACTIVITY_EVERY);
         let out = self.out.clone();
         let guard = reached.clone();
         let task = self
@@ -371,6 +389,13 @@ impl Live {
             let (key, first) = (agent.clone(), guard.clone());
             out.change(move |data| {
                 if first.current(data) {
+                    if let Ok((read, _)) = &result {
+                        note_parking_revisions(
+                            data,
+                            first.conn.paired_fingerprint(),
+                            &read.closed_asks,
+                        );
+                    }
                     let _ = retry.send(data.finish_details(key, id, result));
                 }
             });
@@ -384,5 +409,26 @@ impl Live {
             }
         });
         self.close_with(data, &reached, read);
+    }
+
+    /// A model write that did not answer is checked on its original route,
+    /// by reading the saved selection rather than sending the write again.
+    pub(super) fn read_details_again(&self, data: &mut Data, agent: &str) {
+        let change = details_change(data.residences.rows.get(agent));
+        ShownBy::quiet(&mut data.details).forget(agent);
+        self.read_details(data, agent.to_owned(), change);
+    }
+}
+
+fn note_parking_revisions(
+    data: &mut Data,
+    computer: Option<&str>,
+    rows: &[alfonso_core::model::ClosedAsk],
+) {
+    if rows
+        .iter()
+        .any(|row| row.reopenable.is_some() || row.reopen_blocked.is_some())
+    {
+        crate::shown::Shown::apply(&mut data.asks, |asks| asks.note_parking_revisions(computer));
     }
 }

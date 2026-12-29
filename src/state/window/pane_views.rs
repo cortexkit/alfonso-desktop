@@ -12,7 +12,7 @@
 
 use crate::magic_context::notes;
 use crate::panes::{
-    analytics, artifacts, asks, backup, board, breakdown, cache, catalog, computers, context_map,
+    analytics, artifacts, asks, board, breakdown, cache, catalog, computers, context_map,
     detail_end, device_approvals, fleet, flow_details, flows, needs, permissions, projects, quotas,
     reader, room_list, room_members, room_posts, settings, shells, stats, status_page, step_log,
     work,
@@ -24,7 +24,6 @@ pub struct PaneViews {
     pub(crate) analytics: Shown<analytics::Views>,
     pub(crate) artifacts: Shown<artifacts::Views>,
     pub(crate) asks: Shown<asks::State>,
-    pub(crate) backup: Shown<backup::State>,
     pub(crate) board: Shown<board::State>,
     pub(crate) breakdown: Shown<breakdown::State>,
     /// Budgets in Analytics: the computers whose Details are open.
@@ -70,7 +69,6 @@ impl PaneViews {
             analytics,
             artifacts,
             asks,
-            backup,
             board,
             breakdown,
             budgets,

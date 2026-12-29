@@ -71,7 +71,10 @@ pub fn reason_caption(head: &str) -> String {
 }
 
 pub fn retire_warning(name: &str) -> String {
-    format!("Retiring is permanent. {name} can\u{2019}t start new chats, and its name is freed.")
+    format!(
+        "Retiring is permanent. {name}\u{2019}s chat is closed and can\u{2019}t be opened again, and \
+         its name is freed."
+    )
 }
 
 pub fn hire_words(name: &str) -> String {

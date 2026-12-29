@@ -25,13 +25,15 @@ use crate::wire::projects::catalog_uses::UserKind;
 use crate::wire::projects::review::{DiffChange, Need, PackageRef, Pick, ReviewUse};
 
 mod plugin_view;
+pub mod update;
 
 use plugin_view::plugin;
 pub use plugin_view::{
     ACCESS_CHANGES, ACTION_CHANGES, FONSO_ACCESS, FONSOS_KEEP_ACCESS, FONSOS_LOSE_ACCESS,
     FONSOS_NEED_ACCESS, Group, GroupRow, NEW_CONNECTION, NEW_SIGN_IN, NO_CONNECTION,
     REMOVED_CONNECTION, REMOVED_SIGN_IN, REQUESTED_ACCESS, RowChange, SERVICE_CONNECTION, SIGN_IN,
-    SIGN_IN_AFTER, SIGN_IN_BEFORE, still_to_allow,
+    SIGN_IN_AFTER, SIGN_IN_BEFORE, has_asking_actions, note_open_approvals, still_to_allow,
+    supports_open_approvals,
 };
 
 /// The words for a package the change adds.
@@ -141,7 +143,11 @@ pub fn meta_versions(version: &str, from: Option<&str>) -> String {
 /// persona", or "from this parent" when the persona it builds on brings
 /// them.
 pub fn flows_from(count: usize, parent: bool) -> String {
-    let flows = if count == 1 { "flow" } else { "flows" };
+    let flows = if count == 1 {
+        "automation"
+    } else {
+        "automations"
+    };
     let from = if parent { "parent" } else { "persona" };
     format!("{count} {flows} from this {from}")
 }
@@ -318,8 +324,8 @@ pub struct PluginView<'a> {
     /// Whether the card shows its own title: not when the review's heading
     /// already says the same over the reviewed plugin's only card.
     pub show_title: bool,
-    /// Whether the card names its package's publisher: not for the
-    /// reviewed package, whose publisher the review's heading names.
+    /// Whether the card names its package's publisher, when the review
+    /// doesn't already name that publisher for the package being installed.
     pub show_publisher: bool,
 }
 
@@ -334,6 +340,8 @@ pub enum Block<'a> {
     Package(PackageRow),
     Caption(String),
     Flow(FlowView<'a>),
+    /// The same read-only tool warning applies to every plugin below it.
+    SharedPluginWarning(String),
     Plugin(PluginView<'a>),
     /// A module's plain report, as it wrote it.
     Report(&'a str),
@@ -398,6 +406,7 @@ pub fn blocks<'a>(reviewed: &'a Reviewed, operation: Operation, noun: Noun) -> V
         release_title(reviewed),
         noun,
         quiet,
+        noun == Noun::Skill && operation == Operation::Add,
         &mut blocks,
     );
     // Every pair of archives the update claims can be compared, from the
@@ -789,6 +798,19 @@ fn packages(assessment: &Assessment, root: &str, noun: Noun, blocks: &mut Vec<Bl
     }
 }
 
+/// The service names the tools in its warning. Only move an exact match
+/// across all cards: a different tool list must stay beside its own plugin.
+fn shared_read_warning(assessment: &Assessment) -> Option<&str> {
+    let mut plugins = assessment.plugins();
+    let first = plugins.next()?;
+    let second = plugins.next()?;
+    let warning = first.warnings.iter().find(|line| {
+        line.starts_with("Some tools are treated as read-only, so they run without asking you: ")
+    })?;
+    (second.warnings.contains(warning) && plugins.all(|card| card.warnings.contains(warning)))
+        .then_some(warning.as_str())
+}
+
 /// Each module's part, beside its packages. `quiet` is for a review of one
 /// plugin whose own warning already says its access couldn't be checked;
 /// `title` is the release's own title, which the review's heading shows.
@@ -798,8 +820,14 @@ fn parts<'a>(
     title: Option<&str>,
     noun: Noun,
     quiet: bool,
+    skill_install: bool,
     blocks: &mut Vec<Block<'a>>,
 ) {
+    let root_origin = assessment.line(root).map(|line| &line.origin);
+    let shared_warning = skill_install
+        .then(|| shared_read_warning(assessment))
+        .flatten();
+    let mut above_first = shared_warning;
     let comparable = |name: &str| {
         assessment
             .comparable
@@ -854,8 +882,14 @@ fn parts<'a>(
                     {
                         view.fonso_access = None;
                     }
-                    // The heading names the reviewed package's publisher.
-                    view.show_publisher = card.package != root;
+                    // The review already names the skill's publisher. A
+                    // dependency that differs, or has no checked origin, keeps its own line.
+                    let same_publisher = skill_install
+                        && card
+                            .origin
+                            .as_ref()
+                            .is_some_and(|origin| Some(origin) == root_origin);
+                    view.show_publisher = card.package != root && !same_publisher;
                     if view.caption.is_none() && !captioned {
                         // The review's only card is the reviewed plugin's,
                         // which the heading names: the module's caption
@@ -869,6 +903,14 @@ fn parts<'a>(
                             blocks.push(Block::Caption(label.clone()));
                         }
                         captioned = true;
+                    }
+                    if let Some(warning) = shared_warning {
+                        view.warnings.retain(|line| line != warning);
+                    }
+                    if let Some(warning) = above_first.take() {
+                        blocks.push(Block::SharedPluginWarning(format!(
+                            "In every plugin below: {warning}"
+                        )));
                     }
                     blocks.push(Block::Plugin(view));
                 }

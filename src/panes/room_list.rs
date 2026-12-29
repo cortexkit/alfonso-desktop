@@ -7,10 +7,7 @@ use std::collections::HashSet;
 
 use alfonso_core::panes::room::shared;
 use alfonso_core::panes::rooms::{self as rules, Card, List, ListKey, UnreadMark};
-use rune::{
-    Color, Cursor, El, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx, col, el, row,
-    text,
-};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use super::{Drawn, GUTTER, HEAD, LINE_HEIGHT, STRIP_GAP, note, notice, room};
 use crate::icons;
@@ -129,7 +126,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         };
         content = content.child(draw_card(pane, card, p, status));
     }
-    let key = format!("rooms-{pane}");
+    let key = viewport_key(pane);
     if let Some(words) = empty.filter(|_| !creating) {
         // In the scrolling viewport, inside the list's gutters and its
         // padding at the end.
@@ -245,20 +242,26 @@ pub(super) fn strip(title: &str, summary: El, p: &Palette) -> Drawn {
     }
 }
 
+fn viewport_key(pane: u64) -> String {
+    format!("rooms-{pane}")
+}
+
+fn card_key(pane: u64, room: &str) -> String {
+    format!("room-card-{pane}-{room}")
+}
+
 pub(super) fn scroll(key: String, height: f32) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .min_w(0.)
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(
-            ScrollFade::strength(FADE.min((height - HEAD).max(0.) / 2.))
-                .linear()
-                .full_at(0.5),
-        )
+    crate::ui::scroll_fade(
+        col()
+            .key(key)
+            .w_full()
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        FADE.min((height - HEAD).max(0.) / 2.),
+    )
 }
 
 fn card(pane: u64, card: Card, p: &Palette) -> El {
@@ -267,6 +270,12 @@ fn card(pane: u64, card: Card, p: &Palette) -> El {
 
 fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
     let (wash, accent) = p.room_tint(rules::hue(&card.id));
+    let not_syncing = card.detail == shared::NOT_SYNCING;
+    let label = if not_syncing {
+        format!("{}: {}", card.title, shared::NOT_SYNCING)
+    } else {
+        card.title.clone()
+    };
     let border = if card.selected { p.picked_rule } else { p.rule };
     let badge_border = p.room_badge_rule(accent.color());
     let badge = row()
@@ -287,7 +296,7 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
         badge
     };
     let view = row()
-        .key(format!("room-card-{pane}-{}", card.id))
+        .key(card_key(pane, &card.id))
         .w_full()
         .min_w(0.)
         .center_y()
@@ -299,7 +308,7 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
         .border(1., border)
         .border_layout()
         .role("button")
-        .label(card.title.clone())
+        .label(label)
         .focus_selected(card.selected)
         .focusable(false)
         .cursor(Cursor::Pointer)
@@ -329,14 +338,28 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
                         .gap(S8)
                         .center_y()
                         .child(
-                            words(card.detail, DETAIL, REGULAR, p.ink_3)
-                                .grow(1.)
-                                .min_w(0.)
-                                .truncate(),
+                            words(
+                                if not_syncing {
+                                    "Not syncing".into()
+                                } else {
+                                    card.detail
+                                },
+                                DETAIL,
+                                REGULAR,
+                                p.ink_3,
+                            )
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
                         )
                         .children(card.unread.map(|mark| unread(mark, p)))
                 })),
         );
+    let view = if not_syncing {
+        view.help(shared::NOT_SYNCING)
+    } else {
+        view
+    };
     if card.selected {
         view
     } else {
@@ -443,7 +466,7 @@ pub(super) fn step_key(key: &Key) -> Option<isize> {
 }
 
 /// A key pressed while the room list itself holds the keyboard.
-pub fn key(s: &mut App, _pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
     }
@@ -475,6 +498,7 @@ pub fn key(s: &mut App, _pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 })
             };
             let room = ids[next].to_owned();
+            tx.scroll_into_view_in(viewport_key(pane), card_key(pane, &room));
             pick(s, tx.window_key(), room);
             return true;
         }
@@ -482,6 +506,7 @@ pub fn key(s: &mut App, _pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let state = &mut s.windows.get_mut(tx.window_key()).panes.room_list;
     if let Some(by) = step_key(&ev.key) {
         if let Some(next) = rules::step_room(&s.data.rooms, state.show_ended, state.held(), by) {
+            tx.scroll_into_view_in(viewport_key(pane), card_key(pane, &next.id));
             state.pick(next.id.clone());
         }
         return true;

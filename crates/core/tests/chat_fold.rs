@@ -1,7 +1,7 @@
 //! Replay Chat Views' examples through the same Rust library Desktop links.
-//! An update replaces a suffix of the chat; the prefix is still on screen.
+//! Chat Views supplies wording and quote matching; Alfonso Rules owns rows.
 
-use occipital_lang::chat::{self, Fold, Words};
+use occipital_lang::chat::{self, Words};
 use serde_json::{Value, from_str, from_value, to_value};
 
 /// Replay the service's own transcript, view and two successive replies.
@@ -93,15 +93,9 @@ fn words(request: &Value) -> Words {
 }
 
 #[test]
-fn the_same_rows_and_call_records_produce_the_same_items_words_and_quotes() {
+fn the_same_records_produce_the_same_words_and_quotes() {
     let data = cases();
     let list = |key: &str| data[key].as_array().unwrap();
-    assert_eq!(list("items").len(), 17);
-    for case in list("items") {
-        let facts = from_value(case["facts"].clone()).unwrap();
-        let items = chat::items(&case["row"], facts);
-        assert_eq!(to_value(items).unwrap(), case["items"], "{}", case["name"]);
-    }
     assert_eq!(list("words").len(), 6);
     for case in list("words") {
         let actual = words(&case["request"]);
@@ -120,86 +114,8 @@ fn the_same_rows_and_call_records_produce_the_same_items_words_and_quotes() {
     }
 }
 
-#[test]
-fn each_change_replaces_only_the_published_suffix_and_renames_the_same_stretches() {
-    let data = cases();
-    let cases = data["folds"].as_array().unwrap();
-    assert_eq!(cases.len(), 27);
-    let mut count = 0;
-    for case in cases {
-        let mut fold = Fold::new(from_value(case["settings"].clone()).unwrap());
-        let mut entries = Vec::<Value>::new();
-        let steps = case["steps"].as_array().unwrap();
-        assert!(!steps.is_empty());
-        for (i, step) in steps.iter().enumerate() {
-            let change = from_value(step["change"].clone()).unwrap();
-            let update = to_value(fold.update(change)).unwrap();
-            assert_eq!(update, step["update"], "{} step {i}", case["name"]);
-            let from = usize::try_from(update["from"].as_u64().unwrap()).unwrap();
-            assert!(from <= entries.len(), "{} step {i}", case["name"]);
-            entries.truncate(from);
-            entries.extend_from_slice(update["entries"].as_array().unwrap());
-            count += 1;
-        }
-    }
-    assert_eq!(count, 41);
-}
-
-fn stretches(entries: &[Value]) -> Vec<&str> {
-    entries
-        .iter()
-        .filter(|entry| entry["type"] == "stretch")
-        .map(|entry| entry["id"].as_str().unwrap())
-        .collect()
-}
-
-/// Each chat pane remembers which groups the person opened or closed.
-/// Check that the library's edits let it preserve those choices after a merge.
-#[test]
-fn a_merge_keeps_an_explicit_choice_or_follows_only_the_first_rename() {
-    let data = cases();
-    let cases = data["picks"].as_array().unwrap();
-    assert_eq!(cases.len(), 4);
-    for case in cases {
-        let input = data["folds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["name"] == case["fold"])
-            .unwrap();
-        let mut fold = Fold::new(from_value(input["settings"].clone()).unwrap());
-        let mut entries = Vec::new();
-        let at = usize::try_from(case["step"].as_u64().unwrap()).unwrap();
-        let steps = input["steps"].as_array().unwrap();
-        for (i, step) in steps[..=at].iter().enumerate() {
-            let update =
-                to_value(fold.update(from_value(step["change"].clone()).unwrap())).unwrap();
-            if i == at {
-                assert_eq!(to_value(stretches(&entries)).unwrap(), case["before"]);
-            }
-            entries.truncate(usize::try_from(update["from"].as_u64().unwrap()).unwrap());
-            entries.extend_from_slice(update["entries"].as_array().unwrap());
-            if i != at {
-                continue;
-            }
-            let renamed = update["renamed"].as_array().unwrap();
-            let picks = case["picks"].as_object().unwrap();
-            let mut kept = serde_json::Map::new();
-            for id in stretches(&entries) {
-                // Look up the first predecessor *before* checking for a
-                // choice. No choice means use the chat detail level's default.
-                let choice = picks.get(id).or_else(|| {
-                    let first = renamed.iter().find(|row| row["to"] == id)?;
-                    picks.get(first["from"].as_str().unwrap())
-                });
-                if let Some(choice) = choice {
-                    kept.insert(id.into(), choice.clone());
-                }
-            }
-            assert_eq!(Value::Object(kept), case["after"], "{}", case["name"]);
-        }
-    }
-}
+#[path = "chat_fold/entries.rs"]
+mod entries;
 
 #[test]
 fn the_open_chats_activity_line_uses_the_same_words_as_the_phone() {

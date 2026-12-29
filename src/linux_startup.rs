@@ -5,7 +5,7 @@ use alfonso_core::start_check::{
 
 #[cfg(target_os = "linux")]
 pub fn disable_dumps() {
-    // Keep this first in main so a same-user process cannot attach while the
+    // Keep this first in `run` so a same-user process cannot attach while the
     // app is starting threads or initializing libraries.
     let zero: libc::c_ulong = 0;
     // SAFETY: PR_SET_DUMPABLE takes an integer flag, not a pointer. Pass all
@@ -298,15 +298,29 @@ fn vulkan_failure(program: &'static str, error: rune::LinuxVulkanDirectError) ->
 
 #[cfg(test)]
 #[test]
-fn linux_disables_dumps_at_the_start_of_main() {
-    let (_, body) = include_str!("main.rs")
-        .split_once("\nfn main() {")
-        .expect("main must have a body");
+fn linux_disables_dumps_at_the_start() {
+    let (_, body) = include_str!("lib.rs")
+        .split_once("\npub fn run(areas: &'static area::Areas) {")
+        .expect("run must have a body");
     assert!(
         body.trim_start()
             .starts_with("#[cfg(target_os = \"linux\")]\n    linux_startup::disable_dumps();"),
-        "main must disable process dumps on Linux before any other statement"
+        "run must disable process dumps on Linux before any other statement"
     );
+}
+
+/// Nothing may come before those first steps, so the program does nothing else.
+/// Its table of areas is a static, which no code runs to make.
+#[cfg(test)]
+#[test]
+fn the_program_only_starts_the_library() {
+    let program = include_str!("../crates/program/src/main.rs");
+    assert!(program.ends_with("\nfn main() {\n    alfonso_desktop::run(&AREAS);\n}\n"));
+    assert_eq!(program.matches("fn ").count(), 1);
+    assert!(program.contains("\nmod areas;\nuse areas::AREAS;\n"));
+    let areas = include_str!("../crates/program/src/areas.rs");
+    assert!(areas.contains("\npub(super) static AREAS: Areas = Areas {\n"));
+    assert!(!areas.contains("fn "));
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -331,9 +345,9 @@ fn a_file_the_app_was_started_with_reaches_no_program_it_starts() {
 #[cfg(test)]
 #[test]
 fn linux_vulkan_opt_in_precedes_app_startup() {
-    let (_, body) = include_str!("main.rs")
-        .split_once("\nfn main() {")
-        .expect("main must have a body");
+    let (_, body) = include_str!("lib.rs")
+        .split_once("\npub fn run(areas: &'static area::Areas) {")
+        .expect("run must have a body");
     let statements = body
         .lines()
         .map(str::trim)
@@ -350,6 +364,12 @@ fn linux_vulkan_opt_in_precedes_app_startup() {
         "if instance::only_checks_start() {",
         "linux_startup::check_only();",
         "}",
+        // Prints one line and ends; it opens nothing.
+        "if prints_version() {",
+        "return;",
+        "}",
+        // Only keeps the table; it starts and opens nothing.
+        "area::set(areas);",
         // Only a build with the `chat-probe` feature has these lines. They
         // open no window, and end the program.
         "#[cfg(feature = \"chat-probe\")]",
@@ -379,7 +399,7 @@ fn linux_vulkan_opt_in_precedes_app_startup() {
     ];
     assert!(
         statements.take(startup.len()).eq(startup),
-        "main must note its own file, answer --check-start before anything else, register fonts and platform window defaults, set the Linux frame environment, opt in to loader-free Vulkan, check what a window needs, then give Rune the portal's connections before app startup"
+        "run must note its own file, answer --check-start before anything else, register fonts and platform window defaults, set the Linux frame environment, opt in to loader-free Vulkan, check what a window needs, then give Rune the portal's connections before app startup"
     );
 }
 

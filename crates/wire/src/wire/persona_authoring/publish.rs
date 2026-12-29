@@ -1,7 +1,7 @@
 //! `persona.publish_prepare`: one kept private version, named by its exact
 //! digest, written as a release folder for the Catalog under the publisher
 //! the person chose, at the version the person gave or the one the service
-//! picks. The folder holds exactly `ck.json` and `PROMPT.md`; the reply
+//! picks. A release with notes adds `CHANGELOG.md` to the manifest and prompt. The reply
 //! names the folder's path and gives the manifest written to its
 //! `ck.json`, version included, which the person reads before the
 //! Catalog's own final review of the folder.
@@ -33,12 +33,14 @@ use super::{Digest, Op, SlotReference};
 use crate::wire::consent::UniqueJson;
 use crate::wire::projects::publishers::Publisher;
 
+mod changes;
 #[cfg(test)]
 mod tests;
+pub use changes::{ChangeProblem, Notes};
 
-/// The one file a persona's release folder holds besides its `ck.json`:
-/// the prompt, which the manifest's body names.
+/// The prompt, which the manifest's body names.
 pub const PROMPT_FILE: &str = "PROMPT.md";
+const NOTES_FILE: &str = "CHANGELOG.md";
 
 /// The kind and schema every persona release manifest is recorded with.
 const KIND: &str = "persona";
@@ -57,6 +59,7 @@ pub struct PrepareRelease {
     license: String,
     source: String,
     key: RequestKey,
+    changes: Option<Notes>,
 }
 
 impl PrepareRelease {
@@ -84,7 +87,13 @@ impl PrepareRelease {
             license,
             source,
             key,
+            changes: None,
         })
+    }
+
+    pub fn with_changes(mut self, notes: Notes) -> Self {
+        self.changes = Some(notes);
+        self
     }
 
     pub fn op(&self) -> Op {
@@ -116,6 +125,9 @@ impl PrepareRelease {
         });
         if let Some(version) = &self.version {
             params["version"] = json!(version.as_str());
+        }
+        if let Some(notes) = &self.changes {
+            params["changes"] = json!(notes.lines());
         }
         params.sort_all_objects();
         params
@@ -151,6 +163,7 @@ pub struct PreparedRelease {
     path: String,
     manifest: Manifest,
     files: PreparedFiles,
+    changes: Option<Notes>,
 }
 
 impl PreparedRelease {
@@ -166,6 +179,11 @@ impl PreparedRelease {
         &self.manifest
     }
 
+    /// Only this version's notes. Older sections are covered by the same file digest.
+    pub fn changes(&self) -> Option<&Notes> {
+        self.changes.as_ref()
+    }
+
     pub(in crate::wire) fn files(&self) -> &PreparedFiles {
         &self.files
     }
@@ -178,14 +196,19 @@ pub(in crate::wire) struct PreparedFiles {
     preparation: RequestKey,
     preview: Arc<Value>,
     prompt_sha256: String,
+    notes_sha256: Option<String>,
 }
 
 impl PreparedFiles {
     pub(in crate::wire) fn expectation(&self) -> Value {
-        json!({"files": [
-            {"path": "ck.json", "json": self.preview.as_ref()},
-            {"path": PROMPT_FILE, "sha256": self.prompt_sha256},
-        ]})
+        let mut files = vec![
+            json!({"path": "ck.json", "json": self.preview.as_ref()}),
+            json!({"path": PROMPT_FILE, "sha256": self.prompt_sha256}),
+        ];
+        if let Some(digest) = &self.notes_sha256 {
+            files.push(json!({"path": NOTES_FILE, "sha256": digest}));
+        }
+        json!({"files": files})
     }
 }
 
@@ -203,8 +226,7 @@ impl fmt::Debug for PreparedFiles {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub body: Body,
-    /// The files the manifest lists: only the prompt, since the manifest
-    /// doesn't list itself.
+    /// The manifest lists the prompt and any release notes, but not itself.
     pub files: Vec<ReleaseFile>,
     /// The Catalog persona this one was copied from, at the version copied.
     pub forked_from: Option<ForkedFrom>,
@@ -400,6 +422,9 @@ impl<'de, T: Constant> Deserialize<'de> for Fixed<T> {
 struct PreparedFields {
     path: String,
     preview: Object<UniqueJson>,
+    /// Releases prepared without notes have no changelog, not a null one.
+    #[serde(default, deserialize_with = "present")]
+    changelog: Option<Vec<Object<changes::Entry>>>,
 }
 
 /// Why a prepare gave no usable answer.
@@ -424,16 +449,28 @@ pub enum PrepareFailure {
 pub enum PrepareRefusal {
     /// `release_invalid`: the member named, or the persona's body, can't be
     /// released as it is.
-    Invalid { field: String },
+    Invalid {
+        field: String,
+    },
+    Changes(ChangeProblem),
     /// `release_builtin_base`: the persona builds on a built-in persona,
     /// which can't be released.
     BuiltinBase,
+    /// `release_local_skills`: this persona names folders on this computer.
+    LocalSkills {
+        skills: Vec<String>,
+    },
     /// `release_version_exists`: this persona is already released at this
     /// version.
-    VersionExists { name: String, version: String },
+    VersionExists {
+        name: String,
+        version: String,
+    },
     /// `release_in_progress`: another release of this persona is being
     /// prepared.
-    InProgress { name: String },
+    InProgress {
+        name: String,
+    },
     /// `release_io_error`: the folder couldn't be written.
     WriteFailed,
     /// `persona_dependency_missing`: a package the persona needs isn't
@@ -443,7 +480,9 @@ pub enum PrepareRefusal {
         version: Option<String>,
     },
     /// `private_persona_missing`: no such version on this computer.
-    PrivateMissing { digest: String },
+    PrivateMissing {
+        digest: String,
+    },
     /// `request_key_conflict`: the request key was used before with other
     /// details.
     RequestKeyConflict,
@@ -451,22 +490,31 @@ pub enum PrepareRefusal {
     /// persona.
     CallerNotAdmitted,
     /// A code read above whose detail isn't the shape recorded for it.
-    Malformed { code: String },
+    Malformed {
+        code: String,
+    },
     /// A code not read above, with its detail as sent.
-    Other { code: String, detail: Option<Value> },
+    Other {
+        code: String,
+        detail: Option<Value>,
+    },
 }
 
 const UNCHANGED: &str = "release_unchanged";
 
 impl PrepareRefusal {
     fn from_module(refusal: &ErrorBody) -> Self {
-        let detail = refusal.detail.as_ref();
+        let fields = super::operation_detail(refusal);
+        let detail = fields.as_deref();
         let code = refusal.code.as_str();
         let typed = match code {
-            "release_invalid" => {
-                read::<FieldDetail>(detail).map(|d| Self::Invalid { field: d.field })
-            }
+            "release_invalid" => read::<FieldDetail>(detail)
+                .map(|d| Self::Invalid { field: d.field })
+                .or_else(|| changes::refusal(detail).map(Self::Changes)),
             "release_builtin_base" => detail.is_none().then_some(Self::BuiltinBase),
+            "release_local_skills" => Some(Self::LocalSkills {
+                skills: read::<LocalSkillsDetail>(detail).map_or_else(Vec::new, |d| d.skills),
+            }),
             "release_version_exists" => {
                 read::<ReleaseVersionDetail>(detail).map(|d| Self::VersionExists {
                     name: d.name,
@@ -491,7 +539,7 @@ impl PrepareRefusal {
             _ => {
                 return Self::Other {
                     code: code.to_owned(),
-                    detail: detail.cloned(),
+                    detail: refusal.detail.clone(),
                 };
             }
         };
@@ -499,6 +547,12 @@ impl PrepareRefusal {
             code: code.to_owned(),
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalSkillsDetail {
+    skills: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -542,9 +596,8 @@ pub fn prepare_reply(
             // the person wrote.
             crate::log_line!("prefrontal {}: {}", op.name(), refusal.code);
             if refusal.code == UNCHANGED {
-                // Recorded without a detail; one with a detail isn't the
-                // recorded word that nothing changed.
-                return match refusal.detail {
+                // Nothing changed only when there is no operation detail.
+                return match super::operation_detail(refusal) {
                     None => Ok(Prepared::Unchanged),
                     Some(_) => Err(PrepareFailure::Refused(PrepareRefusal::Malformed {
                         code: refusal.code.clone(),
@@ -573,8 +626,19 @@ pub fn prepare_reply(
     if fields.path.is_empty() {
         return Err(mismatch("no folder"));
     }
-    let [prompt] = manifest.files.as_slice() else {
-        return Err(mismatch("a folder of other files"));
+    let (prompt, notes_sha256) = match (
+        manifest.files.as_slice(),
+        &request.changes,
+        fields.changelog.as_deref(),
+    ) {
+        ([prompt], None, None) => (prompt, None),
+        ([file, prompt], Some(notes), Some(entries))
+            if file.path == NOTES_FILE
+                && changes::matches(notes, &manifest.version, entries, file) =>
+        {
+            (prompt, Some(file.sha256.clone()))
+        }
+        _ => return Err(mismatch("unexpected files or release notes")),
     };
     if manifest.body.prompt != PROMPT_FILE || prompt.path != PROMPT_FILE {
         return Err(mismatch("a folder of other files"));
@@ -594,10 +658,12 @@ pub fn prepare_reply(
     }
     Ok(Prepared::Release(Box::new(PreparedRelease {
         path: fields.path,
+        changes: request.changes.clone(),
         files: PreparedFiles {
             preparation: request.key.clone(),
             preview: Arc::new(preview),
             prompt_sha256: prompt.sha256.clone(),
+            notes_sha256,
         },
         manifest: Manifest {
             body: manifest.body,

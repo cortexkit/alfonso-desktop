@@ -163,6 +163,10 @@ pub struct Button {
 pub struct Row {
     pub pair: Pair,
     pub words: String,
+    /// What to do where nobody is asked at all: a server without a screen
+    /// whose phones and apps all came through this computer may not have
+    /// them answer about another one.
+    pub way_out: Option<String>,
     /// It stays while a request is on its way, but takes a press only where
     /// `review` is there.
     pub button: Option<Button>,
@@ -203,6 +207,7 @@ pub fn rows(held: &Computers, expanded: bool) -> Rows {
             });
             Some(Row {
                 words: sentence(line(link, &pair, &left, &right)),
+                way_out: way_out(held, link, &pair, &left, &right),
                 review: review(held, &pair),
                 // Once the line says something else, such as that the two are
                 // being paired, the old reason no longer holds.
@@ -265,6 +270,27 @@ fn line(link: &MissingLink, pair: &Pair, left: &str, right: &str) -> String {
         },
         _ => generic(),
     }
+}
+
+/// The command keeps what the other computer allowed before.
+fn way_out(
+    held: &Computers,
+    link: &MissingLink,
+    pair: &Pair,
+    left: &str,
+    right: &str,
+) -> Option<String> {
+    let asked = match link.on.as_deref()? {
+        on if on == pair.left => left,
+        on if on == pair.right => right,
+        _ => return None,
+    };
+    let here = held.inventory.as_ref()?.fingerprint.as_deref()?;
+    (link.state == LinkState::Waiting && link.waiting_for == Some(WaitingFor::Person)).then(|| {
+        format!(
+            "If {asked} has no screen and nothing asks you, run `ck callosum remote-pair allow {here} --add-classes computer` there."
+        )
+    })
 }
 
 /// Why the last press about `pair` didn't go through.
@@ -484,6 +510,20 @@ pub fn close_progress(held: &mut Computers, fingerprint: &str) -> bool {
 }
 
 const ADD: &str = "Add computers";
+
+/// The box beside the code: the permission that the row's switch gives later,
+/// in that switch's words.
+pub fn may_add_words(name: &str, here: &str) -> String {
+    format!("{name} may also add computers to {here}")
+}
+
+/// Whether the person can allow that together with this app, in the one answer
+/// to the code of `session`, and whether they `ticked` it. None where the
+/// service doesn't say that one answer takes both; the switch in the row then
+/// gives it afterwards.
+pub fn offered(held: &Computers, session: &Session, ticked: bool) -> Option<bool> {
+    (enabled(held) && session.app_may_allow_introductions).then_some(ticked)
+}
 
 fn may_add(device: &Device) -> bool {
     device

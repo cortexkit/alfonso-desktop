@@ -15,7 +15,7 @@ use alfonso_core::log_line;
 use alfonso_core::panes::details_dialog::harness::{self, Label, Offered, offered};
 use alfonso_core::panes::model_dialog::Offers;
 use alfonso_core::panes::paid_fold;
-use alfonso_core::panes::projects::{folders, groups};
+use alfonso_core::panes::projects::{folders, groups, missing_folder_summary};
 use alfonso_core::panes::quick_sessions::{
     FolderSnapshot, ModelRead, ModelSnapshot, OpenSnapshots, OwnerKey,
 };
@@ -29,7 +29,7 @@ use alfonso_core::wire::{Op, call_options, call_routing, full_read_options};
 use super::super::proof::runner_of;
 use super::super::readiness::exact_transport;
 use super::super::{Binding, Live};
-use super::Picks;
+use super::{NewPrograms, Picks};
 
 /// A project a form may choose.
 #[derive(Clone, Debug)]
@@ -40,6 +40,8 @@ pub(crate) struct Project {
     /// The folders approved on that computer, exactly as it spells them, in
     /// the project's own order.
     pub(crate) folders: Vec<String>,
+    pub(crate) missing: Vec<String>,
+    pub(crate) missing_summary: Option<&'static str>,
     /// Changes only when its folders do.
     pub(super) revision: u64,
 }
@@ -87,6 +89,10 @@ impl Models {
     /// Whether the runner offers exactly `model`, with its effort and speed.
     pub(crate) fn offers(&self, model: &Selection) -> bool {
         self.at(model).is_some()
+    }
+
+    pub(super) fn with_recommended_effort(&self, model: Selection) -> Selection {
+        self.choices.with_recommended_effort(model)
     }
 
     /// The model a new form starts with: the first an account's plan covers,
@@ -186,15 +192,21 @@ fn empty_model_reasons_in_quick_session_lists_are_distinct() {
     use alfonso_core::panes::empty_models::Open;
     for (reason, open) in [
         ("", Some(Open::SignIns)),
-        ("list_pending", None),
+        ("list_pending", Some(Open::SignIns)),
         ("no_login_fits", Some(Open::SignIns)),
         ("switched_off", Some(Open::Routing)),
+        ("keys_withheld", None),
     ] {
         let reply = serde_json::json!({"result": {
             "catalog_version": "41", "runner_module": "broca", "models": [], "empty": {"reason": reason}
         }});
         let models = Models::new(choices_reply(Ok(reply.to_string().into_bytes())).unwrap());
-        assert_eq!(models.empty_notice("broca", None).unwrap().open, open);
+        let here = models.empty_notice("broca", None).unwrap();
+        assert_eq!(here.open, open);
+        assert_eq!(
+            here.words.contains("isn’t allowed"),
+            reason == "keys_withheld"
+        );
         assert_eq!(
             models.empty_notice("broca", Some("Birch")).unwrap().open,
             None
@@ -372,12 +384,38 @@ impl Reads {
         }
     }
 
+    /// Reads the list for `harness` on `owner` at once if it says that no
+    /// sign-in fits: the program was installed since.
+    pub(super) fn read_for_a_new_program(&mut self, owner: &OwnerKey, harness: &str) {
+        if let Some(lists) = self.owners.get_mut(owner)
+            && let Some(read) = lists.models.get_mut(harness)
+        {
+            let known = read.known.as_ref();
+            read.due |= read.pending_retry.is_none()
+                && known.is_some_and(|models| models.choices.lacks_a_sign_in());
+        }
+    }
+
+    /// Reads the lists of `owner` again that are empty because its routing may
+    /// not see some keys. Each stays until its new one comes.
+    pub(super) fn reread_withheld(&mut self, owner: &OwnerKey) {
+        let lists = self.owners.get_mut(owner);
+        for read in lists
+            .into_iter()
+            .flat_map(|lists| lists.models.values_mut())
+        {
+            let known = read.known.as_ref();
+            read.due |= known.is_some_and(|models| models.choices.withheld().is_some());
+        }
+    }
+
     /// Takes the links as they stand now, dropping whatever was read over
     /// another, then the answers that came over them. Whether a list a form
     /// shows changed.
     pub(super) fn take(
         &mut self,
         routes: &BTreeMap<OwnerKey, Binding>,
+        new_programs: &NewPrograms,
         now: std::time::Instant,
     ) -> bool {
         let before = self.owners.len();
@@ -395,12 +433,17 @@ impl Reads {
             });
         }
         for answer in std::mem::take(&mut self.answers) {
-            changed |= self.answered(answer, now);
+            changed |= self.answered(answer, new_programs, now);
         }
         changed
     }
 
-    fn answered(&mut self, answer: Answer, now: std::time::Instant) -> bool {
+    fn answered(
+        &mut self,
+        answer: Answer,
+        new_programs: &NewPrograms,
+        now: std::time::Instant,
+    ) -> bool {
         let Answer {
             owner,
             number,
@@ -438,12 +481,18 @@ impl Reads {
                 if !held.answers(number) {
                     return false;
                 }
+                let new_program = new_programs.has(&owner, harness);
+                let read = match new_program {
+                    true => read.map(|list| list.of_a_new_program(new_programs.routing.as_deref())),
+                    false => read,
+                };
                 held.pending_retry = read
                     .as_ref()
                     .ok()
                     .filter(|choices| {
                         choices.empty_reason
                             == Some(alfonso_core::wire::head_model::EmptyReason::ListPending)
+                            || new_program && choices.lacks_a_sign_in()
                     })
                     .map(|_| (now + alfonso_core::panes::empty_models::RETRY, false));
                 match read.map(Models::new) {
@@ -617,6 +666,12 @@ fn projects(listing: &Listing, before: Option<&[Project]>, revision: u64) -> Opt
                     None => project.name.clone(),
                 },
                 folders: approved,
+                missing: folders(project)
+                    .into_iter()
+                    .filter(|folder| folder.missing())
+                    .map(|folder| folder.path.to_owned())
+                    .collect(),
+                missing_summary: missing_folder_summary(project),
                 revision,
             })
         })

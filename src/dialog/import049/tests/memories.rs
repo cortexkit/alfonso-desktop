@@ -97,12 +97,14 @@ fn started_once(rt: &mut Runtime<App>, sent: &Sent) {
         opened(s, crate::state::FIRST).is_some_and(|sheet| sheet.run.is_some())
     });
     settle(rt, 6);
-    let projects = json!([{"projectId": "pj-billing-api"}, {"projectId": "pj-field-notes"}]);
+    let registered = sent_of(sent, Op::ProjectRegister);
+    assert_eq!(registered.len(), 1);
+    let notes = &registered[0]["projectId"];
+    assert!(is_new_id(notes, "pj-field-notes"));
+    let projects = json!([{"projectId": "pj-billing-api"}, {"projectId": notes}]);
     let starts = sent_of(sent, Op::CoreImportStart);
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["projects"], projects);
-    let registered = sent_of(sent, Op::ProjectRegister);
-    assert_eq!(registered.len(), 1);
     assert_eq!(registered[0]["workspaceId"], "wk-personal");
     let allowed = crate::gate::take_authorized();
     assert_eq!(allowed.len(), 1, "one press, one operation");
@@ -278,7 +280,7 @@ fn a_stopped_project_says_so_and_offers_nothing_that_cant_help() {
     says(
         &mut rt,
         NOTES,
-        "Knowledge, Couldn't bring its memories and notes. Agent Coordination gave no reason. Its log has more.",
+        "Knowledge, Couldn't bring its memories and notes. Alfonso couldn't explain why the import stopped. See the Alfonso log for details.",
     );
     assert!(rect_of(&rt, &row_button_key(NOTES)).is_none());
     assert_eq!(

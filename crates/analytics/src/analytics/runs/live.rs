@@ -164,7 +164,7 @@ pub struct Window {
     seen_range: Option<Range>,
     /// The list, kept while the window hides so it can show again at once.
     listing: Option<Listing>,
-    scope_visit: Option<u64>,
+    scope_visit: Option<ListVisit>,
     /// All computers are chosen, but they couldn't be listed, so the list is
     /// of this one's runs. All are asked for again at the next visit or
     /// connection, not while the person reads this list.
@@ -344,7 +344,7 @@ impl Window {
     /// Windows share the computer selection. Another window can change it
     /// before the next poll replaces this list.
     pub fn shows_computers(&self, analytics: &Analytics) -> bool {
-        self.scope_visit == Some(analytics.scope_visit())
+        self.scope_visit == Some(ListVisit::from(analytics))
             && self
                 .listing()
                 .is_some_and(|list| list.computers() == self.computers(analytics.computers()))
@@ -497,9 +497,9 @@ impl Window {
             .is_some_and(|listing| listing.in_sight(rows))
     }
 
-    /// Forget the view even when two intervening scope switches brought
-    /// back the same computer choice before this window could see them.
-    fn sync_scope_visit(&mut self, visit: u64) -> bool {
+    /// Forget the view when the scope or credit choice no longer matches
+    /// the first page, even if an intervening scope switch was never drawn.
+    fn sync_scope_visit(&mut self, visit: ListVisit) -> bool {
         if self
             .scope_visit
             .replace(visit)
@@ -519,7 +519,12 @@ impl Window {
     }
 
     /// Begins reading `scope`, or stops reading when there is none.
-    fn sync(&mut self, scope: Option<Scope>, computers: Computers) -> bool {
+    fn sync(
+        &mut self,
+        scope: Option<Scope>,
+        computers: Computers,
+        shared_credit_history: bool,
+    ) -> bool {
         let Some(scope) = scope else {
             if !self.visiting {
                 return false;
@@ -542,8 +547,16 @@ impl Window {
         self.close_detail();
         self.refresh_at = None;
         match &mut self.listing {
-            Some(listing) => listing.visit_scoped(scope, computers),
-            None => self.listing = Some(Listing::new_scoped(scope, computers)),
+            Some(listing) => {
+                listing.visit_with_credit_history(scope, computers, shared_credit_history)
+            }
+            None => {
+                self.listing = Some(Listing::new_with_credit_history(
+                    scope,
+                    computers,
+                    shared_credit_history,
+                ))
+            }
         }
         self.visiting = true;
         true
@@ -577,15 +590,29 @@ impl Window {
         self.visiting
             && self.link == receipt.link
             && receipt.link == Some(receipt.sent)
-            && self.scope_visit == Some(receipt.analytics.scope_visit())
-            && self.listing().is_some_and(|listing| {
-                listing.computers() == self.computers(receipt.analytics.computers())
-            })
+            && self.shows_computers(receipt.analytics)
     }
 
     fn shows_receipt_range(&self, receipt: &Receipt<'_>) -> bool {
         self.listing()
             .is_some_and(|listing| receipt.sight == Sight::Shown(Ok(listing.scope().query.range)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ListVisit {
+    scope: u64,
+    credit: u64,
+    shared_credit_history: bool,
+}
+
+impl From<&Analytics> for ListVisit {
+    fn from(analytics: &Analytics) -> Self {
+        Self {
+            scope: analytics.scope_visit(),
+            credit: analytics.shared_credit_visit,
+            shared_credit_history: analytics.shared_credit_history(),
+        }
     }
 }
 
@@ -625,7 +652,7 @@ impl<W: Clone + Eq + Hash> Live<W> {
                 })
             }),
             Computers::This,
-            0,
+            ListVisit::default(),
         )
     }
 
@@ -643,7 +670,7 @@ impl<W: Clone + Eq + Hash> Live<W> {
             sights,
             link.map(Consumer::Attached),
             analytics.computers(),
-            analytics.scope_visit(),
+            analytics.into(),
         )
     }
 
@@ -660,7 +687,7 @@ impl<W: Clone + Eq + Hash> Live<W> {
             sights,
             Some(Consumer::Disconnected(connection)),
             analytics.computers(),
-            analytics.scope_visit(),
+            analytics.into(),
         )
     }
 
@@ -669,7 +696,7 @@ impl<W: Clone + Eq + Hash> Live<W> {
         sights: Vec<(W, Sight)>,
         consumer: Option<Consumer>,
         computers: Computers,
-        scope_visit: u64,
+        scope_visit: ListVisit,
     ) -> Vec<W> {
         let (connection, link) = match consumer {
             Some(Consumer::Attached(link)) => (Some(link.connection), Some(link)),
@@ -715,7 +742,11 @@ impl<W: Clone + Eq + Hash> Live<W> {
                     include_unmanaged: window.include_unmanaged,
                 },
             });
-            let visit_moved = window.sync(scope, window.computers(computers));
+            let visit_moved = window.sync(
+                scope,
+                window.computers(computers),
+                scope_visit.shared_credit_history,
+            );
             if link.is_none() {
                 window.refresh_at = None;
             } else if !visit_moved && link != old_link {

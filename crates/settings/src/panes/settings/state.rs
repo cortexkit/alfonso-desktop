@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::ModuleEntries;
 use super::editing::{Draft, latch::Sheets};
 use super::setup::CredentialKeys;
 use crate::wire::settings::lifecycle::NO_LINK;
@@ -15,6 +16,7 @@ use crate::wire::settings::{DraftKey, Level, Modules, Schema, ShowPair, WatchEve
 pub struct SettingsState {
     /// None until `config.modules` first answers.
     pub modules: Option<Result<Modules, String>>,
+    pub module_entries: ModuleEntries,
     pub schemas: BTreeMap<String, Result<Schema, String>>,
     pub show_pairs: BTreeMap<DraftKey, ShowPair>,
     pub drafts: BTreeMap<DraftKey, Draft>,

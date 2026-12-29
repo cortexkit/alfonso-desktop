@@ -9,7 +9,7 @@ use crate::times;
 use crate::wire::Op;
 use crate::wire::answer_history::held::{At, Histories, List, Standing};
 pub use crate::wire::answer_history::{By, Fact, Query};
-use crate::wire::answer_history::{Deletion, DeviceKind, Entry, Failure};
+use crate::wire::answer_history::{Deletion, DeviceKind, Entry, Failure, Place};
 
 /// Whose answers the list shows, as the menu offers them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +140,9 @@ pub struct Opened {
     pub facts: Vec<Fact>,
     pub details: Vec<Fact>,
     pub refused: Vec<Fact>,
+    /// What stands over the answer: "Your answer" to a request, or "Your
+    /// choice" for what the person set on a page by themselves.
+    pub caption: &'static str,
     pub answer: String,
     /// What was selected on a request with lists.
     pub picked: Option<String>,
@@ -324,6 +327,13 @@ fn rows(list: &List, shown: &Shown) -> Vec<Row> {
                 facts: entry.facts.clone(),
                 details: entry.details.clone(),
                 refused: entry.refused.clone(),
+                caption: if entry.answered_by.command {
+                    "Choice"
+                } else if entry.is_choice() {
+                    "Your choice"
+                } else {
+                    "Your answer"
+                },
                 answer: entry.answer.clone(),
                 picked: (!entry.picked.is_empty()).then(|| entry.picked.join(", ")),
                 when: match &who.origin {
@@ -474,6 +484,24 @@ impl Names<'_> {
             let words = format!("by {}", name.replacen(A_FONSO, "a Fonso", 1));
             return who(&words, Some(words.clone()), false);
         }
+        if by.command {
+            let host = match by.place {
+                Some(Place::ThisComputer) if self.computer.is_none() => Some("this computer"),
+                Some(Place::ThisComputer) => Some(name(self.shown, self.computer)),
+                Some(Place::PairedComputer) => Some("a paired computer"),
+                Some(Place::Phone) | None => None,
+            };
+            let words = match host {
+                Some(host) => format!("command on {host}"),
+                None => "command".to_owned(),
+            };
+            let names_computer = by.place == Some(Place::ThisComputer);
+            return who(
+                &format!("A {words}"),
+                Some(format!("with a {words}")),
+                names_computer,
+            );
+        }
         let in_hand = by.device.is_some() && by.device.as_deref() == self.shown.this_device;
         if in_hand || (by.at_computer && self.computer.is_none()) {
             return who("This computer", Some("on this computer".into()), !in_hand);
@@ -490,7 +518,24 @@ impl Names<'_> {
                     false,
                 ),
                 (Some(_), false) => who("Another device", Some("on another device".into()), false),
-                (None, _) => who("—", None, false),
+                (None, _) => match by.place {
+                    Some(Place::ThisComputer) if self.computer.is_none() => {
+                        who("This computer", Some("on this computer".into()), true)
+                    }
+                    Some(Place::ThisComputer) => {
+                        // The service knows where the press came from, not
+                        // whether it was in Alfonso or another program.
+                        let host = name(self.shown, self.computer);
+                        who(host, Some(format!("on {host}")), true)
+                    }
+                    Some(Place::PairedComputer) => who(
+                        "A paired computer",
+                        Some("on a paired computer".into()),
+                        false,
+                    ),
+                    Some(Place::Phone) => who("A phone", Some("on a phone".into()), false),
+                    None => who("", None, false),
+                },
             };
         };
         let (words, origin) = match by.device_kind {

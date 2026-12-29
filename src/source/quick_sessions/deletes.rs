@@ -551,6 +551,7 @@ fn leave(
         return false;
     }
     chats.drop_box(number, &chat);
+    super::chats::forget_draft(s, number, &chat);
     area::forget(s, &row);
     if area::visit(s, window).is_none_or(|visit| visit.shown.row != row) {
         return false;

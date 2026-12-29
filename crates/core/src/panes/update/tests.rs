@@ -160,13 +160,13 @@ fn the_outside_line_counts_the_part_at_work() {
 
 #[test]
 fn a_downloaded_part_waits_for_its_turn_again() {
-    use crate::panes::setup::part_line;
+    use crate::panes::setup::{Standing, part_line};
     let run = run(20);
     let said: Vec<_> = run
         .state
         .parts
         .iter()
-        .map(|part| part_line(part, true))
+        .map(|part| part_line(part, Standing::UnderWay))
         .collect();
     assert_eq!(
         said,
@@ -294,7 +294,7 @@ fn a_changed_list_or_a_full_disk_asks_for_a_new_plan() {
         run.process_ended(Some(2));
         run.plan_again()
     };
-    assert_eq!(refused("plan_stale").as_deref(), Some(NEWER));
+    assert_eq!(refused("plan_stale").as_deref(), Some(PLAN_CHANGED));
     assert_eq!(refused("backup_not_possible").as_deref(), Some("No."));
     assert_eq!(refused("bad_args"), None);
 }
@@ -339,7 +339,10 @@ fn a_run_followed_again_passes_over_what_it_said_before() {
     run.process_ended(None);
     assert_eq!(
         run.last_answered(last(ID, "running", Value::Null)),
-        Next::Follow(ID.into())
+        Next::Follow {
+            id: ID.into(),
+            can_stop: Some(false)
+        }
     );
     let mut lines = RUN.lines();
     for line in lines.by_ref().take(20) {
@@ -357,7 +360,13 @@ fn a_run_followed_again_passes_over_what_it_said_before() {
     );
     assert_eq!(shown(&run), Page::OutOfSight);
     assert!(!run.over());
-    assert_eq!(run.look_again(), Next::Follow(ID.into()));
+    assert_eq!(
+        run.look_again(),
+        Next::Follow {
+            id: ID.into(),
+            can_stop: Some(false)
+        }
+    );
     for line in RUN.lines() {
         run.apply(decode_line(line.as_bytes()));
     }
@@ -415,6 +424,10 @@ fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
             "recovered-and-updated.jsonl",
             "finished-last-and-updated.jsonl",
             "second-start.jsonl",
+            "put-back-and-updated.jsonl",
+            "updated-one-not-running.jsonl",
+            "updated-one-protected.jsonl",
+            "updated-protection-on.jsonl",
         ],
         UPDATED,
     );
@@ -433,6 +446,7 @@ fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
             "up-to-date.jsonl",
             "not-approved.jsonl",
             "needs-approval.jsonl",
+            "protected-module.jsonl",
         ],
         NOTHING_CHANGED,
     );
@@ -452,6 +466,7 @@ fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
         ],
         FAILED,
     );
+    titles(&["refused-macos-too-old.jsonl"], REVIEW);
 }
 
 #[test]
@@ -485,11 +500,14 @@ fn update_needs_approval_is_not_a_failure_and_shows_the_parts_sentence() {
 /// above the new plan; every other stale plan gets the app's own line.
 #[test]
 fn a_stale_plan_is_read_again_under_what_became_of_the_last_update() {
-    assert_eq!(ran("plan-stale.jsonl").plan_again().as_deref(), Some(NEWER));
+    assert_eq!(
+        ran("plan-stale.jsonl").plan_again().as_deref(),
+        Some(PLAN_CHANGED)
+    );
     for name in ["plan-stale-finished.jsonl", "plan-stale-put-back.jsonl"] {
         let note = ran(name).plan_again().unwrap();
         assert!(
-            note != NEWER && note.contains("last update"),
+            note != PLAN_CHANGED && note.contains("last update"),
             "{name}: {note}"
         );
     }
@@ -505,7 +523,7 @@ fn a_cut_off_update_is_finished_by_its_own_digest_and_only_with_a_backup() {
     };
     assert_eq!(title(&shown), FINISH_LAST);
     assert_eq!(
-        cut_off_lines(last)[1],
+        cut_off_lines(last, None)[1],
         "1 of its 4 parts is installed, and they stay."
     );
     let digest = last.digest.clone().unwrap();
@@ -525,7 +543,20 @@ fn a_cut_off_update_is_finished_by_its_own_digest_and_only_with_a_backup() {
     let Page::CutOff(last) = page(&unread, None) else {
         panic!("no page for a cut-off update");
     };
-    assert_eq!(cut_off_lines(last), std::slice::from_ref(&last.sentence));
+    assert_eq!(
+        cut_off_lines(last, None),
+        std::slice::from_ref(&last.sentence)
+    );
+    // What the app saw it leave says more.
+    let left = Row {
+        title: Some(PARTLY.into()),
+        detail: "Automations still has the old version.".into(),
+        action: None,
+    };
+    assert_eq!(
+        cut_off_lines(last, Some(&left)),
+        std::slice::from_ref(&left.detail)
+    );
     // Nothing here can finish these, so the page only says what helps.
     for name in [
         "review-recovery-needed-unknown-plan.json",
@@ -695,6 +726,121 @@ fn an_app_needing_a_newer_system_shows_the_services_sentence_and_only_close() {
     assert_eq!(shown(&declined), Page::NothingChanged { up_to_date: false });
 }
 
+/// An Alfonso that opens says of the newest run only that it ended badly, and
+/// only for a day: not a good end, not one where the person said no, not one
+/// that was cut off, which the check for updates tells.
+#[test]
+fn a_bad_end_from_before_alfonso_opened_is_told_for_a_day() {
+    const ENDED: i64 = 1_797_955_200_000;
+    let told = |text: &str, later: i64| {
+        read_last(text.as_bytes()).and_then(|last| Run::ended_before(last, ENDED + later))
+    };
+    let partly = fixture!("ck-upgrade-run-v1/last-partly.json");
+    let run = told(partly, 60_000).expect("a run that left parts as they were");
+    let sentence = "CortexKit is updated. Context and Memory Manager, Credential Vault and Alfonso still have the old version. Start the update again to finish it.";
+    assert_eq!(shown(&run), Page::PartlyTold(sentence));
+    assert_eq!(title(&shown(&run)), PARTLY);
+    assert!(run.over() && unfinished(&run));
+    let row = end_row(&run).unwrap();
+    assert_eq!(
+        (row.title.as_deref(), row.detail.as_str()),
+        (Some(PARTLY), sentence)
+    );
+    assert!(told(partly, 24 * 60 * 60 * 1000 + 1).is_none());
+
+    let failed = partly.replace(r#""result":"partly""#, r#""result":"failed""#);
+    let run = told(&failed, 0).expect("a run that failed");
+    assert_eq!(shown(&run), Page::Failed(sentence));
+    assert!(!unfinished(&run));
+
+    for quiet in [
+        fixture!("ck-upgrade-run-v1/last-updated.json"),
+        fixture!("ck-upgrade-run-v1/last-not-approved.json"),
+        fixture!("ck-upgrade-run-v1/last-interrupted.json"),
+        fixture!("ck-upgrade-run-v1/last-running.json"),
+        fixture!("ck-upgrade-run-v1/last-none.json"),
+    ] {
+        assert!(told(quiet, 0).is_none(), "{quiet}");
+    }
+}
+
+#[test]
+fn stop_permission_and_a_pending_press_name_only_the_shown_run() {
+    let mut run = run(6);
+    let acts = |run: &Run| {
+        buttons(&shown(run), Some(run), false)
+            .into_iter()
+            .map(|button| button.act)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(acts(&run), [Act::Close]);
+    say(
+        &mut run,
+        json!({"type":"notice","text":"Downloading.","can_stop":true}),
+    );
+    assert_eq!(acts(&run), [Act::Stop(ID.into()), Act::Close]);
+    assert!(!run.request_stop("a-different-run"));
+    assert!(run.request_stop(ID));
+    assert!(!run.request_stop(ID));
+    assert_eq!(acts(&run), [Act::Stopping, Act::Close]);
+    say(&mut run, json!({"type":"progress","can_stop":false}));
+    assert_eq!(acts(&run), [Act::Close]);
+    assert_eq!(run.stop_note(), None);
+    assert_eq!(
+        run.stop_answered("a-different-run", None),
+        (false, Next::Nothing)
+    );
+    assert_eq!(
+        run.stop_answered(ID, Some(StopReply::TooLate)),
+        (true, Next::Nothing)
+    );
+    assert_eq!(run.stop_note(), Some(STOP_TOO_LATE));
+    assert!(!run.may_stop(ID));
+}
+
+#[test]
+fn a_stopped_result_is_not_a_bad_end_even_if_the_record_state_is_failed() {
+    let last = br#"{"schema":"ck.upgrade.last/v1","app_placement":null,"run":{"state":"failed","run_id":"20261222T160000Z-4f9a","result":"stopped","finished_at_ms":1797955200000,"error":{"code":"stopped","sentence":"The update was stopped. Nothing was changed."}}}"#;
+    let last = read_last(last).unwrap();
+    assert!(Run::ended_before(last.clone(), 1797955200001).is_none());
+
+    let mut run = run(6);
+    assert_eq!(run.process_ended(None), Next::AskLast);
+    assert_eq!(run.last_answered(Some(last)), Next::Nothing);
+    assert_eq!(shown(&run), Page::Stopped);
+    assert!(run.over());
+    assert_eq!(end_row(&run), None);
+    assert!(!unfinished(&run));
+    assert_eq!(run.outside_line(), None);
+    assert_eq!(
+        buttons(&shown(&run), Some(&run), false),
+        buttons(
+            &Page::NothingChanged { up_to_date: false },
+            Some(&run),
+            false
+        ),
+    );
+}
+
+#[test]
+fn a_running_record_can_offer_stop_before_following_but_replay_cannot_restore_it() {
+    let mut unavailable = Run::followed(ID, Some(false));
+    let mut available = Run::followed(ID, Some(true));
+    assert!(!unavailable.may_stop(ID));
+    assert!(available.may_stop(ID));
+    for run in [&mut unavailable, &mut available] {
+        run.apply(decode_line(RUN.lines().next().unwrap().as_bytes()));
+        say(
+            run,
+            json!({"type":"notice","text":"Downloading.","can_stop":true}),
+        );
+    }
+    assert!(!unavailable.may_stop(ID));
+    assert!(available.may_stop(ID));
+    say(&mut available, json!({"type":"progress","can_stop":false}));
+    assert!(!available.may_stop(ID));
+}
+
 const REVIEW_WAITS: &str = fixture!("ck-upgrade-run-v1/review-needs-approval.json");
 const ONE_WAITED: &str = fixture!("ck-upgrade-run-v1/updated-one-needs-approval.jsonl");
 const ALL_WAITED: &str = fixture!("ck-upgrade-run-v1/needs-approval.jsonl");
@@ -790,4 +936,261 @@ fn a_plan_without_such_a_part_reads_as_before() {
     let preview = preview(|_| {});
     assert!(preview.needs_approval.is_empty());
     assert_eq!(updated_parts(&preview).len(), preview.parts.len());
+}
+
+#[test]
+fn a_review_in_place_says_chats_go_on() {
+    let read_plan_of = |name: &str| match reviewed(name) {
+        Plan::Read {
+            planned: Planned::Ready(plan),
+            ..
+        } => plan,
+        other => panic!("{name}: expected a review, got {other:?}"),
+    };
+
+    let in_place = read_plan_of("review-in-place.json");
+    assert!(in_place.in_place);
+    assert_eq!(
+        review_lines(&in_place),
+        ["156 MB to download. Chats go on while CortexKit restarts."]
+    );
+    let ready = ready(*in_place);
+    assert!(ready.may_start(DIGEST, true));
+    assert_eq!(
+        buttons(&page(&ready, None), None, true)
+            .last()
+            .unwrap()
+            .label,
+        UPDATE
+    );
+
+    let usual = read_plan_of("review.json");
+    assert!(!usual.in_place);
+    assert!(review_lines(&usual).iter().any(|line| {
+        line.contains("Your Fonsos pause for about a minute while CortexKit restarts.")
+    }));
+    assert!(
+        review_lines(&usual)
+            .iter()
+            .all(|line| !line.contains("Chats go on while CortexKit restarts."))
+    );
+
+    // Explicit false reads as a usual restart too.
+    let mut value: Value = serde_json::from_str(&recorded("review-in-place.json")).unwrap();
+    value["plan"]["in_place"] = json!(false);
+    let Planned::Ready(false_in_place) = read_plan(value.to_string().as_bytes()) else {
+        panic!("plan with in_place false still reads");
+    };
+    assert!(!false_in_place.in_place);
+    assert!(review_lines(&false_in_place).iter().any(|line| {
+        line.contains("Your Fonsos pause for about a minute while CortexKit restarts.")
+    }));
+}
+
+#[test]
+fn a_module_not_running_after_the_update_is_named_once_on_a_good_end() {
+    const SENTENCE: &str = "Context and Memory Manager still isn't running, as before the update.";
+    let run = ran("updated-one-not-running.jsonl");
+    let page = shown(&run);
+    assert_eq!(page, Page::Updated);
+    assert_eq!(title(&page), UPDATED);
+    // Its notice, its `not_running` sentence and the part's row say the same
+    // thing: the row alone keeps it.
+    assert_eq!(end_notes(&run), Vec::<String>::new());
+    assert!(
+        end_row(&run).is_none(),
+        "a good end leaves no row on Updates"
+    );
+
+    let mc = run
+        .end_rows()
+        .into_iter()
+        .find(|part| part.plan.component == "mc")
+        .expect("mc is listed among the ended parts");
+    assert_eq!(mc.state, Some(PartState::Done));
+    assert_eq!(
+        end_line(mc).as_deref(),
+        Some("Updated; it isn't running, as before the update")
+    );
+
+    // A row that doesn't say it leaves the sentence to the notes.
+    let mut silent = ran("updated-one-not-running.jsonl");
+    for part in &mut silent.state.parts {
+        part.text = Some("updated".into());
+    }
+    assert_eq!(end_notes(&silent), [SENTENCE.to_owned()]);
+
+    // Runs without the new members keep only their notices.
+    let plain = ran("updated.jsonl");
+    assert_eq!(end_notes(&plain), plain.state.notices);
+}
+
+#[test]
+fn cut_off_notices_stay_on_the_end_page() {
+    for (name, notice) in [
+        (
+            "put-back-and-updated.jsonl",
+            "The last update was cut off. The part at which it stopped has its old version again. The update goes on now.",
+        ),
+        (
+            "finished-last-and-updated.jsonl",
+            "The last update stopped halfway. Finishing it now; its undo copy is kept.",
+        ),
+    ] {
+        let recorded = recorded(name);
+        let through = recorded
+            .lines()
+            .take_while(|line| !line.contains(r#""type":"summary""#))
+            .count();
+        let mut running = Run::started(DIGEST);
+        for line in recorded.lines().take(through) {
+            running.apply(decode_line(line.as_bytes()));
+        }
+        assert_eq!(shown(&running), Page::Running, "{name}");
+        assert_eq!(running.state.notices, [notice.to_owned()], "{name}");
+
+        let ended = ran(name);
+        assert_eq!(shown(&ended), Page::Updated, "{name}");
+        assert_eq!(
+            end_notes(&ended)
+                .iter()
+                .filter(|line| line.as_str() == notice)
+                .count(),
+            1,
+            "{name}: stays once on the end page"
+        );
+    }
+}
+
+#[test]
+fn settings_protection_turned_on_by_an_update_uses_setups_words_once() {
+    use crate::panes::setup::PROTECTION_ON;
+
+    let run = ran("updated-protection-on.jsonl");
+    assert_eq!(shown(&run), Page::Updated);
+    let notes = end_notes(&run);
+    assert_eq!(notes.last().map(String::as_str), Some(PROTECTION_ON));
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|line| line.as_str() == PROTECTION_ON)
+            .count(),
+        1
+    );
+
+    // Setup's own last page and this page draw from one function.
+    assert_eq!(
+        crate::panes::setup::protection_words(&crate::setup::Protection::On),
+        PROTECTION_ON
+    );
+    let plain = ran("updated.jsonl");
+    assert!(!end_notes(&plain).iter().any(|line| line == PROTECTION_ON));
+}
+
+#[test]
+fn macos_too_old_in_update_shows_its_sentence_and_only_close() {
+    const SENTENCE: &str = "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then update CortexKit again.";
+    let only_close = vec![Button {
+        label: CLOSE,
+        act: Act::Close,
+        main: false,
+    }];
+
+    let plan = reviewed("review-macos-too-old.json");
+    let plan_page = page(&plan, None);
+    assert_eq!(plan_page, Page::MacosTooOld(SENTENCE));
+    assert_eq!(title(&plan_page), REVIEW);
+    assert_eq!(buttons(&plan_page, None, true), only_close);
+
+    let run = ran("refused-macos-too-old.jsonl");
+    let run_page = shown(&run);
+    assert_eq!(run_page, Page::MacosTooOld(SENTENCE));
+    assert_eq!(title(&run_page), REVIEW);
+    assert_eq!(buttons(&run_page, Some(&run), true), only_close);
+    assert!(
+        run.plan_again().is_none(),
+        "doesn't silently read a new plan"
+    );
+    assert!(end_row(&run).is_none());
+}
+
+#[test]
+fn needs_approval_with_new_and_older_words_still_reads() {
+    let review = reviewed("review-protected-module.json");
+    let review_page = page(&review, None);
+    assert!(matches!(&review_page, Page::Review { .. }));
+    let plan = match &review {
+        Plan::Read {
+            planned: Planned::Ready(plan),
+            ..
+        } => plan.as_ref(),
+        other => panic!("expected ready review, got {other:?}"),
+    };
+    assert_eq!(
+        names(&updated_parts(plan)),
+        ["CortexKit", "Credential Vault", "Alfonso"]
+    );
+    let stays_in_review = stays(&review_page, None);
+    assert_eq!(stays_in_review.len(), 1);
+    assert!(
+        stays_in_review[0]
+            .sentence
+            .contains("Settings protection is on, and the new file isn't")
+    );
+
+    let one = ran("updated-one-protected.jsonl");
+    let one_page = shown(&one);
+    assert_eq!(one_page, Page::Updated);
+    assert_eq!(stays(&one_page, Some(&one)).len(), 1);
+    assert!(
+        stays(&one_page, Some(&one))[0]
+            .sentence
+            .contains("Settings protection is on, and the new file isn't")
+    );
+    assert_eq!(
+        one.end_rows()
+            .into_iter()
+            .map(|part| part.plan.name.clone())
+            .collect::<Vec<_>>(),
+        ["CortexKit", "Credential Vault", "Alfonso"]
+    );
+
+    let all = ran("protected-module.jsonl");
+    let all_page = shown(&all);
+    assert_eq!(all_page, Page::NothingChanged { up_to_date: false });
+    assert_eq!(stays(&all_page, Some(&all)).len(), 1);
+    assert!(unchanged_lines(&all).is_empty(), "said once in its group");
+
+    // Older recordings called protection "settings approval" and carry other
+    // `code` words; both still decode and show the entry's own `sentence`.
+    for code in [
+        "needs_approval",
+        "needs_service_update",
+        "withdrawn_version",
+    ] {
+        let mut value: Value = serde_json::from_str(REVIEW_WAITS).unwrap();
+        let row = &mut value["plan"]["needs_approval"][0];
+        row["code"] = json!(code);
+        row["sentence"] = json!(
+            "Context and Memory Manager won't be updated. Settings approval is on, and the new file isn't a CortexKit release this computer can check."
+        );
+        let Planned::Ready(plan) = read_plan(value.to_string().as_bytes()) else {
+            panic!("{code}: older words read as a plan");
+        };
+        assert!(
+            plan.needs_approval[0]
+                .sentence
+                .contains("Settings approval is on, and the new file isn't")
+        );
+    }
+
+    let older_end =
+        played(&ONE_WAITED.replace("Settings protection is on", "Settings approval is on"));
+    let older_page = shown(&older_end);
+    assert_eq!(older_page, Page::Updated);
+    assert!(
+        stays(&older_page, Some(&older_end))[0]
+            .sentence
+            .contains("Settings approval is on, and the new file isn't")
+    );
 }

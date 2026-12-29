@@ -1,0 +1,45 @@
+#!/bin/bash
+# Installs the Ubuntu packages that building the app and drawing its windows in
+# tests need. For the computers CI runs on; README.md lists them for people.
+#
+#   script/linux-packages DIR
+#
+# DIR keeps the downloaded packages. When it holds them already, nothing is
+# downloaded: they must then come from the same system image, because they are
+# installed as they are, in place of whatever version is there.
+#
+# Ubuntu's mirror in GitHub's network once took over an hour for these 100 MB,
+# never stopping long enough for apt to give it up. So a download that takes
+# minutes starts over at Ubuntu's own servers, with what it has so far.
+set -euo pipefail
+kept=${1:?name the folder that keeps the downloaded packages}
+packages=(
+    cmake pkg-config zip libssl-dev libwebkit2gtk-4.1-dev
+    libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+    # The tests draw the app's screens without a window, which needs a Vulkan
+    # driver. The software one is enough.
+    mesa-vulkan-drivers
+)
+mirrors=/etc/apt/apt-mirrors.txt
+
+if [[ -e "$kept/complete" ]]; then
+    sudo dpkg --install "$kept"/*.deb
+    exit
+fi
+
+fetch() {
+    sudo timeout "$1" apt-get update &&
+        sudo timeout "$1" apt-get install -y --download-only -o Dir::Cache::archives="$kept" "${packages[@]}"
+}
+
+mkdir -p "$kept/partial"
+kept=$(cd "$kept" && pwd)
+if ! fetch 180; then
+    echo "The download failed or was slow. Trying Ubuntu's own servers." >&2
+    [[ ! -e "$mirrors" ]] || sudo sed -i '/azure/d' "$mirrors"
+    fetch 1200
+fi
+sudo apt-get install -y -o Dir::Cache::archives="$kept" "${packages[@]}"
+sudo rm -rf "$kept/partial" "$kept/lock"
+sudo chown -R "$(id -u)" "$kept"
+touch "$kept/complete"

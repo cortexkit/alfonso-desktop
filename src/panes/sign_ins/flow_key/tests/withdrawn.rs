@@ -164,13 +164,14 @@ fn a_withdrawn_form_closes_and_sends_nothing() {
         ("name", &single, "automatic"),
         ("named", &single, "automatic"),
     ] {
+        let mut window = InTurn::new(reply, catalog);
         for (what, trigger) in triggers(reply) {
             if step == "media" && what == "a media question" {
                 // That is what this catalog says already.
                 continue;
             }
             let what = format!("{step}: {what}");
-            let mut rig = Rig::ready(reply, catalog);
+            let rig = window.ready(&what);
             match step {
                 "open" => rig.typed(),
                 "starting" => {
@@ -188,7 +189,7 @@ fn a_withdrawn_form_closes_and_sends_nothing() {
                 // The values were sent and came back, for another name.
                 "values and name" => {
                     rig.open();
-                    super::presses::fill(&mut rig);
+                    super::presses::fill(rig);
                     rig.press(&Of::Flow(1).add_key());
                     assert_eq!(rig.sent().len(), 1);
                     rig.reply_with(&created("exists"));
@@ -204,7 +205,7 @@ fn a_withdrawn_form_closes_and_sends_nothing() {
                     }
                 }
             }
-            trigger(&mut rig);
+            trigger(rig);
             settle(&mut rig.rt, 3);
             assert!(!rig.is_open(), "{what}");
             assert_eq!(rig.sent(), [Value::Null; 0], "{what}");
@@ -239,12 +240,13 @@ fn a_press_held_through_the_change_sends_nothing() {
         ("cancel", &single, "automatic"),
         ("name", &single, "automatic"),
     ] {
+        let mut window = InTurn::new(reply, catalog);
         for (what, trigger) in triggers(reply) {
             if step == "continue" && what == "a media question" {
                 continue;
             }
             let what = format!("{step}: {what}");
-            let mut rig = Rig::ready(reply, catalog);
+            let rig = window.ready(&what);
             let button = match step {
                 "add" => rig.button(0),
                 "continue" => {
@@ -265,8 +267,8 @@ fn a_press_held_through_the_change_sends_nothing() {
                     rect_of(&rig.rt, key).unwrap()
                 }
             };
-            let at = hold(&mut rig, button);
-            trigger(&mut rig);
+            let at = hold(rig, button);
+            trigger(rig);
             rig.rt.pointer_up(at.0, at.1);
             settle(&mut rig.rt, 3);
             assert_eq!(rig.sent(), [Value::Null; 0], "{what}");
@@ -274,13 +276,14 @@ fn a_press_held_through_the_change_sends_nothing() {
         }
     }
     // The form of several values, whose every value is there.
+    let mut window = InTurn::new(&store, "automatic");
     for (what, trigger) in triggers(&store) {
-        let mut rig = Rig::ready(&store, "automatic");
+        let rig = window.ready(what);
         rig.open();
-        super::presses::fill(&mut rig);
+        super::presses::fill(rig);
         let button = rect_of(&rig.rt, &of.add_key()).unwrap();
-        let at = hold(&mut rig, button);
-        trigger(&mut rig);
+        let at = hold(rig, button);
+        trigger(rig);
         rig.rt.pointer_up(at.0, at.1);
         settle(&mut rig.rt, 3);
         assert_eq!(rig.sent(), [Value::Null; 0], "{what}");
@@ -328,12 +331,13 @@ fn a_sent_save_keeps_the_form_until_its_answer() {
     let refused =
         "OpenAI (API Key) refused this key, so nothing was saved. Check the key and try again.";
     let lost_link = "The vault can’t be reached right now.";
+    let mut window = InTurn::new(&reply, "automatic");
     for (what, trigger) in triggers(&reply) {
         for ending in ["done_without_notes", "key_rejected"] {
             let what = format!("{what}: {ending}");
-            let mut rig = Rig::ready(&reply, "automatic");
+            let rig = window.ready(&what);
             rig.saved();
-            trigger(&mut rig);
+            trigger(rig);
             settle(&mut rig.rt, 3);
             assert!(rig.is_open(), "{what}");
             assert_eq!(rig.sent(), [Value::Null; 0], "{what}");

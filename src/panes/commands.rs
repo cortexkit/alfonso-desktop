@@ -57,7 +57,7 @@ pub struct Opened {
     chat_commands: Option<Section>,
     /// What the Settings rows of the window's command list were made from
     /// ([`settings_inputs`]); none for any other list.
-    settings_inputs: Option<[u64; 4]>,
+    settings_inputs: Option<([u64; 3], settings::Listed)>,
     /// One review per kind, shared by every time offered for it.
     holds: Vec<crate::source::dnd_writes::Reviewed>,
     /// New Alfonso's steps, while the list shows one of them: its rows are
@@ -77,6 +77,12 @@ impl Opened {
     /// picked for it.
     pub(crate) fn asks(&self) -> bool {
         self.flow.is_some()
+    }
+
+    /// Whether the hire form the person went back from, kept for coming back
+    /// to it, holds something they typed or picked.
+    pub(crate) fn keeps_a_filled_form(&self) -> bool {
+        self.flow.as_ref().is_some_and(|flow| flow.keeps_changes())
     }
 }
 
@@ -245,28 +251,39 @@ impl Opened {
     /// free of any scan through matching words or clone of all the rows.
     fn refresh(&mut self) {
         let steps;
-        let sections = match &self.flow {
-            Some(flow) => {
-                steps = flow.sections(&self.edit.text);
-                &steps
-            }
-            None if self.edit.text.is_empty() => &self.brief,
-            None => &self.full,
-        };
         self.lines.clear();
         self.picks.clear();
         self.version += 1;
         self.height = 2. * INSET;
         let show_holds = rules::searches_holds(&self.edit.text);
         let key = |at| format!("command-line-{}-{at}", self.version);
-        for section in rules::filter(sections, &self.edit.text, |r| {
-            let detail = r.detail.as_deref().or_else(|| match &r.action {
-                Pending::Command(action) => action.aliases(),
-                Pending::Settings(page, _) => settings::command_aliases(page),
-                _ => None,
-            });
-            (&r.label, detail)
-        }) {
+        let sections = if let Some(flow) = &self.flow {
+            // The steps already rank their matches, including names they
+            // search but don't draw, and put the ways to add a project last.
+            steps = flow.sections(&self.edit.text);
+            steps
+                .iter()
+                .map(|section| Section {
+                    title: section.title,
+                    entries: section.entries.iter().collect(),
+                })
+                .collect()
+        } else {
+            let sections = if self.edit.text.is_empty() {
+                &self.brief
+            } else {
+                &self.full
+            };
+            rules::filter(sections, &self.edit.text, |r| {
+                let detail = r.detail.as_deref().or_else(|| match &r.action {
+                    Pending::Command(action) => action.aliases(),
+                    Pending::Settings(page, _) => settings::command_aliases(page),
+                    _ => None,
+                });
+                (&r.label, detail)
+            })
+        };
+        for section in sections {
             let mut entries = section
                 .entries
                 .into_iter()
@@ -433,19 +450,27 @@ pub fn open(s: &mut App, which: impl Which) {
             views.entries.push(page_choice(PageAction::Reopen, title));
         }
     }
-    if crate::dialog::import049::findable(s)
-        && let Some(app) = sections
-            .iter_mut()
-            .find(|section| section.title == Some("App"))
+    if let Some(app) = sections
+        .iter_mut()
+        .find(|section| section.title == Some("App"))
     {
-        app.entries.push(Choice {
-            lead: Lead::Blank,
-            label: alfonso_core::panes::import049::OPEN.to_owned(),
-            detail: None,
-            keys: Vec::new(),
-            label_gives_way: true,
-            action: Pending::Command(Action::Import049),
-        });
+        let mut add = |label: &str, action| {
+            app.entries.push(Choice {
+                lead: Lead::Blank,
+                label: label.to_owned(),
+                detail: None,
+                keys: Vec::new(),
+                label_gives_way: true,
+                action: Pending::Command(action),
+            });
+        };
+        if crate::dialog::import049::findable(s) {
+            add(alfonso_core::panes::import049::OPEN, Action::Import049);
+        }
+        add(
+            alfonso_core::panes::speech_model::TITLE,
+            Action::SpeechModel,
+        );
     }
     if s.view_of(which).is_page() {
         let panes = Section::new(
@@ -482,7 +507,7 @@ pub fn open(s: &mut App, which: impl Which) {
         && crate::module_health::unlinked(s).is_some_and(|link| link.offers_try_now());
     // What makes something new: an Alfonso, a page, a window.
     let mut create = vec![new_alfonso::start_choice()];
-    create.extend(rail::by_command::Command::new_session(s, which).map(rail_choice));
+    create.extend(rail::by_command::Command::new_session(s).map(rail_choice));
     create.push(page_choice(PageAction::New, s.view_of(which).title()));
     if crate::windows::opens_windows() {
         let mut choice = agent_command("New window".into(), Pending::NewWindow);
@@ -497,11 +522,11 @@ pub fn open(s: &mut App, which: impl Which) {
         at,
         Section::new(alfonso_core::panes::new_alfonso::CREATE, create),
     );
-    if let Some(lists) = rail::by_command::Command::other_list(s, which)
-        && let Some(app) = sections
-            .iter_mut()
-            .find(|section| section.title == Some("App"))
+    if let Some(app) = sections
+        .iter_mut()
+        .find(|section| section.title == Some("App"))
     {
+        let lists = rail::by_command::Command::other_list(s, which);
         app.entries.push(rail_choice(lists));
     }
     // As the Rooms list draws its button once a read has answered.
@@ -525,8 +550,7 @@ pub fn open(s: &mut App, which: impl Which) {
             Pending::TryConnecting,
         ));
     }
-    if !s.sample()
-        && s.data.link.is_connected()
+    if crate::source::archive_fleet::can_pick(s)
         && let Some(app) = sections
             .iter_mut()
             .find(|section| section.title == Some("App"))
@@ -703,23 +727,20 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
 /// The versions of what the Settings rows are made from: the modules and
 /// their schemas, the modules' names, the Remote Builds answer, and which
 /// of Settings' own pages it lists only at times are listed now.
-fn settings_inputs(s: &App) -> [u64; 4] {
+fn settings_inputs(s: &App) -> ([u64; 3], settings::Listed) {
     use crate::shown::Shown;
-    let own = crate::panes::settings::own_pages(s);
-    [
-        Shown::version(&s.data.settings),
-        Shown::version(&s.data.module_names),
-        Shown::version(&s.data.remote_builds),
-        u64::from(own.computer_permissions)
-            | u64::from(own.updates) << 1
-            | u64::from(own.approval) << 2,
-    ]
+    (
+        [
+            Shown::version(&s.data.settings),
+            Shown::version(&s.data.module_names),
+            Shown::version(&s.data.remote_builds),
+        ],
+        crate::panes::settings::own_pages(s),
+    )
 }
 
 /// The App section's Settings rows: Settings' own pages as its list down the
-/// left has them now, then one for each module
-/// Subconscious lists, except one the Remote Builds rule hides or leaves
-/// with nothing to show ([`crate::panes::settings::command_offers`]).
+/// left has them now, then the same list of modules the pane shows.
 fn settings_choices(s: &App) -> Vec<Choice> {
     let setting = |label, page| Choice {
         lead: Lead::Settings,
@@ -729,21 +750,15 @@ fn settings_choices(s: &App) -> Vec<Choice> {
         label_gives_way: false,
         action: Pending::Settings(page, None),
     };
-    let shows = |module: &str| crate::panes::settings::command_offers(s, module);
     let mut entries: Vec<Choice> = crate::panes::settings::own_commands(s)
         .into_iter()
         .map(|(page, title)| setting(title, page))
         .collect();
     entries.extend(
-        settings::listed(Some(&s.data.settings))
-            .iter()
-            .filter(|module| shows(&module.module_id))
-            .map(|module| {
-                setting(
-                    settings::module_command(module, &s.data.module_names),
-                    Page::Module(module.module_id.clone()),
-                )
-            }),
+        crate::panes::settings::visibility(s)
+            .ordered_modules(&s.data.settings, &s.data.module_names)
+            .into_iter()
+            .map(|module| setting(module.command(), Page::Module(module.module_id))),
     );
     entries
 }
@@ -1259,6 +1274,7 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
         Action::Settings => super::settings::open_from_current(s, tx),
         Action::InstallServer => crate::dialog::add_server::open_picked(s, tx),
         Action::Import049 => crate::dialog::import049::open(s, tx),
+        Action::SpeechModel => crate::dialog::speech_model::open(s, "search", tx),
         Action::Hold { .. } => unreachable!("a hold write runs on the selecting press"),
         Action::Command { chat, module, id } => {
             let agent = s.windows.get(tx.window_key()).focus.clone();
@@ -1601,6 +1617,9 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
             Pending::NewAlfonso(new_alfonso::Picked::Row(
                 alfonso_core::panes::new_alfonso::Pick::Project { .. },
             )) => Some(&icons::FOLDER),
+            Pending::NewAlfonso(new_alfonso::Picked::Row(
+                alfonso_core::panes::new_alfonso::Pick::AnotherComputer,
+            )) => Some(&icons::MONITOR),
             Pending::NewAlfonso(_) => Some(&icons::PLUS),
             Pending::NewProject(new_project::Picked::NewWorkspace) => Some(&icons::PLUS),
             Pending::NewProject(new_project::Picked::ReadAgain) => Some(&icons::REFRESH_CCW),
@@ -1623,7 +1642,13 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
         .size(20., 20.)
         .center()
         .children(creature.or_else(|| glyph.map(|glyph| icon(glyph, 15., p.ink_3))));
-    let title = label(&entry.label, 13.5, MEDIUM, p.ink);
+    // Keep the original question for search; the list reads as plain words.
+    let shown_label = if matches!(entry.action, Pending::Command(Action::Ask(_))) {
+        alfonso_core::panes::notices_panel::preview_words(&entry.label)
+    } else {
+        entry.label.clone()
+    };
+    let title = label(&shown_label, 13.5, MEDIUM, p.ink);
     // A filter's or a step's names can be long: they give way, with their
     // row, rather than push its end out of sight.
     let filter_row = matches!(
@@ -1684,7 +1709,7 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
             rune::Color::TRANSPARENT
         })
         .role("option")
-        .label(&entry.label)
+        .label(shown_label)
         .focusable(true)
         .tab_index(-1)
         .keyboard_focus_only()

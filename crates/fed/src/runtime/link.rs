@@ -41,6 +41,8 @@ pub enum LinkError {
     AppTooOld,
     /// The same, and the computer is the older one.
     ComputerTooOld,
+    /// The other computer is restoring this module and confirmed nothing ran.
+    NotSentRestoring,
     /// The change was stopped before the module could run it.
     NotSent { timed_out: bool },
 }
@@ -61,6 +63,7 @@ impl fmt::Display for LinkError {
             Self::CannotBeReached | Self::NotSent { timed_out: false } => {
                 f.write_str("The other computer can't be reached.")
             }
+            Self::NotSentRestoring => f.write_str("The other computer is being restored."),
             Self::AppTooOld => f.write_str("This app is too old to connect to the other computer."),
             Self::ComputerTooOld => {
                 f.write_str("The other computer is too old for this app to connect to it.")
@@ -102,7 +105,32 @@ pub struct Link {
     pub(super) inner: std::sync::Arc<super::dev::link::Link>,
 }
 
+/// How a pairing stopped. A restored local pin can replace a link stopped by
+/// the local list, but only a new pairing grant can replace one the peer ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingLoss {
+    LeftLocalList,
+    RemovedByComputer,
+}
+
 impl Link {
+    /// An unrouted link for a test that drives the app's account inbox.
+    #[cfg(feature = "test-support")]
+    pub fn offline_for_test(
+        store: std::sync::Arc<crate::FedStore>,
+        peer: super::PublicKey,
+    ) -> Self {
+        Self {
+            inner: super::dev::link::Link::offline_for_test(store, peer),
+        }
+    }
+
+    /// Deliver the other computer's removal notice to an offline test link.
+    #[cfg(feature = "test-support")]
+    pub fn removed_by_computer_for_test(&self) {
+        self.inner.retire(Some(0));
+    }
+
     /// Observe only the named management operations on the existing link.
     pub fn catalog(&self, operations: Vec<CatalogOp>) -> CatalogWatch {
         CatalogWatch::new(self.inner.clone(), operations)
@@ -121,6 +149,17 @@ impl Link {
     /// Without one, every read and watch answers `CannotBeReached` at once.
     pub fn routed(&self) -> bool {
         self.inner.routed()
+    }
+
+    /// Why this link stopped, held even after a new link replaces it.
+    pub fn pairing_ended(&self) -> tokio::sync::watch::Receiver<Option<PairingLoss>> {
+        self.inner.pairing_ended()
+    }
+
+    /// Stop this link when the app has seen its peer leave the local pairing list.
+    pub fn no_longer_paired(&self) -> PairingLoss {
+        self.inner.retire(None);
+        self.inner.pairing_ended().borrow().unwrap()
     }
 
     /// Make one management read: `body` is the JSON `{method, params}`, and the

@@ -469,6 +469,26 @@ impl Picker {
         })
     }
 
+    /// Check GitHub access after a clone refusal. Keep the chosen account and
+    /// repository until the answer replaces what the form knows about them.
+    pub fn check_clone_access(
+        &mut self,
+        caller: &str,
+        cooldowns: &Cooldowns,
+        now: Instant,
+    ) -> Option<Out> {
+        let call = Call::Accounts;
+        if self.recheck.is_some()
+            || !matches!(self.accounts, Accounts::Listed(_))
+            || cooldowns.waiting(&call.key(caller), now)
+        {
+            return None;
+        }
+        let ticket = self.ticket();
+        self.accounts = Accounts::Reading(ticket);
+        Some(Out { ticket, call })
+    }
+
     /// The answer to an accounts read. `false` when it isn't the answer to
     /// the read out, and was dropped.
     pub fn answer_accounts(

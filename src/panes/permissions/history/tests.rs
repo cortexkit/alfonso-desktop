@@ -7,6 +7,118 @@ use super::*;
 use crate::screen_tests::{click, labelled, rect_of, top_of, window_starting};
 use scenes::{PANE, REACHED, offer, page, set_up, show};
 
+#[test]
+fn standalone_page_preview() {
+    let Some(dir) = std::env::var_os("ALFONSO_PERMISSIONS_PREVIEW") else {
+        return;
+    };
+    fn allowed(s: &mut App) {
+        super::super::elsewhere_scenes::list(s);
+        offer(s, true);
+        s.show_view_keyed("Permissions");
+        *s.windows.scene_mut().rail_open = true;
+    }
+    fn searched(s: &mut App) {
+        allowed(s);
+        let open = search(s, s.windows.first_id(), PANE);
+        *s.windows.scene_mut().picker = picker::Window::scene(open, "ce");
+    }
+    fn history_page(s: &mut App) {
+        let (_, set) = *scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "permission-history-you")
+            .unwrap();
+        set(s);
+        s.model.agents[2].name = "Maple".into();
+        s.show_view_keyed("Permissions");
+        *s.windows.scene_mut().rail_open = true;
+    }
+    fn machines(s: &mut App) {
+        let (_, set) = *crate::scene_table::picture_scenes()
+            .iter()
+            .find(|(name, _)| *name == "computers-live")
+            .unwrap();
+        set(s);
+        s.show_view_keyed("Computers");
+        *s.windows.scene_mut().rail_open = true;
+    }
+    for (name, width, set) in [
+        ("allowed", 1440, allowed as fn(&mut App)),
+        ("github", 1440, linked),
+        ("history", 1440, history_page),
+        ("find", 1440, searched),
+        ("computers", 1440, machines),
+        ("compact", 800, allowed),
+    ] {
+        let mut rt = window_starting((width as f32, 860.), set);
+        for _ in 0..6 {
+            rt.frame(0.);
+        }
+        let rgba = crate::screen_tests::gpu::Pictures::sized(width, 860).capture(&mut rt);
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        rune::render::write_png(&path, width, 860, &rgba).unwrap();
+        if name != "computers" {
+            println!("{name}: {:?}", rect_of(&rt, &part(PANE, "tabs")));
+        }
+    }
+}
+
+fn linked(s: &mut App) {
+    set_up(s);
+    s.show_view_keyed("Permissions");
+    *s.windows.scene_mut().rail_open = true;
+    let cases: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/permissions-github-links-v1-pretag/cases.json"
+    ))
+    .unwrap();
+    let mut grants = cases[0]["reply"]["result"]["grants"].clone();
+    for row in grants.as_array_mut().unwrap() {
+        row["agent_id"] = json!(s.model.agents[0].id);
+        row["holder"]["agent_id"] = json!(s.model.agents[0].id);
+    }
+    grants[0]["fleet"]["computers"] = json!([{"machine_id":"0000000000000000000000000000000a","name":"Studio","name_source":"paired","state":"applied","this_computer":true}]);
+    grants[0]["fleet"]["revoke_all"] = true.into();
+    let reply =
+        json!({"version":"links","modules":[{"module":"claustrum","status":"ok","grants":grants}]});
+    super::super::scenes::land(s, &reply);
+    let catalog=serde_json::from_value(json!({"op":"catalog.list","generation":2,"modules":[{"module_id":"cingulate","nonce_verified":true,"ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":["permissions-revoke-all/v1",alfonso_core::wire::answer_history::CAPABILITY],"requires":[],"must_never_reach":[]}}]})).unwrap();
+    s.data
+        .apply_module_names(alfonso_core::wire::health::ModuleNames::from_catalog(
+            &catalog,
+        ));
+}
+
+#[test]
+fn searching_for_one_action_keeps_all_four_targets_and_escape_clears_the_search() {
+    let mut rt = window_starting((1440., 860.), linked);
+    let field = format!("permission-search-{PANE}");
+    click_key(&mut rt, &field);
+    press(&mut rt, Key::Text("start test runs".into()));
+    wait(&mut rt, "linked actions", |rt| {
+        top_of(rt, "Set labels on other people's issues").is_some()
+    });
+    assert!(top_of(&rt, "Delete harmful comments from strangers").is_some());
+    assert!(top_of(&rt, "Revoke access…").is_some());
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting
+                && e.text.as_deref() == Some("example-one-alfonso in example-org/alpha"))
+            .count(),
+        1
+    );
+    press(&mut rt, Key::Text(" unmatched".into()));
+    wait(&mut rt, "no matches", |rt| {
+        top_of(rt, "No permissions match this search.").is_some()
+    });
+    assert!(top_of(&rt, "Revoke access…").is_none());
+    press(&mut rt, Key::Escape);
+    wait(&mut rt, "cleared search", |rt| {
+        top_of(rt, "Revoke access…").is_some()
+    });
+    assert!(rt.state.windows.first().dialog.is_none());
+}
+
 fn wait(rt: &mut Runtime<App>, desc: &str, ready: impl Fn(&Runtime<App>) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !ready(rt) {
@@ -20,6 +132,130 @@ fn scene(size: (f32, f32), name: &str) -> Runtime<App> {
     let scenes = scenes::SCENES.iter();
     let (_, set) = *scenes.clone().find(|(scene, _)| *scene == name).unwrap();
     window_starting(size, set)
+}
+
+#[test]
+fn reported_history_shows_the_place_without_an_empty_separator() {
+    let mut rt = window_starting((1280., 800.), |s| {
+        set_up(s);
+        let rows: Vec<_> = [
+            ("denial_given", "Set a “Don’t allow” · Mail to example.test", "Not allowed", Some("this_computer")),
+            ("permission_given", "Allowed · Read calendars", "Always allowed", Some("paired_computer")),
+            ("permission_given", "Allowed · Read reminders", "Always allowed", Some("phone")),
+            ("permission_removed", "Revoked · Use Hugging Face", "Revoked", None),
+        ].into_iter().enumerate().map(|(i,(kind,summary,answer,place))| {
+            let mut by = json!({"kind":"person"});
+            if let Some(place) = place {by["place"] = json!(place);}
+            json!({"id":format!("item-{i}"),"kind":kind,"summary":summary,"answeredAtMs":1800028800000_i64-i as i64*120000,
+                "subject":{"agentId":"agent-cedar","label":"Cedar"},"choice":{"answer":answer},"answeredBy":by})
+        }).collect();
+        let read = page(&json!({"names":{"agent-cedar":"Cedar"}, "entries":rows}));
+        show(
+            s,
+            Answers::You,
+            None,
+            vec![(None, "Desk", REACHED, vec![read])],
+        );
+    });
+    wait(&mut rt, "all four places", |rt| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Revoked"))
+    });
+    let elements = rt.elements();
+    for words in [
+        "Not allowed",
+        "This computer",
+        "A paired computer",
+        "A phone",
+    ] {
+        assert!(
+            elements
+                .iter()
+                .any(|e| !e.exiting && !e.text_cut && e.text.as_deref() == Some(words)),
+            "{words}"
+        );
+    }
+    let label = elements
+        .iter()
+        .filter_map(|e| e.label.as_deref())
+        .find(|s| s.starts_with("Revoked · Use Hugging Face,"))
+        .unwrap();
+    assert!(label.ends_with("Cedar · Revoked"), "{label}");
+}
+
+#[test]
+fn tagged_denial_removal_shows_the_unverified_command() {
+    let mut rt = window_starting((1280., 800.), |s| {
+        set_up(s);
+        let file: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../../fixtures/approvals-history-removals-v1.1/denial-removed.json"
+        ))
+        .unwrap();
+        let read = page(&file["history"]["reply"]["result"]);
+        show(
+            s,
+            Answers::You,
+            None,
+            vec![(None, "Desk", REACHED, vec![read])],
+        );
+    });
+    wait(&mut rt, "the command", |rt| {
+        top_of(rt, "A command").is_some()
+    });
+    assert!(top_of(&rt, "Removed").is_some());
+    assert!(top_of(&rt, "A command").is_some());
+}
+
+#[test]
+fn permissions_title_aligns_with_the_tabs_and_cards() {
+    let (_, standing) = *crate::scene_table::picture_scenes()
+        .iter()
+        .find(|(name, _)| *name == "pane-permissions-live")
+        .unwrap();
+    for size in [(1728., 900.), (640., 640.)] {
+        let mut history = scene(size, "permission-history-always");
+        wait(&mut history, "the history rows", |rt| {
+            rect_of(rt, &part(PANE, "list")).is_some()
+        });
+        let heading = |rt: &Runtime<App>, words| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(words))
+                .unwrap()
+                .rect[0]
+        };
+        let title = heading(&history, "Permissions");
+        let tabs = rect_of(&history, &part(PANE, "tabs")).unwrap()[0];
+        let day = heading(&history, "Today");
+        let card = rect_of(&history, &disclosure_key(PANE, &lasting())).unwrap()[0];
+        // The disclosure is inside a one-point card border.
+        for edge in [tabs, day, card] {
+            assert!(
+                (title - edge).abs() < 1.1,
+                "{size:?}: title at {title}, edge at {edge}"
+            );
+        }
+
+        let mut now = window_starting(size, standing);
+        let standing_card = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .find_map(|e| {
+                    let key = e.key.as_deref()?.strip_suffix("-mark")?;
+                    rect_of(rt, key)
+                })
+        };
+        wait(&mut now, "a standing permission", |rt| {
+            standing_card(rt).is_some()
+        });
+        let x = standing_card(&now).unwrap()[0];
+        assert!(
+            (heading(&now, "Permissions") - x).abs() < 1.1,
+            "{size:?}: standing card at {x}"
+        );
+    }
 }
 
 fn press(rt: &mut Runtime<App>, key: Key) {
@@ -77,6 +313,7 @@ fn history_stands_only_where_approvals_keeps_one() {
     });
     assert!(rect_of(&rt, &part(PANE, "tabs")).is_none());
     assert!(labelled(&rt, "History").is_none());
+    assert!(rect_of(&rt, &part(PANE, "find-fonso")).is_some());
     rt.update(|s, _| offer(s, true));
     wait(&mut rt, "the tab", |rt| labelled(rt, "History").is_some());
 }
@@ -101,6 +338,44 @@ fn history_filters_start_with_you_and_the_list_follows_them() {
 }
 
 #[test]
+fn a_removed_server_opens_as_one_answer_including_the_last_permission_and_remainder() {
+    let mut rt = window_starting((980., 700.), |s| {
+        set_up(s);
+        let file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/approvals-history-removals-v1/server-removed.json"
+        ))
+        .unwrap();
+        let read = page(&file["history"]["reply"]["result"]);
+        show(
+            s,
+            Answers::You,
+            None,
+            vec![(None, "Desk", REACHED, vec![read])],
+        );
+    });
+    let key = key_of(None, "rm_report_plexus:server-removed", 1_798_355_470_000);
+    click_key(&mut rt, &disclosure_key(PANE, &key));
+    wait(&mut rt, "the removed server’s permissions", |rt| {
+        top_of(rt, "Removing the tool server").is_some()
+    });
+    let text: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.clone())
+        .collect();
+    for line in [
+        "Cedar may use Map tool 1",
+        "Cedar may use Map tool 64",
+        "and 6 more",
+        "All computers",
+    ] {
+        assert!(text.iter().any(|t| t.as_str() == line), "missing {line}");
+    }
+    assert!(rect_of(&rt, &part(PANE, "allowed")).is_none());
+}
+
+#[test]
 fn history_row_opens_by_keyboard_esc_closes_it_and_lasting_goes_to_allowed_now() {
     let mut rt = scene((980., 700.), "permission-history-you");
     let list = part(PANE, "list");
@@ -109,7 +384,7 @@ fn history_row_opens_by_keyboard_esc_closes_it_and_lasting_goes_to_allowed_now()
     });
     let tab = labelled(&rt, "History").unwrap();
     click(&mut rt, tab);
-    for stop in [part(PANE, ANSWERED_BY), part(PANE, "Fonso"), list] {
+    for stop in [part(PANE, ANSWERED_BY), part(PANE, "more"), list] {
         press(&mut rt, Key::Tab);
         wait(&mut rt, &stop, |rt| focused(rt, &stop));
     }
@@ -142,8 +417,7 @@ fn history_row_opens_by_keyboard_esc_closes_it_and_lasting_goes_to_allowed_now()
 }
 
 /// The list an answer led to says whose permissions it shows, and never that
-/// nobody has any while others hold some. Its button brings everybody's back,
-/// and so does the tab in use.
+/// nobody has any while others hold some. Both tabs use the same filter.
 #[test]
 fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
     let shows = |rt: &Runtime<App>, words: &str| {
@@ -159,25 +433,49 @@ fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
     wait(&mut rt, "that Marble has none", |rt| {
         top_of(rt, none).is_some()
     });
-    assert!(top_of(&rt, "Only Marble's permissions").is_some());
+    assert!(shows(&rt, "Only Marble's permissions"));
     assert!(!shows(&rt, "No standing permissions"));
     assert!(!shows(&rt, "Review bot"), "Mika's isn't Marble's");
-    click_key(&mut rt, &part(PANE, "show-all"));
+    let find = part(PANE, "find-fonso");
+    click_key(&mut rt, &find);
+    click_key(&mut rt, "picker-row-0");
     wait(&mut rt, "everybody's permissions", |rt| {
         shows(rt, "Review bot") && !shows(rt, "Only Marble's permissions")
     });
     assert!(top_of(&rt, none).is_none());
 
-    let mut rt = scene((980., 700.), "permission-history-only");
+    click_key(&mut rt, &find);
+    wait(&mut rt, "the shared Fonso search", |rt| {
+        rect_of(rt, picker::PANEL).is_some()
+    });
+    press(&mut rt, Key::Text("cedar".into()));
+    press(&mut rt, Key::Enter);
     wait(&mut rt, "Cedar's permissions", |rt| {
-        shows(rt, "Orchard bot") && top_of(rt, "Only Cedar's permissions").is_some()
+        shows(rt, "Orchard bot") && shows(rt, "Only Cedar's permissions")
     });
     assert!(!shows(&rt, "Review bot"));
-    let tab = labelled(&rt, "Allowed now").expect("the tab in use");
-    click(&mut rt, tab);
-    wait(&mut rt, "everybody's permissions by the tab", |rt| {
-        shows(rt, "Review bot") && !shows(rt, "Only Cedar's permissions")
+    let history = labelled(&rt, "History").unwrap();
+    click(&mut rt, history);
+    wait(&mut rt, "Cedar’s history", |rt| {
+        let id = rt.state.windows.first_id();
+        active(&rt.state, id, PANE)
+            && query_of(&state(&rt.state, id).panes[&PANE], None)
+                .agent
+                .as_deref()
+                == Some(rt.state.model.agents[0].id.as_str())
     });
+    let tab = labelled(&rt, "Allowed now").expect("back to standing permissions");
+    click(&mut rt, tab);
+    wait(&mut rt, "the same Fonso after switching back", |rt| {
+        shows(rt, "Orchard bot") && !shows(rt, "Review bot")
+    });
+    click_key(&mut rt, &find);
+    click_key(&mut rt, "picker-row-0");
+    wait(
+        &mut rt,
+        "everybody’s permissions after clearing the filter",
+        |rt| shows(rt, "Review bot") && !shows(rt, "Only Cedar's permissions"),
+    );
 }
 
 #[test]
@@ -196,7 +494,7 @@ fn history_in_a_fonsos_group_asks_for_that_fonso_alone() {
     wait(&mut rt, "the tab of the group's pane", |rt| {
         labelled(rt, "Answered by: You").is_some()
     });
-    assert!(rect_of(&rt, &part(PANE, "Fonso")).is_none());
+    assert!(rect_of(&rt, &part(PANE, "find-fonso")).is_none());
     assert!(
         top_of(&rt, "Do something").is_none(),
         "everybody's list isn't this Fonso's"

@@ -337,7 +337,7 @@ fn reader_width(rt: &Runtime<App>, window: Option<&str>) -> f32 {
 }
 
 #[test]
-fn each_window_keeps_the_width_and_the_attachment_versions_of_its_own_reader() {
+fn each_window_keeps_the_width_of_its_own_reader_and_they_share_what_was_opened() {
     let (mut rt, b) = two_windows();
     rt.with_window(&b, |window| window.set_viewport((640., 800.), 1.))
         .expect("the second window is open");
@@ -359,14 +359,9 @@ fn each_window_keeps_the_width_and_the_attachment_versions_of_its_own_reader() {
     let wide = reader_width(&rt, A);
     assert!(wide > 0., "A drew its reader");
     assert_eq!(
-        crate::panes::document::last(&rt.state, A, &ask, index),
+        crate::panes::document::last(&rt.state, &ask, index),
         Some(artifact.as_str()),
-        "A remembers the version it opened"
-    );
-    assert_eq!(
-        crate::panes::document::last(&rt.state, Some(b.as_str()), &ask, index),
-        None,
-        "B opened no version of the attachment"
+        "the version opened in A is the one the person knows"
     );
 
     in_window(&mut rt, &b, move |s, tx| {

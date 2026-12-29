@@ -285,21 +285,12 @@ pub fn rooms() -> Node {
     ])
 }
 
-/// The Computers view: the account's computers with the devices waiting for
-/// approval on the account below them, and beside them the standing
-/// permissions given on this computer.
+/// Device approvals concern joining the account, not a Fonso’s permissions.
 pub fn computers() -> Node {
     let mut ids = Ids(0);
-    // Devices wait for approval rarely, so they share a column with the
-    // computers, whose few cards leave most of it empty. The permissions are
-    // a long list of long lines and take a column of their own.
-    let left = column(vec![
-        (ids.pane(Component::Computers), Fr(60.)),
-        (ids.pane(Component::DeviceApprovals), Fr(40.)),
-    ]);
     row(vec![
-        (left, Fr(50.)),
-        (ids.pane(Component::Permissions), Fr(50.)),
+        (ids.pane(Component::Computers), Fr(65.)),
+        (ids.pane(Component::DeviceApprovals), Fr(35.)),
     ])
 }
 

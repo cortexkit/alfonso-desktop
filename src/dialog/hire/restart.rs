@@ -31,6 +31,10 @@ struct Saved {
     head: Option<String>,
     workspace: Option<String>,
     computer: Option<String>,
+    /// A project added on another computer may not exist here. Older
+    /// drafts came from a form that could choose a different computer.
+    #[serde(default)]
+    fixed: bool,
     steps: Option<(Space, Spot, bool)>,
     choices: rules::restart::Choices,
 }
@@ -105,6 +109,7 @@ fn snapshot(s: &App, which: WindowId) -> Option<String> {
             .project()
             .and_then(|id| project(s, id)?.workspace_id.clone()),
         computer: opened.there.as_ref().map(|there| there.fingerprint.clone()),
+        fixed: opened.there.as_ref().is_some_and(|there| there.fixed),
         steps,
         choices: form.choices_for_restart(),
     })
@@ -190,6 +195,17 @@ pub(super) fn poll(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
 
 impl Saved {
     fn current(&self, s: &App) -> Option<(Place, Option<PlaceWrites>)> {
+        if self.fixed {
+            // Rebuild only the project identity. The paired computer must
+            // supply its folders again before this form can hire anyone.
+            self.computer.as_ref()?;
+            let id = self.placement.project()?;
+            let place = Place::project(id, &self.title, None, Folders::Unread);
+            return (place.placement == self.placement
+                && self.steps.is_none()
+                && self.head.is_none())
+            .then_some((place, None));
+        }
         if let Some((space, spot, _)) = &self.steps {
             if let Space::Listed { id, .. } = space {
                 workspace(s, id)?;
@@ -245,6 +261,7 @@ impl Saved {
         let mut opened = Opened::in_steps(s, place, writes);
         opened.name = TextEdit::new(self.name);
         opened.purpose = TextEdit::new(self.purpose);
+        opened.picked = true;
         opened.computer_set = true;
         if changed {
             opened.restart.unavailable = Some(CHANGED);
@@ -255,25 +272,56 @@ impl Saved {
             opened.steps = Some(flow);
         }
         if let Some(fingerprint) = self.computer {
-            let Some(place) = elsewhere::link(s, &fingerprint) else {
-                opened.restart.unavailable =
-                    Some("The selected computer isn’t connected. The draft cannot be sent here.");
-                return opened;
-            };
-            let name = s.data.computer_label(&fingerprint).map(str::to_owned);
-            opened.form.go_there(name.as_deref(), 0, None);
-            opened.there = Some(Box::new(There {
-                fingerprint,
-                place,
-                name,
-                lost: false,
-                reads: PairedReads::due(None, None),
-            }));
-            opened.dispatch = Some(Box::new(Dispatch::new(outbox::new_id())));
+            if self.fixed {
+                elsewhere::start_there(s, &mut opened, &fingerprint, "The selected computer");
+            } else {
+                let Some(place) = elsewhere::link(s, &fingerprint) else {
+                    opened.restart.unavailable = Some(
+                        "The selected computer isn’t connected. The draft cannot be sent here.",
+                    );
+                    return opened;
+                };
+                let name = s.data.computer_label(&fingerprint).map(str::to_owned);
+                opened.form.go_there(name.as_deref(), 0, None);
+                opened.there = Some(Box::new(There {
+                    fingerprint,
+                    place,
+                    name,
+                    fixed: false,
+                    lost: false,
+                    reads: PairedReads::due(None, None),
+                }));
+                opened.dispatch = Some(Box::new(Dispatch::new(outbox::new_id())));
+            }
         }
         if !opened.form.resume_choices(self.choices) {
             opened.restart.unavailable = Some("The saved program is no longer available.");
         }
         opened
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_fonso_elsewhere_keeps_the_paired_project_when_reopening_offline() {
+        let mut rt = crate::screen_tests::window_of((1400., 1000.));
+        rt.update(|s, tx| {
+            open_added_project(s, "paired-project", "Orchard", "harbor", "Harbor", tx);
+        });
+        let s = &rt.state;
+        assert!(project(s, "paired-project").is_none());
+        let text = snapshot(s, s.windows.first_id()).unwrap();
+        let saved: Saved = serde_json::from_str(&text).unwrap();
+        assert!(saved.fixed);
+        let form = saved.restore(s);
+        assert_eq!(form.project_id(), Some("paired-project"));
+        let there = form.there.as_ref().unwrap();
+        assert_eq!(there.fingerprint, "harbor");
+        assert!(there.fixed && there.lost);
+        assert!(!elsewhere::current(s, &form));
+        assert!(form.restart.unavailable.is_none());
     }
 }

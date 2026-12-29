@@ -233,6 +233,7 @@ impl Attempt {
             ReviewDraft {
                 revision: REVISION,
                 edit: &edit,
+                also: None,
                 schema: &schema,
                 reference: &pair,
             },

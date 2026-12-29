@@ -9,7 +9,11 @@ use tokio::sync::mpsc;
 
 use super::Out;
 
-pub(super) fn follow(consumer: Arc<SubcConsumer>, out: &Out, reread: mpsc::UnboundedSender<()>) {
+pub(super) fn follow(
+    consumer: Arc<SubcConsumer>,
+    out: &Out,
+    reread: mpsc::UnboundedSender<fleet::Reread>,
+) {
     let (ask_tx, ask_rx) = mpsc::unbounded_channel();
     let (answer_tx, answer_rx) = mpsc::unbounded_channel();
     // These lookups attribute this computer's sessions, so both forms of

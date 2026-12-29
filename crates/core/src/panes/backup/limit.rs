@@ -62,7 +62,7 @@ pub fn typed(words: &str, limit: Option<u64>, used: Option<u64>) -> Typed {
 /// The bytes `words` name in GB, or none when they aren't a number a limit
 /// can be.
 fn bytes(words: &str) -> Option<u64> {
-    let words = words.trim();
+    let words = crate::typed_number::normalize(words)?;
     let digits = !words.is_empty()
         && words.chars().all(|c| c.is_ascii_digit() || c == '.')
         && words.chars().filter(|&c| c == '.').count() <= 1;

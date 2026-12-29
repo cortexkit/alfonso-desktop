@@ -30,9 +30,9 @@ use alfonso_core::panes::{
 use rune::{Cursor, El, GrowthSpec, Tx, col};
 
 use super::{
-    CODE_LINE, Controls, NumberedSyntax, PartSyntax, RUNNING_CODE_LINE, VIRTUAL_AT, WIDE_DIFF_BODY,
-    card, draw_part, expand_bar, expanded_output, file_bar, list_row, literal_code, live_tail,
-    match_marks, numbered, reading, source_line,
+    CODE_LINE, Controls, CopyLines, NumberedSyntax, PartSyntax, RUNNING_CODE_LINE, VIRTUAL_AT,
+    WIDE_DIFF_BODY, card, draw_part, expand_bar, expanded_output, file_bar, list_row, literal_code,
+    live_tail, match_marks, numbered, reading, source_line, with_copy_breaks,
 };
 use crate::dialog::call::{
     Opened, active_mut,
@@ -96,6 +96,36 @@ impl<'a> PageDraw<'a> {
             lowered,
             width,
         }
+    }
+
+    pub(in crate::dialog::call) fn attachments(
+        &self,
+        s: &InWindow,
+        opened: &Opened,
+    ) -> impl Iterator<Item = El> {
+        self.pictures.attached.iter().map(move |&at| {
+            super::picture(
+                s,
+                &format!("call-attachment-{at}"),
+                &self.lowered.attachments[at],
+                self.width,
+                opened.chat.as_ref(),
+                true,
+                Some(PICTURE_LOADING),
+            )
+        })
+    }
+
+    pub(in crate::dialog::call) fn hides_block(&self, path: &[usize]) -> bool {
+        let Some(at) = self
+            .lowered
+            .blocks
+            .iter()
+            .position(|block| block.path == path)
+        else {
+            return true;
+        };
+        self.lowered.blocks[at].parts.is_empty() || self.pictures.hidden.contains(&(at, 0))
     }
 }
 
@@ -313,7 +343,7 @@ pub(in crate::dialog::call) fn block(
             .filter(|(at, _)| Some(*at) == block_at)
             .map(|(_, part)| *part)
             .collect(),
-        not_shown: 0,
+        ..PictureBudget::default()
     };
     let folds: BTreeSet<(usize, usize)> = opened
         .page_folds
@@ -344,6 +374,8 @@ pub(in crate::dialog::call) fn block(
         chat: opened.chat.as_ref(),
         expanded: &expanded,
         words_heights: &heights,
+        block: path,
+        faces: &opened.file_faces,
         syntax: &opened.syntax,
         followed_output: running_caption,
         expand: {
@@ -561,6 +593,8 @@ fn output(
                 chat: controls.chat,
                 expanded: controls.expanded,
                 words_heights: controls.words_heights,
+                block: controls.block,
+                faces: controls.faces,
                 syntax: controls.syntax,
                 followed_output: None,
                 expand: controls.expand.clone(),
@@ -868,39 +902,57 @@ fn match_group(
             at,
         );
     }
-    let list = col().w_full().min_w(0.).py(S4);
-    let list =
-        if count < VIRTUAL_AT {
-            list.children(
-                group.lines.iter().enumerate().map(|(index, line)| {
-                    found_line(s, line, syntax.spans(s, index, line.text.len()))
-                }),
+    let list = col().key(format!("{key}-lines")).w_full().min_w(0.).py(S4);
+    let blank = |line: &&lowered::FoundLine| line.number.is_none() && line.text.is_empty();
+    let list = if count < VIRTUAL_AT {
+        list.children(with_copy_breaks(group.lines.iter(), blank).enumerate().map(
+            |(index, (line, before))| {
+                found_line(s, line, syntax.spans(s, index, line.text.len()), before)
+            },
+        ))
+    } else {
+        let mut hash = DefaultHasher::new();
+        for line in &group.lines {
+            (&line.text, line.number, &line.spans).hash(&mut hash);
+        }
+        let version = hash.finish();
+        let lines: Arc<[_]> = Arc::from(group.lines.as_slice());
+        let name = key.to_owned();
+        let copied = lines
+            .iter()
+            .all(|line| line.number.is_none())
+            .then(|| CopyLines::joined(lines.iter().map(|line| line.text.as_str())));
+        let breaks: Vec<_> = with_copy_breaks(lines.iter(), blank)
+            .map(|(_, before)| before)
+            .collect();
+        let list = list
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                CODE_LINE,
+                move |_: &App, index| Cow::Owned(format!("{name}-line-{index}")),
+                move |s: &App, index| {
+                    // The list builds these lines later, as they come into
+                    // sight; the window is captured so each reads this
+                    // window's own state.
+                    let s = &InWindow::new(s, window);
+                    let line = &lines[index];
+                    found_line(
+                        s,
+                        line,
+                        syntax.spans(s, index, line.text.len()),
+                        breaks[index],
+                    )
+                },
             )
+            .virtual_rows_version(version)
+            .virtual_overscan(0., 0.);
+        if let Some(copied) = copied {
+            copied.on_virtual(list, version)
         } else {
-            let mut hash = DefaultHasher::new();
-            for line in &group.lines {
-                (&line.text, line.number, &line.spans).hash(&mut hash);
-            }
-            let lines: Arc<[_]> = Arc::from(group.lines.as_slice());
-            let name = key.to_owned();
-            list.key(format!("{key}-lines"))
-                .growth(GrowthSpec::default())
-                .virtual_rows(
-                    count,
-                    CODE_LINE,
-                    move |_: &App, index| Cow::Owned(format!("{name}-line-{index}")),
-                    move |s: &App, index| {
-                        // The list builds these lines later, as they come into
-                        // sight; the window is captured so each reads this
-                        // window's own state.
-                        let s = &InWindow::new(s, window);
-                        let line = &lines[index];
-                        found_line(s, line, syntax.spans(s, index, line.text.len()))
-                    },
-                )
-                .virtual_rows_version(hash.finish())
-                .virtual_overscan(0., 0.)
-        };
+            list
+        }
+    };
     card(p, 8.)
         .key(key)
         .selection_group(!s.window().gate.looks_only())
@@ -908,9 +960,9 @@ fn match_group(
         .child(list)
 }
 
-fn found_line(s: &InWindow, line: &lowered::FoundLine, spans: Vec<rune::Span>) -> El {
+fn found_line(s: &InWindow, line: &lowered::FoundLine, spans: Vec<rune::Span>, before: u8) -> El {
     let spans = match_marks(&line.text, &line.spans, spans, s.palette.ask_wash);
-    source_line(s, line.number, &line.text, spans, 34.)
+    source_line(s, line.number, &line.text, spans, 34., before)
 }
 
 /// A built view's list, in which a row naming something the app can open

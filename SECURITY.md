@@ -78,7 +78,8 @@ settings, pairing. The rules it keeps:
 
 A development build runs as an ordinary local program. CortexKit doesn't treat it as Alfonso until you
 trust it with `ck app trust`, and that asks you first. Trust only a build that you made yourself or whose
-maker you know: a trusted build can answer approvals for you. Every program that runs under your account
-can reach your own CortexKit.
+maker you know: a trusted build can answer approvals for you and change ordinary settings. Turning
+Settings protection on or off in the app requires a released copy. Every program that runs under your account can
+reach your own CortexKit.
 
 Test keys under `fixtures/` are made for the tests and open nothing.

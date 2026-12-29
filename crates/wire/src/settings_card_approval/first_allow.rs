@@ -53,6 +53,9 @@ impl first_allow::Reviewed for Reviewed {
 /// set up; an error for one that couldn't be even then, or whose approval is
 /// already under way or went.
 pub fn reviewed(current: &Current<'_>, rules: &Rules) -> Result<Reviewed, Refusal> {
+    if !matches!(current.origin, super::Origin::Here) {
+        return Err(Refusal::NotHere);
+    }
     let (card, names) = readable(current)?;
     if rules.under_way(&card.id).is_some() || rules.round(card).is_some() {
         return Err(Refusal::RoundSpent);

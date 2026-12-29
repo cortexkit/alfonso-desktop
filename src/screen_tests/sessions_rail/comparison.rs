@@ -112,10 +112,9 @@ struct Connected {
 }
 
 impl Connected {
-    /// The window, offering Sessions if `offered`, with the focused Fonso
-    /// held on Workshop if `elsewhere`, read there by the readers the app
-    /// already has.
-    fn new(offered: bool, elsewhere: bool) -> Self {
+    /// The window with the focused Fonso held on Workshop if `elsewhere`,
+    /// read there by the readers the app already has.
+    fn new(elsewhere: bool) -> Self {
         let agent = paired_reads::focus_agent();
         let workshop = paired_reads::computer(&[&agent]);
         let shed = paired_reads::computer(&[]);
@@ -156,9 +155,6 @@ impl Connected {
                 }}))
                 .unwrap())
             }));
-            if offered {
-                *s.windows.first_mut().quick_sessions = WindowChoice::offered();
-            }
         });
         settle(&mut window.rt, 2);
         Self {

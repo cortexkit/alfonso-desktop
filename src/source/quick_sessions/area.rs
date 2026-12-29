@@ -26,8 +26,8 @@
 //! that page changes, from this window or another, the panes follow it
 //! ([`follow_pages`]).
 //!
-//! Nothing here is offered unless the window's New entry is ready
-//! ([`super::readiness::entry_ready`]), which no real link ever is yet.
+//! A new form needs at least one computer ready to start quick sessions
+//! ([`super::readiness::entry_ready`]).
 
 use alfonso_core::panes::quick_sessions::{OpenDraftId, OwnerKey, RowKey};
 use alfonso_core::views::session::Availability;
@@ -122,7 +122,7 @@ pub(crate) fn visit(s: &App, which: impl Which) -> Option<&Visit> {
 
 /// Whether window `which` shows the panel that says it has no quick
 /// sessions: its area stands with neither a form nor a chat in it, the
-/// window offers the Sessions list and shows it, a computer was ready for
+/// window shows the Sessions list, a computer was ready for
 /// new quick sessions when the pass last looked, and every computer the
 /// list holds was read in full and has none. A list still loading, one
 /// that failed or answered in part, or one missing a computer is not
@@ -132,8 +132,7 @@ pub(crate) fn empty(s: &App, which: impl Which) -> bool {
     if showing(s, which) != Some(Showing::Nothing) {
         return false;
     }
-    let choice = &*s.windows.get(which).quick_sessions;
-    if !choice.offered || !choice.sessions {
+    if !s.windows.get(which).quick_sessions.sessions {
         return false;
     }
     let number = s.windows.number(which);
@@ -208,10 +207,10 @@ fn default_owner(s: &App) -> Option<OwnerKey> {
 /// showed goes on its Back steps, and under those each form of the window
 /// whose Send was pressed and led to no chat ([`super::forms::unsettled`]) and
 /// that no step returns to yet: Back reaches the one opened last first.
-/// Nothing happens unless the window's New entry is ready. Returns the form's
+/// Nothing happens unless a computer is ready. Returns the form's
 /// id.
 pub(crate) fn open_new(s: &mut App, which: impl Which) -> Option<OpenDraftId> {
-    if !entry_ready(s, which) {
+    if !entry_ready(s) {
         return None;
     }
     let shown = match showing(s, which) {
@@ -307,6 +306,7 @@ pub(crate) fn enter(s: &mut App, which: impl Which, shown: ShownChat) {
     }
     let mut area = step_aside(s, which);
     area.form = None;
+    super::chats::restore_draft(s, which, &shown.chat);
     let may_have_cache = super::cache::stored_as(&shown.chat).is_some();
     let projection = select(s, which, None, available(may_have_cache));
     let window = s.windows.get(which);
@@ -845,5 +845,5 @@ impl Area {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

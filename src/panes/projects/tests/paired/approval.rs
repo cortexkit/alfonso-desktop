@@ -12,6 +12,99 @@ const OFFERS: [Op; 3] = [
     ProjectApproveWorkspaceRootConfirmed,
 ];
 
+fn locate(rt: &Runtime<App>, prefix: &str) -> Option<String> {
+    let s = &rt.state;
+    draw::controls(s, s.windows.first_id(), pane_of(s))
+        .into_iter()
+        .map(|(key, _)| key)
+        .find(|key| {
+            key.starts_with(&format!("projects-locate-{prefix}-")) && rect_of(rt, key).is_some()
+        })
+}
+
+#[test]
+fn locate_folder_only_uses_the_browsed_computer_while_that_session_stands() {
+    const OLD: &str = r"D:\Studio\Field";
+    const NEW: &str = r"E:\Work\Studio\Field";
+    let offers = [ProjectsEnumerate, CoreFolderBrowse, Op::ProjectRelocateRoot];
+    for reconnect in [true, false] {
+        let mut missing = folders(OLD);
+        missing["result"]["projects"][0]["rootRecords"][0]["identity"] = json!("unverifiable");
+        missing["result"]["projects"][0]["rootRecords"][0]["registrationEpoch"] = Value::Null;
+        missing["result"]["projects"][0]["rootRecords"][0]["registrationRevision"] =
+            json!("remote");
+        let workshop = paired(&missing, &offers);
+        let shed = paired(&missing, &offers);
+        browsing(&workshop, NEW, "Field");
+        let mut w = show_pair(&workshop, &shed, false);
+        assert!(
+            locate(&w.rt, "open").is_none(),
+            "verification must be available"
+        );
+        let mut watch = None;
+        w.rt.update(|s, _| {
+            let link = s.data.computer_bindings.get(WORKSHOP).unwrap().number;
+            let facts = alfonso_core::wire::paired_approval::PairingFacts {
+                computer: "01".repeat(32),
+                device_fingerprint: "34a31a0d016fad9b86b70ba95f4b21b7".into(),
+                pairing_id: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:0".into(),
+            };
+            let keys = &mut s.data.approval_keys;
+            watch = Some(keys.test_ready_over(WORKSHOP, &facts, link));
+            keys.look_only = true;
+        });
+        w.until("locate on Workshop only", |rt| locate(rt, "open").is_some());
+        let open = locate(&w.rt, "open").unwrap();
+        tab_to(&mut w.rt, &open);
+        key(&mut w.rt, Key::Enter);
+        let first = w.rt.state.windows.first_id();
+        w.until("the paired browser", |rt| {
+            browse::shown(&rt.state, first).is_some() && drawn(rt, "Home")
+        });
+        assert!(w.rt.file_dialog().is_none());
+        w.rt.update(|s, _| assert!(browse::press_row_for_test(s, first, NEW)));
+        w.until("the new folder", |rt| {
+            browse::shown(&rt.state, first).and_then(|b| b.2).as_deref() == Some(NEW)
+        });
+        w.rt.update(browse::choose_for_test);
+        w.until("the review", |rt| locate(rt, "Approve").is_some());
+        assert!(drawn(&w.rt, OLD) && drawn(&w.rt, NEW));
+        assert!(writes(&workshop).is_empty());
+        let approve = locate(&w.rt, "Approve").unwrap();
+        let reads = enumerates(&workshop);
+        if reconnect {
+            let down = hold(&mut w, &approve);
+            workshop.replace_session();
+            w.until("withdrawn approval", |rt| {
+                enumerates(&workshop) > reads && locate(rt, "Approve").is_none()
+            });
+            release(&mut w, down);
+            w.idle();
+            assert!(writes(&workshop).is_empty());
+        } else {
+            let mut list = folders(NEW);
+            let record = &mut list["result"]["projects"][0]["rootRecords"][0];
+            record["identity"] = json!("bound");
+            record["approval"] = json!({"state":"approved"});
+            record["replacedRoots"] = json!([OLD]);
+            workshop.replace_reply_when(ProjectsEnumerate.name(), json!({}), &to_bytes(&list));
+            workshop.answer_when(Op::ProjectRelocateRoot.name(), json!({}), lost());
+            press(&mut w.rt, &approve);
+            w.until("only a fresh read confirms a lost answer", |rt| {
+                enumerates(&workshop) > reads && drawn(rt, "Folder updated")
+            });
+            let sent = writes(&workshop);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].method, Op::ProjectRelocateRoot.name());
+            assert_eq!(sent[0].params["projectId"], "pj-field");
+            assert_eq!(sent[0].params["fromRoot"], OLD);
+            assert_eq!(sent[0].params["toRoot"], NEW);
+            assert_eq!(sent[0].params["expectedRegistrationRevision"], "remote");
+        }
+        assert!(writes(&shed).is_empty() && w.calls.writes().is_empty());
+    }
+}
+
 fn folders(path: &str) -> Value {
     let mut body = listing(
         false,

@@ -20,7 +20,7 @@ fn device_approvals_draws_only_the_public_parts_of_the_pinned_cards() {
         crate::live_device_approval_readings(s);
         let mut cards = s.data.device_approvals.pending();
         cards[0].code = Some("111122223333".into());
-        s.data.device_approvals.landed(Ok((cards, vec![])));
+        s.data.device_approvals.landed(Ok((cards.into(), vec![])));
         crate::pane_alone(s, Component::DeviceApprovals);
         tx.focus(pane_key(2), false);
     });
@@ -83,6 +83,25 @@ fn device_approvals_draws_only_the_public_parts_of_the_pinned_cards() {
 }
 
 #[test]
+fn callosum_recordings_computers_shows_the_unreadable_approval_count_below_readable_requests() {
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| crate::device_approvals_unreadable(s));
+    let line = "1 more request needs a newer Alfonso to be shown.";
+    for _ in 0..20 {
+        if top_of(&rt, line).is_some() {
+            break;
+        }
+        rt.frame(1. / 60.);
+    }
+    assert!(top_of(&rt, "Remove now").unwrap() < top_of(&rt, line).unwrap());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.role == "button" && crate::screen_tests::offers(e, line))
+    );
+}
+
+#[test]
 fn device_approval_actions_wrap_inside_narrow_cards() {
     for width in [312., 332.] {
         let mut rt = window_of((width, 800.));
@@ -126,7 +145,7 @@ fn check_again_from_the_card_or_t_waits_for_the_shared_read() {
         let held = &mut s.data.device_approvals;
         let cards = held.pending();
         held.begin_read();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         held.answers.insert(
             cards[0].id.clone(),
             (
@@ -155,7 +174,7 @@ fn check_again_from_the_card_or_t_waits_for_the_shared_read() {
         let held = &mut s.data.device_approvals;
         held.begin_read();
         let pending = held.pending();
-        held.landed(Ok((pending, vec![])));
+        held.landed(Ok((pending.into(), vec![])));
         tx.focus(pane_key(2), false);
     });
     settle(&mut rt, 2);
@@ -175,7 +194,7 @@ fn the_cards_answer_with_compact_commands_the_pane_s_keys_reach() {
         let held = &mut s.data.device_approvals;
         let cards = held.pending();
         held.begin_read();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         held.answers.insert(
             cards[0].id.clone(),
             (
@@ -213,7 +232,7 @@ fn device_approvals_distinguishes_unread_failure_empty_and_stale() {
     rt.frame(0.);
     assert!(top_of(&rt, REASON).is_some());
     assert!(!recessed(&rt, 2));
-    rt.update(|s, _| s.data.device_approvals.landed(Ok((vec![], vec![]))));
+    rt.update(|s, _| s.data.device_approvals.landed(Ok((vec![].into(), vec![]))));
     rt.frame(0.);
     assert!(top_of(&rt, "No devices are waiting for approval.").is_some());
     assert!(top_of(&rt, REASON).is_none());
@@ -226,7 +245,7 @@ fn device_approvals_distinguishes_unread_failure_empty_and_stale() {
         let held = &mut s.data.device_approvals;
         let cards = held.pending();
         held.answered(cards[0].clone(), Answer::Taken(Decision::Cancel));
-        held.landed(Ok((vec![cards[1].clone()], vec![])));
+        held.landed(Ok((vec![cards[1].clone()].into(), vec![])));
         held.landed(Err(REASON.into()));
     });
     rt.frame(0.);

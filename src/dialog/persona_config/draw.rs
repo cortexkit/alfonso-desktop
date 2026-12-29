@@ -33,9 +33,10 @@ use crate::dialog::{BODY_TAB, Foot, Frame, Ground, Head, Hint, Weight, foot_acti
 use crate::icons;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
-    CONTROL_REGULAR, DETAILS_PAGE_END, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_PANEL, S2, S4, S6, S8,
-    S10, S12, S16, S24, TEXT,
+    CONTROL_REGULAR, DETAILS_PAGE_END, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_PANEL, S2,
+    S4, S6, S8, S10, S12, S16, S24, STATE_TAG_HEIGHT, TEXT,
 };
+use crate::ui::tick::{MARK, Tick, tick_box};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
 /// Save's keys: Command and Return on macOS, Control and Enter elsewhere.
@@ -48,8 +49,7 @@ pub(in crate::dialog) const SAVE_KEYS: &[&str] = if cfg!(target_os = "macos") {
 pub(in crate::dialog) const NOTE: &str = "persona-config-note";
 /// The room between a row's check and its words, which the rule between two
 /// rows and an opened row's tools start after.
-pub(super) const CHECK_ROOM: f32 = 30.;
-const CHECK_SIZE: f32 = 18.;
+pub(super) const CHECK_ROOM: f32 = MARK + S12;
 /// How strongly a control shows while it takes no press ([`held`]): faint
 /// enough to look off, and clear enough to read what is picked.
 const HELD: f32 = 0.6;
@@ -288,9 +288,18 @@ pub(in crate::dialog) fn in_details(s: &InWindow, opened: &Opened) -> Vec<El> {
     let search = (opened.tab == Tab::Abilities && panel.is_some())
         .then(|| super::one_list::search_field(s, opened))
         .flatten();
+    let waiting = matches!(opened.tab, Tab::Tools | Tab::Skills | Tab::Flows)
+        .then(|| rules::waiting_persona(opened.draft.as_ref()?.read()))
+        .flatten()
+        .map(|line| {
+            col().w_full().px(S24).pb(S8).child(
+                words(line, LINE_SIZE, LINE_HEIGHT, REGULAR, s.palette.ink_2).wrap_anywhere(),
+            )
+        });
     failed
         .map(|reason| read_failed(s, reason, super::checking_read(s, opened), at))
         .into_iter()
+        .chain(waiting)
         .chain(search)
         .chain(panel)
         .collect()
@@ -414,9 +423,9 @@ fn notice(tab: Tab, line: impl Into<String>, ink: Color) -> El {
         .key(list_key(tab))
         .w_full()
         .min_w(0.)
-        .px(20.)
+        .px(SIDES)
         .py(S16)
-        .child(words(line, 12.5, 18., REGULAR, ink))
+        .child(words(line, LINE_SIZE, LINE_HEIGHT, REGULAR, ink))
 }
 
 /// The shown tab's panel, the only part of the page that scrolls. It takes
@@ -448,8 +457,8 @@ fn panel(s: &InWindow, opened: &Opened, name: &str) -> El {
         } else {
             p.sheet_2
         })
-        .px(if opened.inside() { S24 } else { 20. })
-        .pt(if opened.inside() { S2 } else { 20. })
+        .px(if opened.inside() { S24 } else { SIDES })
+        .pt(if opened.inside() { S2 } else { SIDES })
         .pb(DETAILS_PAGE_END)
         .gap(S24)
         .scroll(ScrollSpec::default())
@@ -615,13 +624,13 @@ pub(super) fn card(s: &App, rows: impl IntoIterator<Item = El>) -> El {
     let mut card = col()
         .w_full()
         .min_w(0.)
-        .radius(12.)
+        .radius(RADIUS_PANEL)
         .fill(p.sheet)
         .border(1., p.rule)
         .border_layout();
     for (at, drawn) in rows.into_iter().enumerate() {
         if at > 0 {
-            card = card.child(el().h(1.).ml(16. + CHECK_ROOM).fill(p.rule).a11y_hidden());
+            card = card.child(el().h(1.).ml(S16).fill(p.rule).a11y_hidden());
         }
         card = card.child(drawn);
     }
@@ -714,7 +723,7 @@ fn tag(s: &App, tag: Tag) -> El {
         Tag::Optional | Tag::NotInPersona => (p.sheet_3, p.ink_3),
     };
     row()
-        .h(18.)
+        .h(STATE_TAG_HEIGHT)
         .px(S6)
         .center_y()
         .radius(RADIUS_CHIP)
@@ -722,29 +731,14 @@ fn tag(s: &App, tag: Tag) -> El {
         .child(frame_text(tag.words(), 11., 14., MEDIUM, ink))
 }
 
-/// The square at a row's start: locked, checked, empty, or greyed.
+/// The tick box at a row's start: locked, checked, empty, or greyed.
 pub(super) fn check_glyph(s: &App, check: Check) -> El {
-    let p = &s.palette;
-    let square = row()
-        .size(CHECK_SIZE, CHECK_SIZE)
-        .center()
-        .radius(5.)
-        .a11y_hidden();
-    match check {
-        Check::Locked => square.fill(p.ink_4).child(icon(&icons::LOCK, 10., p.sheet)),
-        Check::On => square
-            .fill(p.picked_mark)
-            .child(icon(&icons::CHECK, 12., p.sheet)),
-        Check::Off => square
-            .fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout(),
-        Check::Greyed => square
-            .fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout()
-            .opacity(0.4),
-    }
+    let tick = match check {
+        Check::Locked => Tick::Locked,
+        Check::On => Tick::On,
+        Check::Off | Check::Greyed => Tick::Off,
+    };
+    tick_box(&s.palette, tick, check != Check::Greyed)
 }
 
 /// A check the person presses, or Space while it holds the keyboard.
@@ -824,17 +818,22 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
         .min_w(200.)
         .shrink()
         .gap(S2)
-        .opacity(if greyed { 0.6 } else { 1. })
         .child(
             row()
                 .min_w(0.)
                 .gap(S8)
                 .center_y()
                 .child(
-                    frame_text(shown.title.clone(), 13., 18., MEDIUM, p.ink)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
+                    frame_text(
+                        shown.title.clone(),
+                        13.,
+                        18.,
+                        MEDIUM,
+                        if greyed { p.ink_3 } else { p.ink },
+                    )
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
                 )
                 .children(shown.tag.map(|need| tag(s, need))),
         )
@@ -846,8 +845,16 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
         )
         .children(shown.tools.clone().map(|tools| mono(tools, p.ink_3)));
     // A greyed row's note says why it can't be checked, so it stands at
-    // full strength under the dimmed words rather than among them.
+    // full strength on its own line rather than among the row's words.
     let (note_inline, note_below) = if greyed { (None, note) } else { (note, None) };
+    let details = [
+        shown.summary.is_some(),
+        shown.tools.is_some(),
+        note_inline.is_some(),
+    ]
+    .into_iter()
+    .filter(|shown| *shown)
+    .count();
     let text_side = text_side.children(note_inline);
     let served = shown
         .served_by
@@ -892,6 +899,14 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
     } else {
         p.sheet
     };
+    // Keep the choices by the title of a long stack, but centre them on a
+    // short stack. A title without any details reads across to the controls.
+    let face = row().w_full().min_w(0.).gap(S12);
+    let face = match details {
+        0 => face.items_baseline(),
+        1 | 2 => face.center_y(),
+        _ => face.items_start(),
+    };
     let drawn = col()
         .key(control_key(&shown.item, "row"))
         .w_full()
@@ -901,12 +916,7 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
         .py(S12)
         .fill(fill)
         .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S12)
-                .items_start()
-                .child(el().pt(1.).child(check))
+            face.child(el().self_start().pt(1.).child(check))
                 .child(text_side)
                 .child(controls),
         )
@@ -1022,7 +1032,7 @@ fn opener(s: &App, shown: &Row) -> El {
             .key(control_key(&shown.item, "open"))
             .size(20., 20.)
             .center()
-            .radius(4.)
+            .radius(RADIUS_CHIP)
             .role("button")
             .label(format!("Tools of {}", shown.title))
             .expanded(shown.open)
@@ -1082,7 +1092,7 @@ fn tools(s: &App, shown: &Row, frozen: bool) -> El {
         .min_w(0.)
         .px(S12)
         .py(S6)
-        .radius(8.)
+        .radius(RADIUS_CARD)
         .fill(p.sheet_2)
         .children(shown.tools_unread.then(|| {
             row().min_w(0.).py(S4).child(

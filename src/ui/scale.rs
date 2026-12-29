@@ -24,7 +24,10 @@ mod fence;
 /// A line's height as a multiple of its type's size, the golden ratio, for
 /// type that has no line height of its own.
 #[allow(clippy::approx_constant, reason = "Keep the exact layout multiplier")]
-pub(crate) const LINE_HEIGHT: f32 = 1.618_034;
+pub const LINE_HEIGHT: f32 = 1.618_034;
+
+/// The fade where messages scroll under the head of a chat or ask.
+pub(crate) const CONVERSATION_FADE: f32 = 18.;
 
 /// Pane and section labels ("BOARD", "FOLDERS"), whose words the caller
 /// writes in capitals.
@@ -34,7 +37,7 @@ pub(crate) const META: TextStyle = TextStyle::new(11.5, REGULAR).lh(11.5 * LINE_
 /// The time of a call that runs, on its card in a step: as the quiet words beside it.
 pub(crate) const STEP_TIME: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 /// Rows, notes, and most of the app's words.
-pub(crate) const TEXT: TextStyle = TextStyle::new(12., REGULAR).lh(16.);
+pub const TEXT: TextStyle = TextStyle::new(12., REGULAR).lh(16.);
 /// Buttons, chips, field labels and tabs.
 pub(crate) const LABEL: TextStyle = TextStyle::new(12., MEDIUM).lh(12. * LINE_HEIGHT);
 /// A command label has the same line box at both button heights.
@@ -47,26 +50,36 @@ pub(crate) const ACTION_MAX_WIDTH: f32 = 280.;
 pub(crate) const QUESTION: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
 /// A selected value beside its icon in a form.
 pub(crate) const PICKER_VALUE: TextStyle = TextStyle::new(12.5, MEDIUM).lh(20.);
+/// A project or workspace and its location share a heading across its detail and review pages.
+pub(crate) const PROJECT_TITLE: TextStyle = TextStyle::new(17., SEMIBOLD).lh(17. * LINE_HEIGHT);
+pub(crate) const PROJECT_SUBTITLE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 /// A folder's computer, above its path in Projects.
 pub(crate) const FOLDER_COMPUTER: TextStyle = TextStyle::new(12., SEMIBOLD).lh(12. * LINE_HEIGHT);
+/// Help below a project folder's warning.
+pub(crate) const FOLDER_NOTE: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
 /// Prose: chat, dialogs and documents.
-pub(crate) const BODY: TextStyle = TextStyle::new(13., REGULAR).lh(18.);
+pub const BODY: TextStyle = TextStyle::new(13., REGULAR).lh(18.);
 /// The two centred lines that stand in for an incomplete page of chat.
 pub(crate) const HISTORY_TITLE: TextStyle = TextStyle::new(14., SEMIBOLD);
 pub(crate) const HISTORY_NOTE: TextStyle = TextStyle::new(13., REGULAR);
 pub(crate) const HISTORY_INSET: f32 = 20.;
 /// Maximum line width of a notice that stands in place of the chat history.
 pub(crate) const CHAT_NOTICE_WIDTH: f32 = 480.;
+/// A refusal printed below the chat's message box.
+pub(crate) const CHAT_BOX_NOTE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
+pub(crate) const CHAT_BOX_NOTE_INSET: f32 = 14.;
 /// A row's or a card's title.
-pub(crate) const TITLE: TextStyle = TextStyle::new(13., SEMIBOLD).lh(13. * LINE_HEIGHT);
+pub const TITLE: TextStyle = TextStyle::new(13., SEMIBOLD).lh(13. * LINE_HEIGHT);
 /// A dialog's or a section's title.
-pub(crate) const HEADING: TextStyle = TextStyle::new(15., SEMIBOLD).lh(15. * LINE_HEIGHT);
+pub const HEADING: TextStyle = TextStyle::new(15., SEMIBOLD).lh(15. * LINE_HEIGHT);
 /// A place's page title.
 pub(crate) const PAGE: TextStyle = TextStyle::new(20., SEMIBOLD).lh(20. * LINE_HEIGHT);
+/// A restore question can run to two lines when it names the computer.
+pub const RESTORE_HEADING: TextStyle = TextStyle::new(20., SEMIBOLD).lh(26.);
 /// One big number, as Analytics and Usage show.
 pub(crate) const FIGURE: TextStyle = TextStyle::new(30., SEMIBOLD).lh(30. * LINE_HEIGHT);
 /// Commands, paths and code.
-pub(crate) const CODE: TextStyle = TextStyle::new(12., REGULAR).mono().lh(18.);
+pub const CODE: TextStyle = TextStyle::new(12., REGULAR).mono().lh(18.);
 /// Commands, paths and code set small, beside smaller words.
 pub(crate) const CODE_SMALL: TextStyle = TextStyle::new(11., REGULAR).mono().lh(16.);
 
@@ -74,21 +87,21 @@ pub(crate) const CODE_SMALL: TextStyle = TextStyle::new(11., REGULAR).mono().lh(
 // inside edge of a pane is not a step: it stays `panes::GUTTER` (14).
 
 /// The smallest spacing step, 2 points, for a gap or padding.
-pub(crate) const S2: f32 = 2.;
+pub const S2: f32 = 2.;
 /// The 4-point spacing step, for a gap or padding.
-pub(crate) const S4: f32 = 4.;
+pub const S4: f32 = 4.;
 /// The 6-point spacing step, for a gap or padding.
-pub(crate) const S6: f32 = 6.;
+pub const S6: f32 = 6.;
 /// The 8-point spacing step, for a gap or padding.
-pub(crate) const S8: f32 = 8.;
+pub const S8: f32 = 8.;
 /// The 10-point spacing step, for a gap or padding.
-pub(crate) const S10: f32 = 10.;
+pub const S10: f32 = 10.;
 /// The 12-point spacing step, for a gap or padding.
-pub(crate) const S12: f32 = 12.;
+pub const S12: f32 = 12.;
 /// The 16-point spacing step, for a gap or padding.
-pub(crate) const S16: f32 = 16.;
+pub const S16: f32 = 16.;
 /// The largest spacing step, 24 points, for a gap or padding.
-pub(crate) const S24: f32 = 24.;
+pub const S24: f32 = 24.;
 
 // Nothing touches: words keep clear of the next thing drawn beside them, as
 // `DESIGN.md` asks. These name that clearance where a list draws a group
@@ -98,17 +111,17 @@ pub(crate) const S24: f32 = 24.;
 /// card's edge, a divider, a control or other words.
 pub(crate) const CLEAR: f32 = S8;
 /// The room above a group heading that follows other rows of its list.
-pub(crate) const GROUP_ABOVE: f32 = S12;
+pub const GROUP_ABOVE: f32 = S12;
 /// The room between a group heading and the first row under it, whose
 /// picked or hovered fill would otherwise run up to the heading's words.
-pub(crate) const GROUP_BELOW: f32 = S8;
+pub const GROUP_BELOW: f32 = S8;
 
 /// The corners of a chip.
 pub(crate) const RADIUS_CHIP: f32 = 4.;
 /// The corners of a control: a button, a field, a choice.
-pub(crate) const RADIUS_CONTROL: f32 = 6.;
+pub const RADIUS_CONTROL: f32 = 6.;
 /// The corners of a card or a row.
-pub(crate) const RADIUS_CARD: f32 = 8.;
+pub const RADIUS_CARD: f32 = 8.;
 /// The corners of a panel inside a pane.
 pub(crate) const RADIUS_PANEL: f32 = 12.;
 /// The corners of a dialog.
@@ -122,6 +135,16 @@ pub(crate) const fn pill(height: f32) -> f32 {
 
 /// The height of a chip.
 pub(crate) const CONTROL_CHIP: f32 = 20.;
+
+// Small source and state marks beside titles on cards.
+pub(crate) const CARD_MARK_GAP: f32 = 3.;
+pub(crate) const CARD_MARK_INSET: f32 = 5.;
+pub(crate) const CARD_MARK_RADIUS: f32 = 7.;
+pub(crate) const CARD_MARK_ICON: f32 = 10.;
+pub(crate) const CARD_MARK_TEXT: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
+
+/// A state tag's line, including when a narrow card puts it below the name.
+pub(crate) const STATE_TAG_HEIGHT: f32 = 18.;
 
 // A shortcut key drawn in its box (`crate::ui::key_cap`), the one look every
 // place that names a key takes: the status bar, the title bar's search, the
@@ -235,8 +258,6 @@ pub(crate) const RAIL_MENU_HEADING: f32 = 14.;
 pub(crate) const RAIL_MENU_ICON: f32 = 16.;
 /// How far each level of the filter's tree stands in from the one above.
 pub(crate) const RAIL_TICK_INDENT: f32 = 18.;
-/// The box ticked in a row of the filter's tree.
-pub(crate) const RAIL_TICK_BOX: f32 = 14.;
 /// The button before a workspace's box in the tree that shows or hides its
 /// projects, as wide as it stands in from the edge of its row's box.
 pub(crate) const RAIL_TICK_CHEVRON: f32 = 15.;
@@ -308,8 +329,6 @@ pub(crate) const FLOW_DISCLOSURE_INSET: f32 = 44.;
 pub(crate) const FLOW_GLYPH_ICON: f32 = 16.;
 /// The arrow that opens or closes a section, a group or a copy.
 pub(crate) const FLOW_CHEVRON: f32 = 15.;
-/// The lock of a kind the persona requires.
-pub(crate) const FLOW_LOCK: f32 = 12.;
 
 /// Preferred track width for a two-handle range control; it can shrink in a split pane.
 pub(crate) const RANGE_SLIDER_WIDTH: f32 = 220.;
@@ -366,22 +385,19 @@ pub(crate) const UPDATES_SECTION: TextStyle = TextStyle::new(16., SEMIBOLD).lh(1
 /// The line under the Updates page's title, under a section's heading, and
 /// under each row's title.
 pub(crate) const UPDATES_DETAIL: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
-/// The square button at the end of the Updates page's title that checks
-/// again, and the icon inside it.
-pub(crate) const UPDATES_REFRESH: f32 = 30.;
-pub(crate) const UPDATES_REFRESH_ICON: f32 = 18.;
-/// A lone update, updates beside a pending restart, and reports with a
-/// skipped list use the shorter minimum. Rows grow when their words wrap.
-pub(crate) const UPDATES_ROW_ALONE: f32 = 74.;
-pub(crate) const UPDATES_ROW: f32 = 77.;
-/// The least height of each row on the Catalog's card.
-pub(crate) const UPDATES_CATALOG_ROW: f32 = 82.;
+/// The least height of each row on the Updates page's cards. Rows grow when
+/// their words wrap.
+pub(crate) const UPDATES_ROW: f32 = 74.;
 /// The room inside a card's edge before a row's words and either end of
 /// the line between rows; with the edge, 18 points from the card's outside.
 pub(crate) const UPDATES_ROW_START: f32 = 17.;
 /// The room inside a card's edge after a row's button; with the edge, 19
 /// points from the card's outside.
 pub(crate) const UPDATES_ROW_END: f32 = 18.;
+
+// A sign-in row's name, and the details beside it such as the account and date.
+pub(crate) const SIGN_IN_ROW_TITLE: f32 = 14.;
+pub(crate) const SIGN_IN_ROW_FACTS: f32 = 12.5;
 
 // Budgets in Analytics, at its three window sizes: 980 by 640 (compact), 1280 by
 // 800 and 1728 by 1080 (regular). The rail beside the pane takes 252 points of

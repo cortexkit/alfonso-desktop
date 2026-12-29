@@ -3,18 +3,21 @@
 The directories. `docs/where.md` names the files of each feature; to find a symbol, search the code. `ARCHITECTURE.md` explains how the parts work together.
 
 ```text
-src/              the app (`alfonso-desktop`), drawn with Rune
-  main.rs         startup, the root view, app-wide keys, the table of scenes
+src/              the app, a library drawn with Rune (the crate `alfonso-desktop`)
+  lib.rs          startup, the root view, app-wide keys, the table of scenes
   state.rs, state/        everything the windows show; state/window/ is one window's own
   source.rs, source/      reads, watches and gated writes, one file or folder per area
+  area.rs         what an area, a part above this library, gives the rest
   shell.rs, rail/, holder.rs, pages.rs   the frame: title bar, rail, a page's splits and panes
   panes/, chat/, dialog/, magic_context/  one file or folder per pane, dialog or place
   gate.rs         tells the input gate what was pressed
   ui/, palette.rs, theme.rs, icons.rs     shared controls and the look
   module_health/  the pages for a daemon that doesn't run or doesn't take this copy
   screen_tests/   tests that drive whole windows without a screen
+  test_support/   what they share with the tests of the crates above (feature `test-support`)
 crates/
-  chat/           the rules of a chat, for any Alfonso app
+  program/        the program `alfonso-desktop`, the library with its areas; tests of all of it
+  ui-backup/      the page Backup & Restore, an area above the library
   wire/           the daemon connection, every reply's reader, the input gate; no pages
   analytics/, settings/, catalog/   the page rules of those areas
   core/           the rules of every other page; passes the crates above on under their paths
@@ -34,8 +37,8 @@ docs/             the details of each area
 ## Where to add new code
 
 - **A daemon operation:** a variant in `Op` (`crates/wire/src/wire/mod.rs`) with its module and wire name; its types, decoder and rules in `crates/wire/src/wire/<module>.rs`; then a source in `src/source/`. Pin the producer's tagged samples in `fixtures/<tag>/` with a note of the tag, and decode them in a test.
-- **A pane:** a `Component` in `crates/core/src/views/component.rs`, its rules in `crates/core/src/panes/` or its area's crate, its drawing and keys in `src/panes/`.
-- **A key:** app-wide in `src/main.rs`, a pane's own in its handler; the hints in `crates/core/src/window_keys.rs` and `pane_keys.rs`. The matching pointer action goes into `crates/core/src/menus.rs`.
+- **A pane:** a `Component` in `crates/core/src/views/component.rs`, its rules in `crates/core/src/panes/` or its area's crate, its drawing and keys in `src/panes/` or its area's crate, `crates/ui-*`.
+- **A key:** app-wide in `src/lib.rs`, a pane's own in its handler; the hints in `crates/core/src/window_keys.rs` and `pane_keys.rs`. The matching pointer action goes into `crates/core/src/menus.rs`.
 - **A write:** through `src/gate.rs`, never a bare click handler, with its entry in `docs/writes.md`.
 - **A rule:** in `wire` when it says what a reply means or when to read again, in `core` or the area's crate when it says what a page shows. A rule that two areas need goes into the first crate both can use, never into a copy.
 - **A saved file:** in the list in `src/state/saved_files.rs` and in `docs/where.md`.
@@ -43,6 +46,6 @@ docs/             the details of each area
 
 ## Conventions
 
-- Tests of rules sit beside the code; window tests in per-file modules and `src/screen_tests/`, compiled by area: `ALFONSO_TESTS="settings catalog" cargo test --bin alfonso-desktop -- <names>`. `build.rs` lists the areas; `docs/where.md` says how a test file names its own.
+- Tests of rules sit beside the code; window tests in per-file modules and `src/screen_tests/`, compiled by area: `ALFONSO_TESTS="settings catalog" cargo test -p alfonso-desktop --lib -- <names>`. `build.rs` lists the areas; `docs/where.md` says how a test file names its own. An area above the library is tested alone: `cargo test -p alfonso-ui-backup`.
 - Hand-written source files stay under 5,000 lines, tests not counted (`script/file-sizes`).
 - Comments explain why, for a reader who has none of the history.

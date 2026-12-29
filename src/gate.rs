@@ -29,25 +29,28 @@
 
 use std::time::{Duration, Instant};
 
-use alfonso_core::gate::{Gate, Operation, PickToken, Press};
+use alfonso_core::gate::{
+    Gate, ModelPick, ModelPickAnswer, ModelPickToken, Operation, PickToken, Press,
+};
+use alfonso_core::wire::model_change::Moment;
 use rune::Tx;
 
 use crate::source::screen_reader;
 use crate::state::{App, Which, WindowId};
 
 /// Gate decisions and holds must agree on how much time has elapsed.
-pub(crate) fn now(_s: &App) -> Instant {
-    #[cfg(not(test))]
+pub fn now(_s: &App) -> Instant {
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         Instant::now()
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         _s.gate_epoch + Duration::from_secs_f64(_s.gate_clock)
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Every operation the gate passed in `App::admit` on this thread, in
     /// order, so a window test can check that what went out is exactly what
@@ -59,22 +62,22 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(test)]
-pub(crate) fn take_attempted() -> Vec<Operation> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_attempted() -> Vec<Operation> {
     ATTEMPTED.with_borrow_mut(std::mem::take)
 }
 
 /// Records `operation` as passed by the gate (`AUTHORIZED`): called where a
 /// press is let through, and where a hold starts, which authorizes the
 /// operation the hold's end then uses.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn passed(operation: Operation) {
     AUTHORIZED.with_borrow_mut(|passed| passed.push(operation));
 }
 
 /// Takes the operations the gate passed since the last call (`AUTHORIZED`).
-#[cfg(test)]
-pub(crate) fn take_authorized() -> Vec<Operation> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_authorized() -> Vec<Operation> {
     AUTHORIZED.with_borrow_mut(std::mem::take)
 }
 
@@ -220,6 +223,62 @@ pub(crate) fn workspace_hidden(s: &mut App, window: WindowId) {
 }
 
 impl App {
+    pub(crate) fn authorizes_model_pick(
+        &mut self,
+        control: &str,
+        pick: ModelPick,
+        tx: &Tx,
+    ) -> Option<ModelPickToken> {
+        let window = self.windows.id_of(tx.window_key());
+        let press = self.press_kind(control, tx);
+        self.authorizes_model_pick_press(window, pick, press)
+    }
+
+    pub(crate) fn authorizes_model_pick_press(
+        &mut self,
+        window: WindowId,
+        pick: ModelPick,
+        press: Press,
+    ) -> Option<ModelPickToken> {
+        let now = now(self);
+        let operation = pick.operation(&Moment::Unspecified);
+        crate::source::settings_reads::shared::window_unsettled(self, window);
+        #[cfg(any(test, feature = "test-support"))]
+        ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
+        let token = self
+            .gate_for(window, &operation)
+            .authorize_model_pick(pick, press, now)
+            .ok()?;
+        crate::source::approval_key::first_allow::window_unsettled(self, window);
+        Some(token)
+    }
+
+    pub(crate) fn consumes_model_pick(
+        &mut self,
+        which: WindowId,
+        token: ModelPickToken,
+        pick: &ModelPick,
+        moment: &Moment,
+        answer: ModelPickAnswer<'_>,
+    ) -> bool {
+        let now = now(self);
+        match self
+            .windows
+            .get_mut(which)
+            .gate
+            .consume_model_pick(token, pick, moment, answer, now)
+        {
+            Ok(operation) => {
+                #[cfg(any(test, feature = "test-support"))]
+                passed(operation);
+                #[cfg(not(any(test, feature = "test-support")))]
+                let _ = operation;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Whether the press or the key that `tx` is handling, on `control`,
     /// may do `operation` now. A press the gate lets through is used up by
     /// this call, so the caller does the operation at once or not at all.
@@ -342,7 +401,7 @@ impl App {
     ) -> Option<alfonso_core::gate::Verifying> {
         let window = self.windows.id_of(which);
         crate::source::settings_reads::shared::window_unsettled(self, window);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
         let now = now(self);
         let checks = self.data.approval_keys.verification();
@@ -353,7 +412,7 @@ impl App {
             .press_verifying(operation, press, now, checks)
         {
             Ok(ticket) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 passed(operation.clone());
                 crate::source::approval_key::first_allow::window_unsettled(self, window);
                 Some(ticket)
@@ -375,11 +434,11 @@ impl App {
     ) -> bool {
         let window = self.windows.id_of(which);
         crate::source::settings_reads::shared::window_unsettled(self, window);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
         match self.gate_for(which, operation).press(operation, press, now) {
             Ok(()) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 passed(operation.clone());
                 // The person did something else in the window since a first
                 // Allow there: that one answers nothing any more.
@@ -421,7 +480,7 @@ impl App {
         let window = self.windows.id_of(which);
         crate::source::settings_reads::shared::window_unsettled(self, window);
         let now = now(self);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
         let authorized = self
             .gate_for(which, operation)
@@ -444,7 +503,7 @@ impl App {
         let now = now(self);
         match self.windows.get_mut(which).gate.consume(operation, now) {
             Ok(()) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 passed(operation.clone());
                 true
             }
@@ -498,7 +557,7 @@ impl App {
     ) -> bool {
         let window = self.windows.id_of(which);
         crate::source::settings_reads::shared::window_unsettled(self, window);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
         let now = now(self);
         match self
@@ -508,7 +567,7 @@ impl App {
             .consume_pick(token, operation, now)
         {
             Ok(()) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 passed(operation.clone());
                 true
             }

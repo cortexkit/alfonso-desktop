@@ -1,5 +1,27 @@
 use super::*;
 
+/// Routing says which groups of keys the vault keeps from it, also beside
+/// plans that work, and leaves the member out while there are none. The
+/// samples are from before it, as an older routing's replies are.
+#[test]
+fn a_page_names_the_groups_of_keys_kept_from_routing() {
+    let older = sample(PAGE);
+    assert!(page(&older).unwrap().keys_withheld.is_empty());
+    for (sent, groups) in [
+        (
+            json!(["llm-gateway", "media-provider"]),
+            &["llm-gateway", "media-provider"][..],
+        ),
+        (json!(["a-future-group"]), &["a-future-group"]),
+        (json!([]), &[]),
+        (json!(null), &[]),
+    ] {
+        let read = page(&with(&older, "/keys_withheld", sent)).unwrap();
+        assert_eq!(read.keys_withheld, groups);
+        assert!(!read.plans.is_empty());
+    }
+}
+
 #[test]
 fn every_page_sample_decodes_bare_and_wrapped() {
     let saved = both(PAGE, page_reply).unwrap();
@@ -99,6 +121,9 @@ fn every_page_sample_decodes_bare_and_wrapped() {
     );
     assert_eq!(claude.strategy.value, Strategy::Sticky);
     assert_eq!(claude.strategy.options.len(), 4);
+    let order = claude.account_order.as_ref().unwrap();
+    assert_eq!(order.source.from, SourceKind::BuiltIn);
+    assert_eq!((&order.locked, order.account_ids.len()), (&None, 0));
     assert_eq!(claude.accounts[1].state, AccountState::OutOfQuota);
     assert_eq!(claude.accounts[1].used_percent, Some(100.));
     assert_eq!(claude.accounts[1].resets_at_ms, Some(1_798_200_000_000));

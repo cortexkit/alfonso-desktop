@@ -3,6 +3,7 @@
 //! buttons, in the middle of an otherwise empty window. Which page that is,
 //! [`super::page`] says. The welcome (`welcome.rs`) has a drawing of its own.
 
+use alfonso_core::phrases::Sentences as _;
 use rune::{Cx, El, Tx, col, el, row};
 
 use super::welcome::{REASON_SIZE, centered, drag_bar};
@@ -52,7 +53,7 @@ impl Sheet {
 
     /// What a screen reader is told once the page comes or changes.
     fn spoken(&self) -> String {
-        let said = format!("{}. {}", self.title, self.line);
+        let said = [self.title, &self.line].sentences();
         match &self.command {
             Some((words, _)) => format!("{said} {words}"),
             None => said,
@@ -105,8 +106,11 @@ pub(super) fn draw(
         // no button, so it comes back, and the keyboard with it, when that is
         // over. The same goes for a page whose first button is another one.
         .children(first.filter(|_| !covered).map(|first| {
-            mark(format!("{key}-keyboard-{first}")).on_mount(move |_: &mut App, tx: &mut Tx| {
-                if !(notice && tx.focus_within(key)) {
+            mark(format!("{key}-keyboard-{first}")).on_mount(move |s: &mut App, tx: &mut Tx| {
+                // Where the button before was another one, its place in the
+                // page's order gave the keyboard to the next.
+                let on_first = crate::shown::Shown::peek(&s.outage).on_first;
+                if on_first || !(notice && tx.focus_within(key)) {
                     crate::ui::focus_when_shown(tx, first);
                 }
             })

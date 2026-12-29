@@ -13,6 +13,7 @@
 //! - the computers are drawn as Backup & Restore lists them, in a card of
 //!   that place's face.
 
+use alfonso_core::panes::setup::Standing;
 use alfonso_core::setup::state::Part;
 use alfonso_core::setup::{Action, PartState, PlanPart};
 use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
@@ -32,8 +33,8 @@ use crate::ui::secret_words::{self, SecretWords};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 mod pages;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 use pages::{Bit, Page, Reached};
 
@@ -208,7 +209,8 @@ fn parts(s: &App, mode: &str) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .children(pages::parts(mode).into_iter().enumerate().map(
                     |(at, (name, reached))| {
-                        sheet::part_row(p, &part(name, reached), false).key(sheet::part_key(at))
+                        sheet::part_row(p, &part(name, reached), Standing::UnderWay)
+                            .key(sheet::part_key(at))
                     },
                 )),
         )
@@ -219,7 +221,7 @@ fn parts(s: &App, mode: &str) -> El {
 /// skipped), or not reached yet.
 fn part(name: &str, reached: Reached) -> Part {
     let (state, line) = match reached {
-        Reached::Waiting => (None, "Waiting"),
+        Reached::Waiting => (Some(PartState::Waiting), "Waiting"),
         Reached::Done => (Some(PartState::Done), "Done"),
         Reached::Here(line @ "Needs attention") => (Some(PartState::Limited), line),
         Reached::Here(line @ "Stopped") => (Some(PartState::Skipped), line),
@@ -398,8 +400,9 @@ fn computer(s: &App, bit: &Bit) -> El {
                 .child(words(line, 12., 16., p.ink_3).a11y_hidden()),
         )
         .children(remove.then(|| {
-            action::button(p, pages::REMOVE, Weight::Plain, Size::Compact, true)
-                .label(alfonso_core::spoken::on(pages::REMOVE, name))
+            action::button(p, pages::REMOVE, Weight::Plain, Size::Compact, true).label(
+                alfonso_core::spoken::on(pages::REMOVE, name, sentences::Language::English),
+            )
         }))
 }
 

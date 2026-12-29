@@ -29,6 +29,7 @@ mod forms;
 mod heads;
 mod heads_scenes;
 mod kind;
+mod locate;
 mod no_folder;
 mod no_folder_scenes;
 mod packs;
@@ -37,10 +38,11 @@ mod paired_approval;
 mod paired_folders;
 mod places_scenes;
 mod poll;
+mod rebind;
 pub(crate) mod removal;
 mod scenes;
-#[cfg(all(test, tests_in = "projects"))]
-mod tests;
+#[cfg(test)]
+tests_in! { projects: mod tests; }
 
 use std::{
     cell::Cell,
@@ -67,7 +69,10 @@ pub(crate) use bring_scenes::BRING_SCENES;
 pub(crate) use browse::{Opened as BrowseOpened, draw as draw_browser, key as browser_key};
 pub(crate) use changes::move_refused;
 pub(crate) use computers::computer_labels;
-pub(crate) use entry::{add_project, add_project_to, add_workspace, workspace_name};
+pub(crate) use entry::{
+    add_on_another_computer, add_project, add_project_to, add_workspace, other_computers,
+    workspace_name,
+};
 pub(crate) use folders::{
     FOLDER_SCENES, FolderCancel, folders_due, github_connected, send_folder_cancel,
 };
@@ -123,6 +128,8 @@ pub(crate) struct State {
     /// changes, in the pane and window the kind was picked in: only there
     /// does it show and take presses.
     kind_review: Option<kind::Review>,
+    rebind_review: Option<rebind::Review>,
+    locate: locate::State,
     /// The memory pack picker open under a project's pack row, in the pane
     /// and window it was opened from: only there does it show and take
     /// presses, as the question does.
@@ -164,6 +171,10 @@ pub(crate) struct State {
     /// Which windows show the list of projects, to notice when the person
     /// comes to it. Never drawn.
     looks: come_back::Looks,
+    /// What the lines of the open form's Computer choice say, as the poll last
+    /// saw it. What a paired computer shares is asked of its link as the link
+    /// stands, and a change there tells no pane; this one does.
+    offered: Vec<(String, bool)>,
 }
 
 impl State {
@@ -247,7 +258,9 @@ pub(super) struct Showing {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Target {
+    Locate,
     Approval(String),
+    Rebind(String),
     Domain(String),
     WorkspaceFolder(String),
     Pack(String),
@@ -334,6 +347,7 @@ struct PackSent {
 struct Feedback {
     words: String,
     retry: Option<Pending>,
+    detail_agent: Option<String>,
     /// For a local refusal of `cannot_ask`, the app's own sentence before
     /// any service advice. Draws the offer element from it so a changed
     /// service state is seen without re-sending anything.
@@ -444,6 +458,11 @@ enum Action {
     /// The rename field's Rename.
     SubmitRename,
     Approve(String),
+    Rebind(rebind::Folder),
+    RebindCancel,
+    RebindConfirm(u64),
+    Locate(locate::Press),
+    CheckFolder(String),
     ApproveThere(Box<paired_approval::Folder>),
     DomainMenu {
         project: String,
@@ -482,8 +501,10 @@ enum Action {
     /// The new project's "This project has no folder" tick.
     FormNoFolder,
     Agent(String),
+    MoveHeadDetails(String),
     /// "Hire an Alfonso…" on a project's page, by project id.
     Hire(String),
+    HireAddedProject(u64),
     /// "Hire a workspace head…" on a workspace's page, by workspace id.
     HireCto(String),
     WorkspaceProject {
@@ -491,6 +512,7 @@ enum Action {
         pick: Pick,
     },
     CancelForm,
+    AddMissingWorkspace(u64),
     ChooseFormFolder {
         workspace: bool,
     },
@@ -569,6 +591,10 @@ enum Action {
     /// that number: repeats only the read that failed or waited.
     VaultCheckAgain(u64),
     GithubConnection(alfonso_core::sign_ins::connect_github::Action),
+    /// "Put it in the chat" beside what the person can ask of a Fonso for the
+    /// project's GitHub repository: the words go into the message box of this
+    /// one, the project's head.
+    WatchInChat(String),
     /// Choose… for the workspace's folder when a new folder has none to go
     /// in.
     ChooseWorkspaceRoot,
@@ -578,6 +604,7 @@ enum Action {
     /// Check again under a job's progress, as drawn for the form's review
     /// of that number: reads its status, or the project list, once more.
     JobCheckAgain(u64),
+    FolderFailureProject(u64),
     /// View project on a job done, as drawn for that review.
     ViewProject(u64),
     /// Back to form on a job cancelled, as drawn for that review.
@@ -596,6 +623,10 @@ impl Action {
             Self::CancelRename => "rename-cancel",
             Self::SubmitRename => "rename",
             Self::Approve(path) => return format!("projects-button-approve:{path}"),
+            Self::Rebind(folder) => return format!("projects-use-folder:{}", folder.path),
+            Self::Locate(press) => return press.key(),
+            Self::MoveHeadDetails(id) => return format!("projects-move-head-details:{id}"),
+            Self::CheckFolder(path) => return format!("projects-button-check:{path}"),
             Self::ApproveThere(folder) => return folder.key(),
             Self::DomainMenu { .. } => "domain",
             Self::PackOffer { .. } | Self::PackPicker { .. } => return PACK_BUTTON.into(),
@@ -612,9 +643,11 @@ impl Action {
             Self::FormNoFolder => "no-folder",
             Self::Agent(id) => return format!("projects-agent-{id}"),
             Self::Hire(_) => "hire",
+            Self::HireAddedProject(_) => "hire-added-project",
             Self::HireCto(_) => "hire-cto",
             Self::WorkspaceProject { row, .. } => return format!("projects-row:{row}"),
             Self::CancelForm => "cancel",
+            Self::AddMissingWorkspace(_) => "add-missing-workspace",
             Self::ChooseFormFolder { workspace: false } => "choose",
             Self::ChooseFormFolder { workspace: true } => "choose-workspace",
             Self::ReadFormAgain => "read-again",
@@ -651,9 +684,13 @@ impl Action {
             Self::RepositoryMenu => "github-repository",
             Self::VaultCheckAgain(_) => "github-check-again",
             Self::GithubConnection(action) => action.id(),
+            Self::WatchInChat(_) => "github-watch-in-chat",
             Self::ChooseWorkspaceRoot => "choose-workspace-root",
             Self::FolderTryAgain(_) => "folder-try-again",
             Self::JobCheckAgain(_) => "job-check-again",
+            Self::RebindCancel => "projects-rebind-cancel",
+            Self::RebindConfirm(_) => "projects-rebind-confirm",
+            Self::FolderFailureProject(_) => "folder-failure-project",
             Self::ViewProject(_) => "view-project",
             Self::BackToForm(_) => "back-to-form",
         };
@@ -772,6 +809,7 @@ fn show_pick(s: &mut App, pick: Pick, open: bool, pane: u64, tx: &mut Tx) {
         // A folder picker opened for the page left behind sets nothing.
         s.windows.get_mut(window).gate.drop_pick();
         let state = &mut *s.panes.projects;
+        state.locate.leave(window);
         // A paired workspace folder's review goes with its page, unless
         // its change is out.
         if state.folder_review.as_ref().is_some_and(|review| {
@@ -793,6 +831,13 @@ fn show_pick(s: &mut App, pick: Pick, open: bool, pane: u64, tx: &mut Tx) {
             .is_some_and(|question| question.window == window && question.pane == pane)
         {
             state.pack_question = None;
+        }
+        if state
+            .rebind_review
+            .as_ref()
+            .is_some_and(|review| review.window == window && review.pane == pane)
+        {
+            state.rebind_review = None;
         }
         if !matches!(
             state.sending,
@@ -964,6 +1009,9 @@ pub(crate) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
             crate::ui::focus_when_shown(tx, SEARCH);
         }
         Some(rules::Key::Back) => {
+            if locate::back(s, window, pane, tx) {
+                return true;
+            }
             // A part of a Bring files review other than its main part closes
             // first; then Escape closes the review, and the keyboard goes
             // back to the button that opened it.

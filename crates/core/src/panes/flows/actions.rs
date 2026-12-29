@@ -46,7 +46,12 @@ pub fn toggle_control(held: &Flows, flow: &Flow) -> Option<ToggleControl> {
             Toggle::Pause => {
                 "Pausing also stops a run that’s under way. It stays paused until you resume it, also when a new version comes."
             }
-            Toggle::Resume => "It goes on from its next time. Runs it missed aren’t made up for.",
+            Toggle::Resume
+                if flow.display.when.as_ref().and_then(|when| when.repeats) == Some(true) =>
+            {
+                "It goes on from its next time. Runs it missed aren’t made up for."
+            }
+            Toggle::Resume => "Resume this automation.",
         },
         enabled: pending.is_none() && held.uninstalling.as_deref() != Some(&flow.id),
     })

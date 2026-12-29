@@ -237,5 +237,5 @@ fn deliver(s: &mut App, event: Event) {
     s.wake_for_poll();
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

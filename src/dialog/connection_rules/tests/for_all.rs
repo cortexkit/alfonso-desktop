@@ -202,6 +202,24 @@ impl Page {
         wait(&mut self.rt, words, |rt| shows(rt, words));
     }
 
+    /// Runs the window until the answer to the form has come. A press that is held
+    /// over an answer counts for nothing, since it may add something else then.
+    fn stands_still(&mut self) {
+        let stands = |rt: &Runtime<App>| {
+            let mut elements = rt.elements().into_iter();
+            let add = elements.find(|element| element.key.as_deref() == Some(ADD));
+            add.map(|element| element.path)
+        };
+        let (mut held, mut same) = (stands(&self.rt), 0);
+        while same < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.rt.frame(1. / 60.);
+            let now = stands(&self.rt);
+            same = if now == held { same + 1 } else { 0 };
+            held = now;
+        }
+    }
+
     fn press(&mut self) {
         // A person presses again after a while, not as a double click.
         (self.rt).update(|s, _| s.windows.first_mut().presses = Default::default());
@@ -513,7 +531,7 @@ fn without_something_to_sign_the_rule_goes_as_today() {
         key: false,
         ..Setup::default()
     };
-    for (setup, says) in [
+    for (at, (setup, says)) in [
         (of(Says::Reply(stays)), Some(None)),
         (of(Says::Reply(until)), Some(from)),
         (no_key, Some(None)),
@@ -521,12 +539,15 @@ fn without_something_to_sign_the_rule_goes_as_today() {
         (of(Says::Reply(refusal("unknown_method", false))), None),
         (of(Says::Reply(other)), None),
         (of(Says::Nothing), None),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut page = Page::open(setup);
         wait(&mut page.rt, "the form is asked about", |_| {
             asked("rules.prepare").len() == 1
         });
-        settle(&mut page.rt);
+        page.stands_still();
         let zone = page.rt.state.zone();
         let block = says.map(|from| words::here_only(from, NOW, zone));
         assert_eq!(page.says(HERE_ONLY), block.as_deref() == Some(HERE_ONLY));
@@ -534,7 +555,7 @@ fn without_something_to_sign_the_rule_goes_as_today() {
         assert!(!page.says(EVERYWHERE));
         let plain = page.plain();
         page.press();
-        assert_eq!(kinds(), ["rules.add"]);
+        assert_eq!(kinds(), ["rules.add"], "case {at}");
         assert_eq!(page.check(), 0);
         assert_eq!(asked("rules.add"), [plain]);
         assert_eq!(page.counts(), [0, 1, 0]);

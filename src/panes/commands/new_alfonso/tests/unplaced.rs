@@ -205,6 +205,7 @@ fn esc_leaves_the_question_step_by_step_and_gives_the_keyboard_back() {
     key(&mut rt, Key::Backspace);
     assert_eq!(step(&rt.state), Some(Step::Workspace));
     key(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(list(&rt.state).is_some_and(|list| list.flow.is_none()));
     key(&mut rt, Key::Escape);
     assert!(rt.state.windows.first().dialog.is_none());
@@ -256,7 +257,7 @@ fn a_project_picked_under_no_workspace_in_the_box_goes_into_a_new_one() {
     );
     let assign = &sent(&calls, Op::ProjectAssignWorkspace)[0];
     assert_eq!(assign["projectId"], "pj-planting");
-    assert_eq!(assign["workspaceId"], "wk-garden");
+    assert!(is_new_id(&assign["workspaceId"], "wk-garden"));
     assert_eq!(assign["workspaceName"], "Garden");
     until_hired(&mut rt);
 }

@@ -110,6 +110,7 @@ fn closing_and_opening_a_secrets_chooser_again_sends_nothing_more_until_the_answ
     press(&mut rt, KEEP);
     wait(&mut rt, "one resolve went", |_| requests().len() == 1);
     press(&mut rt, CANCEL);
+    crate::dialog::discard::let_go_if_asked(&mut rt);
     wait(&mut rt, "the dialog closed", |rt| {
         !has_words(rt, "Choose a version of sync-listing-secret")
     });

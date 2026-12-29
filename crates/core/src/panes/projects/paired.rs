@@ -117,6 +117,10 @@ pub fn workspace_missing(computer: &str) -> String {
     format!("This workspace isn\u{2019}t on {computer}.")
 }
 
+pub fn add_missing_workspace(computer: &str) -> String {
+    format!("Add a workspace on {computer}…")
+}
+
 /// The folder browser's title, which names the computer it browses.
 pub fn browse_title(computer: &str) -> String {
     format!("Choose a folder on {computer}")
@@ -314,18 +318,22 @@ pub fn awaits(computer: &str) -> String {
 /// reply, or the workspace's in the folder step's. A reply that says
 /// nothing of approval says nothing here either.
 pub fn awaits_approval(pending: &Pending) -> bool {
-    let project = pending.registered().is_some_and(|registered| {
+    project_awaits_approval(pending)
+        || pending
+            .workspace_root()
+            .and_then(|reply| reply.approval.as_ref())
+            .is_some_and(|approval| approval.state == ApprovalState::Unapproved)
+}
+
+/// A project hire needs approval of the project's folder, not the workspace's.
+pub fn project_awaits_approval(pending: &Pending) -> bool {
+    pending.registered().is_some_and(|registered| {
         registered
             .folder_approvals
             .iter()
             .flatten()
             .any(|folder| folder.state == ApprovalState::Unapproved)
-    });
-    let workspace = pending
-        .workspace_root()
-        .and_then(|reply| reply.approval.as_ref())
-        .is_some_and(|approval| approval.state == ApprovalState::Unapproved);
-    project || workspace
+    })
 }
 
 /// `computer` had no way to ask the person, as when no approval key is set up

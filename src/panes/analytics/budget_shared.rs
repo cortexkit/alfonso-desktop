@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use alfonso_core::{
     panes::spending::{
         self, Scope, Span, money, settings as limits,
-        shared::{Change, Input, Row, StagedEdit},
+        shared::{Change, Input, Row, SharedEdit, StagedEdit},
     },
     wire::settings::{Schema, ShowPair},
 };
@@ -34,9 +34,12 @@ use crate::{
 const SCOPES: [Scope; 2] = [Scope::Overall, Scope::EveryAlfonso];
 const SPANS: [Span; 2] = [Span::Day, Span::Month];
 
-#[cfg(all(test, tests_in = "analytics"))]
-mod draft_controls;
+mod day_line;
+#[cfg(test)]
+tests_in! { analytics: mod draft_controls; }
 pub(crate) mod restore;
+pub(crate) use day_line::apart;
+pub(super) use day_line::{DayStarts, elsewhere, said as day_start_said};
 
 #[derive(Default)]
 pub(crate) struct Drafts {
@@ -44,6 +47,9 @@ pub(crate) struct Drafts {
     rows: BTreeMap<Scope, Draft>,
     last_editor: BTreeMap<Scope, u64>,
     restore: Option<restore::Pending>,
+    /// The review of a zone that was picked to start the day everywhere. The
+    /// pick lives as long as that review: nothing of it waits on the page.
+    zone: Option<Owner>,
 }
 
 impl Drafts {
@@ -119,9 +125,14 @@ fn row_at<'a>(s: &'a App, scope: &Scope) -> Option<Row<'a>> {
 
 /// Whether the amounts `reviewed` was made on are ones the page has really
 /// read and still holds.
-pub(crate) fn still_read(s: &App, reviewed: &StagedEdit) -> bool {
+pub(crate) fn still_read(s: &App, reviewed: &SharedEdit) -> bool {
+    let reviewed = match reviewed {
+        SharedEdit::Limit(limit) => limit,
+        SharedEdit::DayStart(zone) => return shared::zones(s).as_ref() == Some(zone.held()),
+    };
     let span = reviewed.span();
     row_at(s, reviewed.scope()).is_some_and(|row| row.amounts(span) == reviewed.amounts(span))
+        && (reviewed.day_start().is_none() || shared::first_zone(s).is_some())
 }
 
 pub(crate) fn result_override(s: &App, scope: &Scope, span: Span) -> Option<u64> {
@@ -132,7 +143,10 @@ pub(crate) fn selected(s: &App, window: WindowId, pane: u64) -> bool {
     s.windows.get(window).panes.budgets.shared.picked.get(&pane) == Some(&true)
 }
 
-pub(crate) fn holds(s: &App, owner: Owner, reviewed: &StagedEdit) -> bool {
+pub(crate) fn holds(s: &App, owner: Owner, reviewed: &SharedEdit) -> bool {
+    let SharedEdit::Limit(reviewed) = reviewed else {
+        return s.data.budget_shared.zone == Some(owner);
+    };
     s.data
         .budget_shared
         .rows
@@ -311,7 +325,9 @@ fn scope_choice(
 /// computer's, with what goes with that choice at the line's end, then
 /// what the choice means here, and on All computers the one override this
 /// computer keeps when there is just one.
-pub(super) fn scope_pick(s: &App, window: WindowId, pane: u64) -> Option<El> {
+///
+/// `titled` says that the page's title names the hour at which the day resets.
+pub(super) fn scope_pick(s: &App, window: WindowId, pane: u64, titled: bool) -> Option<El> {
     let pick = s
         .windows
         .get(window)
@@ -352,7 +368,7 @@ pub(super) fn scope_pick(s: &App, window: WindowId, pane: u64) -> Option<El> {
             .and_then(|preview| restore_link(s, window, pane, preview.span()))
     };
     let note = if *pick {
-        Some("These limits apply unless a computer has its own. Spending totals include all computers.".into())
+        Some("These limits apply unless a computer has its own.".into())
     } else if let Some(preview) = &top {
         Some(format!(
             "{} overridden here. The shared limit is {}. This computer uses {}.",
@@ -393,6 +409,11 @@ pub(super) fn scope_pick(s: &App, window: WindowId, pane: u64) -> Option<El> {
                     .children(action),
             )
             .children(note.map(|words| styled(words, TEXT, s.palette.ink_3).min_w(0.).wrap()))
+            .children(if *pick {
+                day_line::everywhere(s, window, pane)
+            } else {
+                day_line::here(s, window, pane, titled)
+            })
             .children(warning),
     )
 }
@@ -1047,8 +1068,21 @@ pub(super) fn foot(s: &App, window: WindowId, pane: u64) -> Option<El> {
             s.palette.ink,
         )]
     } else {
+        let zone = shared::first_zone(s);
+        let changes = staged.changes_with(zone.as_deref());
+        let comparison = match zone {
+            Some(zone) if changes > 1 => format!("{comparison} · Start of the day: {zone}"),
+            _ => comparison,
+        };
         vec![
-            styled("1 unsaved change · All computers", TITLE, s.palette.ink),
+            styled(
+                format!(
+                    "{} · All computers",
+                    alfonso_core::panes::spending::review::unsaved(changes)
+                ),
+                TITLE,
+                s.palette.ink,
+            ),
             styled(comparison, TEXT, s.palette.ink_3).min_w(0.),
         ]
     };
@@ -1137,16 +1171,26 @@ fn review(s: &mut App, window: WindowId, pane: u64, scope: &Scope, revision: u64
         }
         return;
     }
-    let staged = staged.clone();
+    // The first limit for all computers also has their day start at one
+    // midnight, or their amounts would never add up across time zones.
+    let zone = shared::first_zone(s);
+    let staged = staged.clone().starting_day_in(zone.as_deref());
+    open_review(s, window, pane, SharedEdit::Limit(Box::new(staged)));
+}
+
+fn open_review(s: &mut App, window: WindowId, pane: u64, edit: SharedEdit) {
     let owner = Owner {
         window,
         pane,
         opening: s.data.budget_shared.next(),
     };
+    if matches!(edit, SharedEdit::DayStart(_)) {
+        s.data.budget_shared.zone = Some(owner);
+    }
     let opened = crate::dialog::budget::SharedOpened::Review(owner);
     s.open_dialog(window, Dialog::Budget(Box::new(Opened::Shared(opened))));
     if shared::on_top(s, owner) {
-        shared::open(s, owner, staged);
+        shared::open(s, owner, edit);
         s.wake_for_poll();
     }
 }
@@ -1203,6 +1247,7 @@ pub(crate) fn published(s: &mut App, owner: Owner, revision: u64) {
     });
 }
 
+pub(crate) use alfonso_core::panes::spending::shared::scope_words;
 pub(crate) fn current(amount: Option<u64>) -> String {
     amount.map_or_else(|| "Not set".into(), money::dollars)
 }
@@ -1210,12 +1255,6 @@ pub(crate) fn new_value(change: Change) -> String {
     match change {
         Change::Set(cents) => money::dollars(cents),
         Change::Remove => "Remove shared limit".into(),
-    }
-}
-pub(crate) fn scope_words(scope: &Scope) -> &'static str {
-    match scope {
-        Scope::Overall => "All paid usage",
-        _ => "Each Fonso by default",
     }
 }
 pub(crate) fn period(span: Span) -> &'static str {

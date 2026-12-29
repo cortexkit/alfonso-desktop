@@ -213,8 +213,9 @@ fn named() -> Inventory {
 }
 
 /// The reads and writes of a proposal's card and its form, by method.
-fn proposal_methods() -> [&'static str; 7] {
+fn proposal_methods() -> [&'static str; 8] {
     [
+        Op::CoreChatHosts.name(),
         Op::ProjectsEnumerate.name(),
         Op::CoreAgentPersonaChoices.name(),
         Op::RoutingHeadChoices.name(),
@@ -361,7 +362,7 @@ fn filed(decision: Value, listing: Vec<u8>) -> Filed {
     row["hireDecision"] = decision;
     list["result"] = json!([row]);
     let id = ids(&list)[0].clone();
-    let (mut w, workshop, shed) = two_computers(&json!({"result": []}), &list);
+    let (mut w, workshop, shed) = with_shed(&json!({"result": []}), &list, hiring_computer());
     answers_as_shed(&shed, listing);
     let local = Local::default();
     let calls = local.clone();
@@ -500,6 +501,7 @@ fn a_changed_hire_reads_and_hires_only_on_the_computer_that_filed_it() {
     let form = changed_form(&f.w.rt).expect("the changed form");
     assert!(form.is_paired());
     assert_eq!(form.computer_name(), Some("Shed"));
+    assert_eq!(count(&f.shed, Op::CoreChatHosts), 1);
     assert_eq!(
         reads(&f.shed),
         Reads {
@@ -697,6 +699,7 @@ impl Filed {
         self.w
             .until("Shed's answers to the form's reads", move |rt| {
                 changed_form(rt).is_some()
+                    && shed.answered(Op::CoreChatHosts.name()) == 1
                     && shed.answered(Op::ProjectsEnumerate.name()) >= 2
                     && shed.answered(Op::CoreAgentPersonaChoices.name()) >= 2
                     && shed.answered(Op::RoutingHeadChoices.name()) >= 1
@@ -1649,7 +1652,11 @@ fn here_answers(local: &Local, op: Op, params: Value) -> Result<Vec<u8>, CallErr
 #[test]
 fn a_proposal_filed_here_keeps_this_computers_folders_and_calls() {
     use alfonso_core::wire::snapshot::Update;
-    let (mut w, workshop, shed) = two_computers(&json!({"result": []}), &json!({"result": []}));
+    let (mut w, workshop, shed) = with_shed(
+        &json!({"result": []}),
+        &json!({"result": []}),
+        hiring_computer(),
+    );
     answers_as_shed(&shed, enumerated(approved_project()));
     let local = Local::default();
     let calls = local.clone();

@@ -3,33 +3,90 @@
 
 use super::{BalanceState, Coordinator};
 use crate::panes::spending::money::group_digits;
+use crate::sign_ins::uses::{Section, sections};
 use crate::wire::connectors::{
     Connector, Kind, State,
     cost::{Basis, Metadata, Source, Unit},
 };
+use crate::wire::spend_limits::{Sent, Status};
 
-/// Beside a key whose way of paying nobody has said: Spending Tracker counts
-/// only calls it knows are paid per use.
+/// What a key's calls do to the spending limits while nobody has said how it
+/// is paid. Spending Tracker leaves out the calls of such a key whose
+/// provider it can't tell either.
 const UNCOUNTED: &str =
     "Calls through this key don’t count toward your spending limits until you say how it is paid.";
+/// The key's calls this month went to models of a provider Spending Tracker
+/// knows the price of.
+const COUNTED: &str = "Its calls count toward your spending limits at the provider’s public price until you say how it is paid.";
+/// The key had no paid call this month, and which of the two happens depends
+/// on the models it is used for. It is the longest of the three.
+const NOT_USED: &str = "Until you say how this key is paid, calls to a known provider’s models count toward your spending limits at the public price.";
+
+/// The sentence whose room a page keeps while Spending Tracker hasn't
+/// answered, so that nothing below it moves once one of the three comes.
+pub const UNSAID_ROOM: &str = NOT_USED;
+
+/// What the calls of `key` do to the spending limits while nobody has said
+/// how it is paid, going by what Spending Tracker counted this month. None
+/// until it has answered.
+pub fn unsaid(limits: Option<&Status>, key: &str) -> Option<&'static str> {
+    let limits = limits?;
+    let uncounted = matches!(&limits.unknown_payer, Sent::Read(listed)
+        if listed.items.iter().any(|row| row.credential_id == key));
+    if uncounted {
+        return Some(UNCOUNTED);
+    }
+    let counted = limits
+        .sign_in
+        .as_ref()
+        .and_then(|rows| rows.get(key))
+        .is_some_and(|row| row.month.counted_nanos() > 0);
+    Some(if counted { COUNTED } else { NOT_USED })
+}
 
 pub struct Row {
     pub basis: &'static str,
     /// Empty when there is nothing beside the basis.
     pub detail: String,
     pub warning: Option<String>,
+    /// Nobody has said how the key is paid. The warning is then one of the
+    /// sentences of [`unsaid`], for which the row keeps [`UNSAID_ROOM`].
+    pub unsaid: bool,
+}
+
+/// A key can have a usage cost when at least one of its uses is metered.
+/// A key for a service connection alone does not need a spending warning.
+pub fn metered_use(row: &Connector) -> bool {
+    row.kind == Kind::ApiKey
+        && sections(row).into_iter().any(|section| {
+            matches!(
+                section,
+                Section::AiModels | Section::Embeddings | Section::Search | Section::VoiceMedia
+            )
+        })
 }
 
 impl Coordinator {
-    pub fn cost_row(&self, row: &Connector, name: impl Fn(&str) -> Option<String>) -> Option<Row> {
+    /// `limits` is Spending Tracker's last answer, none before the first.
+    pub fn cost_row(
+        &self,
+        row: &Connector,
+        limits: Option<&Status>,
+        name: impl Fn(&str) -> Option<String>,
+    ) -> Option<Row> {
         if row.kind != Kind::ApiKey
             || row.home_computer.is_some()
             || row.sync_conflict.is_some()
             || row.status.state == State::Damaged
+            || !(matches!(row.cost, Metadata::Known { .. }) || metered_use(row))
         {
             return None;
         }
-        Some(describe(&row.cost, self.balances.state_for(row), name))
+        let mut said = describe(&row.cost, self.balances.state_for(row), name);
+        if said.unsaid {
+            said.warning = unsaid(limits, &row.id).map(Into::into);
+        }
+        Some(said)
     }
 }
 
@@ -43,8 +100,9 @@ fn describe(cost: &Metadata, balance: &BalanceState, name: impl Fn(&str) -> Opti
         return Row {
             basis: "Unknown",
             detail: String::new(),
-            // One this app can't read may well be counted.
-            warning: matches!(cost, Metadata::Unknown).then(|| UNCOUNTED.into()),
+            warning: None,
+            // One this app can't read may be said already.
+            unsaid: matches!(cost, Metadata::Unknown),
         };
     };
     let basis = match basis {
@@ -60,6 +118,7 @@ fn describe(cost: &Metadata, balance: &BalanceState, name: impl Fn(&str) -> Opti
             basis,
             detail: detail.into(),
             warning: None,
+            unsaid: false,
         };
     };
     let unit = allowance.unit();
@@ -104,6 +163,7 @@ fn describe(cost: &Metadata, balance: &BalanceState, name: impl Fn(&str) -> Opti
         basis,
         detail,
         warning,
+        unsaid: false,
     }
 }
 
@@ -140,6 +200,35 @@ pub fn amount(value: &str, unit: Unit) -> String {
 mod tests {
     use super::*;
     use crate::wire::connectors::cost::Allowance;
+    use crate::wire::spend_limits::status_reply;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn cost_row_requires_a_metered_use_or_a_cost_stated_by_the_vault() {
+        let coordinator = Coordinator::new(super::super::tests::FIRST);
+        let mut key = super::super::tests::key("key");
+        key.cost = Metadata::Unknown;
+        key.category = Some("communication".into());
+        key.groups = vec!["connector".into()];
+        let shown = |key: &Connector| coordinator.cost_row(key, None, |_| None);
+        assert!(shown(&key).is_none());
+        for use_group in [
+            "llm-provider",
+            "embedding-provider",
+            "web-search",
+            "media-provider",
+        ] {
+            key.groups.push(use_group.into());
+            assert!(shown(&key).unwrap().unsaid, "{use_group}");
+            key.groups.pop();
+        }
+        key.cost = Metadata::Known {
+            basis: Basis::MeteredApi,
+            source: Source::Method,
+            allowance: None,
+        };
+        assert!(!shown(&key).unwrap().unsaid);
+    }
 
     #[test]
     fn a_partial_balance_reports_missing_usage_and_does_not_round_up() {
@@ -170,11 +259,87 @@ mod tests {
         }
     }
 
+    /// The status reply in `fixture`, with `month` as this month's spend of
+    /// the sign-in or key `id`.
+    fn status(fixture: &[u8], month: Option<(&str, Value)>) -> Status {
+        let mut reply: Value = serde_json::from_slice(fixture).unwrap();
+        if reply.get("reply").is_some() {
+            reply = reply["reply"].take();
+        }
+        if let Some((id, amounts)) = month {
+            let mut row = reply["result"]["overall"].clone();
+            for (name, nanos) in amounts.as_object().unwrap() {
+                row["month"][name] = nanos.clone();
+            }
+            reply["result"]["sign_in"][id] = row;
+        }
+        let (status, unreadable) = status_reply(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert_eq!(unreadable, [""; 0]);
+        status
+    }
+
+    const UNPAID: &[u8] = fixture_bytes!("budget-unknown-payer-v1/one-key.json");
+    const SPENT: &[u8] = fixture_bytes!("budget-owner-v1.2/status-day-one.reply.json");
+
     #[test]
-    fn a_key_nobody_said_how_it_is_paid_says_that_limits_do_not_count_it() {
+    fn a_key_nobody_said_how_it_is_paid_says_what_its_calls_do_to_the_limits() {
+        // The recorded reply lists this key with 12 calls no limit counts.
+        assert_eq!(
+            unsaid(Some(&status(UNPAID, None)), "apikey:nano-gpt"),
+            Some(
+                "Calls through this key don’t count toward your spending limits until you say how it is paid."
+            )
+        );
+        // And this one has money counted for it this month.
+        assert_eq!(
+            unsaid(Some(&status(SPENT, None)), "example-sign-in"),
+            Some(
+                "Its calls count toward your spending limits at the provider’s public price until you say how it is paid."
+            )
+        );
+        // A key in neither list had no paid call yet, whether or not the
+        // reply lists other keys.
+        for reply in [UNPAID, SPENT] {
+            assert_eq!(
+                unsaid(Some(&status(reply, None)), "apikey:openai:work"),
+                Some(
+                    "Until you say how this key is paid, calls to a known provider’s models count toward your spending limits at the public price."
+                )
+            );
+        }
+        assert_eq!(unsaid(None, "apikey:nano-gpt"), None);
+    }
+
+    #[test]
+    fn a_limit_on_a_key_that_spent_nothing_is_no_count() {
+        let key = "apikey:openai:work";
+        let limit = json!({"limit_nanos": 5_000_000_000_u64});
+        assert_eq!(
+            unsaid(Some(&status(UNPAID, Some((key, limit)))), key),
+            Some(NOT_USED)
+        );
+        // The key was used with a known provider's models and with others.
+        let listed = "apikey:nano-gpt";
+        let spent = json!({"priced_nanos": 1});
+        assert_eq!(
+            unsaid(Some(&status(UNPAID, Some((listed, spent.clone())))), listed),
+            Some(UNCOUNTED)
+        );
+        assert_eq!(
+            unsaid(Some(&status(UNPAID, Some((key, spent)))), key),
+            Some(COUNTED)
+        );
+    }
+
+    #[test]
+    fn only_an_unsaid_cost_keeps_room_for_the_sentence() {
         let row = describe(&Metadata::Unknown, &BalanceState::Pending, |_| None);
         assert_eq!((row.basis, row.detail.as_str()), ("Unknown", ""));
-        assert_eq!(row.warning.as_deref(), Some(UNCOUNTED));
+        assert!(row.unsaid && row.warning.is_none());
+        let row = describe(&Metadata::Unreadable, &BalanceState::Pending, |_| None);
+        assert!(!row.unsaid && row.warning.is_none());
+        let longest = |words: &str| words.chars().count() <= UNSAID_ROOM.chars().count();
+        assert!([UNCOUNTED, COUNTED, NOT_USED].into_iter().all(longest));
     }
 
     #[test]

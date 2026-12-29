@@ -313,6 +313,7 @@ fn asks_there(s: &mut App, id: &str, computer: &str) {
             revision: 1,
             reply_deliver: Vec::new(),
             revision_deliver: None,
+            review_notice: None,
         })
         .collect();
     Shown::apply(&mut s.data.asks, |asks| {

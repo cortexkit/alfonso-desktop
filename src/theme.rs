@@ -6,6 +6,8 @@
 use rune_kit::{CheckboxColors, Kit, PaletteFocus, PaletteSeed, SegmentedMetrics, SwitchLook};
 
 use crate::palette::{Accent, Palette, Theme};
+use crate::ui::scale::RADIUS_CHIP;
+use crate::ui::tick::{MARK, MARK_RULE};
 
 /// Construct the palette and kit together, leaving the existing pair alone
 /// if the colour roles haven't changed.
@@ -35,12 +37,18 @@ fn kit(theme: &Theme, p: &Palette) -> Kit {
     kit.blend_over = None;
     kit.ring = None;
     kit.elevation = prior.elevation;
-    // A checkbox's look also sets its box's size, corners and border width.
-    // The accent below replaces its three checked colours and keeps the
-    // kit's box; its unchecked colours stay unset, so they still come from
-    // the kit's final colours when it is drawn. Taken here because the
-    // kit's colours are borrowed to be changed from the next line on.
-    let checkbox = CheckboxColors::kit(&kit);
+    // The kit's own tick box, which Analytics' filters use, looks like the
+    // one the rest of the window draws (`crate::ui::tick`).
+    kit.metrics.checkbox = Some(CheckboxColors {
+        fill: p.picked_mark,
+        border: p.picked_mark,
+        mark: p.sheet,
+        unchecked_fill: Some(p.sheet),
+        unchecked_border: Some(p.control_rule),
+        size: MARK,
+        radius: RADIUS_CHIP,
+        border_width: MARK_RULE,
+    });
     let c = &mut kit.c;
     // Grounds: the window, then a pane's sheet, then fills set into it.
     c.bg_deep = p.paper;
@@ -93,12 +101,6 @@ fn kit(theme: &Theme, p: &Palette) -> Kit {
         c.bg_icon_button_contrast = p.main_fill;
         c.submit_fg = p.main_ink;
         c.submit_icon = p.main_ink;
-        kit.metrics.checkbox = Some(CheckboxColors {
-            fill: p.picked_wash,
-            border: p.picked_rule,
-            mark: p.picked_mark,
-            ..checkbox
-        });
     }
     c.warning.bg = prior.c.warning.bg;
     c.warning.border = prior.c.warning.border;

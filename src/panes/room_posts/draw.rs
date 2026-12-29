@@ -22,6 +22,7 @@ use crate::palette::Palette;
 use crate::panes::{GUTTER, HEAD, LINE_HEIGHT, STRIP_GAP};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{self, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::tables::with_tables;
 use crate::ui::{BOLD, MEDIUM, REGULAR, SEMIBOLD, accent, avatar, icon};
 
 const FACE: f32 = 28.;
@@ -36,6 +37,8 @@ const TEXT_Y: f32 = (COMPOSER - 2. - 17.5 - 16.) / 2.;
 /// between its words and its status.
 const CARD_Y: f32 = 10.;
 const CARD_GAP: f32 = 10.;
+/// The height of the tag that asks for the Agree key's second press.
+const NAMED_TAG: f32 = 16.;
 /// The name the input gate's log gives a press of Return in the message
 /// box, which it writes when it lets the press do nothing.
 const MESSAGE_BOX: &str = "room message box";
@@ -280,6 +283,8 @@ fn composer(s: &InWindow, pane: u64, room: &Room, placeholder: String, urgent: b
     // shown in a dialog has no pane, and keeps the least.
     let grows_to =
         alfonso_core::panes::message_box::grows_to(crate::panes::room(pane).map(|size| size[1]));
+    let after = crate::chat::after_click::drawn(s, pane, after);
+    let after = after.as_ref();
     let area = TextArea::new(after)
         .plain()
         .auto_grow(1, grows_to)
@@ -292,38 +297,34 @@ fn composer(s: &InWindow, pane: u64, room: &Room, placeholder: String, urgent: b
         })
         .on_focus_change(move |s: &mut App, focused, tx| {
             send::box_focus(s, pane, &typed_room, focused, tx);
-        })
-        // Return posts and Shift+Return starts a new line. Rune calls this
-        // once for a Return that is held down, so a held key posts once.
-        .on_submit(move |s: &mut App, tx| send::post_composed(s, pane, MESSAGE_BOX, tx))
-        .on_key(move |s: &mut App, ev, tx| {
-            // ⌘⇧M records a voice message where the box offers one.
-            if crate::voice::start_chord(ev) && crate::voice::offered(s, &voice_spot) {
-                if !tx.key_repeat() {
-                    crate::voice::press(s, &voice_spot, tx);
-                }
-                return true;
-            }
-            // Tab belongs to the message box, not the panes, as in a chat. It
-            // leaves the draft and the caret alone.
-            if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.logo
-            {
-                return true;
-            }
-            // Esc hands the keyboard to the pane, so the room's keys work
-            // again without the mouse. What is written stays in the box.
-            if matches!(ev.key, Key::Escape) && ev.mods == Mods::default() {
-                crate::ui::focus(tx, super::focus_key(pane));
-                return true;
-            }
-            // The Urgent switch's key, which does nothing while the draft
-            // doesn't offer the switch.
-            if matches!(ev.key, Key::Command('u' | 'U')) && !ev.mods.shift {
-                send::flip_urgent(s, tx.window_key(), pane);
-                return true;
-            }
-            false
         });
+    let area = post_keys(area, pane, room.id.clone(), None, move |s, ev, tx| {
+        // ⌘⇧M records a voice message where the box offers one.
+        if crate::voice::start_chord(ev) && crate::voice::offered(s, &voice_spot) {
+            if !tx.key_repeat() {
+                crate::voice::press(s, &voice_spot, tx);
+            }
+            return true;
+        }
+        // Tab belongs to the message box, not the panes, as in a chat. It
+        // leaves the draft and the caret alone.
+        if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.logo {
+            return true;
+        }
+        // Esc hands the keyboard to the pane, so the room's keys work
+        // again without the mouse. What is written stays in the box.
+        if matches!(ev.key, Key::Escape) && ev.mods == Mods::default() {
+            crate::ui::focus(tx, super::focus_key(pane));
+            return true;
+        }
+        // The Urgent switch's key, which does nothing while the draft
+        // doesn't offer the switch.
+        if matches!(ev.key, Key::Command('u' | 'U')) && !ev.mods.shift {
+            send::flip_urgent(s, tx.window_key(), pane);
+            return true;
+        }
+        false
+    });
     let field = mentions::chips(s, after, mentions::watch(area, at.clone())).build(&s.kit);
     let switch = offered.map(|addressing| {
         let id = room.id.clone();
@@ -356,13 +357,14 @@ fn composer(s: &InWindow, pane: u64, room: &Room, placeholder: String, urgent: b
         }
         control
     });
-    let send_button = control("room-send", rules::SEND.0)
+    let (posts, newline) = crate::chat::composer::message_key_labels(s);
+    let send_button = control("room-send", rules::SEND)
         .preserve_focus_on_press(names_open)
         .size(CONTROL, CONTROL)
         .center()
         .radius(CONTROL / 2.)
         .fill(if ready { p.main_fill } else { p.rule_2 })
-        .help(rules::SEND.1)
+        .help(rules::send_tip(posts, newline))
         .child(icon(
             &icons::ARROW_UP,
             16.,
@@ -398,14 +400,16 @@ fn composer(s: &InWindow, pane: u64, room: &Room, placeholder: String, urgent: b
                 .child(match crate::voice::strip(s, &spot) {
                     Some(strip) => strip,
                     None => mentions::field(el().w_full(), at).child(field),
-                }),
+                })
+                .children(crate::chat::after_click::caret(s, pane)),
         )
         .children(switch.map(|switch| el().pb(INSET - TEXT_Y).child(switch)))
         .children(
             crate::voice::microphone(s, &spot, CONTROL)
                 .map(|microphone| el().pb(INSET - TEXT_Y).child(microphone)),
         )
-        .child(el().pb(INSET - TEXT_Y).child(send_button));
+        .child(el().pb(INSET - TEXT_Y).child(send_button))
+        .children(named_tag(s, pane));
     let failures = posting::not_agreed(feed).into_iter().map(|line| {
         let ink = p.write_failure(&line);
         words(line, 11.5, REGULAR, ink).wrap().w_full()
@@ -422,6 +426,34 @@ fn composer(s: &InWindow, pane: u64, room: &Room, placeholder: String, urgent: b
         .child(row().w_full().items_end().child(card))
 }
 
+/// What the Agree key's first press asks for, while it waits for the second:
+/// the key again, with the number of the post it named. It sits on the
+/// message box's upper edge, which is in sight wherever the post is, and
+/// takes no room, so nothing moves as it comes and goes.
+fn named_tag(s: &InWindow, pane: u64) -> Option<El> {
+    let seq = {
+        let views = s.window().panes.room_posts.views.borrow();
+        views.get(&pane)?.named.as_ref()?.seq()
+    };
+    let p = &s.palette;
+    Some(
+        row()
+            .key(format!("room-agree-again-{pane}"))
+            .pin(None, Some(-NAMED_TAG / 2.), Some(S12), None)
+            .h(NAMED_TAG)
+            .px(S8)
+            .center()
+            .radius(NAMED_TAG / 2.)
+            .fill(p.picked_rule_strong)
+            .child(
+                text(posting::agree_again(seq))
+                    .font(scale::TOOL_TAG)
+                    .color(p.sheet)
+                    .nowrap(),
+            ),
+    )
+}
+
 fn quote_tray(s: &InWindow, pane: u64, room: &str, draft: &send::Draft) -> El {
     let window = s.id();
     let focus_room = room.to_owned();
@@ -435,26 +467,61 @@ fn quote_tray(s: &InWindow, pane: u64, room: &str, draft: &send::Draft) -> El {
             let keep_room = room.to_owned();
             let paste_room = room.to_owned();
             let typed_room = room.to_owned();
-            area.on_edit(move |s: &mut App| send::before(s, window, &edit_room, index))
+            let area = area
+                .on_edit(move |s: &mut App| send::before(s, window, &edit_room, index))
                 .on_input_paste(move |s: &mut App, content, tx| {
                     send::paste(s, pane, &paste_room, Some(index), content, tx)
                 })
                 .on_change(move |s: &mut App, tx| send::keep_draft(s, tx.window_key(), &keep_room))
                 .on_focus_change(move |s: &mut App, focused, tx| {
                     send::box_focus(s, pane, &typed_room, focused, tx);
-                })
-                .on_submit(move |s: &mut App, tx| send::post_composed(s, pane, MESSAGE_BOX, tx))
-                .on_key(move |_: &mut App, ev, tx| {
+                });
+            post_keys(
+                area,
+                pane,
+                room.to_owned(),
+                Some(index),
+                move |_, ev, tx| {
                     if ev.key == Key::Escape && ev.mods == Mods::default() {
                         crate::ui::focus(tx, super::focus_key(pane));
                         return true;
                     }
                     false
-                })
+                },
+            )
         },
         move |s, focused| send::first_focus(s, window, &focus_room, pane, focused),
         move |s, index, tx| send::unquote(s, pane, &remove_room, index, tx),
     )
+}
+
+/// A key can post the whole draft from either the last field or a field above
+/// a quote. A new line belongs only to the field with the keyboard.
+fn post_keys(
+    area: TextArea,
+    pane: u64,
+    room: String,
+    before: Option<usize>,
+    other: impl Fn(&mut App, &rune::KeyEvent, &mut rune::Tx) -> bool + 'static,
+) -> TextArea {
+    use crate::chat::composer;
+    let act = move |s: &mut App, does, tx: &mut rune::Tx| {
+        if matches!(does, alfonso_core::input::Does::Send { .. }) {
+            send::post_composed(s, pane, MESSAGE_BOX, tx);
+        } else {
+            let which = tx.window_key();
+            let draft = send::editor(s, which, &room);
+            match before {
+                Some(index) => draft.field(index),
+                None => &mut draft.after,
+            }
+            .insert("\n");
+            send::keep_draft(s, which, &room);
+        }
+    };
+    let plain = act.clone();
+    area.on_submit(move |s, tx| composer::message_submit(s, tx, &plain))
+        .on_key(move |s, ev, tx| composer::message_chord(s, ev, tx, &act) || other(s, ev, tx))
 }
 
 /// How far a kept send got: the mark of a post that didn't go straight
@@ -548,16 +615,21 @@ fn sending_status(p: &Palette, pane: u64, pending: &PendingSend) -> El {
 fn kept_row(s: &App, pane: u64, pending: &PendingSend) -> El {
     let p = &s.palette;
     let shown = match posting::pending_row(pending) {
-        Kept::Post(text) => Markdown::new(alfonso_core::own_lines::kept(text).into_owned())
-            .html_as_text(true)
-            .link_menu(false)
-            .style(
-                crate::ui::markdown_fonts(crate::ui::markdown_style(s), scale::META).text(p.ink_2),
-            )
-            .wrap_anywhere(true)
-            .build(&s.kit)
+        Kept::Post(text) => {
+            let words = alfonso_core::own_lines::kept(text);
+            let style =
+                crate::ui::markdown_fonts(crate::ui::markdown_style(s), scale::META).text(p.ink_2);
+            let id = || format!("room-pending-{}", pending.id);
+            with_tables(s, &words, id, style, |style| {
+                Markdown::new(words.clone().into_owned())
+                    .html_as_text(true)
+                    .link_menu(false)
+                    .style(style)
+                    .wrap_anywhere(true)
+            })
             .key(format!("room-pending-text-{}", pending.id))
-            .min_w(0.),
+            .min_w(0.)
+        }
         Kept::Agree(said) => words(said, 11.5, REGULAR, p.ink_2),
     };
     col()
@@ -966,7 +1038,11 @@ fn post_row(s: &App, pane: u64, view: &RowsLook, post: &Post, menu: Option<&Menu
         let window = view.window;
         content = content.child(
             control(format!("room-fold-{}", post.seq), label)
-                .label(spoken::about(label, &post.spoken(s.zone())))
+                .label(spoken::about(
+                    label,
+                    &post.spoken(s.zone()),
+                    sentences::Language::English,
+                ))
                 .child(
                     words(
                         label,
@@ -1001,7 +1077,7 @@ fn post_row(s: &App, pane: u64, view: &RowsLook, post: &Post, menu: Option<&Menu
         .key(card_key(pane, &key))
         .w_full()
         .min_w(0.)
-        .items_start()
+        .items_baseline()
         .gap(S8)
         .px(S12)
         .py(9.)
@@ -1247,24 +1323,26 @@ fn markdown(s: &App, pane: u64, view: &RowsLook, post: &Post, shown: &str, strip
         };
         Some((span, LinkPaint::new().color(ink)))
     };
-    let author = post.who.agent.clone();
+    let origin = super::words_of(post);
     let source = shown.to_string();
-    let markdown = Markdown::new(shown)
-        .html_as_text(true)
-        .input_transform(crate::ui::links::shown_code())
-        .style(style)
-        .selectable(true)
-        .tasks_read_only()
-        .wrap_anywhere(true)
-        .link_style(paint)
-        .link_ring(move |href| href.starts_with(MENTION_PREFIX).then_some((rule, 1.)));
+    let named = || format!("post-{pane}-{}", post.key());
     let open = move |s: &mut App, href: &str, tx: &mut Tx| {
-        super::open_link(s, pane, (&id, author.as_deref()), href, tx);
+        super::open_link(s, pane, (&id, origin.clone()), href, tx);
     };
-    crate::ui::links::linked(s, markdown, &source, None, open)
-        .build(&s.kit)
-        .key("room-markdown")
-        .min_w(0.)
+    with_tables(s, &source, named, style, |style| {
+        let markdown = Markdown::new(shown)
+            .html_as_text(true)
+            .input_transform(crate::ui::links::shown_code())
+            .style(style)
+            .selectable(true)
+            .tasks_read_only()
+            .wrap_anywhere(true)
+            .link_style(paint)
+            .link_ring(move |href| href.starts_with(MENTION_PREFIX).then_some((rule, 1.)));
+        crate::ui::links::linked(s, markdown, &source, None, open)
+    })
+    .key("room-markdown")
+    .min_w(0.)
 }
 
 fn strip(colour: Color) -> El {

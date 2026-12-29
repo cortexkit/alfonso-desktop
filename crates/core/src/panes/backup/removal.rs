@@ -1,9 +1,20 @@
-//! What the Computers card says of a computer that was removed from the
-//! backup while the backup keys stayed the same, and what a press on its
-//! button came to.
+//! What the place says of a computer that was removed from the backup, and
+//! of one whose removal still waits for a person because the backup keys
+//! stayed the same, with what a press on that one's button came to.
 
 use super::jobs::{self, Action};
 use crate::wire::backup::Failure;
+
+/// Under the name of a computer that was removed and has only its restore
+/// points left, before how many, and beside its name over those.
+pub const DONE: &str = "Removed";
+
+/// Beside the name over the restore points that this computer's old entry
+/// left, from before it lost its backup keys and got new ones.
+pub const OLD_ENTRY: &str = "Old entry of this computer";
+
+/// The same under its name, in place of what is said of any other computer.
+pub const OLD_ENTRY_GOES: &str = "Old entry of this computer, goes away by itself";
 
 /// The button that changes the keys, after this computer's check.
 pub const FINISH: &str = "Finish removing\u{2026}";
@@ -39,7 +50,7 @@ pub fn after(failure: &Failure) -> String {
             "Your account has no room for a new recovery copy right now, so nothing changed. Try again later.".into()
         }
         // It finished meanwhile, here or on another computer. The list is
-        // read again and leaves the row out.
+        // read again and doesn't ask for it any more.
         "device_not_found" => "It\u{2019}s already finished.".into(),
         _ => jobs::refusal(Action::Remove, refusal),
     }

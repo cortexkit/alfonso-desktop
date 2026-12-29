@@ -291,6 +291,7 @@ fn chosen(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>,
 fn unproven(s: &mut App, here: WindowId, key: &AttemptKey) {
     let which = super::holder_or(s, key.card(), here);
     let round = key.round().unwrap_or_default();
+    super::uncertain(s, which, key.card(), round);
     if let Some(opened) =
         super::sending(s, which, key.card()).filter(|opened| opened.approval_round == Some(round))
     {

@@ -96,6 +96,42 @@ async fn an_empty_first_notice_and_an_empty_list_complete_with_no_rows() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_unknown_list_operation_is_distinct_from_an_ordinary_failure_or_pending_read() {
+    let mut rig = Rig::new();
+    let (link, bindings) = a_bound();
+    let stream = link.open_watch();
+    let window = rig.acquire(&a(), None);
+    rig.bind(&bindings);
+    assert!(!rig.driver.list_unsupported(&a()));
+    link.answer(Answer::Now(Err(PairedError::Refused {
+        code: "unknown_method".into(),
+        message: "unknown list operation".into(),
+        detail: None,
+    })));
+    stream.notice(&changes(0, &[]));
+    assert!(rig.deliver().await);
+    assert!(rig.deliver().await);
+    assert_eq!(rig.scope(window), Some(ScopeStatus::IncompleteOrFailed));
+    assert!(rig.driver.list_unsupported(&a()));
+
+    let release = link.hold();
+    stream.notice(&changes(1, &[]));
+    assert!(rig.deliver().await);
+    assert!(
+        !rig.driver.list_unsupported(&a()),
+        "a newer read is pending"
+    );
+    release.send(refusal()).unwrap();
+    assert!(rig.deliver().await);
+    assert_eq!(rig.scope(window), Some(ScopeStatus::IncompleteOrFailed));
+    assert!(
+        !rig.driver.list_unsupported(&a()),
+        "the generic failure gives no update advice"
+    );
+    assert_clean(&[&link]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_malformed_first_notice_ends_the_watch_once_and_lists_nothing() {
     let mut rig = Rig::new();
     let (link, bindings) = a_bound();

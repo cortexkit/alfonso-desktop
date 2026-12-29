@@ -49,8 +49,8 @@ fn every_simulation_sample_decodes_bare_and_wrapped() {
     assert_eq!(simulated.model, "anthropic/claude-opus-5-6");
 }
 
-/// Null beside a pick means that the job stops, so it may never stand for a
-/// module that doesn't answer the question yet.
+/// Null beside a pick means that nobody takes the job over, so it may never
+/// stand for a module that doesn't answer the question yet.
 #[test]
 fn who_takes_over_reads_absent_null_and_given_apart() {
     let reply = sample(SIMULATE);

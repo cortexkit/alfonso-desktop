@@ -1,17 +1,9 @@
-//! Whether each paired computer that lists a question offers the checked
-//! Dismiss, which dismisses a question only at the revision the person saw.
-//! A computer that predates it can't check the revision, so the dialog
-//! shows Dismiss turned off there and sends nothing.
-//!
-//! The observation reads the catalog the computer's link already holds: it
-//! asks the other computer nothing. It runs only while that computer lists a
-//! question still waiting, and starts again on a new link. Until the link's
-//! catalog has been applied the answer is unknown, and Dismiss stays offered:
-//! an older computer's refusal then says why nothing was dismissed. This
-//! computer's own daemon is never checked here.
+//! The question writes each paired computer offers. The observation only
+//! reads the link's catalog, including when all its questions are closed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
+use alfonso_core::wire::Op;
 use alfonso_core::wire::bindings::{Binding, Computer};
 use alfonso_core::wire::conn::CatalogOp;
 use tokio::task::AbortHandle;
@@ -24,7 +16,7 @@ pub(crate) struct DismissOffers {
     /// What each computer's catalog last said, with the number of the
     /// computer link it said it over: offered or not, or none while that
     /// link has no catalog applied.
-    by_computer: HashMap<String, (u64, Option<bool>)>,
+    by_computer: HashMap<String, (u64, Option<[bool; 3]>)>,
     /// The observation of each computer, with the link number it watches.
     /// Never drawn.
     watching: HashMap<String, (u64, AbortHandle)>,
@@ -33,11 +25,17 @@ pub(crate) struct DismissOffers {
 impl DismissOffers {
     /// Whether `computer` offers the checked Dismiss over `link`, its link
     /// now: None while unknown, or when said over an earlier link.
-    pub(crate) fn offered(&self, computer: &str, link: &Binding) -> Option<bool> {
+    pub(crate) fn offered(&self, computer: &str, link: &Binding, op: Op) -> Option<bool> {
+        let index = match op {
+            Op::CoreAskDismissChecked => 0,
+            Op::CoreAskReopen => 1,
+            Op::CoreAskKeepForLater => 2,
+            _ => return None,
+        };
         self.by_computer
             .get(computer)
             .filter(|(number, _)| *number == link.number)
-            .and_then(|(_, offered)| *offered)
+            .and_then(|(_, offered)| offered.map(|offers| offers[index]))
     }
 }
 
@@ -45,8 +43,12 @@ impl Data {
     /// Whether paired computer `computer` offers the checked Dismiss over
     /// its current link: None while unknown.
     pub(crate) fn offers_checked_dismiss(&self, computer: &str) -> Option<bool> {
+        self.offers_question_write(computer, Op::CoreAskDismissChecked)
+    }
+
+    pub(crate) fn offers_question_write(&self, computer: &str, op: Op) -> Option<bool> {
         let link = self.computer_bindings.get(computer)?;
-        self.dismiss_offers.offered(computer, link)
+        self.dismiss_offers.offered(computer, link, op)
     }
 }
 
@@ -59,7 +61,7 @@ pub(crate) fn scene_lacks(data: &mut Data, computer: &str) {
     };
     Shown::apply(&mut data.dismiss_offers, |held| {
         held.by_computer
-            .insert(computer.to_owned(), (number, Some(false)));
+            .insert(computer.to_owned(), (number, Some([false; 3])));
         true
     });
 }
@@ -69,12 +71,11 @@ impl Live {
     /// current link, and stops observing every other one. Returns whether
     /// what Dismiss draws from changed.
     pub(crate) fn observe_dismiss_offers(&self, data: &mut Data) -> bool {
-        let needed: BTreeSet<String> = data.asks.paired_with_waiting().map(str::to_owned).collect();
         let links = Shown::peek(&data.computer_bindings);
         let held = Shown::peek(&data.dismiss_offers);
-        let wanted: Vec<(String, Binding)> = needed
+        let wanted: Vec<(String, Binding)> = links
             .iter()
-            .filter_map(|computer| Some((computer.clone(), links.get(computer)?.clone())))
+            .map(|(computer, link)| (computer.to_owned(), link.clone()))
             .collect();
         let stale: Vec<String> = held
             .watching
@@ -134,7 +135,7 @@ impl Live {
                 let offered = watch
                     .next()
                     .await
-                    .map(|view| view.offers(CatalogOp::checked_dismiss()));
+                    .map(|view| CatalogOp::question_writes().map(|op| view.offers(op)));
                 let computer = computer.clone();
                 out.change(move |data| keep(data, computer, number, offered));
             }
@@ -145,7 +146,7 @@ impl Live {
 
 /// Keeps what `computer` said over link `number`, when it is still observed
 /// on that link and that link is still its own.
-fn keep(data: &mut Data, computer: String, number: u64, offered: Option<bool>) {
+fn keep(data: &mut Data, computer: String, number: u64, offered: Option<[bool; 3]>) {
     let observed = Shown::peek(&data.dismiss_offers)
         .watching
         .get(&computer)

@@ -162,6 +162,9 @@ pub enum HirePersona {
     ById(String),
     /// An installed Catalog persona, by package name, not version.
     Catalog { package: String },
+    /// One version of a private persona, by the `{package, version}` its
+    /// computer's list named it with, sent back unchanged.
+    Private { selector: Value },
     /// A proposal's written persona, sent back as the head wrote it, with
     /// the digest Prefrontal filed it under so it saves that very text.
     Composed {
@@ -177,6 +180,7 @@ pub fn hire(hire: &Hire, key: &str) -> Request {
     let persona = match &hire.persona {
         HirePersona::ById(id) => json!(id),
         HirePersona::Catalog { package } => json!({ "package": package }),
+        HirePersona::Private { selector } => selector.clone(),
         HirePersona::Composed { compose, .. } => json!({ "compose": compose }),
     };
     let mut params = json!({
@@ -209,6 +213,32 @@ pub fn hire(hire: &Hire, key: &str) -> Request {
         params["start_folder"] = json!(folder);
     }
     Request::new(Op::CoreAgentHire, key, params)
+}
+
+/// The pauses before a hire into a project that was only just made goes again.
+/// Prefrontal's own copy of the projects follows a new one within about a
+/// second, and until then it refuses the hire as if the folder were missing.
+pub const AFTER_A_NEW_PROJECT: [std::time::Duration; 4] = [
+    std::time::Duration::from_millis(500),
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+];
+
+/// Whether Prefrontal may not know the hire's project yet. `folder_missing` is
+/// what it says today; `project_unknown` is a code of its own for it. Both come
+/// before anything is made.
+pub fn project_not_seen_yet(answer: &Result<Hired, Failure>) -> bool {
+    matches!(answer, Ok(Hired::Refused { code, .. })
+        if matches!(code.as_str(), "folder_missing" | "project_unknown"))
+}
+
+/// The same hire under another key: Prefrontal keeps a refusal under the key
+/// it came with and would only repeat it.
+pub fn under_another_key(request: &Request, key: &str) -> Request {
+    let mut params = request.params().clone();
+    params["request_key"] = json!(key);
+    Request::new(request.op(), key, params)
 }
 
 /// Making an Alfonso takes a chat's start, which can wait on a runner far
@@ -308,6 +338,13 @@ pub fn hire_reply(result: Result<Vec<u8>, CallError>) -> Result<Hired, Failure> 
             // A refusal inside a successful reply never reaches the module
             // error logger. The form keeps only the sentence it can show.
             log_line!("prefrontal agent.hire refused: code={code:?}");
+            let detail = reply.get("detail");
+            let reason = detail
+                .and_then(Value::as_str)
+                .map(|reason| json!({"reason": reason}));
+            if super::projects::cannot_ask(&code, reason.as_ref().or(detail)) {
+                return Err(Failure::CannotAsk);
+            }
             Some(Hired::Refused {
                 code,
                 detail: text("detail"),

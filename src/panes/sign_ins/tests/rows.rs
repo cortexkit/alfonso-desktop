@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use alfonso_core::sign_ins::uses::Section;
 
 use super::{row_key, scene, scenes, wait, words};
-use crate::screen_tests::{offered, rect_of, top_of};
+use crate::screen_tests::{offered, rect_of, settle, top_of, window_starting};
 use crate::state::App;
 
 fn disclosure(rt: &Runtime<App>, section: Section, id: &str) -> Option<String> {
@@ -13,6 +13,74 @@ fn disclosure(rt: &Runtime<App>, section: Section, id: &str) -> Option<String> {
         .into_iter()
         .find(|e| !e.exiting && e.role == "button" && e.key.as_deref() == Some(&key))
         .and_then(|e| e.label)
+}
+
+#[test]
+fn sign_in_details_start_under_the_account_name() {
+    let scene = crate::reference_scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "ref-sign-ins")
+        .unwrap()
+        .1;
+    let mut rt = window_starting((1728., 1080.), scene);
+    settle(&mut rt, 4);
+    let elements = rt.elements();
+    let words = |words| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(words))
+            .unwrap()
+            .rect
+    };
+    let name = words("Claude");
+    let plan = words("Plan");
+    assert!(
+        plan[1] > name[1] && (plan[0] - name[0]).abs() < 0.5,
+        "the Plan fact starts at {}, the row name starts at {}",
+        plan[0],
+        name[0]
+    );
+}
+
+#[test]
+fn the_plan_button_says_change_only_when_a_plan_is_shown() {
+    for (source, expected) in [
+        (Some("operator"), "Change plan…"),
+        (Some("detected"), "Change plan…"),
+        (None, "Set a plan…"),
+    ] {
+        let mut rt = scene("01-rest", (1280., 800.));
+        rt.update(|s, _| {
+            let mut connector = scenes::connector(
+                "claude",
+                "Claude",
+                "ai_models",
+                "ok",
+                Some("anthropic"),
+                false,
+            );
+            if let Some(source) = source {
+                connector["plan"] = json!({"tier": "max_20x", "name": "Max 20x", "source": source});
+            }
+            let mut vault = scenes::inventory(vec![connector], false);
+            assert!(vault.open_row("claude"));
+            s.panes.sign_ins.vault = vault;
+        });
+        wait(&mut rt, "the open account row mounted", |rt| {
+            offered(rt, "Change plan…").is_some() || offered(rt, "Set a plan…").is_some()
+        });
+        let button = offered(&rt, expected).expect(expected);
+        assert_eq!(words(&rt, "Plan"), source.is_some());
+        if source.is_some() {
+            let label = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some("Plan"))
+                .unwrap()
+                .rect;
+            assert!(button[0] > label[0] && (button[1] - label[1]).abs() < 12.);
+        }
+    }
 }
 
 #[test]

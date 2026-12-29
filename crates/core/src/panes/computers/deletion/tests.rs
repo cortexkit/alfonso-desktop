@@ -419,10 +419,16 @@ fn a_deletion_sign_in_that_meets_an_existing_account_offers_ways_and_no_second_a
         assert_eq!(shown, other_refusal, "same form as other sign-in refusals");
         assert_eq!(shown.title, CONFIRM_TITLE);
 
-        let parts = deletion_sign_in_steps(&state, None, false, false);
-        let [Part::Line(line), Part::Buttons(buttons)] = parts.as_slice() else {
-            panic!("expected the sentence and one row of buttons");
+        let parts = deletion_sign_in_steps(&state, None, false, false, (0, Zone::Utc));
+        let [
+            Part::Line(outcome),
+            Part::Line(line),
+            Part::Buttons(buttons),
+        ] = parts.as_slice()
+        else {
+            panic!("expected the outcome, the sign-in advice, and one row of buttons");
         };
+        assert_eq!(outcome.words, "Nothing was deleted.");
         assert_eq!(
             line.words,
             if empty {

@@ -19,7 +19,6 @@ pub(super) mod made_up;
 
 #[cfg(any(feature = "tooling", test))]
 use crate::source::setup::Recording;
-#[cfg(any(feature = "tooling", test))]
 use crate::state::App;
 
 #[cfg(any(feature = "tooling", test))]
@@ -33,30 +32,16 @@ macro_rules! sample {
     };
 }
 
-/// The streams of CortexKit service 0.25.37, which can have headings in a
-/// question, update an old part first, and tell whether settings protection
-/// is on.
-#[cfg(any(feature = "tooling", test))]
-macro_rules! newer {
-    ($name:literal) => {
-        include_str!(concat!(
-            "../../../fixtures/ck-setup-stream-v1-0.25.37-pretag/",
-            $name,
-            ".jsonl"
-        ))
-    };
-}
-
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const FULL: &str = sample!("full-install");
 /// The administrator's question about three things, and what comes after it.
 #[cfg(any(feature = "tooling", test))]
-pub(super) const ALL_THREE: &str = newer!("operator-prompt-all-three");
+pub(super) const ALL_THREE: &str = sample!("operator-prompt-all-three");
 /// The same question about one thing, left for later.
 #[cfg(any(feature = "tooling", test))]
-pub(super) const NOT_NOW: &str = newer!("operator-prompt-saved-keys-not-now");
+pub(super) const NOT_NOW: &str = sample!("operator-prompt-saved-keys-not-now");
 #[cfg(any(feature = "tooling", test))]
-pub(super) const UPDATE_FIRST: &str = newer!("update-first");
+pub(super) const UPDATE_FIRST: &str = sample!("update-first");
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const WORDS: &str = sample!("recovery-words");
 #[cfg(any(feature = "tooling", test))]
@@ -132,7 +117,6 @@ pub(crate) const SHEET: &[&str] = &[
     "setup-bad-args",
     "setup-bad-command",
     "setup-declined",
-    "setup-dry-run",
     "setup-leave-question",
     "setup-plan-changed",
     "setup-recovery-words",
@@ -149,8 +133,8 @@ fn recording(name: &str) -> (Recording, Entry) {
         "setup-plan" => (stream(FULL, 3, None), run_again),
         "setup-computer" => (stream(FULL, 4, None), run_again),
         "setup-progress" | "setup-prompt" => (stream(FULL, 18, None), run_again),
-        "setup-search-models" => (stream(FULL, 44, None), run_again),
-        "setup-safety" => (stream(FULL, 48, None), run_again),
+        "setup-search-models" => (stream(FULL, 42, None), run_again),
+        "setup-safety" => (stream(FULL, 46, None), run_again),
         "setup-words" => (stream(WORDS, 4, None), run_again),
         "setup-words-again" => (stream(WORDS, 6, None), run_again),
         "setup-choose" => (stream(CHOOSE, 2, None), Entry::Choose),
@@ -159,9 +143,9 @@ fn recording(name: &str) -> (Recording, Entry) {
         "setup-live" => (stream(live_again(), LIVE_MID, None), run_again),
         "setup-headings" => (stream(ALL_THREE, 14, None), run_again),
         "setup-update-first" => (stream(UPDATE_FIRST, 3, None), run_again),
-        "setup-update-first-failed" => all(newer!("update-first-failed")),
-        "setup-protection-on" => all(newer!("protection-on")),
-        "setup-protection-off" => all(newer!("protection-nobody-to-ask")),
+        "setup-update-first-failed" => all(sample!("update-first-failed")),
+        "setup-protection-on" => all(sample!("protection-on")),
+        "setup-protection-off" => all(sample!("protection-nobody-to-ask")),
         "setup-unfinished" => all(NOT_NOW),
         "setup-no-result" => (stream(FULL, 20, Some(1)), run_again),
         "setup-too-old" => (stream("", 0, Some(2)), run_again),
@@ -181,7 +165,6 @@ fn recording(name: &str) -> (Recording, Entry) {
         "setup-bad-args" => all(sample!("bad-args")),
         "setup-bad-command" => all(sample!("bad-command")),
         "setup-declined" => all(sample!("declined")),
-        "setup-dry-run" => all(sample!("dry-run")),
         "setup-leave-question" => all(sample!("leave-question")),
         "setup-plan-changed" => all(sample!("plan-changed")),
         "setup-recovery-words" => all(WORDS),
@@ -353,6 +336,13 @@ pub(crate) fn window(s: &mut App, sheet: &str) {
     super::show_full(s, s.windows.first_id());
 }
 
+/// The question before the recovery words typed are skipped.
+#[cfg(any(feature = "tooling", test))]
+fn skip_question(s: &mut App) {
+    let window = s.windows.first_id();
+    crate::dialog::discard::show_to_skip(s, window, "Skip for now", None);
+}
+
 /// The setup program's window on a computer whose files say `here`, with
 /// the regular app installed there or not.
 #[cfg(any(feature = "tooling", test))]
@@ -454,6 +444,17 @@ pub(crate) const RECOVERY: &[crate::Scene] = &[];
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const RECOVERY: &[crate::Scene] = super::recovery_scenes::SCENES;
 
+/// Seeds `server.describe`'s `operator_prompt` (`setup_required`) and its
+/// part-alone capability in a scene or test as a read reply would.
+pub(crate) fn service_setup_required(s: &mut App) {
+    let sample: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/server-describe-operator-prompt-v1/setup-required.json"
+    ))
+    .unwrap();
+    let prompt = serde_json::from_value(sample["operator_prompt"].clone()).unwrap();
+    crate::source::settings_reads::take_operator_prompt_offer(&mut s.data, Some(prompt), true);
+}
+
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const OPERATOR_PROMPT: &[crate::Scene] = super::operator_prompt_scenes::SCENES;
 #[cfg(not(any(feature = "tooling", test)))]
@@ -490,7 +491,6 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("setup-bad-args", |s| show(s, "setup-bad-args")),
     ("setup-bad-command", |s| show(s, "setup-bad-command")),
     ("setup-declined", |s| show(s, "setup-declined")),
-    ("setup-dry-run", |s| show(s, "setup-dry-run")),
     ("setup-leave-question", |s| show(s, "setup-leave-question")),
     ("setup-plan-changed", |s| show(s, "setup-plan-changed")),
     ("setup-recovery-words", |s| show(s, "setup-recovery-words")),
@@ -515,6 +515,15 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("setup-window-progress", |s| window(s, "setup-progress")),
     ("setup-window-prompt", |s| window(s, "setup-prompt")),
     ("setup-window-words", |s| window(s, "setup-words")),
+    ("setup-window-words-skip", |s| {
+        window(s, "setup-words");
+        skip_question(s);
+    }),
+    ("setup-window-closing", |s| {
+        window(s, "setup-progress");
+        let lost = vec![alfonso_core::app_update::Unfinished::SetupRuns];
+        crate::dialog::before_closing::scenes::over(s, lost);
+    }),
     ("setup-window-failed", |s| window(s, "setup-failed-part")),
     ("setup-window-done", |s| window(s, "setup-full-install")),
     ("setup-window-long", |s| window(s, "setup-long")),
@@ -532,8 +541,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         program(s, alfonso_core::stack::Here::Unknown, false)
     }),
     ("setup-program-downloading", |s| {
-        let recording =
-            include_str!("../../../fixtures/first-download-v1/bootstrap-download-progress.jsonl");
+        let recording = include_str!(
+            "../../../fixtures/first-download-v1-pretag/bootstrap-download-progress.jsonl"
+        );
         program_run(s, Entry::RunAgain, stream(recording, 4, None));
     }),
     ("setup-program-done", program_done),

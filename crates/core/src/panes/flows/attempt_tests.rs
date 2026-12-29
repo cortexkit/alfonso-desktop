@@ -124,7 +124,7 @@ fn view<'a>(held: &'a Flows, model: &Model, now: i64) -> DetailView<'a> {
     details_at(held, selection, model, &modules(), clocks).unwrap()
 }
 
-fn facts<'a>(view: &'a DetailView<'_>) -> Vec<(&'static str, &'a str)> {
+fn facts<'a>(view: &'a DetailView<'_>) -> Vec<(&'a str, &'a str)> {
     view.sections
         .iter()
         .filter_map(|section| match section {
@@ -140,7 +140,7 @@ fn facts<'a>(view: &'a DetailView<'_>) -> Vec<(&'static str, &'a str)> {
             let named = ["Juniper", "Iris"].contains(&name);
             assert_eq!(fact.agent.is_some(), named, "{}", fact.spoken);
         })
-        .map(|fact| (fact.label, fact.value.as_str()))
+        .map(|fact| (&*fact.label, fact.value.as_str()))
         .collect()
 }
 
@@ -181,14 +181,14 @@ fn update(fact: &str, line: &str, key: Option<&str>) -> Said {
         ("Runs", "Every minute".into()),
         ("Owner", "Juniper".into()),
         ("Version", "1".into()),
-        ("Last run", "No runs yet".into()),
+        ("Last run", "No completed runs".into()),
     ];
     facts.extend(key.map(|key| ("Key needed", key.to_owned())));
     Said {
         title: "Catalog fixture",
         purpose: Some(PURPOSE),
         chip: Some("Installed by Agent Coordination"),
-        status: "Running · Reaches Juniper · No runs yet".into(),
+        status: "Running · Reaches Juniper · No completed runs".into(),
         update: Some(line.to_owned()),
         facts,
     }
@@ -407,7 +407,10 @@ fn a_stored_copy_with_no_version_needs_attention_and_keeps_its_details_and_contr
     for mut held in [read(&reply), noticed(&reply)] {
         let card = only_card(&held, &model, 0);
         assert_eq!(card.title, id, "a stored flow keeps its own title");
-        assert_eq!(card.status, "Needs attention · Reaches Iris · No runs yet");
+        assert_eq!(
+            card.status,
+            "Needs attention · Reaches Iris · No completed runs"
+        );
         assert_eq!((card.tone, card.update), (Tone::Warning, None));
         assert_eq!(
             card.chip.map(|chip| chip.label).as_deref(),
@@ -541,8 +544,8 @@ fn updates_the_person_or_the_vault_must_answer_name_the_waiting_version() {
             "flows-phone-v1/overview-catalog-update-{name}.json"
         ));
         for (state, status) in [
-            ("enabled", "Running · Reaches Juniper · No runs yet"),
-            ("disabled", "Paused · Reaches Juniper · No runs yet"),
+            ("enabled", "Running · Reaches Juniper · No completed runs"),
+            ("disabled", "Paused · Reaches Juniper · No completed runs"),
         ] {
             reply["flows"][0]["state"] = json!(state);
             let held = read(&reply);
@@ -703,7 +706,7 @@ fn only_a_stored_flow_has_details_to_read_and_controls() {
         // Nothing is installed to say who did, or to have run.
         let card = only_card(&held, &model, 0);
         assert_eq!(card.chip.is_some(), stored, "{case}");
-        assert_eq!(card.status.contains("No runs yet"), stored, "{case}");
+        assert_eq!(card.status.contains("No completed runs"), stored, "{case}");
         assert_eq!(fact(&view, "Came from").is_some(), stored, "{case}");
         assert_eq!(fact(&view, "Last run").is_some(), stored, "{case}");
         let named = named_agents(&held, &flow);
@@ -819,7 +822,10 @@ fn an_attempt_without_a_readable_version_names_none() {
     });
     let card = only_card(&held, &model, 0);
     assert_eq!(card.update.as_deref(), Some("Needs attention"));
-    assert!(card.spoken().ends_with("No runs yet. Needs attention"));
+    assert!(
+        card.spoken()
+            .ends_with("No completed runs. Needs attention")
+    );
     let shown = view(&held, &model, 0);
     assert_eq!(fact(&shown, "Update"), Some("Needs attention"));
     assert_eq!(fact(&shown, "Version"), Some("1"), "the one that runs");
@@ -891,7 +897,7 @@ fn a_projected_first_install_is_called_by_its_name_its_purpose_or_what_it_is() {
         let view = view(&held, &model, 0);
         assert_eq!(view.title, card.title, "{title} {purpose}");
         assert_eq!(view.purpose, card.purpose.as_deref(), "{title} {purpose}");
-        assert!(!card.small_title && !view.small_title && view.id.is_none());
+        assert!(!card.small_title && !view.small_title);
         let start = match &card.purpose {
             Some(purpose) => format!("{}. {purpose}. ", card.title),
             None => format!("{}. ", card.title),

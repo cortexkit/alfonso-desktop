@@ -1,0 +1,50 @@
+[
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/model_unknown.run.result.reply.json",
+    "category": "execution-id",
+    "sha256": "2eca756a053e81197f3f20512f030827c90cdab0f57d4dcfdd4626a500547c26",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/model_unknown.session.head.reply.json",
+    "category": "execution-id",
+    "sha256": "2916767f95774b2ef9363ddeb6f98e81299a1425595f84c67478a5880bb3aead",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/model_unknown.session.send_status.reply.json",
+    "category": "execution-id",
+    "sha256": "2488d6e2135a1108e9f67861ee1f5906054af4c7b1967a108ecc8d92db121cad",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/model_unknown.session.subscribe.frames.jsonl",
+    "category": "execution-id",
+    "sha256": "bd6f4ee7546161c9da8fc85f00adb2b84cddb63220387c4bed1eb8831e2568ed",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/provider_not_signed_in.run.result.reply.json",
+    "category": "execution-id",
+    "sha256": "709e05904490109e50ca90861cfe44f625e49c9eaf2fb40f1f7de80e62a5d898",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/provider_not_signed_in.session.head.reply.json",
+    "category": "execution-id",
+    "sha256": "a712b6629479dd52853aa747adaea1ac19b81699be3caba913f20ef43ad11658",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/provider_not_signed_in.session.send_status.reply.json",
+    "category": "execution-id",
+    "sha256": "2488d6e2135a1108e9f67861ee1f5906054af4c7b1967a108ecc8d92db121cad",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  },
+  {
+    "path": "fixtures/broca-model-refused-v1-pretag/provider_not_signed_in.session.subscribe.frames.jsonl",
+    "category": "execution-id",
+    "sha256": "ce1ad80c1f40f423c063d91d9f5bc60cba86385e9b996e2cbd9d5c1aec5b4ff4",
+    "reason": "Run ids made by the Model Runner test that recorded the exchange; no real run"
+  }
+]

@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use alfonso_chat::list::{
@@ -71,8 +71,8 @@ mod draw;
 pub(crate) mod files;
 mod parts;
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "call"))]
-mod tests;
+#[cfg(test)]
+tests_in! { call: mod tests; }
 pub(super) mod view;
 pub(super) use draw::draw;
 
@@ -169,9 +169,16 @@ impl Heading {
             }
         };
         // Made from the call alone, this head doesn't know whose chat the
-        // call is in, so an ask reads as one to the person. A call opened
-        // from its row takes the row's own head instead (`From<&Row>`).
-        let head = tools::row(tool, input, &tools::AskTo::Person);
+        // call is in, so an ask reads as one to the person, and a Fonso has
+        // no name here. A call opened from its row takes the row's own head
+        // instead (`From<&Row>`).
+        let head = tools::row(
+            tool,
+            input,
+            &tools::AskTo::Person,
+            &|_| None,
+            sentences::Language::English,
+        );
         Self {
             title: head.title,
             subtitle: head.subtitle,
@@ -191,7 +198,11 @@ impl Heading {
         let mut heading = Self::of(part);
         heading.failed = live::stored_failed(part);
         if let Part::Tool { unanswered, .. } = part
-            && let Some(note) = live::ended_note(unanswered.as_deref(), heading.failed)
+            && let Some(note) = live::ended_note(
+                unanswered.as_deref(),
+                heading.failed,
+                sentences::Language::English,
+            )
         {
             heading.trailing = Some(note);
         }
@@ -261,7 +272,7 @@ pub struct Opened {
     words_heights: BTreeMap<usize, f32>,
     syntax: view::SyntaxCache,
     provider_syntax: parts::diff::SyntaxCache,
-    file_faces: BTreeMap<Vec<usize>, parts::file::Face>,
+    file_faces: parts::file::Faces,
     /// The folds of a provider page's newer parts this window shows whole.
     /// Like the other folds they belong to the call this window shows, and
     /// are dropped when it steps to another.
@@ -416,7 +427,7 @@ impl Opened {
     fn read_notice(&self, s: &App) -> Option<Cow<'static, str>> {
         if let Some(chat) = &self.chat {
             if closed_to_apps(&s.data, chat) || s.data.chat_refused(chat) {
-                return Some(NotReadable::WORDS.into());
+                return Some(Cow::Owned(NotReadable::words(sentences::Language::English)));
             }
             if self.holds_read_content() {
                 return None;
@@ -490,7 +501,7 @@ impl Opened {
             words_heights: BTreeMap::new(),
             syntax: view::SyntaxCache::default(),
             provider_syntax: parts::diff::SyntaxCache::default(),
-            file_faces: BTreeMap::new(),
+            file_faces: parts::file::Faces::new(),
             page_folds: BTreeSet::new(),
             page_heights: BTreeMap::new(),
             page_syntax: view::page::SyntaxCache::default(),
@@ -539,7 +550,7 @@ impl Opened {
         LinkOrigin {
             chat: self.chat.clone(),
             agent: agent.map(str::to_owned),
-            computer: None,
+            ..LinkOrigin::default()
         }
     }
 
@@ -745,18 +756,18 @@ impl Opened {
         self.view_with_raw(s, &self.raw(s))
     }
 
-    /// The page lowered to the dialog's parts, when it holds a newer part:
-    /// what its View draws, copies and says, and which pictures it reads.
+    /// The page lowered to the dialog's parts, when it holds a newer part or
+    /// a returned picture: what its View draws, copies and says, and which pictures it reads.
     /// A fact that only repeats the dialog's own title is left out, and a
     /// picture shows only one this call returned.
     pub(super) fn lowered(&self, s: &App, tree: &page::Tree) -> Option<PageParts> {
-        if !page::has_new_parts(tree) {
-            return None;
-        }
         let media = match self.view_part(s) {
             Part::Tool { media, .. } => media.as_slice(),
             _ => &[],
         };
+        if !call_view::page::needs_projection(tree, media) {
+            return None;
+        }
         let shell = |output: page::ShellOutput<'_>| {
             self.page_output(s, output)
                 .map(|shell| shell.text.to_owned())
@@ -976,8 +987,7 @@ pub(crate) fn thumbs_due(s: &App, which: impl Which) -> Vec<(ChatKey, String)> {
     let view = match selected {
         Body::Built(view) => view,
         Body::Page(tree, _) => {
-            // A page's pictures are read once each, the first eight in
-            // reading order, as a built view's are.
+            // Read only the pictures the page has room to draw.
             let now = Instant::now();
             return opened
                 .lowered(s, &tree)
@@ -992,19 +1002,14 @@ pub(crate) fn thumbs_due(s: &App, which: impl Which) -> Vec<(ChatKey, String)> {
     };
     let budget = call_view::picture_budget(&view);
     let now = Instant::now();
-    let mut asked = HashSet::new();
     budget
         .drawn
         .into_iter()
         .filter_map(|at| {
-            let call_view::Part::Picture(file) = &view.parts[at] else {
-                return None;
-            };
+            let file = view.parts[at].picture()?;
             let digest = file.sha256.as_ref()?;
-            (file.bytes.is_none()
-                && asked.insert(digest.clone())
-                && s.data.chat_thumbs.due(digest, now))
-            .then(|| (chat.clone(), digest.clone()))
+            (file.bytes.is_none() && s.data.chat_thumbs.due(digest, now))
+                .then(|| (chat.clone(), digest.clone()))
         })
         .collect()
 }

@@ -31,7 +31,7 @@
     "name": "Cantarell",
     "version": "0.05",
     "license": "OFL-1.1",
-    "source": "https://github.com/cortexkit/rune/blob/a1ab87a5b5ce28fd2a700e3fd083f17f9925b625/vendor/sctk-adwaita/src/title/Cantarell-Regular.ttf",
+    "source": "https://github.com/cortexkit/rune/blob/e64343b0c052976f72bd75595d73faa5a39b8a5b/vendor/sctk-adwaita/src/title/Cantarell-Regular.ttf",
     "text_file": "cantarell.txt"
   },
   {

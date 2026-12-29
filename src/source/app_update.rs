@@ -24,9 +24,11 @@ use crate::shown::{Shown, ShownBy};
 use crate::state::saved_files::{self, Kept};
 use crate::state::{App, WindowId};
 
-#[cfg(all(test, tests_in = "source"))]
-#[path = "app_update_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { source:
+    #[path = "app_update_tests.rs"]
+    mod tests;
+}
 
 /// What starts the command. The app's own runs `ck`; a test gives one that
 /// only writes down what it was asked for, so none starts a program.
@@ -198,6 +200,11 @@ pub(crate) fn restart(s: &mut App, window: WindowId, opening: u64, version: Stri
 pub(crate) fn awaits_answer(s: &App) -> bool {
     let state = Shown::peek(&s.app_update);
     state.pending.is_some() || state.leaving
+}
+
+/// Whether the app closes for a press of Restart, and a new version opens.
+pub(crate) fn leaving(s: &App) -> bool {
+    Shown::peek(&s.app_update).leaving
 }
 
 /// Runs the same command to have Alfonso opened again after CortexKit's
@@ -386,6 +393,20 @@ pub(crate) fn note_reopening(s: &mut App) -> bool {
             true
         })
     })
+}
+
+/// Writes down how the windows stand as this copy closes by itself, for the
+/// copy that follows: whether the person is in one of them, and which are
+/// minimized.
+pub(crate) fn note_windows(s: &mut App, minimized: Vec<usize>) {
+    let now = s.app_clock_ms();
+    let active = (s.windows.iter()).any(|window| *Shown::peek(&window.window_active));
+    if let Some(kept) = &mut Shown::quiet(&mut s.app_update).kept {
+        kept.change(|record| {
+            record.leaves(now, active, minimized);
+            true
+        });
+    }
 }
 
 /// The person pressed or closed the status bar's line: it doesn't come

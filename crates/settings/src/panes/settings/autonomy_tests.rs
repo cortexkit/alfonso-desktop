@@ -149,6 +149,7 @@ fn the_box_stages_the_exact_number_typed_and_keeps_partial_text() {
     let (mut state, _, key) = fresh();
     for (typed, kept, staged) in [
         ("0.372", None, json!([set(PATH, json!(0.372))])),
+        ("0,350", Some("0,350"), json!([set(PATH, json!(0.35))])),
         (".4", Some(".4"), json!([set(PATH, json!(0.4))])),
         ("1", None, json!([set(PATH, json!(1))])),
         (
@@ -174,7 +175,7 @@ fn signs_exponents_groups_and_out_of_range_text_stage_nothing() {
     let (mut state, _, key) = fresh();
     type_in(&mut state, &key, PATH, "0.5");
     for typed in [
-        "0,4", "1,0", "-0", "+0.2", "1e-2", "1.5", " 0.4", "0. 4", "abc",
+        "0,", "1,0001", "1,234", "-0", "+0.2", "1e-2", "1.5", "0. 4", "abc",
     ] {
         type_in(&mut state, &key, PATH, typed);
         let draft = draft(&state, &key);

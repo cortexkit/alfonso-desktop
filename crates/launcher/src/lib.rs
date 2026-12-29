@@ -20,7 +20,7 @@ mod platform;
 mod platform;
 
 #[cfg(windows)]
-pub use platform::{MB_ICONERROR, message_box};
+pub use platform::{MB_ICONERROR, finish_setup, message_box};
 #[cfg(target_os = "linux")]
 pub use platform::{notify, post_and_wait};
 

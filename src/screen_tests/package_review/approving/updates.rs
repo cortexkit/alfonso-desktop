@@ -114,10 +114,19 @@ fn flow_window(reply: &Value) -> (Runtime<App>, Here) {
     let here = Here::new(reply.clone());
     let mut rt = window(SIZE, &here, vec![public(FLOW, "flow", "2.0.0")]);
     pick(&mut rt, FLOW, Pick::Package(FLOW.into()));
-    until(&mut rt, "the flow installed", |rt| {
-        let remove = format!("catalog-{}-remove", pane_of(rt, Component::Package));
-        super::super::control(rt, &remove).is_some()
+    // Both installations show the installed version, but only a package
+    // that no persona requires can offer Remove.
+    until(&mut rt, "the installed version", |rt| {
+        shows(rt, "1.0.0 installed")
     });
+    let remove = format!("catalog-{}-remove", pane_of(&rt, Component::Package));
+    let required = row_of(&mut reply.clone(), FLOW)["required_by"]
+        .as_array()
+        .is_some_and(|parents| !parents.is_empty());
+    assert_eq!(super::super::control(&rt, &remove).is_some(), !required);
+    if required {
+        assert!(shows(&rt, PERSONA));
+    }
     (rt, here)
 }
 
@@ -450,6 +459,19 @@ fn an_update_whose_outcome_is_unknown_is_not_offered_again() {
     };
     super::super::press(&mut rt, &key);
     until(&mut rt, "Update ready", |rt| approve(rt) == Some(true));
+    assert_eq!(here.count(Op::CatalogReviewCompare), 0);
+    press(&mut rt, "catalog-update-details");
+    press(&mut rt, "catalog-review-compare");
+    until(&mut rt, "the comparison for Details", |_| {
+        here.count(Op::CatalogReviewCompare) == 1
+    });
+    assert_eq!(
+        here.sent(Op::CatalogReviewCompare),
+        [json!({"package":FLOW,"review_id":"<review-1>"})]
+    );
+    until(&mut rt, "comparison finished", |rt| {
+        approve(rt) == Some(true)
+    });
     here.queue(Op::CatalogReviewApply, lost());
     press(&mut rt, INSTALL);
     until(&mut rt, "the update's answer lost", |rt| {

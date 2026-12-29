@@ -23,7 +23,7 @@ def check(target, source, dist):
     ck = 'ck.exe' if target.startswith('windows-') else 'ck'
     notices = 'ck-THIRD-PARTY-NOTICES.md'
     bundle = 'Alfonso Setup.app/Contents/'
-    if target == 'darwin-arm64':
+    if target in ('darwin-arm64', 'darwin-x64'):
         program = bundle + 'MacOS/alfonso-desktop'
         files = {bundle + 'Helpers/ck': ck, bundle + 'Resources/' + notices: notices}
     else:
@@ -50,7 +50,7 @@ def check(target, source, dist):
                     if not info.file_size or info.external_attr >> 16 != stat.S_IFREG | 0o755:
                         sys.exit(f'{target}: expected an executable {helper}')
     # If CortexKit updates during the build, some systems may pick up a newer
-    # installer. Check all five used the same version of its command line tool.
+    # installer. Check all installers used the same version of its command line tool.
     version = (source / 'ck-version.txt').read_bytes()
     # Older versions refuse to install beside an existing Magic Context.
     if not re.fullmatch(rb'\d+\.\d+\.\d+\n', version) or tuple(map(int, version.split(b'.'))) < (0, 25, 65):

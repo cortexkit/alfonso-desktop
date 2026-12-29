@@ -55,7 +55,7 @@ fn late_reply(park: bool, change: &str) {
     });
     w.rt.update(|s, _| {
         if park {
-            assert!(s.keep_for_later(id.into(), Keep::with_note("Wait for QA.")));
+            assert!(s.keep_for_later(id.into(), Keep::with_note("Wait for QA."), None));
         } else {
             let sent = AskSend {
                 ask: id.into(),
@@ -132,7 +132,7 @@ fn the_watch_can_bring_a_newer_park_note_before_the_old_reply() {
                 .iter()
                 .any(|q| q.id == id && q.kept.is_none())
     });
-    w.rt.update(|s, _| assert!(s.keep_for_later(id.into(), Keep::with_note("Wait for QA."))));
+    w.rt.update(|s, _| assert!(s.keep_for_later(id.into(), Keep::with_note("Wait for QA."), None)));
     receive(&mut w, true);
     assert_eq!(writes(&shed), [("ask.keep_for_later".into(), id.into())]);
     assert!(writes(&workshop).is_empty() && writes(&w.here).is_empty());

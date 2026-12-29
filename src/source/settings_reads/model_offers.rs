@@ -1,5 +1,5 @@
 //! The model choices open in Settings read this computer's AI Model Routing
-//! for the models of both its runners: once per runner for each attempt a
+//! for the models of one task or both its runners, once for each attempt a
 //! choice starts, by opening or by Try again, and never again for that
 //! attempt. A choice that closes or starts again stops the reads it no
 //! longer waits for. The models' names come through the app's one cache of
@@ -10,19 +10,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use alfonso_core::panes::settings::models::{RUNNERS, Settled};
+use alfonso_core::wire::ladder_choices::{Choices, Query};
 use alfonso_core::wire::model_names::Names;
+use alfonso_core::wire::voice::engines::Engines;
 use tokio::task::AbortHandle;
 
 use super::{Data, Demand, Driver, Live, Request};
 use crate::shown::Shown;
 
-/// One runner's answer for an attempt, until the window whose choice
+/// A setting with a closed list of voice models needs only their readiness,
+/// never the language models of either chat runner.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Runners,
+    Task(String),
+    Speech,
+}
+
+/// One answer for an attempt, until the window whose choice
 /// started the attempt takes it.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
     pub(crate) attempt: u64,
-    pub(crate) runner: &'static str,
-    pub(crate) settled: Settled,
+    pub(crate) list: List,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum List {
+    Runner(&'static str, Settled),
+    Task(Option<Choices>),
+    Speech(Option<Engines>),
 }
 
 /// What the driver keeps of the reads: which attempts have been asked
@@ -81,8 +98,27 @@ pub(crate) fn take_model_offers(
         .answers
         .push(Answer {
             attempt,
-            runner,
-            settled,
+            list: List::Runner(runner, settled),
+        });
+}
+
+pub(crate) fn take_task_models(data: &mut Data, attempt: u64, list: Option<Choices>) {
+    Shown::quiet(&mut data.settings_reads)
+        .model_offers
+        .answers
+        .push(Answer {
+            attempt,
+            list: List::Task(list),
+        });
+}
+
+pub(crate) fn take_speech_models(data: &mut Data, attempt: u64, list: Option<Engines>) {
+    Shown::quiet(&mut data.settings_reads)
+        .model_offers
+        .answers
+        .push(Answer {
+            attempt,
+            list: List::Speech(list),
         });
 }
 
@@ -118,7 +154,7 @@ impl Driver {
             .offers
             .running
             .keys()
-            .filter(|attempt| !waited.contains(attempt))
+            .filter(|attempt| !waited.contains_key(attempt))
             .copied()
             .collect();
         for attempt in ended {
@@ -127,10 +163,25 @@ impl Driver {
             }
         }
         if linked {
-            for attempt in waited {
-                if self.offers.sent.insert(attempt) {
-                    for runner in RUNNERS {
-                        self.send(live, Request::ModelOffers { attempt, runner });
+            for (attempt, source) in waited {
+                if !self.offers.sent.insert(attempt) {
+                    continue;
+                }
+                match source {
+                    Source::Task(consumer) => self.send(
+                        live,
+                        Request::TaskModels {
+                            attempt,
+                            query: Query {
+                                consumer: consumer.to_owned(),
+                            },
+                        },
+                    ),
+                    Source::Speech => self.send(live, Request::SpeechModels { attempt }),
+                    Source::Runners => {
+                        for runner in RUNNERS {
+                            self.send(live, Request::ModelOffers { attempt, runner });
+                        }
                     }
                 }
             }
@@ -178,5 +229,5 @@ impl Driver {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

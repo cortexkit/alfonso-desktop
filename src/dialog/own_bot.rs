@@ -17,10 +17,10 @@ use super::details::window::Content;
 use super::{BODY_TAB, Dialog, Foot, FootAction, SURFACE, Weight, foot_action};
 use crate::icons;
 use crate::state::{App, InWindow, Which, WindowId};
-use crate::ui::choice_card::radio_mark;
 use crate::ui::scale::{
     BODY, CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, TEXT, TITLE,
 };
+use crate::ui::tick::round_mark;
 use crate::ui::{MEDIUM, icon};
 
 pub(crate) mod scenes;
@@ -259,7 +259,7 @@ fn choice_row(s: &InWindow, opened: &Opened, at: usize, choice: Choice, first: b
         .center_y()
         .radius(RADIUS_CARD)
         .cursor(Cursor::Pointer)
-        .child(radio_mark(s, picked).a11y_hidden())
+        .child(round_mark(p, picked, true))
         .child(
             text(choice.label.clone())
                 .font(BODY)

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use alfonso_core::computer_labels::Machines;
 use alfonso_core::{
-    panes::spending::{Span, money, shared::Change},
+    panes::spending::{Scope, Span, day_start, money, shared::Change},
     wire::{
         setting_status::{RecordKey, RecordStatus, TargetState, TargetStatus},
         spend_limits::Computer,
@@ -13,24 +13,39 @@ use rune::{El, GrowthSpec, Tx, col, row};
 use super::{REVIEW_INSET_X, headline, period, scope_words, status, words_in};
 use crate::{
     dialog::{Foot, FootAction, Frame, Ground, Head, Weight, form_button},
-    panes::analytics::budget_shared::{restore, result_override},
-    source::settings_reads::shared::delivery::{self, Published, Results, Section, Unit, Visit},
+    panes::analytics::{
+        budget_shared::{restore, result_override},
+        budgets::warning,
+    },
+    source::settings_reads::shared::{
+        delivery::{self, Published, Results, Saved, Section, Unit, Visit},
+        zones,
+    },
     state::{App, InWindow},
     ui::scale::{BUDGETS_DIALOG, LABEL, META, RADIUS_CARD, S4, S8, S12, S16, S24, TEXT},
 };
 
 const UNAVAILABLE: &str = "Results aren’t available for this change.";
 
-pub(in crate::dialog::budget) fn draw(s: &InWindow, pane: u64, pin: Option<&Published>) -> Frame {
+/// `left` is what the confirmation behind these results didn't save.
+pub(in crate::dialog::budget) fn draw(
+    s: &InWindow,
+    pane: u64,
+    pin: Option<&Published>,
+    left: Option<&str>,
+) -> Frame {
     let visit = Visit::current(s, s.id(), pane);
     let view = delivery::results(s, pin);
     let mut body = col().w_full().min_w(0.).px(REVIEW_INSET_X).py(S16).gap(S12);
     let mut foot = Foot::new([]);
+    body = body.children(left.map(|words| warning(words, &s.palette).w_full()));
     let single = view.sections.len() == 1;
     for (at, section) in view.sections.iter().enumerate() {
-        let scope = section.unit.scope();
-        let span = section.unit.span();
-        let label = format!("{} · {}", period(span), scope_words(&scope));
+        let limit = section.unit.limit();
+        let label = match &limit {
+            Some((scope, span)) => format!("{} · {}", period(*span), scope_words(scope)),
+            None => day_start::TITLE.to_owned(),
+        };
         let mut block = col().w_full().min_w(0.).gap(S8).child(
             words_in(&label, TEXT, s.palette.ink_3)
                 .wrap()
@@ -40,17 +55,19 @@ pub(in crate::dialog::budget) fn draw(s: &InWindow, pane: u64, pin: Option<&Publ
         if section.newer {
             block = block.child(headline(s, "Newer change"));
         }
-        if let Some(change) = section.change {
-            let words = match change {
-                Change::Set(cents) => money::dollars(cents),
-                Change::Remove => "Shared limit removed".to_owned(),
+        if let Some(value) = section.value {
+            let words = match value {
+                Saved::Limit(Change::Set(cents)) => money::dollars(*cents),
+                Saved::Limit(Change::Remove) => "Shared limit removed".to_owned(),
+                Saved::Zone(zone) => zone.clone(),
             };
             block = block.child(headline(s, &words));
         }
         if let Some(snapshot) = section.status {
-            let local = (section.accepted || section.change.is_some())
-                .then(|| result_override(s, &scope, span))
+            let local = (section.accepted || section.value.is_some())
+                .then(|| own_value(s, limit.as_ref()))
                 .flatten();
+            let span = limit.as_ref().map(|(_, span)| *span);
             block = block.child(card(s, at, snapshot, span, local, &view));
             if !snapshot.targets_complete {
                 block = block.child(status(s, "Some computers haven’t reported yet."));
@@ -122,13 +139,30 @@ pub(in crate::dialog::budget) fn draw(s: &InWindow, pane: u64, pin: Option<&Publ
     }
 }
 
+/// What this computer uses in place of the shared value of `limit`, or of the
+/// zone where that is none.
+fn own_value(s: &App, limit: Option<&(Scope, Span)>) -> Option<String> {
+    let uses = match limit {
+        Some((scope, span)) => {
+            let amount = money::dollars(result_override(s, scope, *span)?);
+            match span {
+                Span::Day => format!("{amount} per day"),
+                Span::Month => format!("{amount} per month"),
+            }
+        }
+        None => zones(s)?.local?,
+    };
+    Some(format!("This computer now uses {uses}."))
+}
+
 fn restore_action(s: &App, visit: Visit, section: &Section<'_>) -> Option<FootAction> {
     if !section.accepted || !restore::available(s, visit.window) {
         return None;
     }
     let unit = section.unit;
     let key = section.key?;
-    let shown = restore::preview(s, &unit.scope(), unit.span())?;
+    let (scope, span) = unit.limit()?;
+    let shown = restore::preview(s, &scope, span)?;
     if !delivery::accepts(s, visit, unit, key, shown.shared()) {
         return None;
     }
@@ -153,19 +187,25 @@ fn restore_press(
     if s.windows.id_of(tx.window_key()) == visit.window
         && delivery::accepts(s, visit, unit, key, shown.shared())
         && restore::available(s, visit.window)
-        && restore::preview(s, &unit.scope(), unit.span()).as_ref() == Some(shown)
+        && unit
+            .limit()
+            .and_then(|(scope, span)| restore::preview(s, &scope, span))
+            .as_ref()
+            == Some(shown)
     {
         // The local editor replaces the dialog only if the restore can open.
         restore::open(s, visit.pane, shown, tx);
     }
 }
 
-fn target_words(target: &TargetStatus, span: Span) -> &'static str {
+/// `span` is a limit's, and none for the zone.
+fn target_words(target: &TargetStatus, span: Option<Span>) -> &'static str {
     match target.state {
         TargetState::Applied => "Applied",
         TargetState::AppliedOverridden => match span {
-            Span::Day => "Daily limit overridden",
-            Span::Month => "Monthly limit overridden",
+            Some(Span::Day) => "Daily limit overridden",
+            Some(Span::Month) => "Monthly limit overridden",
+            None => "Own time zone",
         },
         TargetState::Pending | TargetState::Unconfirmed | TargetState::UnconfirmedReported(_) => {
             "No confirmation yet"
@@ -235,30 +275,18 @@ fn card(
     s: &App,
     at: usize,
     snapshot: &RecordStatus,
-    span: Span,
-    local: Option<u64>,
+    span: Option<Span>,
+    local: Option<String>,
     view: &Results<'_>,
 ) -> El {
     let rows: Vec<_> = sorted(snapshot, view.machine, view.computers, &s.data.machines())
         .into_iter()
         .map(|(here, name, target)| {
-            let exception = local
-                .filter(|_| {
-                    here && matches!(
-                        target.state,
-                        TargetState::Applied | TargetState::AppliedOverridden
-                    )
-                })
-                .map(|amount| {
-                    format!(
-                        "This computer now uses {} {}.",
-                        money::dollars(amount),
-                        match span {
-                            Span::Day => "per day",
-                            Span::Month => "per month",
-                        }
-                    )
-                });
+            let applied = matches!(
+                target.state,
+                TargetState::Applied | TargetState::AppliedOverridden
+            );
+            let exception = local.clone().filter(|_| here && applied);
             TargetRow {
                 name,
                 words: target_words(target, span),
@@ -384,12 +412,17 @@ mod tests {
                 "No confirmation yet",
             ),
         ] {
-            assert_eq!(target_words(&target(state, reason), Span::Month), expected);
+            assert_eq!(
+                target_words(&target(state, reason), Some(Span::Month)),
+                expected
+            );
         }
-        assert_eq!(
-            target_words(&target(AppliedOverridden, None), Span::Day),
-            "Daily limit overridden"
-        );
+        for (span, words) in [
+            (Some(Span::Day), "Daily limit overridden"),
+            (None, "Own time zone"),
+        ] {
+            assert_eq!(target_words(&target(AppliedOverridden, None), span), words);
+        }
     }
 
     fn computer(id: &str, name: &str) -> Computer {

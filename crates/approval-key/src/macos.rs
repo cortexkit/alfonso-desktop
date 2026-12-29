@@ -52,7 +52,7 @@ trait Keychain: Send + Sync {
         group: &str,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
     ) -> Result<Signatures, KeyError>;
 }
@@ -122,7 +122,7 @@ impl<S: Keychain> SystemCalls for MacStore<S> {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
         _check: Check<'_>,
     ) -> Result<Signatures, KeyError> {

@@ -12,7 +12,10 @@
 
 use alfonso_core::panes::settings::Page;
 use alfonso_core::panes::settings::file_change::{Act, Answer, Author, Origin, Read};
-use alfonso_core::wire::settings::{Modules, PlanView, decode_modules, decode_plan, decode_schema};
+use alfonso_core::wire::settings::file_change::decode_status;
+use alfonso_core::wire::settings::{
+    Level, Modules, PlanView, decode_modules, decode_plan, decode_schema,
+};
 use rune::Tx;
 use serde_json::{Value, json};
 
@@ -271,6 +274,63 @@ fn decoded(view: Value) -> PlanView {
             .as_bytes(),
     )
     .expect("the scene's plan reads")
+}
+
+const MODULE: &str = "magic-context";
+const PROJECT_PATH: &str = "/home/example/Studio/atlas-web/.cortexkit/magic-context.jsonc";
+
+pub(super) fn project_files(s: &mut App, two: bool) {
+    use super::project_rows::{ATLAS, BILLING, listing};
+    crate::source::settings_reads::take_registry(&mut s.data, Some(listing()));
+    let mut files = vec![json!({"module_id": MODULE, "project_id": ATLAS, "path": PROJECT_PATH})];
+    if two {
+        files.push(json!({"module_id": "aft", "project_id": BILLING,
+            "path": "/home/example/Studio/billing/.cortexkit/aft.jsonc"}));
+    }
+    let reply = json!({"op": "config.status", "status": {"waiting_project_files": files}});
+    let status = decode_status(reply.to_string().as_bytes()).unwrap();
+    let waiting = &mut s.data.settings_waiting.waiting;
+    waiting.recheck();
+    let serial = waiting
+        .begin_read()
+        .expect("no read is under way in the scene");
+    waiting.take_project_files(serial, status.waiting_project_files);
+    waiting.read_answered(serial, Read::Nothing);
+}
+
+pub(in crate::panes::settings) fn project_waits(s: &mut App, project: bool) {
+    use super::project_rows::{ATLAS, project_pair};
+    super::fleet::magic_context(s);
+    super::fleet::named_today(s);
+    project_files(s, false);
+    project_pair(s, MODULE, ATLAS);
+    s.windows.scene_mut().panes.settings.level = if project {
+        Level::Project(ATLAS.into())
+    } else {
+        Level::User
+    };
+}
+
+pub(super) fn project_review(s: &mut App) {
+    use super::project_rows::{ATLAS, BILLING};
+    project_waits(s, true);
+    let own = field(MODULE, "/clock_note", json!("30m"), json!("1h"), "live");
+    let mut in_project = field(MODULE, "/rerank/top_n", json!(20), json!(10), "live");
+    in_project["project_id"] = json!(ATLAS);
+    in_project["new_source"] = json!("project");
+    let mut view = view_of(
+        json!([own, in_project]),
+        json!([
+            file(MODULE, "magic-context.jsonc"),
+            {"module_id": MODULE, "layer": "project", "project_id": ATLAS, "path": PROJECT_PATH}
+        ]),
+    );
+    view["skipped"] = json!([{"module_id": "aft", "project_id": BILLING, "code": "config_unavailable", "path": ""}]);
+    let waiting = &mut s.data.settings_waiting.waiting;
+    assert!(waiting.open_capture());
+    let list = waiting.begin_capture().unwrap();
+    waiting.capture_answered(list, Read::Plan(Box::new(decoded(view))));
+    s.open_dialog(s.windows.first_id(), crate::dialog::Dialog::SettingsChange);
 }
 
 /// The module rows of `fleet.rs`, with Magic Context's row and the Model

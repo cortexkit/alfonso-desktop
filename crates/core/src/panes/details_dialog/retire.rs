@@ -2,6 +2,8 @@ use std::time::{Duration, Instant};
 
 use super::computer::Origin;
 use super::{CANCEL, Operation, Reading, Request, TRY_AGAIN, refusal, wire};
+use crate::panes::flows::{NameClock, instant};
+use crate::panes::persona_config::copies::RetirementFlows;
 use crate::wire::archive::TargetProtection;
 use wire::{Disposed, Failure, OpenWork};
 
@@ -29,12 +31,47 @@ pub fn permanent(name: &str) -> String {
     )
 }
 
+/// "Eve reports to Cleo.", with every name; none for no names.
+fn who_reports(name: &str, reports: &[&str]) -> Option<String> {
+    Some(match reports {
+        [] => return None,
+        [one] => format!("{one} reports to {name}."),
+        [one, two] => format!("{one} and {two} report to {name}."),
+        [one, two, rest @ ..] => {
+            format!("{one}, {two} and {} more report to {name}.", rest.len())
+        }
+    })
+}
+
+/// What changes for the hired Fonsos that report to the one named, by their
+/// names. A later head of its project doesn't take them over.
+pub fn left_without(name: &str, hires: &[&str]) -> Option<String> {
+    let who = who_reports(name, hires)?;
+    let whose = if hires.len() == 1 { "Its" } else { "Their" };
+    Some(format!(
+        "{who} {whose} questions come to you once {name} is retired."
+    ))
+}
+
+/// What keeps the one named from being retired: Entorhinal refuses it while
+/// heads report to it.
+pub fn heads_first(name: &str, heads: &[&str]) -> Option<String> {
+    let who = who_reports(name, heads)?;
+    let where_to = match heads {
+        [one] => format!("{one}\u{2019}s"),
+        _ => "their".to_owned(),
+    };
+    Some(format!(
+        "{who} Before you retire {name}, change that at Place in {where_to} details."
+    ))
+}
+
 pub fn still_open(name: &str) -> String {
     format!("Still open for {name}")
 }
 
 pub fn nothing_open(name: &str) -> String {
-    format!("Nothing is open for {name}: no delegated work, no asks, no chat.")
+    format!("Nothing is open for {name}: no delegated work, no asks, no chat, no automations.")
 }
 
 pub fn retired(name: &str) -> String {
@@ -93,6 +130,43 @@ pub fn open_lines(work: &Reading<OpenWork>, asks: Option<usize>, chat: bool) -> 
         .chain(asks)
         .chain(chat.then(|| counted("1 chat is open".into(), "ended")))
         .collect()
+}
+
+/// Keep the preview useful even when its automation list is not available.
+pub fn automation_lines(flows: Option<RetirementFlows>, clock: NameClock) -> Vec<OpenLine> {
+    let Some(flows) = flows else {
+        return vec![OpenLine {
+            words: "Its reminders and automations are removed, too.".into(),
+            outcome: None,
+        }];
+    };
+    let removed = |words| OpenLine {
+        words,
+        outcome: Some("removed"),
+    };
+    let mut lines: Vec<_> = flows
+        .reminders
+        .iter()
+        .take(3)
+        .map(|&at| {
+            let words = instant(at, clock).map_or_else(
+                || "A reminder".into(),
+                |when| format!("A reminder for {}", when.replace("Tomorrow", "tomorrow")),
+            );
+            removed(words)
+        })
+        .collect();
+    match flows.reminders.len().saturating_sub(3) {
+        0 => {}
+        1 => lines.push(removed("1 more reminder".into())),
+        more => lines.push(removed(format!("{more} more reminders"))),
+    }
+    match flows.automations {
+        0 => {}
+        1 => lines.push(removed("1 automation".into())),
+        more => lines.push(removed(format!("{more} automations"))),
+    }
+    lines
 }
 
 #[derive(Default)]

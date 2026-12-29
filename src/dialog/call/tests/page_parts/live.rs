@@ -188,9 +188,10 @@ fn a_detail_that_fails_settles_on_the_built_in_view_without_asking_again() {
     settle(&mut rt, 6);
     assert!(has_key(&rt, "call-view") && !opened(&rt).reads.reading_page());
     assert_eq!(asked(&rt), [1, 1, 1]);
-    assert!(
-        thumb_reads(&rt).is_empty(),
-        "a picture of a page not drawn was read"
+    assert_eq!(
+        thumb_reads(&rt),
+        [digest(1)],
+        "the built-in view shows the picture that the call returned"
     );
 }
 
@@ -283,8 +284,8 @@ fn page_pictures_are_read_once_each_eight_at_most_and_only_while_shown() {
         .count();
     assert_eq!(unavailable, 3);
     assert!(
-        has_key(&rt, "call-page-[10]-0-image"),
-        "a repeat draws again"
+        !has_key(&rt, "call-page-[10]-0-image"),
+        "a picture named twice draws once"
     );
 
     press(&mut rt, Key::Escape);

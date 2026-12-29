@@ -125,9 +125,6 @@ impl Rig {
 
     /// The same, with what `answers` puts in place of the usual answers.
     fn open_with(answers: impl FnOnce(&Recorder)) -> Self {
-        // The notice of a Fonso that moved away is off here: these tests
-        // check what people see until that notice is switched on.
-        alfonso_core::panes::moved_away::off_in_this_test();
         let agent = focus_agent();
         let there = computer(&[&agent]);
         lists_asks(&there, &asks_of(&agent, ""));
@@ -397,13 +394,13 @@ fn half_written() -> (Rig, Still) {
 
 /// Whether the chat says that its Fonso's computer can't be reached.
 fn says_no_link(rig: &Rig) -> bool {
-    super::super::rect_of(&rig.w.rt, "away-line").is_some()
+    super::super::rect_of(&rig.w.rt, &crate::chat::moved_away::notice_key(CHAT)).is_some()
 }
 
 /// Nothing of the chat changes in the first two seconds without a link: its
 /// rows, the words in the box, the keyboard, the paperclip and Send. Then a
-/// line says why nothing can be sent. Once there is another link the chat is
-/// as it was.
+/// notice says why nothing can be sent. Once there is another link the chat
+/// is as it was.
 #[test]
 fn a_chat_says_that_its_link_is_lost_only_after_two_seconds() {
     let (mut rig, mut still) = half_written();
@@ -416,9 +413,10 @@ fn a_chat_says_that_its_link_is_lost_only_after_two_seconds() {
     assert!(!says_no_link(&rig));
     rig.w.rt.frame(0.1);
     assert!(!says_no_link(&rig), "less than two seconds");
-    rig.w.rt.frame(1.);
-    super::super::settle(&mut rig.w.rt, 2);
-    assert!(says_no_link(&rig));
+    rig.w.rt.frame(2.);
+    rig.w.until("the moved-away notice", |rt| {
+        super::super::rect_of(rt, &crate::chat::moved_away::notice_key(CHAT)).is_some()
+    });
 
     rig.context = rig.there.next_live_events("context.watch");
     rig.link(true);

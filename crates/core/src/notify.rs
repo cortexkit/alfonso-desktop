@@ -9,8 +9,9 @@
 //! - each new item raises at most one notification, and only when Prefrontal
 //!   sent it to the desktop;
 //! - an ask waiting already raises again when Prefrontal pushes something new
-//!   of it to the desktop: its agent's reply to the person's question, or a
-//!   form's further questions;
+//!   of it to the desktop: its agent's reply to the person's question, a
+//!   form's further questions, or what the agent did with the person's notes on
+//!   its files;
 //! - an item that stops waiting, because it was answered here, on the phone
 //!   or by its agent, takes its notification away;
 //! - an approval card that replaces one whose notification was raised here
@@ -25,7 +26,7 @@ use std::{
 
 use crate::computer_permissions::{Feature, Hint, Hints};
 use crate::model::{Agent, Ask, AskKind, Model};
-use crate::panes::ask_dialog::approval;
+use crate::panes::ask_dialog::{approval, file_news};
 use crate::panes::notices_panel;
 
 use crate::wire::asks::Pending;
@@ -130,6 +131,9 @@ pub enum Why {
     Replied { text: String, at_ms: i64 },
     /// Its agent added questions to its form.
     AskedMore,
+    /// Its agent answered the person's notes on one of its files, replaced one,
+    /// or both.
+    Reviewed { answered: bool, changed: bool },
 }
 
 /// How long a reply waits before its notification shows. The person may be
@@ -160,20 +164,38 @@ pub fn ask_words(
     let (title, text) = match (why, &ask.kind) {
         (Why::Replied { text, .. }, _) => (format!("{name} replied"), text.as_str()),
         (Why::AskedMore, _) => (format!("{name} asks more"), ask.q.as_str()),
+        (Why::Reviewed { answered, changed }, _) => (
+            file_news::words(name, *answered, *changed)
+                .unwrap_or_else(|| format!("{name} changed the document")),
+            ask.q.as_str(),
+        ),
         (Why::Asked, AskKind::Approval) => (
             approval::who_asks(card, alfonso, computer).map_or_else(
                 || approval::NO_ASKER.to_owned(),
-                |who| format!("{who} asks for approval"),
+                |who| {
+                    if card.is_some_and(|c| {
+                        c.kind == crate::settings_card_approval::KIND && c.agent.is_none()
+                    }) {
+                        who
+                    } else {
+                        format!("{who} asks for approval")
+                    }
+                },
             ),
             ask.q.as_str(),
         ),
         (Why::Asked, AskKind::Ask) => (format!("{name} asks"), ask.q.as_str()),
     };
-    let shown: String = text.chars().take(240).collect();
-    let body = if shown.len() < text.len() {
-        format!("{}\u{2026}", shown.trim_end())
-    } else {
-        shown
+    let body = match why {
+        Why::Replied { .. } => {
+            let shown: String = text.chars().take(BODY_MOST).collect();
+            if shown.len() < text.len() {
+                format!("{}\u{2026}", shown.trim_end())
+            } else {
+                shown
+            }
+        }
+        _ => cut_at_word(&notices_panel::preview_words(text), BODY_MOST),
     };
     (title, body)
 }
@@ -197,7 +219,7 @@ pub fn notice_words(notice: &Notice) -> (String, String) {
     // The system draws no Markdown.
     let plain = |text: &str| {
         if notices_panel::body_is_markdown(notice) {
-            notices_panel::preview_words(text)
+            notices_panel::said_preview(text)
         } else {
             text.to_owned()
         }
@@ -238,6 +260,8 @@ fn cut_at_word(text: &str, most: usize) -> String {
 struct Pushed {
     replies: HashSet<usize>,
     revisions: HashMap<u64, Deliver>,
+    /// The last notice about the person's reviews that this app knows of.
+    reviews: Option<u64>,
     /// Where the ask itself went when this app first saw it.
     arrived: Option<Deliver>,
 }
@@ -311,6 +335,7 @@ impl Notifier {
             let pushed = self.pushed.entry(pending.ask.id.clone()).or_default();
             pushed.arrived = pending.deliver_on_arrival();
             pushed.revisions.extend(pending.revision_deliver);
+            pushed.reviews = pending.review_notice.map(|notice| notice.seq);
             for (at, deliver) in pending.reply_deliver.iter().enumerate() {
                 if deliver.is_some() {
                     pushed.replies.insert(at);
@@ -370,6 +395,18 @@ impl Notifier {
                     why = Some(Why::Replied {
                         text: entry.text.clone(),
                         at_ms: entry.at_ms,
+                    });
+                }
+            }
+            if let Some(notice) = pending.review_notice {
+                let before = pushed.reviews.replace(notice.seq);
+                if before.is_none_or(|before| notice.seq > before)
+                    && !fresh
+                    && notice.deliver == Deliver::Desktop
+                {
+                    why = Some(Why::Reviewed {
+                        answered: notice.answered,
+                        changed: notice.changed,
                     });
                 }
             }
@@ -611,6 +648,26 @@ mod tests {
     use super::*;
     use crate::model::{Ask, AskKind};
 
+    #[test]
+    fn questions_keep_code_and_literal_punctuation_in_the_list_and_notification() {
+        let mut ask = pending("trail", None, false).ask;
+        let source = "Publish **the new plan** for trail_map*?\nCheck `new_route` first.";
+        ask.q = source.into();
+        let shown = "Publish the new plan for trail_map*? Check new_route first.";
+        let quiet = (&crate::model::Thread::Quiet, Default::default());
+        let card = crate::panes::asks::ask_card(&ask, None, quiet, false, false, 0);
+        assert_eq!(card.label, shown);
+        assert_eq!(
+            ask_words(&ask, &Why::Asked, &Model::sample(0), None, None).1,
+            shown
+        );
+        assert_eq!(
+            notices_panel::words_with_lines(source),
+            "Publish the new plan for trail_map*?\nCheck new_route first."
+        );
+        assert_eq!(ask.q, source);
+    }
+
     fn pending(id: &str, deliver: Option<Deliver>, settled: bool) -> Pending {
         Pending {
             ask: Ask {
@@ -626,6 +683,7 @@ mod tests {
                 why: None,
                 scope: None,
                 attachments: Vec::new(),
+                reviews: Vec::new(),
                 answer_photos: false,
                 answer: None,
                 answer_artifact_ids: Vec::new(),
@@ -635,6 +693,7 @@ mod tests {
                 form: None,
                 thread: Vec::new(),
                 facts: Vec::new(),
+                recipient: None,
                 author_texts: Vec::new(),
                 laid_out: Default::default(),
                 approval: None,
@@ -643,6 +702,7 @@ mod tests {
                 vault: None,
                 hire: None,
                 kept: None,
+                reopening: Default::default(),
             },
             hire_decision: None,
             asker_session: None,
@@ -653,7 +713,56 @@ mod tests {
             revision: 1,
             reply_deliver: Vec::new(),
             revision_deliver: None,
+            review_notice: None,
         }
+    }
+
+    /// Prefrontal tells a burst of answers once and counts its notices, so each
+    /// count raises once, and what stood when the app started raises nothing.
+    #[test]
+    fn answered_notes_raise_once_for_each_notice_sent_to_the_desktop() {
+        let with = |seq: u64, deliver| {
+            let mut ask = pending("a", Some(Deliver::Desktop), false);
+            ask.review_notice = Some(crate::wire::asks::ReviewNotice {
+                seq,
+                deliver,
+                answered: true,
+                changed: seq > 2,
+            });
+            ask
+        };
+        let raised = |notifier: &mut Notifier, ask: Pending| {
+            let raised = notifier.asks([&ask]);
+            raised.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
+        };
+        let mut notifier = Notifier::default();
+        assert_eq!(raised(&mut notifier, with(1, Deliver::Desktop)), []);
+        assert_eq!(raised(&mut notifier, with(1, Deliver::Desktop)), []);
+        let why = Why::Reviewed {
+            answered: true,
+            changed: false,
+        };
+        assert_eq!(
+            raised(&mut notifier, with(2, Deliver::Desktop)).as_slice(),
+            std::slice::from_ref(&why)
+        );
+        assert_eq!(raised(&mut notifier, with(2, Deliver::Desktop)), []);
+        assert_eq!(raised(&mut notifier, with(3, Deliver::Phone)), []);
+        let both = Why::Reviewed {
+            answered: true,
+            changed: true,
+        };
+        assert_eq!(raised(&mut notifier, with(4, Deliver::Desktop)), [both]);
+
+        let model = Model::sample(0);
+        let mut ask = pending("a", None, false).ask;
+        ask.agent = model.agents[0].id.clone();
+        let (title, body) = ask_words(&ask, &why, &model, None, None);
+        assert_eq!(
+            title,
+            format!("{} answered your notes", model.agents[0].name)
+        );
+        assert_eq!(body, "Proceed?");
     }
 
     /// An ask as Prefrontal's read serves it in prefrontal's tagged

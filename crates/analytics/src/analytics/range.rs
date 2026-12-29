@@ -493,7 +493,11 @@ pub fn month_cells(first: NaiveDate) -> Vec<[Option<NaiveDate>; 7]> {
 }
 
 pub fn month_words(first: NaiveDate) -> String {
-    first.format("%B %Y").to_string()
+    format!("{} {}", month_name(first), first.format("%Y"))
+}
+
+pub(super) fn month_name(first: NaiveDate) -> impl std::fmt::Display {
+    first.format("%B")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

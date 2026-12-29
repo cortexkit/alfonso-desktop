@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::test_plans::{Synthetic, row};
 use super::*;
+use crate::panes::settings::editing::Draft;
 use crate::panes::settings::levels::{Half, Read, Reads};
 use crate::panes::spending::Scope;
 use crate::panes::spending::editors::Editors;
@@ -461,11 +462,24 @@ fn a_named_map_never_requests_a_plan_without_its_exact_recorded_edit() {
 
 #[test]
 fn whole_map_edits_do_not_admit_other_shared_units_or_module_search_writes() {
-    for (name, action) in [
-        ("overall", EditAction::Set(json!({"day_usd":15}))),
-        ("alfonso_default", EditAction::Set(json!({"day_usd":15}))),
-        ("at_limit", EditAction::Set(json!("card"))),
-        ("media", EditAction::Set(json!([]))),
+    for (name, action, why) in [
+        (
+            "overall",
+            EditAction::Set(json!({"day_usd":15})),
+            words::PLAN_UNVERIFIED,
+        ),
+        (
+            "alfonso_default",
+            EditAction::Set(json!({"day_usd":15})),
+            words::PLAN_UNVERIFIED,
+        ),
+        // A choice Budgets doesn't offer, and a list nobody confirmed.
+        (
+            "at_limit",
+            EditAction::Set(json!("later")),
+            words::PLAN_MISMATCH,
+        ),
+        ("media", EditAction::Set(json!([])), words::PLAN_MISMATCH),
     ] {
         let mut case = Case::inherited();
         let path = format!("/spend_limits/{name}");
@@ -479,7 +493,7 @@ fn whole_map_edits_do_not_admit_other_shared_units_or_module_search_writes() {
         case.stage("15");
         let edit = case.key.edit(path, action);
         case.held().push(edit);
-        case.refuse(words::PLAN_UNVERIFIED);
+        case.refuse(why);
     }
 
     // Both the module's page and Settings search use a Module draft.
@@ -494,6 +508,31 @@ fn whole_map_edits_do_not_admit_other_shared_units_or_module_search_writes() {
     let edit = case.key.edit(PROJECT.into(), action);
     case.held().push(edit);
     case.refuse(words::PLAN_MISMATCH);
+}
+
+/// What a computer does at a limit may be shared, and a computer may still
+/// have its own choice, alone or beside a change to one of its lists.
+#[test]
+fn a_shared_rule_takes_a_choice_of_this_computers_own() {
+    for beside_a_list in [false, true] {
+        let mut case = Case::inherited();
+        case.state
+            .schemas
+            .insert(settings::MODULE.into(), Ok(marked_schema(Some("at_limit"))));
+        if beside_a_list {
+            case.stage("15");
+        }
+        let path = "/spend_limits/at_limit".to_owned();
+        let edit = case.key.edit(path, EditAction::Set(json!("card")));
+        let begun = case.state.show_pairs[&case.key].shown.base_generation;
+        let drafts = &mut case.state.drafts;
+        drafts
+            .entry(case.key.clone())
+            .or_insert_with(|| Draft::new(begun));
+        case.held().push(edit);
+        let request = case.begin().expect("the review of it opens");
+        assert_eq!(request.edits.len(), 1 + usize::from(beside_a_list));
+    }
 }
 
 #[test]

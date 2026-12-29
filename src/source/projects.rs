@@ -1,5 +1,6 @@
 //! One-shot registry reads and replies to the Projects pane's authorized changes.
 
+pub(crate) mod locate;
 pub(crate) mod paired;
 pub(crate) mod removal_review;
 
@@ -29,6 +30,9 @@ pub(crate) enum ListRead {
     /// After a read that failed, or because the list may be out of date:
     /// everything shown stays until the new answers take its place.
     Again,
+    /// Checking whether the listed folders are still there doesn't make
+    /// the project's other facts stale.
+    Check,
 }
 
 /// A read whose failure has it asked again, each with a pause of its own.
@@ -68,7 +72,11 @@ pub(crate) struct Held {
     pub list_pending: Option<ListRead>,
     /// When the list was last asked for.
     pub list_begun: Option<Instant>,
+    /// When the list held was asked for, if that was over the connection the
+    /// app has now. A list from an earlier connection still supplies names.
+    pub taken: Option<Instant>,
     pub refresh_due: bool,
+    pub check_due: bool,
     /// Something happened since the list was last asked for that it may not
     /// show, while all it does show still stands ([`outdated`]).
     pub outdated: bool,
@@ -94,6 +102,8 @@ pub(crate) struct Held {
 }
 
 pub(crate) enum Event {
+    MayLocate(u64, tokio::sync::oneshot::Sender<bool>),
+    Located(u64, wire_projects::locate::Answer),
     RemovalPreview(u64, Result<Box<removal::Plan>, removal::Failure>),
     Removed(u64, Result<u64, removal::Failure>),
     /// An answer for the review that also deletes a project's records.
@@ -265,6 +275,7 @@ impl Read {
 pub(super) fn link_changed(data: &mut Data) {
     let held = Shown::quiet(&mut data.projects);
     held.outdated = true;
+    held.taken = None;
     held.again.all_at_once();
 }
 

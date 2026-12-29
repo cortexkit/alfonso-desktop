@@ -84,3 +84,10 @@ pub struct SigningResult {
     pub(super) attempt: Arc<()>,
     pub(super) signature: Result<Vec<u8>, SignError>,
 }
+
+impl SigningResult {
+    /// Where this signature can go if the current review still matches.
+    pub fn paired(&self) -> Option<&super::Paired> {
+        self.prepared.review.paired()
+    }
+}

@@ -51,20 +51,23 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             .flatten()
             .find(|package| &package.name == name)
             .map(|package| package_side(s, pane, package)),
-        Some(Pick::Server(id)) => super::server(s, id).map(|server| {
-            col()
-                .w_full()
-                .min_w(0.)
-                .gap(GUTTER)
-                .child(server_head(
-                    s,
-                    server.name,
-                    mcp::AT_ADDRESS,
-                    Some(server.address()),
-                    &mcp::installed_line(server.enabled_for()),
-                ))
-                .children(super::connection::server_section(s, pane, server))
-                .children(super::tools::server_section(s, pane, server))
+        Some(Pick::Server(id)) => program::gone(s, pane, id).or_else(|| {
+            super::server(s, id).map(|server| {
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(GUTTER)
+                    .child(server_head(
+                        s,
+                        server.name,
+                        mcp::AT_ADDRESS,
+                        Some(server.address()),
+                        &mcp::installed_line(server.enabled_for()),
+                    ))
+                    .children(super::connection::server_section(s, pane, server))
+                    .children(super::tools::server_section(s, pane, server))
+                    .child(program::draw_removal(s, pane, server.row()))
+            })
         }),
         Some(Pick::Entry(id)) => held
             .directory
@@ -83,7 +86,9 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             super::not_installed(s, server).map(|row| not_installed_side(s, pane, row))
         }
         Some(Pick::LocalServer(id)) => {
-            super::local_server(s, id).map(|server| program::draw(s, pane, server))
+            // A removed one says so, also while the overview still lists it.
+            program::gone(s, pane, id)
+                .or_else(|| super::local_server(s, id).map(|server| program::draw(s, pane, server)))
         }
         Some(Pick::Private(slot)) => super::persona_card::private_side(s, pane, slot),
         None => None,
@@ -113,12 +118,19 @@ fn scroll_body(s: &InWindow, pane: u64, body: El) -> El {
         .entry(pane)
         .or_insert_with(|| rune::Live::new([0., 0.]))
         .clone();
-    viewport(pane, scroll_key(pane))
+    crate::ui::sight::scroller(viewport(pane, scroll_key(pane)))
         .on_focus_within_change(|s: &mut App, within, tx| super::side_focus(s, within, tx))
         .on_scroll_offset(move |position| {
             at.set([position.offset[1], position.max[1]]);
         })
         .child(body)
+}
+
+/// What a package's page is headed with: its title, or without one its short
+/// name. The full name, with its scope, stands under it.
+pub(super) fn title_of(package: &Package) -> &str {
+    let title = package.title.as_deref();
+    title.unwrap_or_else(|| package.short_name())
 }
 
 fn head(glyph: El, title: &str, name: &str, summary: &str, p: &Palette) -> El {
@@ -173,7 +185,7 @@ fn fact(label: &str, value: String, p: &Palette) -> El {
     row()
         .role("label")
         .label(format!("{label}: {value}"))
-        .items_start()
+        .items_baseline()
         .min_w(0.)
         .gap(S10)
         .child(line(label, 11.5, REGULAR, p.ink_3).w(96.))
@@ -243,9 +255,10 @@ fn package_side(s: &InWindow, pane: u64, package: &Package) -> El {
                     super::manage::update_section(s, pane, package, year)
                         .filter(|_| pending.is_none()),
                 )
-                .chain(std::iter::once(super::manage::remove_button(
-                    s, pane, package,
-                )))
+                .chain(
+                    rules::removable(installed)
+                        .then(|| super::manage::remove_button(s, pane, package)),
+                )
                 .collect()
         }
         (_, None) => match here {
@@ -257,14 +270,14 @@ fn package_side(s: &InWindow, pane: u64, package: &Package) -> El {
     // below them are the Catalog's.
     let top: Vec<El> = if package.kind == Kind::Persona {
         let warning = rules::not_ours(package).map(|words| warning(&words, p));
-        vec![super::persona_card::package_top(s, pane, package, warning)]
+        let here = rules::side_here(package, here);
+        vec![super::persona_card::package_top(
+            s, pane, package, here, warning,
+        )]
     } else {
         vec![head(
             mark::draw(s, package.kind, package.icon.as_deref(), mark::Mark::Side),
-            package
-                .title
-                .as_deref()
-                .unwrap_or_else(|| package.short_name()),
+            title_of(package),
             &package.name,
             &package.summary,
             p,

@@ -64,6 +64,7 @@ fn read<'a>(list: &'a [Ability], held: &'a BTreeMap<String, ChoicesRead>) -> Rea
     Read {
         list: Some(list),
         grant_items: GrantItems::Absent,
+        separate_folders: false,
         failed: None,
         place: Place::Here,
         choices: held,
@@ -97,8 +98,8 @@ fn the_section_shows_each_ability_its_line_and_what_an_on_one_reads() {
     assert_eq!(titles, ["Calendar", "Contacts", "Reminders"]);
     let calendar = &rows[0];
     assert_eq!(
-        calendar.line,
-        "@cortexkit \u{b7} version 1.0.0 \u{b7} It can read."
+        calendar.line(),
+        "@cortexkit \u{b7} version 1.0.0 \u{b7} Reads your calendars."
     );
     assert_eq!(calendar.check, Check::On);
     assert_eq!(calendar.reads.as_deref(), Some("Reads: Work \u{b7} 1"));
@@ -106,8 +107,8 @@ fn the_section_shows_each_ability_its_line_and_what_an_on_one_reads() {
     // An off row's line comes from the list alone: opening the page reads
     // no off ability's choices, which could ask this computer's person.
     assert_eq!(
-        rows[1].line,
-        "@cortexkit \u{b7} version 1.0.0 \u{b7} It can read."
+        rows[1].line(),
+        "@cortexkit \u{b7} version 1.0.0 \u{b7} Reads your contacts."
     );
     assert_eq!(rows[1].check, Check::Off);
     assert_eq!(rows[1].reads, None);

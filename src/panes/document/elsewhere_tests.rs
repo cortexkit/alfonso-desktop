@@ -2,7 +2,7 @@
 //! them opens the reader saying so, and nothing at that path is read, opened
 //! or shown here, though this computer has a file at the same path.
 //!
-//! `ELSEWHERE_CAPTURE=<folder> cargo test --bin alfonso-desktop -- \
+//! `ELSEWHERE_CAPTURE=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_a_file_on_another_computer`
 //!
 //! writes pictures of that reader, on a computer with a graphics device.

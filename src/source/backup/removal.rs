@@ -8,13 +8,13 @@ use alfonso_core::panes::backup::{jobs, removal as rules};
 use alfonso_core::wire::backup::{self, Failure, Finished, checked_options};
 use alfonso_core::wire::outbox;
 
-use super::{Event, Held, call_with};
+use super::{Event, Held, Prompt, call_with};
 use crate::shown::Shown;
 use crate::state::App;
 
 /// The person's press on one computer's row: under way, or what it came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Finishing {
+pub struct Finishing {
     /// Matches an answer to the press that sent it; it never leaves the app.
     key: String,
     /// The computer's id in the backup.
@@ -23,23 +23,26 @@ pub(crate) struct Finishing {
     pub out: bool,
     /// Why nothing changed, when nothing did.
     pub said: Option<String>,
+    /// As for [`super::Writing::cannot_ask`].
+    pub cannot_ask: bool,
 }
 
 impl Finishing {
     /// The press as a scene shows it.
-    pub(crate) fn seeded(computer: &str, out: bool, said: Option<String>) -> Self {
+    pub fn seeded(computer: &str, out: bool, said: Option<String>) -> Self {
         Self {
             key: String::new(),
             computer: computer.into(),
             out,
             said,
+            cannot_ask: false,
         }
     }
 }
 
 /// Sends it for `computer`. The caller has let the person's press through the
 /// input gate.
-pub(crate) fn finish_removal(s: &mut App, computer: &str) {
+pub fn finish_removal(s: &mut App, computer: &str) {
     if under_way(s) {
         return;
     }
@@ -49,6 +52,7 @@ pub(crate) fn finish_removal(s: &mut App, computer: &str) {
         computer: computer.to_owned(),
         out: true,
         said: None,
+        cannot_ask: false,
     });
     call_with(
         s,
@@ -60,7 +64,7 @@ pub(crate) fn finish_removal(s: &mut App, computer: &str) {
 
 /// Whether a press waits for its answer. One runs at a time: each asks this
 /// computer's check.
-pub(crate) fn under_way(s: &App) -> bool {
+pub fn under_way(s: &App) -> bool {
     Shown::peek(&s.data.backup)
         .removal
         .as_ref()
@@ -78,7 +82,7 @@ pub(super) fn answered(
     held: &mut Held,
     key: String,
     result: Result<Finished, Failure>,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    prompt: Prompt,
 ) -> bool {
     let Some(finishing) = held
         .removal
@@ -88,8 +92,10 @@ pub(super) fn answered(
         return false;
     };
     finishing.out = false;
-    finishing.said = result
-        .err()
-        .map(|failure| jobs::with_prompt(rules::after(&failure), &failure, prompt));
+    if let Err(failure) = result {
+        let first = rules::after(&failure);
+        finishing.said = Some(jobs::with_prompt(first, &failure, prompt));
+        finishing.cannot_ask = jobs::cannot_ask(&failure);
+    }
     true
 }

@@ -45,8 +45,6 @@ pub const MARK_READ: &str = "Mark read";
 pub const DISMISS: &str = "Dismiss";
 /// The row control that offers the notice's mutes.
 pub const MUTE: &str = "Mute";
-/// The visible words of the control that offers the notice's mutes.
-pub const MUTE_MENU: &str = "Mute \u{25be}";
 /// The foot's control that ends a mute.
 pub const UNMUTE: &str = "Unmute";
 /// The row control that shows the chat message a notice came from.
@@ -218,7 +216,7 @@ pub fn title_repeats_body(notice: &Notice) -> bool {
     let title = letters(title);
     !title.is_empty()
         && (letters(body).starts_with(&title)
-            || letters(&markdown_words(body, false)).starts_with(&title))
+            || letters(&markdown_words(body, false, false)).starts_with(&title))
 }
 
 /// The letters and digits of `text`, in order, with everything else left out.
@@ -230,7 +228,21 @@ fn letters(text: &str) -> String {
 /// paragraph, as they read once drawn. A list item keeps the bullet or number
 /// the drawing gives it, so items don't run into each other.
 pub fn preview_words(body: &str) -> String {
-    spaced(&markdown_words(body, true))
+    spaced(&markdown_words(body, true, false))
+}
+
+/// [`preview_words`] of a message that a Fonso said, whose display tags the chat
+/// draws as cards and badges: here only their words can stand.
+pub fn said_preview(body: &str) -> String {
+    let words = super::reply_text::without_tags(body);
+    preview_words(words.as_deref().unwrap_or(body))
+}
+
+/// A question or form can have more than one line even without its Markdown.
+pub fn words_with_lines(body: &str) -> String {
+    let mut words = markdown_words(body, true, true);
+    words.truncate(words.trim_end().len());
+    words
 }
 
 /// `text` with each run of white space made one space, and none at its ends.
@@ -242,11 +254,12 @@ fn spaced(text: &str) -> String {
 /// code, without the marks around them, and a space where a block such as a
 /// paragraph or a list item ends. With `bullets`, each list item starts with
 /// "• ", or its number in a numbered list.
-fn markdown_words(source: &str, bullets: bool) -> String {
+fn markdown_words(source: &str, bullets: bool, keep_lines: bool) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut words = String::new();
+    let line = if keep_lines { '\n' } else { ' ' };
     // The next number of each open list, innermost last; `None` for a
     // bulleted list.
     let mut lists: Vec<Option<u64>> = Vec::new();
@@ -255,7 +268,9 @@ fn markdown_words(source: &str, bullets: bool) -> String {
             Event::Start(Tag::List(first)) => lists.push(first),
             Event::End(TagEnd::List(_)) => {
                 lists.pop();
-                words.push(' ');
+                if !keep_lines || !words.ends_with(line) {
+                    words.push(line);
+                }
             }
             Event::Start(Tag::Item) if bullets => match lists.last_mut() {
                 Some(Some(next)) => {
@@ -265,7 +280,7 @@ fn markdown_words(source: &str, bullets: bool) -> String {
                 _ => words.push_str("\u{2022} "),
             },
             Event::Text(text) | Event::Code(text) => words.push_str(&text),
-            Event::SoftBreak | Event::HardBreak => words.push(' '),
+            Event::SoftBreak | Event::HardBreak => words.push(line),
             // Inline marks end inside a line; anything else ends a block.
             Event::End(
                 TagEnd::Emphasis
@@ -276,7 +291,8 @@ fn markdown_words(source: &str, bullets: bool) -> String {
                 | TagEnd::Link
                 | TagEnd::Image,
             ) => {}
-            Event::End(_) => words.push(' '),
+            Event::End(TagEnd::Paragraph) if keep_lines => words.push_str("\n\n"),
+            Event::End(_) if !keep_lines || !words.ends_with(line) => words.push(line),
             _ => {}
         }
     }
@@ -936,6 +952,25 @@ mod tests {
         assert_eq!(
             preview_words("Steps:\n\n3. build\n4. check"),
             "Steps: 3. build 4. check"
+        );
+    }
+
+    /// The chat draws a display tag as a card. Where only text can stand, a
+    /// notice shows the card's words, never the tag.
+    #[test]
+    fn a_said_body_previews_a_card_as_its_words() {
+        let card = "Out now.\n\n<LinkCard href=\"https://example.com/maps\" title=\"Maps 2.14\" />\n\nEnjoy.";
+        let words = said_preview(card);
+        assert!(words.starts_with("Out now. "), "{words}");
+        assert!(
+            words.contains("Maps 2.14") && words.ends_with(" Enjoy."),
+            "{words}"
+        );
+        assert!(!words.contains('<') && !words.contains("href"), "{words}");
+        // Words that only look like a tag stay as they were written.
+        assert_eq!(
+            said_preview("Use <T> here."),
+            preview_words("Use <T> here.")
         );
     }
 

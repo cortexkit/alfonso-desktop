@@ -149,7 +149,7 @@ pub struct Balance {
     /// How long the allowance counts before it starts again.
     pub period: Period,
     pub limit_nanos: u64,
-    /// The Spending Tracker's own word, taken as sent.
+    /// The bar shows the current balance, not an earlier refusal.
     pub reached: bool,
     pub resets_at_ms: Option<i64>,
     /// "$7.40 left".
@@ -172,7 +172,7 @@ impl Balance {
             counted: counted.clone(),
             period: allowance.span,
             limit_nanos: allowance.limit_nanos,
-            reached: allowance.reached,
+            reached: counted.spent_nanos >= allowance.limit_nanos,
             resets_at_ms: allowance.resets_at_ms,
             left: format!("{} left", money::of_nanos(counted.remaining_nanos)),
             part,

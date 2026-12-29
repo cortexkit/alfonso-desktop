@@ -41,7 +41,7 @@ fn here(width: f32, height: f32) -> Paired {
         });
     });
     w.until("this computer's abilities", |rt| {
-        changeable(rt) && drawn(rt, "Work \u{b7} 1")
+        changeable(rt) && drawn(rt, READS_WORK)
     });
     w
 }
@@ -51,7 +51,7 @@ fn there(width: f32, height: f32, workshop: &Arc<Recorder>) -> Paired {
     let computers = [(WORKSHOP, WORKSHOP_BOX, Some(workshop))];
     let mut w = on_sized((width, height), &computers, "Workshop");
     w.until("the workshop's abilities", |rt| {
-        changeable(rt) && drawn(rt, "Work \u{b7} 1")
+        changeable(rt) && drawn(rt, READS_WORK)
     });
     w
 }

@@ -46,7 +46,10 @@ pub(crate) fn part_style(palette: &Palette, health: HealthWord) -> PartStyle {
         HealthWord::Healthy => palette.ok,
         HealthWord::Degraded => palette.warn,
         HealthWord::Failing => palette.danger,
-        HealthWord::Checking | HealthWord::NotBackYet | HealthWord::NotReported => palette.ink_3,
+        HealthWord::LastSeenRunning
+        | HealthWord::Checking
+        | HealthWord::NotBackYet
+        | HealthWord::NotReported => palette.ink_3,
         HealthWord::TurnedOff => palette.ink_4,
     };
     PartStyle {

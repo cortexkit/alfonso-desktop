@@ -21,8 +21,8 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 /// What an open pair runs: its two watches, until they end by themselves.
 pub(super) type Body = Pin<Box<dyn Future<Output = ()> + Send>>;

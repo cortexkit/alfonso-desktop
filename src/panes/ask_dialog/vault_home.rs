@@ -233,8 +233,8 @@ pub(super) fn holder<'a>(s: &'a App, id: &str) -> Option<&'a str> {
 #[cfg(test)]
 pub(super) type TestRead = Box<dyn FnMut(u64) -> Option<VaultHomeReply>>;
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod fleet_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod fleet_tests; }
 
 pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     let mut changed = false;

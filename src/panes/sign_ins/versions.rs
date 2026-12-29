@@ -19,13 +19,10 @@ use crate::ui::icon;
 use crate::ui::scale::{
     BODY, HEADING, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, TEXT, TITLE,
 };
+use crate::ui::tick::round_mark;
 
 /// The dialog's width.
 const WIDTH: f32 = 520.;
-/// The round mark beside each value.
-const MARK: f32 = 15.;
-/// The ring left showing round the centre of a chosen value's mark.
-const MARK_RING: f32 = 4.5;
 /// Room above and below the list of values.
 const LIST_GAP: f32 = 13.;
 /// Room between the summary and the note under it.
@@ -62,6 +59,8 @@ pub struct Opened {
     /// press acts on this alone, and only while the chooser still reads
     /// the same.
     drawn: Face,
+    /// The value that was chosen when it opened, by its place.
+    began: Option<usize>,
     /// How many times what the dialog shows has changed (a value chosen,
     /// the values listed again, a computer renamed). Each press is drawn
     /// for one revision and acts in no other, even one that reads alike
@@ -72,13 +71,27 @@ pub struct Opened {
 impl Opened {
     fn new(s: &App, book: Book, return_focus: String) -> Option<Self> {
         let chooser = chooser(s, book)?;
+        let drawn = face(s, chooser);
         Some(Self {
             book,
             return_focus,
             opening: chooser.serial(),
-            drawn: face(s, chooser),
+            began: chosen(&drawn),
+            drawn,
             revision: 0,
         })
+    }
+}
+
+/// The place of the value chosen in `face`.
+fn chosen(face: &Face) -> Option<usize> {
+    face.choices.iter().position(|choice| choice.picked)
+}
+
+impl Opened {
+    /// Whether another value was chosen and isn't kept yet.
+    pub(crate) fn holds_changes(&self) -> bool {
+        chosen(&self.drawn) != self.began
     }
 }
 
@@ -517,7 +530,7 @@ fn choices(s: &App, face: &Face, revision: u64) -> El {
                 .fill(if choice.picked { p.sheet_2 } else { p.raised })
                 .border_sides([0., 0., if at + 1 < count { 1. } else { 0. }, 0.], p.rule)
                 .border_layout()
-                .child(mark(choice.picked, s).a11y_hidden())
+                .child(round_mark(p, choice.picked, true))
                 .child(
                     col()
                         .grow(1.)
@@ -563,24 +576,6 @@ fn pill(s: &App) -> El {
         .child(text(IN_USE).font(TEXT).color(p.ink_2).nowrap())
 }
 
-/// A value's round mark: a thick dark ring while it is chosen, an outline
-/// otherwise.
-fn mark(chosen: bool, s: &App) -> El {
-    let p = &s.palette;
-    let mark = el().size(MARK, MARK).radius(MARK / 2.).center();
-    if chosen {
-        mark.fill(p.ink).child(
-            el().size(MARK - 2. * MARK_RING, MARK - 2. * MARK_RING)
-                .radius(MARK / 2. - MARK_RING)
-                .fill(p.raised),
-        )
-    } else {
-        mark.fill(p.raised)
-            .border(1., p.control_rule)
-            .border_layout()
-    }
-}
-
 /// The marker and button a row with several values shows in place of its
 /// other controls: "2 versions" and Choose version….
 pub(super) fn row_controls(
@@ -606,7 +601,11 @@ pub(super) fn row_controls(
         .child(
             action::button(p, CHOOSE, Weight::Plain, Size::Form, true)
                 .key(key)
-                .label(spoken::about(CHOOSE, &format!("{words} of {of}")))
+                .label(spoken::about(
+                    CHOOSE,
+                    &format!("{words} of {of}"),
+                    sentences::Language::English,
+                ))
                 .cursor(Cursor::Pointer)
                 .press_on_return()
                 .on_press(press),

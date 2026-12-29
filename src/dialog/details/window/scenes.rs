@@ -4,6 +4,7 @@
 //! place, and values that aren't known or don't exist. Each sets
 //! its state as the details' other pictures do.
 
+use alfonso_core::panes::autonomy_level::{Level, STOPS};
 use alfonso_core::panes::details_dialog::Reading;
 use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::own_bot::{Accounts, Standing};
@@ -21,7 +22,24 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("details-window-abilities", |s| page(s, Part::Abilities)),
     ("details-window-skills", |s| page(s, Part::Skills)),
     ("details-window-automations", |s| page(s, Part::Automations)),
+    ("details-window-automations-on-demand", |s| {
+        on_demand(s, false)
+    }),
+    ("details-window-automations-saved", |s| on_demand(s, true)),
     ("details-window-automations-there", automations_there),
+    ("details-window-permissions", |s| {
+        permission_page(s, false, false)
+    }),
+    ("details-window-permissions-revoke", |s| {
+        permission_page(s, true, false)
+    }),
+    ("details-window-permissions-empty", |s| {
+        page(s, Part::Permissions);
+        permission_inventory(s, &serde_json::json!({"version":"empty","modules":[]}));
+    }),
+    ("details-window-permissions-narrow", |s| {
+        permission_page(s, false, true)
+    }),
     ("details-window-folders", |s| page(s, Part::Folders)),
     ("details-window-github", |s| page(s, Part::GitHub)),
     ("details-window-memory", |s| page(s, Part::Memory)),
@@ -39,6 +57,7 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     }),
     ("details-window-avatar", |s| with(s, scenes::avatar_type)),
     ("details-window-level", level),
+    ("details-window-level-closing", level_closing),
     ("details-window-persona", |s| {
         with(s, |s| scenes::persona_catalog(s, false, false));
     }),
@@ -170,6 +189,84 @@ fn page(s: &mut App, part: Part) {
     show(s, part, &mut Tx::default());
 }
 
+pub(super) fn permission_inventory(s: &mut App, list: &serde_json::Value) {
+    s.data
+        .permissions
+        .apply_read(alfonso_core::wire::permissions::inventory(list));
+}
+
+pub(crate) fn permission_sample(agent: &str) -> serde_json::Value {
+    use serde_json::json;
+    let row = |module: &str, id: &str, service: &str, title: &str, scope: &str| {
+        json!({
+            "module": module, "id": id, "service": service,
+            "agent_id": agent, "holder": {"kind":"agent", "agent_id":agent},
+            "subject_label":title, "scope_label":scope, "scope":id,
+            "granted_at_ms": 1_000_000,
+        })
+    };
+    let mut issue = row(
+        "claustrum",
+        "open-issues",
+        "github",
+        "Open issues",
+        "In the Orchard repository",
+    );
+    issue["ends_with_row"] = json!("bot-orchard");
+    let mut comment = row(
+        "claustrum",
+        "add-comments",
+        "github",
+        "Comment on pull requests",
+        "On pull requests marked ready",
+    );
+    comment["ends_with_row"] = json!("bot-orchard");
+    let mut block = row(
+        "calendar",
+        "delete-events",
+        "calendar",
+        "Delete events",
+        "The calendar named Shop",
+    );
+    block["effect"] = json!("deny");
+    block["scope"] = json!("ability_change");
+    let mut read = row(
+        "mail",
+        "read-mail",
+        "mail",
+        "Read mail",
+        "In the Orders mailbox",
+    );
+    read["scope"] = json!("mail_read");
+    let mut draft = row(
+        "mail",
+        "draft-mail",
+        "mail",
+        "Draft replies",
+        "To messages sent to the shop",
+    );
+    draft["scope"] = json!("email_send");
+    json!({"version":"orchard-permissions", "modules":[
+        {"module":"claustrum", "status":"ok", "grants":[
+            row("claustrum", "bot-orchard", "github", "Orchard GitHub bot", "In the Orchard repository"), issue, comment
+        ]},
+        {"module":"mail", "status":"ok", "grants":[read, draft]},
+        {"module":"calendar", "status":"ok", "grants":[block]}
+    ]})
+}
+
+fn permission_page(s: &mut App, revoke: bool, narrow: bool) {
+    page(s, Part::Permissions);
+    let agent = agent(s);
+    s.pin_sample_time(1_600_000);
+    permission_inventory(s, &permission_sample(&agent));
+    if narrow {
+        held(s).window.scene_width =
+            Some(alfonso_core::panes::details_dialog::window::NARROW - crate::ui::scale::S24);
+    }
+    super::permissions::scene(s, revoke);
+}
+
 /// The page of abilities, with `then` on it.
 fn abilities(s: &mut App, then: impl FnOnce(&mut App)) {
     page(s, Part::Abilities);
@@ -224,7 +321,20 @@ fn not_started(s: &mut App) {
 /// The level of questions moved to another stop, waiting for its Save.
 fn level(s: &mut App) {
     page(s, Part::About);
-    super::super::questions::stage_for_scene(s, SCENE);
+    super::super::questions::stage_for_scene(s, SCENE, STOPS[2]);
+}
+
+fn level_closing(s: &mut App) {
+    page(s, Part::About);
+    super::super::questions::stage_for_scene(s, SCENE, Level::MIN);
+    super::holds(s, &mut Tx::default());
+}
+
+fn on_demand(s: &mut App, saved: bool) {
+    page(s, Part::Automations);
+    let id = agent(s);
+    elsewhere::rename(s, &id, "Bob");
+    made::daily_check_in(s, &id, saved);
 }
 
 /// Long words in every place a name or a title goes, on the tools.

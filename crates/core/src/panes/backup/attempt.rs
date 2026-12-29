@@ -131,11 +131,24 @@ pub struct Standing {
     /// was given. Kept across notices of that same state so a repeated
     /// notice doesn't start the 30 seconds over.
     declined_at: Option<Instant>,
+    /// The key of the attempt whose [`could_not_ask`] was put away. engram
+    /// gives the same reason with every notice until the next attempt.
+    put_away: Option<String>,
     calls: u64,
 }
 
 fn running(state: State) -> bool {
     matches!(state, State::SettingUp | State::WaitingForPerson)
+}
+
+/// Whether the attempt `setup` shows ended because the computer it is about
+/// couldn't ask its person to verify it's them. A computer asks that itself
+/// only before the account's first backup, and before a backup of its own
+/// after it was copied. To join, it is the computer asked for the keys that
+/// couldn't.
+fn could_not_ask(setup: &Setup) -> bool {
+    setup.reason == Some(Reason::NobodyCanConfirm)
+        && matches!(setup.state, State::Off | State::Copied)
 }
 
 impl Standing {
@@ -161,6 +174,23 @@ impl Standing {
 
     pub fn asked(&self) -> bool {
         self.asked
+    }
+
+    /// Whether the state shown says that the computer it is about couldn't
+    /// ask "Verify it's you" for the last attempt.
+    pub fn could_not_ask(&self) -> bool {
+        self.setup().is_some_and(could_not_ask)
+    }
+
+    /// Stops saying so, once that computer can ask: the card is as before
+    /// that attempt. True when it was said.
+    pub fn put_away_could_not_ask(&mut self) -> bool {
+        let Some(setup) = self.setup.as_mut().filter(|setup| could_not_ask(setup)) else {
+            return false;
+        };
+        setup.reason = None;
+        self.put_away.clone_from(&setup.request_key);
+        true
     }
 
     /// What the card needs beside the setup.
@@ -406,6 +436,9 @@ impl Standing {
             .as_ref()
             .is_some_and(|was| was.state == State::Copied && was.reason == Some(Reason::Declined));
         self.keep_list(&mut setup);
+        if could_not_ask(&setup) && self.put_away.is_some() && self.put_away == setup.request_key {
+            setup.reason = None;
+        }
         let was = self.setup.as_ref();
         let runs = running(setup.state);
         self.turned_on = setup.state == State::On
@@ -492,8 +525,7 @@ impl Standing {
     }
 
     /// The words of `button`, which say what its call does while it is out.
-    /// `computer` is the computer the backups are on, where a name is known.
-    pub fn label(&self, button: Button, computer: Option<&str>) -> String {
+    pub fn label(&self, button: Button) -> String {
         let doing = self.out.as_ref().and_then(|out| match &out.call.press {
             Press::Start(_) if out.checking => None,
             Press::Start(Start::TurnOn { .. }) => {
@@ -505,7 +537,7 @@ impl Standing {
             Press::Start(Start::Own) => matches!(button, Button::OwnBackup).then_some("Asking…"),
             Press::Cancel => (button == Button::Cancel).then_some("Cancelling…"),
         });
-        doing.map_or_else(|| button.label(computer), str::to_owned)
+        doing.map_or_else(|| button.label(), str::to_owned)
     }
 
     /// The quiet line under the buttons: a lost answer being settled, or why

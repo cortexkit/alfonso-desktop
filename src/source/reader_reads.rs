@@ -255,6 +255,7 @@ pub(crate) fn begin(data: &mut Data, due: &Due) {
 
 /// The reads due now for `wants` and `more_files` ([`due`]), recorded as
 /// under way ([`begin`]); none when nothing is due.
+#[cfg(test)]
 pub(crate) fn take_due(data: &mut Data, wants: &Wants, more_files: Option<&str>) -> Option<Due> {
     let due = due(data, wants, more_files);
     if due == Due::default() {
@@ -287,6 +288,8 @@ impl Data {
         id: String,
         result: Result<(reviews::Detail, Vec<String>), String>,
     ) {
+        self.first_reads
+            .artifact_review_answered(&id, result.is_ok());
         crate::shown::Shown::apply(&mut self.reviews, |held| held.apply_read(id, result));
     }
 
@@ -300,6 +303,34 @@ impl Data {
             held.apply_changes(review, result, later, Instant::now())
         });
     }
+}
+
+/// Warms just the review of the row the untouched Artifacts reader picks.
+/// Its files and lists from other computers still depend on what is shown.
+pub(super) fn opening_review(data: &mut Data) -> Option<String> {
+    use super::first_reads::Place::Artifacts;
+    use alfonso_core::artifacts_list;
+
+    if !data.first_reads.may_open_artifact_review() {
+        return None;
+    }
+    let key = super::artifact_reads::opening_list();
+    let listing = data.artifacts.by_agent.get(&key).filter(|list| list.read)?;
+    let rows = artifacts_list::rows(&key, &listing.rows, &data.seen_reviews);
+    let picked = artifacts_list::picked(&rows, None);
+    data.first_reads
+        .artifact_row(picked.map(|row| row.id.as_str()));
+    let Some(review) = picked.and_then(|row| row.review.as_ref()) else {
+        data.first_reads.answered(Artifacts, true);
+        return None;
+    };
+    let held = data.reviews.by_id.get(&review.id);
+    if held.is_some_and(|held| held.detail.is_some()) {
+        data.first_reads.answered(Artifacts, true);
+        return None;
+    }
+    let selected = data.first_reads.artifact_review(&review.id);
+    (selected && !held.is_some_and(|held| held.is_reading())).then(|| review.id.clone())
 }
 
 impl Live {
@@ -323,7 +354,7 @@ impl Live {
         ask: &str,
         address: Address,
     ) -> Option<std::sync::mpsc::Receiver<ReadReply<Result<ReadContent, String>>>> {
-        let conn = self.files_conn(data, data.asks.computer_of(ask).flatten())?;
+        let conn = self.files_conn(data, data.ask_computer(ask))?;
         Some(self.document_task(async move {
             let sent = Instant::now();
             let value = artifacts::read_content(conn, &address).await;
@@ -370,9 +401,21 @@ impl Live {
         if !here && wants == Wants::default() {
             return None;
         }
-        let Some(due) = take_due(data, &wants, more_files) else {
+        let mut due = due(data, &wants, more_files);
+        let visible_due = due != Due::default();
+        if let Some(review) = opening_review(data)
+            && !due.reviews.contains(&review)
+        {
+            if reachable(data, data.review_computer(&review)) {
+                due.reviews.push(review);
+            } else {
+                data.first_reads.artifact_review_answered(&review, false);
+            }
+        }
+        if due == Due::default() {
             return Some(Vec::new());
-        };
+        }
+        begin(data, &due);
         let started: Vec<String> = due
             .content
             .iter()
@@ -380,7 +423,9 @@ impl Live {
             .collect();
         // A review is read again after REREAD while it shows, and a file
         // still growing too; nothing else draws a frame then.
-        self.wake_in(REREAD);
+        if visible_due {
+            self.wake_in(REREAD);
+        }
         for address in due.content {
             let Some(conn) = self.files_conn(data, data.address_computer(&address)) else {
                 continue;

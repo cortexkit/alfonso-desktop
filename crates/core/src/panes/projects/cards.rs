@@ -149,13 +149,17 @@ pub fn lead<'a>(alfonsos: &[&'a FleetAgentIdentity]) -> Option<Lead<'a>> {
 /// The card's last line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Who<'a> {
+    MissingFolder(&'static str),
     /// Some of its folders wait for the person's approval, so no Alfonso
     /// can start there yet: this comes before who works in it.
     Waiting(usize),
     /// No Alfonso works in it, so the card offers to hire one.
     Nobody,
     /// The Alfonso it leads with, and how many more there are.
-    Named { name: &'a str, more: usize },
+    Named {
+        name: &'a str,
+        more: usize,
+    },
 }
 
 /// The card's last line for `row`; `None` while the fleet hasn't been read,
@@ -164,6 +168,9 @@ pub fn who<'a>(
     row: ProjectRow<'_>,
     alfonsos: Option<&[&'a FleetAgentIdentity]>,
 ) -> Option<Who<'a>> {
+    if let Some(words) = super::missing_folder_summary(row.project) {
+        return Some(Who::MissingFolder(words));
+    }
     let waiting = row.unapproved();
     if waiting != 0 {
         return Some(Who::Waiting(waiting));
@@ -180,6 +187,7 @@ impl Who<'_> {
     /// writes in a stronger ink than the count after it.
     pub fn words(&self) -> Option<String> {
         match self {
+            Who::MissingFolder(words) => Some((*words).into()),
             Who::Waiting(1) => Some("A folder waits for your approval".into()),
             Who::Waiting(n) => Some(format!("{n} folders wait for your approval")),
             Who::Nobody => Some("No Fonso".into()),

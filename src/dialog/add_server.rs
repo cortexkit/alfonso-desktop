@@ -68,8 +68,8 @@ mod page;
 pub(crate) mod scenes;
 mod server_scenes;
 pub(crate) mod stdio;
-#[cfg(all(test, tests_in = "add_server"))]
-mod tests;
+#[cfg(test)]
+tests_in! { add_server: mod tests; }
 
 pub(crate) use draw::{draw, words};
 
@@ -221,6 +221,9 @@ pub struct Opened {
     /// the key to undo.
     key: TextEdit,
     name: TextEdit,
+    /// The name it opened with: that of a program saved before, whose server
+    /// is being added.
+    named: String,
     /// The field a configuration is pasted in. It holds nothing.
     paste: TextEdit,
     /// What was pasted or opened: the servers to pick from, or what it came to.
@@ -235,6 +238,20 @@ pub struct Opened {
     /// Only a scene can show the program entry as ready and Add server
     /// as connected without a daemon link. Neither control gains a press.
     pub(crate) picture: bool,
+}
+
+impl Opened {
+    /// Whether the person filled in a server that isn't added yet, or picked
+    /// who may use one that is and nobody was asked to allow it.
+    pub(super) fn holds_changes(&self) -> bool {
+        let typed = |edit: &TextEdit| !edit.text.trim().is_empty();
+        let address = self.core.added().is_none()
+            && !self.core.pending()
+            && ([&self.url, &self.header, &self.key].into_iter().any(typed)
+                || self.name.text != self.named
+                || self.core.picks_changed());
+        self.server.is_none() && (address || self.stdio.holds_changes())
+    }
 }
 
 impl Default for Opened {
@@ -274,6 +291,7 @@ impl Opened {
             TextEdit::new(core.name()),
         );
         let mut moved = Self::of(core, url, header, name, self.picture);
+        moved.named.clone_from(&self.named);
         moved.stdio = self.stdio.moved(moved.core.opening(), now);
         moved.server = self.server.as_ref().map(stdio::server::Server::moved);
         moved
@@ -314,6 +332,7 @@ impl Opened {
             url,
             header,
             key: TextEdit::default().secure(),
+            named: name.text.clone(),
             name,
             paste: TextEdit::default(),
             import: Import::default(),

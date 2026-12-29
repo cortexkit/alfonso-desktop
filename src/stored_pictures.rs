@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use alfonso_core::attachments::{self, Staged};
 use alfonso_core::panes::ask_dialog::photos::{self as rules, Preview, Tile};
@@ -31,6 +32,7 @@ use alfonso_core::panes::ask_dialog::read_ahead::{self, Needs};
 use alfonso_core::panes::computers::may_read_ahead;
 use alfonso_core::panes::reader_timing::ReadSpan;
 use alfonso_core::wire::artifacts::{Address, Content, ReadContent};
+use alfonso_core::wire::ask_again::AskAgain;
 use alfonso_core::wire::picture_cache::{Folder, Small};
 use rune::{Image, Tracked, Waker};
 
@@ -56,6 +58,9 @@ const NO_PICTURE: usize = 1024;
 /// How many pictures of chats are read at once: each read holds the whole
 /// file until its small copy is made.
 const CHAT_READS: usize = 8;
+/// The longest pause before a chat's picture that couldn't be read is asked
+/// for again.
+const PAUSE: Duration = Duration::from_secs(300);
 
 /// The read of one file named by an ask.
 pub(crate) type AskRead = Receiver<ReadReply<Result<ReadContent, String>>>;
@@ -73,8 +78,11 @@ pub(crate) enum Held {
     },
     /// The file is no picture the app draws in a small frame.
     Other { mime: Option<String> },
-    /// The read for a chat failed. An ask reads such a file again.
-    Unreadable,
+    /// The last read for a chat failed. With `again` it goes again by itself
+    /// ([`StoredPictures::chat_may_read`]), and until that brings the picture
+    /// the chat draws the same as before it. An ask reads the file again
+    /// either way.
+    Unreadable { again: bool },
 }
 
 /// Pictures by artifact id, each with its width and height in pixels.
@@ -132,6 +140,10 @@ pub(crate) struct StoredPictures {
     /// that failed, or a copy let go since, isn't read ahead again while its
     /// ask waits.
     tried: HashSet<(String, bool)>,
+    /// When the pictures a chat couldn't read go again.
+    again: ChatAgain,
+    /// [`Data::links_opened`] at the last poll.
+    links: u64,
     /// The files the cache folder was asked for and doesn't hold.
     absent: HashSet<String>,
     /// What each draw read, so only the rows showing a picture that came or
@@ -142,6 +154,14 @@ pub(crate) struct StoredPictures {
     changed: bool,
     #[cfg(test)]
     pub(crate) stand_in: StandIn,
+}
+
+struct ChatAgain(AskAgain<String, Instant>);
+
+impl Default for ChatAgain {
+    fn default() -> Self {
+        Self(AskAgain::pausing_at_most(PAUSE))
+    }
 }
 
 /// What a test puts in place of the connection, the cache folder and the
@@ -262,9 +282,48 @@ impl StoredPictures {
         self.sizes.get(id).copied()
     }
 
-    /// Whether a chat showing `id` has it to read.
+    /// Whether a chat showing `id` still waits for the picture: it is being
+    /// read, or has yet to be, for the first time or again.
     pub(crate) fn chat_needs(&self, id: &str) -> bool {
-        !self.held.contains_key(id) && !self.work.contains_key(id)
+        matches!(self.get(id), None | Some(Held::Unreadable { again: true }))
+    }
+
+    /// Whether a picture that a chat needs may be read at `now`: no read of it
+    /// is under way, nor the pause after one that failed.
+    pub(crate) fn chat_may_read(&self, id: &str, now: Instant) -> bool {
+        self.chat_needs(id) && !self.work.contains_key(id) && self.again.0.may_ask(id, now)
+    }
+
+    /// When the pause ends after which a chat asks for `id` again.
+    pub(crate) fn chat_pause_ends(&self, id: &str) -> Option<Instant> {
+        self.again.0.pause_ends(id)
+    }
+
+    /// Whether any picture of a chat waits to be asked for again.
+    pub(crate) fn pauses(&self) -> bool {
+        self.again.0.next().is_some()
+    }
+
+    /// Whether the last read of `id` for a chat failed.
+    fn unreadable(&self, id: &str) -> bool {
+        matches!(self.get(id), Some(Held::Unreadable { .. }))
+    }
+
+    /// A read of `id` for a chat failed at `now`. What the chat draws changes
+    /// only the first time, so its row isn't built again at each try.
+    fn chat_failed(&mut self, id: &str, missing: say_media::Missing, now: Instant) {
+        let again = missing == say_media::Missing::ForNow;
+        if again {
+            self.again.0.failed(id.to_owned(), now);
+        } else {
+            self.again.0.answered(id);
+        }
+        match self.held.get_mut(id) {
+            Some(entry) if matches!(entry.held, Held::Unreadable { .. }) => {
+                entry.held = Held::Unreadable { again };
+            }
+            _ => self.put(id, Held::Unreadable { again }, NO_PICTURE),
+        }
     }
 
     /// Whether an ask showing `id` has it to read or is still waiting for
@@ -280,6 +339,9 @@ impl StoredPictures {
         self.uses += 1;
         if let Held::Picture { size: [w, h], .. } = held {
             self.sizes.insert(id.to_owned(), (w, h));
+        }
+        if !matches!(held, Held::Unreadable { .. }) {
+            self.again.0.answered(id);
         }
         let entry = Entry {
             held,
@@ -359,6 +421,27 @@ impl StoredPictures {
         );
     }
 
+    /// The reader shows the stored picture `id`, whose bytes these are. A chat
+    /// that couldn't read it, or is reading it, draws its small copy from them.
+    pub(crate) fn opened(&mut self, id: &str, mime: &str, bytes: &Arc<[u8]>, wake: Option<Waker>) {
+        let reading = self.work.get(id).is_some_and(|work| {
+            matches!(work.by, By::Chat) && matches!(work.step, Step::Said(_) | Step::Waiting)
+        });
+        let idle = !self.work.contains_key(id);
+        if !(reading || idle && self.unreadable(id)) {
+            return;
+        }
+        let making = make(wake, self.folder.clone(), id.to_owned(), bytes.clone());
+        self.work.insert(
+            id.to_owned(),
+            Work {
+                step: Step::Making(making, mime.to_owned()),
+                by: By::Chat,
+                ahead: false,
+            },
+        );
+    }
+
     /// Starts using or leaves the cache folder, as this run and its windows
     /// allow. The sizes saved there are read once.
     fn use_folder(&mut self, folder: Option<PathBuf>, wake: Option<Waker>) {
@@ -426,17 +509,23 @@ impl StoredPictures {
             work.ahead &= ahead;
             return true;
         }
+        // A failed read goes again only while the picture is in sight, so it
+        // isn't left waiting for a connection that may come much later.
+        let again = matches!(by, By::Chat) && self.unreadable(id);
         let saved = self.folder.clone().filter(|_| !self.absent.contains(id));
         let step = if let Some(folder) = saved {
             let id = id.to_owned();
             Step::Looking(spawn(world.wake.clone(), move || (folder.read(&id), None)))
         } else if let Some(step) = self.ask_for(world, id, &by, ahead) {
             step
-        } else if matches!(by, By::Chat) {
+        } else if matches!(by, By::Chat) && !again {
             Step::Waiting
         } else {
             return false;
         };
+        if again {
+            self.again.0.begin(id);
+        }
         self.work.insert(id.to_owned(), Work { step, by, ahead });
         true
     }
@@ -444,7 +533,7 @@ impl StoredPictures {
     /// Takes each step that ended, and starts the next one. Returns what
     /// became of the files of asks, and the reads whose bytes were checked,
     /// for the reader to open at once.
-    fn advance(&mut self, world: &World<'_>, creatures: &Creatures) -> Advanced {
+    fn advance(&mut self, world: &World<'_>, creatures: &Creatures, now: Instant) -> Advanced {
         let mut out = Advanced::default();
         let mut wholes = std::mem::take(&mut self.whole);
         wholes.retain(|_, read| match landed(read) {
@@ -485,7 +574,7 @@ impl StoredPictures {
                 },
                 Step::Said(receive) => match landed(&receive) {
                     None => Some(Step::Said(receive)),
-                    Some(Ok(Some(say_media::Preview { png, size }))) => {
+                    Some(Ok(Ok(say_media::Preview { png, size }))) => {
                         let small = Small {
                             png: png.into(),
                             size: (size[0], size[1]),
@@ -497,8 +586,15 @@ impl StoredPictures {
                         }
                         None
                     }
-                    Some(_) => {
-                        self.put(&id, Held::Unreadable, NO_PICTURE);
+                    Some(answer) => {
+                        // A read that was dropped unanswered, as a connection
+                        // that closes does to those over it, says nothing
+                        // about the file.
+                        let missing = answer
+                            .ok()
+                            .and_then(Result::err)
+                            .unwrap_or(say_media::Missing::ForNow);
+                        self.chat_failed(&id, missing, now);
                         None
                     }
                 },
@@ -655,6 +751,9 @@ impl StoredPictures {
                 return;
             };
             self.bytes -= self.held.remove(&oldest).expect("a held picture").bytes;
+            // Nothing says any more that it failed, so its next sight reads it
+            // as if for the first time.
+            self.again.0.answered(&oldest);
             self.touch(&oldest);
         }
     }
@@ -678,7 +777,7 @@ impl StoredPictures {
     /// Shows `png` as the small copy of a picture of `size`, for a scene.
     pub(crate) fn scene(&mut self, id: &str, png: Vec<u8>, size: [u32; 2]) {
         let (send, receive) = mpsc::channel();
-        let _ = send.send(Some(say_media::Preview { png, size }));
+        let _ = send.send(Ok(say_media::Preview { png, size }));
         self.work.insert(
             id.to_owned(),
             Work {
@@ -758,7 +857,13 @@ pub(crate) fn poll(s: &mut App) -> bool {
     let folder = folder(s);
     let wake = s.poll_waker();
     let (mut changed, settled) = asks::take_settled(s);
-    let said = s.in_sight(|window| chat_files::say_due(s, window));
+    let now = crate::gate::now(s);
+    let links = s.data.links_opened;
+    let store = &mut Shown::quiet(&mut s.chat_files).by_artifact;
+    if std::mem::replace(&mut store.links, links) != links {
+        store.again.0.all_at_once();
+    }
+    let said = s.in_sight(|window| chat_files::say_due(s, window, now));
 
     let store = &mut Shown::quiet(&mut s.chat_files).by_artifact;
     let world = World {
@@ -770,14 +875,20 @@ pub(crate) fn poll(s: &mut App) -> bool {
     for (id, file, image) in settled {
         store.sent(&id, file, image, wake.clone());
     }
-    let Advanced { came, reads } = store.advance(&world, &s.creatures);
-    let chats = store
+    let Advanced { came, reads } = store.advance(&world, &s.creatures, now);
+    let mut chats = store
         .work
         .values()
         .filter(|work| matches!(work.by, By::Chat))
         .count();
-    for id in said.into_iter().take(CHAT_READS.saturating_sub(chats)) {
-        store.begin(&world, &id, By::Chat, false);
+    for id in said {
+        if chats >= CHAT_READS {
+            break;
+        }
+        // One whose last read failed in this very poll waits for its pause.
+        if store.chat_may_read(&id, now) && store.begin(&world, &id, By::Chat, false) {
+            chats += 1;
+        }
     }
     for read in &reads {
         Shown::apply(&mut s.data.artifacts, |held| held.keep_unasked(read));

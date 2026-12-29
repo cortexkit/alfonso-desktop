@@ -3,7 +3,8 @@
 //! person's eyes, and the new step's button may come to stand below the
 //! pane's edge, where it looks as if there were nothing more to do. So each
 //! time a step changes the pane scrolls, just as far as it needs to show all
-//! of it, or its main button when it is taller than the pane.
+//! of it, or its main button when it is taller than the pane. This is what
+//! decides when; the scrolling is [`crate::ui::sight`]'s, as on other pages.
 //!
 //! A new line within a step scrolls nothing, and neither does anything while
 //! the person types or scrolls.
@@ -15,15 +16,31 @@ use std::rc::Rc;
 use rune::{El, Live, ScrollSource, Tx};
 
 use crate::state::{App, WindowId};
+use crate::ui::sight::{self, MARGIN};
 
 /// How long after the person last scrolled the pane may move again, in
 /// seconds.
 const HAND_PAUSE: f64 = 1.;
 /// How many polls a new step has to be laid out in.
 const TRIES: u8 = 20;
-/// What stays clear between a step and the pane's edges, where the pane
-/// fades its content out.
-const MARGIN: f32 = 18.;
+
+pub(super) fn interacting(s: &App, window: WindowId, pane: u64, tx: &Tx) -> bool {
+    tx.text_focused()
+        || s.windows
+            .get(window)
+            .panes
+            .computers
+            .panes
+            .get(&pane)
+            .is_some_and(|pick| {
+                pick.sight.pane.by_hand.get()
+                    || pick
+                        .sight
+                        .by_hand
+                        .get()
+                        .is_some_and(|at| tx.clock() < at + HAND_PAUSE)
+            })
+}
 
 /// What one pane knows of its steps in sight.
 #[derive(Default)]
@@ -93,6 +110,13 @@ pub(super) fn step(s: &App, window: WindowId, pane: u64, drawn: Drawn<'_>, el: E
         .steps
         .borrow_mut()
         .insert(drawn.place.to_owned(), drawn.step.clone());
+    if drawn.step == "waits/go-on" && s.panes.computers.resume_sight.target() == Some(drawn.place) {
+        sight
+            .due
+            .borrow_mut()
+            .take_if(|due| due.place == drawn.place);
+        return el;
+    }
     if was.as_ref() == Some(&drawn.step) {
         // Its element can be another one while the step waits.
         let mut due = sight.due.borrow_mut();
@@ -142,8 +166,16 @@ pub(super) fn follow(s: &App, window: WindowId, pane: u64, scroller: El) -> El {
         return scroller;
     };
     let at = pick.sight.pane.clone();
-    scroller
-        .scroll_margin(MARGIN)
+    let wheel = at.clone();
+    sight::scroller(scroller)
+        .on_wheel(move |_: &mut App, event, _| {
+            // A wheel turn at the end of the page still means the person is
+            // scrolling, even if the offset callback has no change to report.
+            if event.dy != 0. {
+                wheel.by_hand.set(true);
+            }
+            false
+        })
         .on_scroll_offset(move |position| {
             at.offset.set(position.offset[1]);
             at.height.set(position.viewport[1]);
@@ -210,7 +242,7 @@ pub(super) fn poll(s: &App, window: WindowId, panes: &[u64], tx: &mut Tx) {
         }
         let fits = height + 2. * MARGIN <= room;
         let target = due.main.as_ref().filter(|_| !fits).unwrap_or(&due.whole);
-        tx.scroll_into_view_in(format!("computers-{pane}"), target.clone());
+        sight::show(tx, format!("computers-{pane}"), target.clone());
         *waiting = None;
     }
 }

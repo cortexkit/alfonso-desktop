@@ -15,7 +15,7 @@ fn a_switch_and_a_missing_persona_list_are_said_in_plain_words() {
     );
     assert_eq!(
         persona_failure("Owner"),
-        "Agent Coordination couldn’t list the flows Owner’s persona gives it."
+        "Agent Coordination couldn’t list the automations Owner’s persona gives it."
     );
 }
 

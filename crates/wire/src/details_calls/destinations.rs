@@ -84,6 +84,7 @@ pub(super) fn target(op: Op, purpose: Purpose) -> Target {
             | CoreAgentSwitchStatusWatch
             | CoreAgentSwitchTargets
             | CoreRunnerHeadSetModel
+            | CoreRunnerHeadModelChangeCosts
             | RoutingHeadChoices
             | CoreAgentPersonaChoices
             | CoreAgentSetPurpose

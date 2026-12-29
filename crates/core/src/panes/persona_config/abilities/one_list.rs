@@ -124,7 +124,7 @@ fn choose(section: &Section) -> String {
 }
 
 /// What is chosen in all `sections`: how many of one list whose things have a
-/// name, and otherwise, or when it is one alone, by its own label.
+/// name, or which one, when it is one alone; and otherwise by their labels.
 fn chosen(sections: &[Section], picks: &Selections) -> Option<String> {
     let labels = picked_labels(sections, picks);
     match (sections, labels.as_slice()) {
@@ -133,8 +133,48 @@ fn chosen(sections: &[Section], picks: &Selections) -> Option<String> {
             let noun = section.item_noun.as_deref()?;
             Some(format!("{} {}", labels.len(), several(noun)))
         }
+        ([section], [_]) => Some(only(section, picks).unwrap_or_else(|| labels.join(", "))),
         _ => Some(labels.join(", ")),
     }
+}
+
+/// "Only the calendar “Work”": the one thing picked of `section`. None where
+/// its things have no name, where the person types one, and for a choice that
+/// stands for all of them, such as "All conversations".
+fn only(section: &Section, picks: &Selections) -> Option<String> {
+    let noun = section.item_noun.as_deref()?;
+    let [id] = picks.get(&section.key)?.as_slice() else {
+        return None;
+    };
+    if section.input.is_some() || section.exclusive.contains(id) {
+        return None;
+    }
+    let option = section.options.iter().find(|option| option.id == *id)?;
+    let name = own_name(section, &option.label);
+    Some(format!("Only the {noun} \u{201c}{name}\u{201d}"))
+}
+
+/// `label` as the thing itself is called. Browser and Computer Use numbers
+/// things of one name in its list, two calendars "Work" as "Work · 1" and
+/// "Work · 2". The number tells them apart in the open list and says nothing
+/// to somebody who sees one of them alone.
+fn own_name<'a>(section: &Section, label: &'a str) -> &'a str {
+    let numbered = |label: &'a str| {
+        let (name, number) = label.rsplit_once(" \u{b7} ")?;
+        let number = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+        number.then_some(name)
+    };
+    let Some(name) = numbered(label) else {
+        return label;
+    };
+    let twins = section.options.iter().filter(|other| {
+        other
+            .label
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(" \u{b7} "))
+            .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    if twins.count() > 1 { name } else { label }
 }
 
 /// The plural of an English noun as Browser and Computer Use names a list's
@@ -201,7 +241,10 @@ mod tests {
         };
         let named = [section(3, Some("inbox"), None)];
         assert_eq!(chosen(&named, &picks(&[])), None);
-        assert_eq!(chosen(&named, &picks(&["a"])).as_deref(), Some("First"));
+        assert_eq!(
+            chosen(&named, &picks(&["a"])).as_deref(),
+            Some("Only the inbox \u{201c}First\u{201d}")
+        );
         assert_eq!(
             chosen(&named, &picks(&["a", "b"])).as_deref(),
             Some("2 inboxes")
@@ -210,6 +253,34 @@ mod tests {
             chosen(&[section(3, None, None)], &picks(&["a", "b"])).as_deref(),
             Some("First, Second")
         );
+    }
+
+    #[test]
+    fn one_thing_alone_is_said_by_its_own_name_without_the_number_of_its_twin() {
+        let said = |section: &Section, id: &str| {
+            let picks = Selections::from([("things".to_owned(), vec![id.to_owned()])]);
+            chosen(std::slice::from_ref(section), &picks).unwrap()
+        };
+        let mut calendars = section(2, Some("calendar"), None);
+        for (at, label) in ["Work \u{b7} 1", "Work \u{b7} 2"].into_iter().enumerate() {
+            calendars.options[at].label = label.into();
+        }
+        assert_eq!(
+            said(&calendars, "a"),
+            "Only the calendar \u{201c}Work\u{201d}"
+        );
+        // A number that no second one stands beside belongs to the name.
+        calendars.options[1].label = "Home".into();
+        assert_eq!(
+            said(&calendars, "a"),
+            "Only the calendar \u{201c}Work \u{b7} 1\u{201d}"
+        );
+        // A choice that stands for all of them is no single thing.
+        calendars.options[0].label = "All calendars".into();
+        calendars.exclusive = vec!["a".into()];
+        assert_eq!(said(&calendars, "a"), "All calendars");
+        let typed = section(1, Some("address"), Some("email"));
+        assert_eq!(said(&typed, "ada@example.com"), "ada@example.com");
     }
 
     #[test]

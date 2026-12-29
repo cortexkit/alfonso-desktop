@@ -15,15 +15,10 @@
 //! person as `person_id`. While any sign-in has no person yet, the workspace
 //! is one row without `personId`, and its reset names none, as before.
 //!
-//! Each attempt carries a request id. insula answers a repeat of the same id
-//! with the first attempt's outcome, or resumes an attempt still under way,
-//! so a repeat can never spend a second reset; a new id within 30 minutes of
-//! a reservation on the same account is refused. The id stays open until an
-//! outcome settles it: a lost reply, a request that may not have left, and
-//! insula saying OpenAI is not answering all keep it, and the next hold
-//! sends the same id again. Open ids are written to Alfonso's configuration
-//! folder before the request leaves, so a repeat after a restart sends the
-//! same id. Without a configuration folder, open ids are kept in memory only.
+//! An unanswered request keeps its id and the first submission time on
+//! disk. A later hold can reuse the id only before 24 hours have elapsed.
+//! After that, or when the time is unknown, the hold only reads the limits.
+//! A successful read retires the old id; only another hold can spend a reset.
 //! The app never sends again by itself. A repeat answered with a reset that
 //! insula decided well before the press (its `redeemed_at`) says an earlier
 //! reset finished and nothing was spent now.
@@ -38,19 +33,19 @@
 
 use crate::clock::Zone;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{BuildHasher as _, Hasher as _},
-    path::PathBuf,
     time::Duration,
 };
 
 use serde_json::Value;
 use subc_client_rs::{CallError, SubcConsumer};
 
+use super::quota::{self, explanation};
 use super::{Op, call_options, request};
 
 mod journal;
-pub use journal::{ResetFiles, ResetRequest, reads as reads_journal};
+pub use journal::{PreparedReset, ResetFiles, ResetRequest, reads as reads_journal};
 
 /// How long the person holds the control before the reset is asked for.
 pub const HOLD: Duration = crate::hold::DURATION;
@@ -86,8 +81,7 @@ pub fn allowance_key(provider: &str, account: &str, person: Option<&str>) -> Str
 
 impl Target {
     /// Its key among the attempts and the open ids. A Codex account's key
-    /// is the one earlier builds wrote, so an id they kept open is still
-    /// sent again.
+    /// is the one earlier builds wrote, so their ids can still be found.
     pub fn key(&self) -> String {
         let allowance = allowance_key(&self.provider, &self.account, self.person.as_deref());
         match &self.kind {
@@ -209,41 +203,17 @@ pub enum Attempt {
     Ended { text: String, tone: Tone },
 }
 
-/// The attempts this app has made, and the ids still open.
+/// The attempts this app has made while it runs, shared across its windows.
 #[derive(Default)]
 pub struct SavedResets {
-    /// Each account's open request id, by [`key`]; read from the file on
-    /// first use.
-    open: Option<HashMap<String, String>>,
-    /// Each account's latest attempt, by [`key`], while the app runs.
+    /// Reads prompted by expired ids don't send a reset, but still reserve
+    /// the allowance until their answer is handled.
+    refreshing: HashSet<String>,
+    /// Each account's latest attempt, by [`Target::key`], while the app runs.
     pub attempts: HashMap<String, Attempt>,
 }
 
 impl SavedResets {
-    /// Whether an attempt on `key` is under way.
-    pub fn resetting(&self, key: &str) -> bool {
-        self.attempts.get(key) == Some(&Attempt::Resetting)
-    }
-
-    /// The request id to send for `key`: the one kept open from an earlier
-    /// attempt, in this run or one before (read from `file` on first use),
-    /// or a new one, written to `file` first. When that write fails nothing
-    /// may be sent: the attempt ends saying so, and there is no id.
-    pub fn id_to_send(&mut self, key: &str, file: Option<&PathBuf>) -> Option<String> {
-        let open = self.open.get_or_insert_with(|| read_open(file));
-        if let Some(id) = open.get(key) {
-            return Some(id.clone());
-        }
-        let id = new_id();
-        open.insert(key.to_string(), id.clone());
-        if let Err(error) = write_open(file, open) {
-            open.remove(key);
-            self.could_not_save(key, &error);
-            return None;
-        }
-        Some(id)
-    }
-
     /// Whether an attempt that holds `target` back is under way
     /// ([`Target::held_by`]). insula refuses a second reset on an allowance
     /// within 30 minutes, so while one kind is resetting another isn't asked
@@ -252,11 +222,55 @@ impl SavedResets {
         self.attempts
             .iter()
             .any(|(key, attempt)| attempt == &Attempt::Resetting && target.held_by(key))
+            || self.refreshing.iter().any(|key| target.held_by(key))
     }
 
     /// Records the attempt on `key` as under way.
     pub fn start(&mut self, key: String) {
         self.attempts.insert(key, Attempt::Resetting);
+    }
+
+    pub fn start_refresh(&mut self, key: String) {
+        self.refreshing.insert(key.clone());
+        self.record_settled(
+            key,
+            settled(
+                "The earlier reset couldn’t be confirmed. Checking the current limits. No new reset was sent.",
+                Tone::Warning,
+            ),
+        );
+    }
+
+    /// A fresh reply must itself supply this account or seat's limits. Held
+    /// readings can survive a partial reply and must not unlock a new reset.
+    pub fn finish_refresh(
+        &mut self,
+        files: &ResetFiles,
+        target: &Target,
+        expired: ResetRequest,
+        event: Option<&quota::Event>,
+    ) -> bool {
+        let key = target.key();
+        if !self.refreshing.remove(&key) {
+            return false;
+        }
+        let current = matches!(event, Some(quota::Event::Read(reply))
+            if reply.confirms_reset_balance(target, expired.earliest_read_ms()));
+        if current && files.retire(&key, expired) {
+            self.record_settled(
+                key,
+                settled(
+                    "The current limits are shown. Hold again only if you want to use a new reset.",
+                    Tone::Nothing,
+                ),
+            );
+        } else {
+            self.fail(
+                key,
+                "Couldn’t confirm the current limits. Try again to refresh them. No new reset was sent.".into(),
+            );
+        }
+        current
     }
 
     /// Ends the attempt on `key`, as failed, with `text`.
@@ -278,22 +292,8 @@ impl SavedResets {
         );
     }
 
-    /// Applies how the attempt with `id` on `key` settled: unless it may have
-    /// happened, its id stops being open, in `file` too; the attempt ends
-    /// with its words.
-    pub fn settle(&mut self, key: String, id: &str, settled: Settled, file: Option<&PathBuf>) {
-        log_line!("saved resets: {key}: {}", settled.text);
-        let open = self.open.get_or_insert_with(HashMap::new);
-        if !settled.keep_id && open.get(&key).map(String::as_str) == Some(id) {
-            open.remove(&key);
-            if let Err(error) = write_open(file, open) {
-                log_line!("saved resets: could not forget the settled request id: {error}");
-            }
-        }
-        self.record_settled(key, settled);
-    }
-
-    fn record_settled(&mut self, key: String, settled: Settled) {
+    /// Records the words of an outcome without changing the journal.
+    pub fn record_settled(&mut self, key: String, settled: Settled) {
         self.attempts.insert(
             key,
             Attempt::Ended {
@@ -302,26 +302,6 @@ impl SavedResets {
             },
         );
     }
-
-    /// The id kept open for `key`, if any.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn open_id(&self, key: &str) -> Option<String> {
-        self.open.as_ref().and_then(|open| open.get(key).cloned())
-    }
-}
-
-/// The open ids in `file`; none when it is missing or unreadable.
-fn read_open(file: Option<&PathBuf>) -> HashMap<String, String> {
-    file.and_then(|file| std::fs::read(file).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-/// Writes `open` to `file`, when there is one.
-fn write_open(file: Option<&PathBuf>, open: &HashMap<String, String>) -> Result<(), String> {
-    let Some(file) = file else { return Ok(()) };
-    let bytes = serde_json::to_vec_pretty(open).map_err(|error| error.to_string())?;
-    std::fs::write(file, bytes).map_err(|error| error.to_string())
 }
 
 /// A new request id: `desk-` and 32 hex digits, within insula's 8 to 128
@@ -384,7 +364,8 @@ fn settled(text: impl Into<String>, tone: Tone) -> Settled {
 
 /// The words for a lost or unreadable reply, after which the reset may have
 /// gone through.
-const LOST: &str = "The reply was lost, so the reset may have gone through. Hold again to find out: a repeat can\u{2019}t use a second reset.";
+const LOST: &str =
+    "The reply was lost, so the reset may have gone through. Hold again to check what happened.";
 
 /// The words for insula refusing a reset that names no person, because the
 /// workspace the app showed as one row is now served one row per person.
@@ -460,7 +441,15 @@ pub fn outcome(
                     Tone::Nothing,
                 ),
                 "nothing_to_reset" => settled(
-                    "Nothing to reset: no limit was reached, so no saved reset was used.",
+                    reply
+                        .as_ref()
+                        .and_then(|row| {
+                            explanation::reset(row, &["no_reset_left"], pressed_ms, zone)
+                        })
+                        .unwrap_or_else(|| {
+                            "Nothing to reset: no limit was reached, so no saved reset was used."
+                                .into()
+                        }),
                     Tone::Nothing,
                 ),
                 other => {
@@ -479,8 +468,8 @@ pub fn outcome(
         Err(error) if super::maybe_sent(&error) => {
             return lost(error);
         }
-        // Every other failure happens before the request leaves. The id
-        // stays open all the same: sending it again is always safe.
+        // Every other failure happens before the request leaves. Keep the
+        // same id for a later press, subject to the usual time limit.
         Err(error) => {
             crate::log_line!("insula {}: {error}", Op::InsulaUseSavedReset.name());
             return Settled {
@@ -510,6 +499,8 @@ pub fn outcome(
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
             .map(|at| at.timestamp_millis())
     };
+    let explain =
+        |codes: &[&str]| explanation::reset(refusal.detail.as_ref()?, codes, pressed_ms, zone);
     match refusal.code.as_str() {
         // Anthropic's own cooldown, which it names, comes before insula's
         // 30 minutes.
@@ -538,13 +529,32 @@ pub fn outcome(
                 Tone::Failed,
             )
         }
-        "provider_refused" if let Some(excerpt) = detail("excerpt") => settled(
-            format!("{company} refused the reset: \u{201c}{excerpt}\u{201d}"),
-            Tone::Failed,
-        ),
+        "provider_refused" if let Some(text) = explain(&["reset_refused", "reset_not_on_plan"]) => {
+            settled(text, Tone::Failed)
+        }
+        "invalid_request" if let Some(text) = explain(&["kind_needed"]) => {
+            settled(text, Tone::Failed)
+        }
+        // Older replies have only the provider's excerpt, sometimes raw
+        // JSON. When causes are present, quote only values.said, if supplied.
+        "provider_refused"
+            if let Some(excerpt) = detail("excerpt").filter(|text| {
+                refusal
+                    .detail
+                    .as_ref()
+                    .is_none_or(|d| d.get("causes").is_none())
+                    && !text.trim().is_empty()
+                    && !text.trim_start().starts_with(['{', '['])
+            }) =>
+        {
+            settled(
+                format!("{company} refused the reset: \u{201c}{excerpt}\u{201d}"),
+                Tone::Failed,
+            )
+        }
         "provider_unavailable" => Settled {
             text: format!(
-                "{company} isn\u{2019}t answering right now. Hold again to retry: a repeat can\u{2019}t use a second reset."
+                "No clear answer came from {company}. Hold again to check what happened."
             ),
             tone: Tone::Failed,
             keep_id: true,
@@ -589,10 +599,10 @@ pub fn outcome(
 }
 
 /// Asks insula to use one of the saved resets `target` names with request
-/// `id`, and says how it settled. The press is this send: a lost reply
-/// keeps the id open and the next hold sends it again, as a new press.
-pub async fn send(consumer: &SubcConsumer, target: &Target, id: &str) -> Settled {
-    send_using(target, id, |op, params| async move {
+/// `id`, and says how it settled. A lost reply keeps the id open; deciding
+/// whether it may be sent again belongs to the journal.
+pub async fn send(consumer: &SubcConsumer, target: &Target, id: &str, pressed_ms: i64) -> Settled {
+    send_using(target, id, pressed_ms, |op, params| async move {
         let (route, identity, body) = request(op, &params);
         super::call(consumer, route, identity, body, call_options()).await
     })
@@ -603,9 +613,9 @@ pub async fn send(consumer: &SubcConsumer, target: &Target, id: &str) -> Settled
 pub async fn send_using(
     target: &Target,
     id: &str,
+    pressed_ms: i64,
     call: impl AsyncFnOnce(Op, Value) -> Result<Vec<u8>, CallError>,
 ) -> Settled {
-    let pressed_ms = chrono::Utc::now().timestamp_millis();
     outcome(
         target,
         call(Op::InsulaUseSavedReset, params(target, id)).await,
@@ -732,7 +742,7 @@ mod tests {
         };
         assert!(targets(CLAUDE, "synthetic-claude-account", None, &unstated).is_empty());
         // Each kind keeps its own attempt and id; Codex keeps the key earlier
-        // builds wrote, so an id they left open is sent again.
+        // builds wrote so that unanswered ids can still be found.
         assert_eq!(codex().key(), "codex/synthetic-codex-id");
         assert_eq!(
             claude_session().key(),
@@ -827,6 +837,64 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_reset_balance_is_not_a_limit_that_was_never_reached() {
+        let mut reply = vector(fixture_bytes!("quota-wire-v7/nothing-to-reset.json"));
+        let read = |v: &Value| {
+            outcome(
+                &claude_session(),
+                Ok(serde_json::to_vec(v).unwrap()),
+                PRESSED,
+                Zone::Utc,
+            )
+        };
+        let empty = read(&reply);
+        assert_eq!(empty.text, "This Claude account has no saved reset left.");
+        assert!(!empty.keep_id);
+        reply["result"].as_object_mut().unwrap().remove("causes");
+        let no_limit = read(&reply);
+        assert!(no_limit.text.contains("no limit was reached"));
+        assert_eq!(empty.tone, no_limit.tone);
+    }
+
+    #[test]
+    fn a_refusal_quotes_the_provider_sentence_and_never_the_json_excerpt() {
+        let read = |v: &Value| refused_for(&claude_session(), &serde_json::to_vec(v).unwrap());
+        let mut refused = vector(fixture_bytes!("quota-wire-v7/error-reset_refused.json"));
+        let why = read(&refused);
+        assert_eq!(
+            why.text,
+            "Anthropic refused to use the reset.\n“Saved resets are paused for this account.”"
+        );
+        assert!(!why.keep_id);
+        refused["detail"]["causes"][0]["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("said");
+        assert_eq!(read(&refused).text, "Anthropic refused to use the reset.");
+        refused["detail"].as_object_mut().unwrap().remove("causes");
+        assert_eq!(read(&refused).text, "Anthropic refused the reset.");
+        let plan = read(&vector(fixture_bytes!(
+            "quota-wire-v7/error-reset_not_on_plan.json"
+        )));
+        assert_eq!(
+            plan.text,
+            "Anthropic doesn’t allow a saved reset with this account’s plan. Nothing was used."
+        );
+        assert!(!plan.keep_id);
+        let unknown = read(&vector(fixture_bytes!(
+            "quota-wire-v7/error-reset_answer_missing.json"
+        )));
+        assert!(
+            unknown.keep_id
+                && unknown
+                    .text
+                    .starts_with("No clear answer came from Anthropic. "),
+            "{}",
+            unknown.text
+        );
+    }
+
+    #[test]
     fn a_new_id_fits_insulas_rule() {
         let (one, two) = (new_id(), new_id());
         assert_ne!(one, two);
@@ -835,6 +903,55 @@ mod tests {
             one.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
             "{one}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_requires_a_complete_healthy_reading_and_an_explicit_balance() {
+        use serde_json::json;
+
+        let mut healthy = vector(fixture_bytes!("quota-wire-v2/usage-get-row-before.json"));
+        healthy["savedResets"]["availableCount"] = json!(0);
+        let confirms = async |complete: Value, rows: Vec<Value>, earliest_ms| {
+            let event = quota::read_once_using(async |_, _| {
+                Ok(
+                    serde_json::to_vec(&json!({"completeProviders": complete, "result": rows}))
+                        .unwrap(),
+                )
+            })
+            .await;
+            matches!(event, quota::Event::Read(reply) if reply.confirms_reset_balance(&codex(), earliest_ms))
+        };
+        let complete = json!(["codex"]);
+        let fetched_ms = 1_784_030_400_000;
+        assert!(confirms(complete.clone(), vec![healthy.clone()], Some(fetched_ms)).await);
+        assert!(
+            !confirms(
+                complete.clone(),
+                vec![healthy.clone()],
+                Some(fetched_ms + 1)
+            )
+            .await
+        );
+        assert!(!confirms(json!(["claude"]), vec![healthy.clone()], None).await);
+        for (field, value) in [
+            ("fetchedAt", json!("not a date")),
+            ("savedResets", json!({"credits": []})),
+            ("stale", json!({"since": "2026-07-14T12:00:00Z"})),
+            ("error", json!("could not fetch")),
+            ("errorClass", json!("unknown")),
+            ("account", json!("another-account")),
+            ("personId", json!("a-seat-of-the-account")),
+        ] {
+            let mut changed = healthy.clone();
+            changed[field] = value;
+            assert!(
+                !confirms(complete.clone(), vec![changed], None).await,
+                "accepted {field}"
+            );
+        }
+        let mut malformed_duplicate = healthy.clone();
+        malformed_duplicate["fetchedAt"] = json!(42);
+        assert!(!confirms(complete, vec![healthy, malformed_duplicate], None).await);
     }
 
     #[test]
@@ -950,45 +1067,6 @@ mod tests {
             crate::clock::Zone::Local,
         );
         assert!(bare.keep_id && bare.tone == Tone::Failed, "{}", bare.text);
-    }
-
-    #[test]
-    fn a_settled_attempt_closes_its_id_and_one_that_may_have_happened_keeps_it() {
-        let mut resets = SavedResets::default();
-        let account = codex().key();
-        let id = resets.id_to_send(&account, None).expect("an id");
-        assert_eq!(
-            resets.id_to_send(&account, None),
-            Some(id.clone()),
-            "a second attempt took a new id"
-        );
-        resets.start(account.clone());
-        assert!(resets.resetting(&account));
-        resets.settle(account.clone(), &id, lost("the connection dropped"), None);
-        assert_eq!(
-            resets.open_id(&account),
-            Some(id.clone()),
-            "a lost reply closed its id"
-        );
-        let reset = outcome(
-            &codex(),
-            Ok(fixture_bytes!("quota-wire-v2/success-reset.json").to_vec()),
-            PRESSED,
-            crate::clock::Zone::Local,
-        );
-        resets.settle(account.clone(), &id, reset, None);
-        assert_eq!(
-            resets.open_id(&account),
-            None,
-            "a reset that went through kept its id open"
-        );
-        assert!(matches!(
-            resets.attempts.get(&account),
-            Some(Attempt::Ended {
-                tone: Tone::Done,
-                ..
-            })
-        ));
     }
 
     #[test]

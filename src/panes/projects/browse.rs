@@ -36,8 +36,12 @@ const AGAIN: &str = "projects-browse-again";
 /// What a browser chooses a folder for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Field {
+    Locate(u64),
     /// The form numbered `form`'s workspace folder, or its project's.
-    Form { form: u64, workspace: bool },
+    Form {
+        form: u64,
+        workspace: bool,
+    },
     /// Another folder for the workspace `workspace`, which the computer
     /// listed with the folder `from` (`None` for none) when its Change…
     /// was pressed.
@@ -89,11 +93,20 @@ impl Host for InProjects {
     }
 }
 
+/// Whether `dialog` is the browser numbered `number`.
+fn numbered(dialog: &Dialog, number: u64) -> bool {
+    matches!(dialog, Dialog::ProjectFolder(opened) if opened.number == number)
+}
+
 fn opened(s: &App, which: WindowId) -> Option<&Opened> {
     match &*s.windows.get(which).dialog {
         Some(Dialog::ProjectFolder(opened)) => Some(opened),
         _ => None,
     }
+}
+
+pub(super) fn choosing_move(s: &App, which: WindowId, number: u64) -> bool {
+    opened(s, which).is_some_and(|b| b.field == Field::Locate(number))
 }
 
 fn opened_mut(s: &mut App, which: WindowId) -> Option<&mut Opened> {
@@ -140,6 +153,7 @@ fn stands(s: &App, which: WindowId, opened: &Opened) -> bool {
         return false;
     }
     match &opened.field {
+        Field::Locate(number) => locate::waiting(s, which, opened.pane, *number),
         Field::Form { form, .. } => {
             s.panes
                 .projects
@@ -241,6 +255,29 @@ pub(super) fn open_for_form(s: &mut App, pane: u64, workspace: bool, tx: &mut Tx
     open(s, opening, tx);
 }
 
+pub(super) fn open_for_move(
+    s: &mut App,
+    pane: u64,
+    number: u64,
+    picked: Picked,
+    project: &str,
+    focus: String,
+    tx: &mut Tx,
+) {
+    open(
+        s,
+        Opening {
+            pane,
+            field: Field::Locate(number),
+            picked,
+            purpose: format!("Choose the new location of {project}."),
+            no_folder: false,
+            return_focus: focus,
+        },
+        tx,
+    );
+}
+
 /// "Choose a folder…" in the menu of a paired computer's folder row on a
 /// workspace's page: the browser opens on that computer, for the
 /// workspace whose folder there is `from` now.
@@ -287,7 +324,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if s.windows.id(tx.window_key()) == Some(which) {
                 match field {
                     Field::Form { .. } => crate::ui::focus_when_shown(tx, focus),
-                    Field::Row { .. } => crate::ui::focus_when_shown(tx, SEARCH),
+                    Field::Row { .. } | Field::Locate(_) => crate::ui::focus_when_shown(tx, SEARCH),
                 }
             }
             changed = true;
@@ -309,18 +346,21 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// `number`: it lands only on that browser, for the read on its way, while
 /// what it was opened on still stands.
 pub(super) fn browsed(s: &mut App, number: u64, request: u64, answer: Browsed, tx: &mut Tx) {
-    let Some(which) = s
-        .windows
-        .ids()
-        .into_iter()
-        .find(|&which| opened(s, which).is_some_and(|opened| opened.number == number))
-    else {
+    let Some(which) = s.windows.ids().into_iter().find(|&which| {
+        s.dialog_in(which, |dialog| numbered(dialog, number))
+            .is_some()
+    }) else {
         return;
     };
-    if !opened(s, which).is_some_and(|opened| stands(s, which, opened)) {
+    // Another dialog can stand over the browser, which then keeps the
+    // keyboard.
+    let on_top = opened(s, which).is_some();
+    let is = |dialog: &Dialog| numbered(dialog, number);
+    if !matches!(s.dialog_in(which, is), Some(Dialog::ProjectFolder(opened)) if stands(s, which, opened))
+    {
         return;
     }
-    let Some(opened) = opened_mut(s, which) else {
+    let Some(Dialog::ProjectFolder(opened)) = s.dialog_in_mut(which, is) else {
         return;
     };
     let moved = match answer {
@@ -330,7 +370,7 @@ pub(super) fn browsed(s: &mut App, number: u64, request: u64, answer: Browsed, t
         }
         Browsed::Page(result) => opened.browser.finish_page(request, result) == Some(true),
     };
-    if moved && s.windows.id(tx.window_key()) == Some(which) {
+    if moved && on_top && s.windows.id(tx.window_key()) == Some(which) {
         shared::show_highlight::<InProjects>(s, which, tx);
     }
 }
@@ -360,6 +400,10 @@ fn choose(s: &mut App, tx: &mut Tx) {
     let focus = opened.return_focus.clone();
     let catalog = opened.to.catalog.clone();
     match field {
+        Field::Locate(number) => {
+            s.close_dialog(which);
+            locate::picked(s, which, pane, number, Ok(Some(path)), tx);
+        }
         Field::Form { workspace, .. } => {
             let Some(form) = s.panes.projects.form.as_mut() else {
                 return;

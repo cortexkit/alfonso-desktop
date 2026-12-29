@@ -453,7 +453,6 @@ fn each_action_names_the_key_it_must_not_share() {
         OpenMove,
         ConfirmMove,
         Stop,
-        TryAgain,
         OpenArchive,
         ConfirmArchive,
         Cancel,
@@ -659,13 +658,11 @@ fn a_lost_stop_sent_again_under_its_own_key_owns_a_new_sending_and_its_verdict_r
     );
     let again = in_flight.lock(key.clone(), "stop-1", Stop).unwrap();
     assert!(again.sending() > lost, "a new sending of the same stop");
-    // The same stop isn't sent twice at once, as Stop or as Try again.
-    for action in [Stop, TryAgain] {
-        assert_eq!(
-            in_flight.lock(key.clone(), "stop-1", action).unwrap_err(),
-            Conflict::OwnProgress
-        );
-    }
+    // The same stop isn't sent twice at once.
+    assert_eq!(
+        in_flight.lock(key.clone(), "stop-1", Stop).unwrap_err(),
+        Conflict::OwnProgress
+    );
     // A read asked before the second sending settles nothing.
     assert!(!in_flight.settles(&key, "stop-1", lost));
     in_flight.reconciled(&key, "stop-1", lost);
@@ -676,16 +673,16 @@ fn a_lost_stop_sent_again_under_its_own_key_owns_a_new_sending_and_its_verdict_r
 }
 
 #[test]
-fn a_stop_tried_again_or_a_cancel_sent_again_settles_by_its_own_last_sending() {
+fn a_stop_or_a_cancel_sent_again_settles_by_its_own_last_sending() {
     let mut in_flight = InFlight::default();
     let key = agent_key("alba");
-    // Stop lost, then Try again under the same key: lost too, then unsent.
+    // Stop lost, then sent again under the same key: lost too, then unsent.
     let stop = in_flight.lock(key.clone(), "stop-1", Stop).unwrap();
     in_flight.settle(stop, LockResult::Uncertain);
-    let retry = in_flight.lock(key.clone(), "stop-1", TryAgain).unwrap();
+    let retry = in_flight.lock(key.clone(), "stop-1", Stop).unwrap();
     let tried = retry.sending();
     in_flight.settle(retry, LockResult::Uncertain);
-    let unsent = in_flight.lock(key.clone(), "stop-1", TryAgain).unwrap();
+    let unsent = in_flight.lock(key.clone(), "stop-1", Stop).unwrap();
     in_flight.settle(unsent, LockResult::Unsent);
     assert_eq!(
         in_flight.conflict(&key, Some("stop-1")),
@@ -713,11 +710,7 @@ fn a_stop_tried_again_or_a_cancel_sent_again_settles_by_its_own_last_sending() {
 fn a_stop_or_a_cancel_of_a_lost_start_still_follows_it_without_finishing_it() {
     let mut in_flight = InFlight::default();
     let key = agent_key("alba");
-    for (parent, child) in [
-        (ConfirmMove, Stop),
-        (ConfirmMove, TryAgain),
-        (ConfirmArchive, Cancel),
-    ] {
+    for (parent, child) in [(ConfirmMove, Stop), (ConfirmArchive, Cancel)] {
         let started = in_flight.lock(key.clone(), "start-1", parent).unwrap();
         in_flight.settle(started, LockResult::Uncertain);
         let sending = in_flight.sending(&key, "start-1").unwrap();

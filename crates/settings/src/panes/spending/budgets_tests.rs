@@ -48,6 +48,13 @@ fn sample(name: &str) -> Status {
     edited(name, |_| {})
 }
 
+/// What the page says is set differently on `machine`, whose settings aren't
+/// known to hold a time zone of their own.
+fn quiet_words(machine: &Machine) -> Vec<String> {
+    let said = machine.set_differently(false);
+    said.into_iter().map(|(words, _)| words).collect()
+}
+
 fn computer(id: &str, this: bool, written_at_ms: Value) -> Value {
     json!({
         "computer": id, "this": this, "written_at_ms": written_at_ms,
@@ -462,10 +469,7 @@ fn a_computer_says_what_is_set_differently_there_and_warns_only_about_limits() {
         });
         let budget = Case::new(status).budget();
         let machine = &budget.computers.rows[at];
-        (
-            machine.limits_differ_words(),
-            machine.set_differently_words(),
-        )
+        (machine.limits_differ_words(), quiet_words(machine))
     };
     let warning = Some("Limits differ on Test VM.".to_owned());
     let at_limit = json!({"what": "at_limit", "here": "card", "there": "refuse"});
@@ -565,9 +569,140 @@ fn published_differences_read_as_the_sentences_under_the_computers() {
             panic!("{name}: {:?}", budget.computers.rows)
         };
         assert_eq!(other.limits_differ_words().as_deref(), warning, "{name}");
-        assert_eq!(other.set_differently_words(), quiet, "{name}");
+        assert_eq!(quiet_words(other), quiet, "{name}");
         assert_eq!(this.limits_differ_words(), None, "{name}");
-        assert!(this.set_differently_words().is_empty(), "{name}");
+        assert!(quiet_words(this).is_empty(), "{name}");
+    }
+}
+
+/// The Spending Tracker's recordings of a computer whose record can't be
+/// read, of one whose earlier record could, and of one that only sleeps.
+#[test]
+fn a_computer_whose_spending_cant_be_read_is_told_from_one_with_an_old_report() {
+    use super::media::test_data::published;
+    let read = |name: &str, change: &dyn Fn(&mut Value)| {
+        let pack = (
+            "budget-fleet-v1.6-pretag",
+            "3783918671aff3f7907c253ed6b265bff63aee50156b7d3ac06147b6b46605d2",
+        );
+        let bytes = published(pack, &format!("status-{name}.reply.json"));
+        let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+        change(&mut reply["result"]);
+        let (status, issues) = wire::status_reply(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert!(issues.is_empty(), "{name}: {issues:?}");
+        Case::new(status)
+    };
+    const UNREAD: &str = "Its spending can\u{2019}t be read. Update CortexKit on both computers.";
+    let said = |machine: &Machine| machine.report_words(NOW, Zone::Utc);
+
+    let shown = read("unreadable-computer", &|_| {}).shown();
+    let without = "Without 1 computer whose spending can\u{2019}t be read.";
+    assert_eq!(shown.overall[0].without.as_deref(), Some(without));
+    assert!(shown.alfonsos.iter().all(|row| row.without.is_none()));
+    let budget = shown.budget.unwrap();
+    assert_eq!(names(&budget), ["This computer", "Another computer"]);
+    let [this, other] = budget.computers.rows.as_slice() else {
+        panic!("{:?}", budget.computers.rows)
+    };
+    assert_eq!((said(this), said(other).as_deref()), (None, Some(UNREAD)));
+    assert_eq!(
+        (&other.day, &other.month),
+        (&Amount::Missing, &Amount::Missing)
+    );
+    assert_eq!((other.notes(), other.excluded_words()), (vec![], None));
+    assert!(budget.gaps.is_empty(), "{:?}", budget.gaps);
+
+    // It goes by the name that Connected Devices has for it.
+    let status = read("unreadable-computer", &|_| {}).status;
+    let known = [(LOCAL, "Studio Desk"), (REMOTE, "Workshop Desk")];
+    let called = crate::computer_labels::Names::new(
+        Some(LOCAL),
+        known.map(|(id, name)| crate::computer_labels::Known {
+            id,
+            name: Some(name),
+            live: true,
+        }),
+    );
+    let ids = known.map(|(id, _)| (id.to_owned(), id.to_owned()));
+    let called = crate::computer_labels::Machines::new(
+        &called,
+        ids.iter().map(|(a, b)| (a.as_str(), b.as_str())),
+    );
+    let found = computers::computers(&status, &called, (false, false), &mut Vec::new());
+    assert_eq!(found.rows[1].name, "Workshop Desk");
+    assert!(found.rows[1].unread);
+
+    // Two of them, and one line for both.
+    let two = read("unreadable-computer", &|result| {
+        let mut third = result["computers"][1].clone();
+        third["computer"] = json!("00000000000000000000000000000003");
+        result["computers"].as_array_mut().unwrap().push(third);
+    });
+    assert_eq!(
+        two.shown().overall[0].without.as_deref(),
+        Some("Without 2 computers whose spending can\u{2019}t be read.")
+    );
+
+    // An old report keeps its words, and what it last said still counts.
+    let old = |name: &str, change: &dyn Fn(&mut Value)| {
+        let shown = read(name, change).shown();
+        assert_eq!(shown.overall[0].without, None, "{name}");
+        let budget = shown.budget.unwrap();
+        assert!(budget.gaps.is_empty(), "{name}: {:?}", budget.gaps);
+        let others = budget.computers.rows[1..].to_vec();
+        for other in &others {
+            assert_eq!(other.stale, Some(true), "{name}");
+            let words = said(other).unwrap();
+            assert!(
+                words.starts_with("Out of date \u{b7} Last report "),
+                "{words}"
+            );
+        }
+        others
+    };
+    let kept = old("unreadable-after-a-readable-record", &|_| {});
+    assert_eq!(counted(&kept[0].month), Some(3 * DOLLAR));
+    let slept = old("sleeping-computer", &|_| {});
+    assert_eq!(slept.len(), 2);
+    assert_eq!(counted(&slept[0].month), Some(3 * DOLLAR));
+    assert!(slept.iter().all(|other| other.month_only));
+
+    // Neither the mark nor the missing amounts alone make one: a zone says
+    // that its record was read, and a tracker from before zones names none.
+    old("unreadable-computer", &|result| {
+        result["computers"][1]["time_zone"] = json!("Europe/Madrid");
+    });
+    old("unreadable-computer", &|result| {
+        let here = result["computers"][0].as_object_mut().unwrap();
+        here.remove("time_zone");
+    });
+}
+
+#[test]
+fn a_recent_report_can_be_missing_from_either_or_both_totals() {
+    for (periods, expected) in [
+        (vec!["day"], "Not all computers are included today"),
+        (vec!["month"], "Not all computers are included this month"),
+        (vec!["day", "month"], "Not all computers are included"),
+        (vec![], "Across computers"),
+    ] {
+        let shown = Case::new(edited("in-period", |result| {
+            let other = &mut result["computers"][1];
+            other["stale"] = json!(false);
+            other["differs"] =
+                json!([{"what":"time_zone", "here":"Europe/Madrid", "there":"Etc/UTC"}]);
+            for period in periods {
+                let column = &mut result["overall"][period];
+                column["by_computer"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(REMOTE)
+                    .unwrap();
+                column["priced_nanos"] = json!(5 * DOLLAR);
+            }
+        }))
+        .shown();
+        assert_eq!(shown.overall[0].about.as_deref(), Some(expected));
     }
 }
 
@@ -619,10 +754,10 @@ fn a_report_from_an_unlisted_computer_is_never_a_row_and_is_flagged_by_the_total
 }
 
 /// In-period with the other computer's day report removed: the published
-/// $11 and its reached still show beside the gap notice, though the shown
-/// reports add up to $7 against a $12 limit.
+/// $11 still shows beside the gap notice. The $7 in the breakdown would
+/// give the bar a different colour, and a past refusal would turn it red.
 #[test]
-fn a_breakdown_that_does_not_add_up_never_replaces_the_total_or_its_reached() {
+fn a_breakdown_that_does_not_add_up_never_replaces_the_total() {
     let budget_case = Case::new(edited("in-period", |result| {
         let day = &mut result["overall"]["day"];
         day["by_computer"].as_object_mut().unwrap().remove(REMOTE);
@@ -631,9 +766,9 @@ fn a_breakdown_that_does_not_add_up_never_replaces_the_total_or_its_reached() {
     let shown = budget_case.shown();
     let overall = &shown.overall[0];
     assert_eq!(overall.day.words(), "$11.00 of $12.00");
-    assert!(overall.day.reached);
-    assert_eq!(overall.day.bar.unwrap().tone, Tone::Reached);
-    assert_eq!(overall.mark, Some(Mark::AtItsLimit));
+    assert!(!overall.day.reached);
+    assert_eq!(overall.day.bar.unwrap().tone, Tone::Near);
+    assert_eq!(overall.mark, None);
     let budget = shown.budget.unwrap();
     assert_eq!(budget.gaps, [Gap::Breakdown(Span::Day)]);
     let other = &budget.computers.rows[1];
@@ -1118,15 +1253,16 @@ fn the_rules_current_choices_come_from_the_settings_kept_as_written() {
 
 #[test]
 fn each_unreadable_part_is_one_gap_where_it_sits() {
-    // A malformed day total keeps the month and its reached, with one
+    // A malformed day total keeps the month and its full bar, with one
     // notice by the day's total and no breakdown notice for it.
     let mut case = Case::new(edited("in-period", |result| {
         result["overall"]["day"]["held_nanos"] = json!(false);
         result["overall"]["month"]["reached"] = json!(true);
+        result["overall"]["month"]["limit_nanos"] = json!(11 * DOLLAR);
     }));
     let shown = case.shown();
     assert_eq!(shown.overall[0].day.words(), "Amount unavailable");
-    assert_eq!(shown.overall[0].month.words(), "$11.00 of $30.00");
+    assert_eq!(shown.overall[0].month.words(), "$11.00 of $11.00");
     assert!(shown.overall[0].month.reached);
     assert_eq!(shown.budget.unwrap().gaps, [Gap::Total(Span::Day)]);
 

@@ -139,12 +139,14 @@ fn reads_and_changes_go_to_the_holder_the_hub_or_nowhere() {
         Op::CoreAgentSwitchStatusWatch,
         Op::CoreAgentSwitchTargets,
         Op::CoreRunnerHeadSetModel,
+        Op::CoreRunnerHeadModelChangeCosts,
         Op::RoutingHeadChoices,
         // The holder offers an Alfonso's purpose and persona changes, and
         // the personas it may take, to a paired app.
         Op::CoreAgentPersonaChoices,
         Op::CoreAgentSetPersona,
         Op::CoreAgentSetPurpose,
+        Op::CorePersonaSaveForAgent,
     ] {
         assert_eq!(route(op), Route::Holder, "{op:?}");
     }
@@ -162,11 +164,13 @@ fn reads_and_changes_go_to_the_holder_the_hub_or_nowhere() {
     // to the computer its form names, never to the one Details follows.
     for op in [
         Op::CoreAgentHire,
+        Op::CoreChatHosts,
         Op::CoreSessionOpen,
         Op::CoreSessionList,
         Op::CoreSessionWatch,
         Op::CoreSessionDelete,
         Op::CoreSessionSetModel,
+        Op::CoreSessionModelChangeCosts,
         Op::CoreSessionPersonas,
         Op::CoreSessionSetPersonas,
         Op::CorePersonaFlowsList,

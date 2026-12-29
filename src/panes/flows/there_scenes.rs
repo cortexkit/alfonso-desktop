@@ -69,7 +69,7 @@ fn warm(s: &mut App, scene: impl FnOnce(&mut App)) {
 /// Three flows of Reef: one more reminder, one more watch of a package this
 /// computer has, too, and one made by a Fonso there.
 fn rows(now: i64) -> Vec<Value> {
-    let ran = json!({"outcome": "succeeded", "at_ms": now - 12 * 60_000});
+    let ran = |ago: i64| json!({"outcome": "succeeded", "at_ms": now - ago});
     vec![
         json!({
             "flow_id": "remind-at_77c1", "title": "Remind Clio at 20:00", "state": "enabled",
@@ -82,7 +82,7 @@ fn rows(now: i64) -> Vec<Value> {
         json!({
             "flow_id": "watch-file_90", "title": "Menu of the week", "state": "enabled",
             "purpose": "Wakes Clio when the menu’s file changes.", "version": 1, "owner": THERE,
-            "template": "watch-file", "last_run": ran, "name": {
+            "template": "watch-file", "last_run": ran(12 * 60_000), "name": {
                 "text": "Menu of the week", "parts": [{"text": "Menu of the week"}],
             },
             "allowed_actions": ["pause", "uninstall"],
@@ -91,7 +91,7 @@ fn rows(now: i64) -> Vec<Value> {
             "flow_id": WATCH, "title": "Disk space", "state": "enabled", "version": 1,
             "purpose": "Every morning, looks whether the disk is nearly full.",
             "owner": THERE, "made_by": {"kind": "agent", "agent_id": THERE},
-            "trigger": "cron 0 7 * * *, UTC", "last_run": ran,
+            "trigger": "cron 0 7 * * *, UTC", "last_run": ran(8 * 3_600_000),
             "allowed_actions": ["pause", "uninstall"],
         }),
     ]
@@ -111,7 +111,7 @@ fn details(now: i64) -> Value {
         "ops": [{"module": "cerebellum", "op": "disk.read"}],
         "sinks": [{"agent": THERE}],
     });
-    full["runs"] = json!([run("r1", 3), run("r2", 27), run("r3", 51)]);
+    full["runs"] = json!([run("r1", 8), run("r2", 32), run("r3", 56)]);
     full
 }
 
@@ -201,7 +201,7 @@ fn fonso(s: &mut App) {
 /// Automations page of its details.
 pub(crate) fn of_fonso(s: &mut App, agent: &str) {
     let scope = Some(agent.to_owned());
-    let Homes::There(computer) = s.data.flow_homes(s.sample(), &scope) else {
+    let Homes::There(computer) = s.data.flow_homes(&scope) else {
         return;
     };
     let now = s.model.now;
@@ -251,7 +251,7 @@ fn long(s: &mut App) {
         reef(link, &None, &all, Reef::Answers, now)
     });
     pick(s, WATCH);
-    let refused = format!("{name} refused to pause the flow.");
+    let refused = format!("{name} refused to pause the automation.");
     s.data.change_flows(Some(REEF), |held| {
         held.failed = Some((WATCH.into(), refused))
     });

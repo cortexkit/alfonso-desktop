@@ -1,6 +1,4 @@
-//! The Instructions tab of the persona editor: the question, Insert value…,
-//! Insert condition… and Preview… over the instructions' text field, then the
-//! note that published instructions are public and Template inputs….
+//! The Persona instructions and Advanced template show the same editable text.
 //!
 //! The text field holds the whole template. Template tags are coloured apart
 //! from the words they hold, so a condition Insert wrote reads as ordinary
@@ -11,8 +9,7 @@
 use alfonso_core::panes::persona_authoring::OpeningToken;
 use alfonso_core::panes::persona_editor::draft::Field;
 use alfonso_core::panes::persona_template::condition::{
-    HEADING, INSERT_CONDITION, INSERT_VALUE, INSTRUCTIONS, PREVIEW, PUBLIC_NOTE, TEMPLATE_INPUTS,
-    preview_title, tags,
+    INSERT_CONDITION, INSERT_VALUE, INSTRUCTIONS, PREVIEW, TEMPLATE_INPUTS, preview_title, tags,
 };
 use rune::{Color, El, Span, TextStyle, Tx, auto_grow, col, row, text, text_input};
 use rune_kit::syntax::Syntax;
@@ -22,34 +19,26 @@ use crate::dialog::persona_editor::{Opened as Editor, held_mut};
 use crate::dialog::{BODY_TAB, persona_insert, persona_preview};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CONTROL};
+use crate::ui::scale::{RADIUS_CONTROL, S4, S16};
 use crate::ui::{REGULAR, SEMIBOLD};
 
-/// The room above the row of buttons under the tabs, and the question's words.
-const HEAD_ABOVE: f32 = 27.;
 /// The size of the question and of the instructions' words, and of the
 /// note under them.
 const TEXT_SIZE: f32 = 14.;
 const NOTE_SIZE: f32 = 12.5;
 const HEADING_STYLE: TextStyle = TextStyle::new(TEXT_SIZE, SEMIBOLD).lh(18.);
-const HEADING_NUDGE: f32 = 1.;
 /// The room between the buttons beside the question.
 const BUTTON_GAP: f32 = 9.;
 /// The text field: the room above it, its height, the room inside its
 /// edge, and its words, one template line to a line.
-const FIELD_ABOVE: f32 = 9.;
-const FIELD_HEIGHT: f32 = 262.;
+const FIELD_HEIGHT: f32 = 154.;
 const FIELD_INSET_X: f32 = 12.;
 const FIELD_INSET_Y: f32 = 9.;
-const FIELD_LINE: f32 = 22.;
+const FIELD_LINE: f32 = 18.;
 const FIELD_STYLE: TextStyle = TextStyle::new(TEXT_SIZE, REGULAR).lh(FIELD_LINE);
 /// The text field shows this many lines, then scrolls.
 const FIELD_LINES: usize = ((FIELD_HEIGHT - 2. - 2. * FIELD_INSET_Y) / FIELD_LINE) as usize;
-/// The row under the field: the room above it, the note's words, and the room
-/// above those words.
-const FOOT_ABOVE: f32 = 7.;
 const NOTE: TextStyle = TextStyle::new(NOTE_SIZE, REGULAR).lh(16.);
-const NOTE_NUDGE: f32 = 1.;
 
 /// The colour template tags take in the text field: the kit's colour for
 /// a keyword in code, which template tags are.
@@ -57,7 +46,7 @@ fn tag_ink(s: &InWindow) -> Color {
     crate::palette::syntax_theme(&s.kit).color(Syntax::Keyword)
 }
 
-/// The content of the editor's Instructions tab for opening `opened`.
+/// Template controls live on Advanced so ordinary instructions stay uncluttered.
 pub(crate) fn tab(s: &InWindow, opened: &Editor) -> El {
     let p = &s.palette;
     let token = opened.token();
@@ -84,71 +73,55 @@ pub(crate) fn tab(s: &InWindow, opened: &Editor) -> El {
         .child(button(
             s,
             token,
+            "template-inputs",
+            TEMPLATE_INPUTS,
+            true,
+            open_inputs,
+        ))
+        .child(button(
+            s,
+            token,
             "preview",
             PREVIEW,
             rules.known(),
             open_preview,
         ));
-    let head = row().w_full().min_w(0.).pt(HEAD_ABOVE).child(
-        row()
-            .w_full()
-            .min_w(0.)
-            .h(CONTROL_REGULAR)
-            .center_y()
-            .justify_between()
-            .gap(BUTTON_GAP)
-            .child(
-                row().min_w(0.).shrink().pt(HEADING_NUDGE).child(
-                    text(HEADING)
-                        .font(HEADING_STYLE)
-                        .color(p.ink)
-                        .role("heading")
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                ),
-            )
-            .child(buttons),
-    );
-    let foot = row().w_full().min_w(0.).pt(FOOT_ABOVE).child(
-        row()
-            .w_full()
-            .min_w(0.)
-            .h(CONTROL_REGULAR)
-            .center_y()
-            .justify_between()
-            .gap(BUTTON_GAP)
-            .child(
-                row().min_w(0.).shrink().pt(NOTE_NUDGE).child(
-                    text(PUBLIC_NOTE)
-                        .font(NOTE)
-                        .color(p.ink_3)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                ),
-            )
-            .child(button(
-                s,
-                token,
-                "template-inputs",
-                TEMPLATE_INPUTS,
-                true,
-                open_inputs,
-            )),
-    );
     col()
         .w_full()
         .min_w(0.)
-        .child(head)
+        .gap(S16)
         .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .pt(FIELD_ABOVE)
-                .child(field(s, opened)),
+            text("Instruction template")
+                .font(HEADING_STYLE)
+                .color(p.ink)
+                .a11y_hidden(),
         )
-        .child(foot)
+        .child(buttons)
+        .child(field(s, opened, true))
+        .children(crate::dialog::persona_editor::problem_at(
+            s, opened, "prompt",
+        ))
+}
+
+pub(in crate::dialog) fn plain(s: &InWindow, opened: &Editor) -> El {
+    let has_commands = !tags(&opened.instructions.edit.text).is_empty();
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S4)
+        .child(
+            text(INSTRUCTIONS)
+                .font(HEADING_STYLE)
+                .color(s.palette.ink)
+                .a11y_hidden(),
+        )
+        .child(field(s, opened, false))
+        .children(has_commands.then(|| {
+            text("This text has template commands. Advanced explains them.")
+                .font(NOTE)
+                .color(s.palette.ink_3)
+                .wrap()
+        }))
 }
 
 /// A button of the tab, pressing `act` for opening `token` when `enabled`.
@@ -190,7 +163,7 @@ fn field_box(s: &InWindow) -> El {
 
 /// The text field holding the whole template, or, while the instructions
 /// aren't known, where their read stands.
-fn field(s: &InWindow, opened: &Editor) -> El {
+fn field(s: &InWindow, opened: &Editor, template: bool) -> El {
     let p = &s.palette;
     let token = opened.token();
     let window = s.id();
@@ -199,7 +172,12 @@ fn field(s: &InWindow, opened: &Editor) -> El {
         return field_box(s).children(crate::dialog::persona_editor::unread(s, opened));
     }
     let ink = tag_ink(s);
-    let mut marks: Vec<Span> = tags(&instructions.edit.text)
+    let command_tags = if template {
+        tags(&instructions.edit.text)
+    } else {
+        Vec::new()
+    };
+    let mut marks: Vec<Span> = command_tags
         .into_iter()
         .map(|range| Span::new(range.start, range.end).color(ink))
         .collect();
@@ -212,7 +190,11 @@ fn field(s: &InWindow, opened: &Editor) -> El {
     }
     let input = text_input(&instructions.edit, FIELD_STYLE)
         .key(field_key(token))
-        .label(INSTRUCTIONS)
+        .label(if template {
+            "Instruction template"
+        } else {
+            INSTRUCTIONS
+        })
         .color(p.ink)
         .caret(p.ink, Color::TRANSPARENT)
         .return_inserts_newline(true)
@@ -234,6 +216,7 @@ fn field(s: &InWindow, opened: &Editor) -> El {
     };
     field_box(s)
         .focus_visible_within_ring(2., 0., p.control_ring)
+        .role("textbox")
         .child(auto_grow(input, FIELD_LINES, FIELD_LINES))
 }
 

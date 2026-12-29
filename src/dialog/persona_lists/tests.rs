@@ -133,7 +133,12 @@ fn skills_and_flows_show_their_requirements_and_delivery() {
         assert!(shows(&rt, words), "skills: {words}");
     }
     let rt = scene("persona-editor-flows", SIZE);
-    for words in ["Tidy the board", "Optional", FLOWS_NOTE, "Add flow\u{2026}"] {
+    for words in [
+        "Tidy the board",
+        "Optional",
+        FLOWS_NOTE,
+        "Add automation\u{2026}",
+    ] {
         assert!(shows(&rt, words), "flows: {words}");
     }
     let token = token(&rt);
@@ -225,6 +230,57 @@ fn the_keyboard_works_the_add_picker() {
     press(&mut rt, Key::Escape);
     assert!(!picker_open(&rt));
     assert_eq!(editor(&rt).lists, before, "closing adds nothing");
+}
+
+#[test]
+fn skill_picker_search_arrows_review_cancel_and_focus() {
+    let mut rt = scene("persona-add-skill-full", SIZE);
+    let token = token(&rt);
+    let kind = Kind::Skills;
+    let search = key(token, kind, "search");
+    let add = add_key(token, kind);
+    press(&mut rt, Key::Escape);
+    assert_eq!(focused(&rt), Some(add.clone()));
+    press(&mut rt, Key::Enter);
+    assert!(picker_open(&rt));
+    assert_eq!(focused(&rt), Some(search.clone()));
+    press(&mut rt, Key::Text("notes".into()));
+    assert!(shows(&rt, "On this computer"));
+    assert!(shows(&rt, "From the Catalog"));
+    assert!(!shows(&rt, "Review changes"));
+    for (id, name) in [
+        ("@cortexkit/skill-meeting-notes", "Take meeting notes"),
+        ("writing-notes", "Writing notes"),
+        ("@cortexkit/skill-release", "Prepare a release"),
+    ] {
+        press(&mut rt, Key::Down);
+        assert_eq!(
+            focused(&rt),
+            Some(key(token, kind, &format!("skill-{id}"))),
+            "{name}"
+        );
+    }
+    let before = editor(&rt).lists.clone();
+    press(&mut rt, Key::Enter);
+    assert!(matches!(
+        rt.state.windows.first().dialog.as_ref(),
+        Some(Dialog::CatalogReview(_))
+    ));
+    press(&mut rt, Key::Escape);
+    assert!(picker_open(&rt));
+    assert_eq!(editor(&rt).lists, before);
+    assert_eq!(focused(&rt), Some(search));
+    assert!(!shows(&rt, "Review changes"), "the search survives review");
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert!(picker_open(&rt));
+    assert_eq!(editor(&rt).lists.revision(), before.revision() + 1);
+    assert!(!has_key(
+        &rt,
+        &key(token, kind, "skill-@cortexkit/skill-meeting-notes")
+    ));
+    press(&mut rt, Key::Escape);
+    assert_eq!(focused(&rt), Some(add));
 }
 
 /// The keyboard alone changes a requirement and a delivery, and removes a

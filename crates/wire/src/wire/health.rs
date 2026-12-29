@@ -14,6 +14,7 @@ use subc_client_rs::{CatalogList, ConnectionState, SubcConsumer, SupervisorEntry
 pub use subc_control::SupervisorHealthEntry;
 use subc_control::{SupervisorHealthStatus, TerminalExitKind};
 
+use super::setting_status::fleet_computers::{LIST_CAPABILITY, READ_CAPABILITY};
 use super::{Link, reconnect};
 
 /// The page about CortexKit's modules on this computer, by its title: their
@@ -31,29 +32,70 @@ pub struct ModuleNames {
     /// The provider of routing before the modules were listed again.
     routing_before: Option<String>,
     routing_page: bool,
+    analytics_origin: bool,
+    shared_credit_history: bool,
+    tracker_spawn: Option<u64>,
     command_card_presence: bool,
     permissions_revoke_all: bool,
+    permissions_went_back: bool,
     answer_history: bool,
+    worker_control: bool,
+    relocate_root: bool,
     local_token_keys: bool,
     vault_signs_lifts: bool,
     rules_prepare: bool,
     settings_approval: Option<bool>,
+    setting_lists: bool,
+    fleet_computers_read: bool,
     media_providers: Option<BTreeSet<String>>,
+    media_providers_before: Option<BTreeSet<String>>,
+    /// What Voice and Media last listed, for the notes beside call models.
+    call_models: Option<BTreeSet<String>>,
+    /// Transcription and live calls can use different models of the same provider.
+    speech_models: Option<BTreeSet<String>>,
+    reads_engines: bool,
     /// The modules that run and take calls. None before the first list.
     running: Option<BTreeSet<String>>,
+    release_install: bool,
     relisting: bool,
 }
 
-/// A batch request limit applies to a provider, not one engine. Several
-/// engines can use the same provider. Local engines are exempt.
-fn media_providers(catalog: &CatalogList) -> Option<BTreeSet<String>> {
+/// The engines Voice and Media declares in the daemon's catalog. That
+/// declaration is, byte for byte, what the module answers `role.describe`
+/// with. It lists usable engines, not the reason another engine is missing.
+fn media_engines(catalog: &CatalogList) -> Option<&Vec<serde_json::Value>> {
     let service = catalog
         .modules
         .iter()
         .find(|row| row.module_id == super::Op::ColliculusResult.module())?;
     let declaration = service.role_declarations.get("media-provider/v1")?;
+    declaration.get("engines")?.as_array()
+}
+
+/// The declared engines for one task, as a setting writes one: the
+/// provider, a slash, then the model unchanged. An engine that doesn't say
+/// both isn't counted.
+fn media_models(catalog: &CatalogList, task: &str) -> Option<BTreeSet<String>> {
+    let named = |engine: &serde_json::Value| {
+        let kind = engine.get("kind")?.as_str()?;
+        let provider = engine.get("provider")?.as_str()?;
+        let model = engine.get("model")?.as_str()?;
+        // The declaration names the provider of the key. The call setting
+        // uses the same service name for either OpenAI key type.
+        let provider = match provider {
+            "openai-platform" => "openai",
+            other => other,
+        };
+        (kind == task).then(|| format!("{provider}/{model}"))
+    };
+    Some(media_engines(catalog)?.iter().filter_map(named).collect())
+}
+
+/// A batch request limit applies to a provider, not one engine. Several
+/// engines can use the same provider. Local engines are exempt.
+fn media_providers(catalog: &CatalogList) -> Option<BTreeSet<String>> {
     let mut providers = BTreeSet::new();
-    for engine in declaration.get("engines")?.as_array()? {
+    for engine in media_engines(catalog)? {
         if !engine.get("local")?.as_bool()? {
             let id = engine.get("provider")?.as_str()?;
             if id.is_empty() || id.trim() != id {
@@ -70,13 +112,36 @@ struct ModuleMark {
     display_name: Option<String>,
     module_name: Option<String>,
     icon: Option<String>,
+    version: Option<String>,
     declares_routing: bool,
 }
 
 impl ModuleNames {
     pub fn from_catalog(catalog: &CatalogList) -> Self {
+        // A stopped module has no origin. A running one without a confirmed
+        // release may be a local build, even if it is not ready for calls yet.
+        let mut running = catalog
+            .modules
+            .iter()
+            .filter(|row| row.is_running())
+            .peekable();
+        let release_install = running.peek().is_some()
+            && running.all(|row| row.origin == Some(subc_control::CatalogOrigin::Release));
         Self {
+            release_install,
+            relocate_root: super::provider_of(catalog, "project-relocate-root/v1")
+                .is_ok_and(|id| id == super::Op::ProjectRelocateRoot.module())
+                && super::served::serves(catalog, super::Op::ProjectRelocateRoot),
             routing: super::routing_provider(catalog).ok(),
+            analytics_origin: super::provider_of(catalog, "analytics-origin/v1")
+                .is_ok_and(|id| id == super::Op::SpendReport.module()),
+            shared_credit_history: super::provider_of(catalog, "shared-credit-history/v1")
+                .is_ok_and(|id| id == super::Op::SpendReport.module()),
+            tracker_spawn: catalog
+                .modules
+                .iter()
+                .find(|row| row.module_id == super::Op::SpendReport.module())
+                .and_then(|row| row.spawn),
             routing_page: super::provider_of(catalog, super::routing_page::CAPABILITY)
                 .is_ok_and(|id| id == super::Op::RoutingSettingsPage.module()),
             local_token_keys: super::provider_of(catalog, "token-key-local-create/v1")
@@ -91,13 +156,25 @@ impl ModuleNames {
                 super::provider_of(catalog, crate::settings_card_approval::CAPABILITY)
                     .is_ok_and(|id| id == super::Op::ConsentAnswer.module()),
             ),
+            setting_lists: super::provider_of(catalog, LIST_CAPABILITY)
+                .is_ok_and(|id| id == super::Op::FleetSettingPublish.module()),
+            fleet_computers_read: super::provider_of(catalog, READ_CAPABILITY)
+                .is_ok_and(|id| id == super::Op::CallosumFleetComputersRead.module()),
             media_providers: media_providers(catalog),
+            media_providers_before: None,
+            call_models: media_models(catalog, "realtime"),
+            speech_models: media_models(catalog, "transcribe"),
+            reads_engines: super::served::serves(catalog, super::Op::ColliculusEngines),
             command_card_presence: super::provider_of(catalog, "sandbox-escape-card-presence/v1")
                 .is_ok_and(|id| id == super::Op::ConsentAnswer.module()),
             permissions_revoke_all: super::provider_of(catalog, "permissions-revoke-all/v1")
                 .is_ok_and(|id| id == super::Op::PermissionsList.module()),
+            permissions_went_back: super::provider_of(catalog, "permissions-went-back/v1")
+                .is_ok_and(|id| id == super::Op::PermissionsWentBackSeen.module()),
             answer_history: super::provider_of(catalog, super::answer_history::CAPABILITY)
                 .is_ok_and(|id| id == super::Op::ConsentHistory.module()),
+            worker_control: super::provider_of(catalog, "worker-control/v1")
+                .is_ok_and(|id| id == super::Op::CoreWorkerControl.module()),
             running: Some(
                 catalog
                     .modules
@@ -118,6 +195,7 @@ impl ModuleNames {
                             display_name: row.display_name.clone(),
                             module_name: row.module_name.clone(),
                             icon: row.icon.clone(),
+                            version: row.module_version.clone(),
                             declares_routing: row.capabilities.as_ref().is_some_and(|caps| {
                                 caps.provides
                                     .iter()
@@ -172,6 +250,31 @@ impl ModuleNames {
         self.permissions_revoke_all
     }
 
+    /// Whether Spending Tracker can distinguish calls made outside CortexKit.
+    pub fn analytics_origin(&self) -> bool {
+        self.analytics_origin
+    }
+
+    pub fn shared_credit_history(&self) -> bool {
+        self.shared_credit_history
+    }
+
+    /// Two lists can straddle a restart without showing the stopped process.
+    /// A pause in the catalog watch alone is not a restart.
+    pub fn tracker_returned_since(&self, before: &Self) -> bool {
+        let tracker = super::Op::SpendReport.module();
+        self.runs(tracker) == Some(true)
+            && (before.runs(tracker) == Some(false)
+                || self
+                    .tracker_spawn
+                    .zip(before.tracker_spawn)
+                    .is_some_and(|(now, old)| now != old))
+    }
+
+    pub fn permissions_went_back(&self) -> bool {
+        self.permissions_went_back
+    }
+
     /// Whether Approvals on this computer keeps a history of answers. While
     /// the modules are listed again this still says what the last list did,
     /// so that the History tab doesn't come and go with every module that
@@ -180,11 +283,24 @@ impl ModuleNames {
         self.answer_history
     }
 
+    pub fn worker_control(&self) -> bool {
+        self.worker_control
+    }
+
+    pub fn relocate_root(&self) -> bool {
+        self.relocate_root && self.runs(super::Op::ProjectRelocateRoot.module()) == Some(true)
+    }
+
     /// Whether Approvals on this computer takes an approval of its settings
     /// signed here; none while its declaration isn't known, which says
     /// nothing either way.
     pub fn settings_approval(&self) -> Option<bool> {
         self.settings_approval
+    }
+
+    /// Only ask about the account's readers if both local services support lists.
+    pub fn can_check_setting_list_readers(&self) -> bool {
+        self.setting_lists && self.fleet_computers_read
     }
 
     /// Only the vault that will take the key can promise not to sync it.
@@ -212,6 +328,27 @@ impl ModuleNames {
         self.media_providers.as_ref()
     }
 
+    /// The providers to name in notes on saved limits, never for picking a
+    /// new limit. While the list is read again the last answer stands.
+    pub fn media_providers_drawn(&self) -> Option<&BTreeSet<String>> {
+        self.media_providers()
+            .or(self.media_providers_before.as_ref())
+    }
+
+    /// Model availability notes use the last catalog of this connection.
+    pub fn call_models(&self) -> Option<&BTreeSet<String>> {
+        self.call_models.as_ref()
+    }
+
+    pub fn speech_models(&self) -> Option<&BTreeSet<String>> {
+        self.speech_models.as_ref()
+    }
+
+    /// Older versions only list the engines they can use, not why others are missing.
+    pub fn reads_engines(&self) -> bool {
+        self.reads_engines
+    }
+
     /// Whether `module` runs and takes calls, as the modules were listed last.
     /// They are listed again each time one starts or stops, and until that
     /// list comes the last one stands, so this decides what is said and when
@@ -220,21 +357,75 @@ impl ModuleNames {
         Some(self.running.as_ref()?.contains(module))
     }
 
+    /// The version of a running module, only while the live roster is known.
+    pub fn running_version(&self, module: &str) -> Option<&str> {
+        if self.relisting || self.runs(module) != Some(true) {
+            return None;
+        }
+        self.marks.get(module)?.version.as_deref()
+    }
+
     /// Keep labels for the last good data, but not live declarations after
     /// the connection or the set of running modules changes.
     pub fn forget_providers(&mut self) -> bool {
+        self.suspend_providers(false)
+    }
+
+    /// Notes beside media options keep their last values while the catalog
+    /// is read again. They permit nothing; the live declarations are cleared.
+    pub fn relist_providers(&mut self) -> bool {
+        self.suspend_providers(true)
+    }
+
+    fn suspend_providers(&mut self, relisting: bool) -> bool {
         let presence = std::mem::take(&mut self.command_card_presence);
         let revoke_all = std::mem::take(&mut self.permissions_revoke_all);
+        let went_back = std::mem::take(&mut self.permissions_went_back);
+        let workers = std::mem::take(&mut self.worker_control);
+        let relocate = std::mem::take(&mut self.relocate_root);
         let local = std::mem::take(&mut self.local_token_keys);
         let lifts = std::mem::take(&mut self.vault_signs_lifts);
         let page = std::mem::take(&mut self.routing_page);
-        let media = self.media_providers.take().is_some();
+        let origin = std::mem::take(&mut self.analytics_origin);
+        let credit = std::mem::take(&mut self.shared_credit_history);
+        let media = self.media_providers.take();
+        let media_changed = media.is_some();
+        let notes_changed = if relisting {
+            if media_changed {
+                self.media_providers_before = media;
+            }
+            false
+        } else {
+            self.media_providers_before.take().is_some()
+                | self.call_models.take().is_some()
+                | self.speech_models.take().is_some()
+        };
+        let engines = std::mem::take(&mut self.reads_engines);
         let settings = self.settings_approval.take().is_some();
+        let lists = std::mem::take(&mut self.setting_lists);
+        let readers = std::mem::take(&mut self.fleet_computers_read);
         let listed = !std::mem::replace(&mut self.relisting, true);
         let routing = self.routing.take();
         let provided = routing.is_some();
         self.routing_before = routing.or(self.routing_before.take());
-        provided || presence || revoke_all || media || local || lifts || settings || page || listed
+        provided
+            || presence
+            || revoke_all
+            || went_back
+            || workers
+            || relocate
+            || media_changed
+            || notes_changed
+            || engines
+            || local
+            || lifts
+            || settings
+            || lists
+            || readers
+            || page
+            || origin
+            || credit
+            || listed
     }
 
     /// Whether the providers were forgotten and the modules haven't been
@@ -242,6 +433,10 @@ impl ModuleNames {
     /// answer yet: the same one is usually listed again a moment later.
     pub fn relisting(&self) -> bool {
         self.relisting
+    }
+
+    pub fn release_install(&self) -> bool {
+        self.release_install && !self.relisting
     }
 
     pub fn name<'a>(&'a self, module: &'a str) -> &'a str {
@@ -551,6 +746,10 @@ impl Health {
                 self.failed.as_deref(),
             ),
             Link::Connected { modules, .. } => {
+                let modules = match modules {
+                    1 => "1 module".to_owned(),
+                    many => format!("{many} modules"),
+                };
                 let (text, tone) = match summary {
                     Some(summary) if summary.unchecked.is_empty() => (
                         format!(
@@ -562,11 +761,10 @@ impl Health {
                     Some(summary) => (summary.checking_text(self.restarted()), Tone::Quiet),
                     // No module is known to be healthy before the first
                     // health read answers.
-                    None if self.restarted => (
-                        format!("Modules restarting · {modules} modules"),
-                        Tone::Quiet,
-                    ),
-                    None => (format!("Checking {modules} modules"), Tone::Quiet),
+                    None if self.restarted => {
+                        (format!("Modules restarting · {modules}"), Tone::Quiet)
+                    }
+                    None => (format!("Checking {modules}"), Tone::Quiet),
                 };
                 // A module not checked yet never hides one known to need
                 // attention.
@@ -791,6 +989,31 @@ pub async fn read_roster(consumer: Arc<SubcConsumer>) -> Result<Vec<SupervisorEn
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_install_requires_a_live_list_of_known_releases() {
+        let names = |modules| {
+            let list = serde_json::from_value(json!({"generation":1,"modules":modules})).unwrap();
+            ModuleNames::from_catalog(&list)
+        };
+        let release = json!({"module_id":"example","roles":[],"control_ops":[], "origin":"release", "ready":true});
+        assert!(!names(json!([])).release_install());
+        let mut known = names(json!([release]));
+        assert!(known.release_install());
+        known.forget_providers();
+        assert!(!known.release_install());
+        for origin in [
+            json!("other"),
+            json!("development"),
+            json!("new"),
+            json!(null),
+        ] {
+            let mut other = release.clone();
+            other["module_id"] = json!("local");
+            other["origin"] = origin;
+            assert!(!names(json!([release, other])).release_install());
+        }
+    }
+
     fn names_for_engines(module: &str, declaration: serde_json::Value) -> ModuleNames {
         let list = serde_json::from_value(json!({
             "op":"catalog.list", "generation": 3,
@@ -799,6 +1022,38 @@ mod tests {
         }))
         .unwrap();
         ModuleNames::from_catalog(&list)
+    }
+
+    #[test]
+    fn speech_models_count_only_declared_transcribers_and_never_a_fallback_order() {
+        for raw in [
+            include_str!("../../../../fixtures/voice-message-model-v1/declaration-automatic.json"),
+            include_str!("../../../../fixtures/voice-message-model-v1/declaration-gemini.json"),
+        ] {
+            let roles: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let mut media = roles["media-provider/v1"].clone();
+            let mut names = names_for_engines("colliculus", media.clone());
+            assert_eq!(
+                names.speech_models(),
+                Some(&BTreeSet::from(["local/qwen3-asr-1.7b".into()]))
+            );
+            assert!(names.call_models().unwrap().is_empty());
+            assert!(names.forget_providers());
+            assert!(names.speech_models().is_none());
+            media["engines"] = json!([
+                {"provider":"openai-platform","model":"gpt-transcribe","kind":"transcribe","local":false},
+                {"provider":"openai","model":"live","kind":"realtime","local":false}
+            ]);
+            let names = names_for_engines("colliculus", media);
+            assert_eq!(
+                names.speech_models(),
+                Some(&BTreeSet::from(["openai/gpt-transcribe".into()]))
+            );
+            assert_eq!(
+                names.call_models(),
+                Some(&BTreeSet::from(["openai/live".into()]))
+            );
+        }
     }
 
     #[test]
@@ -835,6 +1090,52 @@ mod tests {
             names_for_engines("colliculus", declaration)
                 .media_providers()
                 .is_none()
+        );
+    }
+
+    /// Which models Voice and Media can hold a call with, from its own
+    /// declaration: only its realtime engines, each by its provider and
+    /// model, and nothing once the connection or the modules changed.
+    #[test]
+    fn call_models_are_the_declared_realtime_engines_until_disconnected() {
+        let mut declaration: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../../fixtures/desktop-media-provider-v1/media-provider-v1-declaration.json"
+        ))
+        .unwrap();
+        let mut names = names_for_engines("colliculus", declaration.clone());
+        assert_eq!(
+            names.call_models(),
+            Some(&BTreeSet::from([
+                "openai/gpt-live-transcribe".to_owned(),
+                "openai/gpt-realtime-2.1".to_owned(),
+            ]))
+        );
+        assert!(names.forget_providers());
+        assert_eq!(names.call_models(), None);
+        assert_eq!(
+            names_for_engines("other", declaration.clone()).call_models(),
+            None
+        );
+        // A realtime engine that names no model is no model to call with,
+        // and says nothing against the others.
+        declaration["engines"] = json!([
+            {"kind": "realtime", "provider": "google"},
+            {"kind": "realtime", "provider": "google", "model": "org/live:1"},
+            {"kind": "realtime", "provider": "openai-platform", "model": "gpt-live-1.2"},
+            {"kind": "image", "provider": "google", "model": "paint"},
+        ]);
+        assert_eq!(
+            names_for_engines("colliculus", declaration.clone()).call_models(),
+            Some(&BTreeSet::from([
+                "google/org/live:1".to_owned(),
+                "openai/gpt-live-1.2".to_owned()
+            ]))
+        );
+        declaration["engines"] = json!([]);
+        assert_eq!(
+            names_for_engines("colliculus", declaration).call_models(),
+            Some(&BTreeSet::new()),
+            "it answered, and can hold no call"
         );
     }
 

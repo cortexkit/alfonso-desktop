@@ -391,7 +391,8 @@ fn counting(s: &mut App, ended: bool) {
     let mut heading = Heading::of(&part);
     // Its row in the chat says what the runner said of the call.
     heading.failed = crate::chat::live::stored_failed(&part);
-    heading.trailing = crate::chat::live::ended_note(None, heading.failed);
+    heading.trailing =
+        crate::chat::live::ended_note(None, heading.failed, sentences::Language::English);
     let chat = ("opencode2".to_owned(), COUNT_SESSION.to_owned());
     let mut opened = Opened::new(
         Some(chat.clone()),

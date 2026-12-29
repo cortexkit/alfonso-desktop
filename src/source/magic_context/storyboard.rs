@@ -4,7 +4,15 @@ use super::{
     ATLAS, App, Destination, MagicView, PageStep, global_pages, memories, project_pages,
     summary_detail,
 };
-use alfonso_core::magic_context::memories::MemoryView;
+use alfonso_core::{
+    magic_context::{
+        memories::MemoryView,
+        place::Tab,
+        removed::{Existing, leftovers::LocalReview},
+    },
+    panes::notes::List,
+    wire::projects::removed::RemovedProject,
+};
 use rune::TextEdit;
 use serde_json::json;
 
@@ -78,6 +86,10 @@ pub(super) fn seed(s: &mut App, story: &str) {
     }
     if let Some(shows) = story.strip_prefix("workspace-") {
         workspace(s, shows);
+        return;
+    }
+    if let Some(shows) = story.strip_prefix("removed-") {
+        removed_projects(s, shows);
         return;
     }
     let view = &mut *s.windows.scene_mut().magic;
@@ -343,6 +355,201 @@ fn workspace(s: &mut App, shows: &str) {
         view.project_cursor = Some(format!("mc-workspace-{STUDIO}"));
         held.you.as_mut().unwrap().pending_observations = Some(1);
         held.dreamer.remove(ATLAS);
+    }
+}
+
+/// What three removed projects left: one with memories and notes, one whose
+/// name nobody knows, and one with notes alone. The first has a very long
+/// name for `long`, and more of everything in the question before it is all
+/// deleted.
+fn removed_projects(s: &mut App, shows: &str) {
+    const SITE: &str = "0f3a9c1e-5b7d-4a53-9d0e-6c1f2b8a7e44";
+    let day = 24 * 60 * 60 * 1000;
+    let now = s.fleet_model().now;
+    let site = if shows.ends_with("long") {
+        "The club’s old website, with the sign-up pages, the photo albums of the first ten years and the printed programs"
+    } else {
+        "Old website"
+    };
+    let (live, archived, notes) = if shows == "delete" {
+        (412, 0, 38)
+    } else {
+        (12, 3, 4)
+    };
+    let stored = [
+        (SITE, live, archived, notes),
+        ("b81d44f0-2c9e-4f6a-8a17-90c3d5e2ab61", 31, 0, 2),
+        ("5e7710ca-93d2-4b08-b6f5-1fd84a3c7720", 0, 0, 4),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(i, (id, active, archived, notes))| memories::StoredProject {
+            project: id.into(),
+            memories: memories::CategoryCount {
+                active,
+                permanent: 0,
+                archived,
+            },
+            notes,
+            changed_at: now - (i as i64 + 2) * day,
+            unmanaged: false,
+        },
+    );
+    let stored: Vec<_> = stored.collect();
+    let name = |at: usize, name: &str, days: i64| RemovedProject {
+        project_id: stored[at].project.clone(),
+        name: Some(name.into()),
+        removed_at_ms: Some(now - days * day),
+    };
+    let names = vec![name(0, site, 9), name(2, "Raffle 2024", 40)];
+    let projects = &mut *s.data.projects;
+    projects.taken = Some(std::time::Instant::now());
+    if shows == "menu-open" {
+        // Few enough projects to see the list to its end.
+        let rows = projects.registry.as_mut().unwrap().projects.as_mut();
+        rows.unwrap().retain(|project| {
+            ["Atlas", "Harbor"].contains(&project.name.as_str())
+                || project.name.starts_with("Draft project")
+        });
+    }
+    let held = &mut *s.data.magic_context;
+    held.removed.take_stored(Ok(memories::StoredProjects {
+        projects: stored,
+        unmanaged_unchecked: false,
+    }));
+    held.removed.take_names(Some(names));
+    held.removed.settle(Existing::Read {
+        listing: projects.registry.as_ref().unwrap(),
+        since: true,
+    });
+    let view = &mut *s.windows.scene_mut().magic;
+    if let Some(menu) = shows.strip_prefix("menu") {
+        project(held, view);
+        open(held, view, "a:architecture", 1);
+        view.show_removed = menu == "-open";
+        view.project_cursor = Some("mc-removed-projects".into());
+        held.dreamer.remove(ATLAS);
+        return;
+    }
+    let base = held.project_stats[ATLAS].clone();
+    let stats = memories::Stats {
+        owner: SITE.into(),
+        ..base
+    };
+    held.project_stats.insert(SITE.into(), stats);
+    view.select(Destination::Project(SITE.into()), &mut held.pages);
+    let template = project_pages().swap_remove(0);
+    let categories = [("a:architecture", 4), ("b:project-rules", live - 4)];
+    let words = [
+        "The sign-up form of the old site sends its entries by mail to the club's secretary. Nothing keeps them after that.",
+        "Photos of a walk stand in a folder with the walk's number as its name, so the new site can take the folders as they are.",
+        "The old address goes on to the new site until the end of the year. Pages that have no new place lead to the start page.",
+        "Ask the printer for the program's file before the old site goes: the site has it only as a picture.",
+    ];
+    let rows = words
+        .into_iter()
+        .enumerate()
+        .map(|(i, content)| memories::Memory {
+            id: 70 + i as u64,
+            owner: SITE.into(),
+            content: content.into(),
+            category: categories[0].0.into(),
+            importance: Some([82, 77, 74, 60][i]),
+            status: "active".into(),
+            safety_critical: None,
+            ..template.clone()
+        })
+        .collect();
+    pages(held, view, &categories, rows);
+    let stats = held.project_stats.get_mut(SITE).unwrap();
+    stats.by_category.get_mut(categories[0].0).unwrap().archived = archived;
+    stats.total += archived;
+    open(held, view, categories[0].0, 0);
+    let hour = 60 * 60 * 1000;
+    let written = [
+        (
+            50,
+            "active",
+            "Ask the old host how long they keep a copy of the site after the contract ends",
+        ),
+        (
+            75,
+            "active",
+            "Move the photo albums\n\nThe albums of the first three years are only on the old site.\n\n- Take the folders as they are.\n- Check that every photo opens before the folder goes.\n- Tell Ada when the last one is over.",
+        ),
+        (
+            300,
+            "dismissed",
+            "Look for a better picture for the start page",
+        ),
+        (
+            420,
+            "active",
+            "The program of 2019 has two walks with the same number",
+        ),
+    ];
+    let written = written
+        .into_iter()
+        .enumerate()
+        .map(|(i, (hours, status, content))| memories::Note {
+            id: 1 + i as u64,
+            kind: "session".into(),
+            status: status.into(),
+            content: content.into(),
+            created_at: now - (9 * 24 + hours) * hour,
+            updated_at: now - (9 * 24 + hours) * hour,
+            session: None,
+            condition: None,
+            ready_reason: None,
+        })
+        .collect();
+    let mut list = List::default();
+    list.answer(
+        None,
+        Ok(memories::NotePage {
+            notes: written,
+            next: None,
+        }),
+    );
+    held.project_notes.insert(SITE.into(), list);
+    let review = alfonso_core::wire::projects::removal::review::decode(
+        alfonso_core::wire::projects::removal::review::Owner::MagicContext,
+        include_bytes!("../../../fixtures/mc-project-removal-v2/review-sharing-on.json"),
+        "0123456789abcdef0123456789abcdef",
+    )
+    .unwrap();
+    let review = LocalReview::from_review(review).unwrap();
+    let params = review.request(SITE).unwrap();
+    held.leftovers.entry(SITE.into()).or_default().review = Some(review);
+    let now = std::time::Instant::now();
+    let dispatch = view.commands.entry(super::Slot::Leftovers).or_default();
+    let mut reads = dispatch.show(Some(super::Target::Leftovers(SITE.into())), [params], now);
+    let Some(super::CommandRead::List(read)) = reads.pop() else {
+        unreachable!("new scene declaration")
+    };
+    let list = json!({"result":{"commands":[super::leftovers_declaration()]}});
+    let mut previews = dispatch.apply_list(
+        read,
+        super::commands::decode_list(list.to_string().as_bytes()),
+        now,
+    );
+    let Some(super::CommandRead::Preview(read)) = previews.pop() else {
+        unreachable!("scene preview")
+    };
+    let body =
+        include_str!("../../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/preview.json");
+    dispatch.apply_preview(&read, super::commands::decode(&super::envelope(body)));
+    if shows == "notes" {
+        view.close();
+        view.select_tab(Tab::Notes);
+        view.notes.open = Some(2);
+        view.notes.reached = Some(2);
+    }
+    if shows.starts_with("delete") {
+        let window = s.windows.first_id();
+        let question = crate::magic_context::delete_all_question(s.magic_context(window)).unwrap();
+        s.open_dialog(window, question);
     }
 }
 

@@ -2,17 +2,21 @@
 //! no avatar is scaled. It only reads the source: `script/source-checks` runs
 //! it without building the app.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::palette::fence::{Token, tokens};
+use crate::palette::fence::{Token, name_in, place, tokens, window_sources};
 
 use super::POINT_SIZES;
 
 #[test]
 fn avatar_call_sites_use_native_sizes() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut errors = Vec::new();
-    walk(&root, &root, &mut errors);
+    for root in window_sources(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+        walk(&root, &root.1, &mut errors);
+    }
     errors.sort();
     assert!(
         errors.is_empty(),
@@ -21,17 +25,13 @@ fn avatar_call_sites_use_native_sizes() {
     );
 }
 
-fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
+fn walk(root: &(String, PathBuf), dir: &Path, errors: &mut Vec<String>) {
     for entry in fs::read_dir(dir).expect("source directory") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             walk(root, &path, errors);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let file = name_in(root, &path);
             scan(
                 &file,
                 &fs::read_to_string(path).expect("Rust source"),
@@ -71,7 +71,8 @@ fn scan(file: &str, source: &str, errors: &mut Vec<String>) {
             + 1;
         let Some(arg) = argument(&code[at + 2..], arg) else {
             errors.push(format!(
-                "src/{file}:{line}: cannot read size of {}",
+                "{}:{line}: cannot read size of {}",
+                place(file),
                 call.text
             ));
             continue;
@@ -82,7 +83,8 @@ fn scan(file: &str, source: &str, errors: &mut Vec<String>) {
         }
         let Some(sizes) = sizes(source, arg, &code, 0).or_else(|| in_the_scale(expression)) else {
             errors.push(format!(
-                "src/{file}:{line}: cannot resolve {} size `{expression}`",
+                "{}:{line}: cannot resolve {} size `{expression}`",
+                place(file),
                 call.text
             ));
             continue;
@@ -90,7 +92,8 @@ fn scan(file: &str, source: &str, errors: &mut Vec<String>) {
         for size in sizes {
             if !POINT_SIZES.iter().any(|&points| f32::from(points) == size) {
                 errors.push(format!(
-                    "src/{file}:{line}: {} at {size} points has no native avatar size",
+                    "{}:{line}: {} at {size} points has no native avatar size",
+                    place(file),
                     call.text
                 ));
             }

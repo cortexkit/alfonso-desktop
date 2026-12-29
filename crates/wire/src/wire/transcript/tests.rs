@@ -152,7 +152,10 @@ fn a_run_held_on_a_tool_result_is_stopped_as_occipital_recorded() {
         (held_run.state.as_str(), held_run.reason.as_deref()),
         ("paused", Some("tool_held"))
     );
-    assert_eq!(held_run.ending(0, crate::clock::Zone::Local), None);
+    assert_eq!(
+        held_run.ending(0, crate::clock::Zone::Local, sentences::Language::English),
+        None
+    );
     let request = body(&format!(
         "{{\"result\": {}}}",
         fixture!("phone-reader-stop-held-v2/61-held-stop.request.json")

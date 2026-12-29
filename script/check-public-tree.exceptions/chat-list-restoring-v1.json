@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/chat-list-restoring-v1/README.md",
+    "category": "home-path",
+    "sha256": "0b9202c3bf1d3c7d1e94b382a583ceb79cfcf046dd4a0070c8b16d6f45c244df",
+    "reason": "The folder of an invented person, chosen by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/chat-list-restoring-v1/read-needs-folder.json",
+    "category": "home-path",
+    "sha256": "e9d63f2a495262978e0d432566f2f5f7a5926ded760f84018e5d2ceabde0cda3",
+    "reason": "The folder of an invented person, chosen by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/chat-list-restoring-v1/send-needs-folder.json",
+    "category": "home-path",
+    "sha256": "d6d7733491d2cd91671c5dc784732bb68a967cfb22725396e0590157da9cd4f9",
+    "reason": "The folder of an invented person, chosen by the test program that recorded the sample"
+  }
+]

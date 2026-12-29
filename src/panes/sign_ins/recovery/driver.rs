@@ -25,6 +25,7 @@ use rune::Tx;
 use subc_client_rs::{CallError, CallOptions};
 use tokio::sync::mpsc;
 
+use crate::dialog::recovery_one_key::{self, Asked};
 use crate::dialog::{Dialog, passkey_file, recovery_choice, recovery_import, recovery_key};
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
@@ -212,6 +213,7 @@ pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     }
     let mut changed = recovery_choice::update(s, disconnected);
     changed |= crate::dialog::recovery_manage::update(s);
+    changed |= recovery_one_key::update(s);
     let mut refresh_page = showing && (opened || reconnected) && epoch.is_some();
     if disconnected {
         changed |= link_lost(s, epoch.is_some(), &mut refresh_page, tx);
@@ -308,6 +310,26 @@ pub(crate) fn receive(s: &mut App, purpose: Purpose, answer: Answer, tx: &mut Tx
                 && let Some(line) = check_notice(s, failure, "Nothing changed.")
             {
                 recovery_key::check_line(s, window, line);
+            }
+            let waiting = match step_mut(s, window) {
+                Some(Step::Intro {
+                    intent,
+                    checking: true,
+                    ..
+                }) => Some(*intent),
+                _ => None,
+            };
+            if let (Some(intent), Ok(key)) = (waiting, &prepared)
+                && let Some(target) = recovery_one_key::offered(s, Some(key))
+            {
+                let asked = Asked::Prepared {
+                    intent,
+                    way: None,
+                    key: prepared.ok(),
+                };
+                recovery_one_key::open(s, window, target, asked);
+                read(s, tx);
+                return;
             }
             let words = step_mut(s, window).and_then(|step| step.prepared(prepared));
             if let Some(words) = words {

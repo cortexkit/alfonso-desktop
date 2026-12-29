@@ -58,6 +58,7 @@ pub struct PairedPlacement {
     frozen: Option<String>,
     name: Option<String>,
     roots: PairedRoots,
+    missing: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +73,7 @@ fn approved(approval: Option<&Approval>) -> bool {
     approval.is_some_and(|approval| approval.state == ApprovalState::Approved)
 }
 
-fn project_roots(project: Project, frozen: Option<&str>) -> Option<PairedRoots> {
+fn project_roots(project: &Project, frozen: Option<&str>) -> Option<PairedRoots> {
     if project.without_folder() {
         return (frozen.is_none()
             && project.roots.as_ref().is_none_or(Vec::is_empty)
@@ -80,20 +81,20 @@ fn project_roots(project: Project, frozen: Option<&str>) -> Option<PairedRoots> 
         .then_some(PairedRoots::Private);
     }
     let mut records = BTreeMap::new();
-    for record in project.root_records? {
+    for record in project.root_records.as_ref()? {
         if record.root.trim().is_empty()
             || records
-                .insert(record.root, approved(record.approval.as_ref()))
+                .insert(record.root.as_str(), approved(record.approval.as_ref()))
                 .is_some()
         {
             return None;
         }
     }
     let mut folders = Vec::new();
-    for path in project.roots? {
+    for path in project.roots.as_ref()? {
         // Removing the matching record also rejects a root listed twice.
-        if records.remove(&path)? {
-            folders.push(path);
+        if records.remove(path.as_str())? {
+            folders.push(path.clone());
         }
     }
     records.is_empty().then_some(PairedRoots::Project(folders))
@@ -105,6 +106,7 @@ fn project_roots(project: Project, frozen: Option<&str>) -> Option<PairedRoots> 
 pub(super) struct ThereFolders {
     pub(super) count: usize,
     pub(super) approved: bool,
+    pub(super) missing: Option<&'static str>,
 }
 
 /// `project`'s folders in `listing`, read as strictly as the form reads
@@ -120,14 +122,16 @@ pub(super) fn listed_folders(listing: &Listing, project: &str) -> ThereFolders {
         (Some(row), None) if !row.name.trim().is_empty() => Some(row),
         _ => None,
     };
-    match row.and_then(|row| project_roots(row.clone(), None)) {
+    match row.and_then(|row| project_roots(row, None)) {
         Some(PairedRoots::Project(approved)) => ThereFolders {
             count: row.and_then(|row| row.roots.as_ref()).map_or(0, Vec::len),
             approved: !approved.is_empty(),
+            missing: row.and_then(super::super::projects::missing_folder_summary),
         },
         _ => ThereFolders {
             count: 0,
             approved: false,
+            missing: None,
         },
     }
 }
@@ -141,6 +145,7 @@ impl PairedPlacement {
             frozen: frozen.map(str::to_owned),
             name: None,
             roots: PairedRoots::Unavailable,
+            missing: Vec::new(),
         };
         match target {
             Placement::Head { project } | Placement::Hire { project } => {
@@ -149,7 +154,12 @@ impl PairedPlacement {
                     .filter(|row| !row.name.trim().is_empty())
                 {
                     place.name = Some(row.name.clone());
-                    if let Some(roots) = project_roots(row, frozen) {
+                    if let Some(roots) = project_roots(&row, frozen) {
+                        place.missing = super::super::projects::folders(&row)
+                            .into_iter()
+                            .filter(super::super::projects::Folder::missing)
+                            .map(|folder| folder.path.to_owned())
+                            .collect();
                         place.roots = roots;
                     }
                 }
@@ -325,6 +335,11 @@ pub enum Folders {
     /// Its folders' paths, as the registry spells them, in the project's own
     /// order; none when no folder of the project is on this computer.
     Listed(Vec<String>),
+    /// Roots the computer listed but could not verify are not choices.
+    WithMissing {
+        listed: Vec<String>,
+        missing: Vec<String>,
+    },
 }
 
 impl Folders {
@@ -336,12 +351,24 @@ impl Folders {
         if project.roots.is_none() && project.root_records.is_none() {
             return Self::Unread;
         }
-        Self::Listed(
-            super::super::projects::folders(project)
-                .iter()
+        let (missing, listed): (Vec<_>, Vec<_>) = super::super::projects::folders(project)
+            .into_iter()
+            .partition(super::super::projects::Folder::missing);
+        let paths = |folders: Vec<super::super::projects::Folder<'_>>| {
+            folders
+                .into_iter()
                 .map(|folder| folder.path.to_owned())
-                .collect(),
-        )
+                .collect()
+        };
+        let listed = paths(listed);
+        if missing.is_empty() {
+            Self::Listed(listed)
+        } else {
+            Self::WithMissing {
+                listed,
+                missing: paths(missing),
+            }
+        }
     }
 
     /// A project whose only folder is `path`, as one the press on Hire makes
@@ -350,9 +377,12 @@ impl Folders {
         Self::Listed(vec![path.to_owned()])
     }
 
-    fn listed(&self) -> &[String] {
+    pub(super) fn listed(&self) -> &[String] {
         match self {
-            Self::Listed(folders) => folders,
+            Self::Listed(folders)
+            | Self::WithMissing {
+                listed: folders, ..
+            } => folders,
             _ => &[],
         }
     }
@@ -416,6 +446,10 @@ pub enum StartsIn<'a> {
         path: &'a str,
         count: usize,
     },
+    Missing {
+        path: Option<&'a str>,
+        count: usize,
+    },
 }
 
 impl StartsIn<'_> {
@@ -427,6 +461,7 @@ impl StartsIn<'_> {
             Self::Private => Some(PRIVATE.into()),
             Self::Reading => None,
             Self::Chosen { path, .. } | Self::Gone { path, .. } => Some(path.into()),
+            Self::Missing { path, .. } => Some(path.unwrap_or("—").into()),
             Self::Unread | Self::NoneHere => Some("\u{2014}".into()),
         }
     }
@@ -441,6 +476,7 @@ impl StartsIn<'_> {
             Self::Chosen { count, .. } if count > 1 => (choose(count), false),
             Self::Chosen { .. } => (ONLY_FOLDER.into(), false),
             Self::Gone { .. } => (GONE.into(), true),
+            Self::Missing { .. } => (super::super::projects::FOLDER_MISSING.into(), true),
         }
     }
 
@@ -449,7 +485,7 @@ impl StartsIn<'_> {
     pub fn changeable(&self) -> bool {
         match *self {
             Self::Chosen { count, .. } => count > 1,
-            Self::Gone { count, .. } => count > 0,
+            Self::Gone { count, .. } | Self::Missing { count, .. } => count > 0,
             _ => false,
         }
     }
@@ -462,6 +498,7 @@ impl StartsIn<'_> {
             Self::Unread => Some(UNREAD),
             Self::NoneHere => Some(NONE_HERE),
             Self::Gone { .. } => Some(GONE),
+            Self::Missing { .. } => Some(super::super::projects::FOLDER_MISSING),
         }
     }
 }
@@ -469,7 +506,16 @@ impl StartsIn<'_> {
 /// Whether `reason`, from [`Form::blocked`], is one the Starts in row says
 /// itself, so the form's note leaves it out.
 pub fn row_says(reason: &str) -> bool {
-    [READING, UNREAD, NONE_HERE, GONE, CHOOSING, PAIRED_BLOCKED].contains(&reason)
+    [
+        READING,
+        UNREAD,
+        NONE_HERE,
+        GONE,
+        CHOOSING,
+        PAIRED_BLOCKED,
+        super::super::projects::FOLDER_MISSING,
+    ]
+    .contains(&reason)
 }
 
 /// One folder of the list Change… opens.
@@ -644,6 +690,18 @@ impl Form {
                 changeable: false,
             },
             Some(PairedRoots::Project(folders)) => match picked {
+                path if paired.placement.as_ref().is_some_and(|place| {
+                    path.map_or(!place.missing.is_empty(), |path| {
+                        place.missing.iter().any(|missing| missing == path)
+                    })
+                }) =>
+                {
+                    row(
+                        super::super::projects::FOLDER_MISSING.into(),
+                        true,
+                        !folders.is_empty(),
+                    )
+                }
                 None => row(format!("No approved folder on {computer}."), true, false),
                 Some(path) if !folders.iter().any(|folder| folder == path) => row(
                     format!("This folder isn't available on {computer}."),
@@ -715,7 +773,23 @@ impl Form {
             Folders::Private => StartsIn::Private,
             Folders::Reading => StartsIn::Reading,
             Folders::Unread => StartsIn::Unread,
-            Folders::Listed(listed) => {
+            Folders::WithMissing { listed, missing }
+                if self
+                    .start
+                    .picked
+                    .as_ref()
+                    .is_none_or(|path| missing.contains(path)) =>
+            {
+                StartsIn::Missing {
+                    path: self
+                        .start
+                        .picked
+                        .as_deref()
+                        .or_else(|| (missing.len() == 1).then(|| missing[0].as_str())),
+                    count: listed.len(),
+                }
+            }
+            Folders::Listed(listed) | Folders::WithMissing { listed, .. } => {
                 let count = listed.len();
                 match self.start.picked.as_deref() {
                     None => StartsIn::NoneHere,
@@ -1689,12 +1763,7 @@ mod paired_tests {
     #[test]
     fn a_new_hire_there_starts_on_the_first_model_when_the_wanted_one_is_missing() {
         let mut form = new_hire();
-        let wanted = |model: &str| {
-            Some(crate::wire::harness_switch::ModelRef {
-                provider: "anthropic".into(),
-                model: model.into(),
-            })
-        };
+        let wanted = |model: &str| Some(head_model::Selection::plain("anthropic", model));
         for (model, expected) in [("claude-sonnet-4-5", "claude-sonnet-4-5"), ("gone", MODEL)] {
             form.go_there(Some("ubuntu"), 0, wanted(model));
             answered(

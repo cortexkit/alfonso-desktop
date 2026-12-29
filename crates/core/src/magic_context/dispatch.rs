@@ -101,9 +101,11 @@ impl MountedRead {
                 self.for_project(project)
                     && (self.op == Op::McSessionsPage
                         || (self.op == Op::McNotesPage
-                            && session
-                                .as_ref()
-                                .is_none_or(|session| self.session.as_ref() == Some(session))))
+                            // A list for no one chat has the notes of all.
+                            && (self.session.is_none()
+                                || session.as_ref().is_none_or(|session| {
+                                    self.session.as_ref() == Some(session)
+                                }))))
             }
             WatchChange::Changes(watched) => {
                 self.op == Op::McContextStates && self.session_changed(watched)
@@ -176,6 +178,13 @@ pub enum Target {
         /// over it, and the gate's operation names it.
         place: Option<String>,
     },
+    /// One note in a project's list of all its notes, whatever chat it was
+    /// written in.
+    Note {
+        project: String,
+        id: u64,
+    },
+    Leftovers(String),
 }
 
 impl Target {
@@ -183,11 +192,13 @@ impl Target {
         match self {
             Self::Memory { subject, .. } => subject.clone(),
             Self::Observation(_) => Subject::Computer {},
-            Self::Task { project, .. } | Self::Run { project, .. } | Self::Chat { project, .. } => {
-                Subject::Project {
-                    project_id: project.clone(),
-                }
-            }
+            Self::Task { project, .. }
+            | Self::Run { project, .. }
+            | Self::Chat { project, .. }
+            | Self::Note { project, .. }
+            | Self::Leftovers(project) => Subject::Project {
+                project_id: project.clone(),
+            },
         }
     }
 
@@ -211,6 +222,11 @@ impl Target {
                 project: project.clone(),
                 session: Some(session.clone()),
             },
+            Self::Note { project, .. } => WatchChange::Notes {
+                project: project.clone(),
+                session: None,
+            },
+            Self::Leftovers(_) => return None,
         })
     }
 
@@ -250,6 +266,11 @@ impl Target {
                 "note_dismiss" | "note_delete" => ids().is_some_and(|ids| ids.len() == 1),
                 _ => false,
             },
+            Self::Note { id: shown, .. } => {
+                matches!(params.id.as_str(), "note_dismiss" | "note_delete")
+                    && ids().as_deref() == Some(&[*shown])
+            }
+            Self::Leftovers(_) => params.id == commands::magic_context::PROJECT_LEFTOVERS_DELETE,
         }
     }
 }
@@ -521,6 +542,10 @@ impl Dispatch {
             .as_ref()
     }
 
+    pub fn preview(&self, params: &AppPreviewRequest) -> Option<&Preview> {
+        self.commands.preview(params)?.reply.as_ref()
+    }
+
     /// The values `command` takes for its choice `key`, each with its label,
     /// but for the one that changes nothing. Empty until the list is read.
     pub fn choices(&self, command: &str, key: &str) -> Vec<(String, String)> {
@@ -571,6 +596,7 @@ impl Dispatch {
         }
         let listed = self.commands.listed_command(params)?;
         let delete = params.id == "note_delete"
+            || params.id == commands::magic_context::PROJECT_LEFTOVERS_DELETE
             || memory_verb(&params.subject, &params.id) == Some("delete");
         let step = match commands::confirmation(listed) {
             Confirmation::Press if !delete => Step::Press,
@@ -682,6 +708,20 @@ impl Dispatch {
         self.forget(|target, changed| {
             matches!(target, Target::Chat { session: chat, .. } if chat == session)
                 && !changed.iter().any(|&id| listed(id))
+        });
+        before != self.unsettled.len()
+    }
+
+    /// The same for the notes of `project` that `listed`, all of its notes,
+    /// no longer names.
+    pub fn forget_gone_project_notes(
+        &mut self,
+        project: &str,
+        listed: impl Fn(u64) -> bool,
+    ) -> bool {
+        let before = self.unsettled.len();
+        self.forget(|target, _| {
+            matches!(target, Target::Note { project: of, id } if of == project && !listed(*id))
         });
         before != self.unsettled.len()
     }
@@ -846,10 +886,19 @@ impl Dispatch {
         self.commands
             .apply_inline_run(id, visible.as_ref().map(|_| params), result);
 
+        // The removed-project page follows the removal receipt instead of
+        // offering to send the same command again when its answer is lost.
+        if matches!(run.target, Target::Leftovers(_)) {
+            self.commands
+                .attempts
+                .retain(|attempt| attempt.request.request_id != id);
+            return RunUpdate::default();
+        }
+
         let mut update = RunUpdate::default();
         // A refused or stale note command may race a change to the notes list.
         // Check the open chat again even when the command didn't apply.
-        if let Target::Chat { .. } = &run.target
+        if let Target::Chat { .. } | Target::Note { .. } = &run.target
             && let Some(hint) = run.target.hint()
         {
             update.rereads = mounted.for_hint(&hint);
@@ -902,7 +951,7 @@ impl Dispatch {
                     None
                 } else {
                     update.column = run.missing(&reply.outcome);
-                    Some(commands::refusal_words(&reply.outcome))
+                    Some(commands::outcome_words(&reply.outcome))
                 }
             }
             _ => return update,
@@ -1656,6 +1705,39 @@ mod tests {
         assert_eq!(update.rereads, [read(2)], "what to look at is read again");
     }
 
+    /// The computer's check stands between the press and the change. What
+    /// became of it is said beside the button, so that a second try during
+    /// the pause after a declined one isn't taken for a refusal for good.
+    #[test]
+    fn a_check_that_wasnt_passed_says_so_beside_the_button() {
+        for (outcome, words) in [
+            (
+                "approval_declined",
+                "The approval was declined. Nothing ran.",
+            ),
+            (
+                "approval_busy",
+                "Another approval is waiting, or one was just declined. Nothing ran. Try again in a minute.",
+            ),
+        ] {
+            let now = Instant::now();
+            let subject = project("pj-one");
+            let archive = Commands::memory_archive(&subject, &[2]).unwrap();
+            let mut r = Recording::default();
+            let mut gate = Gate::settled(now);
+            let shown = r.ready(memory(&subject, &[2]), &archive, now);
+            let id = r.press(&shown, &mut gate, now).unwrap();
+            let mut answer: Value = serde_json::from_str(fixture!(
+                "mc-user-commands-samples-v4/project-memory-edit-run.json"
+            ))
+            .unwrap();
+            answer["outcome"] = outcome.into();
+            r.dispatch
+                .apply_run(&id, reply(&answer.to_string()), &MountedReads(vec![]), now);
+            assert_eq!(r.dispatch.words(&archive), Some(words));
+        }
+    }
+
     #[test]
     fn a_delete_hold_runs_once_at_the_deadline_without_a_confirm_step() {
         let subject = project("pj-one");
@@ -2186,5 +2268,52 @@ mod tests {
             subject: project("pj-two"),
             id: 5
         })));
+    }
+
+    /// A removed project's page lists the notes of every chat, so a change to
+    /// one of them has the whole list read again, whichever chat it names.
+    #[test]
+    fn one_note_of_a_project_is_a_target_of_its_own() {
+        use crate::panes::notes::{project_actions, project_read};
+        use crate::wire::memories::Note;
+        let note = |status: &str| Note {
+            id: 4,
+            kind: "session".into(),
+            status: status.into(),
+            content: "Ask Ada".into(),
+            created_at: 1,
+            updated_at: 1,
+            session: None,
+            condition: None,
+            ready_reason: None,
+        };
+        let ids = |status| {
+            let (_, previews) = project_actions("pj-sample", &note(status)).unwrap();
+            previews.into_iter().map(|one| one.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("active"), ["note_dismiss", "note_delete"]);
+        assert_eq!(ids("dismissed"), ["note_delete"]);
+        let (target, previews) = project_actions("pj-sample", &note("active")).unwrap();
+        assert!(previews.iter().all(|params| target.accepts(params)));
+        let another = Commands::note_delete("pj-sample", 5).unwrap();
+        assert!(!target.accepts(&another), "another note's button");
+        let read = project_read("pj-sample", None);
+        assert_eq!(read.params(), &json!({"project": "pj-sample"}));
+        let owner = Owner {
+            level: Level::Project,
+            owner: Some("pj-sample".into()),
+        };
+        let mounted = MountedReads(vec![MountedRead::from_read(&read, owner, None)]);
+        assert_eq!(mounted.for_hint(&target.hint().unwrap()).len(), 1);
+        let chat = SessionRef {
+            harness: "opencode2".into(),
+            runner: "thalamus-harness".into(),
+            session: "s".into(),
+        };
+        let one_chat = WatchChange::Notes {
+            project: "pj-sample".into(),
+            session: Some(chat),
+        };
+        assert_eq!(mounted.for_hint(&one_chat).len(), 1);
     }
 }

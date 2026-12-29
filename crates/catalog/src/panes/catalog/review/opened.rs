@@ -3,7 +3,7 @@
 //!
 //! The dialog opens at once on the package and version the person chose,
 //! saying the review is being checked, and asks the computer for a review.
-//! Nothing else is asked for: browsing the Catalog asks for none. A checked
+//! Changes reads the root package's comparison. Browsing asks for neither. A checked
 //! review can be approved by one press of Install (or Update), which sends
 //! exactly the review drawn under a key of its own; Cancel before that
 //! sends nothing. What the press approves is checked again when it is
@@ -127,6 +127,17 @@ enum Answering {
 }
 
 impl Ending {
+    fn cannot_ask(&self) -> bool {
+        matches!(
+            self,
+            Self::NotSaved(Code::OperatorPresenceUnavailable)
+                | Self::LocalApproval(
+                    _,
+                    ApprovalEnding::Refused(Code::OperatorPresenceUnavailable)
+                )
+        )
+    }
+
     /// A refusal of a local approval never turns into a replacement review.
     /// Lack of protocol support is inferred only from our own prepare.
     pub fn approval_refusal(code: &Code, stage: ApprovalStage, preparing: bool) -> Self {
@@ -332,6 +343,8 @@ enum Stage {
     Ended {
         ending: Ending,
         replaces: Option<ReviewId>,
+        /// A refused press changed nothing; retain the person’s choices in the review.
+        review_for_setup: Option<Box<Reviewed>>,
     },
     /// The approval under `key` went out; how it stands is the session's
     /// ([`Attempts`]). The opening that sent it keeps the review it
@@ -548,6 +561,8 @@ pub struct Opened {
     /// The last review this opening showed: the one a replacement is
     /// compared with, and the one Review again names as replaced.
     last: Option<(ReviewId, Assessment)>,
+    /// The person ticked or unticked something in the review shown.
+    picked: bool,
 }
 
 struct LocalApproval {
@@ -673,9 +688,11 @@ impl Opened {
             stage: Stage::Ended {
                 ending: Ending::NoAnswer,
                 replaces: None,
+                review_for_setup: None,
             },
             revision: 0,
             last: None,
+            picked: false,
         }
     }
 
@@ -762,6 +779,7 @@ impl Opened {
             Stage::Ended {
                 ending: Ending::NoAnswer,
                 replaces: None,
+                review_for_setup: None,
             },
         )
     }
@@ -851,7 +869,47 @@ impl Opened {
             .as_ref()
             .filter(|_| names)
             .map(|(id, _)| id.clone());
-        self.set(Stage::Ended { ending, replaces });
+        let review_for_setup = if ending.cannot_ask()
+            && let Stage::Attempt { reviewed, .. } = &mut self.stage
+        {
+            reviewed.take()
+        } else {
+            None
+        };
+        self.set(Stage::Ended {
+            ending,
+            replaces,
+            review_for_setup,
+        });
+    }
+
+    pub fn can_resume_after_setup(&self) -> bool {
+        matches!(
+            &self.stage,
+            Stage::Ended {
+                review_for_setup: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn clear_cannot_ask(&mut self, fresh_key: impl FnOnce() -> String) -> bool {
+        if !self.can_resume_after_setup() {
+            return false;
+        }
+        let Stage::Ended {
+            review_for_setup: Some(reviewed),
+            ..
+        } = self.take()
+        else {
+            unreachable!();
+        };
+        self.set(Stage::Reviewing {
+            reviewed,
+            key: fresh_key(),
+            notice: None,
+        });
+        true
     }
 
     /// Takes the answer to the request for a review (or for its
@@ -1090,7 +1148,10 @@ impl Opened {
             // saved-result limit, never a retry through the fleet path.
             return None;
         }
-        let Stage::Ended { ending, replaces } = &self.stage else {
+        let Stage::Ended {
+            ending, replaces, ..
+        } = &self.stage
+        else {
             return None;
         };
         ending.act()?;
@@ -1235,7 +1296,14 @@ impl Opened {
             *key = keys();
         }
         self.revision += 1;
+        self.picked = true;
         true
+    }
+
+    /// Whether the review waits with what the person ticked in it. Once an
+    /// approval goes out with that, or the review ends, it doesn't.
+    pub fn holds_picks(&self) -> bool {
+        self.picked && matches!(self.stage, Stage::Reviewing { .. })
     }
 
     /// Allows the new access of the flow `package`, or takes that back
@@ -1257,6 +1325,7 @@ impl Opened {
             *key = keys();
         }
         self.revision += 1;
+        self.picked = true;
         true
     }
 

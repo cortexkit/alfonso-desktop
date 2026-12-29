@@ -22,6 +22,8 @@ mod browser_line;
 mod check_page;
 #[path = "dependency_tests.rs"]
 mod dependencies;
+#[path = "edges_tests.rs"]
+mod edges;
 #[path = "edit_tests.rs"]
 mod edits;
 #[path = "file_change_tests.rs"]
@@ -44,6 +46,8 @@ mod joint;
 mod licenses;
 #[path = "model_dialog_tests.rs"]
 mod model_dialog;
+#[path = "model_kinds_tests.rs"]
+mod model_kinds;
 #[path = "nested_tests.rs"]
 mod nested;
 #[path = "page_tests.rs"]
@@ -60,6 +64,8 @@ mod project_rows;
 mod project_settings;
 #[path = "remote_builds_tests.rs"]
 mod remote_builds;
+#[path = "restart_tests.rs"]
+mod restarts;
 #[path = "review_dialog_tests.rs"]
 mod review_dialog;
 #[path = "rework_tests.rs"]
@@ -68,6 +74,8 @@ mod rework;
 mod routing_page;
 #[path = "safety_tests.rs"]
 mod safety;
+#[path = "saved_page_tests.rs"]
+mod saved_pages;
 #[path = "schedule_tests.rs"]
 mod schedule;
 #[path = "search_tests.rs"]
@@ -99,6 +107,58 @@ fn window() -> Runtime<App> {
         s.settings_reads.now = Some(Instant::now());
     });
     rt
+}
+
+#[test]
+fn documentation_link_opens_the_current_module_by_keyboard_only_in_a_live_window() {
+    use crate::panes::document::outside::Action;
+    use alfonso_core::gate::Gate;
+
+    let url = "https://docs.cortexkit.io/modules/aft/";
+    for read_only in [false, true] {
+        let mut rt = window();
+        rt.update(|s, _| {
+            scenes::fleet::aft(s);
+            s.documents.outside = Some(Vec::new());
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+            if read_only {
+                s.windows.first_mut().gate.look_only();
+            }
+        });
+        settle(&mut rt, 3);
+        let pane = pane_id(&rt.state);
+        rt.update(|_, tx| tx.focus(crate::holder::pane_key(pane), true));
+        tab_to(&mut rt, &format!("settings-help-{pane}-{url}"));
+        push(&mut rt, Key::Enter);
+        settle(&mut rt, 3);
+        let opened = rt.state.documents.outside.as_ref().unwrap();
+        if read_only {
+            assert!(opened.is_empty());
+        } else {
+            assert_eq!(opened, &[Action::Web(url.into())]);
+        }
+    }
+}
+
+#[test]
+fn documentation_link_is_beside_the_module_title() {
+    let mut rt = window();
+    rt.update(|s, _| scenes::fleet::aft(s));
+    settle(&mut rt, 3);
+    let pane = pane_id(&rt.state);
+    let link = format!("settings-help-{pane}-https://docs.cortexkit.io/modules/aft/");
+    let [x, y, w, h] = rect_of(&rt, &link).expect("Code Tools help");
+    let [left, top, width, height] = rect_of(&rt, &format!("settings-head-{pane}")).unwrap();
+    assert!(w > 30. && h > 10. && x >= left && y >= top);
+    assert!(x + w <= left + width + 1. && y + h <= top + height + 1.);
+    rt.update(|s, _| scenes::fleet::daemon(s));
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, &link).is_none());
+    let guide = format!(
+        "settings-help-{}-https://docs.cortexkit.io/how-it-works/settings/",
+        pane_id(&rt.state)
+    );
+    assert!(rect_of(&rt, &guide).is_some());
 }
 
 fn show(rt: &mut Runtime<App>) {
@@ -340,7 +400,7 @@ fn settings_lists_appearance_then_modules_and_a_press_reads_the_module_once() {
     let ordered = rules::ordered_modules(&rt.state.data.settings, &rt.state.data.module_names);
     let mut last = rect_of(&rt, &nav_key(pane, &Page::Appearance)).expect("Appearance")[1];
     for module in &ordered {
-        let row = nav_key(pane, &Page::Module(module.row.module_id.clone()));
+        let row = nav_key(pane, &Page::Module(module.module_id.clone()));
         let [_, y, _, _] = rect_of(&rt, &row).expect("a module's row");
         assert!(
             y > last,
@@ -384,7 +444,8 @@ fn settings_draws_each_row_by_one_rule_with_no_json_at_rest() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| e.role == "switch" && e.label.as_deref() == Some("enabled"))
+            // The group's only setting stands for it, under the group's name.
+            .any(|e| e.role == "switch" && e.label.as_deref() == Some("group"))
     );
     page(&mut rt, sample::FLEXIBLE);
     assert!(!has(&rt, "{}"));
@@ -626,6 +687,88 @@ fn settings_review_discards_the_open_plan_when_the_level_changes_not_the_draft()
 }
 
 #[test]
+fn settings_names_the_unsupported_setting_even_when_neither_read_succeeds() {
+    use crate::source::settings_reads::take_shows;
+    use alfonso_core::wire::settings::decode_modules;
+
+    let mut rt = window();
+    let mut list = decode_modules(include_bytes!(
+        "../../../fixtures/config-settings-v1/modules.view-problems.reply.json"
+    ))
+    .unwrap();
+    let row = list
+        .modules
+        .iter_mut()
+        .find(|r| r.module_id == "sample-rename")
+        .unwrap();
+    // The sample reader supplies a usable schema. The refusal is from the
+    // module list, not the two page reads, which have no values to show.
+    row.module_id = sample::READER.into();
+    row.display_name = Some("Sample reader".into());
+    let roster = alfonso_core::wire::settings::Modules {
+        modules: vec![row.clone()],
+        projects: Vec::new(),
+        stamped: false,
+    };
+    rt.update(|s, _| {
+        linked(s);
+        s.data.settings.modules = Some(Ok(roster));
+    });
+    show(&mut rt);
+    page(&mut rt, sample::READER);
+    wait_for_settings(&mut rt, |rt| {
+        calls(rt).iter().any(|c| matches!(c, Request::Shows(_)))
+    });
+    let read = calls(&rt)
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Request::Shows(r) => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let (schema, _) = sample::reader();
+    rt.update(|s, _| {
+        take_schema(&mut s.data, sample::READER.into(), Ok(schema));
+        take_shows(&mut s.data, &read, None, None);
+    });
+    wait_for_settings(&mut rt, |rt| read_again(rt).is_some());
+    let words: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        words.iter().any(|t| t.contains("old_key")),
+        "missing refused key: {words:?}"
+    );
+    assert!(
+        words
+            .iter()
+            .any(|t| t.contains("/config/cortexkit/sample-rename.jsonc"))
+    );
+    assert!(!has(&rt, watch::UNREADABLE));
+    if let Some(path) = std::env::var_os("ALFONSO_UNKNOWN_SETTING_PICTURE") {
+        let pixels = crate::screen_tests::gpu::Pictures::sized(1728, 1080).capture(&mut rt);
+        rune::render::write_png(std::path::Path::new(&path), 1728, 1080, &pixels).unwrap();
+    }
+    let at = read_again(&rt).unwrap();
+    let before = calls(&rt)
+        .iter()
+        .filter(|r| matches!(r, Request::Shows(_)))
+        .count();
+    click(&mut rt, at);
+    wait_for_settings(&mut rt, |rt| {
+        calls(rt)
+            .iter()
+            .filter(|r| matches!(r, Request::Shows(_)))
+            .count()
+            > before
+    });
+}
+
+#[test]
 fn settings_says_unreadable_and_refused_files_and_names_a_shared_file_once() {
     let mut rt = window();
     modules(&mut rt);
@@ -633,7 +776,7 @@ fn settings_says_unreadable_and_refused_files_and_names_a_shared_file_once() {
     let show = sample::unreadable();
     let warning = rules::file_warning(
         rules::module_row(&rt.state.data.settings, sample::READER).unwrap(),
-        &show,
+        Some(&show),
     )
     .unwrap();
     rt.update(|s, _| sample::install(s, (schema, show)));
@@ -727,6 +870,14 @@ fn settings_uses_core_words_for_no_link_an_old_daemon_and_pending_or_failed_read
     rt.update(|s, _| s.data.settings.modules = Some(Ok(sample::roster())));
     page(&mut rt, sample::READER);
     assert!(has(&rt, rules::MODULE_READING));
+    // The connection drops before the answer: nothing is being read any more.
+    use subc_client_rs::ConnectionState::{Dropped, Restored};
+    rt.update(|s, _| s.data.health.connection_changed(Dropped));
+    settle(&mut rt, 2);
+    assert!(has(&rt, watch::NO_LINK) && !has(&rt, rules::MODULE_READING));
+    rt.update(|s, _| s.data.health.connection_changed(Restored { epoch: 2 }));
+    settle(&mut rt, 2);
+    assert!(has(&rt, rules::MODULE_READING) && !has(&rt, watch::NO_LINK));
     rt.update(|s, _| take_schema(&mut s.data, sample::READER.into(), Err(why.into())));
     settle(&mut rt, 2);
     assert!(has(&rt, why));

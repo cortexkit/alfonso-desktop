@@ -48,7 +48,10 @@ fn record(effect: Effect) {
             };
             route.writes.push((id, kind, body));
         }
-        Effect::WatchSession(_) | Effect::OpenPage(_) | Effect::CopyText(_) => {
+        Effect::AtHome { .. }
+        | Effect::WatchSession(_)
+        | Effect::OpenPage(_)
+        | Effect::CopyText(_) => {
             panic!("a suspended row started a sign-in or opened a page")
         }
     });
@@ -365,7 +368,7 @@ fn the_suspension_scene_offers_its_controls_and_its_look_only_window_sends_nothi
 #[test]
 fn a_suspended_copy_points_to_the_computer_that_keeps_it_and_offers_nothing_here() {
     const HOLDER: &str = "Appeal to Google. Once Google restores access, choose ‘Google restored access’ on the computer that keeps this account.";
-    const COPY_SIGN_IN: &str = "This computer uses a copy. To sign in again, sign out or remove it, open this page on the computer that keeps it.";
+    const COPY_SIGN_IN: &str = "Manage this sign-in on the computer that keeps it.";
     let mut copy = suspension("needs_sign_in");
     copy["home_computer"] = json!("fed-computer:sample-home");
     copy["setup"] = json!([{"step":"home","state":"done"}]);
@@ -380,10 +383,13 @@ fn a_suspended_copy_points_to_the_computer_that_keeps_it_and_offers_nothing_here
     wait(&mut rt, "the copy opened with its holder's note", |rt| {
         drawn(rt, HOLDER)
     });
-    for words in ["Kept on", "Last checked", "Checked with that computer"] {
-        assert!(drawn(&rt, words), "{words} is missing");
-    }
-    for words in [APPEAL, COPY_SIGN_IN] {
+    assert!(drawn(&rt, "Kept on another computer"));
+    for words in [
+        APPEAL,
+        COPY_SIGN_IN,
+        "Last checked",
+        "Checked with that computer",
+    ] {
         assert!(!drawn(&rt, words), "the copy says {words:?}");
     }
     let actions = [

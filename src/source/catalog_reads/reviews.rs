@@ -360,7 +360,9 @@ pub(crate) fn ask(s: &mut App, opening: u64, asked: Asked) {
 fn accepting(s: &App, request: Request) -> Request {
     let held = Shown::peek(&s.data.cloud_catalog);
     let request = if held.shared_lists {
-        wire::accepting_growth_text(wire::accepting_shared_lists(request))
+        wire::accepting_changelog(wire::accepting_growth_text(wire::accepting_shared_lists(
+            request,
+        )))
     } else {
         request
     };
@@ -796,5 +798,5 @@ pub(crate) type PairedReviewCalls = std::sync::Arc<
         + Sync,
 >;
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

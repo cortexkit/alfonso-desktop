@@ -4,12 +4,19 @@
 
 use alfonso_core::panes::computers::desktop::Joining;
 use alfonso_core::panes::computers::one_step::{
-    self as rules, Again, Computer, Standing, Step, Who,
+    self as rules, Again, Computer, LeftOut, Standing, Step, Who,
 };
 use alfonso_core::wire::remote_pairing_batch::{Reply, State as BatchState, WriteStatus};
 
 use super::{Owner, View};
 use crate::state::App;
+
+/// The computers this app isn't paired with that pairing with all leaves out.
+fn left_out(s: &App) -> Vec<LeftOut> {
+    let mut left_out = rules::left_out(&s.data.computers, None);
+    left_out.retain(|out| !s.panes.computers.account.paired(&out.fingerprint));
+    left_out
+}
 
 fn view<'a>(step: Step, computers: Vec<Computer>, s: &'a App) -> View<'a> {
     View {
@@ -17,6 +24,7 @@ fn view<'a>(step: Step, computers: Vec<Computer>, s: &'a App) -> View<'a> {
         who: Who::ThisApp,
         step,
         computers,
+        left_out: left_out(s),
         cancelling: matches!(s.data.one_step.cancel(), Some((_, WriteStatus::Sending))),
         problem: s.data.one_step.watch_failure.clone(),
         words: s.panes.computers.account.batch.failed.clone(),
@@ -106,7 +114,14 @@ pub(in crate::panes::computers) fn card(s: &App, pane: u64) -> Option<View<'_>> 
         .as_ref()
         .and_then(|read| read.as_ref().ok())
         .map_or(&[][..], |list| list.devices.as_slice());
-    let others = super::super::desktop::pairable(s, list).len();
+    let mut pairable = super::super::desktop::pairable(s, list);
     let _ = pane;
-    (others > 0).then(|| view(Step::Rest { others }, Vec::new(), s))
+    let left_out = left_out(s);
+    pairable.retain(|computer| {
+        !left_out
+            .iter()
+            .any(|out| out.fingerprint == computer.fingerprint)
+    });
+    let others = pairable.len();
+    (others > 0 || !left_out.is_empty()).then(|| view(Step::Rest { others }, Vec::new(), s))
 }

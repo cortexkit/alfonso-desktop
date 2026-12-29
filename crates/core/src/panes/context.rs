@@ -303,7 +303,8 @@ fn live_usage(breakdown: Option<&Breakdown>) -> (Option<f64>, Option<f64>, Optio
 /// a time left. A duration of "never" needs no last response.
 fn live_ttl(meta: &Meta, now: i64) -> Figure {
     let spelled = meta.cache_ttl.as_deref();
-    let (words, tone) = match (spelled.and_then(ttl_ms), meta.last_response_time_ms) {
+    let last = known(meta.last_response_time_ms);
+    let (words, tone) = match (spelled.and_then(ttl_ms), last) {
         (Some(ms), Some(last)) => return ttl("Cache", last, ms, now),
         _ if spelled.is_some_and(|t| t.trim().eq_ignore_ascii_case("never")) => {
             ("never expires", Tone::Quiet)
@@ -318,8 +319,14 @@ fn live_ttl(meta: &Meta, now: i64) -> Figure {
     }
 }
 
+/// A time a service sends as 0 where it has none, which would otherwise read
+/// as decades ago.
+fn known(at: Option<i64>) -> Option<i64> {
+    at.filter(|at| *at > 0)
+}
+
 fn compartments(meta: &Meta, now: i64) -> String {
-    match (meta.compartment_count, meta.newest_compartment_at_ms) {
+    match (meta.compartment_count, known(meta.newest_compartment_at_ms)) {
         (0, _) => "None".into(),
         (n, Some(at)) => format!("{} · newest {}", number(n as f64), ago_phrase(now, at)),
         (n, None) => number(n as f64),
@@ -341,7 +348,7 @@ fn historian(meta: &Meta, now: i64) -> (Figure, Option<String>) {
         .historian_last_error
         .as_ref()
         .filter(|_| tone == Tone::Warn)
-        .map(|error| match meta.historian_last_error_at_ms {
+        .map(|error| match known(meta.historian_last_error_at_ms) {
             Some(at) => format!("{error} · {}", ago_phrase(now, at)),
             None => error.clone(),
         });

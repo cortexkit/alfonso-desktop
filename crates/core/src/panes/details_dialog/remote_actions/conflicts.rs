@@ -25,7 +25,7 @@ impl Conflict {
                 | (_, CheckAgain(_) | ChangePurpose | ChangePersona)
                 | (
                     Self::OwnProgress | Self::SameUnansweredRequest,
-                    Stop | TryAgain | Cancel
+                    Stop | Cancel
                 )
                 | (
                     Self::SameUnansweredRequest,
@@ -75,14 +75,11 @@ struct Held {
     unresolved: bool,
 }
 
-/// With the same request key, Stop and Try again both repeat `agent.move_abort`.
-/// A Cancel can likewise repeat an earlier Cancel, but never an Archive.
+/// With the same request key, a Stop repeats an earlier Stop. A Cancel can
+/// likewise repeat an earlier Cancel, but never an Archive.
 fn repeats_stop_or_cancel(held: Action, action: Action) -> bool {
     use Action::*;
-    matches!(
-        (held, action),
-        (Stop | TryAgain, Stop | TryAgain) | (Cancel, Cancel)
-    )
+    matches!((held, action), (Stop, Stop) | (Cancel, Cancel))
 }
 
 /// A key taken for one sending of an attempt. Only that sending's outcome
@@ -94,7 +91,7 @@ pub struct Lock {
     key: ConflictKey,
     attempt: String,
     sending: u64,
-    /// False for Stop, Try again or Cancel of another action's attempt that
+    /// False for Stop or Cancel of another action's attempt that
     /// holds the key, such as a start: their outcome leaves the key with
     /// that attempt.
     owns: bool,
@@ -136,7 +133,7 @@ impl InFlight {
         if resends && conflict == Conflict::OwnProgress {
             return Err(conflict);
         }
-        let follows = matches!(action, Action::Stop | Action::TryAgain | Action::Cancel)
+        let follows = matches!(action, Action::Stop | Action::Cancel)
             && conflict != Conflict::Clear
             && !resends;
         if follows {

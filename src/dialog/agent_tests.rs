@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alfonso_core::gate::{DWELL, Gate, Operation, Press};
-use alfonso_core::wire::{Link, Op, head_model, stop_all};
+use alfonso_core::gate::{DWELL, Gate, ModelPick, Operation, Press};
+use alfonso_core::wire::{Link, Op, head_model, model_change, model_names, stop_all};
 use rune::accesskit::Action;
 use rune::{ElementInfo, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use serde_json::{Value, json};
@@ -10,14 +10,18 @@ use subc_client_rs::{AppConfirmScreenReaderOutcome as Outcome, CallError};
 
 use super::{Dialog, agent_scenes, model, stop_everything};
 use crate::screen_tests::window_draws::in_window;
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{click, let_pass, rect_of, settle, window_of};
 use crate::source::agent_dialogs::{ChoiceRead, Reply};
 use crate::source::screen_reader::Recorder;
 use crate::state::App;
+use alfonso_core::panes::stop_all as stop_rules;
 
 const STOP_REPLY: &str = include_str!("../../fixtures/phone-reader-stop-all-v1/03-partial.json");
 const MODEL_REPLY: &str = include_str!("../../fixtures/runner-head-set-model-v1/changed.json");
 const CHANGE: &str = "change-model";
+
+mod model_moment;
+mod quota;
 
 #[test]
 fn holding_change_across_a_replacement_pick_sends_neither_model() {
@@ -86,12 +90,29 @@ enum StopReply {
     LostThenPartial,
 }
 
+fn costs_not_offered() -> CallError {
+    CallError::Module(
+        serde_json::from_value(json!({
+            "code":"unknown_method", "message":"the recorded service predates cost reads"
+        }))
+        .unwrap(),
+    )
+}
+
 fn window(hosted: bool, change: ChangeReply, stop: StopReply) -> (Runtime<App>, String, Calls) {
     let mut rt = window_of((1200., 820.));
     let calls = Calls::default();
     let record = calls.clone();
     rt.update(|s, _| {
         let id = agent_scenes::agent(s, hosted);
+        s.data.model_names.insert(
+            model_names::id("a-head", Some("openai")),
+            Some(model_names::ModelName {
+                name: "A Head".into(),
+                provider: None,
+                variant: None,
+            }),
+        );
         hold_facts(s, &id, |_| ());
         *s.windows.first_mut().focus = id.clone();
         s.show_alone(id);
@@ -102,6 +123,7 @@ fn window(hosted: bool, change: ChangeReply, stop: StopReply) -> (Runtime<App>, 
                 Op::RoutingHeadChoices => {
                     agent_scenes::value(agent_scenes::CHOICES)["reply"].clone()
                 }
+                Op::CoreRunnerHeadModelChangeCosts => return Err(costs_not_offered()),
                 Op::CoreRunnerHeadSetModel => match change {
                     ChangeReply::Refused => {
                         let refusal = agent_scenes::value(agent_scenes::REFUSAL)["reply"].clone();
@@ -210,7 +232,7 @@ fn person(rt: &mut Runtime<App>) {
 
 /// What the computer check is asked for a press on Change, and the lines a
 /// window says when a check ends without sending.
-const SUMMARY: &str = "Change the selected Fonso\u{2019}s model";
+const SUMMARY: &str = "Change Clio’s model to A Head";
 const UNAVAILABLE: &str =
     "This computer can\u{2019}t confirm the action right now. Nothing was sent.";
 const CANCELLED: &str = "Action cancelled.";
@@ -381,6 +403,9 @@ fn the_chat_model_control_and_transcript_commands_follow_the_focused_alfonso() {
         assert!(rt.state.windows.first().dialog.is_none());
         rt.update(|_, tx| tx.focus(crate::holder::pane_key(2), false));
         settle(&mut rt, 2);
+        // After a click the letters go into the message box; Escape makes them
+        // the pane's commands again.
+        press(&mut rt, Key::Escape);
         type_text(&mut rt, "m");
         assert_eq!(
             matches!(*rt.state.windows.first().dialog, Some(Dialog::Model(_))),
@@ -607,13 +632,8 @@ fn a_real_change_press_names_the_pick_once_but_in_use_double_click_and_repeat_do
         calls.of(Op::CoreRunnerHeadSetModel).is_empty(),
         "a held Return sent a change"
     );
-    let Some(Dialog::Model(opened)) = &*rt.state.windows.first().dialog else {
-        panic!("the picker is open")
-    };
-    let (operation, _) = opened.panel.picker.change(&id).unwrap();
-    assert_eq!(operation.kind, "runner_head.set_model");
-    assert_eq!(operation.target, id);
-    assert_eq!(operation.choice, "openai/a-head:medium:fast");
+    let expected = change_operation(&rt, &id, "fast");
+    crate::gate::take_authorized();
     rt.state.data.agent_dialogs.held_model_replies = Some(Vec::new());
     rt.key(KeyEvent {
         key: Key::Enter,
@@ -624,6 +644,7 @@ fn a_real_change_press_names_the_pick_once_but_in_use_double_click_and_repeat_do
     // the change goes once that is confirmed and the window is back.
     assert_eq!(summaries(&mut rt), [(SUMMARY.to_owned(), false)]);
     assert!(confirm(&mut rt, 0));
+    assert_eq!(crate::gate::take_authorized(), [expected]);
     model_button(&rt, "Changing…");
     let inbox = &mut *rt.state.data.agent_dialogs;
     inbox
@@ -672,9 +693,18 @@ fn a_refusal_is_shown_and_an_applied_change_updates_the_chat_without_a_new_call(
         // computer check it asks is confirmed and the window is back.
         assert!(confirm(&mut rt, 0));
         assert_eq!(
-            calls.0.borrow().len(),
-            2,
-            "one read, one write, nothing else"
+            calls
+                .0
+                .borrow()
+                .iter()
+                .map(|(op, _)| *op)
+                .collect::<Vec<_>>(),
+            [
+                Op::RoutingHeadChoices,
+                Op::CoreRunnerHeadModelChangeCosts,
+                Op::CoreRunnerHeadSetModel
+            ],
+            "read the choices and costs, then send one change"
         );
         if applied {
             assert!(rt.state.windows.first().dialog.is_none());
@@ -852,6 +882,38 @@ fn a_lost_stop_reply_draws_the_retry_and_a_new_hold_reuses_the_id() {
     assert!(line(&rt, "Some of it may still be running.").is_some());
 }
 
+/// The turn the lost stop named is over, and another one runs: the dialog says
+/// that the stop's turn has ended and offers a new stop, which goes under
+/// another id and names the turn that runs now.
+#[test]
+fn a_lost_stop_whose_turn_ended_offers_a_new_stop_of_the_turn_that_runs() {
+    let (mut rt, id, calls) = window(true, ChangeReply::Refused, StopReply::LostThenPartial);
+    open_stop(&mut rt, &id);
+    person(&mut rt);
+    let hold = |rt: &mut Runtime<App>| {
+        let at = stop_down(rt);
+        seconds(rt, 3.25);
+        stop_up(rt, at);
+    };
+    hold(&mut rt);
+    assert!(line(&rt, "Hold to ask again").is_some());
+    rt.update(|s, _| {
+        let key = s.data.chat_of(&id).unwrap();
+        let next = json!({"lastRun": {"runId": "r2", "state": "active"}});
+        s.data.chat_stands_now(&key, next);
+    });
+    settle(&mut rt, 3);
+    assert!(line(&rt, "What this stop was for has ended.").is_some());
+    assert!(line(&rt, "Hold to ask again").is_none());
+    assert!(line(&rt, "Hold to stop everything").is_some());
+    assert_eq!(stop_calls(&calls).len(), 1, "nothing goes by itself");
+    hold(&mut rt);
+    let sent = stop_calls(&calls);
+    assert_eq!(sent.len(), 2);
+    assert_eq!([&sent[0]["runId"], &sent[1]["runId"]], ["r1", "r2"]);
+    assert_ne!(sent[0]["clientRequestId"], sent[1]["clientRequestId"]);
+}
+
 #[test]
 fn a_script_window_reads_model_choices_but_cannot_change_the_model() {
     let (mut rt, id, calls) = window(true, ChangeReply::Refused, StopReply::Partial);
@@ -863,6 +925,61 @@ fn a_script_window_reads_model_choices_but_cannot_change_the_model() {
     press_on(&mut rt, CHANGE);
     press(&mut rt, Key::Enter);
     assert!(calls.of(Op::CoreRunnerHeadSetModel).is_empty());
+}
+
+/// With older Chat Views, Model Runner refuses this stop. The question says
+/// so before anybody holds a button that would do nothing.
+#[test]
+fn on_model_runner_the_question_says_what_goes_on_and_offers_no_hold() {
+    let (mut rt, id, calls) = window(true, ChangeReply::Refused, StopReply::Partial);
+    person(&mut rt);
+    let agent = id.clone();
+    rt.update(move |s, _| {
+        let row = s.data.residences.rows.get_mut(&agent).unwrap();
+        row.residence.as_mut().unwrap().harness = "broca".into();
+        hold_facts(s, &agent, |_| ());
+    });
+    open_stop(&mut rt, &id);
+    let name = rt.state.agent(&id).unwrap().name.clone();
+    let says = |words: &str| crate::screen_tests::top_of(&rt, words).is_some();
+    let sender = alfonso_core::wire::transcript::Sender {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(says(&stop_rules::cannot(&name, "broca", Some(&sender))));
+    assert!(!says(stop_rules::EXPLANATION));
+    assert!(rect_of(&rt, stop_everything::BUTTON).is_none());
+    press(&mut rt, Key::Enter);
+    seconds(&mut rt, 3.3);
+    assert!(stop_calls(&calls).is_empty());
+}
+
+#[test]
+fn stop_everything_follows_the_chat_and_losing_the_offer_ends_a_hold() {
+    let (mut rt, id, calls) = window(true, ChangeReply::Refused, StopReply::Partial);
+    person(&mut rt);
+    let offer = |rt: &mut Runtime<App>, offered: bool| {
+        rt.update(|s, _| {
+            hold_facts(s, &id, |page| page["sender"]["stopAll"] = json!(offered));
+        });
+        settle(rt, 3);
+    };
+    offer(&mut rt, false);
+    open_stop(&mut rt, &id);
+    assert!(rect_of(&rt, stop_everything::BUTTON).is_none());
+    offer(&mut rt, true);
+    let at = stop_down(&mut rt);
+    assert!(rt.state.windows.first().holds.is_holding());
+    offer(&mut rt, false);
+    assert!(!rt.state.windows.first().holds.is_holding());
+    offer(&mut rt, true);
+    seconds(&mut rt, 3.3);
+    stop_up(&mut rt, at);
+    assert!(stop_calls(&calls).is_empty());
+    let at = stop_down(&mut rt);
+    seconds(&mut rt, 3.3);
+    stop_up(&mut rt, at);
+    assert_eq!(stop_calls(&calls).len(), 1);
 }
 
 #[test]
@@ -1082,14 +1199,22 @@ fn a_search_finding_only_hidden_paid_models_offers_to_show_them_and_blocks_chang
     assert!(calls.of(Op::CoreRunnerHeadSetModel).is_empty());
 }
 
-/// The change Change sends from the dialog of [`checked`]: openai's a-head
-/// at the effort and speed in use.
-fn change_operation(id: &str) -> Operation {
-    Operation {
-        kind: "runner_head.set_model",
-        target: id.into(),
-        choice: "openai/a-head:medium:fast".into(),
+fn a_head(tier: &str) -> head_model::Selection {
+    head_model::Selection {
+        variant: Some("medium".into()),
+        service_tier: Some(tier.into()),
+        ..head_model::Selection::plain("openai", "a-head")
     }
+}
+
+fn change_operation(rt: &Runtime<App>, id: &str, tier: &str) -> Operation {
+    let destination = crate::source::reach::ChatDestination::of(&rt.state.data, id);
+    ModelPick::new(
+        format!("{destination:?}"),
+        model_change::Target::Fonso(id),
+        a_head(tier),
+    )
+    .operation(&model_change::Moment::Unspecified)
 }
 
 /// How many model changes went out.
@@ -1235,11 +1360,10 @@ fn routing_answers(rt: &mut Runtime<App>, id: &str, edit: impl FnOnce(&mut Vec<V
 
 /// The person's own pointer or keyboard sends the change at once, as
 /// before. A screen reader's press, or a Return with no physical key behind
-/// it, first asks one computer check, which says what the press does and
-/// nothing of the Alfonso or the model, and passes nothing at the gate and
-/// sends nothing before its answer. Once it is confirmed and the window is
-/// back for the gate's dwell, the change passes the gate once, as a screen
-/// reader's press, and goes once. Later frames send nothing more.
+/// it, first asks the person to verify their identity. The prompt names the
+/// Fonso and model, and the gate admits nothing before the person confirms.
+/// Once the window has been back long enough to accept input, the gate
+/// admits the assistive press once. Later frames send nothing more.
 #[test]
 fn each_kind_of_change_press_sends_at_once_or_after_one_confirmed_check() {
     for way in [
@@ -1263,7 +1387,7 @@ fn each_kind_of_change_press_sends_at_once_or_after_one_confirmed_check() {
         }
         assert_eq!(
             crate::gate::take_authorized(),
-            [change_operation(&id)],
+            [change_operation(&rt, &id, "fast")],
             "{way:?}"
         );
         assert_eq!(changes(&calls), 1, "{way:?}");
@@ -1343,7 +1467,7 @@ fn a_check_that_is_not_confirmed_keeps_the_dialog_and_its_pick_and_sends_nothing
         ("reusable", UNAVAILABLE),
         ("no answer within the wait", UNAVAILABLE),
     ] {
-        let (mut rt, id, calls) = checked();
+        let (mut rt, _, calls) = checked();
         press_change(&mut rt, Way::ScreenReader);
         match case {
             "declined" => assert!(answer(
@@ -1368,7 +1492,7 @@ fn a_check_that_is_not_confirmed_keeps_the_dialog_and_its_pick_and_sends_nothing
                 Outcome::Confirmed { window_ms: 900_000 }
             )),
             _ => {
-                rt.frame(291.);
+                let_pass(&mut rt, 291.);
             }
         }
         settle(&mut rt, 4);
@@ -1380,12 +1504,8 @@ fn a_check_that_is_not_confirmed_keeps_the_dialog_and_its_pick_and_sends_nothing
             panic!("{case} closed the dialog")
         };
         assert_eq!(
-            opened
-                .panel
-                .picker
-                .change(&id)
-                .map(|(operation, _)| operation),
-            Some(change_operation(&id)),
+            opened.panel.picker.selection(),
+            Some(a_head("fast")),
             "{case} changed the pick"
         );
         assert_eq!(opened.panel.picker.note(), None, "{case}");
@@ -1412,7 +1532,10 @@ fn a_second_checked_press_while_one_waits_asks_nothing_more() {
     assert_eq!(changes(&calls), 0);
     assert!(confirm(&mut rt, 0));
     assert_eq!(admitted(&mut rt), [Press::Assistive]);
-    assert_eq!(crate::gate::take_authorized(), [change_operation(&id)]);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [change_operation(&rt, &id, "fast")]
+    );
     assert_eq!(changes(&calls), 1);
 }
 
@@ -1427,7 +1550,7 @@ fn a_direct_press_while_a_check_waits_sends_once_and_the_answer_does_nothing() {
         assert_eq!(admitted(&mut rt), [Press::Direct], "{way:?}");
         assert_eq!(
             crate::gate::take_authorized(),
-            [change_operation(&id)],
+            [change_operation(&rt, &id, "fast")],
             "{way:?}"
         );
         assert_eq!(changes(&calls), 1, "{way:?}");
@@ -1450,14 +1573,16 @@ fn closing_or_reopening_the_dialog_leaves_its_check_nothing_to_send() {
         press_change(&mut rt, Way::ScreenReader);
         if reopen {
             rt.update(|s, tx| {
-                super::close(s, tx);
+                super::close_now(s, tx);
                 model::open(s, &id, tx);
             });
             settle(&mut rt, 4);
             press(&mut rt, Key::Up);
             model_button(&rt, "Change model");
         } else {
+            // The model picked and not sent is asked about first.
             press(&mut rt, Key::Escape);
+            press_on(&mut rt, super::discard::DISCARD);
             assert!(rt.state.windows.first().dialog.is_none());
         }
         assert!(!confirm(&mut rt, 0), "reopened {reopen}: the check waited");
@@ -1469,7 +1594,10 @@ fn closing_or_reopening_the_dialog_leaves_its_check_nothing_to_send() {
             assert_eq!(summaries(&mut rt).len(), 2, "the new press asks its own");
             assert!(confirm(&mut rt, 1));
             assert_eq!(admitted(&mut rt), [Press::Assistive]);
-            assert_eq!(crate::gate::take_authorized(), [change_operation(&id)]);
+            assert_eq!(
+                crate::gate::take_authorized(),
+                [change_operation(&rt, &id, "fast")]
+            );
             assert_eq!(changes(&calls), 1);
         }
     }
@@ -1545,12 +1673,8 @@ fn a_change_of_what_change_would_send_while_its_check_waits_sends_nothing() {
                 panic!("{case} closed the dialog")
             };
             assert_eq!(
-                opened
-                    .panel
-                    .picker
-                    .change(&id)
-                    .map(|(operation, _)| operation),
-                Some(change_operation(&id)),
+                opened.panel.picker.selection(),
+                Some(a_head("fast")),
                 "{case}: the pick is not back"
             );
         }
@@ -1609,7 +1733,7 @@ fn moving_within_the_dialog_or_keeping_the_pick_leaves_its_check_to_send() {
         assert_eq!(admitted(&mut rt), [Press::Assistive], "{case}");
         assert_eq!(
             crate::gate::take_authorized(),
-            [change_operation(&id)],
+            [change_operation(&rt, &id, "fast")],
             "{case}"
         );
         assert_eq!(changes(&calls), 1, "{case}");
@@ -1634,6 +1758,7 @@ fn showing_and_hiding_paid_models_leaves_the_plan_models_check_to_send() {
                         .extend(agent_scenes::paid_models());
                     Ok(serde_json::to_vec(&reply).unwrap())
                 }
+                Op::CoreRunnerHeadModelChangeCosts => Err(costs_not_offered()),
                 Op::CoreRunnerHeadSetModel => {
                     let refusal = agent_scenes::value(agent_scenes::REFUSAL)["reply"].clone();
                     Err(CallError::Module(serde_json::from_value(refusal).unwrap()))
@@ -1670,7 +1795,10 @@ fn showing_and_hiding_paid_models_leaves_the_plan_models_check_to_send() {
     );
     assert!(confirm(&mut rt, 0));
     assert_eq!(admitted(&mut rt), [Press::Assistive]);
-    assert_eq!(crate::gate::take_authorized(), [change_operation(&id)]);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [change_operation(&rt, &id, "fast")]
+    );
     assert_eq!(changes(&calls), 1);
 }
 
@@ -1684,7 +1812,11 @@ fn a_new_pick_after_a_change_went_out_takes_a_new_press_and_sends_once_more() {
         if !way.direct() {
             assert!(confirm(&mut rt, 0), "{way:?}");
         }
-        assert_eq!(crate::gate::take_authorized().len(), 1, "{way:?}");
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [change_operation(&rt, &id, "fast")],
+            "{way:?}"
+        );
         assert_eq!(changes(&calls), 1, "{way:?}");
         press_on(&mut rt, "model-speed-0");
         model_button(&rt, "Change model");
@@ -1697,10 +1829,7 @@ fn a_new_pick_after_a_change_went_out_takes_a_new_press_and_sends_once_more() {
             assert_eq!(summaries(&mut rt).len(), 2, "{way:?}");
             assert!(confirm(&mut rt, 1), "{way:?}");
         }
-        let standard = Operation {
-            choice: "openai/a-head:medium:standard".into(),
-            ..change_operation(&id)
-        };
+        let standard = change_operation(&rt, &id, "standard");
         assert_eq!(crate::gate::take_authorized(), [standard], "{way:?}");
         assert_eq!(changes(&calls), 2, "{way:?}");
         settle(&mut rt, 6);
@@ -1758,7 +1887,10 @@ fn the_local_chat_cannot_change_and_return_during_a_model_check() {
             assert!(crate::gate::take_attempted().is_empty());
             assert!(admitted(&mut rt).is_empty());
         } else {
-            assert_eq!(crate::gate::take_authorized(), [change_operation(&id)]);
+            assert_eq!(
+                crate::gate::take_authorized(),
+                [change_operation(&rt, &id, "fast")]
+            );
             assert_eq!(admitted(&mut rt), [Press::Assistive]);
         }
     }

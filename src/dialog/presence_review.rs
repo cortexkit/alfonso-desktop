@@ -42,15 +42,15 @@ use rune::TextStyle;
 use rune::{El, Key, KeyEvent, Mods, Tx, col, row};
 
 use super::presence::{APPROVE, DECLINE, alert, fingerprint, line, live_control};
-use super::{
-    Dialog, Foot, Frame, Ground, Head, Weight, foot_action, foot_action_with_icon, head_tile,
-};
+use super::{Dialog, Foot, Frame, Ground, Head, Weight, foot_action_with_icon, head_tile};
 use crate::icons;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::SEMIBOLD;
 use crate::ui::action::Painted;
 use crate::ui::icon;
 use crate::ui::scale::{BODY, CODE, HEADING, RADIUS_CARD, S4, S6, S8, S12, S16, TEXT, TITLE};
+
+pub(crate) mod scenes;
 
 /// The scroll viewport the dialog's body sits in (`dialog.rs`).
 pub(crate) const CONTENT: &str = "dialog-content";
@@ -60,6 +60,7 @@ pub(crate) const HINT_KEY: &str = "review-hint";
 const TITLE_KEY: &str = "review-title";
 pub(crate) const SOURCE_KEY: &str = "review-source";
 const GUIDE_KEY: &str = "review-guide";
+pub(crate) const END_KEY: &str = "review-end";
 const CANCELLED_KEY: &str = "review-cancelled";
 
 const CHECK_CODE: &str = "Check code";
@@ -129,7 +130,7 @@ impl Card {
 
     fn source(&self) -> String {
         format!(
-            "{} on {}  \u{b7}  {OPENED_BY} {}",
+            "{} on {} \u{b7} {OPENED_BY} {}",
             self.asked_by, self.computer, self.opened_by
         )
     }
@@ -176,11 +177,12 @@ pub(crate) struct Standing {
 }
 
 /// The time the review has left, or why it can no longer be answered. The
-/// words replace the clock; the check code stays.
+/// clock is only shown while time remains; the check code stays.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum When {
     Left(Duration),
     Ended(&'static str),
+    NotCounted(words::AnswerFailure),
 }
 
 /// What the dialog draws of where a review stands: the clock's words, the
@@ -199,10 +201,11 @@ type Shows<'a> = (
 impl Standing {
     /// What the dialog draws of where the review stands: the clock as its
     /// words, not its exact time.
-    fn shown(&self) -> Shows<'_> {
+    fn shown(&self, computer: &str) -> Shows<'_> {
         let when = match self.when {
             When::Left(left) => clock(left),
             When::Ended(words) => words.to_owned(),
+            When::NotCounted(failure) => failure.words(computer),
         };
         (
             when,
@@ -372,8 +375,8 @@ struct Sight {
     viewport: rune::Live<[f32; 4]>,
     /// The two rects as the previous frame drawn here left them.
     last: Cell<Option<[[f32; 4]; 2]>>,
-    /// A frame completed the reading; the next poll draws Approve live.
-    read_due: Cell<bool>,
+    /// A settled frame showed there was more of the review below its viewport.
+    measured_scroll: Cell<bool>,
 }
 
 impl Sight {
@@ -382,9 +385,17 @@ impl Sight {
             item: rune::Live::new([0.; 4]),
             viewport: rune::Live::new([0.; 4]),
             last: Cell::new(None),
-            read_due: Cell::new(false),
+            measured_scroll: Cell::new(false),
         }
     }
+}
+
+/// What a drawing takes from the reading. Before the first measurement the
+/// footer looks like one that fits, so a fitting review is not drawn twice.
+/// Approve still waits for the end to be seen, and for the input gate.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Face {
+    waits: bool,
 }
 
 /// One opening of a review: these words, in this window. A transfer to
@@ -402,6 +413,7 @@ pub(crate) struct Opened {
     /// dialog's own changes ([`observe`], [`poll`]), so a frame never draws
     /// a reading it wasn't told of.
     read: bool,
+    face: Face,
     sight: Sight,
     reveal: Cell<Option<Reveal>>,
     /// The last version of what answers the review that the dialog drew an
@@ -437,6 +449,7 @@ impl Opened {
             window,
             exposure: RefCell::default(),
             read: false,
+            face: Face::default(),
             sight: Sight::new(),
             reveal: Cell::new(None),
             answer,
@@ -455,6 +468,7 @@ impl Opened {
         self.window = which;
         self.exposure = RefCell::default();
         self.read = false;
+        self.face = Face::default();
         self.sight = Sight::new();
         self.reveal = Cell::new(None);
         self.approve = RefCell::default();
@@ -467,8 +481,18 @@ impl Opened {
 
     /// What `decision`'s button does now in `which`, if it can act at all.
     fn choice(&self, which: WindowId, decision: Decision) -> Option<Choice> {
+        if decision == Decision::Approve && !self.read_in(which) {
+            return None;
+        }
+        self.drawn_choice(which, decision)
+    }
+
+    fn drawn_choice(&self, which: WindowId, decision: Decision) -> Option<Choice> {
         let authority = match decision {
-            Decision::Approve => self.standing.approve.filter(|_| self.read_in(which)),
+            Decision::Approve => self
+                .standing
+                .approve
+                .filter(|_| self.window == which && !self.face.waits),
             Decision::Decline => self.standing.decline.filter(|_| self.window == which),
         }?;
         Some(Choice {
@@ -563,7 +587,8 @@ pub(crate) fn replace(s: &mut App, which: WindowId, card: Card, tx: &mut Tx) -> 
 /// Returns whether the dialog changed.
 pub(crate) fn stand(s: &mut App, which: WindowId, standing: Standing) -> bool {
     change(s, which, |review| {
-        let shows = review.standing.shown() != standing.shown();
+        let computer = &review.card.computer;
+        let shows = review.standing.shown(computer) != standing.shown(computer);
         let authority = standing.decline.or(standing.approve);
         if authority.is_some() && authority != review.authority {
             if review.authority.is_some() {
@@ -632,12 +657,20 @@ pub(crate) fn frame_drawn(rt: &rune::Runtime<App>) {
         return;
     }
     let sighting = drawn_sighting(rt, opened);
-    if opened
+    let read = opened
         .exposure
         .borrow_mut()
-        .observe(opened.opening, sighting)
-    {
-        opened.sight.read_due.set(true);
+        .observe(opened.opening, sighting);
+    let [_, y, w, h] = sighting.item;
+    let [_, top, wide, high] = sighting.viewport;
+    let scroll = sighting.settled
+        && w > 0.
+        && h > 0.
+        && wide > 0.
+        && high > 0.
+        && y + h > top + high + SLACK
+        && !opened.sight.measured_scroll.replace(true);
+    if read || scroll {
         s.wake_for_poll();
     }
 }
@@ -678,14 +711,21 @@ fn clip(rect: [f32; 4], within: [f32; 4]) -> [f32; 4] {
     [left, top, (right - left).max(0.), (bottom - top).max(0.)]
 }
 
-/// The window's poll: a review whose reading a frame completed draws
-/// Approve live now. Returns whether the dialog changed.
+/// The window's poll picks up the reading. Only the measured need to scroll
+/// changes the drawing; a fitting review already looks ready.
 pub(crate) fn poll(s: &mut App, which: WindowId) -> bool {
-    shown(s, which).is_some_and(|opened| opened.sight.read_due.get())
-        && change(s, which, |review| {
-            review.read = review.exposure.get_mut().read();
-            review.sight.read_due.replace(false)
-        })
+    let face = |opened: &Opened, read: bool| Face {
+        waits: opened.sight.measured_scroll.get() && !read,
+    };
+    shown(s, which).is_some_and(|opened| {
+        let read = opened.exposure.borrow().read();
+        read != opened.read || face(opened, read) != opened.face
+    }) && change(s, which, |review| {
+        let before = review.face;
+        review.read = review.exposure.get_mut().read();
+        review.face = face(review, review.read);
+        before != review.face
+    })
 }
 
 /// The cell `dialog-content` writes its drawn rect into, while `dialog`
@@ -788,32 +828,29 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     // Return on a focused Close closes, as in the other dialogs that let it,
     // and never reaches Approve.
     head.close_on_return = true;
-    head.commands.push(
-        row()
-            .gap(S6)
-            .center_y()
-            .child(line(CHECK_CODE, TEXT, p.ink_2))
-            .child(
-                row()
-                    .radius(S4)
-                    .px(S8)
-                    .py(S4)
-                    .fill(p.sheet_2)
-                    .child(line(card.check_code.clone(), CODE, p.ink).key(CODE_KEY)),
-            )
-            .child(match standing.when {
-                When::Left(left) => row()
-                    .pl(S6)
-                    .gap(S4)
-                    .center_y()
-                    .child(icon(&icons::CLOCK, S12, p.ink_2).a11y_hidden())
-                    .child(line(clock(left), TEXT, p.ink_2).key(CLOCK_KEY)),
-                When::Ended(ended) => row()
-                    .pl(S6)
-                    .center_y()
-                    .child(line(ended, TEXT, p.ink_2).key(CLOCK_KEY)),
-            }),
-    );
+    let mut code = row()
+        .gap(S6)
+        .center_y()
+        .child(line(CHECK_CODE, TEXT, p.ink_2))
+        .child(
+            row()
+                .radius(S4)
+                .px(S8)
+                .py(S4)
+                .fill(p.sheet_2)
+                .child(line(card.check_code.clone(), CODE, p.ink).key(CODE_KEY)),
+        );
+    if let When::Left(left) = standing.when {
+        code = code.child(
+            row()
+                .pl(S6)
+                .gap(S4)
+                .center_y()
+                .child(icon(&icons::CLOCK, S12, p.ink_2).a11y_hidden())
+                .child(line(clock(left), TEXT, p.ink_2).key(CLOCK_KEY)),
+        );
+    }
+    head.commands.push(code);
     #[cfg(test)]
     let (label_style, detail_style) = if opened.larger {
         (larger(BODY), larger(TEXT))
@@ -894,6 +931,29 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .child(line(card.source(), TEXT, p.ink_2).key(SOURCE_KEY)),
         )
         .child(list);
+    let frame = |body, foot| Frame {
+        width: 540.,
+        label: header.into(),
+        ground: Ground::Flat(p.sheet),
+        focus_surface: true,
+        scroll: true,
+        head,
+        body,
+        foot,
+    };
+    let mut foot = Foot::new([]);
+    foot.escape_action("Close");
+    let end = match standing.when {
+        When::Left(_) => None,
+        When::Ended(words) => Some(words.to_owned()),
+        When::NotCounted(failure) => Some(failure.words(&card.computer)),
+    };
+    if let Some(end) = end {
+        return frame(
+            body.child(line(end, detail_style, p.ink_2).key(END_KEY)),
+            foot,
+        );
+    }
     if standing.cancelled {
         body = body.child(line(CANCELLED, TEXT, p.ink).key(CANCELLED_KEY));
     }
@@ -916,12 +976,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .key(GUIDE_KEY),
     );
 
-    let read = opened.read_in(which);
-    let mut foot = Foot::new([]);
-    foot.escape_action("Close");
     // Reading is the one thing between the person and Approve: say so in
     // the foot, where the Escape hint would be.
-    if standing.approve.is_some() && !read {
+    if standing.approve.is_some() && opened.face.waits {
         foot.hide_escape_hint();
         foot.note = Some(SCROLL_TO_END.into());
         foot.note_ink = Some(p.ink_2);
@@ -942,7 +999,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             Decision::Decline => DECLINE,
         };
         let drawn = opened
-            .choice(which, decision)
+            .drawn_choice(which, decision)
             .map(|choice| Painted::bind(last, revision, choice, control));
         if drawn.is_none() {
             *last = Weak::new();
@@ -958,22 +1015,41 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .press_on_return(),
         None => control.disabled(true).focusable(false),
     };
+    // Reserve room for both labels. A change to “Approving…” must not move
+    // Decline under the pointer while the system opens its own prompt.
+    let button =
+        |control, live, decision, ready, waiting, weight, glyph: Option<&'static rune::Icon>| {
+            use crate::ui::action::{Size, width};
+            let label = if standing.answering == Some(decision) {
+                waiting
+            } else {
+                ready
+            };
+            let mut action = foot_action_with_icon(
+                s,
+                control,
+                label,
+                if live { weight } else { Weight::Preparing },
+                glyph,
+            );
+            let room = |label, weight| width(label, weight, Size::Form, glyph.is_some());
+            action.width = room(ready, weight)
+                .max(room(waiting, Weight::Preparing))
+                .min(240.);
+            action.control = action.control.w(action.width);
+            action
+        };
     let (drawn, revision, control) = bound(&opened.decline, Decision::Decline);
     let live = drawn.is_some();
     foot.actions.push(
-        foot_action(
-            s,
+        button(
             control,
-            if standing.answering == Some(Decision::Decline) {
-                words::DECLINING
-            } else {
-                words::DECLINE
-            },
-            if live {
-                Weight::Plain
-            } else {
-                Weight::Preparing
-            },
+            live,
+            Decision::Decline,
+            words::DECLINE,
+            words::DECLINING,
+            Weight::Plain,
+            None,
         )
         .bind(|button| attach(button, drawn, control))
         .for_review(version, revision, None, None, live)
@@ -982,35 +1058,20 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let (drawn, revision, control) = bound(&opened.approve, Decision::Approve);
     let live = drawn.is_some();
     foot.actions.push(
-        foot_action_with_icon(
-            s,
+        button(
             control,
-            if standing.answering == Some(Decision::Approve) {
-                words::APPROVING
-            } else {
-                words::VERIFY_TO_APPROVE
-            },
-            if live {
-                Weight::Primary
-            } else {
-                Weight::Preparing
-            },
+            live,
+            Decision::Approve,
+            words::VERIFY_TO_APPROVE,
+            words::APPROVING,
+            Weight::Primary,
             Some(fingerprint()),
         )
         .bind(|button| attach(button, drawn, control))
         .for_review(version, revision, None, None, live)
         .bind(|held| row().key("review-approve-holder").child(held)),
     );
-    Frame {
-        width: 540.,
-        label: header.into(),
-        ground: Ground::Flat(p.sheet),
-        focus_surface: true,
-        scroll: true,
-        head,
-        body,
-        foot,
-    }
+    frame(body, foot)
 }
 
 /// A foot button's press, as the dialog shows it now: only for the opening
@@ -1755,6 +1816,71 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_presence_review_result_keeps_its_title_and_fits_its_message_in_the_body() {
+        for larger in [false, true] {
+            let card = picture("5-paired");
+            let failure = words::AnswerFailure::KeyWaits;
+            for (when, message) in [
+                (
+                    When::Ended(words::SHARED_ENDED),
+                    words::SHARED_ENDED.to_owned(),
+                ),
+                (When::NotCounted(failure), failure.words(&card.computer)),
+            ] {
+                let mut rt = window_at_scale((650., 500.), 1.);
+                let drawn = card.clone();
+                rt.update(move |s, _| {
+                    open(
+                        s,
+                        By::Itself(s.windows.first_id()),
+                        held(),
+                        drawn,
+                        Standing { when, ..standing() },
+                        recorder(),
+                    )
+                    .expect("the result opens");
+                });
+                if larger {
+                    rt.update(|s, _| assert!(enlarge_entries(s, s.windows.first_id())));
+                }
+                steps(&mut rt, 6);
+                let elements = rt.elements();
+                let head = rect_of(&rt, crate::dialog::HEAD).unwrap();
+                let title = elements
+                    .iter()
+                    .find(|element| {
+                        !element.exiting
+                            && !element.inert
+                            && element.text.as_deref() == Some(words::DIALOG_TITLE)
+                    })
+                    .expect("the title remains in the header");
+                assert!(
+                    !title.text_cut
+                        && clip(title.rect, head)
+                            .iter()
+                            .zip(title.rect)
+                            .all(|(clipped, full)| (clipped - full).abs() <= SLACK)
+                );
+                whole(&rt, CODE_KEY, &card.check_code);
+                whole(&rt, END_KEY, &message);
+                let end = rect_of(&rt, END_KEY).unwrap();
+                let content = rect_of(&rt, CONTENT).unwrap();
+                assert!(
+                    clip(end, content)
+                        .iter()
+                        .zip(end)
+                        .all(|(clipped, full)| (clipped - full).abs() <= SLACK)
+                );
+                for key in [APPROVE, DECLINE, CLOCK_KEY, GUIDE_KEY] {
+                    assert!(find(&elements, key).is_none(), "result still draws {key}");
+                }
+                assert!(find(&elements, CLOSE_BUTTON).is_some());
+                assert!(find(&elements, "dialog-esc-hint").is_some());
+            }
+        }
+    }
+
     /// Checks every section and entry `sections` names, in order, drawn
     /// whole, an empty section as "None".
     fn every_entry(rt: &Runtime<App>, sections: &Sections<'_>) {
@@ -1803,7 +1929,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             text_of(&rt, SOURCE_KEY).as_deref(),
-            Some("Example Module on Example Computer  \u{b7}  Opened by Example Device")
+            Some("Example Module on Example Computer \u{b7} Opened by Example Device")
         );
         assert_eq!(text_of(&rt, CODE_KEY).as_deref(), Some("AF2-7F0"));
         assert_eq!(text_of(&rt, CLOCK_KEY).as_deref(), Some("1:54"));
@@ -1839,7 +1965,7 @@ pub(crate) mod tests {
             assert_eq!(text_of(&rt, TITLE_KEY).as_deref(), Some(CEDAR));
             assert_eq!(
                 text_of(&rt, SOURCE_KEY).as_deref(),
-                Some("Browser and Computer Use on Studio  \u{b7}  Opened by Alfonso Desktop")
+                Some("Browser and Computer Use on Studio \u{b7} Opened by Alfonso Desktop")
             );
             assert_eq!(text_of(&rt, CODE_KEY), Some(code.clone()));
             assert_eq!(
@@ -1870,7 +1996,7 @@ pub(crate) mod tests {
         assert_eq!(text_of(&rt, CODE_KEY).as_deref(), Some("AD8-0DF"));
         assert_eq!(
             text_of(&rt, SOURCE_KEY).as_deref(),
-            Some("Example Workspace Tools on Example Computer  \u{b7}  Opened by Alfonso Desktop")
+            Some("Example Workspace Tools on Example Computer \u{b7} Opened by Alfonso Desktop")
         );
         every_entry(
             &rt,
@@ -1942,6 +2068,49 @@ pub(crate) mod tests {
             ],
         ));
         sections_card(&sections)
+    }
+
+    #[test]
+    fn a_presence_review_that_fits_does_not_flash_a_scroll_hint() {
+        for (card, fits) in [(picture("5-paired"), true), (long(), false)] {
+            let mut rt = window_of((980., 640.));
+            asked(&mut rt);
+            show_in_place(&mut rt, card, standing());
+            // Inspect the first painted frame, before the window reports it
+            // to the review. Waiting for the poll would miss a brief hint.
+            rt.frame(0.);
+            let first = sighting(&rt, here(&rt)).expect("the first frame shows the review");
+            assert_eq!(
+                first.item[1] + first.item[3] <= first.viewport[1] + first.viewport[3] + SLACK,
+                fits
+            );
+            assert_eq!(approve(&rt), (true, false));
+            rt.accessibility_action(APPROVE, rune::accesskit::Action::Click, None);
+            rt.frame(0.);
+            assert!(
+                answers().is_empty(),
+                "the ready-looking button still needs the drawing's proof"
+            );
+            let version = |rt: &Runtime<App>| {
+                crate::shown::Shown::version(&rt.state.windows.get(here(rt)).dialog)
+            };
+            let before = version(&rt);
+            steps(&mut rt, 4);
+            if fits {
+                assert!(read(&rt));
+                assert_eq!(
+                    version(&rt),
+                    before,
+                    "a fitting review does not redraw its footer"
+                );
+            } else {
+                assert!(!read(&rt));
+                assert_eq!(approve(&rt), (false, true));
+                press_key(&mut rt, Key::End);
+                assert!(read(&rt));
+            }
+            assert_eq!(approve(&rt), (true, false));
+        }
     }
 
     #[test]
@@ -2334,7 +2503,7 @@ pub(crate) mod tests {
                 s,
                 which,
                 Standing {
-                    when: When::Ended(words::EXPIRED),
+                    when: When::Left(Duration::from_secs(114)),
                     refusal: Some(words::UNSENT.into()),
                     status: Some(words::CHECK_UNAVAILABLE.into()),
                     cancelled: true,
@@ -2345,8 +2514,8 @@ pub(crate) mod tests {
             );
         });
         steps(&mut rt, 2);
-        // The ended words stand in the clock's place, by the same code.
-        assert_eq!(text_of(&rt, CLOCK_KEY).as_deref(), Some(words::EXPIRED));
+        // A review can still be open even when the answers are unavailable.
+        assert_eq!(text_of(&rt, CLOCK_KEY).as_deref(), Some("1:54"));
         assert_eq!(text_of(&rt, CODE_KEY).as_deref(), Some("7EA-2B1"));
         assert_eq!(text_of(&rt, CANCELLED_KEY).as_deref(), Some(CANCELLED));
         let elements = rt.elements();

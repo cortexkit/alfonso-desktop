@@ -13,9 +13,13 @@
 //! - `connections.tools.set {connection_id, tool, off | label, revision?}`:
 //!   switches a tool off or on, or changes its label. Switching it on and
 //!   labelling it read name the revision the person saw and make Service
-//!   Connections ask this computer's own check; switching it off and the
-//!   other labels need neither. The app changes one thing at a time, so a
-//!   request holds `off` or `label`, never both, and never `null` for either.
+//!   Connections ask this computer's own check. Labelling write names no
+//!   revision, and from the version after Service Connections' 0.1.0 on it
+//!   asks for the check, too, when the tool counts as destructive now
+//!   (`fixtures/connections-app-v1.26`). Switching off and
+//!   labelling destructive need neither. The app changes one thing at a time,
+//!   so a request holds `off` or `label`, never both, and never `null` for
+//!   either.
 //!
 //! `fixtures/connections-app-v1.17` records the listing status. The v1.13
 //! sample omits it, so an empty reply there cannot prove discovery finished.
@@ -202,6 +206,13 @@ pub enum HeldReason {
     NewTool,
     /// The tool changed since it was approved.
     Changed,
+    /// The server's program changed, and its own list is being read: until then
+    /// nobody knows what a tool of this name does there. The service gives
+    /// [`Self::Changed`] for it, and the state of the list tells the two apart.
+    ListUnread,
+    /// As [`Self::ListUnread`], but reading the list failed. The service tries
+    /// again by itself, and there is nothing to approve until it has the list.
+    ListFailed,
     /// The tool can return credentials, so it can never be approved.
     ReturnsCredentials,
     /// A reason newer than this app. The word itself is not kept, so it can
@@ -307,9 +318,12 @@ impl Tool {
 pub enum Listing {
     /// Older services send no discovery status.
     Unreported,
+    /// The list isn't read yet. A local server whose changed program was just
+    /// accepted still has the tools known from before.
     Pending,
     Listed,
-    /// The connection's overview row says why the first attempt failed.
+    /// The last attempt failed, and the connection's overview row says why. A
+    /// local server that had listed its tools before still has those.
     Failed,
 }
 
@@ -417,6 +431,13 @@ fn read_rows(rows: &[Value], listing: Listing) -> List {
                 if names[tool.name.as_str()] > 1 {
                     tool.view_only = true;
                 }
+                if tool.status == Status::Held && tool.held_reason == Some(HeldReason::Changed) {
+                    tool.held_reason = Some(match listing {
+                        Listing::Pending => HeldReason::ListUnread,
+                        Listing::Failed => HeldReason::ListFailed,
+                        Listing::Listed | Listing::Unreported => HeldReason::Changed,
+                    });
+                }
                 tools.push(tool);
             }
             Err(why) => left_out[why as usize] += 1,
@@ -466,9 +487,8 @@ fn decode_list(body: &[u8]) -> Result<List, ListError> {
     let listing = match value.get("listing") {
         None => Listing::Unreported,
         Some(Value::String(status)) if status == "listed" => Listing::Listed,
-        Some(Value::String(status)) if status == "pending" && rows.is_empty() => Listing::Pending,
-        Some(Value::String(status)) if status == "failed" && rows.is_empty() => Listing::Failed,
-        // A server with no completed listing cannot supply actionable rows.
+        Some(Value::String(status)) if status == "pending" => Listing::Pending,
+        Some(Value::String(status)) if status == "failed" => Listing::Failed,
         _ => return Err(Unread),
     };
     Ok(read_rows(rows, listing))

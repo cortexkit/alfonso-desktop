@@ -164,7 +164,7 @@ fn a_waiting_message_never_follows_a_fonso_that_moved_to_another_computer() {
     stays(&mut w, MOVED_SINCE, &[&shed]);
     let agent = w.agent.clone();
     w.rt.update(|s, _| s.show_alone(agent.clone()));
-    w.rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-2"));
+    w.rt.update(|s, tx| tx.scroll_to_bottom_instant(chat_area(s, 2)));
     w.until("why it stayed", |rt| {
         drawn(rt, COULDNT_BE_SENT) && drawn(rt, MOVED_SINCE)
     });

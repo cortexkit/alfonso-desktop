@@ -278,7 +278,7 @@ pub fn targets(
 /// Service Connections' recorded exchanges for a plugin that is switched on
 /// for a Fonso on all of the person's computers
 /// (`fixtures/shared-permissions-writing-v1.1-pretag`), and those where a press alone
-/// is enough or no longer is (`fixtures/shared-permissions-by-tap-v1`),
+/// is enough or no longer is (`fixtures/shared-permissions-by-tap-v1.1`),
 /// each its `request` and its `reply`.
 pub mod plugins {
     use super::{Value, decoded, list_of};
@@ -314,20 +314,20 @@ pub mod plugins {
             }
             "list" => fixture!("shared-permissions-writing-v1.1-pretag/access-list.json"),
             "prepare-tap" => {
-                fixture!("shared-permissions-by-tap-v1/switch-prepare-tap.json")
+                fixture!("shared-permissions-by-tap-v1.1/switch-prepare-tap.json")
             }
             "prepare-check" => {
-                fixture!("shared-permissions-by-tap-v1/switch-prepare-check.json")
+                fixture!("shared-permissions-by-tap-v1.1/switch-prepare-check.json")
             }
-            "grant-tap" => fixture!("shared-permissions-by-tap-v1/switch-grant-tap.json"),
+            "grant-tap" => fixture!("shared-permissions-by-tap-v1.1/switch-grant-tap.json"),
             "needs-check" => {
-                fixture!("shared-permissions-by-tap-v1/switch-grant-needs-check.json")
+                fixture!("shared-permissions-by-tap-v1.1/switch-grant-needs-check.json")
             }
             "page-waiting" => {
-                fixture!("shared-permissions-by-tap-v1/permissions-list-waiting.json")
+                fixture!("shared-permissions-by-tap-v1.1/permissions-list-waiting.json")
             }
             "page-confirmed" => {
-                fixture!("shared-permissions-by-tap-v1/permissions-list-confirmed.json")
+                fixture!("shared-permissions-by-tap-v1.1/permissions-list-confirmed.json")
             }
             other => panic!("no recorded exchange {other}"),
         })
@@ -396,9 +396,8 @@ pub mod plugins {
     }
 }
 
-/// Service Connections' recorded exchanges about a rule that counts on all
-/// computers (`fixtures/rules-prepare-v1.1-pretag`), each its `request` and
-/// `reply`. A reply with a `code` is an error frame.
+/// Service Connections' tool rules come from its published examples. The
+/// email exchanges and their three-row list belong to a separate sample set.
 pub mod rules {
     use subc_client_rs::CallError;
     use subc_protocol::ErrorBody;
@@ -416,26 +415,27 @@ pub mod rules {
 
     pub fn recorded(name: &str) -> Value {
         serde_json::from_str(match name {
-            "prepare-tool" => fixture!("rules-prepare-v1.1-pretag/prepare-tool.json"),
+            "prepare-tool" => fixture!("rules-prepare-v1.1/prepare-tool.json"),
             "prepare-email" => fixture!("rules-prepare-v1.1-pretag/prepare-email.json"),
             "prepare-email-two-accounts" => {
                 fixture!("rules-prepare-v1.1-pretag/prepare-email-two-accounts.json")
             }
-            "prepare-stays-here" => fixture!("rules-prepare-v1.1-pretag/prepare-stays-here.json"),
+            "prepare-stays-here" => fixture!("rules-prepare-v1.1/prepare-stays-here.json"),
             "prepare-stays-here-until" => {
-                fixture!("rules-prepare-v1.1-pretag/prepare-stays-here-until.json")
+                fixture!("rules-prepare-v1.1/prepare-stays-here-until.json")
             }
             "prepare-only-this-computer" => {
-                fixture!("rules-prepare-v1.1-pretag/prepare-only-this-computer.json")
+                fixture!("rules-prepare-v1.1/prepare-only-this-computer.json")
             }
-            "add-tool" => fixture!("rules-prepare-v1.1-pretag/add-tool.json"),
-            "add-tool-again" => fixture!("rules-prepare-v1.1-pretag/add-tool-again.json"),
-            "add-tool-taken-away" => fixture!("rules-prepare-v1.1-pretag/add-tool-taken-away.json"),
+            "add-tool" => fixture!("rules-prepare-v1.1/add-tool.json"),
+            "add-tool-again" => fixture!("rules-prepare-v1.1/add-tool-again.json"),
+            "add-tool-taken-away" => fixture!("rules-prepare-v1.1/add-tool-taken-away.json"),
             "add-email" => fixture!("rules-prepare-v1.1-pretag/add-email.json"),
             "add-email-again" => fixture!("rules-prepare-v1.1-pretag/add-email-again.json"),
-            "permissions-list" => fixture!("rules-prepare-v1.1-pretag/permissions-list.json"),
-            "add-grant-changed" => fixture!("rules-prepare-v1.1-pretag/add-grant-changed.json"),
-            "add-stopped-by-deny" => fixture!("rules-prepare-v1.1-pretag/add-stopped-by-deny.json"),
+            "email-permissions-list" => fixture!("rules-prepare-v1.1-pretag/permissions-list.json"),
+            "permissions-list" => fixture!("rules-prepare-v1.1/permissions-list.json"),
+            "add-grant-changed" => fixture!("rules-prepare-v1.1/add-grant-changed.json"),
+            "add-stopped-by-deny" => fixture!("rules-prepare-v1.1/add-stopped-by-deny.json"),
             other => panic!("no recorded exchange {other}"),
         })
         .unwrap()

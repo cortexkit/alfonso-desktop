@@ -6,17 +6,22 @@
 //! from a new one, because giving a session the same model twice does no more
 //! than giving it once.
 
-use serde_json::json;
 use subc_client_rs::CallError;
 
 use super::replies::{Row, decode_set_model};
 use super::{RefusalCode, Request};
+use crate::wire::model_change::{Moment, Target};
 use crate::wire::{Op, head_model::Selection, log_write_refusal, maybe_sent};
 
 /// Build `session.set_model` for the row `id`, naming the model with its
 /// effort and service tier where one was chosen.
 pub fn set_model(id: &str, model: &Selection) -> Request {
-    Request::new(Op::CoreSessionSetModel, json!({ "id": id, "model": model }))
+    set_model_at(id, model, &Moment::Unspecified)
+}
+
+pub fn set_model_at(id: &str, model: &Selection, moment: &Moment) -> Request {
+    let (op, params) = Target::QuickSession(id).write(model, moment);
+    Request::new(op, params)
 }
 
 /// A change that gave no new row.
@@ -84,6 +89,20 @@ impl ModelWords<'_> {
             || {
                 format!(
                     "{} didn\u{2019}t change the model. The session keeps the one it has.",
+                    self.first
+                )
+            },
+            str::to_owned,
+        )
+    }
+
+    /// The computer doesn't know yet whether the change arrived: its own
+    /// sentence, or ours where it gave none.
+    pub fn unconfirmed(&self, said: Option<&str>) -> String {
+        said.map_or_else(
+            || {
+                format!(
+                    "{} doesn\u{2019}t know yet whether the change arrived. The next answer may already come from the new model. Look again in a minute.",
                     self.first
                 )
             },

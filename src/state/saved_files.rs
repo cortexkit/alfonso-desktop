@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use alfonso_core::saved_copies::{self, Record, SavedFile};
+use alfonso_core::saved_copies::{self, Record, SavedFile, WindowsLeft};
 use alfonso_core::{analytics, appearance, chat_levels, drafts, input, panes, placement, wire};
 use serde::de::DeserializeOwned;
 
@@ -80,6 +80,14 @@ const FILES: &[SavedFile] = &[
         reads: json::<HashMap<String, i64>>,
     },
     SavedFile {
+        name: super::last_turn_seen::FILE,
+        reads: json::<HashMap<String, i64>>,
+    },
+    SavedFile {
+        name: super::last_turn_seen::SESSIONS_FILE,
+        reads: json::<super::last_turn_seen::SessionTimes>,
+    },
+    SavedFile {
         name: "reviews-seen.json",
         reads: json::<HashMap<String, i64>>,
     },
@@ -116,6 +124,10 @@ const FILES: &[SavedFile] = &[
         reads: alfonso_core::approvals_under_way::reads,
     },
     SavedFile {
+        name: wire::access_request::FILE,
+        reads: json::<wire::access_request::Keys>,
+    },
+    SavedFile {
         name: panes::approval_key::turned_off::FILE,
         reads: json::<panes::approval_key::turned_off::Choice>,
     },
@@ -131,6 +143,9 @@ const FILES: &[SavedFile] = &[
 pub(crate) struct Kept {
     folder: PathBuf,
     record: Record,
+    /// What the copy before noted of its windows as it closed by itself, for
+    /// this one start.
+    left: Option<WindowsLeft>,
 }
 
 static KEPT: OnceLock<Kept> = OnceLock::new();
@@ -143,7 +158,7 @@ pub(crate) fn start(run: Run, config: Option<&Path>) {
         && !run.draws_pictures()
         && let Some(kept) = run.desktop(|| {
             let now = super::now_ms();
-            Kept::start(folder, env!("CARGO_PKG_VERSION"), now)
+            Kept::start(folder, crate::BUILD_VERSION, now)
         })
     {
         let _ = KEPT.set(kept);
@@ -157,10 +172,18 @@ pub(crate) fn kept() -> Option<Kept> {
 
 impl Kept {
     pub(crate) fn start(folder: &Path, version: &str, now: i64) -> Self {
-        Self {
+        let record = saved_copies::start(folder, version, now, FILES);
+        let mut kept = Self {
             folder: folder.to_owned(),
-            record: saved_copies::start(folder, version, now, FILES),
-        }
+            left: record.windows_left(now).cloned(),
+            record,
+        };
+        kept.change(Record::forget_windows_left);
+        kept
+    }
+
+    pub(crate) fn windows_left(&self) -> Option<WindowsLeft> {
+        self.left.clone()
     }
 
     pub(crate) fn record(&self) -> &Record {
@@ -263,11 +286,17 @@ mod tests {
                 r#"{"not_now": true}"#,
             ),
             ("ask-replies-seen.json", r#"{"ask_1": 5}"#),
+            (super::super::last_turn_seen::FILE, r#"{"agent_1": 5}"#),
+            (
+                super::super::last_turn_seen::SESSIONS_FILE,
+                r#"{"computer": {"session_1": 5}}"#,
+            ),
             ("reviews-seen.json", r#"{"review_1": 5}"#),
             ("attachments-opened.json", r#"{"ask_1": {"0": "ab"}}"#),
             ("saved-resets.json", r#"{"account": "id"}"#),
             (super::super::chat_moves::FILE, "[]"),
             (alfonso_core::approvals_under_way::FILE, "[]"),
+            (wire::access_request::FILE, "[]"),
             (
                 panes::computers::main_computer::NOTE_FILE,
                 r#"{"computer": "51c3", "name": "server"}"#,

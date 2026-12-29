@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/restore-run-v1-preview/begin-no.json",
+    "category": "account-id",
+    "sha256": "3293c22acac89b085659575f8103749625817e69ebd5ff14af1f526010194c1c",
+    "reason": "CortexKit's restore-run recording uses the same invented TESTACCT account for the preview and all three start outcomes."
+  },
+  {
+    "path": "fixtures/restore-run-v1-preview/begin-plan-refused.json",
+    "category": "account-id",
+    "sha256": "dc40110d5c6129c4fc57722d474f6d932fdc9acf604770cff5a79eee569f87da",
+    "reason": "CortexKit's restore-run recording uses the same invented TESTACCT account for the preview and all three start outcomes."
+  },
+  {
+    "path": "fixtures/restore-run-v1-preview/begin-yes.json",
+    "category": "account-id",
+    "sha256": "14e77f9cc95dc8ad8cee2a2d03ea28cc7c95b3697b2385f70032e8a3f9dd4914",
+    "reason": "CortexKit's restore-run recording uses the same invented TESTACCT account for the preview and all three start outcomes."
+  },
+  {
+    "path": "fixtures/restore-run-v1-preview/run.json",
+    "category": "account-id",
+    "sha256": "c36e8e6c588f13199ee26ac5cf998fc66e31a8f670735f467a11288d4c25ff47",
+    "reason": "CortexKit's restore-run recording uses the same invented TESTACCT account for the preview and all three start outcomes."
+  }
+]

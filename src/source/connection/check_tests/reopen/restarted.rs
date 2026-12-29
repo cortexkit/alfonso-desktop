@@ -272,6 +272,36 @@ fn it_happens_once_in_this_process() {
     assert!(daemon.held().requests(OPEN).is_empty());
 }
 
+#[test]
+fn only_a_confirmed_replacement_ends_the_local_approval_watches() {
+    let daemon = Daemon::start(knows_it());
+    let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    desk.rt.update(|s, _| s.data.settings_cards_follow(sender));
+    daemon.end_connections();
+    desk.follows(2);
+    daemon.wait_for("the recognised connection's catalog", |held| {
+        held.asked()[1].contains(&CATALOG)
+    });
+    assert!(receiver.has_changed().is_ok());
+    desk.restarts(&daemon);
+    desk.refused();
+    assert!(
+        receiver.has_changed().is_err(),
+        "approval watch still owns its retry channel"
+    );
+    let held = daemon.held();
+    let requests = held.asked();
+    assert!(requests[2].contains(&DESCRIBE));
+    assert!(
+        !requests[2].contains(&CATALOG),
+        "the catalog would start another approval watch"
+    );
+    drop(held);
+    desk.asks_ck(&asked);
+    assert_eq!(asked.count(), 1);
+}
+
 /// A short drop, or a restart after which the service still knows this copy,
 /// is asked about, and nothing shows it.
 #[test]
@@ -321,6 +351,59 @@ fn answers_that_fail_decide_nothing() {
         desk.refused();
         desk.asks_ck(&asked);
     }
+}
+
+/// The service forgot this copy and can't open the installed one either. The
+/// windows say so, nothing goes out that every module would refuse, and as soon
+/// as the service can open Alfonso, it opens itself again.
+#[test]
+fn a_copy_that_cant_be_opened_again_says_so_until_it_can() {
+    let daemon = Daemon::start(knows_it());
+    let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
+    daemon.held().script.launch = launch("index_missing");
+    desk.restarts(&daemon);
+    frames_until(&mut desk.rt, "the page", |s| s.data.copy_refused.is_some());
+    desk.passes();
+    assert!(desk.rt.state.data.link.is_connected());
+    assert!(!desk.quits());
+    assert_eq!(asked.count(), 0);
+    for window in [None, Some(SECOND)] {
+        desk.on(window, |rt| {
+            rt.frame(0.);
+            rt.frame(0.);
+            assert!(rect_of(rt, crate::module_health::copy_refused::REFUSED).is_some());
+        });
+    }
+    assert!(desk.rt.state.live.as_ref().unwrap().consumer.asking());
+
+    daemon.held().script.launch = launch("ready_release");
+    desk.refused();
+    assert!(desk.rt.state.data.copy_refused.is_none());
+    desk.asks_ck(&asked);
+}
+
+/// The same answer as the service is only starting: nothing shows it.
+#[test]
+fn a_copy_turned_away_once_and_known_again_keeps_its_windows() {
+    let daemon = Daemon::start(knows_it());
+    let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
+    {
+        let mut held = daemon.held();
+        held.script.launch = launch("index_missing");
+        held.script.at_first = vec![neither()].into();
+    }
+    daemon.end_connections();
+    desk.follows(2);
+    let until = Instant::now() + LIMIT;
+    while desk.rt.state.live.as_ref().unwrap().consumer.asking() {
+        assert!(Instant::now() < until, "it was never asked again");
+        pass(&mut desk.rt, 0.);
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(desk.rt.state.data.copy_refused.is_none());
+    }
+    desk.passes();
+    assert!(desk.rt.state.data.link.is_connected());
+    assert_eq!((asked.count(), desk.quits()), (0, false));
 }
 
 /// A pending check must let the catalog open after the initial requests.

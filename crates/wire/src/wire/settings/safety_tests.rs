@@ -21,6 +21,48 @@ fn typed_levels(body: &[u8]) -> ConfigSafetyLevelsResponse {
 }
 
 #[test]
+fn safety_level_all_recordings_survive_the_typed_reader_and_the_result_envelope() {
+    for (name, sizes) in [
+        ("plan-level-all-stamped.json", &[8][..]),
+        ("plan-level-all-unstamped.json", &[6, 1, 1][..]),
+        ("plan-level-all-only-written.json", &[7][..]),
+    ] {
+        let recording: Value = serde_json::from_slice(&sample(name)).unwrap();
+        let reply = &recording["reply"];
+        let bare = decode_level_plans(&serde_json::to_vec(reply).unwrap()).unwrap();
+        let wrapped = serde_json::json!({"result": reply});
+        assert_eq!(
+            decode_level_plans(&serde_json::to_vec(&wrapped).unwrap()).unwrap(),
+            bare
+        );
+        let typed: Vec<subc_control::config::ConfigPlanView> =
+            serde_json::from_value(reply["plans"].clone()).unwrap();
+        let live = level_plans_of(typed).unwrap();
+        assert_eq!(
+            live.iter()
+                .map(|plan| plan.fields.len())
+                .collect::<Vec<_>>(),
+            sizes
+        );
+        for (live, recorded) in live.iter().zip(bare) {
+            assert_eq!(live.digest, recorded.digest);
+            assert_eq!(live.fields, recorded.fields);
+            assert_eq!(live.raw.get("field_texts"), recorded.raw.get("field_texts"));
+            assert_eq!(
+                live.raw.get("field_directions"),
+                recorded.raw.get("field_directions")
+            );
+            assert_eq!(
+                live.raw.pointer("/plan/changeset/apply_plan/level_plan"),
+                recorded
+                    .raw
+                    .pointer("/plan/changeset/apply_plan/level_plan")
+            );
+        }
+    }
+}
+
+#[test]
 fn each_level_says_which_way_it_moves_a_setting() {
     let levels = decode_levels(&sample("safety-levels-directions.reply.json")).unwrap();
     assert_eq!(levels.matches, Some(SafetyLevel::Balanced));

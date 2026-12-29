@@ -59,10 +59,10 @@ fn computers_are_named_or_counted_and_never_called_all() {
 }
 
 #[test]
-fn one_sentence_shares_its_line_with_the_computers_and_several_dont() {
+fn the_computers_stand_once_under_all_sentences() {
     assert_eq!(
         words(&gmail("Cedar")),
-        ["Cedar may use Gmail \u{b7} on studio and laptop"]
+        ["Cedar may use Gmail", "On studio and laptop"]
     );
     let mut two = gmail("Cedar");
     two.sentences.push(sentence("Cedar may use Notion".into()));
@@ -88,8 +88,8 @@ fn an_answer_says_its_reason_in_place_of_its_sentence_and_shows_no_check_then() 
     assert_eq!(
         answer.under().lines,
         [
-            "Cedar may use Gmail \u{b7} on studio and laptop. From then on, a press is enough for \
-          everyday permissions."
+            "Cedar may use Gmail",
+            "On studio and laptop. From then on, a press is enough for everyday permissions."
         ]
     );
     // An answer without a sentence of its own, whose card says under its lists

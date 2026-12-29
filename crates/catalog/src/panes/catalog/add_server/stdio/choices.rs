@@ -8,13 +8,16 @@
 //!
 //! [`Sandbox`] is what is picked. Only the person's press changes it
 //! ([`Sandbox::choose`]), apart from the first pick of a new program, which
-//! the first readable answer makes ([`Offered::first_pick`]). A picked
-//! sandbox that stops being available stays picked, and holds the save back
-//! until the person picks another.
+//! the first readable answer makes ([`Offered::first_pick`]). Until the person
+//! has picked one, that first pick is made again when the program typed
+//! becomes one that needs another ([`Container`]). A picked sandbox that stops
+//! being available stays picked, and holds the save back until the person
+//! picks another.
 //!
 //! The page that changes a sandbox works on a copy of it and puts it back on
 //! Done, so Cancel leaves everything as it was.
 
+use super::container::{Container, Engine, Reach};
 use super::entry::{folder_ok, same_folder};
 use super::{Asked, Latest, Reading};
 use crate::wire::mcp_adapter::{Access, Choice, Choices, List};
@@ -32,6 +35,11 @@ pub const RUNS_AS_YOU: &str = "This computer doesn\u{2019}t limit the program. I
 /// On a computer that offers a sandbox: what picking none means.
 pub const NO_SANDBOX: &str =
     "The program can read and change files and use the internet with your permissions.";
+/// The same for a container that is given something of the computer.
+const DOCKER_OPENED: &str =
+    "This Docker command gives the server access to parts of your computer.";
+const PODMAN_OPENED: &str =
+    "This Podman command gives the server access to parts of your computer.";
 /// Said once under the two limited sandboxes where one is picked, and once
 /// on the review of a program that gets one ([`browser_note`]).
 pub const NO_BROWSER: &str = "With a limited sandbox, the program can\u{2019}t open your browser. If it signs in through the browser, it has to run without a sandbox.";
@@ -39,6 +47,31 @@ pub const NO_BROWSER: &str = "With a limited sandbox, the program can\u{2019}t o
 pub const NO_FOLDERS: &str = "No folders selected. The program starts in its temporary folder.";
 /// The same where the form and the review show the working folder.
 pub const TEMPORARY_FOLDER: &str = "The program starts in its temporary folder.";
+
+/// What the sandbox `access` is called for a program that is `container`.
+/// Without a sandbox of ours, a container that is given nothing of the computer
+/// still isolates the server. Any other command of Docker or Podman runs as
+/// the person, as every program without a sandbox does.
+pub fn title_for(access: Access, container: Option<Container>) -> &'static str {
+    match container.filter(|container| access == Access::Full && container.apart()) {
+        Some(container) => match container.engine {
+            Engine::Docker => "Isolated (Docker)",
+            Engine::Podman => "Isolated (Podman)",
+        },
+        None => title(access),
+    }
+}
+
+/// The line under that choice where the container keeps the server apart, in
+/// place of the warning that a program without a sandbox runs as the person
+/// ([`Offered::notice`]).
+pub fn kept_apart(access: Access, container: Option<Container>) -> Option<&'static str> {
+    let container = container.filter(|container| access == Access::Full && container.apart())?;
+    Some(match container.engine {
+        Engine::Docker => "Docker keeps this server apart from your computer.",
+        Engine::Podman => "Podman keeps this server apart from your computer.",
+    })
+}
 
 /// What a sandbox is called.
 pub fn title(access: Access) -> &'static str {
@@ -141,11 +174,10 @@ impl Sandbox {
         true
     }
 
-    /// The first pick of a new program, which no person made.
+    /// The first pick of a new program, which no person made, or the one of an
+    /// installed server as its settings have it.
     pub(super) fn start_with(&mut self, access: Option<Access>) {
-        if self.picked.is_none() {
-            self.picked = access;
-        }
+        self.picked = access;
     }
 
     /// The person added `folder`, exactly as chosen or typed. A folder that
@@ -251,9 +283,12 @@ impl Offered {
     /// The sandbox a new program starts with: writing to selected folders
     /// with the internet on. Where that isn't available the person picks,
     /// and gets no other one unasked, except on a computer with no sandbox
-    /// at all, where there is nothing to pick.
-    pub fn first_pick(&self) -> Option<Access> {
-        if self.available(Access::FoldersInternet) {
+    /// at all, where there is nothing to pick. A `container` can start in none,
+    /// so its program starts without one.
+    pub fn first_pick(&self, container: Option<Container>) -> Option<Access> {
+        if container.is_some() && self.available(Access::Full) {
+            Some(Access::Full)
+        } else if self.available(Access::FoldersInternet) {
             Some(Access::FoldersInternet)
         } else if self.only_without() {
             Some(Access::Full)
@@ -262,8 +297,20 @@ impl Offered {
         }
     }
 
-    /// The warning beside a program that runs without a sandbox.
-    pub fn notice(&self, access: Access) -> Option<&'static str> {
+    /// The warning beside a program that runs without a sandbox: for a
+    /// `container` that is given something of the computer that very fact, and
+    /// none for one that keeps the server apart ([`kept_apart`]).
+    pub fn notice(&self, access: Access, container: Option<Container>) -> Option<&'static str> {
+        if access == Access::Full
+            && let Some(container) = container
+        {
+            match (container.reach, container.engine) {
+                (Reach::Apart, _) => return None,
+                (Reach::Opened, Engine::Docker) => return Some(DOCKER_OPENED),
+                (Reach::Opened, Engine::Podman) => return Some(PODMAN_OPENED),
+                (Reach::NoContainer, _) => {}
+            }
+        }
         match access {
             Access::Full if self.only_without() => Some(RUNS_AS_YOU),
             Access::Full => Some(NO_SANDBOX),

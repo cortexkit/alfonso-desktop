@@ -158,8 +158,8 @@ pub fn from_tab(drills: &[(Grouping, Option<String>)]) -> Result<Transfer, Block
 
 /// Show runs from Explore: the committed steps down, oldest first, then the
 /// target's own steps, its row's before its column's. A total's target has
-/// no step for the axis it totals. Unmanaged usage is included unless a
-/// runner is chosen, which leaves it out.
+/// no step for the axis it totals. Only the checkbox in Runs can add
+/// usage from outside CortexKit.
 pub fn show_runs(
     drills: &[(Grouping, Option<String>)],
     steps: &[(Grouping, Key)],
@@ -175,7 +175,7 @@ pub fn show_runs(
         .collect();
     let filter = scope(&conditions)?;
     Ok(Transfer {
-        include_unmanaged: filter.runner.is_empty() && filter.status.is_empty(),
+        include_unmanaged: false,
         filter,
     })
 }
@@ -184,7 +184,7 @@ pub fn show_runs(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub metric: Metric,
-    /// Whether Runs reads exactly the dates Explore's figure covers.
+    /// Whether Runs covers the same dates and usage population as Explore.
     pub same_bounds: bool,
 }
 
@@ -237,12 +237,10 @@ fn complete(metric: Metric, totals: &Totals) -> bool {
     }
 }
 
-/// Whether Runs' totals are shown to be what Explore counted: the same
-/// dates and figure, no filter at all (an execution's attribution need not
-/// be each of its calls'), unmanaged usage included, no row or group left
-/// unread, a total that doesn't contradict itself, and the figure
-/// complete. `skipped` counts what was left out of every page and refresh
-/// held.
+/// Runs filters whole executions, while Explore filters individual calls.
+/// A run can include calls outside the filter, so only complete, unfiltered
+/// CortexKit totals for the same dates and metric can be compared exactly.
+/// `skipped` counts omissions across the pages and refreshes still held.
 pub fn exact(
     origin: Origin,
     filter: &Filter,
@@ -252,7 +250,8 @@ pub fn exact(
 ) -> bool {
     origin.same_bounds
         && *filter == Filter::default()
-        && include_unmanaged
+        && !include_unmanaged
+        && totals.unmanaged.as_ref().is_none_or(Vec::is_empty)
         && skipped == 0
         && totals.skipped == 0
         && !cost::totals(totals).incomplete()

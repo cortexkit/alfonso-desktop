@@ -673,6 +673,58 @@ fn unreadable_media_keeps_the_whole_question_and_only_offers_decline() {
 }
 
 #[test]
+fn a_budget_approval_preserves_the_amount_and_scope_of_the_recorded_offer() {
+    use alfonso_core::wire::consent;
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/consent-requester-astrocyte-run-v1");
+    for (case, expected) in [
+        ("once", "allow_once"),
+        ("over", "allow_run"),
+        ("remaining", "allow_run"),
+    ] {
+        let reply: Value = serde_json::from_slice(
+            &std::fs::read(folder.join(format!("{case}-phone-get-reply.json"))).unwrap(),
+        )
+        .unwrap();
+        let record = &reply["result"];
+        let choice = &record["options"][0];
+        assert_eq!(choice["id"], expected);
+        for size in [SIZES[0], SIZES[2]] {
+            let mut rt = window_of(size);
+            let mut card = consent::card(&reply).unwrap();
+            assert_eq!(card.options[0].id, expected);
+            let id = card.id.clone();
+            rt.update(move |s, _| {
+                card.created_at = s.model.now - 1000;
+                card.expires_at = Some(s.model.now + 600_000);
+                s.data.approvals.cards.clear();
+                s.data.approvals.cards.insert(card.id.clone(), card);
+                s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+                s.show_view_keyed(crate::views::NEEDS_PLACE);
+            });
+            open_in_dialog(&mut rt, &id);
+            let title = record["title"].as_str().unwrap();
+            wait(&mut rt, title, |rt| drawn(rt, title).is_some());
+            for value in [&record["prompt"], &choice["label"]].into_iter().chain(
+                record["facts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|f| [&f["label"], &f["value"]]),
+            ) {
+                let words = value.as_str().unwrap();
+                assert!(
+                    drawn(&rt, words).is_some(),
+                    "{case} {size:?} missing {words:?}"
+                );
+            }
+            assert!(drawn(&rt, FIXED).is_none());
+            assert!(rect_of(&rt, TERMS_KEY).is_none());
+        }
+    }
+}
+
+#[test]
 fn a_limit_card_keeps_the_shared_sheet() {
     for size in SIZES {
         let mut rt = window_of(size);

@@ -36,8 +36,9 @@ pub(crate) enum Record {
     Deposit(DepositPublic),
 }
 
-/// The signature over the text, and the one over what the same check covered.
-pub(crate) type Signatures = (Vec<u8>, Option<Vec<u8>>);
+/// The signature over the text, and one for each further text that the same
+/// check could have covered, none where it couldn't.
+pub(crate) type Signatures = (Vec<u8>, Vec<Option<Vec<u8>>>);
 
 pub(crate) type Check<'a> = Box<dyn FnOnce(&str) -> CheckOutcome + 'a>;
 
@@ -56,14 +57,15 @@ pub(crate) trait SystemCalls: Send + Sync {
 
     /// Check the person, then sign with the expected key, not a replacement.
     /// For software keys, do not retrieve the private entry before the check.
-    /// The same check covers `also`, or that stays unsigned: the person is
-    /// never asked a second time, and a failure there fails nothing else.
+    /// The same check covers each text of `also`, or that one stays unsigned:
+    /// the person is never asked a second time, and a failure there fails
+    /// nothing else. The answer has one place for each of them, in order.
     fn sign_checked(
         &self,
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
         check: Check<'_>,
     ) -> Result<Signatures, KeyError>;

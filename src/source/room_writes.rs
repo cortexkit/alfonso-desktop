@@ -15,7 +15,7 @@ pub struct CreationReply {
 
 impl Live {
     /// Sends a post or an agreement once what is `kept` of it is on disk.
-    pub fn room_send(
+    pub(crate) fn room_send(
         &self,
         data: &mut Data,
         id: String,

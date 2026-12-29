@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use alfonso_core::panes::settings::models::kinds::Kind;
 use alfonso_core::panes::settings::{
     self as rules, dependencies, editing, forms, rows, setup, words,
 };
@@ -494,11 +495,7 @@ impl View<'_> {
                     None => title,
                 }
             })
-            .children(
-                description
-                    .as_deref()
-                    .map(|text| secondary(text, p).max_w(440.)),
-            )
+            .children(description.as_deref().map(|text| described(text, p)))
             .children(need_lines.iter().map(|text| secondary(text, p)))
             // The tag beside the value says whose it is. Where the person's
             // change takes the value out, this says whose value shows then.
@@ -815,6 +812,14 @@ impl View<'_> {
         // A routing account order says what it holds in its own words, the
         // same its page's summary uses, never by listing account ids.
         let summary = super::routing::order_caption(self.s, self.key, path)
+            .or_else(|| {
+                // A count of unnamed entries omits the audio settings, even
+                // when the person has changed both of them.
+                (self.key.module_id == "colliculus"
+                    && path == "/privacy"
+                    && !field.children.is_empty())
+                .then(|| "Spelling hints and other media".to_owned())
+            })
             .unwrap_or_else(|| rows::count_summary(field, value));
         let page = Page::Values(self.key.module_id.clone(), path.to_owned());
         let pane = self.pane;
@@ -1019,14 +1024,61 @@ impl View<'_> {
             .then_some(field.default.as_ref())
             .flatten();
         match kind {
+            // This setting controls a download on this computer. An ordinary
+            // list of ids can't tell whether the model is installed or can run.
+            _ if list.is_none()
+                && self.key.part == DraftPart::Module
+                && self.key.level == alfonso_core::wire::settings::Level::User
+                && self.key.module_id == "colliculus"
+                && path == "/local_speech_model" =>
+            {
+                let opener = control.clone();
+                let change =
+                    crate::ui::action::button(p, "Change…", Weight::Plain, Size::Compact, true)
+                        .focus_on_press()
+                        .label(format!("Change {title}"))
+                        .has_popup(rune::HasPopup::Dialog);
+                activate_with(
+                    change,
+                    control,
+                    move |s, tx| {
+                        crate::dialog::speech_model::open(s, &opener, tx);
+                    },
+                    keys,
+                )
+            }
             forms::Scalar::Path(kind) => self.path_control(path, title, value, kind, list, keys),
             // A list's item keeps the text box: the control drafts a
             // setting's own value, never one item of a list.
             forms::Scalar::Schedule if list.is_none() => {
                 self.schedule_control(path, title, value, keys)
             }
-            forms::Scalar::Model => {
-                models::control(self.s, self.key, self.pane, path, value, list, keys)
+            forms::Scalar::Model if !self.types_model(path) => {
+                let label = value.and_then(Value::as_str).unwrap_or(words::CHOOSE);
+                let shown = (value, label);
+                models::control(self.s, self.key, self.pane, path, shown, list, keys)
+            }
+            _ if self.picks_model(field, path) => {
+                // A value set by hand that isn't among a setting's own
+                // models reads as a prompt, as in a menu. One provider's
+                // model reads by its id, whether or not it is listed here.
+                let current = value
+                    .or(fallback)
+                    .filter(|value| field.choices.is_empty() || field.choices.contains(value));
+                let label = current.map_or_else(
+                    || words::CHOOSE.to_owned(),
+                    |value| match value.as_str() {
+                        Some(id) if field.choices.is_empty() => id.to_owned(),
+                        _ => rows::choice_label(field, value),
+                    },
+                );
+                let label = if label.is_empty() {
+                    words::EMPTY_BOX
+                } else {
+                    &label
+                };
+                let shown = (value, label);
+                models::control(self.s, self.key, self.pane, path, shown, list, keys)
             }
             forms::Scalar::Switch => {
                 let Some(current) = value.or(fallback) else {
@@ -1089,11 +1141,10 @@ impl View<'_> {
                     .drafts
                     .get(self.key)
                     .and_then(|draft| draft.typed_text(path));
-                // A number shown in a unit keeps what was typed while its
-                // box has the keyboard, and takes its written form ("90 s"
-                // for "90000") once the box lets go, where the setting takes
-                // the value.
-                let settles = field.unit.is_some() && typed.is_some() && self.issue(path).is_none();
+                let numeric = matches!(field.kind, FieldKind::Number | FieldKind::Integer);
+                let settles = (numeric || kind == forms::Scalar::Union)
+                    && typed.is_some()
+                    && self.issue(path).is_none();
                 // The number Fonsos go by shows the stop its slider's knob
                 // is held at, and otherwise its exact number in full.
                 let level = super::autonomy::drawn(self.key, field, path);
@@ -1125,13 +1176,17 @@ impl View<'_> {
                     self.text_room(list.is_some()),
                 );
                 let list = list.map(|(parent, index, _, _)| (parent.to_owned(), index));
+                let text = if numeric && typed.is_none() {
+                    crate::ui::number_edit::app_digits(&text)
+                } else {
+                    text
+                };
                 let input = editor::Input {
                     name: control,
                     label: title.into(),
                     text,
                     invalid: self.issue(path).is_some(),
                 };
-                let numeric = matches!(field.kind, FieldKind::Number | FieldKind::Integer);
                 let settle = settles.then(|| typing.clone());
                 let boxed = input.boxed(
                     self.s,
@@ -1158,10 +1213,40 @@ impl View<'_> {
                             });
                         }
                     }),
+                    None if self.types_model(path) => {
+                        boxed.on_focus_within_change(move |s: &mut App, focused, _| {
+                            if !focused && let Some(own) = s.windows.find_mut(window) {
+                                own.panes.settings.typed_model = None;
+                            }
+                        })
+                    }
                     None => boxed,
                 }
             }
         }
+    }
+
+    /// Whether the person asked to type the id of the model at `path`, as
+    /// where nothing lists it or to add a thinking level: the setting has a
+    /// text box then, until the keyboard leaves it.
+    fn types_model(&self, path: &str) -> bool {
+        self.own()
+            .typed_model
+            .as_ref()
+            .is_some_and(|(key, at)| key == self.key && at == path)
+    }
+
+    /// Whether the setting `field` at `path` holds one of a closed set of
+    /// models, or a model's id alone, and so opens the model dialog in place
+    /// of its menu or text box. That dialog edits the draft of the page, so a
+    /// row of the person's own settings for a project keeps its control.
+    fn picks_model(&self, field: &Field, path: &str) -> bool {
+        self.key.part == DraftPart::Module
+            && !self.types_model(path)
+            && matches!(
+                Kind::of(path, field),
+                Some(Kind::Closed(_) | Kind::Of(_) | Kind::Id)
+            )
     }
 
     fn credential(
@@ -1307,6 +1392,25 @@ fn reorder(s: &mut App, (target, list, index, len, pane): &Reorder, by: isize, t
 
 fn value_template_allows(field: &Field, key: &DraftKey) -> bool {
     field.layers.is_empty() || field.layers.iter().any(|layer| layer == key.level.layer())
+}
+
+/// The values of the choice at `path` in `key`'s settings that need what
+/// this computer lacks, each as its text with the line that says why.
+pub(super) fn unmet_values(s: &App, key: &DraftKey, path: &str) -> Vec<(String, String)> {
+    let reads = Driver::level_reads(&s.data);
+    let Some(level) = rows::LevelRows::new(&s.data.settings, reads, key, &[]) else {
+        return Vec::new();
+    };
+    let Some(Ok(schema)) = s.data.settings.schemas.get(&key.module_id) else {
+        return Vec::new();
+    };
+    let Some(field) = editing::known_field(schema, path) else {
+        return Vec::new();
+    };
+    unmet_choices(&level.needs(), field, path)
+        .into_iter()
+        .filter_map(|(at, why)| Some((field.choices.get(at)?.as_str()?.to_owned(), why)))
+        .collect()
 }
 
 /// The values of the choice at `path` that need what this computer lacks,
@@ -1573,6 +1677,10 @@ pub(super) fn secondary(text: impl Into<String>, p: &Palette) -> El {
     line(text, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()
 }
 
+pub(super) fn described(text: &str, p: &Palette) -> El {
+    crate::ui::refusal_text(text, false, |plain| secondary(plain, p))
+}
+
 /// The tag beside a value saying where it stands, in the kit's tag: a
 /// change, a broken rule or a value there is none of to use stands out
 /// with a dot; whose value it is reads quietly. A value no one set has no
@@ -1700,33 +1808,13 @@ pub(super) fn activate_with(
 
 /// A dropdown's face: its current choice and a chevron in a bordered field,
 /// as the level picker at the top of a module's page shows it. The caller
-/// gives it a key, a press and a spoken label. The hire form's Runs on row
-/// uses the same face.
+/// gives it a key, a press and a spoken label. A field of a form has its own
+/// face ([`crate::ui::menu_field`]).
 pub(crate) fn dropdown(words: &str, p: &Palette) -> El {
-    dropdown_with_detail(words, None, p)
-}
-
-/// [`dropdown`]'s face with a second line under the choice, such as the
-/// provider and billing that tell a model apart. That line wraps rather than
-/// being cut short, so the face grows taller in a narrow window; the caller
-/// gives it a least height, never a fixed one, and speaks the line in its
-/// label.
-pub(crate) fn dropdown_with_detail(words: &str, detail: Option<&str>, p: &Palette) -> El {
     let choice = line(words, 13., MEDIUM, p.ink)
         .min_w(0.)
         .shrink()
         .truncate();
-    let choice = match detail {
-        None => choice,
-        Some(detail) => col().min_w(0.).shrink().grow(1.).child(choice).child(
-            text(detail)
-                .font(scale::TEXT)
-                .color(p.ink_2)
-                .min_w(0.)
-                .wrap()
-                .a11y_hidden(),
-        ),
-    };
     row()
         .role("button")
         .label(words)

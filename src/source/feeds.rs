@@ -56,9 +56,11 @@ impl Data {
             None
         };
         let generation = epoch.filter(|_| current);
-        Shown::apply(&mut self.approvals, |held| {
-            held.apply_watch_delivery_at(None, issuer, generation, delivery)
-        });
+        super::settings_waiting::take_approvals(
+            &mut self.settings_waiting,
+            &mut self.approvals,
+            |held| held.apply_watch_delivery_at(None, issuer, generation, delivery),
+        );
     }
 }
 
@@ -110,12 +112,16 @@ impl Data {
         Shown::apply(&mut self.genomes, |held| held.apply(asked, rows));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn apply_approval(&mut self, update: consent::Update) {
         // The ask dialog checks the watch observation after the inbox is
         // drained. That can finish a recheck without rebuilding the page
         // underneath it for an approval card that stayed the same.
-        Shown::apply(&mut self.approvals, |held| held.apply(update));
+        super::settings_waiting::take_approvals(
+            &mut self.settings_waiting,
+            &mut self.approvals,
+            |held| held.apply(update),
+        );
     }
 
     pub(super) fn want_places(&mut self) {

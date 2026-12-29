@@ -20,7 +20,6 @@ type Inventory = &'static [(&'static str, Option<&'static str>)];
 /// connection, and of paired A; neither has a session.
 fn this_computer_and_a() -> (Rig, Arc<Recorder>) {
     let mut rig = Rig::with_service_sized((1280., 800.));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     (rig, a)

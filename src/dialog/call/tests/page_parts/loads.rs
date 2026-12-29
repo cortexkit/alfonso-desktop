@@ -62,6 +62,66 @@ fn mounts_no_more(page: (usize, usize), built: (usize, usize), what: &str) {
     );
 }
 
+fn copy_selected_card(rt: &mut Runtime<App>, key: &str, exact: &str) {
+    let clipboard = watch_clipboard(rt);
+    rt.update(|_, tx| tx.select_all_text(key));
+    settle(rt, 2);
+    rt.key(rune::KeyEvent {
+        key: Key::Command('c'),
+        mods: rune::Mods {
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            logo: cfg!(target_os = "macos"),
+            ..rune::Mods::default()
+        },
+    });
+    settle(rt, 2);
+    assert_eq!(copied(&clipboard), exact);
+}
+
+#[test]
+fn copy_selection_from_expanded_provider_output_keeps_blank_lines() {
+    let words = format!("Wind steady\n\n\n{}Checked", "Station quiet\n".repeat(55));
+    let mut rt = page(
+        "<Output streams={view.detail.streams} />",
+        json!({"streams": [{"name": "out", "start": words}]}),
+    );
+    hit(&mut rt, "call-page-[0]-1-0-0-show");
+    let list = "call-page-[0]-1-0-0-lines";
+    reached(&mut rt, |rt| rect_of(rt, list).is_some());
+    copy_selected_card(&mut rt, list, &words);
+}
+
+#[test]
+fn copy_selection_from_search_excerpts_keeps_unnumbered_blank_lines() {
+    for (lines, expected) in [
+        (
+            vec![
+                json!({"text": "Orchard"}),
+                json!({"text": ""}),
+                json!({"n": 7, "text": ""}),
+                json!({"text": "Hill"}),
+            ],
+            "Orchard\n\n7\nHill".to_owned(),
+        ),
+        (
+            ["", "Orchard", ""]
+                .into_iter()
+                .chain(std::iter::repeat_n("Hill", 55))
+                .chain([""])
+                .map(|s| json!({"text": s}))
+                .collect(),
+            format!("\nOrchard\n\n{}", "Hill\n".repeat(55)),
+        ),
+    ] {
+        let mut rt = page(
+            "<Matches groups={view.detail.groups} />",
+            json!({"groups": [{"title": "Places", "lines": lines}]}),
+        );
+        copy_selected_card(&mut rt, "call-page-[0]-0-group-0-lines", &expected);
+    }
+}
+
 #[test]
 fn five_hundred_rows_draw_to_the_last_and_copy_whole() {
     let rows: Vec<String> = (1..=500)

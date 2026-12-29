@@ -12,7 +12,8 @@
 //!
 //! When several of the tools wait for the person's approval, a line over the
 //! search says how many, with Review all…, which opens the dialog that
-//! approves them together (`dialog::approve_tools`).
+//! approves them together (`dialog::approve_tools`). Under the heading a quiet
+//! line says when the server itself last changed its list, and by how much.
 //!
 //! Which target each window's side shows the tools of is decided at the
 //! poll, never while drawing, and only for the plain view of a package: the
@@ -29,12 +30,14 @@ use std::collections::BTreeSet;
 
 use alfonso_core::panes::catalog::{Pick, mcp};
 use alfonso_core::panes::connections::tools::approve_all::{self, TOGETHER};
-use alfonso_core::panes::connections::tools::face;
 use alfonso_core::panes::connections::tools::find::{self, Filters, Query};
-use alfonso_core::panes::connections::tools::shared::{DraftKind, Local, Shared, TRY_AGAIN, View};
+use alfonso_core::panes::connections::tools::shared::{
+    CHECKING_TOOLS as CHECKING, DraftKind, Local, Shared, TRY_AGAIN, View,
+};
 use alfonso_core::panes::connections::tools::target::{self, Target};
+use alfonso_core::panes::connections::tools::{face, list_changed};
 use alfonso_core::wire::cloud_catalog::browse::Package;
-use alfonso_core::wire::connections::tools::{Listing, Tool};
+use alfonso_core::wire::connections::tools::{List, Listing, Tool};
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 
 use super::manage::quiet;
@@ -59,7 +62,6 @@ const EXPLANATION: &str =
     "Changes apply to every Fonso that uses this connection on this computer.";
 /// An older service cannot distinguish a first check from an empty result.
 const NO_TOOLS: &str = "No tools listed yet.";
-const CHECKING: &str = "Checking for tools…";
 const LISTED_NONE: &str = "The server lists no tools.";
 /// A list that left out rows it couldn't read.
 const SOME_SKIPPED: &str = "Some tools couldn\u{2019}t be shown.";
@@ -69,8 +71,9 @@ const CANCEL: &str = "Cancel";
 const SAVE: &str = "Save";
 /// The label editor's question, over its choices.
 const LABEL_QUESTION: &str = "How should this tool be treated?";
-/// Under the label editor's choices: marking a tool read only is the one
-/// label this computer asks to confirm.
+/// Under the label editor's choices. Read only is the label that always needs
+/// a confirmation. Write can need one too, for a tool that counts as
+/// destructive, from the version after Service Connections' 0.1.0 on.
 const LABEL_HELP: &str = "Choose Read only if the tool cannot change data. This computer asks you to verify it\u{2019}s you for that choice.";
 
 /// The review's question over its sentence, naming the tool by the title
@@ -457,14 +460,30 @@ pub(super) fn review_held(
     }
 }
 
+/// That the server of `target`, called `owner`, changed its list of tools, as
+/// the overview says it. Tools the person allowed for good can ask again after
+/// that, and a Fonso's guide can name tools that are gone.
+fn changed_line(s: &InWindow, target: &Target, owner: &str) -> Option<String> {
+    let overview = s.data.connections.overview.as_ref()?;
+    let change = overview
+        .connections
+        .iter()
+        .find(|row| row.connection_id == target.connection_id)?
+        .tools?
+        .last_change?;
+    list_changed(owner, &change, s.fleet_model().now, s.zone())
+}
+
 /// The area for `target`, whose descriptions are said to come from
 /// `owner`: the plugin's title or the added server's name.
 fn tool_section(s: &InWindow, pane: u64, target: &Target, owner: &str) -> Option<El> {
     let view = s.data.connection_tools.shared.view(target)?;
     let list = view.list();
     let problem = view.problem();
-    // The connection row already names the reason for a failed discovery.
-    if problem.is_none() && list.is_none_or(|list| list.listing == Listing::Failed) {
+    // The connection row already names the reason for a failed discovery. A
+    // local server may still have the tools known from before.
+    let nothing = |list: &List| list.listing == Listing::Failed && list.tools.is_empty();
+    if problem.is_none() && list.is_none_or(nothing) {
         return None;
     }
     let p = &s.palette;
@@ -504,7 +523,14 @@ fn tool_section(s: &InWindow, pane: u64, target: &Target, owner: &str) -> Option
         .children(
             (!tools.is_empty())
                 .then(|| words(EXPLANATION, TEXT, p.ink_2).w_full().min_w(0.).wrap()),
-        );
+        )
+        .children(changed_line(s, target, owner).map(|changed| {
+            words(changed, TEXT, p.ink_3)
+                .key(format!("{}-changed", area_key(pane)))
+                .w_full()
+                .min_w(0.)
+                .wrap_anywhere()
+        }));
     let last = list.and_then(|list| {
         if list.skipped > 0 {
             Some(SOME_SKIPPED)
@@ -691,5 +717,5 @@ fn words(said: impl Into<String>, style: rune::TextStyle, ink: Color) -> El {
     text(said.into()).font(style).color(ink)
 }
 
-#[cfg(all(test, tests_in = "catalog"))]
-mod tests;
+#[cfg(test)]
+tests_in! { catalog: mod tests; }

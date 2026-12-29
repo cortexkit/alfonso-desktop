@@ -80,16 +80,12 @@ fn a_refused_seat_stops_waiting_for_counts_without_hiding_its_model() {
         s.data.refuse_chat_read(&session(step), refusal);
     });
     wait(&mut rt, "the refusal", |rt| {
-        top_of(rt, NotReadable::WORDS).is_some()
+        top_of(rt, &NotReadable::words(sentences::Language::English)).is_some()
     });
-    let model = step
-        .model
-        .as_ref()
-        .unwrap()
-        .split_once('/')
-        .map_or(step.model.as_ref().unwrap().as_str(), |(_, id)| id);
+    let id = step.model.as_ref().unwrap();
+    let model = alfonso_core::wire::model_names::shown(id, None, &rt.state.data.model_names);
     assert!(top_of(&rt, "Token counts are unavailable for this chat.").is_some());
-    assert!(top_of(&rt, model).is_some());
+    assert!(top_of(&rt, &model).is_some());
     assert!(top_of(&rt, "Reading…").is_none());
 }
 
@@ -109,7 +105,7 @@ fn the_seat_details_show_its_recorded_model_and_whole_session_tokens() {
     wait(
         &mut rt,
         "the recorded session model and input tokens",
-        |rt| top_of(rt, "gpt-6.1-sol").is_some() && top_of(rt, "19,282").is_some(),
+        |rt| top_of(rt, "GPT-6.1 Sol").is_some() && top_of(rt, "19,282").is_some(),
     );
     assert!(top_of(&rt, "54,272").is_some());
     assert!(top_of(&rt, &session(seat).1).is_none());

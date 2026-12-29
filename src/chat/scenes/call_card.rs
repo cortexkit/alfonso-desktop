@@ -4,9 +4,8 @@
 
 use alfonso_chat::list::making::{Making, News, Seen};
 use alfonso_chat::list::shared::{Answer, Drawn, Entry, Held, Kind, Stretch, View};
-use alfonso_chat::list::thing::{Outside, Setting};
+use alfonso_chat::list::thing::Outside;
 use alfonso_chat::rows::steps::Thing;
-use alfonso_chat::rows::tools::AskTo;
 use alfonso_core::history::CallReading;
 use alfonso_core::wire::ask_calls::Standing;
 use alfonso_core::wire::context::MessageState;
@@ -16,9 +15,10 @@ use serde_json::{Value, json};
 use super::show;
 use crate::{
     chat::{
-        items::{CallCard, Item, Party},
+        items::{CallCard, Item},
         levels::Level,
         pane::Chat,
+        subject::Subject,
     },
     state::App,
 };
@@ -204,7 +204,6 @@ fn lost_call(now: i64) -> Vec<Entry> {
 /// that Fonso and the card in the chat.
 pub(crate) fn setup(s: &mut App, entries: Vec<Entry>) -> Option<(String, CallCard)> {
     let agent = show(s)?;
-    let name = s.agent(&agent)?.name.clone();
     let mut answer = Answer::default();
     answer.log = "sample".into();
     answer.as_of = 1;
@@ -212,24 +211,11 @@ pub(crate) fn setup(s: &mut App, entries: Vec<Entry>) -> Option<(String, CallCar
     answer.entries = entries;
     let mut held = Held::new();
     held.opened(&answer);
-    let setting = Setting {
-        addressee: Party::Alfonso {
-            name: name.clone(),
-            id: Some(agent.clone()),
-        },
-        waits_for: name.clone(),
-        takes_back: true,
-        speaker: name,
-        ask_to: AskTo::Person,
-        ask_cards: true,
-        // Pictures and tests show the card, whether the app does yet or not.
-        call_cards: true,
-        names_commands: true,
-        prompts: false,
-        chat: None,
-        zone: s.zone(),
-        now: s.model.now,
-    };
+    // The test must not enable a card that a real chat would hide.
+    let setting = s.chat_setting(
+        &("broca".into(), agent.clone()),
+        &Subject::Alfonso(agent.clone()),
+    );
     let runs = held.runs(View::Full);
     let mut drawn = Drawn::new();
     let cut = drawn.next(&held, &runs);

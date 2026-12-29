@@ -62,11 +62,7 @@ pub fn read(fonso: &Fonso, package: &str, reply: Result<&[u8], &CallError>) -> A
     let body = match reply {
         Ok(body) => body,
         Err(CallError::Module(error)) => {
-            return refused(unprepared(
-                &error.code,
-                &error.message,
-                error.detail.as_ref(),
-            ));
+            return refused(unprepared(&error.code, error.detail.as_ref()));
         }
         // Whether or not it arrived, it was only a read.
         Err(error) => return Answer::Refused(Refusal::Unreached(out_of_reach(ISSUER, error))),
@@ -74,8 +70,8 @@ pub fn read(fonso: &Fonso, package: &str, reply: Result<&[u8], &CallError>) -> A
     let Ok(reply) = result_or_bare(body) else {
         return Answer::Refused(Refusal::NotPrepared);
     };
-    if let Some((code, message, detail)) = body_refusal(&reply) {
-        return refused(unprepared(code, message, detail));
+    if let Some((code, _, detail)) = body_refusal(&reply) {
+        return refused(unprepared(code, detail));
     }
     let records = reply["records"].as_array().map(Vec::as_slice);
     match records {

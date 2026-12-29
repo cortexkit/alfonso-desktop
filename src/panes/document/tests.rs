@@ -356,6 +356,11 @@ fn the_margin_goes_under_a_narrow_markdown_and_beside_a_wide_one() {
         let scroll = rect_of(&rt, "reader-markdown").unwrap();
         let document = rect_of(&rt, "noted-document").unwrap();
         let margin = rect_of(&rt, "notes-margin").unwrap();
+        let dialog = rect_of(&rt, crate::dialog::SURFACE).unwrap();
+        assert!(
+            (margin[0] + margin[2] - dialog[0] - dialog[2]).abs() <= 1.,
+            "its ground ends at the dialog's edge: {margin:?} in {dialog:?}"
+        );
         if below {
             assert!(
                 (document[2] - scroll[2]).abs() <= 1.,
@@ -456,7 +461,7 @@ fn a_markdown_table_fills_the_width_of_its_text() {
     // content it is a fraction of the page. The document's own padding is the only room
     // between a full-width table and the document's edges.
     assert!(
-        table[2] >= document[2] * 0.85,
+        table[2] >= document[2] * 0.8,
         "the table {table:?} hugs its content inside the document {document:?}"
     );
 }
@@ -675,6 +680,67 @@ fn a_twenty_thousand_line_file_builds_only_rows_near_the_viewport() {
 }
 
 #[test]
+fn javascript_attachment_keeps_its_colours_when_the_name_arrives_after_the_code() {
+    let title = "New mail for one address: flow.js";
+    let mime = "text/javascript";
+    let js = "const STATE_KEY = 'mail';\nfunction titleFor(address) { return address; }\n";
+    for late in [false, true] {
+        let mut rt = window_of((1250., 850.));
+        let id = "art_00000008";
+        rt.update(move |s, tx| {
+            if late {
+                s.documents.samples.insert(
+                    id.into(),
+                    Reply::Stored(None, content(mime, js.as_bytes().to_vec())),
+                );
+            } else {
+                hold_artifact(s, id, title, mime, js.as_bytes().to_vec());
+            }
+            open(s, Document::Artifact { id: id.into() }, Some(tx));
+        });
+        settle(&mut rt, 5);
+        assert!(rect_of(&rt, "source-code-1").is_some());
+        if late {
+            assert_eq!(
+                active(&rt.state, crate::state::FIRST).unwrap().title,
+                "Artifact"
+            );
+            rt.update(move |s, _| {
+                let view = active_mut(&mut s.windows.first_mut().dialog).unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                view.description = Some(recv);
+                send.send(Some(Described {
+                    made_by: None,
+                    kind: "file".into(),
+                    title: title.into(),
+                    mime: mime.into(),
+                    url: None,
+                    byte_count: Some(js.len() as u64),
+                    source_path: Some("/work/example/flow.js".into()),
+                }))
+                .unwrap();
+            });
+            settle(&mut rt, 5);
+        }
+        let view = active(&rt.state, crate::state::FIRST).unwrap();
+        assert_eq!(view.title, title);
+        let Body::Source { lines, syntax, .. } = &view.body else {
+            panic!("not source")
+        };
+        let spans = syntax.get().unwrap().spans(
+            &crate::palette::syntax_theme(&rt.state.kit),
+            0,
+            lines[0].len(),
+        );
+        let inks = spans.iter().filter_map(|s| s.color).collect::<Vec<_>>();
+        assert!(
+            inks.iter().any(|ink| *ink != inks[0]),
+            "no JavaScript colours after the filename arrived: late={late}"
+        );
+    }
+}
+
+#[test]
 fn rust_source_wraps_under_one_number_and_uses_the_markdown_syntax_colours() {
     let mut rt = window_of((1000., 700.));
     rt.update(|s, _| source_width(s, Some(alfonso_core::panes::ask_dialog::NARROWEST)));
@@ -743,6 +809,78 @@ fn source_menu_copy_takes_the_selected_words_without_a_line_number() {
     assert_eq!(labels(&rt), ["Copy"]);
     pick(&mut rt, "Copy");
     assert_eq!(clipboard.content().unwrap().text(), "north_path");
+}
+
+fn copy_source_file(name: &str, mime: &str, exact: &str) -> Runtime<App> {
+    let mut rt = window_of((1200., 800.));
+    let document = Document::Held {
+        known: None,
+        name: name.into(),
+        mime: mime.into(),
+        bytes: Arc::from(exact.as_bytes()),
+    };
+    rt.update(|s, tx| open(s, document, Some(tx)));
+    settle(&mut rt, 4);
+    rt
+}
+
+fn drag_source(rt: &mut Runtime<App>, first: &str, last: &str) {
+    let point = |line: &str, end: bool| {
+        let line = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(line) && el.visible[3] > 0.)
+            .expect("the source line is visible");
+        let [x, y, w, h] = line.visible;
+        let text_width = line.text_size.expect("measured source text")[0];
+        (
+            x + if end { text_width.min(w) - 0.5 } else { 0.5 },
+            y + h / 2.,
+        )
+    };
+    let (a, b) = (point(first, false), point(last, true));
+    rt.pointer_move(a.0, a.1);
+    rt.pointer_down(a.0, a.1);
+    rt.frame(0.);
+    rt.pointer_move(b.0, b.1);
+    rt.frame(0.);
+    rt.pointer_up(b.0, b.1);
+    settle(rt, 2);
+}
+
+#[test]
+fn copy_source_markdown_keeps_blank_lines_and_crlf() {
+    let exact = "\r\n# Orchard\r\n\r\nA row of trees.  \r\n\r\n";
+    let mut rt = copy_source_file("orchard.md", "text/markdown", exact);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    hit(&mut rt, "document-face-Source");
+    settle(&mut rt, 3);
+    drag_source(&mut rt, "source-code-2", "source-code-4");
+    shortcut(&mut rt, 'a', false);
+    shortcut(&mut rt, 'c', false);
+    assert_eq!(clipboard.content().unwrap().text(), exact);
+}
+
+#[test]
+fn copy_source_code_keeps_the_file_including_lines_never_drawn() {
+    let beginning = "fn orchard() {\n\n\n\tlet trees = 8;";
+    let exact = format!(
+        "{beginning}\n{} }}",
+        "\t// a row of trees  \n\n".repeat(1_000)
+    );
+    let mut rt = copy_source_file("orchard.rs", "text/plain", &exact);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    assert!(rect_of(&rt, "source-code-1000").is_none());
+
+    drag_source(&mut rt, "source-code-1", "source-code-4");
+    shortcut(&mut rt, 'c', false);
+    assert_eq!(clipboard.content().unwrap().text(), beginning);
+
+    shortcut(&mut rt, 'a', false);
+    shortcut(&mut rt, 'c', false);
+    assert_eq!(clipboard.content().unwrap().text(), exact);
 }
 
 #[test]

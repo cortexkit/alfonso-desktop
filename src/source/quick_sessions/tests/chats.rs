@@ -613,6 +613,104 @@ fn reviewed_draft() -> (Rig, Arc<Recorder>, Arc<Recorder>, QuickChatKey) {
 }
 
 #[test]
+fn quick_drafts_reopen_by_window_and_computer_without_repeating_a_press() {
+    use crate::drafts::DraftsFile;
+    let dir = crate::approvals_under_way::folder::Folder::new("quick-session-drafts");
+    let (mut rig, _a, _b) = two_owners();
+    let one = chat_of(&rig, A, "qs_a");
+    let two = chat_of(&rig, B, "qs_b");
+    assert_eq!(one.pair(), two.pair());
+    rig.rt.update(|s, _| {
+        *s.drafts = DraftsFile::open(Some(dir.path()));
+        let w2 = s.windows.id(Some("w2")).unwrap();
+        for (window, text) in [(s.windows.first_id(), "first draft"), (w2, "second draft")] {
+            chats::show(s, window, &row_key(A, "qs_a")).unwrap();
+            chats::field(s, window, &one, None).insert(text);
+            chats::keep(s, window, &one);
+        }
+        let chats = &mut s.data.quick_sessions.chats;
+        chats
+            .draft_mut(1, &two)
+            .files
+            .staged
+            .push(alfonso_core::attachments::Staged {
+                name: "plan.txt".into(),
+                mime: "text/plain".into(),
+                bytes: Arc::from(&b"plan"[..]),
+            });
+        chats.edited(1, &two);
+    });
+    rig.until("Studio's link", |rig| {
+        rig.host().chats.held_route(&one).is_some()
+    });
+    rig.rt.update(|s, _| {
+        let (from, route) = chats::review(s, FIRST, &chats::at(s, FIRST, &one)).unwrap();
+        let attempt = chats::begin_send(s, &from, &route).unwrap();
+        assert!(chats::dispatch_step(s, &attempt, &Step::Send).is_some());
+        s.keep_chat_files();
+        assert!(!crate::drafts::lost_by_closing(s));
+    });
+    drop(rig);
+    let (mut rig, a, b) = two_owners();
+    rig.rt.update(|s, _| {
+        *s.drafts = DraftsFile::open(Some(dir.path()));
+        let w2 = s.windows.id(Some("w2")).unwrap();
+        chats::show(s, FIRST, &row_key(B, "qs_b")).unwrap();
+        let file = s.data.quick_sessions.chats.draft(1, &two).unwrap();
+        assert_eq!(file.words.after.text, "");
+        assert_eq!(&*file.files.staged[0].bytes, b"plan");
+        for (window, text, blocked) in [
+            (w2, "second draft", false),
+            (s.windows.first_id(), "first draft", true),
+        ] {
+            chats::show(s, window, &row_key(A, "qs_a")).unwrap();
+            let draft = s
+                .data
+                .quick_sessions
+                .chats
+                .draft(s.windows.number(window), &one)
+                .unwrap();
+            assert_eq!(draft.words.after.text, text);
+            assert_eq!(draft.possibly_received(), blocked);
+            assert!(draft.files.staged.is_empty());
+        }
+        assert_eq!(s.data.quick_sessions.chats.pending(&one).count(), 0);
+        assert_eq!(s.data.quick_sessions.chats.pending(&two).count(), 0);
+    });
+    rig.until("Studio's return", |rig| {
+        rig.host().chats.held_route(&one).is_some()
+    });
+    for owner in [a, b] {
+        assert!(
+            !owner
+                .take_captured()
+                .iter()
+                .any(|request| String::from_utf8_lossy(&request.body).contains("session.send"))
+        );
+    }
+    rig.rt.update(|s, _| {
+        let (from, route) = chats::review(s, FIRST, &chats::at(s, FIRST, &one)).unwrap();
+        assert!(chats::begin_send(s, &from, &route).is_none());
+        chats::field(s, FIRST, &one, None).insert(" edited");
+        chats::keep(s, FIRST, &one);
+        let (from, route) = chats::review(s, FIRST, &chats::at(s, FIRST, &one)).unwrap();
+        let sent = chats::begin_send(s, &from, &route).unwrap();
+        assert!(s.data.quick_sessions.chats.answered(&sent, true));
+        s.keep_chat_files();
+        assert!(!crate::drafts::lost_by_closing(s));
+    });
+    let file = DraftsFile::open(Some(dir.path()));
+    let saved: Vec<_> = file
+        .held()
+        .messages
+        .values()
+        .map(|one| one.text.as_str())
+        .collect();
+    assert_eq!(saved, ["second draft"]);
+    assert_eq!(file.held().files.len(), 1);
+}
+
+#[test]
 fn continuation_check_held_send_never_takes_the_new_draft() {
     let (mut rig, _a, _b, one) = reviewed_draft();
     rig.rt.update(|s, _| {

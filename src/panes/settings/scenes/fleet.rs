@@ -165,7 +165,7 @@ pub(super) const PROJECT: &str = REFUSED_PROJECT;
 
 /// The modules a CortexKit release lists today, by the names it gives them.
 const TODAY: [(&str, &str); 17] = [
-    ("aft", "Code Tools"),
+    ("aft", "Agent Foundational Toolkit"),
     ("prefrontal", "Agent Coordination"),
     ("broca", "Model Runner"),
     ("basal", "Automations"),
@@ -230,6 +230,23 @@ pub(in crate::panes::settings) fn magic_context(s: &mut App) {
     open(s, Page::Module("magic-context".into()));
 }
 
+/// A card can open outside Settings after the app has read this module.
+/// Give the card the same schema and title without opening a page.
+pub(crate) fn context_card_schema(s: &mut App) {
+    let id = "magic-context";
+    let (_, _, _, _, Settings::Census(body)) =
+        fleet().into_iter().find(|module| module.0 == id).unwrap()
+    else {
+        unreachable!("Context and Memory Manager has a pinned schema");
+    };
+    let (_, title) = TODAY.iter().find(|module| module.0 == id).unwrap();
+    s.data.settings.modules = Some(Ok(decode_modules(json!({
+        "stamped": true,
+        "modules": [{"module_id": id, "display_name": title, "status": "adopted", "gated": true}],
+    }).to_string().as_bytes()).unwrap()));
+    crate::source::settings_reads::take_schema(&mut s.data, id.to_owned(), Ok(census(id, body)));
+}
+
 /// Broca's General group.
 pub(in crate::panes::settings) fn broca(s: &mut App) {
     open(s, Page::Module("broca".into()));
@@ -266,7 +283,7 @@ fn open_with(s: &mut App, page: Page, routing: bool) {
     let catalog: CatalogList = serde_json::from_value(json!({
         "generation": 1,
         "modules": fleet.iter().map(|(id, _, name, icon, _)| {
-            let mut entry = json!({"module_id": id, "roles": [], "control_ops": []});
+            let mut entry = json!({"module_id": id, "roles": [], "control_ops": [], "origin":"release"});
             if let Some(name) = name {
                 entry["display_name"] = json!(name);
             }

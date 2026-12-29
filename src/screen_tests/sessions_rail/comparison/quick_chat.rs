@@ -3,7 +3,7 @@
 //! four levels in its header. Pictures of it are written by hand, on a
 //! computer with a graphics device:
 //!
-//! `SESSIONS_CAPTURE=<folder> cargo test --bin alfonso-desktop -- \
+//! `SESSIONS_CAPTURE=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_chat`
 //!
 //! writes `<folder>/<state>-<width>.png` at 980, 1280 and 1728 points wide
@@ -20,11 +20,15 @@
 //! folders, persona and messages, served by the computers' recording stand-ins as a
 //! chat read answers, never recorded data.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use serde_json::{Value, json};
 
 use super::quick_personas::SIZES;
 use super::*;
 use crate::chat::quick::ALERT;
+use crate::screen_tests::kept_rows::List;
 use crate::screen_tests::sessions_rail::chat::{
     connected, rows as rows_key, sheet, shown, type_words, until_drawn,
 };
@@ -277,9 +281,9 @@ pub(super) fn chat_page(
         until_drawn(&mut rig, "Compare the path components instead.");
         rig.until("Stop offered", |rig| element(&rig.rt, STOP).is_some());
         // The Working line counts to the moment the page was made, whatever
-        // the machine's speed: the clock it goes by is set there.
+        // the machine's speed: the clock it goes by stands still there.
         rig.rt.update(move |s, _| {
-            *s.arrival_clock = made_at;
+            s.test_clock = Some(Rc::new(Cell::new(made_at)));
             s.sync_chat_panes(crate::state::FIRST);
         });
     } else {
@@ -408,7 +412,7 @@ pub(super) fn chat_boxes(rt: &Runtime<App>) -> Vec<(&'static str, String)> {
 /// The chat states for comparison with reference pictures, which aren't in this
 /// repository, in the form `crates/design-check` compares: written by
 ///
-/// `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test --bin alfonso-desktop -- \
+/// `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test -p alfonso-desktop --lib -- \
 ///  --ignored capture_quick_thread`
 ///
 /// as `<folder>/quick-personas/<state>-<width>.png` and `.json` for `thread`,
@@ -537,12 +541,12 @@ fn the_sample_chat_says_it_works_once_while_its_call_runs() {
 }
 
 /// While the sample's reply runs its call, the Working line counts from the
-/// person's follow-up, by the clock every chat's Working line goes by on live data
-/// (when data last arrived), never by the model's minute clock. Both clocks are set
-/// here, far apart, so neither the machine's speed nor the time of day decides what
-/// is counted.
+/// person's follow-up to the present moment, as every chat's does: neither to when
+/// data last came nor by the model's minute clock. All three are set here, far
+/// apart, so neither the machine's speed nor the time of day decides what is
+/// counted. It goes on while nothing comes, and builds no row for that.
 #[test]
-fn the_busy_line_counts_from_the_follow_up_by_the_arrival_clock() {
+fn the_busy_line_counts_from_the_follow_up_to_the_present_moment() {
     chat_page((1280, 800), false, true, |rig, chat, _| {
         let listed = chat.listed();
         let held = rig.rt.state.data.held_chat_list(&listed);
@@ -550,28 +554,32 @@ fn the_busy_line_counts_from_the_follow_up_by_the_arrival_clock() {
         let follow_up = entry
             .and_then(|entry| entry.at_ms)
             .expect("the follow-up held");
-        let of = alfonso_chat::list::screens::Reading::own(&listed);
-        let elapsed = |s: &App| s.chats_beside.of(&of).unwrap().elapsed.to_string();
-        let mut counted = String::new();
-        rig.rt.update(|s, _| {
-            *s.arrival_clock = follow_up + 20_000;
+        let clock = Rc::new(Cell::new(follow_up + 20_000));
+        let now = clock.clone();
+        rig.rt.update(move |s, _| {
+            s.test_clock = Some(now);
+            *s.arrival_clock = follow_up + 3_000;
             s.model.now = follow_up + 600_000;
             s.sync_chat_panes(crate::state::FIRST);
-            counted = elapsed(s);
         });
+        settle(&mut rig.rt, 60);
+        let line = |rig: &Rig| -> Vec<String> {
+            let texts = texts(&rig.rt).into_iter();
+            texts
+                .filter(|(text, at)| at.path.contains("/now/") && !text.is_empty())
+                .map(|(text, _)| text)
+                .collect()
+        };
         // From the follow-up: not from its call, a second later, nor from
-        // the chat's first message, nor by the model's clock.
-        assert_eq!(counted, crate::chat::fold::lasted(20_000));
-        assert_ne!(counted, crate::chat::fold::lasted(19_000));
-        // The chat's Working line draws the words it holds.
-        rig.rt.frame(1. / 60.);
-        let held = elapsed(&rig.rt.state);
-        let drawn: Vec<String> = texts(&rig.rt)
-            .into_iter()
-            .map(|(text, _)| text)
-            .filter(|text| text.starts_with("Working") || *text == held)
-            .collect();
-        assert_eq!(drawn, ["Working", held.as_str()]);
+        // the chat's first message.
+        assert_eq!(line(rig), ["Working", "20 s"]);
+        let built = List::Chat.count();
+        for second in 21..25 {
+            clock.set(follow_up + second * 1_000);
+            settle(&mut rig.rt, 3);
+            assert_eq!(line(rig), ["Working", &format!("{second} s")]);
+        }
+        assert_eq!(List::Chat.count(), built, "rows built for a second");
     });
 }
 
@@ -689,7 +697,9 @@ fn the_header_shows_the_chat_at_each_level_by_pointer() {
             settle(&mut rig.rt, 3);
             assert_eq!(rig.host().chats.level_of(chat), level);
             assert!(
-                texts(&rig.rt).iter().any(|(text, _)| text == level.name()),
+                texts(&rig.rt)
+                    .iter()
+                    .any(|(text, _)| text == &level.name(sentences::Language::English)),
                 "the header names {level:?}"
             );
             // The level's own dot is the largest.
@@ -749,8 +759,13 @@ fn the_detail_panel_works_by_keyboard_and_changes_only_the_session_and_the_visit
         }
         // A session's chat never marks what is to be dropped, so the words for
         // Work don't name that mark, as the page's own chats' do.
-        let work = Level::Work.says_without_drops("");
-        assert!(!work.contains("dropped") && Level::Work.says("").contains("dropped"));
+        let work = Level::Work.says_without_drops("", sentences::Language::English);
+        assert!(
+            !work.contains("dropped")
+                && Level::Work
+                    .says("", sentences::Language::English)
+                    .contains("dropped")
+        );
         assert!(
             drawn.iter().any(|text| text.ends_with(&work)),
             "{work:?} not in {drawn:?}"

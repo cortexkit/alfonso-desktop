@@ -116,6 +116,9 @@ pub(crate) enum Shown {
         review: Arc<GrantReview>,
         /// The ID of the card's option for it.
         allow: String,
+        /// When present, `review` is the input for a new hour, never what
+        /// the person authorized us to sign.
+        hour_id: Option<String>,
     },
     Automation {
         review: Arc<FlowKeyReview>,
@@ -138,6 +141,9 @@ impl std::fmt::Debug for Signable {
 
 /// The exact text a card's one signature covers.
 pub(crate) struct Unsigned {
+    /// A permission that did not exist before this press. Keep the record
+    /// beside its signing text so the vault and the answer use the same one.
+    pub(crate) hour: Option<Box<IssuedHour>>,
     pub(crate) text: Vec<u8>,
     /// The key that signs it, as the answer names it.
     pub(crate) fingerprint: String,
@@ -146,6 +152,11 @@ pub(crate) struct Unsigned {
     pub(crate) digests: Option<Vec<String>>,
     /// What the vault is asked to grant, for a card with connections.
     pub(crate) envelope: Option<Envelope>,
+}
+
+pub(crate) struct IssuedHour {
+    pub(crate) at: i64,
+    pub(crate) record: SignedRecord,
 }
 
 /// How the answer to Approvals carries the signature of a card with one thing
@@ -171,8 +182,44 @@ impl Signable {
     pub(crate) fn choice(review: Arc<GrantReview>) -> Self {
         let allow = format!("grant:{}", review.records()[0].grant_id());
         Self {
-            shown: Shown::Choice { review, allow },
+            shown: Shown::Choice {
+                review,
+                allow,
+                hour_id: None,
+            },
         }
+    }
+
+    pub(crate) fn hour(review: Arc<GrantReview>, id: &str) -> Self {
+        Self {
+            shown: Shown::Choice {
+                review,
+                allow: format!("grant:{id}"),
+                hour_id: Some(id.to_owned()),
+            },
+        }
+    }
+
+    pub(crate) fn hour_id(&self) -> Option<&str> {
+        match &self.shown {
+            Shown::Choice { hour_id, .. } => hour_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn issue_hour(&self, at: i64, fingerprint: String) -> Option<Unsigned> {
+        let id = self.hour_id()?;
+        let review = self.grant_review()?;
+        if review.is_expired_at(at) {
+            return None;
+        }
+        let [base] = review.records() else {
+            return None;
+        };
+        let record = base.issue_hour(id, at)?;
+        let mut unsigned = unsigned_over(&[&record], None, fingerprint)?;
+        unsigned.hour = Some(Box::new(IssuedHour { at, record }));
+        Some(unsigned)
     }
 
     /// The automation in the served card `outer`, checked as `review`. None
@@ -268,7 +315,13 @@ impl Signable {
     pub(crate) fn single(&self) -> Single<'_> {
         match &self.shown {
             Shown::Permission(_) => Single::Permission,
-            Shown::Choice { review, .. } => Single::Key(review.records()[0].grant_id()),
+            Shown::Choice {
+                review, hour_id, ..
+            } => Single::Key(
+                hour_id
+                    .as_deref()
+                    .unwrap_or_else(|| review.records()[0].grant_id()),
+            ),
             Shown::Automation { review, .. } => match review.records() {
                 [(grant_id, _), ..] => Single::Key(grant_id),
                 [] => Single::Vault,
@@ -332,6 +385,9 @@ impl Signable {
         key: &ApprovalKey,
         envelope_issued_at_ms: i64,
     ) -> Option<Unsigned> {
+        if self.hour_id().is_some() {
+            return None;
+        }
         let fingerprint = hex::encode(key.fingerprint());
         let envelope = match self.statements() {
             [] => None,
@@ -353,7 +409,11 @@ impl Signable {
             .map(|one| one.bytes().ok())
             .collect::<Option<_>>()?;
         let statements: Vec<&[u8]> = statements.iter().map(Vec::as_slice).collect();
-        let records = self.records();
+        let records = match (self.hour_id(), &unsigned.hour) {
+            (Some(_), Some(hour)) => vec![&hour.record],
+            (None, None) => self.records(),
+            _ => return None,
+        };
         let input = unsigned.text.as_slice();
         if records.is_empty() {
             return Some(vault_kept::sign(vault_kept::Text {
@@ -396,6 +456,7 @@ pub(crate) fn unsigned_over(
     };
     if let Some(text) = alone {
         return Some(Unsigned {
+            hour: None,
             text,
             fingerprint,
             digests: None,
@@ -404,16 +465,25 @@ pub(crate) fn unsigned_over(
     }
     let mut digests: Vec<_> = records.iter().map(|one| one.digest.clone()).collect();
     digests.extend(envelope.as_ref().map(|one| hex::encode(one.sha256())));
-    digests.sort_unstable();
-    // The library refuses what a list may not be: a digest that occurs
-    // twice, or more of them than one signature may cover.
-    let text = list_signing_input(&digests, &signer).ok()?;
+    let (digests, text) = sorted_signing_list(digests, &signer)?;
     Some(Unsigned {
+        hour: None,
         text,
         fingerprint,
         digests: Some(digests),
         envelope,
     })
+}
+
+/// A fleet record list has the same signing text for permissions and settings.
+/// The library also refuses duplicate digests or too many for one signature.
+pub(crate) fn sorted_signing_list(
+    mut digests: Vec<String>,
+    signer: &Signer,
+) -> Option<(Vec<String>, Vec<u8>)> {
+    digests.sort_unstable();
+    let text = list_signing_input(&digests, signer).ok()?;
+    Some((digests, text))
 }
 
 /// The one choice that allows on the automation card `outer`, when it offers

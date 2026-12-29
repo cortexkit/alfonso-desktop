@@ -171,7 +171,8 @@ fn arrow(s: &App) -> El {
 }
 
 /// The statement's facts, a row each. While a signed record is picked for the
-/// request, whom it covers and where it holds are the record's.
+/// request, whom it covers, what it lets them do and where it holds are the
+/// record's.
 pub(super) fn facts(s: &App, opened: &Opened, item: &ItemView) -> El {
     let p = &s.palette;
     let picked = opened
@@ -201,8 +202,11 @@ pub(super) fn facts(s: &App, opened: &Opened, item: &ItemView) -> El {
             false,
         ));
     }
-    if !item.use_lines.is_empty() {
-        let lines: Vec<&str> = item.use_lines.iter().map(String::as_str).collect();
+    let lines: Vec<&str> = match picked.and_then(|record| record.signs_in.as_deref()) {
+        Some(sentence) => vec![sentence],
+        None => item.use_lines.iter().map(String::as_str).collect(),
+    };
+    if !lines.is_empty() {
         rows.push(fact(s, &icons::KEY_ROUND, "How", &lines, false));
     }
     for (title, value) in others {

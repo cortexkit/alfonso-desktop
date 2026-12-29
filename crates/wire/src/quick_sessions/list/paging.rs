@@ -51,6 +51,12 @@ impl PageTicket {
     pub fn watch(&self) -> &WatchId {
         &self.watch
     }
+
+    /// Whether this page is for the sidebar's list of all sessions on the
+    /// computer, not a narrower list or a check for one draft.
+    pub(crate) fn is_whole_rail(&self) -> bool {
+        self.purpose == ListPurpose::Rail && self.project.is_none()
+    }
 }
 
 /// Faults from an accepted page. Valid sibling rows can still be applied.
@@ -112,6 +118,9 @@ pub(super) struct Scope {
     pages: Pages,
     follow_up: bool,
     finished: Option<(u64, ScopeStatus)>,
+    /// IDs in the last clean whole list. A row can leave the live projection
+    /// before the list confirms its absence, for example on a deletion notice.
+    whole_list_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -274,10 +283,14 @@ impl Sessions {
                 } else {
                     Vec::new()
                 };
-                owner
-                    .scopes
-                    .get_mut(&ticket.project)?
-                    .finish(ticket.watch.epoch(), clean, now);
+                let whole_list_ids = if clean && project.is_none() {
+                    std::mem::take(&mut sequence.seen)
+                } else {
+                    BTreeSet::new()
+                };
+                let scope = owner.scopes.get_mut(&ticket.project)?;
+                scope.whole_list_ids = whole_list_ids;
+                scope.finish(ticket.watch.epoch(), clean, now);
                 self.retire(key, absent, RetirementCause::ConfirmedAbsence);
                 self.settle_models(key);
             }
@@ -324,6 +337,10 @@ impl Scope {
             Some((epoch, status)) if baseline == Some(epoch) => status,
             Some(_) => ScopeStatus::Stale,
         }
+    }
+
+    pub(super) fn whole_list_omits(&self, baseline: Option<u64>, id: &str) -> bool {
+        self.status(baseline) == ScopeStatus::Complete && !self.whole_list_ids.contains(id)
     }
 
     fn finish(&mut self, epoch: u64, clean: bool, now: u64) {

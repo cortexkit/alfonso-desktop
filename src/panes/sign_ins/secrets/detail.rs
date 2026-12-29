@@ -17,18 +17,24 @@ use crate::{
     ui::{REGULAR, SEMIBOLD, avatar},
 };
 
-pub(super) fn draw(s: &App, pane: u64, entry: &Entry) -> El {
+pub(super) fn draw(
+    s: &App,
+    pane: u64,
+    entry: &Entry,
+    destination: &str,
+    no_access: Option<&str>,
+) -> El {
     let page = &s.panes.sign_ins.secrets;
     let now = s.fleet_model().now;
     let name = &entry.name;
-    let destination = rules::destinations(entry);
     let mut details = column()
         .child(fact(
             s,
             "Used on",
-            destination.strip_prefix("Used on ").unwrap_or(&destination),
+            destination.strip_prefix("Used on ").unwrap_or(destination),
         ))
-        .children(rules::location(entry).map(|location| fact(s, "Key goes", &location)));
+        .children(rules::location(entry).map(|location| fact(s, "Key goes", &location)))
+        .children(no_access.map(|words| note(s, words)));
     let asked = match &page.question {
         Some(Question::Delete {
             entry: chosen,
@@ -81,9 +87,7 @@ pub(super) fn draw(s: &App, pane: u64, entry: &Entry) -> El {
                 )
                 .virtual_overscan(0.5, 0.25),
         );
-        details = details.child(note(s, "Revoking works at once; the Fonso has to ask again. A flow keeps its use until it is uninstalled."));
-    } else if entry.state == SecretState::Active {
-        details = details.child(super::fleet::no_access(s));
+        details = details.child(note(s, "Revoking works at once; the Fonso has to ask again. An automation’s access can be revoked under Permissions."));
     } else if entry.state == SecretState::Corrupt && !draw::warned(s, entry) {
         details =
             details.child(line(rules::CORRUPT, 12.5, REGULAR, s.palette.danger).wrap_anywhere());
@@ -124,7 +128,7 @@ pub(super) fn draw(s: &App, pane: u64, entry: &Entry) -> El {
                     },
                     Weight::Plain,
                     Size::Compact,
-                    !(page.busy || page.driver.reading || page.add.is_some()),
+                    !(page.busy || page.waits() || page.add.is_some()),
                     move |s: &mut App, tx: &mut Tx| preview(s, &entry, tx),
                 )
                 .key(DELETE),
@@ -152,6 +156,7 @@ fn keep_here(s: &App, entry: &Entry) -> Option<El> {
     if !s.panes.sign_ins.secrets.book.writable()
         || entry.kind == rules::Kind::Unknown
         || entry.sync_conflict.is_some()
+        || !rules::may_share(entry)
     {
         return None;
     }
@@ -204,7 +209,7 @@ pub(super) fn mark(s: &mut App, entry: &Entry, keep: bool, control: &str, tx: &m
     );
 }
 
-fn fact(s: &App, label: &str, value: &str) -> El {
+pub(super) fn fact(s: &App, label: &str, value: &str) -> El {
     row()
         .min_w(0.)
         .gap(S8)
@@ -219,15 +224,6 @@ fn fact(s: &App, label: &str, value: &str) -> El {
 }
 
 fn holder(s: &App, grant: &Grant) -> String {
-    if s.panes.sign_ins.secrets.preview.is_some() {
-        match grant.agent_id.as_deref() {
-            Some("example-mc") => return rules::holder(grant, Some("Mae")),
-            Some("example-aft") => {
-                return rules::holder(grant, Some(alfonso_core::module_names::AFT));
-            }
-            _ => {}
-        }
-    }
     let name = grant
         .agent_id
         .as_deref()
@@ -282,10 +278,7 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
                 "Revoke",
                 Weight::Plain,
                 Size::Compact,
-                !(page.busy
-                    || page.driver.reading
-                    || page.add.is_some()
-                    || page.question.is_some()),
+                !(page.busy || page.waits() || page.add.is_some() || page.question.is_some()),
                 move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &entry, &grant, tx),
             )
             .key(id)
@@ -316,10 +309,10 @@ pub(super) fn open_flow(s: &App, flow: &alfonso_core::wire::secrets::Flow) -> El
     let flow = flow.clone();
     command(
         s,
-        "Open the flow",
+        "Open the automation",
         Weight::Plain,
         Size::Compact,
-        !(page.busy || page.driver.reading || page.add.is_some()),
+        !(page.busy || page.waits() || page.add.is_some()),
         move |s: &mut App, tx: &mut Tx| {
             if s.windows.get(tx.window_key()).gate.looks_only() {
                 return;
@@ -332,7 +325,7 @@ pub(super) fn open_flow(s: &App, flow: &alfonso_core::wire::secrets::Flow) -> El
         },
     )
     .key(format!("secrets-flow-{id}"))
-    .label(format!("Open flow {id}"))
+    .label(format!("Open automation {id}"))
 }
 
 /// The column an opened secret's details stand in, under its name.
@@ -385,7 +378,7 @@ fn ask_revoke(s: &mut App, control: &str, entry: &Entry, grant: &Grant, tx: &mut
         true
     });
     if ready == Some(true) {
-        crate::ui::focus(tx, CONFIRM);
+        draw::show_question(s, tx);
     }
 }
 
@@ -426,10 +419,15 @@ fn preview(s: &mut App, entry: &Entry, tx: &mut Tx) {
     }
 }
 
-fn commit(s: &mut App, tx: &mut Tx) {
+pub(super) fn delete_time(_s: &App) -> i64 {
     let now = crate::state::now_ms();
     #[cfg(test)]
-    let now = s.panes.sign_ins.secrets.driver.test_now.unwrap_or(now);
+    let now = _s.panes.sign_ins.secrets.driver.test_now.unwrap_or(now);
+    now
+}
+
+fn commit(s: &mut App, tx: &mut Tx) {
+    let now = delete_time(s);
     let request = driver::control(s, CONFIRM, tx, |page, input| {
         let Some(Question::Delete { entry, statement }) = &page.question else {
             return Ok(None);

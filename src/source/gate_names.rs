@@ -3,13 +3,27 @@
 //! ([`alfonso_core::gate_words`]).
 
 use alfonso_core::gate_words::{Names as Words, Thing, names};
-use alfonso_core::wire::device_approvals::Kind;
+use alfonso_core::wire::{device_approvals::Kind, head_model::Selection, model_names};
 
 use crate::state::App;
 
 pub(super) struct Names<'a>(pub(super) &'a App);
 
 impl Words for Names<'_> {
+    fn fonso_name(&self, id: &str) -> Option<String> {
+        self.0.agent(id).map(|agent| agent.name.clone())
+    }
+
+    fn model_name(&self, model: &Selection) -> Option<String> {
+        let id = model_names::id(&model.model, Some(&model.provider));
+        self.0
+            .data
+            .model_names
+            .get(&id)?
+            .as_ref()
+            .map(|name| name.name.clone())
+    }
+
     fn name(&self, thing: Thing, target: &str) -> Option<String> {
         let s = self.0;
         let data = &s.data;
@@ -53,10 +67,7 @@ impl Words for Names<'_> {
                 .map(|room| room.title.clone()),
             Thing::Request => data
                 .device_approvals
-                .read
-                .as_ref()?
-                .as_ref()
-                .ok()?
+                .pending_cards()
                 .iter()
                 .find(|card| card.id == target)
                 .map(|card| match card.kind {

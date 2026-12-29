@@ -53,6 +53,80 @@ fn labels(page: &Page) -> Vec<&str> {
 }
 
 #[test]
+fn a_ready_program_that_is_off_cannot_run_a_chat_or_be_repaired_by_installing() {
+    let body = reply!("thalamus-harness-switched-off-v1-pretag/ready");
+    let mut held = programs(body);
+    let row = held.row(CLAUDE_CODE).unwrap();
+    assert_eq!(row.state, State::Ready);
+    assert!(!row.ready());
+    assert!(!held.begin(Write::Install, CLAUDE_CODE));
+    assert_eq!(labels(&page(body)), [CLOSE, OPEN_SETTINGS]);
+    let hire = hire_line(&held, "claude-code").unwrap();
+    assert_eq!(hire.line.words, "Claude Code is switched off.");
+    assert!(matches!(hire.line.button, Some((_, Opens::Settings))));
+    let needs = NeedsProgram {
+        switched_off: true,
+        broken: true,
+        reason: None,
+    };
+    let say = |programs: &Programs, checked| {
+        in_chat("claude-code", &needs, programs, checked, At::Here)
+            .unwrap()
+            .act
+            .unwrap()
+            .1
+    };
+    assert_eq!(say(&held, true), ChatAct::Settings);
+    let enabled = programs(READY);
+    assert_eq!(say(&enabled, false), ChatAct::Settings);
+    assert_eq!(say(&enabled, true), ChatAct::SendAgain);
+    let remote = in_chat(
+        "claude-code",
+        &needs,
+        &enabled,
+        true,
+        At::Computer(Some("Studio")),
+    )
+    .unwrap();
+    assert!(remote.words.contains("switched off on Studio") && remote.act.is_none());
+}
+
+#[test]
+fn a_download_names_its_connection_failure_without_the_proxy_address() {
+    for (body, words) in [
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-refused"),
+            "proxy refused",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-unreachable"),
+            "proxy didn’t answer",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-wants-sign-in"),
+            "proxy requires",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-expired"),
+            "clock",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-untrusted"),
+            "trust",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-wrong-host"),
+            "different address",
+        ),
+    ] {
+        let failed = page(body);
+        assert!(failed.lines[0].contains(words), "{:?}", failed.lines);
+        assert!(failed.quiet.is_none());
+        assert_eq!(labels(&failed), [CLOSE, TRY_AGAIN]);
+    }
+}
+
+#[test]
 fn the_question_names_the_sign_in_the_size_and_the_terms() {
     let page = page(MISSING);
     assert_eq!(page.title, "Install Claude Code?");
@@ -223,12 +297,45 @@ fn every_failure_has_a_sentence_of_its_own_over_the_served_reason() {
 }
 
 #[test]
+fn an_unusable_pi_and_a_slow_program_have_their_own_reasons() {
+    for (body, words) in [
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/pi-needs-newer-node"),
+            "Node.js 99",
+        ),
+        (
+            reply!("thalamus-harness-install-v1.6-pretag/pi-changed-while-copied"),
+            "while CortexKit copied it",
+        ),
+    ] {
+        let held = programs(body);
+        let pi = rows(&held)
+            .into_iter()
+            .find(|row| row.harness == PI)
+            .unwrap();
+        assert!(pi.facts.contains(words));
+        let failed = install_page(PI, &held, ELSEWHERE).unwrap();
+        assert!(failed.lines[0].contains(words));
+        assert_eq!(
+            labels(&failed).contains(&TRY_AGAIN),
+            held.row(PI).unwrap().can_install()
+        );
+    }
+    let failed = page(reply!(
+        "thalamus-harness-install-v1.6-pretag/failed-took-too-long"
+    ));
+    assert!(failed.lines[0].contains("didn’t answer in time"));
+    assert!(failed.quiet.is_none());
+}
+
+#[test]
 fn every_refusal_says_what_helps() {
     let refused = |body: &[u8]| {
         let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
         let refusal = Refusal::of(
             sent["code"].as_str().unwrap(),
             sent["message"].as_str().unwrap(),
+            sent.get("detail"),
         );
         let programs = after(MISSING, Write::Install, Answer::Refused(refusal));
         install_page(CLAUDE_CODE, &programs, SIGNED_IN).unwrap()
@@ -236,6 +343,18 @@ fn every_refusal_says_what_helps() {
     let list = "CortexKit doesn’t have its list of tested versions yet. Check the internet \
                 connection, then try again.";
     let record = "CortexKit can’t read its record of installed programs.";
+    let asked = refused(reply!(
+        "thalamus-harness-install-v1.6-pretag/refusal-already-asking"
+    ));
+    assert_eq!(labels(&asked), [CLOSE]);
+    assert!(asked.lines[0].contains("already open"));
+    for body in [
+        reply!("thalamus-harness-install-v1.6-pretag/refusal-clock-wrong"),
+        reply!("thalamus-harness-install-v1.6-pretag/refusal-list-expired"),
+    ] {
+        let sample: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(refused(body).quiet.as_deref(), sample["message"].as_str());
+    }
     for (body, line, buttons) in [
         (
             reply!("thalamus-harness-install-v1/refusal-no-list"),
@@ -399,10 +518,12 @@ fn the_end_of_a_sign_in_asks_only_for_what_can_be_installed() {
 #[test]
 fn a_refused_message_says_what_its_chat_waits_for() {
     let missing = NeedsProgram {
+        switched_off: false,
         broken: false,
         reason: Some("Claude Code isn't installed on this computer.".into()),
     };
     let broken = NeedsProgram {
+        switched_off: false,
         broken: true,
         reason: Some("It stalls before the first reply.".into()),
     };
@@ -522,6 +643,7 @@ fn a_row_that_can_be_installed_is_offered_everywhere() {
     let chat = in_chat(
         "opencode2",
         &NeedsProgram {
+            switched_off: false,
             broken: false,
             reason: None,
         },
@@ -621,7 +743,7 @@ fn removing_cortexkits_copy_asks_first_and_closes_once_it_is_gone() {
     let busy = after(
         READY,
         Write::Remove,
-        Answer::Refused(Refusal::of("busy", "private install state is in use")),
+        Answer::Refused(Refusal::of("busy", "private install state is in use", None)),
     );
     let page = remove_page(CLAUDE_CODE, &busy).unwrap();
     assert_eq!(
@@ -629,6 +751,59 @@ fn removing_cortexkits_copy_asks_first_and_closes_once_it_is_gone() {
         ["Claude Code is in use right now. Try again in a moment."]
     );
     assert_eq!(labels(&page), [CLOSE, TRY_AGAIN]);
+}
+
+/// A computer that has no way to ask whether it's the person says that in the
+/// app's own words, with the shared way to set it up under it. A question that
+/// was asked and ended without an answer isn't that.
+#[test]
+fn a_computer_that_cannot_ask_says_so_instead_of_the_services_words() {
+    assert_eq!(
+        crate::wire::projects::presence_words(crate::wire::projects::PRESENCE_UNAVAILABLE),
+        Some(CANNOT_ASK)
+    );
+    let refused = |write, reason: Option<&str>| {
+        let detail = reason.map(|reason| serde_json::json!({ "reason": reason }));
+        let refusal = Refusal::of(
+            "operator_presence_unavailable",
+            "operator confirmation refused",
+            detail.as_ref(),
+        );
+        let state = if write == Write::Install {
+            MISSING
+        } else {
+            READY
+        };
+        after(state, write, Answer::Refused(refusal))
+    };
+    for reason in [
+        None,
+        Some("no_presence"),
+        Some("operator_prompt_setup_required"),
+    ] {
+        let mut programs = refused(Write::Install, reason);
+        let page = install_page(CLAUDE_CODE, &programs, ELSEWHERE).unwrap();
+        assert_eq!(page.lines, [CANNOT_ASK], "{reason:?}");
+        assert!(page.cannot_ask && page.quiet.is_none());
+        assert_eq!(labels(&page), [CLOSE, TRY_AGAIN]);
+        // Once the computer can ask, the question stands as before.
+        assert!(programs.put_away_cannot_ask() && !programs.put_away_cannot_ask());
+        assert!(
+            !install_page(CLAUDE_CODE, &programs, ELSEWHERE)
+                .unwrap()
+                .cannot_ask
+        );
+    }
+    let page = remove_page(CLAUDE_CODE, &refused(Write::Remove, None)).unwrap();
+    assert!(page.cannot_ask);
+    assert_eq!(page.lines, [CANNOT_ASK]);
+    let mut late = refused(Write::Install, Some("timeout"));
+    let page = install_page(CLAUDE_CODE, &late, ELSEWHERE).unwrap();
+    assert!(!page.cannot_ask && !late.put_away_cannot_ask());
+    assert_eq!(
+        page.lines,
+        ["Verifying it’s you didn’t complete, so nothing was installed."]
+    );
 }
 
 /// A copy of the person's own that CortexKit doesn't use yet is on this

@@ -18,6 +18,7 @@
 
 use alfonso_core::connect::{self, End, Need};
 use alfonso_core::panes::catalog::CONNECTIONS_OFFLINE;
+use alfonso_core::panes::catalog::remove::PluginConsequences;
 use alfonso_core::panes::catalog::review::rescope;
 use alfonso_core::panes::connections::{self as rules, KeyFacts, Matched, Tone};
 use alfonso_core::sign_ins::add_permission::{self as parts, Ask, At};
@@ -52,6 +53,49 @@ fn vault_row<'a>(s: &'a App, credential: &str) -> Option<&'a Connector> {
         .rows()?
         .iter()
         .find(|row| row.id == credential)
+}
+
+/// The plugin's connection is deleted with the package, but its vault
+/// account survives. Neither the package nor its uninstall plan names it.
+pub(super) fn removal_facts<'a>(s: &'a App, package: &Package) -> PluginConsequences<'a> {
+    use alfonso_core::wire::connectors::State;
+
+    let enabled_here = super::plugin_enabled_for(s, &package.name);
+    let Some(overview) = s
+        .data
+        .connections
+        .overview
+        .as_ref()
+        .filter(|_| !s.data.connections.failed && package.kind == Kind::Plugin)
+    else {
+        return PluginConsequences {
+            enabled_here,
+            ..Default::default()
+        };
+    };
+    let connections = || {
+        overview
+            .connections
+            .iter()
+            .filter(|row| row.plugin.as_deref() == Some(package.name.as_str()))
+    };
+    let signed_in = s
+        .panes
+        .sign_ins
+        .vault
+        .latest_good_list()
+        .and_then(|(_, _, rows)| {
+            connections()
+                .filter_map(|row| row.credential.as_deref())
+                .filter_map(|credential| rows.iter().find(|row| row.id == credential))
+                .find(|row| row.kind == KeyKind::Account && row.status.state == State::Ok)
+                .map(alfonso_core::sign_ins::row_name)
+        });
+    PluginConsequences {
+        connected: connections().next().is_some(),
+        enabled_here,
+        signed_in,
+    }
 }
 
 /// Whether the row's Sign in again opens the browser: an account kept on
@@ -296,7 +340,13 @@ fn connection_section(
         opens_browser: drawn.here,
         ..key_facts(s, matched.credential)
     };
-    let section = rules::section(matched.shown, facts, matched.problem);
+    let service = matched
+        .connection
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(name);
+    let section = rules::section(matched.shown, service, facts, matched.problem);
     let (ink, style) = match section.tone {
         Tone::Ok => (p.ok, scale::LABEL),
         Tone::Warn => (p.page_warning, scale::TEXT),
@@ -353,7 +403,7 @@ fn connection_section(
     } else {
         button_key(pane)
     };
-    let words = matched.shown.button();
+    let words = matched.button();
     let name = name.to_owned();
     // A sign-in to a server's address starts from what Service Connections
     // says of it, so while that can't be read a press would do nothing.

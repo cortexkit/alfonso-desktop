@@ -33,17 +33,16 @@ use crate::{
         self, BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action,
         one_holder::Held,
     },
-    icons,
     state::{App, InWindow, WindowId},
-    ui::scale::{BODY, HEADING, RADIUS_CHIP, S2, S4, S6, S8, S12, S16, TEXT, TITLE},
+    ui::scale::{BODY, HEADING, S2, S4, S6, S8, S12, S16, TEXT, TITLE},
+    ui::tick::{MARK, tick_box},
 };
 
 /// The review's preferred width. A narrow window narrows it.
 pub(super) const WIDTH: f32 = 580.;
-const CHECK: f32 = 16.;
 /// How far in from a checkbox's edge the rule under a computer's chats
 /// stands: through the middle of the checkboxes above it.
-const RULE_INSET: f32 = CHECK / 2.;
+const RULE_INSET: f32 = MARK / 2.;
 
 pub(crate) const CONFIRM: &str = "removal-review-confirm";
 pub(crate) const RETRY: &str = "removal-review-retry";
@@ -93,6 +92,20 @@ pub struct Hosted {
 }
 
 impl Hosted {
+    /// Whether records are ticked to go with the project, in a review that
+    /// removed nothing yet.
+    pub(crate) fn holds_changes(&self) -> bool {
+        match self.editor.draw(self.now_ms).shown {
+            Shown::Review { sections, .. } => sections
+                .iter()
+                .flat_map(|section| &section.rows)
+                .any(|row| matches!(row, Row::Choice(choice) if choice.checked)),
+            _ => false,
+        }
+    }
+}
+
+impl Hosted {
     /// Opens the review and hands its first reads to `port`.
     pub(crate) fn open(opening: Opening, pane: u64, now_ms: u64, port: Box<dyn Port>) -> Self {
         let pick = match &opening.plan.registration {
@@ -130,7 +143,7 @@ impl Hosted {
         self.editor.draw(self.now_ms)
     }
 
-    /// When the next status read falls due, while the results are shown.
+    /// When a delayed review read or a visible result's status read falls due.
     pub(super) fn next_read_ms(&self) -> Option<u64> {
         self.editor.next_read_ms()
     }
@@ -245,7 +258,24 @@ impl Hosted {
                 text,
                 offers_new_review: true,
             } => stopped_frame(s, &draw.title, text, draw.opening, Some(draw.revision)),
-            Shown::Stopped { text, .. } | Shown::Refused { text } => {
+            Shown::Refused { text, cannot_ask }
+                if *cannot_ask && crate::ui::setup_offer::can_offer(s) =>
+            {
+                let mut frame = stop(s, &draw, text, false, None);
+                let offer = crate::ui::setup_offer::unavailable(s, text);
+                frame.body = stop_body(
+                    s,
+                    &draw.title,
+                    crate::ui::setup_offer::element(
+                        s,
+                        "removal-review-setup-operator-prompt",
+                        &offer,
+                        |words| plain(words, BODY, s.palette.ink_2),
+                    ),
+                );
+                frame
+            }
+            Shown::Stopped { text, .. } | Shown::Refused { text, .. } => {
                 stop(s, &draw, text, false, None)
             }
             Shown::Sending => stop(s, &draw, SENDING, false, None),
@@ -541,19 +571,25 @@ fn stop_frame(s: &InWindow, title: &str, words: &str, foot: Foot, focus_surface:
         focus_surface,
         scroll: true,
         head: Head::new(s, TITLE_WORDS),
-        body: col()
-            .padding(S16)
-            .w_full()
-            .min_w(0.)
-            .gap(S12)
-            .child(plain(title, HEADING, p.ink).role("heading"))
-            .child(crate::ui::refusal_text(
-                words,
-                !s.windows.get(s.id()).gate.looks_only(),
-                |words| plain(words, BODY, p.ink_2),
-            )),
+        body: stop_body(
+            s,
+            title,
+            crate::ui::refusal_text(words, !s.windows.get(s.id()).gate.looks_only(), |words| {
+                plain(words, BODY, p.ink_2)
+            }),
+        ),
         foot,
     }
+}
+
+fn stop_body(s: &App, title: &str, notice: El) -> El {
+    col()
+        .padding(S16)
+        .w_full()
+        .min_w(0.)
+        .gap(S12)
+        .child(plain(title, HEADING, s.palette.ink).role("heading"))
+        .child(notice)
 }
 
 /// What may also be deleted: the shared records first, then each computer
@@ -659,21 +695,6 @@ fn checkbox(s: &InWindow, draw: &Draw, section: usize, place: &str, choice: &Cho
         Control::Records { group, .. } => format!("Records{group:?}"),
     };
     let key = format!("removal-check-{section}-{name}");
-    let square = row()
-        .size(CHECK, CHECK)
-        .center()
-        .radius(RADIUS_CHIP)
-        .a11y_hidden();
-    let square = if choice.checked {
-        square
-            .fill(p.picked_mark)
-            .child(crate::ui::icon(&icons::CHECK, S12, p.sheet))
-    } else {
-        square
-            .fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout()
-    };
     let (opening, revision) = (draw.opening, draw.revision);
     let (chosen, checked) = (choice.control.clone(), !choice.checked);
     let control = row()
@@ -689,7 +710,7 @@ fn checkbox(s: &InWindow, draw: &Draw, section: usize, place: &str, choice: &Cho
         .shrink()
         .items_start()
         .gap(S8)
-        .child(el().pt(1.).child(square))
+        .child(el().pt(1.).child(tick_box(p, choice.checked, true)))
         .child(
             text(choice.label.clone())
                 .font(BODY)
@@ -713,7 +734,7 @@ fn checkbox(s: &InWindow, draw: &Draw, section: usize, place: &str, choice: &Cho
 
 /// In line with a checkbox's words.
 fn indented(words: El) -> El {
-    row().w_full().min_w(0.).pl(CHECK + S8).child(words)
+    row().w_full().min_w(0.).pl(MARK + S8).child(words)
 }
 
 /// Words that wrap anywhere, so a long name never runs out of the dialog.

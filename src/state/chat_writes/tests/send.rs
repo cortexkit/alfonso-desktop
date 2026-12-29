@@ -82,6 +82,102 @@ fn the_persons_own_pointer_and_keys_send_at_once_without_a_check() {
 }
 
 #[test]
+fn screen_reader_feedback_reports_only_outbox_results_without_the_draft() {
+    use outbox::SendState;
+    for (state, words) in [
+        (SendState::Taken, "Message sent"),
+        (SendState::NotSent("refused".into()), "Message not sent"),
+        (
+            SendState::Unknown("lost".into()),
+            "Alfonso can’t tell whether the message was sent",
+        ),
+    ] {
+        let (mut rt, agent) = chat();
+        rt.update(|s, tx| crate::gate::focus(s, true, tx));
+        rt.frame(DWELL.as_secs_f64() + 0.1);
+        press(&mut rt, &agent, By::Assistive);
+        assert!(confirm(&mut rt));
+        let id = sends(&rt)[0].id.clone();
+        assert_eq!(checks(&mut rt).announced, Vec::<String>::new());
+        rt.update(|s, _| {
+            s.data
+                .outbox
+                .sent
+                .iter_mut()
+                .find(|sent| sent.id == id)
+                .unwrap()
+                .state = SendState::Held
+        });
+        settle(&mut rt, 3);
+        assert_eq!(checks(&mut rt).announced, ["Message waiting to be sent"]);
+        rt.update(|s, _| {
+            s.data
+                .outbox
+                .sent
+                .iter_mut()
+                .find(|sent| sent.id == id)
+                .unwrap()
+                .state = state
+        });
+        settle(&mut rt, 4);
+        assert_eq!(
+            checks(&mut rt).announced,
+            ["Message waiting to be sent", words]
+        );
+    }
+}
+
+#[test]
+fn screen_reader_feedback_returns_to_the_box_only_after_the_draft_leaves() {
+    for (confirmed, moved) in [(true, false), (false, false), (true, true)] {
+        let (mut rt, agent) = chat();
+        rt.update(|s, _| s.voice.here = Some(crate::voice::scenes::here()));
+        settle(&mut rt, 4);
+        assert!(labelled(&rt, "Record a voice message").is_some());
+        let pane = rt.state.shown_chat_panes(crate::state::FIRST)[0].0;
+        let box_key = crate::chat::composer::words_key(pane, &agent);
+        let elsewhere = "chat-detail-open";
+        assert!(rt.accessibility_action("send", Action::Focus, None));
+        settle(&mut rt, 3);
+        press(&mut rt, &agent, By::Assistive);
+        assert_eq!(asked(&mut rt), [(NOW.to_owned(), false)]);
+        if moved {
+            assert!(rt.accessibility_action(elsewhere, Action::Focus, None));
+            settle(&mut rt, 3);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some(elsewhere))
+            );
+        }
+        assert!(if confirmed {
+            confirm(&mut rt)
+        } else {
+            answer(&mut rt, declined())
+        });
+        assert_eq!(draft(&rt, &agent), if confirmed { "" } else { WORDS });
+        let key = if moved {
+            elsewhere
+        } else if confirmed {
+            &box_key
+        } else {
+            "send"
+        };
+        let mut within = false;
+        rt.update(|_, tx| within = tx.focus_within(key));
+        assert!(
+            within,
+            "expected focus at {key}; focused elements: {:?}",
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.focused)
+                .map(|e| (e.key, e.label))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn a_screen_reader_or_a_bare_key_sends_once_after_one_confirmed_check() {
     for by in CHECKED {
         let (mut rt, agent) = chat();
@@ -128,6 +224,30 @@ fn a_repeated_key_an_unsettled_window_and_a_looking_window_neither_ask_nor_send(
 }
 
 #[test]
+fn an_unconfirmed_send_is_announced_when_the_password_prompt_gives_back_focus() {
+    let (mut rt, agent, saved) = waiting();
+    rt.update(|s, tx| crate::gate::focus(s, false, tx));
+    // The confirmation call failed. A deliberate Cancel, in contrast,
+    // returns a decline and has its own notice.
+    checks(&mut rt).asks[0].lose();
+    settle(&mut rt, 3);
+    rt.frame(8.);
+    assert!(checks(&mut rt).spoken.is_empty());
+    untouched(&rt, &agent, saved.as_ref());
+    rt.update(|s, tx| crate::gate::focus(s, true, tx));
+    rt.frame(DWELL.as_secs_f64() + 0.1);
+    settle(&mut rt, 3);
+    let lines = &checks(&mut rt).spoken;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].1,
+        "Message not sent. The computer didn’t confirm the request."
+    );
+    untouched(&rt, &agent, saved.as_ref());
+    fresh_press_sends(&mut rt, &agent);
+}
+
+#[test]
 fn a_declined_lost_superseded_or_departed_check_sends_nothing() {
     for case in ["declined", "lost", "own press", "left the page"] {
         let (mut rt, agent, saved) = waiting();
@@ -159,7 +279,7 @@ fn a_declined_lost_superseded_or_departed_check_sends_nothing() {
 }
 
 /// A file staged beside the words.
-fn notes() -> alfonso_core::attachments::Staged {
+pub(super) fn notes() -> alfonso_core::attachments::Staged {
     alfonso_core::attachments::Staged {
         name: "notes.txt".into(),
         mime: "text/plain".into(),

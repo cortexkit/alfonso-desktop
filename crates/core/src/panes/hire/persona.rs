@@ -6,11 +6,13 @@
 //! A written persona kept from a proposal keeps its text, digest and changes.
 //! The proposal's own Catalog persona must still go through its approval card,
 //! which carries the install options. A Catalog persona picked from the list
-//! is already installed and can be used without the card.
+//! is already installed and can be used without the card. So can a private
+//! persona, one made on the computer that hires: it goes by the name and
+//! digest of the version the form shows.
 
 use serde_json::Value;
 
-use super::{Folders, Form, Head, Place, start};
+use super::{Folders, Form, Head, Place, Reading, is_private, start};
 use crate::wire::agent_configuration::{Configuration, NOT_INSTALLED};
 use crate::wire::agent_details::{self, PersonaChoice, PersonaSource};
 use crate::wire::hire::{HirePersona, Persona, Placement, Proposed};
@@ -66,7 +68,7 @@ pub(super) struct FromProposal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preview {
     Reading,
-    Read(Configuration),
+    Read(Box<Configuration>),
     /// Why it can't show, in words.
     Unread(String),
 }
@@ -82,6 +84,38 @@ pub enum MadeOf<'a> {
 }
 
 impl Form {
+    /// A private persona must be offered by this computer’s choices before
+    /// it can be used. Do not silently substitute the default while waiting.
+    pub fn ask_for_private_persona(
+        &mut self,
+        slot: &crate::wire::persona_authoring::SlotReference,
+    ) {
+        self.asked_private = Some(slot.slug.local_name());
+        self.persona = None;
+        self.pick_asked_private();
+    }
+
+    pub(super) fn pick_asked_private(&mut self) {
+        let Some(name) = &self.asked_private else {
+            return;
+        };
+        let Reading::Read(read) = &self.personas else {
+            return;
+        };
+        self.persona = read
+            .choices
+            .iter()
+            .enumerate()
+            .find(|(at, choice)| {
+                is_private(choice) && choice.persona.id == *name && self.hireable(*at)
+            })
+            .map(|(at, _)| PersonaAt::Choice(at));
+        self.persona_gone = self.persona.is_none();
+        if self.persona.is_some() {
+            self.asked_private = None;
+        }
+    }
+
     /// Opens the form for the Catalog persona `package`, called `title`. The
     /// installed one is picked when Prefrontal lists it. Until then, and where
     /// it isn't installed, the form names the package all the same: a hire
@@ -100,6 +134,8 @@ impl Form {
             current: false,
             is_default: None,
             selectable: true,
+            latest: None,
+            selector: None,
         });
         self.persona = self.asked_listed().or(Some(PersonaAt::Asked));
     }
@@ -293,7 +329,8 @@ impl Form {
                 Persona::Catalog(_) | Persona::Builtin(_) => None,
             },
             PersonaAt::Choice(_) | PersonaAt::Asked => {
-                let persona = &self.persona()?.persona;
+                let choice = self.persona()?;
+                let persona = &choice.persona;
                 if self.listed_proposal() == self.persona {
                     return Some((
                         HirePersona::ById(persona.id.clone()),
@@ -310,14 +347,22 @@ impl Form {
                         },
                         Vec::new(),
                     )),
-                    PersonaSource::Local | PersonaSource::Unknown => None,
+                    // By the exact version the form shows. The hire installs
+                    // nothing for it: it is on that computer already.
+                    PersonaSource::Local { .. } => Some((
+                        HirePersona::Private {
+                            selector: choice.selector.clone()?,
+                        },
+                        Vec::new(),
+                    )),
+                    PersonaSource::Unknown => None,
                 }
             }
         }
     }
 
-    /// What the Made of row reads for the persona picked: its id, or a
-    /// Catalog persona's package. None for a persona the head wrote, which
+    /// What the Made of row reads for the persona picked: its id, a Catalog
+    /// persona's package, or a private persona's exact version. None for a persona the head wrote, which
     /// has no id before the hire saves it.
     pub fn preview_of(&self) -> Option<String> {
         if let Some(persona) = self.proposal_persona() {
@@ -326,10 +371,12 @@ impl Form {
                 Persona::Builtin(_) | Persona::Composed(_) => None,
             };
         }
-        self.persona().map(|choice| match &choice.persona.source {
-            PersonaSource::Catalog { package, .. } => package.clone(),
-            _ => choice.persona.id.clone(),
-        })
+        self.persona()
+            .and_then(|choice| match &choice.persona.source {
+                PersonaSource::Catalog { package, .. } => Some(package.clone()),
+                PersonaSource::Local { .. } => choice.slot(),
+                _ => Some(choice.persona.id.clone()),
+            })
     }
 
     /// The read the window should start now, once for each persona.
@@ -345,7 +392,7 @@ impl Form {
     /// Takes the read for persona `id`; false when it changes nothing.
     pub fn finish_preview(&mut self, id: &str, result: Result<Configuration, String>) -> bool {
         let next = match result {
-            Ok(read) => Preview::Read(read),
+            Ok(read) => Preview::Read(Box::new(read)),
             Err(words) => Preview::Unread(words),
         };
         if self.previews.get(id) == Some(&next) {

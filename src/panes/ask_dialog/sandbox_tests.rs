@@ -85,6 +85,54 @@ fn silence_line_on_a_sandbox_card_replaces_its_fixed_default() {
     assert!(top_of(&rt, "If you don't answer: Don't run").is_none());
 }
 
+/// The note of a command that wasn't read whole stands right under it, in the
+/// words it came with, before the Fonso's own.
+#[test]
+fn the_note_on_a_partly_read_command_stands_under_the_command() {
+    let mut rt = window_of((900., 900.));
+    let mut note = String::new();
+    let mut reason = String::new();
+    rt.update(|s, _| {
+        let record = sandbox_scenes::partly_read(s.model.now);
+        note = record["commandNote"].as_str().unwrap().to_owned();
+        reason = record["sandboxEscape"]["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        sandbox_scenes::install(s, &record);
+    });
+    wait(&mut rt, |rt| rect_of(rt, "sandbox-command").is_some());
+    let command = rect_of(&rt, "sandbox-command").unwrap();
+    let shown = top_of(&rt, &note).expect("the note is shown as it came");
+    assert!(shown >= command[1] + command[3], "under the command");
+    assert!(shown < top_of(&rt, &reason).unwrap(), "before the reason");
+}
+
+/// A card whose Fonso gave no reason has no heading over nothing.
+#[test]
+fn a_command_without_a_reason_shows_no_heading_for_the_fonsos_words() {
+    const HEADING: &str = "Fonso\u{2019}s words";
+    for (reason, headed) in [("The file lies outside the project", true), ("", false)] {
+        let mut rt = window_of((900., 700.));
+        rt.update(|s, _| {
+            let mut record = sandbox_scenes::vector(s.model.now, false);
+            record["sandboxEscape"]["reason"] = json!(reason);
+            sandbox_scenes::install(s, &record);
+        });
+        wait(&mut rt, |rt| rect_of(rt, "sandbox-command").is_some());
+        let drawn = rt.elements();
+        let has = |words: &str| {
+            let words = words.to_uppercase();
+            drawn
+                .iter()
+                .filter_map(|el| el.text.as_deref())
+                .any(|text| text.to_uppercase() == words)
+        };
+        assert_eq!(has(HEADING), headed, "{reason:?}");
+        assert!(has("Your answer"), "the headings are drawn in this form");
+    }
+}
+
 #[test]
 fn quick_session_command_has_two_choices_even_in_a_window_that_supports_always() {
     let mut rt = window_of((980., 640.));

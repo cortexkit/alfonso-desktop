@@ -126,6 +126,10 @@ pub struct Views {
     pub(crate) fields: HashMap<u64, drafts::Field>,
     /// Each pane's PDF preview, of the PDF it shows.
     pdfs: pdf::Previews,
+    /// The row a pane showed because none was picked in its list, by the
+    /// list's key, with what the list held as its pick then. The next poll
+    /// picks it ([`keep_shown`]).
+    unpicked: RefCell<HashMap<String, (Option<String>, String)>>,
 }
 
 #[derive(Default)]
@@ -619,6 +623,26 @@ fn picked(s: &App, which: impl Which, agent: Option<&str>) -> Option<Arc<Row>> {
     artifacts_list::picked(&rows, held).cloned()
 }
 
+/// Picks each row that a reader showed only because it stood first in its
+/// list. A file that arrives while a person reads comes first then, and must
+/// not take the place of the one being read.
+pub(crate) fn keep_shown(s: &mut App) {
+    for window in s.windows.ids() {
+        let own = &s.windows.get(window).panes;
+        if own.reader.unpicked.borrow().is_empty() {
+            continue;
+        }
+        let shown = own.reader.unpicked.take();
+        let own = s.windows.get_mut(window);
+        for (list, (held, row)) in shown {
+            // The person may have picked another one since it was drawn.
+            if own.panes.artifacts.held(&list) == held.as_deref() {
+                own.panes.artifacts.pick(&list, &row);
+            }
+        }
+    }
+}
+
 /// The id of the review a reader whose list is `agent`'s shows in the
 /// window `which`, while the row picked there is a review.
 pub(crate) fn picked_review(s: &App, which: impl Which, agent: Option<&str>) -> Option<String> {
@@ -672,7 +696,16 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
     let own = &s.window().panes.reader;
     // A preview this draw doesn't show again is let go when it ends.
     own.pdfs.begin();
-    let Some(picked) = picked(s, s.id(), agent) else {
+    let shown = picked(s, s.id(), agent);
+    if let Some(row) = &shown {
+        let list = artifacts::list_key(s, s.id(), agent);
+        let held = s.window().panes.artifacts.held(&list);
+        if held != Some(row.id.as_str()) {
+            let kept = (held.map(str::to_owned), row.id.clone());
+            own.unpicked.borrow_mut().insert(list, kept);
+        }
+    }
+    let Some(picked) = shown else {
         page::keep_none(s, s.id(), pane);
         own.pdfs.end(pane);
         own.want(pane, Wants::default());
@@ -743,7 +776,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         .child(head)
         .child(body)
         .children(reads);
-    let scrolled = scrolling(s, pane, column);
+    let scrolled = scrolling(s, pane, &picked.id, column);
     Some(drawn(match bar {
         // The bar stays at the foot while the review scrolls above it.
         Some(bar) => col()
@@ -802,9 +835,10 @@ fn head(s: &App, picked: &Row, faces: Option<El>, meta: Option<String>) -> El {
     }
 }
 
-/// `column` in the pane's scrolling body, which records where it is
-/// scrolled for the reader's scrolling keys.
-fn scrolling(s: &InWindow, pane: u64, column: El) -> El {
+/// `column`, which shows row `row`, in the pane's scrolling body, which
+/// records where it is scrolled for the reader's scrolling keys. The body
+/// belongs to the row, so another one starts at its top.
+fn scrolling(s: &InWindow, pane: u64, row: &str, column: El) -> El {
     let at = s
         .window()
         .panes
@@ -819,30 +853,53 @@ fn scrolling(s: &InWindow, pane: u64, column: El) -> El {
             at.set([position.offset[1], position.max[1]]);
         })
         .child(column);
-    if s.panes.reader.scene_notes {
+    let body = if s.panes.reader.scene_notes {
         body.on_mount(move |_: &mut App, tx| tx.scroll_to_bottom_instant(scroll_key(pane)))
     } else {
         body
-    }
+    };
+    col()
+        .key(format!("reader-{pane}-of-{row}"))
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .child(body)
 }
 
-/// Records as seen the review replies a Reader pane showed in any window.
+/// Records as seen the review replies a reader or question showed in any window.
 /// A window a script drives sees nothing, and in such a run every window
 /// only looks.
 pub(crate) fn mark_seen(s: &mut App) -> bool {
+    let beside = super::document::reviews_read(s);
+    let on_ask = super::ask_dialog::take_loose_answers_seen(s);
     // Looked at before it is taken: taking the reader's state mutably is a
     // write, and builds every Reader pane again.
-    if s.panes.reader.saw.borrow().is_empty() {
+    if beside.is_empty() && on_ask.is_empty() && s.panes.reader.saw.borrow().is_empty() {
         return false;
     }
-    let saw = std::mem::take(s.panes.reader.saw.get_mut());
+    let mut saw = HashMap::new();
+    if !s.panes.reader.saw.borrow().is_empty() {
+        saw = std::mem::take(s.panes.reader.saw.get_mut());
+    }
     if s.windows.iter().any(|window| window.gate.looks_only()) {
         return false;
     }
     let (mut opened, mut changed) = (false, false);
+    let now = s.fleet_model().now;
+    for (review, at) in beside {
+        s.data.seen_reviews.open(&review, now.max(at));
+        (opened, changed) = (true, true);
+    }
+    for (review, at) in on_ask {
+        if s.data.seen_reviews.is_new(&review, at) {
+            s.data.seen_reviews.open(&review, at);
+            (opened, changed) = (true, true);
+        }
+    }
     for (_, (review, now)) in saw {
         if s.data.seen_reviews.new_replies(&review) {
-            s.data.seen_reviews.open(&review, now);
+            s.data.seen_reviews.open(&review.id, now);
             opened = true;
             changed |= !s.data.seen_reviews.new_replies(&review);
         }
@@ -1510,7 +1567,11 @@ fn note_card(s: &InWindow, pane: u64, review: &str, on: Option<&OnReview>, card:
                 note_button(action.label, p)
                     .key(key.clone())
                     .role("button")
-                    .label(spoken::about_text(action.label, &about))
+                    .label(spoken::about_text(
+                        action.label,
+                        &about,
+                        sentences::Language::English,
+                    ))
                     .focusable(false)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App, tx: &mut Tx| {

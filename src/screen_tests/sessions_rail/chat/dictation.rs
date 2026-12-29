@@ -38,7 +38,11 @@ fn at(rig: &Rig, which: Option<&str>, chat: &QuickChatKey) -> VoiceBox {
 }
 
 fn phase(rig: &Rig, at: &VoiceBox) -> Option<Phase> {
-    rig.rt.state.voice.held(at).map(|held| held.session.phase)
+    rig.rt
+        .state
+        .voice
+        .held(at)
+        .map(|held| held.session.phase.clone())
 }
 
 /// A second of sound from the microphone.

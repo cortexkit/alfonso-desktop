@@ -39,6 +39,12 @@ const SENTENCE_LIMIT: usize = 300;
 pub const TITLE: &str = "Restart Alfonso?";
 pub const LATER: &str = "Later";
 pub const RESTART: &str = "Restart";
+/// The titles of the question before the app or one of its windows closes,
+/// and its two buttons.
+pub const CLOSE_ALFONSO: &str = "Close Alfonso?";
+pub const CLOSE_WINDOW: &str = "Close this window?";
+pub const KEEP_OPEN: &str = "Keep open";
+pub const CLOSE_ANYWAY: &str = "Close anyway";
 /// The restart button while the command's answer is awaited.
 pub const RESTARTING: &str = "Restarting\u{2026}";
 /// The button that leaves an answer that didn't restart Alfonso.
@@ -176,52 +182,91 @@ pub(crate) fn one_line(words: &str) -> String {
 
 /// Something of the person's that closing Alfonso would lose or cut off. What
 /// they type to a Fonso or a room, in an answer or in a note on a document is
-/// saved while they type and never counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// saved while they type, and so are the files in a message to a Fonso once
+/// they are ready. Neither counts while the disk takes them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unfinished {
     Recording,
+    /// Unsent messages, answers and notes that the disk doesn't take.
+    Unsaved(Option<String>),
     Settings,
     /// Setup waits for an answer.
     Setup,
+    /// Setup waits for its plan to be confirmed, and has changed nothing yet.
+    SetupPlan,
     /// Setup is at work. Its lines and questions go only to the Alfonso that
     /// started it.
     SetupRuns,
     SignIn,
-    /// Files added to a message, an answer or a post that wasn't sent.
-    Files,
-    /// Words in the message box of one quick session, or of several, which
-    /// aren't saved while they are typed.
-    QuickMessage,
-    QuickMessages,
+    /// Only files that haven't joined the saved draft yet.
+    Loading {
+        place: String,
+        count: usize,
+    },
     /// A form, from the moment it opens, whether anything was typed or not.
     Form,
+    DevicePermissions(String),
     /// An update of this computer that this Alfonso started.
     Update,
 }
 
 impl Unfinished {
-    pub fn words(self) -> &'static str {
-        match self {
+    pub fn words(&self) -> String {
+        let line = match self {
             Self::Recording => "Your voice recording isn\u{2019}t finished and would be lost.",
+            Self::Unsaved(None) => "Alfonso couldn’t save your latest changes to this disk.",
+            Self::Unsaved(Some(place)) => {
+                return format!("{place}: Alfonso couldn’t save this draft.");
+            }
             Self::Settings => "Your changes in Settings aren\u{2019}t applied and would be lost.",
-            Self::Setup => "Setup is waiting for your answer, which would be lost.",
+            Self::Setup | Self::SetupPlan => {
+                "Setup is waiting for your answer, which would be lost."
+            }
             Self::SetupRuns => "Setup isn\u{2019}t finished.",
             Self::SignIn => "Your sign-in isn\u{2019}t finished and would be lost.",
-            Self::Files => "The files you added but haven\u{2019}t sent would be lost.",
-            Self::QuickMessage => {
-                "Your message in a quick session isn\u{2019}t sent and would be lost."
+            Self::Loading { place, count: 1 } => {
+                return format!("{place}: 1 attachment is still loading and would be lost.");
             }
-            Self::QuickMessages => {
-                "Your messages in quick sessions aren\u{2019}t sent and would be lost."
+            Self::Loading { place, count } => {
+                return format!(
+                    "{place}: {count} attachments are still loading and would be lost."
+                );
             }
             Self::Form => "The form you have open isn\u{2019}t saved and would be lost.",
+            Self::DevicePermissions(name) => {
+                return format!(
+                    "What {name} may do is changed but not saved, and the change would be lost."
+                );
+            }
             Self::Update => "The update of this computer isn\u{2019}t finished.",
-        }
+        };
+        line.into()
+    }
+
+    /// The same before the person closes the app. Setup is a program of its
+    /// own: left alone it finishes every step that needs no answer, leaves
+    /// each question as Escape would, and can be run again.
+    fn before_closing(&self) -> String {
+        let line = match self {
+            Self::Setup => {
+                "Setup is waiting for your answer. If you close, it skips this question and any \
+                 later one. You can run it again."
+            }
+            Self::SetupPlan => {
+                "Setup is waiting for your answer. If you close, it changes nothing."
+            }
+            Self::SetupRuns => {
+                "Setup isn\u{2019}t finished. It goes on without Alfonso, but skips any question. \
+                 You can run it again."
+            }
+            other => return other.words(),
+        };
+        line.into()
     }
 
     /// Whether it changes this computer and must never be cut off, so the
     /// person isn't offered to do it either.
-    pub fn at_work(self) -> bool {
+    pub fn at_work(&self) -> bool {
         matches!(self, Self::SetupRuns | Self::Update)
     }
 }
@@ -236,9 +281,25 @@ pub fn question(version: &str, unfinished: &[Unfinished]) -> Vec<String> {
         lines.push("Your Fonsos keep working, and everything you typed is kept.".into());
     } else {
         lines.push("Your Fonsos keep working.".into());
-        lines.extend(unfinished.iter().map(|one| one.words().to_owned()));
+        lines.extend(unfinished.iter().map(Unfinished::words));
     }
     lines
+}
+
+/// What the question before closing says, a paragraph to a line. Fonsos are
+/// named only when the whole app closes: with one window nobody expects them
+/// to stop, and during setup there may be none yet.
+pub fn before_closing(app: bool, unfinished: &[Unfinished]) -> Vec<String> {
+    let in_setup = |one: &Unfinished| {
+        matches!(
+            one,
+            Unfinished::Setup | Unfinished::SetupPlan | Unfinished::SetupRuns
+        )
+    };
+    let fonsos = app && !unfinished.iter().any(in_setup);
+    let fonsos = fonsos.then(|| "Your Fonsos keep working.".to_owned());
+    let words = unfinished.iter().map(Unfinished::before_closing);
+    fonsos.into_iter().chain(words).collect()
 }
 
 /// "Updated to 0.1.1", on the status bar after the first start of a newer
@@ -577,9 +638,15 @@ mod tests {
                 "0.1.1",
                 &[
                     Unfinished::SetupRuns,
-                    Unfinished::Files,
-                    Unfinished::QuickMessage,
-                    Unfinished::QuickMessages,
+                    Unfinished::Loading {
+                        place: "Chat with Rowan".into(),
+                        count: 1
+                    },
+                    Unfinished::Loading {
+                        place: "Quick session “Trip”".into(),
+                        count: 2
+                    },
+                    Unfinished::Unsaved(Some("Question “Which date?”".into())),
                     Unfinished::Form,
                     Unfinished::Update,
                 ]
@@ -587,13 +654,51 @@ mod tests {
             [
                 "Your Fonsos keep working.",
                 "Setup isn\u{2019}t finished.",
-                "The files you added but haven\u{2019}t sent would be lost.",
-                "Your message in a quick session isn\u{2019}t sent and would be lost.",
-                "Your messages in quick sessions aren\u{2019}t sent and would be lost.",
+                "Chat with Rowan: 1 attachment is still loading and would be lost.",
+                "Quick session “Trip”: 2 attachments are still loading and would be lost.",
+                "Question “Which date?”: Alfonso couldn’t save this draft.",
                 "The form you have open isn\u{2019}t saved and would be lost.",
                 "The update of this computer isn\u{2019}t finished.",
             ]
         );
+    }
+
+    #[test]
+    fn the_question_before_closing_names_each_thing_that_would_be_lost() {
+        let lost = [Unfinished::Recording, Unfinished::Form];
+        let [recording, form] = lost.each_ref().map(Unfinished::words);
+        assert_eq!(
+            before_closing(true, &lost),
+            [
+                "Your Fonsos keep working.",
+                recording.as_str(),
+                form.as_str()
+            ]
+        );
+        assert_eq!(before_closing(false, &lost[1..]), [form]);
+        // Closing doesn't end setup, so its words differ from a restart's.
+        for (one, says) in [
+            (Unfinished::Setup, "it skips this question"),
+            (Unfinished::SetupPlan, "it changes nothing"),
+            (Unfinished::SetupRuns, "It goes on without Alfonso"),
+        ] {
+            let lines = before_closing(true, &[one]);
+            assert!(lines.len() == 1 && lines[0].contains(says), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn the_questions_name_each_device_with_unsaved_permissions() {
+        let lost = [
+            Unfinished::DevicePermissions("Ada’s iPhone".into()),
+            Unfinished::DevicePermissions("Alfonso on ada-mbp".into()),
+        ];
+        let named = [
+            "What Ada’s iPhone may do is changed but not saved, and the change would be lost.",
+            "What Alfonso on ada-mbp may do is changed but not saved, and the change would be lost.",
+        ];
+        assert_eq!(before_closing(true, &lost)[1..], named);
+        assert_eq!(question("0.1.1", &lost)[2..], named);
     }
 
     fn placement(value: Value) -> Placement {

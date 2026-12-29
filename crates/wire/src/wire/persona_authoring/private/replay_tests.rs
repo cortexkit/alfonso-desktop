@@ -1501,7 +1501,7 @@ fn a_missing_dependency_and_a_taken_name_are_refusals_with_typed_details() {
 /// A case of the set that has them.
 fn renewal(name: &str) -> Value {
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-authoring-v1.4/save-ops.json"
+        "../../../../../../fixtures/persona-authoring-v1.6/save-ops.json"
     ))
     .unwrap();
     let case = samples["samples"][name].clone();

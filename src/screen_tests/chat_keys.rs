@@ -25,7 +25,7 @@ fn one_chat(page: Value) -> (Runtime<App>, String) {
     rt.update(|s, tx| {
         s.show_alone(agent.clone());
         give_page(s, &agent, &page, Level::Conversation);
-        tx.focus(pane_key(2), false);
+        tx.focus(pane_key(2), true);
     });
     settle(&mut rt, 3);
     (rt, agent)
@@ -99,7 +99,7 @@ fn the_ring_stays_on_the_newest_stop_when_another_message_arrives() {
     let (mut rt, agent, pane, mut served) = focus_map(Level::Everything);
     rt.update(|s, tx| {
         s.edit_shown(|page| page.edit_root(|root| root.show_tab(pane, Component::Chat)));
-        tx.focus(pane_key(pane), false);
+        tx.focus(pane_key(pane), true);
     });
     settle(&mut rt, 3);
     let _ = crate::gate::take_attempted();
@@ -151,7 +151,7 @@ fn newest_in_chat_is_under_a_dialog_opened_over_the_chat() {
     let control = format!("chat-newest-{pane}");
     rt.update(|s, tx| {
         s.edit_shown(|page| page.edit_root(|root| root.show_tab(pane, Component::Chat)));
-        tx.focus(pane_key(pane), false);
+        tx.focus(pane_key(pane), true);
     });
     settle(&mut rt, 3);
     // Tell the chat it is above its end without scrolling it: a real scroll
@@ -160,7 +160,7 @@ fn newest_in_chat_is_under_a_dialog_opened_over_the_chat() {
         s.windows
             .get(crate::state::FIRST)
             .chat_ring_positions
-            .at_end(&format!("chat-{pane}"))
+            .at_end(&chat_area(s, pane))
             .note(false);
     });
     settle(&mut rt, 3);
@@ -211,11 +211,11 @@ fn newest_in_chat_is_under_a_dialog_opened_over_the_chat() {
 #[test]
 fn newest_in_chat_is_only_above_the_end_and_its_press_builds_no_rows_or_operation() {
     let (mut rt, _, pane, mut served) = focus_map(Level::Everything);
-    let viewport = format!("chat-{pane}");
+    let viewport = chat_area(&rt.state, pane);
     let control = format!("chat-newest-{pane}");
     rt.update(|s, tx| {
         s.edit_shown(|page| page.edit_root(|root| root.show_tab(pane, Component::Chat)));
-        tx.focus(pane_key(pane), false);
+        tx.focus(pane_key(pane), true);
         s.windows.get_mut(tx.window_key()).gate.look_only();
     });
     settle(&mut rt, 3);
@@ -271,7 +271,7 @@ fn newest_in_chat_is_only_above_the_end_and_its_press_builds_no_rows_or_operatio
     assert_eq!(rt.scroll_at_bottom(&viewport), Some(true));
 
     rt.update(|_, tx| {
-        tx.focus(pane_key(pane), false);
+        tx.focus(pane_key(pane), true);
         tx.scroll_by(viewport.clone(), 0., -60.);
     });
     settle(&mut rt, 3);
@@ -394,7 +394,7 @@ fn o_does_not_open_approval_even_when_one_waits_on_this_chat() {
             .clone();
         s.show_page("Focus");
         s.show_alone(agent);
-        tx.focus(pane_key(2), false);
+        tx.focus(pane_key(2), true);
     });
     settle(&mut rt, 3);
     assert_eq!(keyboard_at(&rt), Some(pane_key(2)));
@@ -612,7 +612,7 @@ fn a_blinking_caret_builds_nothing_and_stops_after_a_minute() {
 }
 
 fn assert_at_top(rt: &Runtime<App>, pane: u64, row: &str) {
-    let view = rect_of(rt, &format!("chat-{pane}")).unwrap();
+    let view = rect_of(rt, &chat_area(&rt.state, pane)).unwrap();
     let at = rect_of(rt, row).unwrap_or_else(|| panic!("{row} not laid out"));
     assert!(
         (at[1] - view[1]).abs() < 1.,
@@ -707,7 +707,7 @@ fn context_return_to_a_message_near_the_end_shows_it_and_keeps_following() {
     settle(&mut rt, 3);
     pick_last(&mut rt, pane);
     press_return(&mut rt, false);
-    let view = rect_of(&rt, &format!("chat-{pane}")).unwrap();
+    let view = rect_of(&rt, &chat_area(&rt.state, pane)).unwrap();
     let row = served::text("m2", 0);
     let row = rect_of(&rt, &row).expect("the requested message is drawn");
     assert!(row[1] > view[1] + 1. && row[1] + row[3] < view[1] + view[3]);
@@ -739,7 +739,7 @@ fn context_return_moves_the_chat_beside_the_map() {
         });
         settle(&mut rt, 6);
         if above {
-            rt.update(|_, tx| tx.scroll_to_y("chat-2", 0.));
+            rt.update(|s, tx| tx.scroll_to_y(chat_area(s, 2), 0.));
             settle(&mut rt, 6);
         }
         press_return(&mut rt, false);

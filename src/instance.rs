@@ -14,8 +14,8 @@ pub(crate) struct Run {
     review: bool,
     /// Drawn for a picture of one chat or pane (`--alone`, `--pane`).
     pictures: bool,
-    /// The setup program, the same build packed to set CortexKit up
-    /// ([`instance::is_setup_program`]). It has no desktop integration.
+    /// The installer has its own identity ([`instance::is_setup_program`])
+    /// and no desktop integration.
     setup: bool,
     /// The person's own live window, the regular app's or the setup
     /// program's: it may claim its lock and start `ck`.
@@ -53,7 +53,7 @@ impl Run {
                 sample,
                 rune::tooling::is_headless(),
                 has_script_args(),
-                cfg!(test),
+                cfg!(any(test, feature = "test-support")),
                 instance::is_review_copy(),
             )
             .with_pictures(pictures)

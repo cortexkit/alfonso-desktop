@@ -2,6 +2,7 @@
 //! each control asks routing for, compared as whole bodies. The replies are
 //! the draft samples, some with a member changed.
 
+use alfonso_core::panes::settings::Page as Shows;
 use alfonso_core::panes::settings::navigation::RoutingPlace;
 use alfonso_core::panes::settings::routing_page::draft::RequestId;
 use alfonso_core::wire::routing_page::{Failure, InvalidReason};
@@ -16,7 +17,7 @@ use super::super::tests::{
 use super::super::{Tab, go_to, tabs, views};
 use super::*;
 use crate::screen_tests::{rect_of, settle};
-use crate::source::routing_page::tests::saves::settings_read;
+use crate::source::routing_page::tests::saves::{settings_read, settings_read_as};
 use crate::source::routing_page::tests::{PAGE, PAGE_CHANGE, answer_page, page_asked, sample};
 use crate::state::FIRST;
 
@@ -175,8 +176,8 @@ fn each_plan_has_one_card_with_its_sign_ins() {
         "70% used",
         full.as_str(),
         "Usage isn’t known",
-        "30% kept for your chats",
-        "Automatic work stops at 70% used",
+        "30% of the week kept for your chats",
+        "Stops when 70% of the week is used",
         words::COSTS_MONEY,
         words::USE_AUTOMATICALLY,
         words::SPENDING_LIMITS,
@@ -218,7 +219,7 @@ fn a_drag_asks_for_the_part_that_stays_free_and_its_release_stays() {
     assert_eq!(
         says_at(&rt),
         (
-            Some("Automatic work stops at 100% used".into()),
+            Some("Automatic work stops when 100% of the week is used".into()),
             None,
             false
         )
@@ -237,9 +238,13 @@ fn a_drag_asks_for_the_part_that_stays_free_and_its_release_stays() {
     }
     assert_eq!(
         says_at(&rt),
-        (Some("Automatic work stops at 85% used".into()), None, true)
+        (
+            Some("Automatic work stops when 85% of the week is used".into()),
+            None,
+            true
+        )
     );
-    assert!(says(&rt, "15% kept for your chats"));
+    assert!(says(&rt, "15% of the week kept for your chats"));
     let x = on_slider(&rt, OPENAI, 79.).0;
     rt.pointer_move(x, y);
     rt.pointer_up(x, y);
@@ -253,7 +258,11 @@ fn a_drag_asks_for_the_part_that_stays_free_and_its_release_stays() {
     assert_eq!(changes(&mut rt), Vec::<Value>::new());
     assert_eq!(
         says_at(&rt),
-        (Some("Automatic work stops at 80% used".into()), None, false)
+        (
+            Some("Automatic work stops when 80% of the week is used".into()),
+            None,
+            false
+        )
     );
 }
 
@@ -699,5 +708,109 @@ fn long_names_stay_inside_the_card() {
         for [x, _, w, _] in named {
             assert!(x >= left && x + w <= left + width, "{size:?}: {x} {w}");
         }
+    }
+}
+
+/* The order behind "Fixed order". */
+
+/// What a screen reader says of the control after its name.
+fn described(rt: &Runtime<App>, key: &str) -> String {
+    let tree = rt.accessibility_tree();
+    let mut nodes = tree.nodes.iter();
+    let node = nodes.find(|(_, node)| node.author_id() == Some(key));
+    node.expect(key).1.description().unwrap().to_owned()
+}
+
+#[test]
+fn fixed_order_describes_only_the_account_rule_that_routing_serves() {
+    for (from, which) in [("main-first", "first"), ("fallback-first", "last")] {
+        let page = built(|page| {
+            page["ordered_keeps_account"] = json!(true);
+            for plan in page["plans"].as_array_mut().unwrap() {
+                plan["strategy"]["value"] = json!("ordered");
+            }
+            plan(page, CLAUDE)["account_order"] = json!({
+                "source": {"from": "own"}, "locked": null,
+                "account_ids": ["acct-claude-2", "acct-claude-1"]
+            });
+            plan(page, OPENAI)["accounts"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(1);
+        });
+        let mut rt = unread();
+        answer(&mut rt, &page);
+        rt.set_viewport(WINDOW, 1.);
+        let settings = json!({"accounts": {"strategy": "ordered", "ordered": from}});
+        rt.update(move |s, _| settings_read_as(s, settings));
+        settle(&mut rt, 3);
+        let tab = tabs::tab_key(pane(&rt, FIRST), Tab::Plans);
+        click_on(&mut rt, &tab);
+        let way = part(&rt, "way-ordered");
+        assert!(described(&rt, &way).starts_with("New chats try sign-ins in order. Existing chats keep their sign-in while it’s available."));
+        let link = part(&rt, CHANGE_ORDER);
+        click_on(&mut rt, &link);
+        let words = format!(
+            "New chats use the {which} available account in this list. Existing chats keep their account while it’s available, even if you change the order."
+        );
+        assert!(says(&rt, &words));
+        assert!(changes(&mut rt).is_empty());
+    }
+}
+
+/// The tile says nothing about the order until Settings has read from which
+/// end routing takes it, and then nothing moves. Its link leads to the
+/// setting in Advanced, by a key and by the pointer, and never chooses the
+/// tile it stands on.
+#[test]
+fn the_fixed_order_waits_for_its_direction_and_links_to_its_setting() {
+    const ORDER: &str = "/providers/anthropic/accounts/order";
+    let page = built(|page| {
+        plan(page, CLAUDE)["account_order"] = json!({
+            "source": {"from": "own"}, "locked": null,
+            "account_ids": ["acct-claude-2", "acct-claude-1"]
+        });
+        let openai = &mut plan(page, OPENAI)["accounts"];
+        openai.as_array_mut().unwrap().truncate(1);
+    });
+    let by_key: fn(&mut Runtime<App>, &str) = |rt, link| {
+        focus(rt, "way-ordered");
+        push(rt, Key::Tab);
+        assert_eq!(focused(rt).as_deref(), Some(link));
+        push(rt, Key::Enter);
+    };
+    let by_pointer: fn(&mut Runtime<App>, &str) = |rt, link| click_on(rt, link);
+    let about = "Uses the first sign-in until it is full, then the next.";
+    for (from, line, press) in [
+        ("main-first", "1.\u{a0}Work · 2.\u{a0}Personal", by_key),
+        (
+            "fallback-first",
+            "1.\u{a0}Personal · 2.\u{a0}Work",
+            by_pointer,
+        ),
+    ] {
+        let mut rt = unread();
+        answer(&mut rt, &page);
+        rt.set_viewport(WINDOW, 1.);
+        settle(&mut rt, 3);
+        let tab = tabs::tab_key(pane(&rt, FIRST), Tab::Plans);
+        click_on(&mut rt, &tab);
+        let (way, link) = (part(&rt, "way-ordered"), part(&rt, CHANGE_ORDER));
+        let stood = rect_of(&rt, &way).unwrap();
+        assert_eq!(described(&rt, &way), about);
+        assert!(!draws(&rt, &link));
+
+        let own = json!({"accounts": {"strategy": "ordered", "ordered": from}});
+        rt.update(move |s, _| settings_read_as(s, own));
+        settle(&mut rt, 3);
+        assert_eq!(described(&rt, &way), format!("{about} {line}"));
+        assert!(says(&rt, line));
+        assert_eq!(rect_of(&rt, &way).unwrap(), stood);
+
+        press(&mut rt, &link);
+        let own = views(&rt.state, FIRST);
+        let setting = Shows::Values(super::super::module().into(), ORDER.into());
+        assert_eq!((&own.page, own.routing.tab), (&setting, Tab::Advanced));
+        assert_eq!(changes(&mut rt), Vec::<Value>::new());
     }
 }

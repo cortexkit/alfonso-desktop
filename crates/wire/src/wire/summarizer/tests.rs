@@ -142,10 +142,10 @@ fn every_sample_reads_with_its_state_counts_and_run() {
 #[test]
 fn the_recorded_reason_reads_beside_a_pause_and_a_wait_and_goes_with_them() {
     let paused = read(fixture!(
-        "mc-app-read-summarizer-cause-v1/paused.session-data.reply.json"
+        "mc-app-read-summarizer-cause-v2-pretag/paused.session-data.reply.json"
     ));
     let waiting = read(fixture!(
-        "mc-app-read-summarizer-cause-v1/waiting.session-data.reply.json"
+        "mc-app-read-summarizer-cause-v2-pretag/waiting.session-data.reply.json"
     ));
     assert!(matches!(paused.state, State::Paused { until_ms: Some(_) }));
     assert!(matches!(
@@ -165,12 +165,12 @@ fn the_recorded_reason_reads_beside_a_pause_and_a_wait_and_goes_with_them() {
         assert!(message.starts_with("The pay-per-use key for"), "{message}");
     }
     let cleared = read(fixture!(
-        "mc-app-read-summarizer-cause-v1/cleared.session-data.reply.json"
+        "mc-app-read-summarizer-cause-v2-pretag/cleared.session-data.reply.json"
     ));
     assert_eq!((cleared.state, cleared.cause), (State::Idle, None));
 
     let sample: Value = serde_json::from_str(fixture!(
-        "mc-app-read-summarizer-cause-v1/changed.watch.update.json"
+        "mc-app-read-summarizer-cause-v2-pretag/changed.watch.update.json"
     ))
     .unwrap();
     let notice = serde_json::to_vec(&sample["response"]).unwrap();

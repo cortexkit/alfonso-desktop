@@ -7,13 +7,15 @@
 use alfonso_core::gate::Gate;
 use alfonso_core::model::AskKind;
 use alfonso_core::panes::settings::file_change::{self as rules, Act, Answer, Origin, Read};
-use alfonso_core::wire::settings::decode_watch;
 use alfonso_core::wire::settings::file_change::RefusedFile;
+use alfonso_core::wire::settings::{decode_plan, decode_watch};
 
 use super::edits::{enter, wait_for};
 use super::*;
 use crate::dialog::Dialog;
-use crate::source::settings_waiting::{Request as Call, take_answer, take_read, take_watch};
+use crate::source::settings_waiting::{
+    Request as Call, take_answer, take_capture, take_read, take_watch,
+};
 
 /// A linked window with no other approval waiting, the change read, and a
 /// stand-in for the connection that records what would be sent.
@@ -28,7 +30,9 @@ fn waiting_in(mut rt: Runtime<App>) -> Runtime<App> {
         s.model
             .asks
             .retain(|ask| ask.kind == AskKind::Ask && ask.hire.is_none());
-        s.data.device_approvals.landed(Ok((Vec::new(), Vec::new())));
+        s.data
+            .device_approvals
+            .landed(Ok((Vec::new().into(), Vec::new())));
         crate::panes::settings::waiting_change_scene(s, false);
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
     });
@@ -53,6 +57,35 @@ fn writes(rt: &Runtime<App>) -> Vec<rules::Request> {
 fn review(rt: &mut Runtime<App>) {
     rt.update(file_change::open);
     wait_for(rt, |rt| rect_of(rt, file_change::APPROVE).is_some());
+    let serial = opening_read(rt);
+    rt.update(|s, _| {
+        let change = s.data.settings_waiting.waiting.change().unwrap().clone();
+        crate::shown::Shown::apply(&mut s.data.settings_waiting, |inbox| {
+            inbox
+                .waiting
+                .read_told(serial, Read::Plan(Box::new(change.plan)), change.origin)
+        });
+    });
+    settle(rt, 2);
+}
+
+fn opening_read(rt: &Runtime<App>) -> u64 {
+    let reads: Vec<_> = rt
+        .state
+        .settings_waiting
+        .calls
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter_map(|call| match call {
+            Call::Status { serial, .. } => Some(*serial),
+            _ => None,
+        })
+        .collect();
+    let [one] = reads.as_slice() else {
+        panic!("expected one refresh on open: {reads:?}")
+    };
+    *one
 }
 
 fn operation(rt: &Runtime<App>, act: Act) -> alfonso_core::gate::Operation {
@@ -77,6 +110,112 @@ fn shows(rt: &Runtime<App>, key: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn settings_file_change_keeps_the_command_quote_on_its_own_file() {
+    let mut rt = waiting_window();
+    rt.update(|s, _| {
+        // Use the ordinary local review, not the scene's pre-filled author.
+        // The last field moves to the top because it loosens a protection.
+        let mut plan = crate::panes::settings::fonsos_change_plan(false);
+        let author = s.model.agents.first_mut().unwrap();
+        author.name = "Cedar".into();
+        plan.raw["authors"] = serde_json::json!([{
+            "by": "command", "agent_id": author.id, "description": "Check the project boundary"
+        }]);
+        plan.raw["field_authors"] = serde_json::json!([{}, {}, {"authors":[0]}]);
+        let mut read = None;
+        crate::shown::Shown::apply(&mut s.data.settings_waiting, |inbox| {
+            inbox.waiting.recheck();
+            read = inbox.waiting.begin_read();
+            true
+        });
+        take_read(&mut s.data, read.unwrap(), Read::Plan(Box::new(plan)));
+    });
+    review(&mut rt);
+    let shown = rt.elements();
+    let quote = shown
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Check the project boundary"))
+        })
+        .expect("the review lost the command description");
+    assert!(
+        quote.path.contains("settings-change-module-aft"),
+        "{}",
+        quote.path
+    );
+    assert_eq!(
+        quote.text.as_deref(),
+        Some("Cedar wrote: “Check the project boundary”")
+    );
+    assert!(shown.iter().any(|e| !e.exiting
+        && e.path.contains("settings-change-module-aft")
+        && e.text.as_deref() == Some("Changed while a command of Cedar ran.")));
+    assert!(writes(&rt).is_empty());
+}
+
+#[test]
+fn settings_file_change_late_author_updates_the_open_review_without_reusing_a_press() {
+    for (act, key) in [
+        (Act::Approve, file_change::APPROVE),
+        (Act::Undo, file_change::UNDO),
+    ] {
+        let mut rt = waiting_in(window_of((1200., 560.)));
+        rt.update(|s, _| crate::panes::settings::fonsos_change_scene(s));
+        rt.update(file_change::open);
+        wait_for(&mut rt, |rt| rect_of(rt, key).is_some());
+        let serial = opening_read(&rt);
+        settled(&mut rt);
+        let before = operation(&rt, act);
+        let [x, y, w, h] = rect_of(&rt, key).unwrap();
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.);
+        rt.update(|s, _| {
+            let mut plan = s
+                .data
+                .settings_waiting
+                .waiting
+                .change()
+                .unwrap()
+                .plan
+                .clone();
+            plan.raw["authors"] =
+                serde_json::json!([{"by":"tool", "agent_id": s.model.agents[0].id}]);
+            let mut authors = vec![serde_json::json!({}); plan.fields.len()];
+            authors[0] = serde_json::json!({"authors":[0]});
+            plan.raw["field_authors"] = serde_json::json!(authors);
+            take_read(&mut s.data, serial, Read::Plan(Box::new(plan)));
+        });
+        wait_for(&mut rt, |rt| {
+            rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("Changed by "))
+            })
+        });
+        assert_eq!(operation(&rt, act), before);
+        // The button is still under the pointer. The new review alone
+        // invalidates the press, not a miss when the row grew taller.
+        let [bx, by, bw, bh] = rect_of(&rt, key).unwrap();
+        assert!((bx..bx + bw).contains(&x) && (by..by + bh).contains(&y));
+        rt.pointer_up(x, y);
+        settle(&mut rt, 3);
+        assert!(writes(&rt).is_empty());
+        assert!(crate::gate::take_authorized().is_empty());
+        assert_eq!(opening_read(&rt), serial);
+        settled(&mut rt);
+        enter(&mut rt, key);
+        assert_eq!(writes(&rt).len(), 1);
+        assert_eq!(crate::gate::take_authorized(), [before]);
+    }
 }
 
 #[test]
@@ -122,6 +261,7 @@ fn settings_file_change_withdrawn_while_open_cannot_be_approved_by_shortcut() {
     let mut rt = waiting_window();
     review(&mut rt);
     assert!(shows(&rt, file_change::APPROVE) && shows(&rt, file_change::UNDO));
+    let opening = opening_read(&rt);
     rt.update(|s, _| crate::source::settings_waiting::recheck(s));
     let serial = |rt: &Runtime<App>| {
         rt.state
@@ -136,7 +276,8 @@ fn settings_file_change_withdrawn_while_open_cannot_be_approved_by_shortcut() {
                 _ => None,
             })
     };
-    wait_for(&mut rt, |rt| serial(rt).is_some());
+    // The opening read already finished. Only the next one can withdraw it.
+    wait_for(&mut rt, |rt| serial(rt).is_some_and(|id| id > opening));
     let read = serial(&rt).unwrap();
     rt.update(|s, _| take_read(&mut s.data, read, Read::Nothing));
     settled(&mut rt);
@@ -281,6 +422,343 @@ fn settings_file_change_undo_passes_the_gate_and_says_why_a_file_was_left() {
     assert_eq!(operation(&rt, Act::Undo).target, sent.digest);
 }
 
+/// A delivery for the waiting file, made from the same fields as the file
+/// review. The captured approval sample has a different project and clock.
+fn waiting_card(rt: &Runtime<App>) -> serde_json::Value {
+    let plan = &rt
+        .state
+        .data
+        .settings_waiting
+        .waiting
+        .change()
+        .unwrap()
+        .plan;
+    let source: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/config-plan-local-v1.1/dedup-key.json"
+    ))
+    .unwrap();
+    let mut record = source["operator_reads"][0]["reply"]["result"]["records"][0].clone();
+    record.as_object_mut().unwrap().remove("expiresAtMs");
+    record.as_object_mut().unwrap().remove("expiresInMs");
+    record["configPlan"]["plan_digest"] = json!(plan.digest);
+    record["configPlan"]["base_revision"] = json!(plan.base_revision.to_string());
+    let changes = plan.raw["plan"]["changeset"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| {
+            json!({
+                "module_id":field["module_id"], "path":field["path"],
+                "new":field["new"]["value"], "old":field["old"]["value"],
+                "old_source":"user", "new_source":"user", "apply":field["apply"]
+            })
+        })
+        .collect::<Vec<_>>();
+    record["configPlan"]["changes"] = json!(changes);
+    // The Settings scene changes two modules, one of which needs a restart.
+    // An empty transition list would claim every change takes effect live.
+    let delivery: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/config-plan-filed-v1/own-file.json"
+    ))
+    .unwrap();
+    let mut transition = delivery["operator_reads"][0]["reply"]["result"]["records"][0]
+        ["configPlan"]["apply"]["modules"][0].clone();
+    let modules = [("magic-context", "live"), ("fusiform", "module_restart")].map(|(id, when)| {
+        transition["module_id"] = json!(id);
+        transition["transition"] = json!(when);
+        transition.clone()
+    });
+    record["configPlan"]["apply"]["modules"] = json!(modules);
+    let card = alfonso_core::wire::consent::card(&record).unwrap();
+    card.plan
+        .as_ref()
+        .unwrap()
+        .shown_in_full(&|_| None, &|_| None)
+        .expect("the test card must disclose every change");
+    record
+}
+
+#[test]
+fn one_pending_file_has_one_decision_even_when_a_card_arrives_later() {
+    use alfonso_core::wire::consent::{self, Update};
+    let mut rt = waiting_window();
+    let mut record = waiting_card(&rt);
+    let count = |rt: &Runtime<App>| crate::approvals_panel::ordered(&rt.state).len();
+    assert_eq!(
+        count(&rt),
+        1,
+        "a file still needs a decision without a card"
+    );
+    let card = consent::card(&record).unwrap();
+    rt.update(|s, _| {
+        s.data.approvals.apply(Update::All(vec![card]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    assert_eq!(rt.state.data.approvals.cards.len(), 1);
+    assert_eq!(count(&rt), 1, "the card is how to answer that same change");
+    let opens_card = |rt: &Runtime<App>| matches!(rt.state.windows.first().dialog.as_ref(), Some(Dialog::Ask(opened)) if opened.id == "el_1");
+    rt.update(file_change::open);
+    wait_for(&mut rt, opens_card);
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    rt.update(|s, tx| crate::approvals_panel::toggle(s, true, tx));
+    settle(&mut rt, 3);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, opens_card);
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    record["elicitationId"] = json!("other-computer");
+    let remote = consent::card(&record).unwrap();
+    rt.update(|s, _| {
+        s.data
+            .approvals
+            .apply_there("studio", Update::All(vec![remote]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    assert_eq!(count(&rt), 2, "another computer is an independent decision");
+    rt.update(|s, _| {
+        s.data.approvals.apply(Update::All(vec![]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    assert_eq!(
+        count(&rt),
+        2,
+        "withdrawal does not mean the file was applied"
+    );
+    assert!(matches!(
+        crate::source::settings_waiting::decision(&rt.state),
+        Some(rules::Decision::File(_))
+    ));
+    assert!(writes(&rt).is_empty());
+}
+
+#[test]
+fn tagged_filed_card_and_file_review_are_one_decision() {
+    use alfonso_core::wire::consent::{self, Update};
+    let mut rt = waiting_window();
+    let sample: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/config-plan-filed-v1.1/own-file-with-decline-does.json"
+    ))
+    .unwrap();
+    let mut record = sample["operator_reads"][6]["reply"]["result"]["records"][0].clone();
+    let plan = &rt
+        .state
+        .data
+        .settings_waiting
+        .waiting
+        .change()
+        .unwrap()
+        .plan;
+    record["configPlan"]["plan_digest"] = json!(plan.digest);
+    record["configPlan"]["base_revision"] = json!(plan.base_revision.to_string());
+    let card = consent::card(&record).unwrap();
+    rt.update(|s, _| {
+        s.data.approvals.apply(Update::All(vec![card]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    assert_eq!(rt.state.data.approvals.cards.len(), 1);
+    assert_eq!(crate::approvals_panel::ordered(&rt.state).len(), 1);
+    assert!(writes(&rt).is_empty());
+}
+
+fn file_card(rt: &mut Runtime<App>, record: Option<&serde_json::Value>) {
+    use alfonso_core::wire::consent::{self, Update};
+    let cards = record
+        .map(|r| consent::card(r).unwrap())
+        .into_iter()
+        .collect();
+    rt.update(|s, _| {
+        s.data.apply_approval(Update::All(cards));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    settle(rt, 3);
+}
+
+#[test]
+fn a_late_card_does_not_open_a_second_review_over_the_same_file() {
+    let mut rt = waiting_window();
+    let record = waiting_card(&rt);
+    review(&mut rt);
+    file_card(&mut rt, Some(&record));
+    let open_card = |s: &mut App, tx: &mut rune::Tx| {
+        assert!(crate::panes::ask_dialog::open(
+            s,
+            crate::dialog::one_holder::By::Press(tx),
+            "el_1"
+        ));
+    };
+    rt.update(open_card);
+    settle(&mut rt, 3);
+    assert!(
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsChange)
+        ),
+        "keep the review the person is reading"
+    );
+    assert!(shows(&rt, file_change::APPROVE));
+    assert_eq!(crate::approvals_panel::ordered(&rt.state).len(), 1);
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    rt.update(open_card);
+    wait_for(
+        &mut rt,
+        |rt| matches!(rt.state.windows.first().dialog.as_ref(), Some(Dialog::Ask(opened)) if opened.id == "el_1"),
+    );
+    assert!(writes(&rt).is_empty());
+}
+
+#[test]
+fn a_file_cards_departure_checks_the_service_once_before_enabling_another_press() {
+    let mut rt = waiting_window();
+    let record = waiting_card(&rt);
+    file_card(&mut rt, Some(&record));
+    let reads = |rt: &Runtime<App>| {
+        rt.state
+            .settings_waiting
+            .calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Status { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = reads(&rt);
+    for serial in &before {
+        rt.update(|s, _| {
+            let plan = s
+                .data
+                .settings_waiting
+                .waiting
+                .change()
+                .unwrap()
+                .plan
+                .clone();
+            take_read(&mut s.data, *serial, Read::Plan(Box::new(plan)));
+        });
+    }
+    file_card(&mut rt, None);
+    let after = reads(&rt);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "withdrawal needs a status read"
+    );
+    file_card(&mut rt, None);
+    assert_eq!(reads(&rt), after);
+    rt.update(file_change::open);
+    settle(&mut rt, 3);
+    assert!(!shows(&rt, file_change::APPROVE));
+    assert!(!shows(&rt, file_change::UNDO));
+    let serial = *after.last().unwrap();
+    rt.update(|s, _| {
+        let plan = s
+            .data
+            .settings_waiting
+            .waiting
+            .change()
+            .unwrap()
+            .plan
+            .clone();
+        take_read(&mut s.data, serial, Read::Plan(Box::new(plan)));
+    });
+    wait_for(&mut rt, |rt| {
+        shows(rt, file_change::APPROVE) && shows(rt, file_change::UNDO)
+    });
+    assert_eq!(reads(&rt), after);
+    assert!(writes(&rt).is_empty());
+}
+
+#[test]
+fn settings_file_change_lost_confirmation_stays_locked_from_the_card_too() {
+    let mut rt = waiting_window();
+    let card = waiting_card(&rt);
+    review(&mut rt);
+    settled(&mut rt);
+    enter(&mut rt, file_change::APPROVE);
+    let sent = writes(&rt);
+    assert_eq!(sent.len(), 1);
+    file_card(&mut rt, Some(&card));
+    let locked = |rt: &Runtime<App>| {
+        let plan = rt.state.data.approvals.cards["el_1"]
+            .plan
+            .as_deref()
+            .unwrap();
+        rt.state
+            .data
+            .settings_waiting
+            .waiting
+            .awaiting_file_result(plan)
+    };
+    assert!(locked(&rt));
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    rt.update(|s, _| take_answer(&mut s.data, &sent[0], Answer::Lost));
+    settle(&mut rt, 3);
+    let last_read = |rt: &Runtime<App>| {
+        rt.state
+            .settings_waiting
+            .calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::Status { serial, .. } => Some(*serial),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let serial = last_read(&rt);
+    rt.update(|s, _| take_read(&mut s.data, serial, Read::Failed("No connection".into())));
+    assert!(locked(&rt));
+    rt.update(file_change::open);
+    wait_for(&mut rt, |rt| last_read(rt) > serial);
+    let fresh = last_read(&rt);
+    rt.update(|s, _| {
+        let plan = s
+            .data
+            .settings_waiting
+            .waiting
+            .change()
+            .unwrap()
+            .plan
+            .clone();
+        take_read(&mut s.data, fresh, Read::Plan(Box::new(plan)));
+    });
+    assert!(!locked(&rt));
+    assert_eq!(writes(&rt), sent);
+}
+
+#[test]
+fn a_different_settings_revision_or_plan_never_owns_the_file_review() {
+    use alfonso_core::wire::consent::{self, Update};
+    let mut rt = waiting_window();
+    for (name, value) in [
+        ("plan_digest", json!(format!("sha256:{}", "bc".repeat(32)))),
+        ("base_revision", json!("98")),
+    ] {
+        let mut row = waiting_card(&rt);
+        row["configPlan"][name] = value;
+        let other = consent::card(&row).unwrap();
+        rt.update(|s, _| {
+            s.data.approvals.apply(Update::All(vec![other]));
+            s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+        });
+        assert!(
+            matches!(
+                crate::source::settings_waiting::decision(&rt.state),
+                Some(rules::Decision::File(_))
+            ),
+            "{name}"
+        );
+    }
+    assert!(writes(&rt).is_empty());
+}
+
 #[test]
 fn settings_file_change_return_on_its_approvals_row_opens_settings_on_the_review() {
     let mut rt = waiting_window();
@@ -319,6 +797,98 @@ fn operation_target(rt: &Runtime<App>) -> String {
         .expect("a change waits")
         .digest
         .clone()
+}
+
+#[test]
+fn settings_project_file_review_captures_once_per_press_and_keeps_the_card() {
+    let mut rt = waiting_window();
+    rt.update(|s, _| {
+        crate::panes::settings::scene(s, super::super::Scene::ProjectWaits);
+        crate::panes::settings::waiting_change_scene(s, false);
+    });
+    let card = operation_target(&rt);
+    let approval_count = crate::approvals_panel::ordered(&rt.state).len();
+    assert!(approval_count > 0);
+    let captures = |rt: &Runtime<App>| -> Vec<u64> {
+        rt.state
+            .settings_waiting
+            .calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|call| match call {
+                Call::Capture(list) => Some(*list),
+                _ => None,
+            })
+            .collect()
+    };
+    let status_reads = |rt: &Runtime<App>| {
+        rt.state
+            .settings_waiting
+            .calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|call| matches!(call, Call::Status { .. }))
+            .count()
+    };
+    wait_for(&mut rt, |rt| shows(rt, file_change::PROJECT_REVIEW));
+    assert!(captures(&rt).is_empty());
+    tab_to(&mut rt, file_change::PROJECT_REVIEW);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| has(rt, rules::READING));
+    let [first] = captures(&rt).try_into().expect("one press captures once");
+    let fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/config-project-files-v1-pretag/pending-proposal.json"
+    ))
+    .unwrap();
+    let plan = decode_plan(fixture["reply"].to_string().as_bytes()).unwrap();
+    rt.update(|s, _| take_capture(&mut s.data, first, Read::Plan(Box::new(plan.clone()))));
+    wait_for(&mut rt, |rt| shows(rt, file_change::APPROVE));
+    assert_eq!(operation_target(&rt), card);
+    assert_eq!(
+        crate::approvals_panel::ordered(&rt.state).len(),
+        approval_count
+    );
+    settled(&mut rt);
+    enter(&mut rt, file_change::APPROVE);
+    let sent = rules::Request {
+        act: Act::Approve,
+        digest: "sha256:2e48cfeb167d8ea2949f70d2e8e57bf43df9fa4d201a0845df4e2560c93d44c9".into(),
+    };
+    assert_eq!(writes(&rt), std::slice::from_ref(&sent));
+    assert_eq!(crate::gate::take_authorized()[0].target, sent.digest);
+    let status_before = status_reads(&rt);
+    rt.update(|s, _| take_answer(&mut s.data, &sent, Answer::Changed));
+    wait_for(&mut rt, |rt| {
+        has(rt, rules::CHANGED_AGAIN) && status_reads(rt) > status_before
+    });
+    assert!(shows(&rt, file_change::REVIEW_AGAIN));
+    assert_eq!(
+        captures(&rt),
+        [first],
+        "no capture before Review again is pressed"
+    );
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| has(rt, rules::READING));
+    let [_, second] = captures(&rt).try_into().expect("Review again asks once");
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    rt.update(|s, _| take_capture(&mut s.data, second, Read::Plan(Box::new(plan))));
+    tab_to(&mut rt, file_change::PROJECT_REVIEW);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| has(rt, rules::READING));
+    assert_ne!(captures(&rt)[2], second);
+    assert!(
+        !shows(&rt, file_change::APPROVE),
+        "the closed review's plan is gone"
+    );
+    assert_eq!(writes(&rt), [sent]);
+    assert_eq!(operation_target(&rt), card);
+    assert_eq!(
+        crate::approvals_panel::ordered(&rt.state).len(),
+        approval_count
+    );
 }
 
 #[test]

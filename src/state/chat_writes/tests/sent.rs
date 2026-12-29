@@ -6,6 +6,7 @@ use alfonso_core::panes::chat_files::{send_operation, send_with_wake};
 use alfonso_core::wire::outbox::{Promote, SendState};
 
 use crate::holder::pane_key;
+use crate::screen_tests::chat_area;
 
 const RETRIED: &str = "Words that may not have arrived";
 const RETRY: &str = "Retry the selected chat message";
@@ -32,7 +33,7 @@ fn outgoing(rt: &mut Runtime<App>, agent: &str, session: &str, state: SendState)
         kept.replace(sent.id.clone());
         s.data.outbox.sent.push(sent);
         s.show_sent();
-        tx.scroll_to_bottom_instant("chat-2");
+        tx.scroll_to_bottom_instant(chat_area(s, 2));
     });
     settle(rt, 3);
     id.take()
@@ -357,7 +358,7 @@ fn queued() -> (Runtime<App>, String, String) {
     let entry = queue_entry(&id);
     rt.update(move |s, tx| {
         s.data.chat_waits(&chat_key(), &[entry]);
-        tx.scroll_to_bottom_instant("chat-2");
+        tx.scroll_to_bottom_instant(chat_area(s, 2));
     });
     settle(&mut rt, 3);
     assert!(
@@ -382,6 +383,131 @@ fn promote_operation(id: &str) -> Operation {
         kind: "session.promote_send",
         target: SESSION.into(),
         choice: id.into(),
+    }
+}
+
+fn offer_withdrawal(s: &mut App, offer: bool) {
+    s.data.chat_says(
+        &chat_key(),
+        serde_json::json!({"sender": {
+            "modes": ["steer"], "promote": true, "takeBack": offer
+        }}),
+    );
+}
+
+#[test]
+fn waiting_edit_and_delete_require_the_current_sender_and_cannot_fall_back_to_local_actions() {
+    for action in ["edit", "delete"] {
+        let (mut rt, agent, id) = queued();
+        let button = format!("sent-{action}-waiting-{id}");
+        assert!(rect_of(&rt, &button).is_none());
+        rt.update(|s, _| offer_withdrawal(s, true));
+        settle(&mut rt, 3);
+        assert!(rect_of(&rt, &button).is_some());
+        let before = held(&rt, &id);
+        press(&mut rt, &agent, &button, By::Assistive);
+        assert_eq!(asked(&mut rt).len(), 1);
+        rt.update(|s, _| arrive(s, |s| offer_withdrawal(s, false)));
+        ended_before_the_answer(&mut rt);
+        untouched(&rt, &agent, &before);
+        assert!(!rt.state.withdrawals.busy(&agent, &id));
+    }
+}
+
+#[test]
+fn waiting_edit_keeps_the_files_and_draft_untouched_until_the_chat_decides() {
+    for (action, delivered, file_only) in [
+        ("edit", true, false),
+        ("edit", false, false),
+        ("edit", false, true),
+        ("delete", false, false),
+    ] {
+        let (mut rt, agent, id) = queued();
+        let dir = std::env::temp_dir().join(format!("alfonso-withdraw-{}", outbox::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let folder = dir.clone();
+        let message = id.clone();
+        rt.update(move |s, _| {
+            *s.drafts = crate::drafts::DraftsFile::open(Some(&folder));
+            let sent = s
+                .data
+                .outbox
+                .sent
+                .iter_mut()
+                .find(|sent| sent.id == message)
+                .unwrap();
+            sent.files.push(super::send::notes());
+            if file_only {
+                sent.text.clear();
+            }
+            *sent = sent
+                .clone()
+                .with_uploads_for_test(vec![outbox::Upload::NotDone]);
+            offer_withdrawal(s, true);
+        });
+        settle(&mut rt, 3);
+        let button = format!("sent-{action}-waiting-{id}");
+        press(&mut rt, &agent, &button, By::Pointer);
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [alfonso_core::panes::chat_files::take_back_operation(
+                SESSION, &id
+            )]
+        );
+        assert!(rt.state.withdrawals.busy(&agent, &id));
+        assert!(rect_of(&rt, &format!("sent-send-now-{id}")).is_none());
+        assert_eq!(rt.state.composer(&agent).unwrap().draft.message(), WORDS);
+        assert!(rt.state.composer(&agent).unwrap().files.staged.is_empty());
+        assert!(rect_of(&rt, "unstage-0").is_none());
+        let who = agent.clone();
+        rt.update(move |s, _| s.chat_draft(crate::state::FIRST, &who).insert(" later"));
+        // The text in the open box is already drawn before the file returns.
+        // A redraw driven only by new words must not make this test pass.
+        settle(&mut rt, 3);
+        assert_eq!(
+            rt.state.composer(&agent).unwrap().draft.message(),
+            format!("{WORDS} later")
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !rt.state.withdrawals.answer_for_test(&id, delivered) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no withdrawal after saving"
+            );
+            rt.frame(0.01);
+        }
+        while rt.state.withdrawals.busy(&agent, &id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the withdrawal never ended"
+            );
+            rt.frame(0.01);
+        }
+        settle(&mut rt, 3);
+        let box_now = rt.state.composer(&agent).unwrap();
+        if action == "edit" && !delivered {
+            assert_eq!(
+                box_now.draft.message(),
+                if file_only {
+                    format!("{WORDS} later")
+                } else {
+                    format!("{RETRIED}\n\n{WORDS} later")
+                }
+            );
+            assert_eq!(box_now.files.staged, [super::send::notes()]);
+            assert!(
+                rect_of(&rt, "unstage-0").is_some(),
+                "the open box must show the returned file"
+            );
+        } else {
+            assert_eq!(box_now.draft.message(), format!("{WORDS} later"));
+            assert!(box_now.files.staged.is_empty());
+            assert!(rect_of(&rt, "unstage-0").is_none());
+        }
+        assert_eq!(rt.state.data.outbox.get(&id).is_some(), delivered);
+        assert!(sends(&rt).is_empty());
+        drop(rt);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -602,6 +728,7 @@ fn send_again_after_an_installation_sends_the_words_once_under_a_new_id() {
             &agent,
             SESSION,
             SendState::NeedsProgram(NeedsProgram {
+                switched_off: false,
                 broken: false,
                 reason: None,
             }),

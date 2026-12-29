@@ -330,6 +330,128 @@ fn a_presence_answer_goes_to_the_paired_computer_as_one_change() {
     }
 }
 
+#[test]
+fn presence_results_waiting_key_reopens_close_only_and_sends_nothing() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest as _, Sha256};
+
+    let vm = test_vm(Case::Current);
+    let mut w = window_with_test_vm(&vm);
+    let link = generation(&w);
+    let at = w.rt.state.app_clock_ms();
+    let key = (WORKSHOP.to_owned(), REQUEST.to_owned());
+    let facts = pairing();
+    let notice = json!({
+        "request_id": REQUEST, "asked_by": "Approvals",
+        "any_device": true, "computer_name": "Studio",
+        "summary": "Confirm this action ✓",
+        "summary_sha256": "sha256:91b87a27a43ca72a9fe473883bbc5360c15918fde268a1eb8b4e7cde3bfb2ddf",
+        "expires_at_ms": at + 120_000, "computer": facts.computer,
+        "device_fingerprint": facts.device_fingerprint, "pairing_id": facts.pairing_id
+    });
+    let mut opening = None;
+    w.rt.update(|s, _| {
+        let keys = &mut s.data.approval_keys;
+        keys.test_ready_over(WORKSHOP, &facts, link);
+        let watch = keys.presence.open_watch_with_mode(
+            WORKSHOP,
+            alfonso_core::presence_approval::PresenceWatchMode::SharedResults,
+        );
+        keys.test_watch_over(WORKSHOP, watch.clone(), link);
+        keys.look_only = true;
+        keys.store.check_in_memory =
+            Some(Arc::new(|_| alfonso_approval_key::CheckOutcome::Approved));
+        keys.test_notice(&watch, &notice, at);
+        opening = Some(watch);
+    });
+    let watch = opening.unwrap();
+    w.until("Verify it’s you open", |rt| {
+        rt.state.data.approval_keys.requests.contains_key(&key)
+    });
+    let data = &w.rt.state.data;
+    let request = &data.approval_keys.requests[&key].request;
+    let computer =
+        alfonso_core::visible_text::confirmation(&data.confirmation_name(WORKSHOP, request));
+    let message = format!(
+        "Your answer didn’t count. {computer} first asks whether this computer may approve for it. Confirm it there, or on another device that may."
+    );
+    let mut result = None;
+    w.rt.update(|s, _| {
+        let which = s.windows.first_id();
+        *s.windows.get_mut(which).gate = Gate::settled(crate::gate::now(s));
+        presence_ui::approve(s, which, &key, "approve", Press::Direct);
+        let keys = &mut s.data.approval_keys;
+        keys.test_sign(false, at);
+        let signed = keys.test_answer_dispatched(WORKSHOP, at);
+        keys.test_notice(
+            &watch,
+            &json!({"ended": "answered", "request_id": REQUEST}),
+            at,
+        );
+        let mut digest = Sha256::new();
+        digest.update(signed["statement"].as_str().unwrap());
+        digest.update([0]);
+        digest.update(
+            STANDARD
+                .decode(signed["signature"].as_str().unwrap())
+                .unwrap(),
+        );
+        result = Some(
+            json!({"ended": "answered", "request_id": REQUEST, "result": {
+                "answer_sha256": hex::encode(digest.finalize()), "counted": false,
+                "causes": [{"code": "approval_key_waits", "module": "subc", "group": "permission"}],
+            }}),
+        );
+    });
+    w.until("the answered dialog closed", |rt| {
+        rt.state.windows.first().dialog.is_none()
+    });
+    let result = result.unwrap();
+    w.rt.update(|s, _| s.data.approval_keys.test_notice(&watch, &result, at));
+    w.until("the result back in the request’s dialog", |rt| {
+        matches!(&*rt.state.windows.first().dialog, Some(crate::dialog::Dialog::Presence(opened)) if opened.key == key)
+    });
+    w.rt.update(|s, _| {
+        s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(at + 11_000)));
+        s.data
+            .approval_keys
+            .test_notice(&watch, &result, at + 11_000);
+    });
+    w.rt.frame(0.);
+    let elements = w.rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(message.as_str())),
+        "expected {message:?}, drew {:?}",
+        elements
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        elements
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(crate::dialog::CLOSE_BUTTON))
+    );
+    assert!(!elements.iter().any(|e| !e.exiting
+        && matches!(
+            e.key.as_deref(),
+            Some("presence-approve" | "presence-decline")
+        )));
+    w.rt.update(|s, _| s.close_dialog(s.windows.first_id()));
+    assert!(!w.rt.state.data.approval_keys.requests.contains_key(&key));
+    assert!(
+        !w.rt
+            .state
+            .data
+            .approval_keys
+            .test_planned()
+            .contains(&"answer")
+    );
+    assert_eq!(sent(&vm, ANSWER), (0, 0));
+}
+
 /// Set up for Test VM when Test VM's vault holds this app back:
 /// `secret.phone_keys_register` reads the recorded `detail.reason`
 /// `"vault_hold"` as its own case and still says the set-up held words (with

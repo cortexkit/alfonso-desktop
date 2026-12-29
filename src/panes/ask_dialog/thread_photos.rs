@@ -636,10 +636,14 @@ fn opens(
     )
 }
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-#[path = "thread_photo_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { ask_dialog:
+    #[path = "thread_photo_tests.rs"]
+    mod tests;
+}
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-#[path = "pictures_in_place_tests.rs"]
-mod in_place_tests;
+#[cfg(test)]
+tests_in! { ask_dialog:
+    #[path = "pictures_in_place_tests.rs"]
+    mod in_place_tests;
+}

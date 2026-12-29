@@ -47,6 +47,13 @@ pub struct AvatarPicker {
 }
 
 impl AvatarPicker {
+    /// Whether another picture is picked that isn't on its way.
+    pub fn changed(&self) -> bool {
+        !self.sending && self.candidate != self.present
+    }
+}
+
+impl AvatarPicker {
     pub fn new(
         present: Avatar,
         kinds: &'static [AvatarKind],

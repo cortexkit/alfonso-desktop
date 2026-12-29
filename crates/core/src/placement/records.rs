@@ -3,10 +3,52 @@ use std::{io, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::panes::rail::RailList;
+use crate::panes::settings::navigation::Tab;
+use crate::panes::settings::{Page, saved_page};
 use crate::views::{Pages, WindowChoices, saved_rail};
 use crate::wire::fleet::Fleet;
 
-use super::{Display, Opening, Saved, SavedBounds, read_snapshot, resolve, write_snapshot};
+use super::{
+    Display, MIN_SIZE, Opening, Saved, SavedBounds, read_snapshot, resolve, write_snapshot,
+};
+
+/// A window's content size in points and whether it was maximized, independent
+/// of the output the Wayland compositor puts it on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaylandSize {
+    width: f32,
+    height: f32,
+    pub maximized: bool,
+}
+
+impl WaylandSize {
+    pub fn new((width, height): (f32, f32), maximized: bool) -> Option<Self> {
+        // Even when the compositor reports no outputs, a corrupt file must
+        // not be able to request an arbitrarily large rendering surface.
+        const MAX_POINTS: f32 = 16_384.;
+        ((MIN_SIZE.0..=MAX_POINTS).contains(&width) && (MIN_SIZE.1..=MAX_POINTS).contains(&height))
+            .then_some(Self {
+                width,
+                height,
+                maximized,
+            })
+    }
+
+    pub fn points(self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+}
+
+fn wayland_size<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<WaylandSize>, D::Error> {
+    // Read the JSON member separately so even a number too large for serde's
+    // floating-point decoder cannot discard the rest of the window record.
+    let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
+    Ok(serde_json::from_str::<WaylandSize>(raw.get())
+        .ok()
+        .and_then(|size| WaylandSize::new(size.points(), size.maximized)))
+}
 
 /// Everything that reopens in one window, apart from its runtime id.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -17,6 +59,13 @@ pub struct WindowRecord {
     /// Where it opens, if the system reports a place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Saved>,
+    /// What size to ask for on Wayland, where the compositor chooses the place.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "wayland_size"
+    )]
+    pub wayland_size: Option<WaylandSize>,
     /// Picks and tab overrides for live pages, keyed by page and node id.
     #[serde(default, skip_serializing_if = "WindowChoices::is_empty")]
     pub choices: WindowChoices,
@@ -50,6 +99,52 @@ pub struct WindowRecord {
         deserialize_with = "present_rows"
     )]
     pub rail_place_rows: Option<Option<u32>>,
+    /// Where the keyboard was. Kept only by a copy that closed to be opened
+    /// again at once, and taken off the record by the copy that follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<KeyboardLeft>,
+    /// The Settings page the window showed when it showed the Settings place,
+    /// by its stable name in the file ([`saved_page`]). Absent on an older
+    /// record, on another place, or when the file's name isn't known to this
+    /// build; then Settings opens on its default page as before.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "saved_page::serialize_page",
+        deserialize_with = "saved_page::deserialize_page"
+    )]
+    pub settings_page: Option<Page>,
+    /// The tab of AI Model Routing's own page, when `settings_page` is that
+    /// page. Absent opens the tab the page opens on itself.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "saved_page::serialize_tab",
+        deserialize_with = "saved_page::deserialize_tab"
+    )]
+    pub settings_tab: Option<Tab>,
+}
+
+/// How the keyboard stood in a window as Alfonso closed to be opened again:
+/// the person may go on typing without seeing that the window is a new one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyboardLeft {
+    /// The window was the one the person was in.
+    pub active: bool,
+    /// The text field in it that had the keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<FieldLeft>,
+}
+
+/// A text field by the name the window draws it under, which is the same
+/// after a restart as long as the window shows the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldLeft {
+    pub key: String,
+    /// The ends of the selection in bytes of its words, equal for a caret.
+    /// None in a field whose words Alfonso doesn't keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<(usize, usize)>,
 }
 
 fn present_scope<'de, D: serde::Deserializer<'de>>(
@@ -76,6 +171,19 @@ impl WindowRecord {
         }
         self.choices.retain_live_nodes(pages);
         self.choices.retain_listed_picks(fleet);
+        // Only the Settings place holds a Settings page. Spending is a link to
+        // Budgets in Analytics rather than a page a Settings pane holds, and
+        // a routing tab belongs only to AI Model Routing's own page.
+        if self.page != crate::views::SETTINGS_PLACE || self.settings_page == Some(Page::Spending) {
+            self.settings_page = None;
+        }
+        if !self
+            .settings_page
+            .as_ref()
+            .is_some_and(saved_page::keeps_tab)
+        {
+            self.settings_tab = None;
+        }
         self.focus
             .get_or_insert_with(|| pages.focus.clone().unwrap_or_default());
         self.rail_open.get_or_insert(pages.rail_open);

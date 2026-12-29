@@ -62,7 +62,7 @@ fn uncertain() -> CallError {
 
 fn refused() -> CallError {
     CallError::Module(subc_protocol::ErrorBody::new(
-        "EXAMPLE_REFUSAL",
+        "host_unavailable",
         "ignored provider prose",
     ))
 }
@@ -192,11 +192,14 @@ impl Setup {
             self.sessions.open_state(self.id),
             Some(&OpenState::Ambiguous)
         );
-        assert_eq!(
-            self.sessions.can_open(self.id, self.input.snapshots()),
-            Err(OpenBlock::Pending)
-        );
+        self.assert_pending();
         assert_eq!(self.text(), HELLO);
+    }
+
+    /// Nothing can be sent from this form until its last message is settled.
+    fn assert_pending(&self) {
+        let can = self.sessions.can_open(self.id, self.input.snapshots());
+        assert_eq!(can, Err(OpenBlock::Pending));
     }
 
     fn text(&self) -> &str {

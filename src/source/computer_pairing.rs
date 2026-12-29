@@ -10,7 +10,7 @@
 //! [`together`] sends what follows it.
 
 use alfonso_core::panes::computers::{introductions, pairing::Write};
-use alfonso_core::wire::pairing::{self, NO_LINK, Notice, Step, Unconfirmed, WithApp};
+use alfonso_core::wire::pairing::{self, Allows, NO_LINK, Notice, Step, Unconfirmed, Window};
 use tokio::sync::mpsc;
 
 use super::{Data, Live};
@@ -43,7 +43,7 @@ pub(crate) fn send(s: &mut App, write: Write) {
         } => together::start(s, window, along, also_pairs),
         Write::Answer {
             window, matches, ..
-        } => answer(s, window, matches, None),
+        } => answer(s, window, matches, Allows::default()),
         Write::Cancel { window } => cancel(s, window),
     }
 }
@@ -86,13 +86,13 @@ fn open(s: &mut App, fingerprint: String, name: String) {
 }
 
 /// Applies Callosum's answer to opening the window of the pairing of
-/// `generation`: which window it is and when it lapses, or why it didn't
-/// open, which ends the pairing.
-fn opened(data: &mut Data, generation: u64, result: Result<(u64, i64), String>) {
+/// `generation`: the window, or why it didn't open, which ends the pairing.
+fn opened(data: &mut Data, generation: u64, result: Result<Window, String>) {
     match result {
-        Ok((window, expires_at)) => data.computer_pairing.change(generation, |session| {
-            session.window = Some(window);
-            session.expires_at = Some(expires_at);
+        Ok(window) => data.computer_pairing.change(generation, |session| {
+            session.window = Some(window.id);
+            session.expires_at = Some(window.expires_at);
+            session.app_may_allow_introductions = window.app_may_allow_introductions;
         }),
         Err(words) => {
             alfonso_core::log_line!("computers: the pairing window didn't open: {words}");
@@ -168,19 +168,19 @@ fn logged(step: &Step) -> String {
     }
 }
 
-/// Answers the code of window `window`, naming `app` where it goes along.
+/// Answers the code of window `window`, with what the answer `allows`.
 /// "They match" then waits while Callosum asks the person to confirm on this
 /// computer.
-fn answer(s: &mut App, window: u64, matches: bool, app: Option<WithApp>) {
+fn answer(s: &mut App, window: u64, matches: bool, allows: Allows) {
     waits(s, matches);
     let generation = s.data.computer_pairing.generation();
-    let with_app = app.is_some();
+    let with_app = allows.app.is_some();
     #[cfg(test)]
     if let Some(transport) = s.computer_call.as_mut() {
         if let Some(result) = recorded(pairing::send_confirm_using(
             window,
             matches,
-            app.as_ref(),
+            &allows,
             async |op, params, options: subc_client_rs::CallOptions| {
                 reply(transport(op, request(op, &params), Some(options.timeout))).await
             },
@@ -192,7 +192,7 @@ fn answer(s: &mut App, window: u64, matches: bool, app: Option<WithApp>) {
     let sent = s
         .live
         .as_ref()
-        .is_some_and(|live| live.answer_pairing(generation, window, matches, app));
+        .is_some_and(|live| live.answer_pairing(generation, window, matches, allows));
     if !sent {
         confirmed(&mut s.data, generation, Err(not_sent()), with_app);
     }
@@ -264,6 +264,7 @@ fn answered(data: &mut Data, generation: u64, result: Result<(), String>, cancel
     }
     data.computer_pairing.change(generation, |session| {
         session.sending = false;
+        session.confirmed |= session.confirming && result.is_ok();
         session.confirming = false;
         if let Err(words) = result {
             session.refusal = Some(words);
@@ -297,20 +298,14 @@ impl Live {
     }
 
     /// Answers window `window`'s code. False with no connection to send it on.
-    fn answer_pairing(
-        &self,
-        generation: u64,
-        window: u64,
-        matches: bool,
-        app: Option<WithApp>,
-    ) -> bool {
+    fn answer_pairing(&self, generation: u64, window: u64, matches: bool, allows: Allows) -> bool {
         let Some(consumer) = self.consumer.get().cloned() else {
             return false;
         };
         let out = self.out.clone();
         self.runtime.spawn(async move {
-            let with_app = app.is_some();
-            let result = pairing::send_confirm(&consumer, window, matches, app.as_ref()).await;
+            let with_app = allows.app.is_some();
+            let result = pairing::send_confirm(&consumer, window, matches, &allows).await;
             out.change(move |data| confirmed(data, generation, result, with_app));
         });
         true

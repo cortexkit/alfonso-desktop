@@ -244,6 +244,31 @@ pub struct Package {
     /// null isn't the service's way of saying there are no files.
     #[serde(default, deserialize_with = "supplied")]
     pub bundled_skills: Option<Vec<BundledSkill>>,
+    /// Only a review that asked for publisher notes may carry them. Older
+    /// archives and packages that are already installed omit this member.
+    #[serde(default, deserialize_with = "supplied")]
+    pub changelog: Option<Changelog>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changelog {
+    pub source: NoteSource,
+    pub entries: Vec<ReleaseNote>,
+    pub earlier_missing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteSource {
+    Publisher,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseNote {
+    pub version: String,
+    pub changes: Vec<String>,
 }
 
 /// A skill inside this package, not an additional package to install.
@@ -267,6 +292,36 @@ impl Package {
             }
             _ => false,
         }
+    }
+
+    fn valid_changelog(&self) -> bool {
+        let Some(log) = &self.changelog else {
+            return true;
+        };
+        // A single note is shown under the package's own version without
+        // repeating that number. It must describe that exact release.
+        let mut versions = std::collections::HashSet::new();
+        self.publisher.is_some()
+            && match self.status {
+                PackageStatus::Added => log.entries.len() == 1 && !log.earlier_missing,
+                PackageStatus::Updated => log.entries.len() <= 20,
+                _ => false,
+            }
+            && log
+                .entries
+                .first()
+                .is_some_and(|entry| entry.version == self.version)
+            && log.entries.iter().all(|entry| {
+                !entry.version.trim().is_empty()
+                    && versions.insert(&entry.version)
+                    && Some(&entry.version) != self.from_version.as_ref()
+                    && (1..=10).contains(&entry.changes.len())
+                    && entry.changes.iter().all(|line| {
+                        (1..=200).contains(&line.chars().count())
+                            && !line.trim().is_empty()
+                            && !line.contains(char::is_control)
+                    })
+            })
     }
 
     fn valid_skills(&self) -> bool {
@@ -691,6 +746,9 @@ fn checked(review: Review) -> Result<Review, Failure> {
     }
     if !review.packages.iter().all(Package::valid_origin) {
         return Err(Failure::malformed("inconsistent package origin"));
+    }
+    if !review.packages.iter().all(Package::valid_changelog) {
+        return Err(Failure::malformed("inconsistent publisher notes"));
     }
     // A local approval neither selects releases nor changes a package's
     // version. A marker on another review would be an extra decision.

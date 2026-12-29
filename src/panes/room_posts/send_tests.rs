@@ -232,9 +232,16 @@ fn physical(rt: &mut Runtime<App>, code: PhysicalKeyCode, key: Key) {
     settle(rt, 2);
 }
 
-/// The person's own `a`, its physical key behind it.
+/// One press of the person's own `a`, its physical key behind it.
 fn physical_a(rt: &mut Runtime<App>) {
     physical(rt, PhysicalKeyCode::KeyA, Key::Text("a".into()));
+}
+
+/// The number of the post the message box asks to press A again for.
+fn named(rt: &Runtime<App>, pane: u64) -> Option<u64> {
+    rect_of(rt, &format!("room-agree-again-{pane}"))?;
+    let asked = (0..99).find(|&seq| top_of(rt, &posting::agree_again(seq)).is_some());
+    Some(asked.expect("the words name a post"))
 }
 
 /// A mentionable room member with a distinctive prefix, and two Alfonsos
@@ -308,7 +315,7 @@ fn outside_only_room_mentions_draw_no_empty_heading() {
 }
 
 fn q(rt: &mut Runtime<App>, pane: u64) {
-    rt.update(move |_, tx| tx.focus(crate::holder::pane_key(pane), false));
+    rt.update(move |_, tx| tx.focus(crate::holder::pane_key(pane), true));
     settle(rt, 2);
     key(rt, Key::Text("q".into()), Mods::default());
 }
@@ -1042,6 +1049,44 @@ fn an_empty_or_blank_box_posts_nothing_and_shift_return_breaks_the_line() {
 }
 
 #[test]
+fn multiline_room_post_sends_both_lines_from_its_box_and_quote_field() {
+    for quote in [false, true] {
+        let (mut rt, pane) = room_window(Answer::Taken);
+        rt.update(|s, _| s.input.plain = alfonso_core::input::KeyChoice::NewLine);
+        if quote {
+            q(&mut rt, pane);
+            key(&mut rt, Key::Up, Mods::default());
+            key(&mut rt, Key::Text("First line".into()), Mods::default());
+        } else {
+            write(&mut rt, pane, "First line");
+        }
+        enter(&mut rt);
+        assert!(sent(&rt).is_empty());
+        let held = rt.state.panes.room_posts.drafts.draft(ROOM).unwrap();
+        let text = if quote {
+            &held.quotes[0].before
+        } else {
+            &held.text
+        };
+        assert_eq!(text, "First line\n");
+        key(&mut rt, Key::Text("Second line".into()), Mods::default());
+        crate::screen_tests::physical_return_with(
+            &mut rt,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+        settle(&mut rt, 2);
+        let posts = sent(&rt);
+        assert_eq!(posts.len(), 1);
+        let text = posts[0].1["params"]["text"].as_str().unwrap();
+        assert!(text.contains("First line\nSecond line"), "{text:?}");
+        assert_eq!(text.lines().any(|line| line.starts_with("> ")), quote);
+    }
+}
+
+#[test]
 fn the_second_click_of_a_double_click_posts_nothing_more() {
     let (mut rt, pane) = room_window(Answer::Taken);
     write(&mut rt, pane, "One");
@@ -1172,35 +1217,46 @@ fn the_message_box_grows_with_a_long_post_up_to_half_its_pane() {
 }
 
 #[test]
-fn a_and_a_posts_agree_button_agree_through_the_gate_and_a_held_key_agrees_once() {
+fn a_pressed_twice_and_a_posts_agree_button_agree_through_the_gate() {
     let (mut rt, pane) = room_window(Answer::Taken);
     let pane_key = crate::holder::pane_key(pane);
     let a = physical_a;
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::default());
     let focus = pane_key.clone();
-    rt.update(move |_, tx| tx.focus(focus, false));
+    rt.update(move |_, tx| tx.focus(focus, true));
     settle(&mut rt, 2);
+    a(&mut rt);
     a(&mut rt);
     assert!(
         agreements(&rt).is_empty(),
         "an agreement the gate did not allow"
     );
+    wait(&mut rt, 5);
 
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     crate::gate::take_authorized();
-    // The pointer is on no post: `a` agrees with the newest post someone
-    // else wrote.
+    // The pointer is on no post: `a` names the newest post someone else
+    // wrote, and agrees with it at the second press.
+    a(&mut rt);
+    assert_eq!(agreements(&rt), [], "the first press agreed");
+    assert_eq!(crate::gate::take_authorized(), []);
+    assert_eq!(named(&rt, pane), Some(6));
     a(&mut rt);
     assert_eq!(agreements(&rt), [Some(6)], "a didn't agree with post 6");
+    assert_eq!(named(&rt, pane), None, "the box still asks");
     assert_eq!(crate::gate::take_authorized(), [posting::agree(ROOM, 6)]);
-    // On a post, `a` agrees with that one, and a held key's repeats send
-    // nothing.
+    // On a post, `a` names that one, and a held key's repeats are no
+    // second press.
     point_at(&mut rt, 5);
-    rt.repeat_key(KeyEvent {
-        key: Key::Text("a".into()),
-        mods: Mods::default(),
-    });
-    settle(&mut rt, 2);
+    a(&mut rt);
+    assert_eq!(named(&rt, pane), Some(5));
+    for _ in 0..3 {
+        rt.repeat_key(KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::default(),
+        });
+        settle(&mut rt, 2);
+    }
     assert_eq!(agreements(&rt), [Some(6)], "a held key's repeat agreed");
     a(&mut rt);
     assert_eq!(
@@ -1218,6 +1274,74 @@ fn a_and_a_posts_agree_button_agree_through_the_gate_and_a_held_key_agrees_once(
         "the Agree button didn't agree"
     );
     assert_eq!(sent(&rt).len(), 3, "something else was sent");
+}
+
+/// The second press agrees only with the post the first one named: a newer
+/// post doesn't take its place, and after the time, after Escape, with the
+/// pointer on another post, or once the post is another one, the press only
+/// names a post again.
+#[test]
+fn the_second_press_of_a_starts_anew_when_the_named_post_no_longer_stands() {
+    let start = || {
+        let (mut rt, pane) = room_window(Answer::Taken);
+        let focus = crate::holder::pane_key(pane);
+        rt.update(move |_, tx| tx.focus(focus, true));
+        settle(&mut rt, 2);
+        point_at(&mut rt, 4);
+        physical_a(&mut rt);
+        assert_eq!(named(&rt, pane), Some(4));
+        (rt, pane)
+    };
+    let edit = |rt: &mut Runtime<App>, change: fn(&mut alfonso_core::wire::rooms::RoomRead)| {
+        rt.update(|s, _| {
+            let read = s.sample_picked_room_feed().read.as_mut();
+            change(read.unwrap().as_mut().unwrap());
+            *s.data.room_rows_version += 1;
+        });
+        settle(rt, 2);
+    };
+
+    // The pointer left the post, and a newer one arrived.
+    let (mut rt, pane) = start();
+    rt.pointer_move(1., 1.);
+    settle(&mut rt, 2);
+    edit(&mut rt, |read| {
+        let mut newer = read.events.iter().find(|e| e.seq == 6).unwrap().clone();
+        newer.seq = read.events.last().unwrap().seq + 1;
+        newer.send_id = Some("newer".into());
+        read.served = newer.seq;
+        read.events.push(newer);
+    });
+    physical_a(&mut rt);
+    assert_eq!(agreements(&rt), [Some(4)], "not the post named");
+    assert_eq!(named(&rt, pane), None);
+
+    let (mut rt, pane) = start();
+    point_at(&mut rt, 5);
+    physical_a(&mut rt);
+    assert_eq!(agreements(&rt), [], "agreed though the pointer went on");
+    assert_eq!(named(&rt, pane), Some(5), "the pointer's post isn't named");
+
+    let (mut rt, pane) = start();
+    wait(&mut rt, 5);
+    assert_eq!(named(&rt, pane), None, "the words outlast their time");
+    physical_a(&mut rt);
+    assert_eq!(agreements(&rt), [], "agreed after the time");
+    assert_eq!(named(&rt, pane), Some(4));
+
+    let (mut rt, pane) = start();
+    key(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(named(&rt, pane), None, "Escape left the words");
+    physical_a(&mut rt);
+    assert_eq!(agreements(&rt), [], "agreed after Escape");
+
+    let (mut rt, pane) = start();
+    edit(&mut rt, |read| {
+        read.events.retain(|event| event.seq != 4);
+    });
+    physical_a(&mut rt);
+    assert_eq!(agreements(&rt), [], "agreed with a post that is gone");
+    assert_ne!(named(&rt, pane), Some(4));
 }
 
 /// Puts the pointer on post `seq`'s card, and lets the window draw what
@@ -1960,9 +2084,11 @@ fn a_window_a_script_drives_sends_nothing_whatever_is_pressed_or_typed() {
     let agree = rect_of(&rt, &agree_on(pane, 4)).unwrap();
     click(&mut rt, agree);
     let focus = crate::holder::pane_key(pane);
-    rt.update(move |_, tx| tx.focus(focus, false));
+    rt.update(move |_, tx| tx.focus(focus, true));
     settle(&mut rt, 2);
-    key(&mut rt, Key::Text("a".into()), Mods::default());
+    for _ in 0..2 {
+        key(&mut rt, Key::Text("a".into()), Mods::default());
+    }
     rt.update(|s, _| s.data.rooms.rows.get_mut(ROOM).unwrap().can_post = false);
     settle(&mut rt, 3);
     let join = rect_of(&rt, "room-join").unwrap();

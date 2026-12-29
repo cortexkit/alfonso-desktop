@@ -16,7 +16,7 @@ pub use parts::{File, FileOperation, FileScope, Level, LevelChange, OwnChange, P
 pub const KIND: &str = "config_plan";
 
 /// The principal of Connected Devices, the only one that files these cards.
-const FILER: &str = "reserved:callosum";
+pub(crate) const FILER: &str = "reserved:callosum";
 
 /// The plan's members this app knows and the card accounts for.
 const PLAN: [&str; 9] = [
@@ -138,6 +138,11 @@ pub struct Plan {
     served: Value,
     parts: Parts,
     signable: Result<Signable, Unreadable>,
+    /// What declining does, from the approval card. It can change
+    /// the review, never the material to sign.
+    pub answer_note: Option<&'static str>,
+    /// Only the service that requested approval can say that declining restores a file.
+    pub restores_file: bool,
 }
 
 impl Plan {
@@ -154,12 +159,28 @@ impl Plan {
                 served,
                 parts,
                 signable,
+                answer_note: answer_note(card),
+                restores_file: card["declineDoes"] == "restores_the_file",
             })
         })
     }
 
     pub(super) fn signable(&self) -> Result<&Signable, Unreadable> {
         self.signable.as_ref().map_err(|why| *why)
+    }
+
+    /// The local file review and a delivered card can name one decision.
+    /// This is for navigation only. An answer still needs the entire review,
+    /// the delivering computer, the card ID and its current round.
+    pub fn for_change(&self, digest: &str, revision: u64) -> bool {
+        self.answer_note.is_none()
+            && self.signable().is_ok_and(|plan| {
+                plan.digest == digest && plan.base_revision.parse::<u64>() == Ok(revision)
+            })
+    }
+
+    pub fn has_digest(&self, digest: &str) -> bool {
+        self.signable().is_ok_and(|plan| plan.digest == digest)
     }
 
     /// What the plan asks for besides its changes, as far as it reads.
@@ -197,6 +218,23 @@ impl Plan {
             .as_ref()
             .is_ok_and(|plan| !(plan.projects.is_empty() && plan.workspaces.is_empty()))
     }
+}
+
+/// Earlier cards have the explanation but not the effect code. Never use
+/// a free-form note, or the absence of a code alone, to describe a decline.
+fn answer_note(card: &Value) -> Option<&'static str> {
+    const LEAVES: &str =
+        "If you keep the approved ones, the file stays as it is and its new values have no effect.";
+    let keeps = card.get("options")?.as_array()?.iter().any(|option| {
+        option["id"] == "decline"
+            && option["effect"] == "decline"
+            && option["label"] == "Keep the approved ones"
+    });
+    let leaves = match card.get("declineDoes") {
+        Some(effect) => effect == "leaves_the_file",
+        None => card["answerNote"] == LEAVES,
+    };
+    (keeps && leaves).then_some(LEAVES)
 }
 
 /// The name of each of `ids`, all of them different.

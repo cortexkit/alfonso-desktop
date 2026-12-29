@@ -4,7 +4,7 @@
 //! never shown for another's, though both have the same harness and session
 //! id, and nothing lands once the session is no longer proved or is deleted.
 //!
-//! `SESSIONS_CAPTURE=<folder> cargo test --bin alfonso-desktop -- \
+//! `SESSIONS_CAPTURE=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_call`
 //!
 //! writes pictures of that page, on a computer with a graphics device.
@@ -424,7 +424,9 @@ fn a_deleted_sessions_open_call_lets_go_of_what_it_read() {
     });
     rig.frames(3);
     assert!(!says(&rig, OUTPUT));
-    assert!(call_page(&rig).is_none() || says(&rig, NotReadable::WORDS));
+    assert!(
+        call_page(&rig).is_none() || says(&rig, &NotReadable::words(sentences::Language::English))
+    );
 }
 
 /// A call opened by its key alone, as history opens one, is looked for in the

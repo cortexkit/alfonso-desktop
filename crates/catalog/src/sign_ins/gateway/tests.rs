@@ -433,6 +433,23 @@ fn the_gateway_forms_models_line_takes_the_typed_name() {
 }
 
 #[test]
+fn a_vendor_without_gateway_models_is_named_as_the_vault_names_it() {
+    let choices = choices();
+    assert_eq!(
+        no_models_hint(vendor_name(Some(&choices), "openai")),
+        "No model uses a gateway for OpenAI yet. You can save the key, but it has no effect until the model list supports it."
+    );
+    assert_eq!(
+        saved_without_models(vendor_name(Some(&choices), "xai")),
+        "Saved. No model uses a gateway for xAI yet, so it has no effect until the model list supports it."
+    );
+    let room = no_models_room(&choices).chars().count();
+    for vendor in &choices.vendors {
+        assert!(no_models_hint(&vendor.name).chars().count() <= room);
+    }
+}
+
+#[test]
 fn the_gateway_picker_ends_with_other_however_many_kinds_the_vault_names() {
     let choices = GatewayChoices {
         kinds: vec![GatewayKind {

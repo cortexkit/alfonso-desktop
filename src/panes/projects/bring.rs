@@ -2314,6 +2314,8 @@ pub(super) fn page_controls(s: &App, which: WindowId, pane: u64) -> (Controls, C
     (entry, pairs.into_iter().chain(again).collect())
 }
 
-#[cfg(all(test, tests_in = "projects"))]
-#[path = "tests/bring.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { projects:
+    #[path = "tests/bring.rs"]
+    mod tests;
+}

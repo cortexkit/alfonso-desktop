@@ -198,8 +198,7 @@ fn the_recorded_cards_to_keep_plugin_permissions_are_answered_here() {
 /// with what, and for an email permission also the address it is for.
 #[test]
 fn the_served_card_to_keep_plugin_permissions_names_each_row() {
-    let book: Value =
-        serde_json::from_str(fixture!("grant-card-batch-v2.3-pretag/plugins.json")).unwrap();
+    let book: Value = serde_json::from_str(fixture!("grant-card-batch-v2.3/plugins.json")).unwrap();
     let outer = &book["get"]["reply"];
     assert_eq!(offers(outer), "both");
     let review = GrantReview::decode(outer).unwrap();

@@ -212,6 +212,11 @@ pub enum OrderPath {
     Provider(String),
 }
 
+/// The pointer of `provider`'s own preferred account order.
+pub fn provider_order(provider: &str) -> String {
+    format!("/providers/{}/accounts/order", escape(provider))
+}
+
 /// Keep the provider escaped for sibling settings. Only a request for the
 /// provider's account list needs its original id.
 fn provider_segment(level: &str) -> Option<&str> {

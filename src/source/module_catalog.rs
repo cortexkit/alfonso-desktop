@@ -280,14 +280,26 @@ impl Data {
 pub(super) async fn follow(
     consumer: Arc<SubcConsumer>,
     out: Out,
-    mut states: mpsc::UnboundedReceiver<ConnectionState>,
+    states: mpsc::UnboundedReceiver<ConnectionState>,
     epoch: u64,
     catalog: CatalogList,
     readiness: operator_local::Readiness,
+    again: Option<connection::Again>,
+) {
+    let local_reviews = operator_local::start(out.clone(), readiness);
+    follow_offers(consumer, out, states, epoch, catalog, local_reviews, again).await;
+}
+
+pub(super) async fn follow_offers(
+    consumer: Arc<SubcConsumer>,
+    out: Out,
+    mut states: mpsc::UnboundedReceiver<ConnectionState>,
+    epoch: u64,
+    catalog: CatalogList,
+    local_reviews: operator_local::Offers,
     mut again: Option<connection::Again>,
 ) {
     let reports = Arc::new(AtomicU64::new(0));
-    let local_reviews = operator_local::start(out.clone(), readiness);
     let mut active = Some(epoch);
     let mut opening = Some(catalog);
     // Set once the connection has come back: what to ask of it first.
@@ -297,7 +309,8 @@ pub(super) async fn follow(
         // go through this task, so no old watch can publish after a new one.
         let state = if let Some(epoch) = active {
             let follows = async {
-                // A replacement connection may belong to a copy
+                // Publishing the new catalog also starts local approval
+                // watches. A replacement connection may belong to a copy
                 // that can do nothing but reopen the installed app.
                 if returned
                     && let Some(again) = &mut again
@@ -314,7 +327,7 @@ pub(super) async fn follow(
                     opening.take(),
                 );
                 tokio::pin!(watch);
-                if let Some(again) = &again {
+                if let Some(again) = &mut again {
                     tokio::select! {
                         _ = &mut watch => return,
                         follow = again.finish(&consumer, &out, epoch) => if !follow { return; }
@@ -325,13 +338,18 @@ pub(super) async fn follow(
             tokio::select! {
                 biased;
                 state = states.recv() => state,
-                _ = follows => states.recv().await,
+                _ = follows => {
+                    // A copy that can only reopen the installed app must
+                    // stop receiving reviews even if its connection is open.
+                    retire(&out, &reports, &local_reviews);
+                    states.recv().await
+                },
             }
         } else {
             states.recv().await
         };
         let Some(state) = state else {
-            suspend(&out, &reports, &local_reviews);
+            retire(&out, &reports, &local_reviews);
             return;
         };
         Report::advance(&reports);
@@ -417,7 +435,7 @@ async fn observe(
                 // later list can also cover several queued notifications.
                 observation.notice(notice.generation);
                 if newer(notice.generation, seen) {
-                    if !suspend(out, reports, local_reviews) {
+                    if !suspend(out, reports) {
                         return Ok(false);
                     }
                     let list = consumer.catalog_list().await?;
@@ -443,7 +461,7 @@ async fn observe(
             Ok::<_, subc_client_rs::CallError>(true)
         }
         .await;
-        if matches!(ended, Ok(false)) || !suspend(out, reports, local_reviews) {
+        if matches!(ended, Ok(false)) || !suspend(out, reports) {
             return;
         }
         let delay = match ended {
@@ -475,6 +493,7 @@ fn publish(
     let advertised = desktop_account::deletion::confirmation_advertised(&catalog);
     let listing = approval_listing(&catalog);
     let personas = Offers::from_catalog(&catalog);
+    let for_fonso = alfonso_core::panes::persona_for_fonso::Method::from_catalog(&catalog);
     let removal = Served::from_catalog(&catalog);
     let phones = add_phone::served(&catalog);
     let introduces = alfonso_core::panes::computers::introductions::served(&catalog);
@@ -486,6 +505,9 @@ fn publish(
     if !out.change(move |data| {
         data.restored_catalog(epoch, names, advertised);
         super::persona_list::observe_offers(data, personas);
+        if data.sign_ins_transport_epoch == Some(epoch) {
+            super::persona_list::observe_for_fonso(data, for_fonso);
+        }
         removal_review::observe_served(data, epoch, removal);
         super::import049::observe_offers(data, import);
         super::quick_sessions::readiness::observe_served(data, epoch, &catalog);
@@ -503,22 +525,40 @@ fn publish(
     }) {
         return None;
     }
-    local_reviews.publish(consumer, epoch, report.clone(), &published);
+    if local_reviews.publish(consumer, epoch, report.clone(), &published) {
+        out.change(operator_local::clear);
+    }
     Some(report)
 }
 
-fn suspend(out: &Out, reports: &Arc<AtomicU64>, local_reviews: &operator_local::Offers) -> bool {
+fn suspend(out: &Out, reports: &Arc<AtomicU64>) -> bool {
     Report::advance(reports);
-    local_reviews.clear();
     out.change(forget_provider)
 }
 
 fn forget_provider(data: &mut Data) {
-    operator_local::clear(data);
+    suspend_providers(data, true);
+}
+
+fn retire(out: &Out, reports: &Arc<AtomicU64>, local_reviews: &operator_local::Offers) {
+    Report::advance(reports);
+    local_reviews.clear();
+    out.change(|data| {
+        operator_local::clear(data);
+        suspend_providers(data, false);
+    });
+}
+
+fn suspend_providers(data: &mut Data, relisting: bool) {
     removal_review::forget_served(data);
-    super::quick_sessions::readiness::forget_served(data);
     super::settings_reads::eligibility::catalog_suspended(data);
-    Shown::apply(&mut data.module_names, ModuleNames::forget_providers);
+    if relisting {
+        super::quick_sessions::readiness::catalog_relisting(data);
+        Shown::apply(&mut data.module_names, ModuleNames::relist_providers);
+    } else {
+        super::quick_sessions::readiness::forget_served(data);
+        Shown::apply(&mut data.module_names, ModuleNames::forget_providers);
+    }
     Shown::apply(&mut data.cloud_catalog, |held| {
         held.approval_catalog.suspend()
     });
@@ -557,6 +597,64 @@ pub(super) mod tests {
         assert!(reopening.confirm(9));
     }
 
+    #[test]
+    fn relisting_keeps_media_notes_but_retires_the_provider_choices() {
+        use serde_json::json;
+
+        let catalog = serde_json::from_value(json!({
+            "generation": 3, "modules": [{"module_id": "colliculus", "roles": [], "control_ops": [],
+                "role_declarations": {"media-provider/v1": {"engines": [
+                    {"kind": "realtime", "provider": "example", "model": "call", "local": false},
+                    {"kind": "transcribe", "provider": "example", "model": "speech", "local": false}
+                ]}}
+            }]
+        }))
+        .unwrap();
+        let mut app = App::new();
+        app.data
+            .apply_module_names(ModuleNames::from_catalog(&catalog));
+        for _ in 0..2 {
+            forget_provider(&mut app.data);
+            let names = Shown::peek(&app.data.module_names);
+            assert!(names.media_providers().is_none());
+            assert!(names.media_providers_drawn().unwrap().contains("example"));
+            assert!(names.call_models().unwrap().contains("example/call"));
+            assert!(names.speech_models().unwrap().contains("example/speech"));
+        }
+        connection::changed(&mut app.data, ConnectionState::Dropped, false);
+        let names = Shown::peek(&app.data.module_names);
+        assert!(names.media_providers_drawn().is_none());
+        assert!(names.call_models().is_none());
+        assert!(names.speech_models().is_none());
+    }
+
+    #[test]
+    fn relisting_keeps_a_selected_program_caption_not_the_program_choices() {
+        use crate::source::{programs, reach::WritePlace};
+
+        let mut app = App::new();
+        app.data.sign_ins_transport_epoch = Some(0);
+        programs::recorded_here(
+            &mut app,
+            serde_json::json!({"hosts":[{
+                "runner":"thalamus-harness", "harness":"pi", "title":"Example program",
+                "state":"ready", "quick_session":true, "hire":false
+            }]}),
+        );
+        let choices = |s: &App| programs::list(s, &WritePlace::Here);
+        assert_eq!(choices(&app).label("pi", true), "Example program");
+        for _ in 0..2 {
+            forget_provider(&mut app.data);
+            assert_eq!(
+                programs::local_label(&app, "pi", true).as_deref(),
+                Some("Example program")
+            );
+            assert!(!matches!(choices(&app), programs::List::Read(_)));
+        }
+        super::super::quick_sessions::readiness::forget_served(&mut app.data);
+        assert!(programs::local_label(&app, "pi", true).is_none());
+    }
+
     /// Like the end of a watch, invalidates the report before the window
     /// takes the queued change.
     pub(in crate::source) fn end_watch(reports: &Arc<AtomicU64>) -> impl FnOnce(&mut Data) {
@@ -565,7 +663,7 @@ pub(super) mod tests {
             send,
             waker: Arc::new(|| {}),
         };
-        assert!(suspend(&out, reports, &operator_local::Offers::default()));
+        assert!(suspend(&out, reports));
         let change = receive.try_recv().unwrap();
         move |data| (change.apply)(data, 0)
     }
@@ -1527,6 +1625,42 @@ pub(super) mod tests {
         assert!(newer(13, 12));
         assert!(newer(0, u64::MAX));
         assert!(!newer(u64::MAX, 0));
+    }
+
+    #[test]
+    fn identity_read_wakes_when_fonsos_and_projects_returns_on_the_same_connection() {
+        let names = |ready: bool, other: bool| {
+            let list = serde_json::from_value(serde_json::json!({
+                "generation": 3,
+                "modules": [
+                    {"module_id": "entorhinal", "nonce_verified": true, "state": "running",
+                     "ready": ready, "roles": [], "control_ops": []},
+                    {"module_id": "prefrontal", "nonce_verified": true, "state": "running",
+                     "ready": other, "roles": [], "control_ops": []}
+                ]
+            }))
+            .unwrap();
+            ModuleNames::from_catalog(&list)
+        };
+        let mut data = Data::new(alfonso_core::wire::Link::Connecting);
+        let (lookup, _) = mpsc::unbounded_channel();
+        let (refresh, mut reads) = mpsc::unbounded_channel();
+        data.owners.connect(lookup, refresh);
+        data.restored_catalog(1, names(false, false), false);
+        data.apply_fleet_identity(alfonso_core::wire::fleet::IdentityUpdate::Failed(
+            "not running".into(),
+        ));
+        data.restored_catalog(1, names(false, true), false);
+        data.restored_catalog(2, names(true, true), false);
+        assert!(reads.try_recv().is_err(), "unrelated or stale catalog");
+        data.restored_catalog(1, names(true, true), false);
+        assert!(
+            reads.try_recv().is_ok(),
+            "the failed identity read is still asleep"
+        );
+        data.restored_catalog(1, names(true, true), false);
+        data.restored_catalog(1, names(true, false), false);
+        assert!(reads.try_recv().is_err(), "only once per recovery");
     }
 
     #[test]

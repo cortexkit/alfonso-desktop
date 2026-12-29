@@ -10,7 +10,10 @@ use crate::{
     wire::settings::{Edit, EditAction, Schema, ShowPair},
 };
 
-use super::{Scope, Span, draft, money, settings};
+use super::named_maps::Category;
+use super::review::{Field, NO_LIMIT, USE_DEFAULT, choice_title, named::words};
+use super::{Named, Scope, Span, day_start, draft, money, settings};
+use serde_json::Value;
 
 const PERIODS: [Span; 2] = [Span::Day, Span::Month];
 
@@ -37,7 +40,10 @@ impl Amounts {
         };
         let reached =
             reported.reached && self.local_override.is_none() && reported.limit == Some(limit);
-        Some(super::counted(spent, Some(limit), reached))
+        Some(super::Cell {
+            paid_extras: reported.paid_extras,
+            ..super::counted(spent, Some(limit), reached)
+        })
     }
 }
 
@@ -178,6 +184,7 @@ impl<'a> Row<'a> {
             schema: self.schema.clone(),
             reference: self.pair.clone(),
             amounts: self.amounts,
+            day_start: None,
         })
     }
 }
@@ -194,9 +201,39 @@ pub struct StagedEdit {
     schema: Schema,
     reference: ShowPair,
     amounts: [Amounts; 2],
+    /// The zone whose midnight starts the day on every computer, saved with
+    /// the limit by the same press.
+    day_start: Option<Edit>,
 }
 
 impl StagedEdit {
+    /// The same change, which also has the day start at midnight in `zone` on
+    /// every computer, where they share no zone yet. `zone` is the one the
+    /// Spending Tracker of this computer counts in; without one, and for a
+    /// limit being removed, the change stays as it is.
+    pub fn starting_day_in(mut self, zone: Option<&str>) -> Self {
+        self.day_start = self.zone_edit(zone);
+        self
+    }
+
+    /// The unsaved change count includes a time zone only if the review would set it.
+    pub fn changes_with(&self, zone: Option<&str>) -> usize {
+        1 + usize::from(self.zone_edit(zone).is_some())
+    }
+
+    fn zone_edit(&self, zone: Option<&str>) -> Option<Edit> {
+        zone.filter(|_| matches!(self.change, Change::Set(_)))
+            .and_then(|zone| day_start::first(zone, &self.schema, &self.reference))
+    }
+
+    /// The zone that this change also sets for all computers.
+    pub fn day_start(&self) -> Option<&str> {
+        match &self.day_start.as_ref()?.action {
+            EditAction::Set(zone) => zone.as_str(),
+            EditAction::Remove => None,
+        }
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
@@ -217,6 +254,7 @@ impl StagedEdit {
         ReviewDraft {
             revision: self.revision,
             edit: &self.edit,
+            also: self.day_start.as_ref(),
             schema: &self.schema,
             reference: &self.reference,
         }
@@ -229,6 +267,9 @@ impl StagedEdit {
     pub fn checked_reply<'a>(&self, reply: Option<PairReply<'a>>) -> Option<PairReply<'a>> {
         let reply = reply?;
         checked_period(&self.scope, self.span, reply.schema, reply.pair, &self.edit)?;
+        if let Some(zone) = &self.day_start {
+            admit_with_pair(reply.schema, zone, reply.pair)?;
+        }
         Some(reply)
     }
 
@@ -291,11 +332,80 @@ pub fn shared_limit_summary(edit: &StagedEdit) -> String {
         _ => unreachable!("only overall and default Fonso limits can stage a shared edit"),
     };
     match edit.change() {
-        Change::Set(cents) => format!(
-            "Set the shared {period} limit for {scope} to {}",
-            money::dollars(cents)
-        ),
+        Change::Set(cents) => {
+            let day = edit
+                .day_start()
+                .map(|zone| format!(", with the day starting at midnight in {zone}"));
+            format!(
+                "Set the shared {period} limit for {scope} to {}{}",
+                money::dollars(cents),
+                day.unwrap_or_default()
+            )
+        }
         Change::Remove => format!("Remove the shared {period} limit for {scope}"),
+    }
+}
+
+/// What one review for all computers changes.
+#[derive(Clone)]
+pub enum SharedEdit {
+    /// One limit, with the zone it brings where they share none yet.
+    Limit(Box<StagedEdit>),
+    /// The zone whose midnight starts the day.
+    DayStart(Box<day_start::ZoneEdit>),
+}
+
+impl SharedEdit {
+    pub fn limit(&self) -> Option<&StagedEdit> {
+        match self {
+            Self::Limit(limit) => Some(limit),
+            Self::DayStart(_) => None,
+        }
+    }
+
+    pub fn review_draft(&self) -> ReviewDraft<'_> {
+        match self {
+            Self::Limit(limit) => limit.review_draft(),
+            Self::DayStart(zone) => zone.review_draft(),
+        }
+    }
+
+    /// See [`StagedEdit::checked_reply`].
+    pub fn checked_reply<'a>(&self, reply: Option<PairReply<'a>>) -> Option<PairReply<'a>> {
+        match self {
+            Self::Limit(limit) => limit.checked_reply(reply),
+            Self::DayStart(zone) => zone.checked_reply(reply),
+        }
+    }
+
+    /// The same change over the settings as they are now; none inside when
+    /// they hold it already. `zone` is the one this computer counts in, which
+    /// a first limit brings.
+    pub fn recompare(
+        &self,
+        schema: &Schema,
+        pair: &ShowPair,
+        zone: Option<&str>,
+    ) -> Result<Option<Self>, InputError> {
+        Ok(match self {
+            Self::Limit(limit) => {
+                let row = Row::read(limit.scope(), Some(schema), Some(pair))
+                    .map_err(|_| InputError::Refused)?;
+                let again = limit.recompare(&row)?;
+                again.map(|limit| Self::Limit(Box::new(limit.starting_day_in(zone))))
+            }
+            Self::DayStart(picked) => picked
+                .recompare(schema, pair)?
+                .map(|zone| Self::DayStart(Box::new(zone))),
+        })
+    }
+
+    /// What the system asks the person to confirm.
+    pub fn approval(&self) -> AppConfirmAction {
+        match self {
+            Self::Limit(limit) => approve_shared_limit(limit),
+            Self::DayStart(zone) => zone.approval(),
+        }
     }
 }
 
@@ -307,3 +417,103 @@ pub fn approve_shared_limit(edit: &StagedEdit) -> AppConfirmAction {
         summary: shared_limit_summary(edit),
     }
 }
+
+/// Whose spending a limit for all computers is about, as its review says it.
+pub fn scope_words(scope: &Scope) -> &'static str {
+    match scope {
+        Scope::Overall => "All paid usage",
+        _ => "Each Fonso by default",
+    }
+}
+
+/// The budget that the shared setting at `pointer` holds, by the name Budgets
+/// gives it, and `value` in lines; none for any other setting, and for a
+/// value Budgets can't read. `named` gives the names of a category's things.
+pub fn signed_budget(
+    pointer: &str,
+    value: &Value,
+    named: &dyn Fn(Category) -> Vec<Named>,
+) -> Option<(String, Vec<String>)> {
+    let amount = |span: Span, value: &Value| {
+        let noun = words::period_noun(span);
+        format!("{} a {noun}", words::dollars(value, true))
+    };
+    let amounts = |object: &serde_json::Map<String, Value>| -> Option<Vec<String>> {
+        let known = [(Span::Day, settings::DAY), (Span::Month, settings::MONTH)];
+        let whole = object
+            .iter()
+            .all(|(name, value)| known.iter().any(|(_, one)| one == name) && value.is_number());
+        let set = known
+            .into_iter()
+            .filter_map(|(span, name)| Some(amount(span, object.get(name)?)));
+        whole.then(|| set.collect())
+    };
+    let field = |field: Field| field.label().to_owned();
+    match pointer {
+        settings::AT_LIMIT => {
+            let choice = choice_title(value.as_str()?)?;
+            return Some((field(Field::AtLimit), vec![choice.into()]));
+        }
+        settings::WHEN_UNREACHABLE => {
+            let choice = choice_title(value.as_str()?)?;
+            return Some((field(Field::WhenUnreachable), vec![choice.into()]));
+        }
+        settings::TIME_ZONE => {
+            let zone = value.as_str().filter(|zone| day_start::is_name(zone))?;
+            return Some((day_start::TITLE.into(), vec![zone.into()]));
+        }
+        _ => {}
+    }
+    if let Some((scope, span)) = draft::period_of(pointer) {
+        let label = format!(
+            "{} \u{b7} {}",
+            scope_words(&scope),
+            Field::Period(span).label()
+        );
+        return value
+            .is_number()
+            .then(|| (label, vec![words::dollars(value, false)]));
+    }
+    if let Some(scope) = PERIOD_SCOPES
+        .into_iter()
+        .find(|scope| settings::object(scope) == pointer)
+    {
+        let set = amounts(value.as_object()?)?;
+        let line = if set.is_empty() {
+            NO_LIMIT.to_owned()
+        } else {
+            set.join(", ")
+        };
+        return Some((scope_words(&scope).into(), vec![line]));
+    }
+    let category = Category::at(pointer)?;
+    let entries = value.as_object()?;
+    let labels = words::Labels::new(
+        category,
+        &named(category),
+        entries.keys().map(String::as_str),
+    );
+    let none = match category {
+        Category::Alfonso => USE_DEFAULT,
+        Category::Project | Category::SignIn => NO_LIMIT,
+    };
+    let mut lines = entries
+        .iter()
+        .map(|(id, limits)| {
+            let set = amounts(limits.as_object()?)?;
+            let said = if set.is_empty() {
+                none.to_owned()
+            } else {
+                set.join(", ")
+            };
+            Some(format!("{}: {said}", labels.name(id)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if lines.is_empty() {
+        lines.push(NO_LIMIT.into());
+    }
+    Some((words::nouns(category).section.into(), lines))
+}
+
+/// The rows whose two limits can be one shared setting.
+const PERIOD_SCOPES: [Scope; 2] = [Scope::Overall, Scope::EveryAlfonso];

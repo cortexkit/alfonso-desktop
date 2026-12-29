@@ -314,15 +314,9 @@ fn restore_button(s: &App, window: WindowId, pane: u64, category: Category) -> E
         .label(label)
 }
 
-/// The line under a row's name: what the page says of it, then where this
-/// computer's own copy differs, what the shared list holds.
-pub(super) fn about(s: &App, data: &Row) -> Option<String> {
-    let detail =
-        Category::row(&data.scope).and_then(|(category, id)| standing(s, category)?.detail(id));
-    match (&data.about, detail) {
-        (Some(about), Some(detail)) => Some(format!("{about} \u{b7} {detail}")),
-        (about, detail) => about.clone().or(detail),
-    }
+/// What the shared list holds where this computer's own copy differs.
+pub(super) fn about_detail(s: &App, data: &Row) -> Option<String> {
+    Category::row(&data.scope).and_then(|(category, id)| standing(s, category)?.detail(id))
 }
 
 /// The line over an open row's fields while its list is the shared one:
@@ -392,6 +386,8 @@ pub(super) fn foot_hidden(s: &App, window: WindowId) -> bool {
     sole_restore && budget_edit::reviewing(s).is_some_and(|(reviewer, _)| reviewer == window)
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_named_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_named_tests.rs"]
+    mod tests;
+}

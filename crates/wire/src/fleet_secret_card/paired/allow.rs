@@ -16,7 +16,7 @@ use crate::fleet_secret_card::{
 };
 use crate::gate::Operation;
 use crate::wire::Op;
-use crate::wire::consent::Card;
+use crate::wire::consent::{Card, HOUR_FEATURE};
 use crate::wire::paired_approval::registration::RegisteredFacts;
 use crate::wire::vault_approval::Duration;
 use crate::wire::vault_cards::{SecretUse, Statement};
@@ -254,7 +254,10 @@ pub fn awaiting(card: &Card, facts: &Facts<'_>, now_ms: i64) -> Result<Awaiting,
     }
     let duration = facts.duration;
     if !fleet.item.decoded.durations.contains(&duration)
-        || !matches!(duration, Duration::Once | Duration::Session)
+        || !matches!(
+            duration,
+            Duration::Once | Duration::Hour | Duration::Session
+        )
         || matches!(fleet.item.decoded.use_, SecretUse::Local(_)) && duration != Duration::Once
     {
         return Err(Refusal::Duration);
@@ -555,37 +558,8 @@ impl Signed {
         if live.identity() != review.served.route {
             return Err(ActivationError::Stale);
         }
-        let envelope = URL_SAFE_NO_PAD.encode(self.issued.envelope.bytes());
-        let answer = json!({
-            "decision": "allow",
-            "duration": review.duration.as_str(),
-            "envelope_b64url": envelope,
-            "envelope_sha256": self.issued.envelope.digest(),
-            "items": [{
-                "decision": "allow",
-                "request_id": review.statement.request_id,
-            }],
-            "signature_b64url": self.signature,
-        });
         let choice = review.choice_id();
-        let filing = &review.served.filing;
-        let mut params = json!({
-            "choiceId": choice,
-            "clientFeatures": filing.answer_features(),
-            "elicitationId": review.id,
-            "envelope_b64url": envelope,
-            "signature_b64url": self.signature,
-        });
-        if filing.offers_choice() {
-            // Here the answer also repeats what the envelope says, without
-            // the envelope and its signature, which stand beside it.
-            let mut repeated = answer.clone();
-            if let Some(fields) = repeated.as_object_mut() {
-                fields.remove("envelope_b64url");
-                fields.remove("signature_b64url");
-            }
-            params["secretUseAnswer"] = repeated;
-        }
+        let (params, answer) = answer_params(&review, &self.issued.envelope, &self.signature);
         let sent = Sent::new(
             review.key(),
             review.owner(),
@@ -596,4 +570,57 @@ impl Signed {
         );
         Ok((Op::ConsentAnswer, params, sent))
     }
+}
+
+/// A permission card also repeats what the envelope says, without the
+/// envelope or its signature, which stand beside it.
+pub(super) fn answer_params(
+    review: &Review,
+    envelope: &Envelope,
+    signature: &str,
+) -> (Value, Value) {
+    let envelope_b64url = URL_SAFE_NO_PAD.encode(envelope.bytes());
+    let answer = json!({
+        "decision": "allow",
+        "duration": review.duration.as_str(),
+        "envelope_b64url": envelope_b64url,
+        "envelope_sha256": envelope.digest(),
+        "items": [{
+            "decision": "allow",
+            "request_id": review.statement.request_id,
+        }],
+        "signature_b64url": signature,
+    });
+    let filing = &review.served.filing;
+    let features = filing.answer_features();
+    let hour = features.contains(&HOUR_FEATURE);
+    let mut params = json!({
+        "choiceId": review.choice_id(),
+        "clientFeatures": features,
+        "elicitationId": review.id,
+        "envelope_b64url": envelope_b64url,
+    });
+    if !hour {
+        params["signature_b64url"] = json!(signature);
+    }
+    if filing.offers_choice() {
+        let mut repeated = answer.clone();
+        if let Some(fields) = repeated.as_object_mut() {
+            // Match the recorded field order for a card with the new hour,
+            // without reordering bytes that older cards already send.
+            if hour {
+                fields.retain(|name, _| {
+                    !matches!(name.as_str(), "envelope_b64url" | "signature_b64url")
+                });
+            } else {
+                fields.remove("envelope_b64url");
+                fields.remove("signature_b64url");
+            }
+        }
+        params["secretUseAnswer"] = repeated;
+    }
+    if hour {
+        params["signature_b64url"] = json!(signature);
+    }
+    (params, answer)
 }

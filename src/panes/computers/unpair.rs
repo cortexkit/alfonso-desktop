@@ -17,20 +17,17 @@ use rune::{Cursor, El, Tx, col, row};
 
 use super::{NOTICE_INSET, pairing, removal, visible_open};
 use crate::holder::pane_key;
-use crate::icons::CHECK;
 use crate::source::computer_actions as wire;
 use crate::state::{App, InWindow, Which};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{RADIUS_CHIP, S4, S8, S10, S12, TEXT};
-use crate::ui::{icon, pressable};
+use crate::ui::pressable;
+use crate::ui::scale::{S4, S8, S10, S12, TEXT};
+use crate::ui::tick::tick_box;
 use crate::views::Component;
 
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
-
-/// The square of a checkbox.
-const CHECK_SIZE: f32 = 16.;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 
 /// The question open in one pane.
 pub(super) struct Asking {
@@ -74,6 +71,25 @@ fn own(s: &App) -> Option<&str> {
     s.panes.computers.account.own.as_deref()
 }
 
+/// No note when either list is unknown. A connection names the exact vault
+/// row it uses, not just another account with the same provider.
+pub(super) fn sign_ins(s: &App, computer: &str, name: &str) -> Option<String> {
+    let connections = &*s.data.connections;
+    if connections.failed {
+        return None;
+    }
+    let (_, _, rows) = s.panes.sign_ins.vault.latest_good_list()?;
+    rules::sign_ins_at(computer, name, rows, connections.overview.as_ref()?)
+}
+
+fn warning(s: &App, computer: &str) -> Option<String> {
+    sign_ins(
+        s,
+        computer,
+        alfonso_core::panes::computers::called(&s.data.computers, computer),
+    )
+}
+
 /// The question open in `pane` of `which`, as it stands now. It follows the
 /// list of devices, and shows only while its computer's row is open and has
 /// something to ask about.
@@ -83,14 +99,27 @@ pub(super) fn question(s: &App, which: impl Which, pane: u64) -> Option<Question
     if visible_open(s, which, pane) != Some(asking.computer.as_str()) {
         return None;
     }
-    rules::question(&s.data.computers, &asking.computer, own(s), &asking.ticked)
+    rules::question(
+        &s.data.computers,
+        &asking.computer,
+        own(s),
+        &asking.ticked,
+        warning(s, &asking.computer),
+    )
 }
 
-/// Opens the question for a press on Unpair of `computer`, and says whether
-/// this computer is one to ask about: one that added nothing isn't. The
+/// Opens the question when a device or sign-in may lose its pairing. The
 /// keyboard goes to Cancel, so a key pressed too soon unpairs nothing.
 pub(super) fn open(s: &mut App, pane: u64, computer: &str, tx: &mut Tx) -> bool {
-    if rules::added(&s.data.computers, computer, own(s)).is_empty() {
+    if rules::question(
+        &s.data.computers,
+        computer,
+        own(s),
+        &[],
+        warning(s, computer),
+    )
+    .is_none()
+    {
         return false;
     }
     if question(s, tx.window_key(), pane).is_some() {
@@ -111,7 +140,7 @@ pub(super) fn open(s: &mut App, pane: u64, computer: &str, tx: &mut Tx) -> bool 
     pick.unpair = Some(Asking::resting(computer));
     tx.instant();
     crate::ui::focus_when_shown(tx, cancel_key(pane));
-    tx.scroll_into_view_in(format!("computers-{pane}"), block_key(pane));
+    crate::ui::sight::show(tx, format!("computers-{pane}"), block_key(pane));
     true
 }
 
@@ -309,7 +338,9 @@ pub(super) fn block(
         question.button()
     };
     let title = question.title();
+    let main = question.main.clone();
     let words = question.words();
+    let warning = question.sign_ins.clone();
     let instead = removal::from_unpair(s, pane, &question.computer);
     let ticks: Vec<_> = question
         .rows
@@ -340,10 +371,12 @@ pub(super) fn block(
                 .min_w(0.)
                 .gap(S4)
                 .child(pairing::strip_title(title, p))
-                .child(pairing::strip_words(words, p.ink_2))
+                .children(main.map(|words| pairing::strip_words(words, p.ink_2)))
+                .children((!words.is_empty()).then(|| pairing::strip_words(words, p.ink_2)))
+                .children(warning.map(|words| pairing::strip_words(words, p.ink_2)))
                 .children(instead),
         )
-        .child(col().min_w(0.).gap(S8).children(ticks))
+        .children((!ticks.is_empty()).then(|| col().min_w(0.).gap(S8).children(ticks)))
         .child(pairing::button_group(
             [(cancel, None), (unpair, None)],
             narrow,
@@ -359,24 +392,16 @@ pub(super) fn block(
 /// One device the computer added, pressed anywhere on its line.
 fn checkbox(s: &InWindow, pane: u64, device: &rules::Added, ticked: bool) -> El {
     let p = &s.palette;
-    let square = row()
-        .size(CHECK_SIZE, CHECK_SIZE)
-        .center()
-        .radius(RADIUS_CHIP)
-        .a11y_hidden();
-    let square = if ticked {
-        square.fill(p.picked_mark).child(icon(&CHECK, S12, p.sheet))
-    } else {
-        square
-            .fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout()
-    };
+    let square = tick_box(p, ticked, true);
     let id = device.fingerprint.clone();
+    let details = device.short_id.as_ref().map_or_else(
+        || device.kind.clone(),
+        |id| format!("{id} · {}", device.kind),
+    );
     let control = row()
         .key(tick_key(pane, &id))
         .role("checkbox")
-        .label(format!("{}, {}", device.name, device.kind))
+        .label(format!("{}, {details}", device.name))
         .checked(ticked)
         .focusable(true)
         .keyboard_focus_only()
@@ -402,7 +427,7 @@ fn checkbox(s: &InWindow, pane: u64, device: &rules::Added, ticked: bool) -> El 
                         .truncate(),
                 )
                 .child(
-                    rune::text(format!("· {}", device.kind))
+                    rune::text(format!("· {details}"))
                         .font(TEXT)
                         .color(p.ink_3)
                         .nowrap(),
@@ -426,7 +451,7 @@ pub(super) fn device_failure(s: &InWindow, pane: u64, device: &DeviceRow) -> Opt
     let reason = rules::device_failure(&s.data.computers, &id)?;
     let enabled = !s.data.computers.unpair_under_way();
     let again = action::button(p, rules::UNPAIR, Weight::Plain, Size::Compact, enabled)
-        .label(format!("Unpair {}", device.name))
+        .label(format!("Unpair {}", device.spoken_name))
         .press_on_return()
         .key(device_key(pane, &id));
     let again = if enabled {

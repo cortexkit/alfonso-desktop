@@ -16,6 +16,16 @@ pub(crate) struct SourceSyntax {
 
 impl SourceSyntax {
     pub(crate) fn new<'a>(name: &str, lines: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::excerpt(name, lines, None)
+    }
+
+    /// A range can start inside a Markdown code block. Give the scanner the
+    /// missing fence, but count offsets from the first line the person sees.
+    pub(crate) fn excerpt<'a>(
+        name: &str,
+        lines: impl IntoIterator<Item = &'a str>,
+        opening_fence: Option<&str>,
+    ) -> Self {
         let language = match language(name) {
             // Rune offers its general scanner as "auto" for unfamiliar
             // extensions. Keep a file plain unless its name identifies a language.
@@ -27,6 +37,10 @@ impl SourceSyntax {
         };
         let lines = lines.into_iter();
         let mut code = String::new();
+        if let Some(fence) = opening_fence {
+            code.push_str(fence);
+            code.push('\n');
+        }
         let mut line_offsets = Vec::with_capacity(lines.size_hint().0);
         for line in lines {
             if !line_offsets.is_empty() {
@@ -97,6 +111,16 @@ thread_local! {
 mod tests {
     use super::*;
     use rune_kit::syntax::Syntax;
+
+    #[test]
+    fn an_excerpt_ending_a_code_block_colours_the_next_heading_as_a_heading() {
+        let theme = SyntaxTheme::neutral(true);
+        let heading = "# Low water";
+        let excerpt = SourceSyntax::excerpt("a.md", ["foo()", "```", heading], Some("```"));
+        let alone = SourceSyntax::new("a.md", [heading]).spans(&theme, 0, heading.len());
+        assert!(!alone.is_empty());
+        assert_eq!(excerpt.spans(&theme, 2, heading.len()), alone);
+    }
 
     #[test]
     fn document_source_crosses_lines_and_keeps_utf8_offsets() {

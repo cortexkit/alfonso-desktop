@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
+use crate::palette::fence::window_sources;
+
 // Include tests too: a test's own deadline is fine, but seeding a picture with
 // the machine's date leaves the test dependent on the day it runs.
 const SITES: &[(&str, &str, usize, &str)] = &[
@@ -54,6 +56,12 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "Judge a vault card's expiry at the press: the drawn clock moves once a minute, and a Decline past the deadline closes without sending.",
     ),
     (
+        "src/source/desktop_account/host.rs",
+        "after.and_then(|after| wait_for(after, chrono::Utc::now())),",
+        1,
+        "Turn the date on which the account service takes the next request into a wait; never shown.",
+    ),
+    (
         "src/panes/sign_ins/secrets/detail.rs",
         "let now = crate::state::now_ms();",
         2,
@@ -64,6 +72,24 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "crate::state::now_ms()",
         2,
         "Check the actual recovery request deadline at a press or reply, and start a refused computer check's wait when its reply lands. Stamp when confirm went so a later status can tell whether the vault reopened since then.",
+    ),
+    (
+        "src/source/update.rs",
+        "let told = opening.then(|| Run::ended_before(last, crate::state::now_ms()));",
+        2,
+        "Leave out an update that ended long ago, once, as its record is read after the start.",
+    ),
+    (
+        "src/dialog/update/tests.rs",
+        r##"&format!(r#""finished_at_ms":{}"#, crate::state::now_ms()),"##,
+        2,
+        "End the sample's update just now for the real clock that decides whether it is told.",
+    ),
+    (
+        "src/dialog/update/tests.rs",
+        r##""finished_at_ms":crate::state::now_ms(),"error":{"##,
+        2,
+        "End the stopped sample just now for the same clock.",
     ),
     (
         "src/state/saved_files.rs",
@@ -204,6 +230,12 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "The design sample, which sends nothing, stamps its own kept question with the time Park for later was pressed, as Prefrontal would.",
     ),
     (
+        "src/source/agent_dialogs/switch.rs",
+        "let at_ms = crate::state::now_ms();",
+        2,
+        "Tell how long ago a move that stopped ended, as its notice arrives.",
+    ),
+    (
         "src/panes/ask_dialog/send.rs",
         "let params = asks::checked_answer_params(&id, text.trim(), revision, now_ms());",
         1,
@@ -226,12 +258,6 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "now_ms(),",
         1,
         "Stamp a real approval envelope.",
-    ),
-    (
-        "src/panes/ask_dialog/send.rs",
-        "start_question(s, &id, length, now_ms());",
-        1,
-        "Stamp a question about an ask on its first press; every later try sends that time again.",
     ),
     (
         "src/panes/ask_dialog/send.rs",
@@ -282,12 +308,6 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "Timestamp log entries, not window text.",
     ),
     (
-        "crates/chat/src/clock.rs",
-        "let now = chrono::Local::now()",
-        1,
-        "Unit test of local date formatting.",
-    ),
-    (
         "crates/wire/src/wire/asks.rs",
         "std::time::SystemTime::now()",
         1,
@@ -329,18 +349,6 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         1,
         "Unique request id for a saved reset.",
     ),
-    (
-        "crates/wire/src/wire/saved_reset.rs",
-        "let pressed_ms = chrono::Utc::now().timestamp_millis();",
-        1,
-        "Stamp the real reset press before its request.",
-    ),
-    (
-        "crates/chat/src/transcript/tests.rs",
-        "let date = Local::now().date_naive() + chrono::Duration::days(days);",
-        1,
-        "Unit test of local transcript dates.",
-    ),
 ];
 
 // A line that says `state::now_ms(…)` counts twice: once for the path, once
@@ -368,7 +376,7 @@ fn tokens(source: &str) -> Vec<(usize, &str)> {
 }
 
 fn scan(root: &Path, dir: &Path, app: bool, check: &mut impl FnMut(&str, &str, usize)) {
-    for entry in fs::read_dir(dir).expect("source directory") {
+    for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display())) {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             scan(root, &path, app, check);
@@ -442,24 +450,17 @@ fn wall_clock_reads_are_documented() {
         );
     }
     let mut unexpected = Vec::new();
-    for (dir, app) in [
-        ("src", true),
-        ("crates/core/src", false),
-        ("crates/wire/src", false),
-        ("crates/chat/src", false),
-        ("crates/analytics/src", false),
-        ("crates/settings/src", false),
-        ("crates/catalog/src", false),
-    ] {
-        scan(
-            root,
-            &root.join(dir),
-            app,
-            &mut |path, line, number| match remaining.get_mut(&format!("{path}: {line}")) {
-                Some(count) if *count > 0 => *count -= 1,
-                _ => unexpected.push(format!("{path}:{number}: {line}")),
-            },
-        );
+    let window = window_sources(root).into_iter().map(|(_, dir)| (dir, true));
+    // Chat rules live in the shared Alfonso Rules repository, not a local crate.
+    let rules = ["core", "wire", "analytics", "settings", "catalog"]
+        .map(|name| (root.join("crates").join(name).join("src"), false));
+    for (dir, app) in window.chain(rules) {
+        scan(root, &dir, app, &mut |path, line, number| match remaining
+            .get_mut(&format!("{path}: {line}"))
+        {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => unexpected.push(format!("{path}:{number}: {line}")),
+        });
     }
     assert!(
         unexpected.is_empty(),

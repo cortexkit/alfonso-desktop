@@ -17,6 +17,8 @@ mod secret;
 pub(in crate::panes) mod sections;
 pub(in crate::panes) mod signs;
 mod spend;
+#[cfg(test)]
+tests_in! { ask_dialog: mod spend_card_tests; }
 
 use alfonso_core::panes::approval_key::{CardFace, CardStage};
 use alfonso_core::panes::ask_dialog::{
@@ -94,7 +96,9 @@ pub(in crate::panes) fn computer_name(s: &App, id: &str) -> Option<String> {
 /// quietly after the card was withdrawn.
 fn shown_computer(s: &App, opened: &Opened) -> Option<String> {
     computer_name(s, &opened.id).or_else(|| {
-        let computer = opened.card_computer().filter(|_| opened.change.waits())?;
+        let computer = opened
+            .card_computer()
+            .filter(|_| opened.change.waits() || opened.awaiting_receipt(s))?;
         Some(s.data.approval_computer_name(computer))
     })
 }
@@ -189,10 +193,11 @@ pub(in crate::panes) fn paired_stage(
     if s.data.approvals.cards.get(id)?.fleet.is_some() {
         return None;
     }
-    // Both command grants always ask the answering computer to confirm,
-    // even when the filer omitted requirePresence.
-    let command = s.data.approvals.cards.get(id)?.sandbox_escape.is_some();
-    if !command && (!allow_withheld(s, id) || !s.data.approval_keys.known(computer)) {
+    // Both command grants and a change of settings always ask the answering
+    // computer to confirm, even when the filer omitted requirePresence.
+    let confirms = s.data.approvals.cards.get(id)?.sandbox_escape.is_some()
+        || settings_card::asks_for_settings(s, id);
+    if !confirms && (!allow_withheld(s, id) || !s.data.approval_keys.known(computer)) {
         return None;
     }
     if let Some(observer) =
@@ -211,7 +216,7 @@ pub(in crate::panes) fn paired_stage(
             && held.phase == Phase::Checking { direct: true }
     });
     let mut stage = CardStage::of(&view.facts(&name, &here, keys.system), pressed_here);
-    if command {
+    if confirms {
         use alfonso_core::panes::details_dialog::remote_actions::Approval;
         let link = s
             .data
@@ -298,6 +303,17 @@ impl Target {
             return Self::fleet(s, which, opened);
         }
         if let Some(stage) = settings_card::stage(s, Some(which), &opened.id) {
+            if let Some(computer) = s.data.approvals.computer_of(&opened.id) {
+                let keys = &s.data.approval_keys;
+                let name = s.data.approval_computer_name(computer);
+                let here = crate::dialog::presence::local_name(s);
+                let face = alfonso_core::panes::approval_key::card(
+                    &keys.view(computer).facts(&name, &here, keys.system),
+                    stage,
+                    true,
+                );
+                return Some(Self::new(s, computer.to_owned(), stage, face));
+            }
             let step = matches!(stage, CardStage::NotSetUp | CardStage::Typed)
                 .then(|| crate::source::approval_key::owner::local_step(s))
                 .flatten();
@@ -306,6 +322,11 @@ impl Target {
                 local: step.map(|(step, attempt)| LocalStep(step, attempt)),
                 ..Self::new(s, LOCAL_ROW.into(), stage, face)
             });
+        }
+        // What set-up there says is part of the stage above. A settings card
+        // without one is answered nowhere but on the phone.
+        if settings_card::asks_for_settings(s, &opened.id) {
+            return None;
         }
         let (computer, stage) = paired_stage(s, which, &opened.id)?;
         let keys = &s.data.approval_keys;
@@ -797,7 +818,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     // status line of a permission, under the card's own words.
     let signed = held
         .as_ref()
-        .filter(|card| (!gone || still) && card.signable().is_some());
+        .filter(|card| (!gone || still || opened.awaiting_receipt(s)) && card.signable().is_some());
     // A picture's stand-ins bring answers of their own.
     #[cfg(test)]
     let signed = signed.filter(|_| opened.flow_key_study.is_none());

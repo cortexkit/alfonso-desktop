@@ -64,9 +64,8 @@ impl World {
             &mut rig,
             &[("fa", Some(A), Some(&a)), ("fb", Some(B), Some(&b))],
         );
-        // Every world's window offers Sessions and has its switch pressed
-        // once; only the list's world presses Sessions.
-        offer(&mut rig);
+        // Each window has its list switch pressed once, but only the window
+        // testing list reads presses Sessions.
         match asks {
             Asks::List => press_switch(&mut rig, SESSIONS),
             Asks::Nothing | Asks::Personas => press_switch(&mut rig, FONSOS),
@@ -287,7 +286,7 @@ struct PairedWorld {
 
 impl PairedWorld {
     fn new(list: bool) -> Self {
-        let mut connected = Connected::new(true, true);
+        let mut connected = Connected::new(true);
         click_key(
             &mut connected.window.rt,
             if list { SESSIONS } else { FONSOS },

@@ -88,14 +88,17 @@ fn opens(desk: &mut Desk) {
 #[test]
 fn a_model_is_found_and_taken_by_keys_and_its_effort_goes_with_the_message() {
     let mut desk = with_efforts();
-    assert_eq!(desk.says(MODEL), Some("Model, Example Model".into()));
+    assert_eq!(
+        desk.says(MODEL),
+        Some("Model, Example Model · Medium".into())
+    );
     opens(&mut desk);
     assert_eq!(picked(&desk.rig.rt).as_deref(), Some("Example Model"));
     press(&mut desk.rig.rt, Key::Text("other".into()));
     assert_eq!(picked(&desk.rig.rt).as_deref(), Some("Example Other"));
     assert_eq!(
         desk.says(MODEL),
-        Some("Model, Example Model".into()),
+        Some("Model, Example Model · Medium".into()),
         "a pick isn't the form's yet"
     );
     // No effort is picked until the person picks one.
@@ -125,19 +128,27 @@ fn a_model_is_found_and_taken_by_keys_and_its_effort_goes_with_the_message() {
 }
 
 #[test]
-fn a_model_taken_with_no_effort_names_none_in_the_request() {
+fn recommended_effort_reaches_the_quick_session_field_and_open() {
     let mut desk = with_efforts();
+    assert_eq!(
+        desk.says(MODEL),
+        Some("Model, Example Model · Medium".into())
+    );
     opens(&mut desk);
     press(&mut desk.rig.rt, Key::Down);
     press(&mut desk.rig.rt, Key::Enter);
     assert!(!dialog_open(&desk.rig.rt), "Return takes the pick");
-    assert_eq!(desk.says(MODEL), Some("Model, Example Other".into()));
+    assert_eq!(
+        desk.says(MODEL),
+        Some("Model, Example Other · Medium".into())
+    );
     assert_eq!(keyboard(&desk.rig.rt).as_deref(), Some(MODEL));
+    assert!(desk.sent().is_empty());
     desk.send();
     desk.rig.settle();
     assert_eq!(
         desk.sent()[0]["model"],
-        json!({"provider": "example", "model": "example-other"})
+        json!({"provider": "example", "model": "example-other", "variant": "medium"})
     );
 }
 
@@ -156,7 +167,8 @@ fn escape_empties_the_search_and_then_closes_and_cancel_closes_too() {
     opens(&mut desk);
     press(&mut desk.rig.rt, Key::Down);
     desk.clicks(CANCEL);
-    settle(&mut desk.rig.rt, 2);
+    // Another model is picked by now, so it asks.
+    crate::dialog::discard::let_go(&mut desk.rig.rt);
     assert!(!dialog_open(&desk.rig.rt));
     assert_eq!(keyboard(&desk.rig.rt).as_deref(), Some(MODEL));
     assert_eq!(desk.form().picks(), &before);
@@ -221,7 +233,7 @@ fn empty_model_lists_in_quick_sessions_refresh_and_open_the_right_pages() {
         ),
         (
             "no_login_fits",
-            "No sign-in or key here works with Model Runner. Add one, or sign in again.",
+            "No sign-in or key here works with Model Runner.",
             Some(crate::panes::sign_ins::TITLE),
         ),
         (
@@ -278,7 +290,7 @@ fn empty_model_lists_in_quick_sessions_refresh_and_open_the_right_pages() {
                 );
             });
         } else {
-            assert!(rect_of(&desk.rig.rt, "quick-empty-models-open").is_none());
+            assert!(rect_of(&desk.rig.rt, "quick-empty-models-open").is_some());
             desk.rig.rt.frame(9.);
             assert!(drawn_text(&desk.rig.rt, words));
             desk.rig.rt.frame(1.1);
@@ -286,6 +298,62 @@ fn empty_model_lists_in_quick_sessions_refresh_and_open_the_right_pages() {
         desk.choose(MODEL, "Example Second");
         assert_eq!(desk.says(MODEL).as_deref(), Some("Model, Example Second"));
         assert_eq!(desk.box_words(), "Notes for tomorrow");
-        assert_eq!(script.count("session.open"), 0);
+        assert!(
+            !desk
+                .rig
+                .service()
+                .received()
+                .iter()
+                .any(|got| got.op == "session.open")
+        );
+    }
+}
+
+#[test]
+fn arriving_quick_form_models_take_the_keyboard_only_from_the_empty_list_button() {
+    use crate::rail::quick_form::NO_MODEL_OPEN;
+
+    for (on_button, active) in [(true, true), (false, true), (true, false)] {
+        let mut rig = connected((1280., 800.));
+        rig.rt.update(|s, _| name_computers(s));
+        let script = rig.service().script.clone();
+        serve(&script);
+        script.always(
+            "catalog.list",
+            crate::source::quick_sessions::recorders::routing_catalog(),
+        );
+        script.always(
+            MODELS,
+            json!({"result": {"catalog_version":"41", "runner_module":"broca",
+                "models":[], "empty":{"reason":"no_login_fits"}}}),
+        );
+        rig.ready_here();
+        rig.rt.update(crate::rail::quick_area::start);
+        let id = shown(&rig).expect("a form on this computer");
+        rig.until("Open Sign-ins & keys", |rig| {
+            rect_of(&rig.rt, NO_MODEL_OPEN).is_some()
+        });
+        let words = words_key(id);
+        let field = if on_button { NO_MODEL_OPEN } else { &words };
+        focus(&mut rig.rt, field);
+        assert_eq!(focused_key(&rig.rt).as_deref(), Some(field));
+
+        script.always(MODELS, models_reply(&[("example", "example-model", false)]));
+        rig.rt.update(move |s, _| {
+            *s.windows.first_mut().window_active = active;
+            forms::read_again(s, id);
+        });
+        rig.until("the Model menu", |rig| rect_of(&rig.rt, MODEL).is_some());
+
+        if !on_button {
+            assert_eq!(focused_key(&rig.rt).as_deref(), Some(field));
+        } else if active {
+            assert_eq!(focused_key(&rig.rt).as_deref(), Some(MODEL));
+            press(&mut rig.rt, Key::Enter);
+            assert!(dialog_open(&rig.rt));
+            assert_eq!(focused_key(&rig.rt).as_deref(), Some(SEARCH));
+        } else {
+            assert_ne!(focused_key(&rig.rt).as_deref(), Some(MODEL));
+        }
     }
 }

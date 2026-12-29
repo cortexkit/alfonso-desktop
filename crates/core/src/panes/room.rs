@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::panes::empty::Empty;
+use crate::panes::words::Machine;
 use crate::spoken;
 use crate::wire::rooms::{EventMember, Happening, Room, RoomEvent, RoomFeed, RoomRead, Rooms};
 
@@ -48,15 +49,12 @@ pub const NOTHING_POSTED: &str = "Nothing posted yet.";
 pub const MESSAGE_ROOM: &str = "Message the room";
 /// The label of the room menu's button, and its tooltip.
 pub const ROOM_ACTIONS: (&str, &str) = ("Room actions", "Join, leave or adjourn the room");
-/// The label of the post button, and its tooltip.
-pub const SEND: (&str, &str) = (
-    "Post",
-    if cfg!(target_os = "macos") {
-        "Post as you · Return. Shift+Return starts a new line."
-    } else {
-        "Post as you · Enter. Shift+Enter starts a new line."
-    },
-);
+/// The label and tooltip of the post button.
+pub const SEND: &str = "Post";
+
+pub fn send_tip(send: &str, newline: &str) -> String {
+    format!("Post as you · {send}. {newline} starts a new line.")
+}
 /// The label of a post's Agree button, and of the command in its menu.
 pub const AGREE_LABEL: &str = "Agree";
 /// The label of a post's button that opens its menu, and its tooltip.
@@ -331,6 +329,9 @@ pub struct Post {
     /// The room-assigned post number; zero for a post on its way.
     pub seq: u64,
     pub who: Who,
+    /// The computer the author was on when it wrote the post, when that is
+    /// known: a path in its words is one there.
+    pub written_on: Option<Machine>,
     /// The first of a run of posts by one author, which carries the author's
     /// face, name and time.
     pub first: bool,
@@ -374,7 +375,11 @@ impl Post {
             spoken.push_str(", ");
             spoken.push_str(URGENT);
         }
-        spoken::about_text(&spoken, &excerpt(&self.text, &[]))
+        spoken::about_text(
+            &spoken,
+            &excerpt(&self.text, &[]),
+            sentences::Language::English,
+        )
     }
 
     /// The post's row key: its sequence, or the request of a post on its way.
@@ -715,6 +720,7 @@ pub fn rows_of(
                     Row::Post(Box::new(Post {
                         seq: event.seq,
                         who: author,
+                        written_on: event.written_on.clone(),
                         first: !continues,
                         last: true,
                         at: event.at,

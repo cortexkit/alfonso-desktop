@@ -213,6 +213,40 @@ fn the_history_sample_reads_its_entry() {
 }
 
 #[test]
+fn the_next_versions_history_reads_the_sentence_of_a_card_nobody_answered() {
+    let all: Value =
+        serde_json::from_slice(fixture_bytes!("person-action-rules-v1.13/app-ops.json")).unwrap();
+    let recorded = &all["audit_list"];
+    assert_eq!(
+        sent(&audit("shared", None)).1,
+        recorded["request"]["params"]
+    );
+    let body = serde_json::to_vec(&recorded["reply"]["body"]).unwrap();
+    let page = audit_reply(Ok(body)).unwrap();
+    let read: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| {
+            let text = |words: &Option<String>| words.clone().unwrap_or_default();
+            (
+                entry.verdict_code,
+                text(&entry.reason_code),
+                text(&entry.reason),
+            )
+        })
+        .collect();
+    let refused = |code: &str, reason: &str| (Verdict::Refused, code.into(), reason.into());
+    assert_eq!(read.len(), 3);
+    assert_eq!(
+        read[..2],
+        [
+            refused("consent_withdrawn", "The approval was withdrawn"),
+            refused("consent_expired", "The approval expired"),
+        ]
+    );
+}
+
+#[test]
 fn a_history_page_names_the_next_and_keeps_readable_entries() {
     let mut body = json!({ "result": frame("audit_list")["body"] });
     let entry = body["result"]["entries"][0].clone();

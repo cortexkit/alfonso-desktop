@@ -1,5 +1,6 @@
 //! Where the unsent drafts stand on disk: the drafts file, and beside it a
-//! folder with the files of the messages on their way, each once, named by
+//! folder with the files of the messages on their way and of those that aren't
+//! sent yet, each once, named by
 //! the SHA-256 of its bytes. Saving the drafts file then writes words alone.
 //!
 //! Every file is written beside its place and renamed into it, so a stop in
@@ -68,7 +69,7 @@ impl Store {
     }
 
     fn find_files(&mut self, drafts: &mut Drafts) {
-        for file in drafts.sent_files_mut().filter(|file| file.is_missing()) {
+        for file in drafts.files_mut().filter(|file| file.is_missing()) {
             let Some(name) = file.sha256().map(str::to_owned) else {
                 continue;
             };
@@ -92,7 +93,7 @@ impl Store {
     pub fn save(&mut self, mut drafts: Drafts) -> Result<(), String> {
         let folder = self.folder();
         let mut named = BTreeSet::new();
-        for file in drafts.sent_files_mut() {
+        for file in drafts.files_mut() {
             if !file.is_missing() {
                 let bytes = file.bytes();
                 let held = self

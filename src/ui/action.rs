@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use rune::{Color, El, Icon, row, text};
 
 use super::scale::{
-    ACTION_LABEL, ACTION_ROW_INSET, CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL, S6, S12,
+    ACTION_LABEL, ACTION_ROW_INSET, CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL, S4, S6, S12,
 };
 use crate::palette::Palette;
 
@@ -56,7 +56,7 @@ impl<T: PartialEq> Painted<T> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Weight {
+pub enum Weight {
     Plain,
     PlainDanger,
     Primary,
@@ -65,7 +65,7 @@ pub(crate) enum Weight {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Size {
+pub enum Size {
     Form,
     Compact,
 }
@@ -74,7 +74,7 @@ const GLYPH: f32 = 14.;
 
 /// Measure and paint together so a dialog reserves the width it draws.
 /// The full spoken label is kept even when only the icon fits.
-pub(crate) fn draw(
+pub fn draw(
     p: &Palette,
     label: &str,
     weight: Weight,
@@ -96,6 +96,27 @@ fn feedback(button: El, enabled: bool, hover: Color, pressed: Color) -> El {
     }
 }
 
+/// A button's height, and the room at each side of its words.
+fn measures(size: Size) -> (f32, f32) {
+    match size {
+        Size::Form => (CONTROL_REGULAR, S12),
+        Size::Compact => (CONTROL_SMALL, ACTION_ROW_INSET),
+    }
+}
+
+fn has_border(weight: Weight) -> bool {
+    matches!(weight, Weight::Plain | Weight::PlainDanger)
+}
+
+/// How wide a button is drawn around the whole of `label`, with an icon
+/// before it where `glyph` is set.
+pub(crate) fn width(label: &str, weight: Weight, size: Size, glyph: bool) -> f32 {
+    rune::text::measure(label, &[], ACTION_LABEL, None).0.ceil()
+        + 2. * measures(size).1
+        + if has_border(weight) { 2. } else { 0. }
+        + if glyph { GLYPH + S6 } else { 0. }
+}
+
 fn face(
     p: &Palette,
     label: &str,
@@ -105,11 +126,8 @@ fn face(
     max_width: f32,
     enabled: bool,
 ) -> (El, f32) {
-    let (height, inset) = match size {
-        Size::Form => (CONTROL_REGULAR, S12),
-        Size::Compact => (CONTROL_SMALL, ACTION_ROW_INSET),
-    };
-    let border = matches!(weight, Weight::Plain | Weight::PlainDanger);
+    let (height, inset) = measures(size);
+    let border = has_border(weight);
     let (ink, fill, hover, pressed) = match weight {
         Weight::Primary => (p.main_ink, p.main_fill, p.action_hover, p.action_pressed),
         Weight::Danger => (p.sheet, p.danger, p.danger.alpha(0.9), p.danger),
@@ -117,11 +135,7 @@ fn face(
         Weight::PlainDanger => (p.danger, p.sheet, p.sheet_2, p.sheet_3),
         Weight::Preparing => (p.ink_3, p.rule_2, p.rule_2, p.rule_2),
     };
-    let width = (rune::text::measure(label, &[], ACTION_LABEL, None).0.ceil()
-        + 2. * inset
-        + if border { 2. } else { 0. }
-        + if glyph.is_some() { GLYPH + S6 } else { 0. })
-    .min(max_width);
+    let width = width(label, weight, size, glyph.is_some()).min(max_width);
     let button = row()
         .role("button")
         .label(label)
@@ -150,8 +164,23 @@ fn face(
 
 /// A command beside a row or at the end of a form. Menus and pickers
 /// keep their own selection and keyboard handling.
-pub(crate) fn button(p: &Palette, label: &str, weight: Weight, size: Size, enabled: bool) -> El {
+pub fn button(p: &Palette, label: &str, weight: Weight, size: Size, enabled: bool) -> El {
     with_icon(p, label, weight, size, None, enabled)
+}
+
+/// A command that opens a menu, with the arrow every menu's button has.
+pub(crate) fn opens_menu(p: &Palette, label: &str, size: Size) -> El {
+    const ARROW: f32 = 12.;
+    let room = S4 + ARROW;
+    let widest = super::scale::ACTION_MAX_WIDTH - room;
+    let (button, width) = face(p, label, Weight::Plain, size, None, widest, true);
+    button
+        .w(width + room)
+        .gap(S4)
+        .child(super::icon(&crate::icons::CHEVRON_DOWN, ARROW, p.ink_3).a11y_hidden())
+        .focusable(true)
+        .keyboard_focus_only()
+        .cursor(super::hand_if(true))
 }
 
 pub(crate) fn with_icon(

@@ -4,28 +4,22 @@
 //! tabs, zoom and undo wait as they were, no key acts on it, and none of its
 //! panes is in sight, so none of them starts a read ([`App::covered`]). Back
 //! then shows the page as the person left it. Rune, the framework that draws
-//! the window, forgets two things with a page it no longer draws: where each
-//! chat was scrolled to and which pane had the keyboard. So the press that
-//! opens the session notes them ([`App::cover_page`]) and the press that
-//! leaves it puts them back ([`App::uncover`]).
-//!
-
-use std::collections::HashMap;
+//! the window, forgets with a page it no longer draws which pane had the
+//! keyboard. So the press that opens the session notes it ([`App::cover_page`])
+//! and the press that leaves it puts it back ([`App::uncover`]). Where each chat
+//! was scrolled to its own pane keeps, as it does for any other page
+//! ([`super::chat_screens::stand`]).
 
 use rune::Tx;
 
 use super::{App, Which, WindowId};
 use crate::chat::chat_ref::ChatRef;
-use crate::chat::subject::Subject;
 use crate::source::quick_sessions::area::{self, visit::KeptRow};
 use crate::views::Component;
 
 /// What Rune drops of a page a quick session covers, for Back to put back.
 #[derive(Default)]
 pub(crate) struct Kept {
-    /// The first row in sight of each Chat pane that was scrolled away from
-    /// its chat's end, and how far its top stood below the viewport's.
-    rows: HashMap<u64, (String, f32)>,
     /// The pane that had the keyboard, or last had it before the press that
     /// opened the session took it.
     pane: Option<u64>,
@@ -65,27 +59,8 @@ impl App {
                     .group_of(pane)
                     .is_none_or(|group| self.focused_group_of(window) == Some(group))
         });
-        for (pane, agent, _) in self.shown_chat_panes(window) {
-            let viewport = Subject::Alfonso(agent.to_owned()).viewport(pane);
-            if !own.chat_ring_positions.at_end(&viewport).offered() {
-                continue;
-            }
-            // The answer comes once this press is done, while the page is
-            // still laid out as the person saw it.
-            tx.read_anchor(format!("rows-{pane}"), move |s: &mut App, row, _| {
-                if let Some(row) = row
-                    && let Some(own) = s.windows.live_mut(window)
-                    && let Some(kept) = &mut own.kept
-                {
-                    kept.rows.insert(pane, row);
-                }
-            });
-        }
         let own = self.windows.get_mut(window);
-        own.kept = Some(Kept {
-            rows: HashMap::new(),
-            pane,
-        });
+        own.kept = Some(Kept { pane });
         // No pane of the covered page has the keyboard, also where the press
         // left it there: its keys and their hints are not the session's.
         if own.focused_pane.is_some() {
@@ -94,9 +69,8 @@ impl App {
         true
     }
 
-    /// Notes where the lists of the quick session the window `which` shows
-    /// are scrolled to, its Chat's and its Step log's, before a press shows
-    /// something else there, as [`Self::cover_page`] notes the page's chats.
+    /// Notes where the Step log of the quick session the window `which` shows is
+    /// scrolled to, before a press shows something else there.
     fn note_quick_row(&mut self, which: WindowId, tx: &mut Tx) {
         let Some(visit) = area::visit(self, which) else {
             return;
@@ -104,16 +78,10 @@ impl App {
         let (serial, chat) = (visit.serial(), &visit.shown.chat);
         let own = self.windows.get(which);
         for (pane, component) in visit.tree().panes() {
-            let list = match component {
-                Component::Chat => {
-                    let viewport = Subject::quick(chat).viewport(pane);
-                    let away = own.chat_ring_positions.at_end(&viewport).offered();
-                    away.then(|| format!("rows-{pane}"))
-                }
-                Component::StepLog => own.panes.step_log.away_from_end(pane, chat),
-                _ => None,
-            };
-            let Some(list) = list else {
+            if component != Component::StepLog {
+                continue;
+            }
+            let Some(list) = own.panes.step_log.away_from_end(pane, chat) else {
                 continue;
             };
             tx.read_anchor(list.clone(), move |s: &mut App, row, _| {
@@ -125,10 +93,10 @@ impl App {
     }
 
     /// Once the window `tx` runs in shows again the page a quick session
-    /// covered, puts each chat back at the row it stood at and, for `back`,
-    /// gives the keyboard back to the pane that had it. A press that chose
-    /// the page or an Alfonso moves the keyboard itself. Where Back shows an
-    /// earlier session instead, its own chat and keyboard are put back.
+    /// covered, gives, for `back`, the keyboard back to the pane that had it. A
+    /// press that chose the page or an Alfonso moves the keyboard itself. Where
+    /// Back shows an earlier session instead, its own panes and keyboard are put
+    /// back.
     pub(crate) fn uncover(&mut self, back: bool, tx: &mut Tx) {
         let window = self.windows.id_of(tx.window_key());
         if self.covered(window) {
@@ -159,9 +127,6 @@ impl App {
         let Some(kept) = self.windows.get_mut(window).kept.take() else {
             return;
         };
-        for (pane, (row, at)) in kept.rows {
-            tx.scroll_key_to(format!("rows-{pane}/{row}"), at);
-        }
         if back
             && let Some(pane) = kept.pane
             && self.shown_panes(window).iter().any(|(id, _)| *id == pane)

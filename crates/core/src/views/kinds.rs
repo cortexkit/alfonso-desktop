@@ -32,6 +32,7 @@ pub fn templates() -> [ViewKind; 4] {
 pub fn template_title(template: &str) -> &str {
     match template {
         "Transcripts" => "Chats",
+        crate::panes::flows::SAVED_PLACE_ID => crate::panes::flows::LIST_TITLE,
         crate::panes::needs::SAVED_PLACE_ID => crate::panes::needs::TITLE,
         other => other,
     }
@@ -46,13 +47,22 @@ pub fn page_templates() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// The places in the rail's order, then the views reached from elsewhere.
 /// Unlike pages, they are fixed: each one's id is its name.
-pub fn places() -> [ViewKind; 14] {
+pub fn places() -> [ViewKind; 15] {
     [
         ("Rooms", super::rooms, Reach::Rail),
         ("Artifacts", super::artifacts, Reach::Rail),
-        ("Flows", super::flows, Reach::Rail),
+        (
+            crate::panes::flows::SAVED_PLACE_ID,
+            super::flows,
+            Reach::Rail,
+        ),
         (crate::panes::catalog::TITLE, super::catalog, Reach::Rail),
         ("Computers", super::computers, Reach::Rail),
+        (
+            "Permissions",
+            || Node::pane(2, super::Component::Permissions),
+            Reach::Rail,
+        ),
         (crate::panes::backup::TITLE, super::backup, Reach::Rail),
         (SIGN_INS_PLACE, sign_ins, Reach::Rail),
         (crate::panes::projects::TITLE, super::projects, Reach::Rail),
@@ -69,12 +79,13 @@ pub fn places() -> [ViewKind; 14] {
             Reach::Elsewhere,
         ),
         (STATUS_PAGE_PLACE, status_page, Reach::Elsewhere),
-        ("Settings", super::settings, Reach::Own),
+        (SETTINGS_PLACE, super::settings, Reach::Own),
     ]
 }
 
 pub use crate::wire::health::STATUS_PAGE_PLACE;
 
+pub const SETTINGS_PLACE: &str = "Settings";
 pub const SIGN_INS_PLACE: &str = "Sign-ins & keys";
 
 fn sign_ins() -> Node {

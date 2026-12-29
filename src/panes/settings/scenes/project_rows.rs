@@ -207,5 +207,5 @@ pub(in crate::panes::settings) fn project_pair(s: &mut App, module: &str, projec
     Driver::sample_shows(&mut s.data, &personal, user, above);
 }
 
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }

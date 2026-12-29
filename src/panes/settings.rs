@@ -19,6 +19,7 @@ use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::REGULAR;
 use crate::views::Component;
 
+pub(crate) mod about_page;
 pub(crate) mod account_pick;
 mod app_icon;
 mod appearance;
@@ -43,23 +44,25 @@ pub(crate) mod protection;
 pub(crate) mod review;
 mod routing;
 mod routing_page;
+pub(crate) use routing_page::{add_to_order, order_joins, task_name};
 mod safety_page;
 mod sample;
 mod scenes;
+pub(crate) use scenes::fleet::context_card_schema;
 mod scope_picker;
 mod search_page;
 mod setup_page;
 pub(crate) mod sheet;
 mod spending;
 mod toolbar;
-mod updates_page;
+pub(crate) mod updates_page;
 use crate::ui::scale::{
     S10, S12, S16, S24, SETTINGS_COLUMN_WIDTH, SETTINGS_FOLD_WIDTH, SETTINGS_LIST_WIDTH,
 };
 pub(crate) use browser::poll as browser_poll;
 pub(crate) use check::poll as check_poll;
 pub(crate) use editor::frame as box_frame;
-pub(crate) use fields::{draw_reset_card, dropdown, dropdown_with_detail};
+pub(crate) use fields::{draw_reset_card, dropdown};
 pub(crate) use licenses_page::poll as licenses_poll;
 pub(crate) use models::{Opened as ModelChoice, draw as draw_model_choice};
 pub(crate) use nav::{refresh_menus, updates_glyph};
@@ -73,8 +76,8 @@ pub(crate) use updates_page::Source as UpdatesSource;
 pub(crate) use spending::scenes::plan as spending_plan;
 pub(crate) use spending::scenes::{Picture as SpendingPicture, scene as spending_scene};
 pub(crate) use spending::{open_card, with_inputs as with_spending_inputs};
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 /// Settings scenes for comparing pages and their reviews.
 pub(crate) enum Scene {
@@ -116,7 +119,7 @@ pub(crate) use scenes::rework::{State as ReworkState, pictures as rework_picture
 pub(crate) use scenes::updates::live as live_updates_scene;
 pub(crate) use scenes::{
     APP_ICON_SCENES, APPROVAL_SCENES, BROWSER_SCENES, CAPY_SCENES, INPUT_SCENES, LICENSES_SCENES,
-    SAFETY_SCENES, STORY_SCENES, UPDATE_ALL_SCENES, UPDATES_SCENES,
+    MODEL_KINDS_SCENES, SAFETY_SCENES, STORY_SCENES, UPDATE_ALL_SCENES, UPDATES_SCENES,
 };
 
 /// The Updates page as the app shows it while Alfonso 0.1.1 waits.
@@ -147,7 +150,7 @@ pub(crate) fn scene(s: &mut App, scene: Scene) {
         Scene::Setup => sample::setup(s, Page::Setup),
         Scene::ManyFields => sample::setup(s, Page::Module("aft".into())),
         Scene::Refused => sample::refused(s),
-        Scene::ProjectWaits => sample::project_waits(s),
+        Scene::ProjectWaits => scenes::file_change::project_waits(s, true),
         Scene::Ungated => sample::setup(s, Page::Module(rules::MAGIC_CONTEXT.into())),
         Scene::NoLink => s.show_view_keyed(crate::views::SETTINGS_PLACE),
         Scene::Long => sample::long(s),
@@ -225,7 +228,7 @@ pub struct State {
     #[cfg(test)]
     routing_spoken: Vec<(WindowId, String)>,
     /// The open-source projects inside the app and their license texts,
-    /// read once, the first time a window shows the Licenses page.
+    /// read once, the first time a window shows the page that lists them.
     pub(crate) licenses: licenses_page::Held,
 }
 
@@ -266,6 +269,11 @@ impl Default for State {
 /// through Settings in one window leaves another where it was.
 pub struct Views {
     pub(crate) page: Page,
+    /// Whether `page` was restored from the window's saved record and still
+    /// waits for the service's answer to say whether that page is listed.
+    /// A press on another page clears it, and the saved page never comes
+    /// back over that press.
+    pub(crate) restoring_page: bool,
     level: Level,
     opened_from: Option<(String, String)>,
     /// The row's position when it was picked. After a refresh, `anchor`
@@ -281,6 +289,10 @@ pub struct Views {
     /// switch shows until the window leaves that page. The switch stays.
     reveal: Option<Anchor>,
     open_entries: BTreeSet<(DraftKey, String)>,
+    /// The setting for a model whose id the person chose to type, which has
+    /// a text box in place of the way to the model dialog while the keyboard
+    /// is in it.
+    typed_model: Option<(DraftKey, String)>,
     /// What this window's search box holds; a page of matches shows while
     /// it holds words.
     search: String,
@@ -335,12 +347,14 @@ impl Default for Views {
     fn default() -> Self {
         Self {
             page: Page::Appearance,
+            restoring_page: false,
             level: Level::User,
             opened_from: None,
             picked: None,
             anchor: None,
             reveal: None,
             open_entries: BTreeSet::new(),
+            typed_model: None,
             search: String::new(),
             search_cache: RefCell::new(None),
             pending: None,
@@ -373,6 +387,11 @@ impl Views {
 }
 
 impl Views {
+    /// The tab of AI Model Routing's own page this window is on.
+    pub(crate) fn routing_tab(&self) -> Tab {
+        self.routing.tab
+    }
+
     /// The page this window last drew that needs reads, if still selected.
     fn record_draw(&self, s: &App, key: Option<DraftKey>) {
         let mut drawn = self.drawn.borrow_mut();
@@ -393,6 +412,133 @@ impl Views {
             s.wake_for_poll();
         }
     }
+}
+
+/// Puts a Settings page from a restored window record into `own` before its
+/// window's first draw. A page Settings always lists is final at once; one
+/// that exists only once a service has answered stays marked `restoring_page`
+/// until [`poll_restored_pages`] confirms it is there or gives way to
+/// Appearance. Only the page and, on AI Model Routing's own page, its tab come
+/// back: no search, picked row, open entry or unapproved change.
+pub(crate) fn restore_saved(own: &mut Views, page: Page, tab: Tab) {
+    let waits = !matches!(
+        page,
+        Page::Appearance | Page::Safety | Page::Setup | Page::Licenses | Page::Spending
+    );
+    own.routing = routing_page::place_on(&page, tab);
+    own.page = page;
+    own.restoring_page = waits;
+}
+
+/// Drops a pending saved-page restore: what the person just did stands from
+/// now on. Writes nothing when no restore is pending.
+fn clear_restoring_page(s: &mut App, window: WindowId) {
+    crate::shown::Shown::apply(&mut s.windows.get_mut(window).panes.settings, |own| {
+        if own.restoring_page {
+            own.restoring_page = false;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+/// What is known so far about a saved page's place on reopen.
+enum SavedStanding {
+    /// The service hasn't answered yet: keep showing the page as it loads.
+    Unknown,
+    /// The page is there (or is one the Remote Builds rule withholds now, which
+    /// [`shown_page`] already shows Appearance in place of without losing the page).
+    Present,
+    /// It is known the page isn't there: open Appearance & input instead.
+    Absent,
+}
+
+fn saved_standing(s: &App, page: &Page) -> SavedStanding {
+    match page {
+        Page::Appearance | Page::Safety | Page::Setup | Page::Licenses => SavedStanding::Present,
+        Page::Spending => SavedStanding::Absent,
+        // Updates is listed once the app has an updates source (installed at
+        // setup on a desktop run). Only a picture run never gets one.
+        Page::Updates => {
+            if updates_page::listed(s) {
+                SavedStanding::Present
+            } else if s.run().draws_pictures() {
+                SavedStanding::Absent
+            } else {
+                SavedStanding::Unknown
+            }
+        }
+        Page::Approval => {
+            if approval_page::listed(s) {
+                SavedStanding::Present
+            } else if s.data.settings_approval.page.served_known() {
+                SavedStanding::Absent
+            } else {
+                SavedStanding::Unknown
+            }
+        }
+        Page::ComputerPermissions => {
+            // `go_on`'s own rule for opening the page. `opens`/`listed` ignore
+            // windows still `restoring_page` so this window doesn't list itself.
+            if computer_permissions::opens(s) {
+                SavedStanding::Present
+            } else if computer_permissions::answered(s) {
+                SavedStanding::Absent
+            } else {
+                SavedStanding::Unknown
+            }
+        }
+        Page::Module(id) | Page::Values(id, _) | Page::Check(id) => {
+            if rules::module_list(&s.data.settings).is_err() {
+                SavedStanding::Unknown
+            } else if rules::module_row(&s.data.settings, id).is_some() {
+                SavedStanding::Present
+            } else {
+                SavedStanding::Absent
+            }
+        }
+        Page::License { name, version } => match licenses_page::saved_project(s, name, version) {
+            None => SavedStanding::Unknown,
+            Some(true) => SavedStanding::Present,
+            Some(false) => SavedStanding::Absent,
+        },
+    }
+}
+
+/// Confirms each window's restored Settings page once its service answers
+/// (or lets go of it then, on Appearance & input). Until then `page` already
+/// holds the saved page, so the window shows that page's loading state and
+/// moves straight into it with no step through Appearance and no history
+/// entry for Appearance. Runs in the poll, never in a draw.
+pub(crate) fn poll_restored_pages(s: &mut App) -> bool {
+    let mut changed = false;
+    for window in s.windows.ids() {
+        if !views(s, window).restoring_page || !shows_settings(s, window) {
+            continue;
+        }
+        let page = views(s, window).page.clone();
+        match saved_standing(s, &page) {
+            SavedStanding::Unknown => {}
+            SavedStanding::Present => {
+                clear_restoring_page(s, window);
+                changed = true;
+            }
+            SavedStanding::Absent => {
+                clear_restoring_page(s, window);
+                show_page(s, window, Page::Appearance, Tab::default());
+                // Note Appearance as where the window is without recording a
+                // step back to the page that isn't there.
+                let here = s.place_of(window);
+                crate::shown::Shown::apply(&mut s.windows.get_mut(window).pages, |pages| {
+                    pages.history.arrived(here);
+                    true
+                });
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// What window `which` shows of Settings.
@@ -617,11 +763,10 @@ fn pinned_block(s: &App, pinned: bool, name: &str, controls: El) -> El {
     }
 }
 
-/// Whether the command list offers `module`'s Settings page: every module
-/// Subconscious lists, as before, except one the Remote Builds rule hides,
-/// or leaves with nothing to show as the list down the left does.
+/// A command chosen earlier must still name a module listed in Settings.
 pub(crate) fn command_offers(s: &App, module: &str) -> bool {
-    visibility(s).module_allowed(module) && !withheld(s, &Page::Module(module.to_owned()))
+    visibility(s).has_settings(&s.data.settings, module)
+        && rules::displayed_module(&s.data.settings, &s.data.module_names, module).is_some()
 }
 
 /// Whether window `which` shows a Settings pane.
@@ -839,6 +984,12 @@ pub(crate) fn demand(s: &App) -> Demand {
             .into_iter()
             .map(|window| window_demand(s, window))
             .collect(),
+    )
+    .with_catalog_approval_level(
+        s.windows
+            .ids()
+            .into_iter()
+            .find_map(|window| super::catalog::review::approval_note::followed(s, window)),
     )
     // Sign-ins & keys follows the Credential Vault's `secrets_sync`, and the
     // command list has a row for each module's page, also before Settings was
@@ -1551,6 +1702,9 @@ pub(crate) fn go(s: &mut App, pane: u64, page: Page, tx: &mut Tx) {
 
 /// [`go`], with AI Model Routing's own page open at `tab`.
 fn go_on(s: &mut App, pane: u64, page: Page, tab: Tab, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    // A press from here on wins over any page still waiting from the record.
+    clear_restoring_page(s, window);
     if page == Page::Spending {
         open_budgets(s, tx);
         return;
@@ -1576,7 +1730,7 @@ fn go_on(s: &mut App, pane: u64, page: Page, tab: Tab, tx: &mut Tx) {
     if withheld(s, &page) {
         return;
     }
-    let window = s.windows.id_of(tx.window_key());
+    let page = pages::opened(s, window, page);
     if deeper(s, window, &page)
         && let Page::Values(id, path) = &page
     {
@@ -1639,6 +1793,7 @@ fn show_page(s: &mut App, window: WindowId, page: Page, tab: Tab) {
     routing_page::arrive(own, routing_page::place_on(&page, tab));
     own.page = page;
     own.visit += 1;
+    own.typed_model = None;
     own.picker_problems.clear();
     *own.drawn.get_mut() = None;
     // A visit to Check a task ends with the page; coming back begins

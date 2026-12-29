@@ -45,10 +45,10 @@ macro_rules! no_link {
     };
 }
 
-pub use alfonso_chat::{
-    chat_levels, clock, module_name, module_names, money, paths, phrases, sizes, spend_pause,
-    spoken, tool_label, typed_number,
-};
+pub use alfonso_chat::{chat_levels, paths, provider_names, spoken, tool_label};
+mod english;
+pub mod module_names;
+pub use english::{clock, money, phrases, sizes, spend_pause, typed_number};
 
 // First, so every module after it can use `log_line!` unqualified.
 #[macro_use]
@@ -92,7 +92,9 @@ pub mod presence_system;
 pub mod quick_sessions;
 pub mod reader_timing;
 pub mod references;
+pub mod saved_login_sign_in;
 pub mod second_key;
+pub mod setting_renewal;
 pub mod settings_card_approval;
 pub mod setup;
 pub mod signable;
@@ -106,3 +108,4 @@ pub mod versions;
 pub mod visible_text;
 pub mod voice;
 pub mod wire;
+pub use alfonso_chat::work_phase;

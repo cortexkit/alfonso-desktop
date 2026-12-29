@@ -8,7 +8,6 @@
 use alfonso_core::panes::settings::editing::DraftForms;
 use alfonso_core::panes::settings::forms::Scalar;
 use alfonso_core::panes::settings::{self as rules, rows, words};
-use alfonso_core::typed_number;
 use alfonso_core::wire::settings::{Field, Level};
 use rune::{Cursor, El, Key, Mods, ScrollSpec, TextEdit, col, el, row, text_input};
 use serde_json::Value;
@@ -17,6 +16,7 @@ use super::{Opened, fields, opened_mut, own, refresh_ready, with_forms};
 use crate::dialog::BODY_TAB;
 use crate::dialog::model::{INSET, say};
 use crate::state::{App, InWindow, WindowId};
+use crate::ui::number_edit;
 use crate::ui::scale::{BODY, S8, S12, TEXT, TITLE};
 
 /// One value's row, as tall as a row of the page's own lists.
@@ -63,8 +63,6 @@ pub(super) struct Column {
     pub(super) given: Given,
     /// A number field's words, as typed.
     edit: TextEdit,
-    /// Those words before the edit that is under way.
-    before: String,
 }
 
 impl Column {
@@ -116,9 +114,11 @@ pub(super) fn columns(
                 } else {
                     bounds(column.value, column.control, column.percent)
                 };
-                let text = match (&start, column.control) {
-                    (Some(start), Scalar::Number) => rows::number_text(start),
-                    _ => String::new(),
+                let edit = match (&start, column.control) {
+                    (Some(start), Scalar::Number) => {
+                        number_edit::from_app(&rows::number_text(start))
+                    }
+                    _ => TextEdit::default(),
                 };
                 Column {
                     path: column.path.clone(),
@@ -130,8 +130,7 @@ pub(super) fn columns(
                     value: column.value.clone(),
                     start,
                     given: Given::Start,
-                    edit: TextEdit::new(&text),
-                    before: text,
+                    edit,
                 }
             })
             .collect(),
@@ -209,7 +208,7 @@ pub(super) fn scene_give(s: &mut App, window: WindowId, path: &str, value: Value
         else {
             return false;
         };
-        column.edit = TextEdit::new(rows::number_text(&value));
+        column.edit = number_edit::from_app(&rows::number_text(&value));
         true
     });
     give(s, window, path, Given::Value(value));
@@ -220,20 +219,10 @@ pub(super) fn scene_give(s: &mut App, window: WindowId, path: &str, value: Value
 /// leaves a column without a default unset, and keeps Add waiting for a
 /// column with one.
 fn typed(s: &mut App, window: WindowId, path: &str) {
-    if let Some(column) =
-        opened_mut(s, window).and_then(|opened| opened.columns.iter_mut().find(|c| c.path == path))
+    if let Some(column) = opened_mut(s, window)
+        .and_then(|opened| opened.columns.iter_mut().find(|column| column.path == path))
     {
-        // The commas in the number the box opened with are the box's own. They
-        // go with the first edit, or the next digit would stand in a wrong
-        // group.
-        let edit = &mut column.edit;
-        if let Some(plain) = typed_number::without_box_commas(&column.before, &edit.text) {
-            let left = edit.text.get(..edit.focus).unwrap_or(&edit.text);
-            let caret = left.len() - left.matches(',').count();
-            edit.replace_text(plain);
-            edit.set_caret(caret);
-        }
-        column.before.clone_from(&edit.text);
+        number_edit::group_digits(&mut column.edit);
     }
     let Some(opened) = own(s, window) else {
         return;
@@ -258,6 +247,22 @@ fn typed(s: &mut App, window: WindowId, path: &str) {
         .map_or(Given::Invalid, Given::Value)
     };
     give(s, window, path, given);
+}
+
+fn settle_number(s: &mut App, window: WindowId, path: &str) {
+    let Some(column) = opened_mut(s, window)
+        .and_then(|opened| opened.columns.iter_mut().find(|column| column.path == path))
+    else {
+        return;
+    };
+    if let Given::Value(value) = &column.given {
+        let text = if column.percent {
+            rows::number_text(value)
+        } else {
+            rows::field_text(&column.value, value)
+        };
+        number_edit::settle(&mut column.edit, &text);
+    }
 }
 
 /// The region the rows stand in, which scrolls past three of them.
@@ -332,11 +337,13 @@ fn value_row(s: &InWindow, opened: &Opened, column: &Column) -> El {
                 .truncate(),
         )
         .children(column.note.as_ref().map(|note| {
-            say(note.clone(), TEXT, p.ink_3)
-                .a11y_hidden()
-                .min_w(0.)
-                .shrink()
-                .truncate()
+            crate::ui::refusal_text(note, false, |plain| {
+                say(plain, TEXT, p.ink_3)
+                    .a11y_hidden()
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+            })
         }))
         .child(el().grow(1.))
         .child(end)
@@ -409,7 +416,12 @@ fn number(s: &InWindow, column: &Column) -> El {
     let window = s.id();
     let p = &s.palette;
     let key = control_key(&column.path);
-    let (find, change) = (column.path.clone(), column.path.clone());
+    let (find, change, settle, submit) = (
+        column.path.clone(),
+        column.path.clone(),
+        column.path.clone(),
+        column.path.clone(),
+    );
     let invalid = column.given == Given::Invalid;
     let typed_words = !column.edit.text.is_empty();
     let input = text_input(&column.edit, BODY)
@@ -437,9 +449,15 @@ fn number(s: &InWindow, column: &Column) -> El {
             })
         })
         .on_input_change(move |s: &mut App, _| typed(s, window, &change))
+        .on_focus_change(move |s: &mut App, focused, _| {
+            if !focused {
+                settle_number(s, window, &settle);
+            }
+        })
         .on_input_key(move |s: &mut App, ev, tx| {
             if ev.key == Key::Enter && ev.mods == Mods::default() {
                 if !tx.key_repeat() {
+                    settle_number(s, window, &submit);
                     super::confirm(s, tx, window, None);
                 }
                 return true;

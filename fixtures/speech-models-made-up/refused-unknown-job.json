@@ -1,0 +1,14 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "invalid_request",
+      "details": {
+        "job_id": "job_00000000000000000000000000000001"
+      },
+      "message": "made up",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 1
+  }
+}

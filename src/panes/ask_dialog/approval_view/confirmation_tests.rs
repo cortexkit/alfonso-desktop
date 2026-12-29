@@ -12,7 +12,7 @@ use subc_client_rs::CallError;
 use tokio::sync::oneshot;
 
 use super::{CONFIRMED_HOME, install, record};
-use crate::screen_tests::{click, rect_of, top_of, window_of};
+use crate::screen_tests::{click, let_pass, rect_of, top_of, window_of};
 use crate::source::VaultHomeReply;
 use crate::state::App;
 
@@ -246,7 +246,7 @@ fn vault_access_backoff_holds_allow_across_reopening_and_releases_at_the_deadlin
     );
 
     clock.set(until_ms - 1);
-    rt.frame(60.);
+    let_pass(&mut rt, 60.);
     assert!(
         !focusable(&rt, FIRST),
         "Allow came back before the deadline from receipt"
@@ -256,7 +256,7 @@ fn vault_access_backoff_holds_allow_across_reopening_and_releases_at_the_deadlin
         "the notice must not count down"
     );
     clock.set(until_ms);
-    rt.frame(60.);
+    let_pass(&mut rt, 60.);
     assert!(
         focusable(&rt, FIRST),
         "the minute tick must turn Allow back on"

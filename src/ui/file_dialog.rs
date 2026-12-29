@@ -1,9 +1,9 @@
 use std::fmt::Display;
 
-pub(crate) use alfonso_core::panes::picker::Kind;
+pub use alfonso_core::panes::picker::Kind;
 use alfonso_core::panes::picker::unavailable;
 
-pub(crate) fn answer<T>(
+pub fn answer<T>(
     result: Result<Option<T>, impl Display>,
     kind: Kind,
     control: &str,

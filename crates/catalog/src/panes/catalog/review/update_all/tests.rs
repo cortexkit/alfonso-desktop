@@ -377,7 +377,7 @@ fn each_package_is_judged_as_its_own_review_judges_it() {
         ),
         (
             Said::Erases,
-            Some("Update is unavailable because a flow would erase saved data."),
+            Some("Update is unavailable because an automation would erase saved data."),
         ),
         (
             Said::Unsaid,

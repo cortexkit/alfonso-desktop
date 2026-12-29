@@ -10,8 +10,67 @@ use serde_json::Value;
 use super::*;
 use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 
-#[cfg(tests_in = "catalog")]
-mod marks;
+tests_in! { catalog: mod marks; }
+
+#[test]
+fn a_required_package_lists_its_parents_without_offering_removal() {
+    let mut rt = window_of((1400., 900.));
+    let name = "@cortexkit/persona-base";
+    rt.update(|s, _| {
+        scenes::story(s, rules::Chip::Personas, Some(Pick::Package(name.into())));
+        let row = s
+            .data
+            .cloud_catalog
+            .packages
+            .iter_mut()
+            .flatten()
+            .find(|p| p.name == "@cortexkit/persona-cto")
+            .unwrap();
+        row.name = name.into();
+        row.title = Some("Fonso base".into());
+        row.summary = "The shared instructions for Fonso personas.".into();
+        lifecycle_scenes::installed(s, |rows| {
+            rows.clear();
+            let mut parents = vec![];
+            for (slug, title) in [
+                ("assistant", "Assistant"),
+                ("chief", "Chief of Staff"),
+                ("cto", "Chief Technology Officer"),
+                ("ops", "Operations"),
+                ("swe-head", "Software Head"),
+            ] {
+                let id = format!("@cortexkit/persona-{slug}");
+                let mut row = installed_row(&id, "persona", false, None);
+                row["here"] = "active".into();
+                row["selected"] = true.into();
+                row["title"] = title.into();
+                rows.push(row);
+                parents.push(id);
+            }
+            let mut row = installed_row(name, "persona", false, None);
+            row["here"] = "active".into();
+            row["required_by"] = serde_json::json!(parents);
+            row["version"] = "1.3.5".into();
+            rows.push(row);
+        });
+        lifecycle_scenes::used_by(s, name, &[], "prefrontal");
+    });
+    settle(&mut rt, 6);
+    if let Some(path) = std::env::var_os("ALFONSO_REQUIRED_PICTURE") {
+        let mut renderer = crate::screen_tests::gpu::Pictures::sized(1400, 900);
+        renderer.capture(&mut rt);
+        rune::render::write_png(
+            std::path::Path::new(&path),
+            1400,
+            900,
+            &renderer.capture(&mut rt),
+        )
+        .unwrap();
+    }
+    assert!(top_of(&rt, "Software Head").is_some());
+    assert!(top_of(&rt, "Nothing uses it.").is_none());
+    assert!(rect_of(&rt, &manage::remove_key(package_pane(&rt))).is_none());
+}
 
 const BROWSE: &str = include_str!("../../../fixtures/catalog-browse-v1/browse.json");
 const DIRECTORY: &str = include_str!("../../../fixtures/connectors-directory-v1/replies.json");
@@ -884,7 +943,7 @@ fn a_marked_release_the_public_list_does_not_show_has_a_row_of_its_own() {
     assert!(last_public[1] < flow_y && flow_y < persona_y);
     assert_eq!(
         label_of(&rt, &flow).as_deref(),
-        Some("@example/flow-board-tidy. Flow \u{00b7} 1.0.0 \u{00b7} Needs approval")
+        Some("@example/flow-board-tidy. Automation \u{00b7} 1.0.0 \u{00b7} Needs approval")
     );
     assert_eq!(
         label_of(&rt, &persona).as_deref(),
@@ -1080,7 +1139,7 @@ fn rows_of_their_own_narrow_by_chip_and_search_and_take_the_arrows() {
     });
     let pane = list_pane(&rt);
     assert_eq!(pane_count(&rt).as_deref(), Some("9"));
-    press(&mut rt, &format!("catalog-{pane}-chip-Flows"));
+    press(&mut rt, &format!("catalog-{pane}-chip-Automations"));
     until(&mut rt, |rt| {
         rect_of(rt, &flow).is_some() && rect_of(rt, &persona).is_none()
     });
@@ -1439,6 +1498,16 @@ fn rows_of_their_own_count_and_stand_under_a_list_still_being_read() {
     assert!(matches!(&failed[0], Item::Offline));
     assert_eq!(rows(&failed), [local_pick(FLOW), local_pick(PERSONA)]);
     assert_eq!(count(&failed).as_deref(), Some("2"));
+}
+
+#[test]
+fn answered_rail_catalog_keeps_its_package_list_during_the_next_read() {
+    let mut s = App::new();
+    super::scenes::story(&mut s, Chip::All, None);
+    let before = items(&s, crate::state::FIRST);
+    assert!(before.iter().any(|item| matches!(item, Item::Row(_))));
+    s.data.cloud_catalog.list = Reading::Out;
+    assert!(before == items(&s, crate::state::FIRST));
 }
 
 /// The MCP servers tab waits for Service Connections, and says so once it

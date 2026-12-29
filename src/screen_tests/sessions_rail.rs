@@ -21,12 +21,12 @@ use serde_json::{Value, json};
 
 use super::{click, rect_of, settle};
 use crate::rail::sessions::{LIST, NOTICE, ROW, row_key, slot_key};
-use crate::source::quick_sessions::WindowChoice;
 use crate::source::quick_sessions::recorders::{Recorder, row};
 use crate::source::quick_sessions::tests::{A, B, Rig};
 use crate::state::App;
 
 mod activity;
+mod availability;
 mod chat;
 mod comparison;
 mod delete;
@@ -36,11 +36,11 @@ mod hands;
 mod header;
 mod isolation;
 mod pictures;
-mod preview;
 mod rows;
 mod scopes;
 mod selection;
 mod sort;
+mod stopped;
 
 /// The list switch's Sessions choice and its Fonsos choice.
 pub(super) const SESSIONS: &str = "rail-show-sessions";
@@ -66,23 +66,14 @@ pub(super) fn session(
     value
 }
 
-/// Lets window 1's list switch offer Sessions, as only a test can in an
-/// ordinary build.
-pub(super) fn offer(rig: &mut Rig) {
-    rig.rt
-        .update(|s, _| *s.windows.first_mut().quick_sessions = WindowChoice::offered());
-    settle(&mut rig.rt, 2);
-}
-
 /// Presses the list switch's choice keyed `key` in window 1.
 pub(super) fn press_switch(rig: &mut Rig, key: &str) {
     click_key(&mut rig.rt, key);
 }
 
-/// A window offering Sessions, showing them by a press on the switch.
+/// A window showing Sessions by a press on the switch.
 pub(super) fn showing(size: (f32, f32)) -> Rig {
     let mut rig = Rig::sized(size);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     assert!(rig.rt.state.windows.first().quick_sessions.sessions);
     rig

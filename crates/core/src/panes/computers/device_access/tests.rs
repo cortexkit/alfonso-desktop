@@ -30,6 +30,7 @@ fn blank_preview() -> Preview {
         also_on: vec![],
         also_off: vec![],
         refused: vec![],
+        asks: false,
     }
 }
 
@@ -396,6 +397,51 @@ fn device_access_provably_unsent_write_gets_a_new_id_and_read_failures_keep_the_
     editor.failed_read();
     assert_eq!(editor.reported(), Some(&access()));
     assert!(editor.read_problem().is_some());
+}
+
+#[test]
+fn device_access_a_save_nobody_confirmed_keeps_the_choices_and_says_why() {
+    let mut editor = editor();
+    edited(&mut editor);
+    let ticket = editor.preview_request().unwrap();
+    let mut preview = blank_preview();
+    assert!(!editor.preview_words("Mac").iter().any(|line| line == ASKS));
+    preview.asks = true;
+    editor.previewed(&ticket, Ok(preview));
+    assert_eq!(
+        editor.preview_words("Mac").last().map(String::as_str),
+        Some("This computer asks you to verify it\u{2019}s you when you save.")
+    );
+    let chosen = editor.shown();
+    let declined = send(&mut editor, "declined");
+    editor.finished(
+        &declined,
+        Err(Failure::NotConfirmed {
+            words: "You declined. No change was made.".into(),
+            setup_required: false,
+        }),
+    );
+    assert_eq!(editor.shown(), chosen, "the choices stay");
+    assert_eq!(
+        editor.problem("Mac").as_deref(),
+        Some("You declined. No change was made.")
+    );
+    assert_eq!(editor.cannot_ask(), None);
+    let again = send(&mut editor, "again");
+    assert_eq!(again.request_id, "again", "another try is another request");
+
+    editor.finished(
+        &again,
+        Err(Failure::NotConfirmed {
+            words: "This computer can't ask.".into(),
+            setup_required: true,
+        }),
+    );
+    assert_eq!(editor.cannot_ask(), Some("This computer can't ask."));
+    assert!(editor.drop_cannot_ask());
+    assert!(!editor.drop_cannot_ask());
+    assert_eq!(editor.problem("Mac"), None);
+    assert_eq!(editor.shown(), chosen);
 }
 
 #[test]

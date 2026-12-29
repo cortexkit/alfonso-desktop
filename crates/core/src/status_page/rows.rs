@@ -10,6 +10,9 @@ use super::anatomy::{ANATOMY, Anatomy, Group, anatomy};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthWord {
     Healthy,
+    /// It was healthy as the app last heard of it, but there is no link to
+    /// CortexKit now, so nobody knows whether it still runs.
+    LastSeenRunning,
     Degraded,
     Failing,
     Checking,
@@ -22,6 +25,7 @@ impl HealthWord {
     pub fn label(self) -> &'static str {
         match self {
             Self::Healthy => "Healthy",
+            Self::LastSeenRunning => "Last seen running",
             Self::Degraded => "Degraded",
             Self::Failing => "Failing",
             Self::Checking => "Checking",
@@ -103,6 +107,14 @@ pub struct StatusPage<'a> {
 }
 
 impl<'a> StatusPage<'a> {
+    /// The page with each module's reason as `word` says it.
+    pub fn worded(mut self, word: impl Fn(&str) -> String) -> Self {
+        for line in &mut self.attention {
+            line.reason = word(&line.reason);
+        }
+        self
+    }
+
     pub fn new(health: &'a Health, names: &'a ModuleNames) -> Self {
         let roster = health.held_roster();
         let entries = health.held_entries();
@@ -120,6 +132,10 @@ impl<'a> StatusPage<'a> {
         for entry in entries.into_iter().flatten() {
             modules.entry(entry.module_id.as_str()).or_default().1 = Some(entry);
         }
+        let seen = |word| match word {
+            HealthWord::Healthy if health.link_dropped() => HealthWord::LastSeenRunning,
+            word => word,
+        };
         let mut rows: Vec<_> = modules
             .into_iter()
             .map(|(module_id, (roster, report))| Row {
@@ -128,12 +144,12 @@ impl<'a> StatusPage<'a> {
                     .display_name(module_id)
                     .or_else(|| names.own_name(module_id))
                     .unwrap_or_else(|| crate::module_names::label(module_id)),
-                word: HealthWord::from_reports(
+                word: seen(HealthWord::from_reports(
                     roster,
                     report,
                     health.restarted(),
                     health.coming_back(module_id),
-                ),
+                )),
                 anatomy: anatomy(module_id),
                 roster,
                 report,
@@ -404,6 +420,41 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// What the app read before the link went says nothing about now.
+    #[test]
+    fn no_module_counts_as_healthy_while_the_link_is_down() {
+        let mut health = Health::default();
+        health.set_roster(Ok(vec![
+            roster("prefrontal", "running", true),
+            roster("motor", "running", false),
+        ]));
+        health.set_entries(Ok(vec![
+            report("prefrontal", "ok", None, None),
+            report("broca", "degraded", None, None),
+        ]));
+        let names = ModuleNames::default();
+        let words = |health: &Health| {
+            let page = StatusPage::new(health, &names);
+            let mut words: Vec<_> = (page.rows().unwrap().iter())
+                .map(|row| (row.module_id.to_owned(), row.word.label(), row.may_run()))
+                .collect();
+            words.sort();
+            words
+        };
+        let seen = |first| {
+            [
+                ("broca".to_owned(), "Degraded", true),
+                ("motor".to_owned(), "Turned off", true),
+                ("prefrontal".to_owned(), first, true),
+            ]
+        };
+        assert_eq!(words(&health), seen("Healthy"));
+        health.connection_changed(ConnectionState::Dropped);
+        assert_eq!(words(&health), seen("Last seen running"));
+        health.connection_changed(ConnectionState::Restored { epoch: 2 });
+        assert_eq!(words(&health), seen("Healthy"));
     }
 
     #[test]

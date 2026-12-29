@@ -56,6 +56,7 @@ impl Service {
         let bytes = |value: Value| Ok(serde_json::to_vec(&value).unwrap());
         match op {
             Op::CatalogInstalled => bytes(installed(&self.packages)),
+            Op::CatalogReviewCompare => Ok(unchanged_files()),
             Op::CatalogReviewPrepare => {
                 Ok(answer(&self.packages, &format!("review-{count}"), body))
             }
@@ -163,6 +164,113 @@ fn names(change: &Value) -> Vec<&str> {
             .map(|one| one["name"].as_str().unwrap())
             .collect(),
         one => vec![one["name"].as_str().unwrap()],
+    }
+}
+
+/// No registry or installation: only replay the exact recorded review. The
+/// elapsed time includes the click, reads from memory, layout and redraw, not
+/// the Catalog's time to prepare a new review on a person's computer.
+#[test]
+fn recorded_package_review_opening() {
+    use crate::panes::catalog::review;
+    for (count, file, case) in [
+        (
+            1,
+            "plugin-update-keeps-access",
+            "phone-plugin-update-keeps-access-prepare",
+        ),
+        (4, "multi-update-direct", "prepare"),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("fixtures/catalog-review-v2/{file}.json"));
+        let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let row = rows.iter().find(|r| r["case"] == case).unwrap();
+        let request: Value = serde_json::from_str(row["request_bytes"].as_str().unwrap()).unwrap();
+        let reply = row["reply_bytes"].as_str().unwrap().as_bytes().to_vec();
+        let result: Value = serde_json::from_slice(&reply).unwrap();
+        let mut inventory = Vec::new();
+        let mut updates = Vec::new();
+        for package in result["result"]["packages"].as_array().unwrap() {
+            let name = package["name"].as_str().unwrap();
+            inventory.push(json!({"kind":package["kind"],"name":name,
+                "version":package["from_version"],"selected":true,"pinned":true,
+                "here":"active","publisher":package["publisher"],
+                "used_by":{"agents":[],"projects":[],"computer":[]},
+                "update":{"version":package["version"]}}));
+            updates.push(PackageUpdate {
+                name: name.into(),
+                package: name.into(),
+                from: package["from_version"].as_str().unwrap().into(),
+                to: package["version"].as_str().unwrap().into(),
+            });
+        }
+        assert_eq!(updates.len(), count);
+        let body = serde_json::to_vec(&json!({"result":{"packages":inventory,
+            "updates":{"checked_at_ms":700,"complete":true}}}))
+        .unwrap();
+        let offers = Projection::from_read(
+            update_check::installed_reply(&body).unwrap(),
+            DiscoveryStamp {
+                generation: 1,
+                target: "local:1".into(),
+                accepted_read: 1,
+            },
+            Freshness::Current,
+        );
+        let mut rt = window_of((1280., 800.));
+        give(
+            &mut rt,
+            Updates {
+                checked_at: None,
+                computer: Section::Known(Computer::default()),
+                catalog: Section::Known(updates),
+            },
+        );
+        rt.update(shell_open);
+        wait_for(&mut rt, |rt| has(rt, facts::THIS_COMPUTER));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        rt.update(move |s, _| {
+            *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+            let held = &mut *s.data.cloud_catalog;
+            held.installed = Some(kinds::Answer::Read(kinds::installed_reply(&body).unwrap()));
+            held.fetch = Some(Arc::new(|_| Err("offline".into())));
+            held.calls = Some(Arc::new(move |call| match call.op() {
+                Op::CatalogInstalled => Ok(body.clone()),
+                Op::CatalogReviewCompare if count == 1 => Ok(unchanged_files()),
+                Op::CatalogReviewPrepare => {
+                    log.lock().unwrap().push(call.params().clone());
+                    Ok(reply.clone())
+                }
+                op => panic!("unexpected call {op:?}"),
+            }));
+            stand_in_offers(s, |slot| *slot = Some(offers));
+        });
+        settle(&mut rt, 3);
+        let all = all_key(pane_id(&rt.state));
+        assert_eq!(rect_of(&rt, &all).is_some(), count > 1);
+        let (key, ready) = if count == 1 {
+            (button(&rt, Part::Catalog, 0), review::INSTALL)
+        } else {
+            (all, UPDATE)
+        };
+        let before = Instant::now();
+        hit(&mut rt, &key);
+        let opened = before.elapsed();
+        if count == 1 {
+            assert!(review::opened(&rt.state, rt.state.windows.first_id()).is_some());
+        } else {
+            assert!(dialog(&rt).is_some());
+        }
+        wait_for(&mut rt, |rt| enabled(rt, ready));
+        let elapsed = before.elapsed();
+        assert_eq!(*calls.lock().unwrap(), [request["params"].clone()]);
+        if count > 1 {
+            assert!(has(&rt, "Update 4 packages?"));
+        }
+        println!(
+            "REPLAY packages={count} reviews=1 opened={opened:?} actionable={elapsed:?} installs=0"
+        );
     }
 }
 
@@ -348,6 +456,44 @@ fn a_tick_reviews_the_new_set_before_it_can_be_approved() {
     );
 }
 
+#[test]
+fn update_all_setup_offer_keeps_the_ticked_package_without_resending() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    const OFFER: &str = "catalog-update-all-setup-operator-prompt";
+    const PLUGIN: &str = "@cortexkit/plugin-issue-tracker";
+    for reason in ["setup_required", "timeout"] {
+        let service = Service::new(mixed());
+        *service.apply.lock().unwrap() = Some(CallError::Module(
+            serde_json::from_value(json!({
+                "code": "operator_presence_unavailable", "message": "Verification unavailable",
+                "detail": {"reason": reason}
+            }))
+            .unwrap(),
+        ));
+        let mut rt = reviewed((1280., 800.), &service);
+        rt.update(|s, _| setup::service_setup_required(s));
+        bring(&mut rt, tick_key(PLUGIN));
+        hit(&mut rt, &tick_key(PLUGIN));
+        wait_for(&mut rt, |rt| has(rt, "Update 6") && enabled(rt, UPDATE));
+        hit(&mut rt, UPDATE);
+        wait_for(&mut rt, |_| service.applies() == 1);
+        if reason == "timeout" {
+            wait_for(&mut rt, |rt| has(rt, rules::TIMED_OUT));
+            assert!(rect_of(&rt, OFFER).is_none());
+        } else {
+            wait_for(&mut rt, |rt| rect_of(rt, OFFER).is_some());
+            setup::visit_sheet(&mut rt, OFFER);
+            rt.update(|s, _| setup::service_ready(s));
+            wait_for(&mut rt, |rt| {
+                rect_of(rt, OFFER).is_none() && has(rt, "Update 6") && enabled(rt, UPDATE)
+            });
+            let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
+            assert!(names(&last).contains(&PLUGIN));
+        }
+        assert_eq!(service.applies(), 1);
+    }
+}
+
 /// Review update… beside a package left out closes the dialog and opens
 /// that package's own review.
 #[test]
@@ -363,8 +509,21 @@ fn a_package_left_out_opens_its_own_review() {
             Some(Dialog::CatalogReview(_))
         )
     });
+    wait_for(&mut rt, |rt| {
+        has(
+            rt,
+            "No release notes are available. See Details to compare files.",
+        )
+    });
+    assert!(service.sent(Op::CatalogReviewCompare).is_empty());
+    hit(&mut rt, "catalog-update-details");
+    hit(&mut rt, "catalog-review-compare");
+    wait_for(&mut rt, |rt| has(rt, "The Catalog listed no file changes."));
     let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
     assert_eq!(names(&last), [FLOW]);
+    let comparisons = service.sent(Op::CatalogReviewCompare);
+    assert_eq!(comparisons.len(), 1);
+    assert_eq!(comparisons[0]["package"], FLOW);
     assert_eq!(service.applies(), 0);
 }
 

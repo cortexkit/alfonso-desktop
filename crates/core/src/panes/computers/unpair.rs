@@ -6,7 +6,7 @@
 use crate::gate::Operation;
 use crate::wire::computers::Computers;
 
-use super::{details, device_kind, device_name, introductions, listed_devices};
+use super::{details, device_kind, device_name, hub, introductions, listed_devices};
 
 pub const CANCEL: &str = "Cancel";
 /// The words on Unpair at rest, and on the button that tries a phone's or an
@@ -22,6 +22,7 @@ pub struct Added {
     pub name: String,
     /// The kind of device it is, and its system where that is known.
     pub kind: String,
+    pub short_id: Option<String>,
 }
 
 /// What `computer` added here that is still paired. `own` is this app's own
@@ -40,10 +41,14 @@ pub fn added(held: &Computers, computer: &str, own: Option<&str>) -> Vec<Added> 
                 && device.trust.as_deref() == Some("verified")
                 && own != Some(device.fingerprint.as_str())
         })
-        .map(|device| Added {
-            fingerprint: device.fingerprint.clone(),
-            name: device_name(device),
-            kind: device_kind(device),
+        .map(|device| {
+            let name = device_name(device.name.as_deref(), &device.fingerprint, &device.class);
+            Added {
+                fingerprint: device.fingerprint.clone(),
+                name: name.title,
+                kind: device_kind(device),
+                short_id: name.short_id,
+            }
         })
         .collect();
     if introductions::enabled(held) {
@@ -66,6 +71,7 @@ pub fn added(held: &Computers, computer: &str, own: Option<&str>) -> Vec<Added> 
                 fingerprint: device.fingerprint.clone(),
                 name: super::called(held, &device.fingerprint).to_owned(),
                 kind: "a computer".into(),
+                short_id: None,
             })
             .collect();
         if !computers.is_empty() {
@@ -83,6 +89,19 @@ pub fn added(held: &Computers, computer: &str, own: Option<&str>) -> Vec<Added> 
     rows
 }
 
+/// What unpairing `computer` costs when it is the person's main computer: said
+/// in the question, and in the row of one that is unpaired by two presses,
+/// once the first has readied it.
+pub fn main_computer(held: &Computers, computer: &str) -> Option<String> {
+    hub::is_main(held, computer).then(|| {
+        format!(
+            "{} is your main computer. Until you pair again, this computer shares no rooms, \
+             Fonso moves or memories with the others.",
+            super::called(held, computer)
+        )
+    })
+}
+
 /// The question as it is drawn: the computer, what it added here, and what
 /// is ticked. A press on its Unpair sends exactly what this names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,18 +109,69 @@ pub struct Question {
     /// The computer's fingerprint.
     pub computer: String,
     name: String,
+    /// [`main_computer`], where it applies.
+    pub main: Option<String>,
     /// What the computer added here, each with whether it is ticked.
     pub rows: Vec<(Added, bool)>,
+    pub sign_ins: Option<String>,
 }
 
-/// The question about `computer`, while it is paired and something it added
-/// here still is. `ticked` names the ticked devices by fingerprint; one that
-/// isn't listed now counts for nothing.
+/// A kept account is affected only when this computer's Service Connections
+/// uses its vault row. Keys can be copied, so their home isn't a reason to
+/// say they'll stop working here.
+pub fn sign_ins_at(
+    fingerprint: &str,
+    computer: &str,
+    rows: &[crate::wire::connectors::Connector],
+    overview: &crate::wire::connections::Overview,
+) -> Option<String> {
+    use crate::wire::{
+        connections::Health,
+        connectors::{Kind, State},
+    };
+
+    let home = format!("fed-computer:{fingerprint}");
+    let used: std::collections::BTreeSet<_> = overview
+        .connections
+        .iter()
+        .filter(|row| matches!(row.state, Health::Active | Health::Degraded))
+        .filter_map(|row| row.credential.as_deref())
+        .collect();
+    let names: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter(|row| {
+            row.kind == Kind::Account
+                && row.status.state == State::Ok
+                && row.home_computer.as_deref() == Some(home.as_str())
+                && used.contains(row.id.as_str())
+        })
+        .map(crate::sign_ins::row_name)
+        .filter(|name| !name.trim().is_empty())
+        .collect();
+    let count = names.len();
+    let mut shown: Vec<String> = names.into_iter().take(3).map(str::to_owned).collect();
+    let (are, they) = match count {
+        0 => return None,
+        1 => ("is", "It stops"),
+        _ => ("are", "They stop"),
+    };
+    if count > 3 {
+        shown.push(format!("{} more", count - 3));
+    }
+    let names = crate::phrases::and_list(&shown);
+    Some(format!(
+        "{names} {are} signed in on {computer}. {they} working here until you sign in again."
+    ))
+}
+
+/// The question about a paired computer, when a device it added is still
+/// paired or a sign-in used here depends on it. Ticks name devices, not rows.
 pub fn question(
     held: &Computers,
     computer: &str,
     own: Option<&str>,
     ticked: &[String],
+    sign_ins: Option<String>,
 ) -> Option<Question> {
     let list = held.read.as_ref()?.as_ref().ok()?;
     list.devices
@@ -114,10 +184,12 @@ pub fn question(
             (device, ticked)
         })
         .collect();
-    (!rows.is_empty()).then(|| Question {
+    (!rows.is_empty() || sign_ins.is_some()).then(|| Question {
         computer: computer.to_owned(),
         name: super::called(held, computer).to_owned(),
+        main: main_computer(held, computer),
         rows,
+        sign_ins,
     })
 }
 
@@ -129,6 +201,7 @@ impl Question {
     /// What the question says under its heading.
     pub fn words(&self) -> String {
         let (added, stays) = match self.rows.len() {
+            0 => return String::new(),
             1 => ("It added this here.", "It stays paired unless you tick it."),
             _ => (
                 "It added these here.",
@@ -276,7 +349,7 @@ mod tests {
             shown,
             [
                 ("Casey's phone", "Phone · iOS"),
-                ("Unnamed phone", "Phone · iOS"),
+                ("A phone", "Phone · iOS"),
                 ("Alfonso on Laptop", "Desktop app · iOS"),
             ]
         );
@@ -285,11 +358,62 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_that_added_nothing_can_still_keep_sign_ins_this_computer_uses() {
+        use crate::wire::connections::Overview;
+        let names = [
+            "Calendar",
+            "Linear",
+            "Notion",
+            "Slack",
+            "Zoom",
+            "Unused",
+            "Copied key",
+            "Elsewhere",
+        ];
+        let rows: Vec<_> = names.into_iter().map(|name| serde_json::from_value(json!({
+            "id": name, "incarnation": "1", "name": name,
+            "kind": if name == "Copied key" { "api_key" } else { "account" },
+            "status": {"state": "ok"}, "setup": [], "permissions": [],
+            "home_computer": if name == "Elsewhere" { "fed-computer:laptop" } else { "fed-computer:office" },
+        })).unwrap()).collect();
+        let overview = Overview {
+            digest: "sample".into(),
+            connections_complete: true,
+            not_added: vec![],
+            bots: vec![],
+            search: vec![],
+            connections: names
+                .into_iter()
+                .filter(|name| *name != "Unused")
+                .map(|name| {
+                    serde_json::from_value(json!({
+                        "connection_id": name, "credential": name, "state": "active",
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        };
+        let note = sign_ins_at("office", "Office", &rows, &overview);
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Calendar, Linear, Notion and 2 more are signed in on Office. They stop working here until you sign in again."
+            )
+        );
+        assert_eq!(sign_ins_at("studio", "Studio", &rows, &overview), None);
+        let state = held();
+        let question = question(&state, "office", Some(OWN), &[], note).unwrap();
+        assert!(question.rows.is_empty());
+        assert!(question.sign_ins.is_some());
+        assert_eq!(question.operation().target, "office");
+    }
+
+    #[test]
     fn the_question_counts_and_authorizes_exactly_what_is_ticked() {
         let held = held();
         let ask = |ticked: &[&str]| {
             let ticked: Vec<_> = ticked.iter().map(|id| id.to_string()).collect();
-            question(&held, "laptop", Some(OWN), &ticked).unwrap()
+            question(&held, "laptop", Some(OWN), &ticked, None).unwrap()
         };
         for (ticked, words, target) in [
             (&[][..], "Unpair", "laptop"),
@@ -311,9 +435,36 @@ mod tests {
             assert_eq!(operation.target, target);
         }
         assert!(ask(&[]).words().contains("They stay paired"));
-        assert!(question(&held, "office", Some(OWN), &[]).is_none());
-        assert!(question(&held, "studio", Some(OWN), &[]).is_none());
+        assert!(question(&held, "office", Some(OWN), &[], None).is_none());
+        assert!(question(&held, "studio", Some(OWN), &[], None).is_none());
         assert_eq!(device_operation("phone").target, "phone");
+    }
+
+    #[test]
+    fn unpairing_the_main_computer_says_what_that_costs() {
+        let mut held = held();
+        let ask = |held: &Computers| question(held, "laptop", Some(OWN), &[], None).unwrap();
+        assert_eq!(
+            ask(&held).main,
+            None,
+            "an older service names no main computer"
+        );
+        held.inventory.as_mut().unwrap().hub = Some("office".into());
+        assert_eq!(ask(&held).main, None);
+        let before = ask(&held);
+        held.inventory.as_mut().unwrap().hub = Some("laptop".into());
+        assert_eq!(
+            ask(&held).main.as_deref(),
+            Some(
+                "Laptop is your main computer. Until you pair again, this computer shares no \
+                 rooms, Fonso moves or memories with the others."
+            )
+        );
+        assert_ne!(
+            ask(&held),
+            before,
+            "a press on the question without the sentence sends nothing"
+        );
     }
 
     #[test]
@@ -327,7 +478,7 @@ mod tests {
             .unwrap();
         let added = &mut laptop.remote_pairing.as_mut().unwrap().confirmed_devices;
         added.retain(|id| id == "phone");
-        let ask = |ticked: &[String]| question(&held, "laptop", Some(OWN), ticked).unwrap();
+        let ask = |ticked: &[String]| question(&held, "laptop", Some(OWN), ticked, None).unwrap();
         let resting = ask(&[]);
         assert_eq!(
             resting.words(),

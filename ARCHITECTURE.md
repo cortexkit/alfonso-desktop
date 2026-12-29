@@ -23,11 +23,13 @@ This document holds only what is true for the whole app. `STRUCTURE.md` is the d
 
 Rules are plain Rust that is tested without a window; the app holds the sources and the views. Each crate uses only those before it:
 
-1. `alfonso-chat`: the rules of a chat. No connection, no waiting, no files.
+1. `alfonso-chat` from [Alfonso Rules](https://github.com/cortexkit/alfonso-rules): the rules of a chat. No connection, no waiting, no files.
 2. `alfonso-wire`: the daemon connection, what every reply means, and when to read again. It knows no pages.
 3. `alfonso-analytics`, `alfonso-settings`, `alfonso-catalog`: the page rules of those areas.
 4. `alfonso-core`: what every other page shows: its form for a size, rows, words and keys. No UI.
-5. The app in `src/`: sources, state, and views drawn with Rune.
+5. The app in `src/`: sources, state, and views drawn with Rune. It is a library.
+6. The areas in `crates/ui-*`: large parts of the window, each a crate of its own (Backup & Restore is the first). They know the library and not each other, and it doesn't name them.
+7. `crates/program`: the program. It starts the library with the table of its areas (`src/area.rs`), and has the tests that need all of them.
 
 Programs beside the app do what must not run inside it: reading PDFs, showing a Fonso's HTML page, connecting to the Linux desktop's bus, and opening the app through the daemon on Windows and Linux.
 
@@ -37,7 +39,7 @@ The app has one connection, over `subc-client-rs`, and finds the daemon only thr
 
 ## From a reply to the screen
 
-1. **A source reads or watches.** Fleet-wide feeds always run. Reads about one Fonso or one place run only for what a window shows, and again when a watch says that it changed.
+1. **A source reads or watches.** Fleet-wide feeds always run. Other reads follow what a window shows, except that some places read once in advance. A watch can prompt another read.
 2. **The rules say what the reply means.** Lists are read row by row, so one unreadable row is left out and logged while the rest show. A failed read keeps the last good value. A member that wasn't sent is not a member that is empty.
 3. **The window takes the answers** at the start of its next frame. A value is written only when it differs from the one held.
 4. **Only what changed is built again.** The rail, the bars and each pane are kept between frames; a long list builds only the rows in or near sight.

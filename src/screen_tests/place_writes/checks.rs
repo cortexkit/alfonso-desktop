@@ -19,7 +19,7 @@ use crate::state::{App, FIRST, WindowId};
 use crate::views::Component;
 
 /// What the check says for Uninstall on the pinned flow, “Synthetic flow”.
-pub(super) const SUMMARY: &str = "Uninstall the flow Synthetic flow";
+pub(super) const SUMMARY: &str = "Uninstall the automation Synthetic flow";
 pub(super) const UNAVAILABLE: &str =
     "This computer can\u{2019}t confirm the action right now. Nothing was sent.";
 pub(super) const CANCELLED: &str = "Action cancelled.";
@@ -688,7 +688,7 @@ fn a_button_drawn_for_an_older_copy_of_the_flow_asks_and_sends_nothing() {
         if assistive_press {
             assistive(&mut rt);
             let summary = if case == "a new title" {
-                "Uninstall the flow Renamed flow"
+                "Uninstall the automation Renamed flow"
             } else {
                 SUMMARY
             };

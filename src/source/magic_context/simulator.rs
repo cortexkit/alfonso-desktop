@@ -21,7 +21,7 @@ use alfonso_core::{
             self as rules, Answer, HasNow, Line, Query, Ranking, Section, Seen, Typed, Who,
         },
     },
-    model::{Agent, number},
+    model::Agent,
     panes::notes::Home,
     wire::{
         Op,
@@ -34,7 +34,6 @@ use alfonso_core::{
         },
     },
 };
-use rune::TextEdit;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
@@ -567,11 +566,11 @@ fn follow_field(s: &mut App) {
             }
             continue;
         }
-        let words = limit.map(|value| number(value as f64)).unwrap_or_default();
+        let words = limit.map(|value| value.to_string()).unwrap_or_default();
         if sim.field.text != words
             && let Some(state) = s.windows.live_mut(window)
         {
-            state.magic.simulator.field = TextEdit::new(words);
+            state.magic.simulator.field = crate::ui::number_edit::from_app(&words);
         }
     }
 }
@@ -664,9 +663,9 @@ pub(super) fn forget_unseen(s: &mut App) {
         kept.extend(view.simulator.landed.clone());
     }
     apply_place(&mut s.data.magic_context, |held: &mut Place| {
-        let mut changed = held.simulator.keep(|query| kept.contains(query));
+        let mut changed = held.simulator.keep(&kept);
         for there in held.there.values_mut() {
-            changed |= there.simulator.keep(|query| kept.contains(query));
+            changed |= there.simulator.keep(&kept);
         }
         changed
     });

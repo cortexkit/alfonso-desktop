@@ -98,15 +98,44 @@ pub fn reason(stopped: &Stopped) -> Option<String> {
     match stopped.code.as_str() {
         "already_imported" => Some("another Fonso already continues this chat".into()),
         "unresolved_workspace" => Some("its project's workspace couldn't be found".into()),
+        // The chat was put into another folder than the one it was made in,
+        // and its program doesn't start it there.
+        "session_moving" => Some("the program it runs in still looks for its old folder".into()),
         _ => None,
     }
 }
 
-/// Under a failed row whose reason nobody worded for a person.
-pub const NO_REASON: &str = concat!(
-    crate::module_name!(PREFRONTAL),
-    " gave no reason. Its log has more."
-);
+/// A stop can have a code and a message without a reason this app can show.
+pub const NO_REASON: &str =
+    "Alfonso couldn't explain why the import stopped. See the Alfonso log for details.";
+
+/// Under a row whose persona is from a publisher this computer doesn't trust.
+pub const UNTRUSTED_PERSONA: &str = "This computer doesn’t trust the publisher of its persona yet. You can decide that in the Catalog.";
+/// In place of a sentence that names the persona by its package.
+pub const PERSONA_NOT_INSTALLED: &str = "Its persona couldn’t be installed.";
+
+/// Whether the row stopped because its persona's publisher isn't trusted.
+fn untrusted_persona(stop: &Stopped) -> bool {
+    let reason = stop
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.reason.as_deref());
+    stop.code == PERSONA_INSTALL_FAILED
+        && matches!(
+            reason,
+            Some("publisher_trust_required" | "publisher_not_trusted")
+        )
+}
+
+/// Whether `message` names a package, as in "@example/persona-writer". A
+/// person knows the persona by its title, never by that name.
+fn names_a_package(message: &str) -> bool {
+    message.split_whitespace().any(|word| {
+        word.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '@')
+            .strip_prefix('@')
+            .is_some_and(|name| name.contains('/'))
+    })
+}
 
 /// Whether `message` names a code in brackets, as in "This chat's import
 /// stopped (not_found).". Prefrontal writes such a sentence when it has no
@@ -133,12 +162,31 @@ fn stopped_over_attachment(row: &Row) -> bool {
 }
 
 /// The second line of a failed row: Prefrontal's own sentence for a stop this
-/// app has no words for. None for every other row.
+/// app has no words for, but never one with a package's name in it. None for
+/// every other row.
 fn why(row: &Row) -> Option<String> {
     let stop = row
         .stopped
         .as_ref()
         .filter(|_| row.state == RowState::Failed)?;
+    // The import creates the agent before copying the chat's summaries.
+    // Agent Coordination can offer another try after an upgrade even if
+    // the version that stopped the import marked this row as final.
+    if row.kind == RowKind::Chat && row.failed() == Some("history") && stop.code == "list_mismatch"
+    {
+        let mut why =
+            "The summaries don't match the messages in this chat. The original chat is unchanged."
+                .to_owned();
+        if row.agent_id.as_deref().is_some_and(|id| !id.is_empty()) {
+            why.push_str(" The Fonso stays.");
+        }
+        why.push_str(if offers_again(row) {
+            " Try again continues from this step."
+        } else {
+            " This version of Agent Coordination can't resume the import."
+        });
+        return Some(why);
+    }
     let worded = matches!(
         stop.code.as_str(),
         NAME_CONFLICT | INVALID_NAME | INVALID_TAG | SUPERVISOR_GONE
@@ -148,9 +196,14 @@ fn why(row: &Row) -> Option<String> {
     if worded {
         return None;
     }
+    if untrusted_persona(stop) {
+        return Some(UNTRUSTED_PERSONA.into());
+    }
     let message = stop.message.as_deref().map_or("", str::trim);
     Some(if message.is_empty() || names_a_code(message, &stop.code) {
         NO_REASON.into()
+    } else if stop.code == PERSONA_INSTALL_FAILED && names_a_package(message) {
+        PERSONA_NOT_INSTALLED.into()
     } else {
         message.to_owned()
     })
@@ -760,6 +813,10 @@ pub fn retry(
     let request = crate::wire::import_run::retry(import, &row.row_id, name, tag);
     Some((request.operation(), request))
 }
+
+/// What a row says while a read finds out what became of its Try again, whose
+/// answer got lost.
+pub const CHECKING: &str = "Checking whether it goes on\u{2026}";
 
 /// What a refused Try again says in its row. The server's message is not
 /// written for the sheet, so choose the sentence by code.

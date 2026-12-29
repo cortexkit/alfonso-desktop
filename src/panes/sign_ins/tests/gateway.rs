@@ -40,7 +40,9 @@ fn record(effect: Effect) {
             route.writes.push((id, kind, body));
         }
         Effect::WatchInventory(_) | Effect::WatchSession(_) => {}
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 
@@ -150,12 +152,10 @@ fn open_gateway(rt: &mut Runtime<App>) {
     });
 }
 
-/// Fills the gateway's form as the sampled gateway row reads back: LiteLLM,
-/// its address, OpenAI's models, the name acme, a key and one fixed header.
-fn fill_gateway(rt: &mut Runtime<App>, address: &str) {
-    type_at(rt, create::ADDRESS, address);
-    // The Models list opens on its choice; the keyboard moves down it to
-    // OpenAI, the eleventh of the vault's vendors, and Return takes it.
+/// Picks OpenAI, the eleventh of the vault's vendors, in the Models list:
+/// the list opens on its choice, the keyboard moves down it, and Return
+/// takes it.
+fn pick_openai(rt: &mut Runtime<App>) {
     press(rt, create::MODELS);
     let first = format!("{}-0", create::MODELS);
     wait(rt, "the Models list opened", |rt| {
@@ -172,6 +172,13 @@ fn fill_gateway(rt: &mut Runtime<App>, address: &str) {
     wait(rt, "the Models list closed", |rt| {
         rect_of(rt, &openai).is_none()
     });
+}
+
+/// Fills the gateway's form as the sampled gateway row reads back: LiteLLM,
+/// its address, OpenAI's models, the name acme, a key and one fixed header.
+fn fill_gateway(rt: &mut Runtime<App>, address: &str) {
+    type_at(rt, create::ADDRESS, address);
+    pick_openai(rt);
     type_at(rt, create::NAME, "acme");
     type_at(rt, create::KEY, "sk-test-key");
     if rect_of(rt, &create::header_key(0)).is_none() {
@@ -291,11 +298,184 @@ fn one_press_on_add_the_gateway_sends_the_sampled_request_once() {
     assert_eq!(writes().len(), 1);
 }
 
+/// A click on a question's notification puts the question over the form, and
+/// everything typed is there again once it closes, the key too.
+#[test]
+fn a_question_over_the_gateways_form_leaves_all_its_fields() {
+    let mut rt = window();
+    open_gateway(&mut rt);
+    fill_gateway(&mut rt, "https://gateway.example.com/v1");
+    let at = focused(&rt).expect("the form has the keyboard");
+    let asks = rt.state.model.asks.iter();
+    let mut asks = asks.filter(|ask| ask.hire.is_none());
+    let question = asks.next().expect("the sample has a question").id.clone();
+    crate::screen_tests::click_notification(&mut rt, &question);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(crate::dialog::Dialog::Ask(opened)) if opened.id == question
+    ));
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 3);
+    assert_eq!(focused(&rt), Some(at));
+    assert!(matches!(
+        &rt.state.panes.sign_ins.create,
+        Some(create::Form::Gateway(form)) if form.key.text == "sk-test-key"
+            && form.name.text == "acme"
+            && form.address.text == "https://gateway.example.com/v1"
+            && form.headers[0].text == "x-acme-tenant: tenant-1"
+    ));
+    settle_clicks(&mut rt);
+    press(&mut rt, create::ADD);
+    let sent = writes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2, the_sampled_gateway());
+}
+
+/// The vendors Model Catalog was asked about, in the order asked.
+fn asked_vendors() -> Vec<String> {
+    ROUTE.with_borrow(|route| {
+        let reads = route.reads.iter();
+        reads
+            .filter_map(|read| match &read.kind {
+                ReadKind::GatewayModels(vendor) => Some(vendor.clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// Model Catalog refuses the last read about `vendor` with `no_coverage`: no
+/// model of it can be used through a gateway.
+fn refuse_models(rt: &mut Runtime<App>, vendor: &str) {
+    let read = ROUTE.with_borrow(|route| {
+        let mut reads = route.reads.iter().rev();
+        reads
+            .find(|read| read.kind == ReadKind::GatewayModels(vendor.into()))
+            .expect("the vendor was asked about")
+            .clone()
+    });
+    let refusal = CallError::Module(subc_protocol::ErrorBody::new("no_coverage", "no plane"));
+    rt.update(move |s, tx| {
+        route::apply(s, Arrival::Read(read, Err(refusal)), tx);
+    });
+    settle(rt, 2);
+}
+
+/// The words of the hint under the Models choice, while it shows.
+fn hint(rt: &Runtime<App>) -> Option<String> {
+    element(rt, create::NO_MODELS)?.text
+}
+
+/// Whether the person can see the form's last line, which says that the
+/// vendor's models can be picked. It keeps its room while they can't.
+fn says_models_can_be_picked(rt: &Runtime<App>) -> bool {
+    rt.elements()
+        .iter()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("You can pick"))
+        })
+        .expect("the line has its room")
+        .opacity
+        > 0.
+}
+
+/// Before the key is typed, the form says that no model of the chosen vendor
+/// can use it. Nothing in the form moves for that, and saving stays possible.
+#[test]
+fn the_form_says_that_no_model_uses_a_gateway_for_the_vendor() {
+    let mut rt = window();
+    open_gateway(&mut rt);
+    settle(&mut rt, 2);
+    assert_eq!(asked_vendors(), ["anthropic"], "the vendor chosen at first");
+    let below = [create::NAME, create::KEY, create::ADD_HEADER, create::ADD];
+    let places = |rt: &Runtime<App>| below.map(|key| rect_of(rt, key).expect(key));
+    let before = places(&rt);
+    assert_eq!(hint(&rt), None);
+    assert!(says_models_can_be_picked(&rt));
+
+    // The arrows pass nine vendors on the way; only the one picked is asked
+    // about. The answer about the first one comes too late to say anything.
+    pick_openai(&mut rt);
+    settle(&mut rt, 2);
+    assert_eq!(asked_vendors(), ["anthropic", "openai"]);
+    refuse_models(&mut rt, "anthropic");
+    assert_eq!(hint(&rt), None);
+    assert_eq!(places(&rt), before);
+
+    refuse_models(&mut rt, "openai");
+    assert_eq!(
+        hint(&rt).as_deref(),
+        Some(
+            "No model uses a gateway for OpenAI yet. You can save the key, but it has no effect until the model list supports it."
+        )
+    );
+    assert!(!says_models_can_be_picked(&rt));
+    assert_eq!(places(&rt), before, "the hint moved the form");
+    let words = element(&rt, create::NO_MODELS).unwrap();
+    let vendor = rect_of(&rt, create::MODELS).unwrap();
+    assert_eq!(words.rect[0], vendor[0], "it lines up with its control");
+    assert!(words.rect[1] >= vendor[1] + vendor[3]);
+    assert!(words.rect[1] + words.rect[3] <= before[0][1]);
+    assert_ne!(words.text_color, Some(danger(&rt)), "it is no error");
+
+    type_at(&mut rt, create::ADDRESS, "https://gateway.example.com/v1");
+    type_at(&mut rt, create::NAME, "acme");
+    type_at(&mut rt, create::KEY, "sk-test-key");
+    assert_eq!(asked_vendors().len(), 2, "the answer is kept");
+    assert!(hint(&rt).is_some());
+    press(&mut rt, create::ADD);
+    assert_eq!(writes().len(), 1, "the key can still be saved");
+}
+
+/// The vault says it once more with its answer to the save: the new key's row
+/// opens with the note, as other saved keys' rows do.
+#[test]
+fn a_saved_gateway_no_model_can_use_opens_with_a_note_that_says_so() {
+    let mut rt = window();
+    open_gateway(&mut rt);
+    fill_gateway(&mut rt, "https://gateway.example.com/v1");
+    press(&mut rt, create::ADD);
+    let mut created: Value =
+        serde_json::from_slice(&sample("gateway.create", &["success"])).unwrap();
+    created["result"]["gateway_model_coverage"] = json!("none");
+    let sent = writes()[0].0;
+    reply(&mut rt, sent, Ok(serde_json::to_vec(&created).unwrap()));
+    let list = ROUTE.with_borrow_mut(|route| {
+        let mut kinds = route.reads.iter();
+        let at = kinds.rposition(|read| read.kind == ReadKind::List);
+        route.reads.remove(at.expect("the list is read again"))
+    });
+    let rows = include_bytes!("../../../../fixtures/connectors-v1/gateway.metadata.json");
+    rt.update(move |s, tx| {
+        route::apply(s, Arrival::Read(list, Ok(rows.to_vec())), tx);
+    });
+    wait(&mut rt, "the new key's row says it", |rt| {
+        shows(
+            rt,
+            "Saved. No model uses a gateway for OpenAI yet, so it has no effect until the model list supports it.",
+        )
+    });
+    assert!(rect_of(&rt, create::ADDRESS).is_none(), "the form closed");
+    assert_eq!(
+        rt.state.panes.sign_ins.vault.opened_row(),
+        Some("apikey:openai-gw-acme")
+    );
+}
+
 /// The vault doesn't know what a gateway charges, so its key is asked about
 /// like any other: first how it is paid, and routing's page is read for
-/// whether Fonsos may use it by themselves.
+/// whether Fonsos may use it by themselves. A new key may be shared with the
+/// person's other computers from the start, and is asked about the same.
 #[test]
 fn a_saved_gateways_key_is_asked_about_at_once() {
+    for shared in [false, true] {
+        asks_about_a_saved_gateways_key(shared);
+    }
+}
+
+fn asks_about_a_saved_gateways_key(shared: bool) {
     let mut rt = super::after_save::over(window());
     open_gateway(&mut rt);
     fill_gateway(&mut rt, "https://gateway.example.com/v1");
@@ -310,9 +490,21 @@ fn a_saved_gateways_key_is_asked_about_at_once() {
             .rposition(|read| read.kind == ReadKind::List);
         route.reads.remove(at.expect("the list is read again"))
     });
-    let rows = include_bytes!("../../../../fixtures/connectors-v1/gateway.metadata.json");
+    let mut rows: Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/connectors-v1/gateway.metadata.json"
+    ))
+    .unwrap();
+    if shared {
+        let rows = rows["result"]["rows"].as_array_mut().unwrap();
+        let saved = rows.iter_mut().find(|row| row.get("gateway").is_some());
+        saved.expect("the gateway's key is listed")["sync"] = json!({"items": [{
+            "item_id": "1".repeat(32), "version": 1, "owner": "a".repeat(32),
+            "created_at_ms": 1, "in_use": true,
+        }]});
+    }
     rt.update(move |s, tx| {
-        route::apply(s, Arrival::Read(list, Ok(rows.to_vec())), tx);
+        let rows = serde_json::to_vec(&rows).unwrap();
+        route::apply(s, Arrival::Read(list, Ok(rows)), tx);
     });
     settle(&mut rt, 4);
     assert!(
@@ -392,7 +584,10 @@ fn each_refusal_marks_its_field_and_saves_nothing() {
         }
         assert!(rect_of(&rt, create::ADDRESS).is_some(), "the form stays open");
     }
-    assert!(ROUTE.with_borrow(|route| route.reads.is_empty()));
+    assert!(
+        !ROUTE.with_borrow(|route| route.reads.iter().any(|read| read.kind == ReadKind::List)),
+        "a refusal reads no list again"
+    );
 }
 
 #[test]

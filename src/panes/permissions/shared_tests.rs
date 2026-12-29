@@ -429,7 +429,7 @@ fn a_dropped_connection_ends_a_revoke_unknown_and_reads_on_the_next_one() {
             revoke,
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}})
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}})
             ),
         ],
         "one whole read on the new connection, and no revoke sent again"

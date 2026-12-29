@@ -10,6 +10,8 @@ mod account;
 mod commands;
 mod deletion;
 mod hub;
+mod hub_move;
+mod identity;
 mod introductions;
 mod local_network;
 mod main_computer;

@@ -72,7 +72,8 @@ impl CalledFrom {
                 "Called from your message to {alfonso}, which this computer refused."
             )),
             Self::CantReach => Some(
-                "Called from the notice that Fonso can't reach CortexKit on this computer.".into(),
+                "Called from the notice that Alfonso can't reach CortexKit on this computer."
+                    .into(),
             ),
         }
     }
@@ -226,9 +227,8 @@ pub struct View {
 /// What the app says when the installed `ck` isn't where it looks, and when
 /// it is but the system wouldn't start it.
 pub const NOT_FOUND: &str =
-    "CortexKit's `ck` program isn't on this computer where Alfonso looks for it.";
-pub const CANT_START: &str =
-    "CortexKit's `ck` program is on this computer but couldn't be started.";
+    "CortexKit's ck program isn't on this computer where Alfonso looks for it.";
+pub const CANT_START: &str = "CortexKit's ck program is on this computer but couldn't be started.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartFailure<'a> {

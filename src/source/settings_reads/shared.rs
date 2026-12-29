@@ -15,10 +15,14 @@ use alfonso_core::{
     panes::{
         approval_key::first_allow::{NOT_CONFIRMED, Step},
         settings::shared::{
-            Cause, Opening, PairTicket, PendingReview, Preparation, PublishPress,
+            Cause, CompanionState, Opening, PairTicket, PendingReview, Preparation, PublishPress,
             RegistrationIdentity, RetryProgress, Review, ReviewState, ReviewedChange,
         },
-        spending::shared::StagedEdit,
+        spending::{
+            day_start::{self, Zones},
+            settings as limits,
+            shared::SharedEdit,
+        },
     },
     wire::settings::{DraftKey, Schema, ShowPair, WatchEvent},
 };
@@ -65,6 +69,7 @@ pub(crate) fn install_control_pair(
     assert!(current_pair(data, key).is_some());
 }
 pub(super) use transport::Answer;
+pub(in crate::source) use transport::publish_once;
 use transport::{Call, ReplyTurn, send, sign};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,7 +142,7 @@ struct Activation {
 struct Active {
     owner: Owner,
     dialog_version: u64,
-    draft: StagedEdit,
+    draft: SharedEdit,
     opening: Option<Opening<Owner>>,
     activation: Option<Activation>,
     held: Option<(Gesture, u64)>,
@@ -168,7 +173,7 @@ struct Active {
 }
 
 impl Active {
-    fn new(owner: Owner, dialog_version: u64, draft: StagedEdit) -> Self {
+    fn new(owner: Owner, dialog_version: u64, draft: SharedEdit) -> Self {
         Self {
             owner,
             dialog_version,
@@ -566,7 +571,40 @@ pub(crate) fn current_pair<'a>(
     ))
 }
 
-pub(crate) fn open(s: &mut App, owner: Owner, draft: StagedEdit) {
+/// The zone whose midnight starts the day of the limits, as this computer's
+/// settings hold it; none too where no zone can be shared.
+pub(crate) fn zones(s: &App) -> Option<Zones> {
+    let (schema, pair) = current_pair(&s.data, &limits::key())?;
+    Zones::read(Some(schema), Some(pair))
+}
+
+/// The zone the Spending Tracker of the computer whose limits are edited
+/// counts in, by its report on this very connection.
+fn counted_zone(s: &App) -> Option<String> {
+    let read = s.data.spending.read_on(route_epoch(s)?)?;
+    day_start::counted_in(&read.status).map(str::to_owned)
+}
+
+/// The zone that a limit saved for all computers brings with it now, while
+/// they share none.
+pub(crate) fn first_zone(s: &App) -> Option<String> {
+    zones(s)?.shared.is_none().then(|| counted_zone(s))?
+}
+
+/// Whether the limit of the review `owner` was saved, and the zone it was to
+/// bring wasn't, as far as anything here says.
+pub(crate) fn day_start_left(s: &App, owner: Owner) -> bool {
+    let reviews = &s.data.approval_keys.shared_reviews;
+    let _shown = *reviews.shown;
+    let left = reviews.active.get(&owner.opening).is_some_and(|active| {
+        matches!(&active.opening, Some(Opening::Reviewed(review))
+            if review.companion() == Some(CompanionState::NotSaved))
+    });
+    // A call whose answer was lost can have arrived all the same.
+    left && zones(s).is_none_or(|zones| zones.shared.is_none())
+}
+
+pub(crate) fn open(s: &mut App, owner: Owner, draft: SharedEdit) {
     let dialog_version = Shown::version(&s.windows.get(owner.window).dialog);
     let registrations = &mut s.data.approval_keys.shared_reviews;
     registrations
@@ -582,9 +620,15 @@ pub(crate) fn close(s: &mut App, owner: Owner) {
     }
 }
 
+/// Whether the computer is asking the person to verify it's them for the
+/// review of `owner`, or for the setup of approvals before it.
+pub(crate) fn verifies(s: &App, owner: Owner) -> bool {
+    view(s, owner).is_some_and(|view| matches!(view.frame, Frame::Signing | Frame::First(_)))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
-    pub(crate) draft: &'a StagedEdit,
+    pub(crate) draft: &'a SharedEdit,
     pub(crate) frame: Frame,
     pub(crate) enabled: Option<(Action, u64)>,
     /// Why the last Apply that was to set approvals up changed nothing.
@@ -620,9 +664,12 @@ pub(crate) fn published(s: &App, owner: Owner) -> Option<delivery::Published> {
         return None;
     };
     (active.owner == owner).then(|| delivery::Published {
-        unit: delivery::Unit::of(active.draft.scope(), active.draft.span()),
+        unit: delivery::Unit::of(&active.draft),
         key: record_key.clone(),
-        change: active.draft.change(),
+        value: match &active.draft {
+            SharedEdit::Limit(limit) => delivery::Saved::Limit(limit.change()),
+            SharedEdit::DayStart(picked) => delivery::Saved::Zone(picked.zone().to_owned()),
+        },
     })
 }
 
@@ -1197,6 +1244,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             active.was_published = true;
             let revision = active.draft.review_draft().revision;
             budget_shared::published(s, owner, revision);
+            // The totals and the shared settings have separate readers. A
+            // new period in the totals cannot tell us whether this computer
+            // follows the shared zone or overrides it. Refresh even if an
+            // earlier read is in flight: its answer predates this save.
+            Shown::apply(&mut s.data.settings_reads, |inbox| {
+                inbox.levels.due.insert(limits::key())
+            });
         }
     }
     let keys = &mut s.data.approval_keys;

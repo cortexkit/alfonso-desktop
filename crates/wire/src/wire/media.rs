@@ -289,6 +289,18 @@ pub async fn full(
     sha256: &str,
     limit: u64,
 ) -> Result<(String, Vec<u8>), Failed> {
+    let (_, (mime, bytes)) = full_for_reader(conn, key, sha256, limit).await?;
+    Ok((mime, bytes))
+}
+
+/// Also gives the stored MIME type so the reader can find the outside copy,
+/// even if the viewer needed a different format to show it upright.
+pub async fn full_for_reader(
+    conn: &Conn,
+    key: &Key,
+    sha256: &str,
+    limit: u64,
+) -> Result<(String, (String, Vec<u8>)), Failed> {
     let mut bytes = Vec::new();
     loop {
         let offset = bytes.len() as u64;
@@ -307,7 +319,7 @@ pub async fn full(
         bytes.extend_from_slice(&piece.bytes);
         if bytes.len() as u64 >= piece.size {
             bytes.truncate(piece.size as usize);
-            return Ok(upright(piece.mime, bytes));
+            return Ok((piece.mime.clone(), upright(piece.mime, bytes)));
         }
     }
 }
@@ -319,8 +331,12 @@ pub async fn save_file(
     sha256: &str,
     folder: &std::path::Path,
     title: &str,
-) -> Result<std::path::PathBuf, String> {
-    save_file_with(key, sha256, folder, title, |params| media(conn, params)).await
+    choice: super::download::CopyChoice,
+) -> Result<super::download::SavedFile, String> {
+    save_file_with(key, sha256, folder, title, choice, |params| {
+        media(conn, params)
+    })
+    .await
 }
 
 pub async fn save_file_with<F: std::future::Future<Output = Result<Vec<u8>, Failed>>>(
@@ -328,9 +344,10 @@ pub async fn save_file_with<F: std::future::Future<Output = Result<Vec<u8>, Fail
     sha256: &str,
     folder: &std::path::Path,
     title: &str,
+    choice: super::download::CopyChoice,
     mut call: impl FnMut(Value) -> F,
-) -> Result<std::path::PathBuf, String> {
-    use super::download::{Download, NOT_INTACT, file_name};
+) -> Result<super::download::SavedFile, String> {
+    use super::download::{CopyFile, NOT_INTACT, SavedFile, file_name};
     let mut offset = 0;
     let mut saved = None;
     loop {
@@ -351,13 +368,18 @@ pub async fn save_file_with<F: std::future::Future<Output = Result<Vec<u8>, Fail
             })?;
         let piece = decode_piece(&body)?;
         if offset == 0 {
-            let path = folder.join(file_name(title, &piece.mime));
-            let Some(download) = Download::begin(&path, piece.size, sha256)? else {
-                return Ok(path);
+            let source = CopyFile::new(
+                folder.join(file_name(title, &piece.mime)),
+                Some(piece.size),
+                sha256,
+            );
+            let (path, download) = source.begin(choice)?;
+            let Some(download) = download else {
+                return Ok(SavedFile { path, source });
             };
-            saved = Some((path, download, piece.size));
+            saved = Some((source, download, piece.size));
         }
-        let (path, download, size) = saved.as_mut().expect("first piece starts the download");
+        let (_, download, size) = saved.as_mut().expect("first piece starts the download");
         if piece.size != *size
             || piece.offset != offset
             || (piece.bytes.is_empty() && offset < *size)
@@ -368,9 +390,11 @@ pub async fn save_file_with<F: std::future::Future<Output = Result<Vec<u8>, Fail
         download.push(&piece.bytes)?;
         offset += piece.bytes.len() as u64;
         if offset == *size {
-            let path = path.clone();
-            saved.take().expect("complete download").1.finish()?;
-            return Ok(path);
+            let (source, download, _) = saved.take().expect("complete download");
+            return Ok(SavedFile {
+                path: download.finish()?,
+                source,
+            });
         }
     }
 }
@@ -533,17 +557,17 @@ mod tests {
         let key = ("opencode".into(), "session".into());
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let mut offsets = Vec::new();
-        let path = save_file_with(&key, digest, &folder, "photo", |params| {
+        let path = save_file_with(&key, digest, &folder, "photo", super::super::download::CopyChoice::Working, |params| {
             assert_eq!(params["size"], "full");
             let offset = params["offset"].as_u64().unwrap();
             offsets.push(offset);
             let data = if offset == 0 { b"ab".as_slice() } else { b"c".as_slice() };
             std::future::ready(Ok(serde_json::to_vec(&serde_json::json!({"result":{"mime":"image/jpeg","size":3,"offset":offset,"data":base64::engine::general_purpose::STANDARD.encode(data)}})).unwrap()))
-        }).await.unwrap();
+        }).await.unwrap().path;
         assert_eq!(path, folder.join("photo.jpg"));
         assert_eq!(std::fs::read(&path).unwrap(), b"abc");
         assert_eq!(offsets, [0, 2]);
-        let result = save_file_with(&key, digest, &folder, "bad", |_| {
+        let result = save_file_with(&key, digest, &folder, "bad", super::super::download::CopyChoice::Working, |_| {
             std::future::ready(Ok(serde_json::to_vec(
                 &serde_json::json!({"result":{"mime":"image/jpeg","size":3,"offset":0,"data":"YWJk"}}),
             )

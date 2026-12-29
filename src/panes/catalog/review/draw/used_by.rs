@@ -11,11 +11,49 @@ use super::{CONTENT_TEST, sheet, words};
 use crate::icons;
 use crate::state::InWindow;
 use crate::ui::icon;
-use crate::ui::scale::{BODY, REVIEW_CARD_INSET, S8, S10, S16, USED_BY_AVATAR, USED_BY_ROW};
+use crate::ui::scale::{
+    BODY, REVIEW_CARD_INSET, S4, S8, S10, S16, S24, USED_BY_AVATAR, USED_BY_ROW,
+};
 
 /// How many stand side by side in the dialog, and in its narrow form.
 const COLUMNS: usize = 4;
 const NARROW_COLUMNS: usize = 3;
+
+/// Keep the total even when the fleet has no picture for a Fonso. Details
+/// still lists every name, including Fonsos outside the current workspace.
+pub(super) fn strip(s: &InWindow, line: &str, users: &[String], narrow: bool) -> El {
+    let p = &s.palette;
+    let mut people: Vec<_> = users.iter().filter_map(|id| s.model.agent(id)).collect();
+    people.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
+    let mut strip = row()
+        .w_full()
+        .min_w(0.)
+        .flex_wrap()
+        .center_y()
+        .gap(S8)
+        .px(S4)
+        .child(words(s, line, BODY, p.ink_2));
+    let visible = people.len().min(if narrow { 4 } else { 6 });
+    if visible > 0 {
+        for a in people.into_iter().take(visible) {
+            strip = strip.child(
+                crate::ui::avatar(s, a, S24)
+                    .key(format!("catalog-use-avatar-{}", a.id))
+                    .role("img")
+                    .label(a.name.clone()),
+            );
+        }
+        if users.len() > visible {
+            strip = strip.child(
+                text(format!("+{}", users.len() - visible))
+                    .font(BODY)
+                    .color(p.ink_2)
+                    .a11y_hidden(),
+            );
+        }
+    }
+    strip
+}
 
 pub(super) fn card(s: &InWindow, names: &[UseName], more: u64, narrow: bool) -> El {
     let p = &s.palette;

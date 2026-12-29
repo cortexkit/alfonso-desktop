@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use super::models::{by_score, model_rule};
 use super::words::{self, Names, Part, Said};
+use crate::wire::head_model::{self, Selection};
 use crate::wire::ladder_choices::{self, Choices};
 use crate::wire::routing_page as wire;
 use crate::wire::routing_page::{
@@ -54,6 +55,8 @@ pub struct Control {
     /// serve a value that isn't among the choices.
     pub value: Option<&'static str>,
     pub choices: Vec<Choice>,
+    /// Where another value holds, for one plan or one model.
+    pub apart: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +79,7 @@ impl Control {
         Self {
             locked: setting.locked.as_ref().map(words::locked),
             value: said(&setting.value),
+            apart: None,
             choices: setting
                 .options
                 .iter()
@@ -594,8 +598,9 @@ impl Automatic {
                     })
                 })
             }),
-            speed: task.speed.as_ref().map(|setting| {
-                Control::of(setting, words::speed, |speed| {
+            speed: task.speed.as_ref().map(|setting| Control {
+                apart: words::other_speeds(names, &setting.exceptions),
+                ..Control::of(setting, words::speed, |speed| {
                     Some(Change::Speed {
                         task: task.id.clone(),
                         speed: speed.clone(),
@@ -751,18 +756,16 @@ pub struct Add {
     pub models: Vec<Offer>,
 }
 
-/// A model that can join, with the levels it can have. Where none of them
-/// is what the model does by itself, the person picks one first.
+/// A model that can join.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
-    pub model: String,
-    pub name: String,
-    pub plan: String,
-    /// That the model is paid for with every call.
-    pub pays: Option<&'static str>,
-    /// Whether the first level can be taken without asking.
-    pub direct: bool,
-    pub levels: Vec<Level>,
+    /// The model as the model picker lists it. Its default effort is set only
+    /// where the model can't join without one: it is the one the picker starts
+    /// on then.
+    pub choice: head_model::Choice,
+    /// What the order is sent for the model without an effort and with each
+    /// of them, as routing served it.
+    sent: Vec<(Option<String>, String)>,
 }
 
 fn entries(names: &Names, order: &wire::Order, offered: Offered) -> Vec<Entry> {
@@ -822,7 +825,7 @@ impl Order {
                 .and_then(|order| order.locked.as_ref())
                 .map(words::locked),
             entries: order.map_or_else(Vec::new, |order| entries(names, order, offered)),
-            add: Add::of(names, order, offered),
+            add: Add::of(order, offered),
         }
     }
 
@@ -855,12 +858,16 @@ impl Order {
         self.sent(order)
     }
 
-    /// The order with a model at its end, at one of the levels offered.
-    pub fn added(&self, level: &Level) -> Option<Change> {
-        let mut offered = self.add.models.iter().flat_map(|model| &model.levels);
-        offered.find(|offered| *offered == level)?;
+    /// The order with the model and effort picked at its end. None for one
+    /// that isn't offered.
+    pub fn added(&self, pick: &Selection) -> Option<Change> {
+        let offer = self.add.models.iter().find(|offer| {
+            offer.choice.provider == pick.provider && offer.choice.model == pick.model
+        })?;
+        let mut sent = offer.sent.iter();
+        let (_, value) = sent.find(|(variant, _)| *variant == pick.variant)?;
         let mut order = self.values();
-        order.push(level.value.clone());
+        order.push(value.clone());
         self.sent(order)
     }
 
@@ -879,13 +886,27 @@ impl Order {
     }
 }
 
+/// The effort that the picker starts on for a model that can't join without
+/// one.
+const USUAL_EFFORT: &str = "medium";
+
 impl Add {
     /// Whether there is anything to add.
     pub fn is_on(&self) -> bool {
         !self.models.is_empty()
     }
 
-    fn of(names: &Names, order: Option<&wire::Order>, offered: Offered) -> Self {
+    /// The models as the model picker lists them.
+    pub fn choices(&self) -> head_model::Choices {
+        head_model::Choices {
+            catalog_version: String::new(),
+            runner_module: String::new(),
+            models: self.models.iter().map(|o| o.choice.clone()).collect(),
+            empty_reason: None,
+        }
+    }
+
+    fn of(order: Option<&wire::Order>, offered: Offered) -> Self {
         let choices = match offered {
             Offered::Reading => {
                 return Self {
@@ -916,30 +937,40 @@ impl Add {
             if stands {
                 return None;
             }
-            // What the model does by itself comes first, so that `direct`
-            // speaks of the first level.
-            let mut levels = levels(model, None, |_| true);
-            let by_itself = model
-                .choices
+            let offered = model.choices.iter();
+            let sent: Vec<(Option<String>, String)> = offered
+                .map(|choice| (choice.variant.clone(), choice.value.clone()))
+                .collect();
+            let variants: Vec<String> = sent.iter().filter_map(|(v, _)| v.clone()).collect();
+            let needs_one = variants.len() == sent.len();
+            let default_variant = variants
                 .iter()
-                .position(|choice| choice.variant.is_none());
-            if let Some(at) = by_itself {
-                levels[..=at].rotate_right(1);
-            }
+                .find(|variant| *variant == USUAL_EFFORT)
+                .or(variants.first())
+                .filter(|_| needs_one)
+                .cloned();
             Some(Offer {
-                name: names.model(&id),
-                plan: names.plan(&model.provider),
-                pays: (model.billing == crate::wire::head_model::Billing::PayPerToken)
-                    .then_some(words::PAY_PER_USE),
-                direct: by_itself.is_some(),
-                levels,
-                model: id,
+                choice: head_model::Choice {
+                    provider: model.provider.clone(),
+                    model: model.model.clone(),
+                    variants,
+                    default_variant,
+                    service_tiers: vec![head_model::STANDARD.into()],
+                    pin_only: false,
+                    billing: model.billing,
+                },
+                sent,
             })
+        });
+        let mut models: Vec<Offer> = models.collect();
+        // The picker heads each provider's models once, so they stand together.
+        models.sort_by(|a, b| {
+            (&a.choice.provider, &a.choice.model).cmp(&(&b.choice.provider, &b.choice.model))
         });
         Self {
             note: None,
             again: false,
-            models: models.collect(),
+            models,
         }
     }
 }
@@ -949,6 +980,8 @@ impl Add {
 /// A task several reviewers do together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
+    /// How routing chooses who sits in them.
+    pub about: &'static str,
     /// None where routing doesn't serve them.
     pub groups: Option<Vec<Seats>>,
     pub models: Models,
@@ -980,7 +1013,10 @@ pub struct Seat {
 
 impl Panel {
     fn of(page: &Page, names: &Names, task: &Task) -> Self {
+        let panels = task.panels.iter().flatten();
+        let kinds: Vec<&str> = panels.map(|panel| panel.class.as_str()).collect();
         Self {
+            about: words::panel_about(&kinds),
             groups: task.panels.as_ref().map(|_| seats(names, task)),
             models: Models::of(page, names, task),
         }
@@ -1025,6 +1061,12 @@ pub(super) fn seats(names: &Names, task: &Task) -> Vec<Seats> {
 }
 
 impl Seats {
+    /// Routing gives one reason per group, not one per seat. A lone reason
+    /// stays next to the seat it explains.
+    pub fn common_empty_reason(&self) -> Option<&'static str> {
+        self.why_empty.filter(|_| self.empty > 1)
+    }
+
     /// The change to `wanted` reviewers. None outside the limits, while the
     /// setting is locked, and for the number that already stands.
     pub fn wants(&self, wanted: u32) -> Option<Change> {
@@ -1482,6 +1524,31 @@ mod tests {
             body(&task.speed.unwrap().choices[1].change),
             json!({"kind": "speed", "task": DELEGATED, "speed": "fast"})
         );
+        assert_eq!(
+            automatic(&page(SAVED), DELEGATED).speed.unwrap().apart,
+            None
+        );
+        // A speed set for a plan or a model goes before the task's.
+        let page = built(SAVED, |reply| {
+            reply["tasks"][MASON]["speed"]["exceptions"] = json!([
+                {"target": {"plan": "openai"}, "value": "fast"},
+                {"target": {"plan": "xai"}, "value": "fast"},
+                {"target": {"model": "openai/gpt-6.2-sol"}, "value": "ultrafast"},
+                {"target": {"model": "openai/gpt-6.2-sol"}, "value": "a_later_one"},
+                {"target": {"region": "eu"}, "value": "fast"},
+            ]);
+        });
+        let apart = automatic(&page, DELEGATED).speed.unwrap().apart.unwrap();
+        let names = Names::of(&page);
+        assert_eq!(
+            apart,
+            format!(
+                "For {} and {} it\u{2019}s Fast. For {} it\u{2019}s Ultrafast.",
+                names.plan("openai"),
+                names.plan("xai"),
+                names.model("openai/gpt-6.2-sol")
+            )
+        );
         let page = built(SAVED, |reply| {
             let task = &mut reply["tasks"][MASON];
             task["below_bar"] = Value::Null;
@@ -1645,34 +1712,37 @@ mod tests {
         assert_eq!(order.leveled(0, &sol.levels[0]), None);
         assert!(order.add.is_on());
         assert_eq!(order.add.note, None);
-        let offers: Vec<_> = order
-            .add
-            .models
-            .iter()
-            .map(|offer| (offer.name.as_str(), offer.direct, offer.pays))
-            .collect();
-        assert_eq!(
-            offers,
-            [
-                ("GPT-6.1 Terra", true, Some("pay per use")),
-                ("Grok 4.7", false, None)
-            ]
-        );
-        // What a model does by itself is offered first.
-        let [terra, grok] = &order.add.models[..] else {
-            panic!()
+        let choices = order.add.choices().models;
+        let [terra, grok] = &choices[..] else {
+            panic!("{choices:?}")
         };
         assert_eq!(
-            body(&order.added(&terra.levels[0]).unwrap()),
+            (terra.model.as_str(), terra.billing),
+            ("gpt-6.1-terra", head_model::Billing::PayPerToken)
+        );
+        // Terra runs as it is. Grok needs an effort, so the picker starts on one.
+        assert_eq!((&terra.default_variant, terra.variants.len()), (&None, 1));
+        assert_eq!(grok.variants, ["low", "high"]);
+        assert_eq!(grok.default_variant.as_deref(), Some("low"));
+        let pick = |choice: &head_model::Choice, effort: Option<&str>| Selection {
+            variant: effort.map(str::to_owned),
+            ..Selection::plain(&choice.provider, &choice.model)
+        };
+        assert_eq!(
+            body(&order.added(&pick(terra, None)).unwrap()),
             sent(&[SONNET_HIGH, SOL_HIGH, RETIRED_HIGH, TERRA])
         );
-        assert_eq!(grok.levels.len(), 2);
         assert_eq!(
-            body(&order.added(&grok.levels[1]).unwrap()),
+            body(&order.added(&pick(grok, Some("high"))).unwrap()),
             sent(&[SONNET_HIGH, SOL_HIGH, RETIRED_HIGH, "xai/grok-4.7:high"])
         );
-        // A level that isn't offered adds nothing.
-        assert_eq!(order.added(&sol.levels[0]), None);
+        // An effort or a model that isn't offered adds nothing.
+        assert_eq!(order.added(&pick(grok, None)), None);
+        assert_eq!(order.added(&pick(terra, Some("max"))), None);
+        assert_eq!(
+            order.added(&Selection::plain("openai", "gpt-6.2-sol")),
+            None
+        );
     }
 
     #[test]
@@ -1715,9 +1785,10 @@ mod tests {
         let choices = choices();
         let order = order(&page, Offered::Read(&choices));
         assert_eq!(order.locked, Some("Set for all your computers."));
-        let level = order.add.models[0].levels[0].clone();
+        let choice = &order.add.models[0].choice;
+        let pick = Selection::plain(&choice.provider, &choice.model);
         assert_eq!(
-            [order.moved(0, 1), order.removed(0), order.added(&level)],
+            [order.moved(0, 1), order.removed(0), order.added(&pick)],
             [None, None, None]
         );
     }

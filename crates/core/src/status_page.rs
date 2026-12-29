@@ -13,6 +13,7 @@ pub mod fixes;
 pub mod header;
 pub mod log_buffer;
 pub mod log_watch;
+pub mod logins;
 mod rows;
 pub mod supervisor_reads;
 

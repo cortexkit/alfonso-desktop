@@ -279,9 +279,8 @@ fn the_keyboard_alone_asks_cancels_and_deletes() {
     back_on_the_page(&rig);
 }
 
-/// A window a script drives deletes nothing, and a session whose computer
-/// isn't ready for quick-session interactions, as no real one is yet, has
-/// no actions to press.
+/// A window a script drives deletes nothing, and a session has no actions to
+/// press when its computer isn't ready for quick-session interactions.
 #[test]
 fn a_look_only_window_and_a_computer_not_ready_delete_nothing() {
     let Chat { mut rig, a, .. } = showing_chat();

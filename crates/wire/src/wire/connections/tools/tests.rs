@@ -109,7 +109,7 @@ fn the_legacy_list_sample_still_reads_without_a_listing_status() {
 #[test]
 fn a_changed_program_keeps_each_listed_tool_on_hold_until_its_own_approval() {
     let record = sample(include_bytes!(
-        "../../../../../../fixtures/connections-local-mcp-v1.4/rehold.json"
+        "../../../../../../fixtures/connections-local-mcp-v1.6/rehold.json"
     ));
     let read = |key: &str| {
         let body = serde_json::to_vec(&record[key]).unwrap();
@@ -278,6 +278,30 @@ fn the_combined_set_sample_is_checked_as_data_and_its_reply_reads_as_updated() {
     assert_eq!(set_reply("remove", Ok(body.clone())), Ok(()));
     assert_eq!(set_reply("remove", Ok(wrapped(&body))), Ok(()));
     assert_eq!(set_reply("search", Ok(body)), Err(Refusal::Unconfirmed));
+}
+
+/// Labelling a destructive tool "write" lifts a restriction, so Service
+/// Connections asks the person before it answers. The app sends what it always
+/// sent for that label, and reads the answer after a yes and after a declined
+/// check.
+#[test]
+fn a_less_strict_label_goes_as_recorded_and_reads_a_yes_and_a_declined_check() {
+    let sample = sample(fixture_bytes!(
+        "connections-app-v1.26/tools-set-less-strict.json"
+    ));
+    assert_eq!(sample["check"]["op"], "operator.confirm");
+    assert_eq!(sample["check"]["operation"], sample["request"]["method"]);
+    assert_eq!(
+        sent(set("server-demo", "remove", Change::MarkWrite)),
+        sample["request"]
+    );
+    let yes = response(&sample["reply"]);
+    assert_eq!(set_reply("remove", Ok(yes.clone())), Ok(()));
+    assert_eq!(set_reply("remove", Ok(wrapped(&yes))), Ok(()));
+    let declined = json!({ "outcome": "declined" });
+    for body in [declined.clone(), json!({ "result": declined })] {
+        assert_eq!(set_reply("remove", ok(body)), Err(Refusal::Declined));
+    }
 }
 
 /// Each change the app makes sends exactly its own keys: the keys it doesn't
@@ -601,11 +625,31 @@ fn the_first_listing_is_not_inferred_from_the_number_of_tools() {
             Err(Unread)
         );
     }
-    for status in ["pending", "failed"] {
-        assert_eq!(
-            list_reply(ok(json!({"listing":status,"tools":[{}]}))),
-            Err(Unread)
-        );
+}
+
+/// A local server whose program changed keeps the tools known from before
+/// while they are read again, and when that failed.
+#[test]
+fn an_unfinished_list_keeps_the_tools_known_from_before() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/connections-local-mcp-v1.6/accept-change.json"
+    ))
+    .unwrap();
+    let corrected = &recorded["corrected_after_tools_were_listed"];
+    for (tools, listing, status) in [
+        (&corrected["before"], Listing::Failed, Status::Held),
+        (&corrected["while_reading"], Listing::Pending, Status::Held),
+        (&corrected["after"], Listing::Listed, Status::Active),
+        (
+            &recorded["accepted_program_does_not_start"],
+            Listing::Failed,
+            Status::Held,
+        ),
+    ] {
+        let list = list_reply(ok(tools["tools"].clone())).unwrap();
+        assert_eq!(list.listing, listing);
+        assert_eq!((list.tools.len(), list.skipped), (2, 0));
+        assert!(list.tools.iter().all(|tool| tool.status == status));
     }
 }
 

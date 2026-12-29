@@ -4,7 +4,7 @@ use std::{
 };
 
 /// The raw entry the app uses: one check of the person for one text, or for
-/// two that one press named.
+/// several that one press named.
 const ENTRY: &str = "sign_desktop_approval_texts";
 /// The same for one text, which only this crate's own tests and probe use.
 const FOR_ONE: &str = "sign_desktop_approval_bytes";
@@ -153,6 +153,7 @@ fn the_vault_signs_only_for_a_signing_job_of_a_card_or_the_permissions_page() {
     // The rules' own tests check what such a call holds.
     found.retain(|path| {
         !path.ends_with("grant_approval/tests/vault_tests.rs")
+            && !path.ends_with("grant_review/choices_tests/deferred.rs")
             && !path.ends_with("permission_sign/tests.rs")
             && !path.ends_with("permission_sign/tests/press.rs")
             && !path.ends_with("permission_sign/tests/plugin_press.rs")

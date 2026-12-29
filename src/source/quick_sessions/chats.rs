@@ -16,7 +16,8 @@
 //!
 //! - what its details say it lets this app do ([`details`]);
 //! - each window's unsent words and files for it, with a revision every
-//!   edit raises ([`DraftRevision`]), never saved and never restored;
+//!   edit raises ([`DraftRevision`]). Only the draft survives a restart, never
+//!   the press or its authority;
 //! - each message pressed for and not yet settled ([`PendingSend`]): its
 //!   attempt, the revision its words came from and the route it was
 //!   reviewed on, and how far its press got, step by step ([`send`]). A
@@ -48,6 +49,9 @@ use crate::shown::Shown;
 use crate::source::reach::{QuickReached, Reached, reach_quick_chat};
 
 pub(crate) mod details;
+mod drafts;
+pub(super) use drafts::forget_draft;
+pub(crate) use drafts::{keep_drafts, restore_draft};
 pub(crate) mod files;
 pub(crate) mod send;
 pub(crate) mod sent;
@@ -83,7 +87,11 @@ pub(crate) struct DraftRevision {
 /// One window's message box over one quick session's chat.
 #[derive(Default)]
 pub(crate) struct QuickDraft {
+    /// Last revision and delivery uncertainty copied into the drafts file.
+    saved: Option<(u64, bool)>,
     pub(crate) words: crate::quote_box::Draft,
+    measure: crate::chat::too_long::Measure,
+    words_revision: u64,
     /// The files to go with the words, and why one was left out. A quick
     /// session has no project folder, so each goes into the prompt.
     pub(crate) files: ChatFiles,
@@ -128,6 +136,7 @@ impl QuickDraft {
 pub(crate) enum Outcome {
     /// The session refused it, for this reason; the words stay.
     Refused(String),
+    TooLong(alfonso_core::wire::outbox::size::TooLong),
     /// It never left: the words stay, and Send sends them again.
     NotSent,
     /// It may have arrived, so these words are never sent again as they
@@ -280,6 +289,8 @@ pub(crate) struct Chats {
     drafts: HashMap<(u64, QuickChatKey), QuickDraft>,
     pending: Vec<PendingSend>,
     attempts: u64,
+    speech: Vec<(u64, Settled)>,
+    #[cfg(test)]
     settled: Vec<Settled>,
     /// The ids a test's messages and stops go out under, in order, in place
     /// of fresh ones, so what goes out can be compared with a recording.
@@ -351,25 +362,10 @@ impl Chats {
         self.levels.get(chat).copied().unwrap_or(LEVEL)
     }
 
-    /// Window `window` closed: its words for every quick chat go with it,
-    /// and its hold on a Stop ends.
+    /// The drafts have been saved. Drop the closed window's editors and holds.
     pub(crate) fn window_closed(&mut self, window: u64) {
         self.drafts.retain(|(number, _), _| *number != window);
         self.holding.remove(&window);
-    }
-
-    /// How many boxes hold words or quotes that weren't sent.
-    pub(crate) fn boxes_with_words(&self) -> usize {
-        self.drafts
-            .values()
-            .filter(|draft| draft.has_words())
-            .count()
-    }
-
-    /// Whether any box holds a file that wasn't sent.
-    pub(crate) fn holds_files(&self) -> bool {
-        let holds = |files: &ChatFiles| !files.staged.is_empty() || files.preparing() > 0;
-        self.drafts.values().any(|draft| holds(&draft.files))
     }
 
     /// Whether window `window`'s box over `chat` holds something to send.
@@ -644,7 +640,10 @@ impl Chats {
             pending.progress.keep_uploaded();
             let from = pending.from.clone();
             self.note(&from, Some(Outcome::NotSent), false);
-            self.settled.push(Settled::NotSent(attempt.clone()));
+            let settled = Settled::NotSent(attempt.clone());
+            self.speech.push((from.window, settled.clone()));
+            #[cfg(test)]
+            self.settled.push(settled);
             return true;
         }
         let pending = self.pending.remove(index);
@@ -663,6 +662,7 @@ impl Chats {
                     draft.words.after.focused = typing;
                     draft.files.sent();
                     draft.revision += 1;
+                    draft.words_revision += 1;
                 }
                 self.note(from, None, false);
                 let (words, files) = (pending.words.message(), pending.files);
@@ -674,12 +674,20 @@ impl Chats {
                 self.note(from, Some(Outcome::Refused(reason.clone())), false);
                 Settled::Refused(pending.attempt, reason)
             }
+            send::Ended::TooLong(over) => {
+                if self.revision(from.window, &from.chat) == *from {
+                    self.note(from, Some(Outcome::TooLong(over)), false);
+                }
+                Settled::Refused(pending.attempt, over.not_sent())
+            }
             send::Ended::PossiblyReceived => {
                 self.note(from, Some(Outcome::PossiblyReceived), true);
                 Settled::PossiblyReceived(pending.attempt)
             }
             send::Ended::NotSent => unreachable!("settled above"),
         };
+        self.speech.push((from.window, settled.clone()));
+        #[cfg(test)]
         self.settled.push(settled);
         true
     }
@@ -871,6 +879,29 @@ impl Chats {
     }
 }
 
+/// Report a quick session's existing send outcome in the window that sent it.
+pub(crate) fn speak_sends(s: &mut App, tx: &mut rune::Tx) {
+    use crate::source::screen_reader::feedback;
+    let which = s.windows.id_of(tx.window_key());
+    let here = s.windows.number(which);
+    let results = std::mem::take(&mut s.data.quick_sessions.chats.speech);
+    for (number, result) in results {
+        let Some(window) = s.windows.numbered_id(number) else {
+            continue;
+        };
+        if number != here {
+            s.data.quick_sessions.chats.speech.push((number, result));
+            continue;
+        }
+        let words = match result {
+            Settled::Sent(_) => feedback::SENT,
+            Settled::Refused(..) | Settled::NotSent(_) => feedback::NOT_SENT,
+            Settled::PossiblyReceived(_) => feedback::UNKNOWN,
+        };
+        feedback::queue(s, window, words);
+    }
+}
+
 /// Shows the chat row `row` names in window `which`, as a press on it does,
 /// whether or not its computer is ready for quick sessions. None when the
 /// list no longer has the row, or the row names a computer other than the
@@ -1028,6 +1059,61 @@ pub(crate) fn folder_name(folder: &str) -> &str {
         .unwrap_or(folder)
 }
 
+fn title_of(s: &App, chat: &QuickChatKey) -> String {
+    let row = s
+        .data
+        .quick_sessions
+        .chats
+        .rows
+        .iter()
+        .find(|(_, value)| *value == chat);
+    let title = row.and_then(|(row, _)| {
+        head(
+            s,
+            &ShownChat {
+                row: row.clone(),
+                chat: chat.clone(),
+            },
+        )
+    });
+    title.map_or_else(
+        || "Quick session".into(),
+        |head| format!("Quick session “{}”", head.title),
+    )
+}
+
+pub(crate) fn draft_title(s: &App, key: &str) -> Option<String> {
+    key.strip_prefix("quick/")?;
+    let chat = s
+        .data
+        .quick_sessions
+        .chats
+        .rows
+        .values()
+        .find(|chat| key.starts_with(&drafts::prefix(chat)));
+    Some(chat.map_or_else(|| "Quick session".into(), |chat| title_of(s, chat)))
+}
+
+pub(crate) fn loading(
+    s: &App,
+    window: Option<u64>,
+) -> impl Iterator<Item = alfonso_core::app_update::Unfinished> {
+    s.data
+        .quick_sessions
+        .chats
+        .drafts
+        .iter()
+        .filter_map(move |((owner, chat), draft)| {
+            let count = draft.files.preparing();
+            (count > 0 && window.is_none_or(|own| own == *owner)).then(|| {
+                alfonso_core::app_update::Unfinished::Loading {
+                    place: title_of(s, chat),
+                    count,
+                }
+            })
+        })
+}
+
 /// The head of the chat `shown` names, while the Sessions list holds its
 /// row. A row with no title is named by its folder's last part, as the
 /// list names it, or as [`UNTITLED`] where that folder is its own. What a window says of a session whose row it no longer
@@ -1105,19 +1191,39 @@ fn unreachable(reason: &str) -> bool {
 /// that computer by its machine id, and a paired one's name is kept by the
 /// fingerprint of its pairing.
 pub(crate) fn serving(data: &crate::source::Data, chat: &QuickChatKey) -> String {
-    let here = Shown::peek(&data.project_computers).this_computer();
-    let paired = data
-        .links
-        .paired_entries()
-        .into_iter()
-        .find(|paired| paired.box_id == Some(chat.computer()));
-    let (name, paired) = match paired {
-        Some(paired) if here != Some(chat.computer()) => {
-            (data.computer_label(paired.fingerprint), true)
-        }
-        _ => (data.this_label(), false),
+    let (name, paired) = match paired_owner(data, chat) {
+        Some(fingerprint) => (data.computer_label(fingerprint), true),
+        None => (data.this_label(), false),
     };
-    alfonso_core::wire::transcript::computer_label(name, paired).to_owned()
+    alfonso_core::wire::transcript::computer_label(name, paired, sentences::Language::English)
+}
+
+/// What a sentence in `chat` calls that computer. None when it is neither this one
+/// nor a paired one, as far as the app knows yet.
+pub(crate) fn serving_within(data: &crate::source::Data, chat: &QuickChatKey) -> Option<String> {
+    let paired = paired_owner(data, chat);
+    let here = Shown::peek(&data.project_computers).this_computer();
+    if paired.is_none() && here != Some(chat.computer()) {
+        return None;
+    }
+    let name = paired.and_then(|fingerprint| data.computer_label(fingerprint));
+    let words = alfonso_core::wire::transcript::computer_within(
+        name,
+        paired.is_some(),
+        sentences::Language::English,
+    );
+    Some(words)
+}
+
+/// The fingerprint of the paired computer that has `chat`. None for one on this
+/// computer.
+fn paired_owner<'a>(data: &'a crate::source::Data, chat: &QuickChatKey) -> Option<&'a str> {
+    if Shown::peek(&data.project_computers).this_computer() == Some(chat.computer()) {
+        return None;
+    }
+    let mut paired = data.links.paired_entries().into_iter();
+    let owner = paired.find(|paired| paired.box_id == Some(chat.computer()))?;
+    Some(owner.fingerprint)
 }
 
 /// Whether window `which` could write to `chat` now: it shows the chat, whose
@@ -1154,6 +1260,7 @@ fn wanted(s: &App) -> Vec<(QuickChatKey, Option<QuickReached>)> {
 /// since, the chat is read under another claim. Lets go of the chats no window
 /// shows. Returns whether a chat's route changed.
 pub(super) fn poll(s: &mut App) -> bool {
+    super::restore::retire(&mut s.data);
     let wanted = wanted(s);
     // A message pressed for in a chat no window shows any more settles all
     // the same once its owner's link changes.
@@ -1344,7 +1451,9 @@ pub(crate) fn field<'a>(
 /// Window `which` edited its box over `chat`.
 pub(crate) fn keep(s: &mut App, which: impl Which, chat: &QuickChatKey) {
     let window = s.windows.number(which);
-    s.data.quick_sessions.chats.edited(window, chat);
+    let chats = &mut s.data.quick_sessions.chats;
+    chats.draft_mut(window, chat).words_revision += 1;
+    chats.edited(window, chat);
     super::look::refresh_window(s, which);
 }
 

@@ -2,13 +2,14 @@
 
 pub mod find;
 pub mod front_matter;
+pub mod line_offsets;
 mod local_file;
 /// Positions and source ranges for links to lines in Markdown.
 pub mod markdown_line;
 /// Notes on a Markdown document in the reader or beside an ask.
 pub mod notes;
 pub mod source_rows;
-pub use local_file::{cache_copy, prepare_local_file};
+pub use local_file::{LocalFile, cache_copy, local_copy_source, prepare_local_file};
 
 use crate::history::Document;
 use crate::model::{Ask, Attached};
@@ -135,17 +136,34 @@ pub fn initial_head(document: &Document) -> (String, String) {
             (name(document), path.clone())
         }
         Document::Artifact { .. } => (name(document), String::new()),
-        Document::Attachment { mime, .. } => (name(document), mime.clone().unwrap_or_default()),
+        Document::Attachment { title, mime, .. } => (
+            name(document),
+            stored_detail("file", title, mime.as_deref().unwrap_or_default(), None),
+        ),
         Document::ChatFile {
             name: title, mime, ..
         } => (
             name(document),
             chat_file_detail(title, mime.as_deref(), None),
         ),
-        Document::Held { bytes, .. } => (
-            name(document),
-            format!("Image \u{b7} {}", sizes::size(bytes.len() as u64)),
-        ),
+        Document::Held {
+            name: title,
+            mime,
+            bytes,
+            known,
+        } => {
+            let kind = known.unwrap_or_else(|| artifacts::kind_for("file", mime, title));
+            // What a person pastes or a thumbnail opens is a picture, often
+            // with no name that says so.
+            let kind = match kind {
+                artifacts::Kind::Other => artifacts::Kind::Image,
+                named => named,
+            };
+            (
+                name(document),
+                artifacts::kind_detail(kind, Some(bytes.len() as u64)),
+            )
+        }
         Document::Changes { media } => {
             (crate::changes::title(media), crate::changes::detail(media))
         }
@@ -158,12 +176,8 @@ pub fn file_detail(path: &str, bytes: u64) -> String {
 }
 
 /// The detail line for a stored file once its kind and size are known.
-pub fn stored_detail(mime: String, byte_count: Option<u64>) -> String {
-    [Some(mime), byte_count.map(sizes::size)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+pub fn stored_detail(kind: &str, title: &str, mime: &str, byte_count: Option<u64>) -> String {
+    artifacts::kind_detail(artifacts::kind_for(kind, mime, title), byte_count)
 }
 
 /// The original path Copy path uses without reopening the file.
@@ -232,14 +246,18 @@ pub fn source_text(bytes: &[u8], line: Option<u32>) -> (String, Option<String>) 
     let text = String::from_utf8_lossy(bytes);
     let total = text.lines().count();
     if total > MAX_LINES {
-        let kept: Vec<&str> = text.lines().take(MAX_LINES).collect();
+        let (end, _) = text.match_indices('\n').nth(MAX_LINES - 1).unwrap();
+        let kept = &text[..end];
         let note = match line {
             Some(line) if line as usize > MAX_LINES => {
                 format!("Showing the first {MAX_LINES} of {total} lines; line {line} is past them.")
             }
             _ => format!("Showing the first {MAX_LINES} of {total} lines."),
         };
-        (kept.join("\n"), Some(note))
+        (
+            kept.strip_suffix('\r').unwrap_or(kept).to_owned(),
+            Some(note),
+        )
     } else {
         (text.into_owned(), None)
     }
@@ -397,6 +415,8 @@ pub enum FileCommand {
     OpenIn,
     /// Opens the file in the app the computer normally uses for it.
     OpenInDefaultApp,
+    /// Opens an unchanged sibling of the person's working copy.
+    OpenOriginal,
     /// Shows the file in its folder.
     ShowInFolder,
     /// Copies the file's path, preferring its original path.
@@ -411,6 +431,7 @@ impl FileCommand {
         match self {
             Self::OpenIn => "Open in…",
             Self::OpenInDefaultApp => "Open in default app",
+            Self::OpenOriginal => "Open the original again",
             Self::ShowInFolder if cfg!(target_os = "macos") => "Show in Finder",
             Self::ShowInFolder if cfg!(target_os = "windows") => "Show in File Explorer",
             Self::ShowInFolder => "Show in Files",
@@ -421,6 +442,14 @@ impl FileCommand {
 
     pub const fn copies_path(self) -> bool {
         matches!(self, Self::CopyPath | Self::CopyFolderPath)
+    }
+
+    pub const fn copy_choice(self) -> crate::wire::download::CopyChoice {
+        use crate::wire::download::CopyChoice;
+        match self {
+            Self::OpenOriginal => CopyChoice::Original,
+            _ => CopyChoice::Working,
+        }
     }
 
     /// The file command's keyboard shortcut, written for this computer.
@@ -439,7 +468,7 @@ impl FileCommand {
             (Self::OpenInDefaultApp, false) => &["Ctrl+O"],
             (Self::CopyPath, true) => &["⌥⌘C"],
             (Self::CopyPath, false) => &["Ctrl+Alt+C"],
-            (Self::ShowInFolder | Self::CopyFolderPath, _) => &[],
+            (Self::OpenOriginal | Self::ShowInFolder | Self::CopyFolderPath, _) => &[],
         }
     }
 }
@@ -850,7 +879,9 @@ pub fn current_attachment(document: &Document, asks: &[Ask]) -> Option<Document>
 }
 
 /// How to read the attached file through its ask, by id for an earlier version.
-pub fn attachment_address(document: &Document, asks: &[Ask]) -> Option<Address> {
+/// `apart`: another Fonso has or had the ask. The module that keeps the file then
+/// refuses the person a read that names the ask, and takes one by the file's own id.
+pub fn attachment_address(document: &Document, asks: &[Ask], apart: bool) -> Option<Address> {
     let Document::Attachment {
         ask,
         index,
@@ -860,6 +891,9 @@ pub fn attachment_address(document: &Document, asks: &[Ask]) -> Option<Address> 
     else {
         return None;
     };
+    if apart {
+        return Some(Address::Artifact(artifact.clone()));
+    }
     if let Some(held) = asks.iter().find(|held| held.id == *ask)
         && !held.attachments.iter().any(|attachment| attachment.index == *index && matches!(&attachment.what, Attached::File { artifact: current, .. } if current == artifact))
     {
@@ -1319,6 +1353,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stored_file_and_its_ask_attachment_share_the_artifact_list_words() {
+        for (mime, title, size, expected) in [
+            ("text/markdown", "Trail.md", Some(370), "Markdown · 370 B"),
+            ("application/pdf", "Trail.pdf", Some(44), "PDF · 44 B"),
+            ("image/png", "Trail.png", Some(2048), "Image · 2 KB"),
+            ("", "Trail.pdf", None, "PDF"),
+        ] {
+            let file = Document::Attachment {
+                ask: "ask_trail".into(),
+                index: 0,
+                artifact: "trail".into(),
+                title: title.into(),
+                mime: (!mime.is_empty()).then(|| mime.into()),
+                source_path: None,
+            };
+            assert_eq!(stored_detail("file", title, mime, size), expected);
+            assert_eq!(
+                crate::panes::ask_dialog::file_detail(Some(mime), size, title),
+                expected
+            );
+            assert_eq!(initial_head(&file).1, expected.split(" · ").next().unwrap());
+        }
+    }
+
+    /// A file of a question that another Fonso has is asked for by its own id: a read
+    /// that names the question is refused.
+    #[test]
+    fn a_file_of_another_fonsos_question_is_read_by_its_own_id() {
+        let file = Document::Attachment {
+            ask: "ask_hire".into(),
+            index: 1,
+            artifact: "art_plan".into(),
+            title: "plan.md".into(),
+            mime: None,
+            source_path: None,
+        };
+        assert_eq!(
+            attachment_address(&file, &[], true),
+            Some(Address::Artifact("art_plan".into()))
+        );
+        assert!(matches!(
+            attachment_address(&file, &[], false),
+            Some(Address::Attachment { index: 1, .. })
+        ));
+    }
+
+    #[test]
     fn a_file_on_another_computer_keeps_its_name_and_path_and_is_never_read_here() {
         let on = |path: &str, computer: Option<&str>| Document::Elsewhere {
             path: path.into(),
@@ -1331,7 +1412,7 @@ mod tests {
         );
         assert_eq!(original_path(&page), Some("/site/index.html"));
         assert_eq!(page_source_named(&page, "index.html", None), None);
-        assert_eq!(attachment_address(&page, &[]), None);
+        assert_eq!(attachment_address(&page, &[], false), None);
         assert_eq!(notes::subject(&page, b"", |_, _| Some("a".into())), None);
         assert_eq!(name(&on("/site/", None)), "site");
         assert_eq!(name(&on(r"C:\site\notes.md", None)), "notes.md");
@@ -1373,6 +1454,26 @@ mod tests {
             None,
             "a file with no chat to name it stays source"
         );
+    }
+
+    /// A file this app holds is called by what it is, and a picture without a
+    /// telling name still an image.
+    #[test]
+    fn a_held_file_is_called_by_its_own_kind() {
+        let detail = |name: &str, known| {
+            initial_head(&Document::Held {
+                known,
+                name: name.into(),
+                mime: String::new(),
+                bytes: vec![0; 5].into(),
+            })
+            .1
+        };
+        assert_eq!(detail("notes.md", None), "Markdown \u{b7} 5 B");
+        assert_eq!(detail("Shot 12:40.png", None), "Image \u{b7} 5 B");
+        assert_eq!(detail("Pasted picture", None), "Image \u{b7} 5 B");
+        let pdf = Some(artifacts::Kind::Pdf);
+        assert_eq!(detail("Report", pdf), "PDF \u{b7} 5 B");
     }
 
     #[test]
@@ -1478,9 +1579,10 @@ mod tests {
 
     #[test]
     fn source_keeps_its_line_limit_and_says_when_the_link_is_past_it() {
-        let text = "line\n".repeat(50_001);
+        let text = "line\r\n".repeat(50_001);
         let (kept, note) = source_text(text.as_bytes(), Some(50_001));
         assert_eq!(kept.lines().count(), 50_000);
+        assert_eq!(kept, format!("{}line", "line\r\n".repeat(49_999)));
         assert_eq!(
             note.as_deref(),
             Some("Showing the first 50000 of 50001 lines; line 50001 is past them.")

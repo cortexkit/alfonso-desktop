@@ -159,10 +159,7 @@ fn a_module_with_only_hidden_settings_has_no_page() {
         set_schema(&mut state, "aft", fields);
         assert_eq!(super::super::has_settings(&state, "aft"), listed);
         let entries = super::super::ordered_modules(&state, &names);
-        assert_eq!(
-            entries.iter().any(|entry| entry.row.module_id == "aft"),
-            listed
-        );
+        assert_eq!(entries.iter().any(|entry| entry.module_id == "aft"), listed);
         for eligible in [false, true] {
             let shown = Visibility::new(eligible);
             assert_eq!(shown.has_settings(&state, "aft"), listed, "{eligible}");

@@ -191,20 +191,49 @@ pub(super) fn within(all: &[ElementInfo], mut at: usize, of: usize) -> bool {
 /// last size stands for that.
 pub(super) const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (560., 420.)];
 
+/// The window sizes a page is drawn at. In the last the dialog is 320 points
+/// wide.
+const PAGE_SIZES: [(f32, f32); 4] = [SIZES[0], SIZES[1], SIZES[2], (352., 640.)];
+
 #[test]
-fn every_page_fits_and_the_keyboard_reaches_every_control() {
-    // The last leaves the dialog 320 points.
-    let sizes = [SIZES[0], SIZES[1], SIZES[2], (352., 640.)];
-    every_dialog_fits(super::super::super::scenes::HTTP, &sizes);
-    every_dialog_fits(super::super::super::stdio::scenes::SCENES, &sizes);
+fn every_page_of_a_server_at_an_address_fits_and_the_keyboard_reaches_every_control() {
+    every_dialog_fits(super::super::super::scenes::HTTP, &PAGE_SIZES);
+}
+
+/// The pages of a program in `part` of three, so that a run shares them among
+/// its processors.
+fn every_page_of_a_program_fits(part: usize) {
+    let scenes = super::super::super::stdio::scenes::SCENES;
+    let parts: Vec<_> = scenes.chunks(scenes.len().div_ceil(3)).collect();
+    assert_eq!(parts.len(), 3, "a test for each part");
+    every_dialog_fits(parts[part], &PAGE_SIZES);
+}
+
+#[test]
+fn every_page_of_a_program_fits_and_the_keyboard_reaches_every_control_1() {
+    every_page_of_a_program_fits(0);
+}
+
+#[test]
+fn every_page_of_a_program_fits_and_the_keyboard_reaches_every_control_2() {
+    every_page_of_a_program_fits(1);
+}
+
+#[test]
+fn every_page_of_a_program_fits_and_the_keyboard_reaches_every_control_3() {
+    every_page_of_a_program_fits(2);
 }
 
 /// Every page and state `scenes` show in the dialog: inside the window,
 /// nothing wider than the dialog, every control named, and each reached by
-/// Tab in sight.
+/// Tab in sight. Tab is walked in the lowest window, where the page scrolls
+/// most, and in any other whose controls aren't the same in the same order.
 pub(super) fn every_dialog_fits(scenes: &[crate::Scene], sizes: &[(f32, f32)]) {
+    let mut sizes = sizes.to_vec();
+    sizes.sort_by(|a, b| a.1.total_cmp(&b.1));
     for (name, scene) in scenes {
-        for &size in sizes {
+        let mut walked: Vec<Vec<String>> = Vec::new();
+        for &size in &sizes {
             let mut rt = window_of(size);
             rt.update(|s, _| scene(s));
             settle(&mut rt);
@@ -246,6 +275,9 @@ pub(super) fn every_dialog_fits(scenes: &[crate::Scene], sizes: &[(f32, f32)]) {
                     controls.extend(e.key.clone());
                 }
             }
+            if walked.contains(&controls) {
+                continue;
+            }
             let mut left: std::collections::BTreeSet<String> = controls.iter().cloned().collect();
             for _ in 0..controls.len() + 4 {
                 key(&mut rt, Key::Tab);
@@ -267,6 +299,7 @@ pub(super) fn every_dialog_fits(scenes: &[crate::Scene], sizes: &[(f32, f32)]) {
                 left.is_empty(),
                 "{name} at {size:?}: Tab never reaches {left:?}"
             );
+            walked.push(controls);
         }
     }
 }

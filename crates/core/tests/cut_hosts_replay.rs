@@ -248,7 +248,7 @@ fn replay(case: &Case) {
     );
     assert!(row_bytes.is_some(), "{name}: the page gives the size");
 
-    let exact = exact_message(case.exact, &row.message_id)
+    let exact = exact_message(case.exact, &row.message_id, sentences::Language::English)
         .unwrap_or_else(|e| panic!("{name}: exact read: {e}"));
     assert!(
         exact.unavailable.is_none(),
@@ -303,7 +303,7 @@ fn claude_code_fallback_is_the_result() {
         .into_iter()
         .find(|c| c.name == "26-claude-code-fallback-first-exact")
         .unwrap();
-    let exact = exact_message(fallback.exact, "msg_tool").unwrap();
+    let exact = exact_message(fallback.exact, "msg_tool", sentences::Language::English).unwrap();
     let (_, content, is_error) = only_call(&exact.message.parts, fallback.name);
     assert_eq!(is_error, Some(true));
     let refusal: Value = serde_json::from_str(&content.unwrap()).unwrap();

@@ -99,13 +99,20 @@ impl List {
     fn build(&self, s: &App, window: WindowId, pane: u64, at: usize) -> El {
         let p = &s.palette;
         match &self.lines[at] {
-            Line::Daemon => self.daemon(p),
+            Line::Daemon => {
+                let word = if s.data.health.link_dropped() {
+                    HealthWord::LastSeenRunning
+                } else {
+                    HealthWord::Healthy
+                };
+                self.daemon(word, p)
+            }
             Line::Heading(group) => self.heading(*group, p),
             Line::Module(index) => self.module(&self.modules[*index], window, pane, p),
         }
     }
 
-    fn daemon(&self, p: &Palette) -> El {
+    fn daemon(&self, word: HealthWord, p: &Palette) -> El {
         row()
             .role("label")
             .label("CortexKit. The part that runs every module. In the brain: the brainstem.")
@@ -115,7 +122,7 @@ impl List {
             .px(S8)
             .gap(S8)
             .center_y()
-            .child(dot(HealthWord::Healthy, p))
+            .child(dot(word, p))
             .child(
                 words("CortexKit", 12.5, MEDIUM, p.ink)
                     .grow(1.)

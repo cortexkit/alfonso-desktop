@@ -41,6 +41,14 @@ pub struct Opened {
     words: TextEdit,
 }
 
+impl Opened {
+    /// Whether words are typed that this computer hasn't been asked to check.
+    pub(super) fn holds_changes(&self, s: &App) -> bool {
+        let stage = Shown::peek(&s.data.phone_code).attempt().stage();
+        !self.words.text.trim().is_empty() && matches!(stage, Some(Stage::Words { .. }))
+    }
+}
+
 /// Whether Computers shows Add a phone….
 pub(crate) fn offered(s: &App) -> bool {
     *s.data.adds_phones

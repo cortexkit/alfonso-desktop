@@ -122,7 +122,7 @@ impl State {
         drawn: &Face,
         input: Input<'_>,
     ) -> Option<Effect> {
-        if !self.rows_writable() || self.versions.sending.is_some() {
+        if !self.one_row_writable() || self.versions.sending.is_some() {
             return None;
         }
         let (id, _) = self.versions.open.as_ref()?;

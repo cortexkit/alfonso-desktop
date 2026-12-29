@@ -242,7 +242,7 @@ fn a_workspace_head_line_names_its_persona_and_says_when_it_reports_to_you() {
         title: "Alfonso".into(),
         source,
     };
-    assert_eq!(head_words(None, true), "— · reports to you");
+    assert_eq!(head_words(None, true), "Reports to you");
     assert_eq!(head_words(None, false), "—");
     assert_eq!(
         head_words(Some(&persona(PersonaSource::Builtin)), true),

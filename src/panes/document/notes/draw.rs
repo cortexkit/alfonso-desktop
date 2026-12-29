@@ -14,7 +14,9 @@ use alfonso_core::wire::reviews::ReplyDraft;
 use rune::{Color, El, TextStyle, Tx, auto_grow, col, row, text_input};
 use rune_kit::markdown::Highlight;
 
+use super::super::MarkdownCache;
 use super::super::draw::button;
+use super::quote::Quotes;
 use super::{
     DrawnSend, Editing, Origin, REPLY_FIELD, Replying, SEND, View, add_reply, close_reply, edit,
     edit_reply, edited, keep, key, mark, open_reply, remove, remove_reply, selected, shown_mut,
@@ -54,7 +56,7 @@ fn card_key(card: &Card) -> String {
 pub(in crate::panes::document) fn panels(
     s: &InWindow,
     view: &View,
-    source: &str,
+    (source, formatted, cache): (&str, &str, &MarkdownCache),
     width: f32,
     scroll: El,
     foot: Option<&mut Option<sending::Footer>>,
@@ -66,9 +68,8 @@ pub(in crate::panes::document) fn panels(
         .or_else(|| s.drafts.notes(&view.key));
     let activity = &s.documents.notes.activity;
     let sending = activity.sending(&view.key);
-    let detail = activity
-        .review(&view.key)
-        .and_then(|id| s.data.reviews.by_id.get(id)?.detail.as_ref());
+    let review = view.review(activity);
+    let detail = review.and_then(|id| s.data.reviews.by_id.get(id)?.detail.as_ref());
     let cards = rules::cards(&view.subject, source, notes, sending, detail);
     let p = &s.palette;
     let mut marks: Vec<_> = cards
@@ -107,7 +108,7 @@ pub(in crate::panes::document) fn panels(
             tx.live_only();
         });
     let beside = document::notes_beside(width);
-    let margin = margin(s, view, &cards, beside);
+    let margin = margin(s, view, &cards, beside, formatted, cache);
     let panels = if beside {
         row()
             .w_full()
@@ -124,7 +125,7 @@ pub(in crate::panes::document) fn panels(
     };
     let footer = sending::footer(
         notes,
-        activity.review(&view.key),
+        review,
         cards.is_empty(),
         sending,
         activity.last(&view.key, notes),
@@ -169,7 +170,14 @@ pub(in crate::panes::document) fn panels(
         )
 }
 
-fn margin(s: &InWindow, view: &View, cards: &[Card], beside: bool) -> El {
+fn margin(
+    s: &InWindow,
+    view: &View,
+    cards: &[Card],
+    beside: bool,
+    formatted: &str,
+    cache: &MarkdownCache,
+) -> El {
     let p = &s.palette;
     let mut margin = col()
         .key(MARGIN)
@@ -192,11 +200,21 @@ fn margin(s: &InWindow, view: &View, cards: &[Card], beside: bool) -> El {
                 .wrap(),
         );
     }
+    let quotes = cards
+        .iter()
+        .any(|card| card.found.is_some())
+        .then(|| Quotes::new(formatted, cache.get(formatted)));
+    let draw = |card: &Card| {
+        let quote = quotes
+            .as_ref()
+            .and_then(|quotes| quotes.passage(card.found.as_ref()?));
+        draw_card(s, view, card, quote.as_deref())
+    };
     if !beside {
         return margin
             .padding(S12)
             .gap(rules::CARD_GAP)
-            .children(cards.iter().map(|card| draw_card(s, view, card).w_full()));
+            .children(cards.iter().map(|card| draw(card).w_full()));
     }
     let origin = rune::memo::layout(MARGIN).map(|[_, top, ..]| top);
     let mut next = rules::CARD_TOP;
@@ -207,7 +225,7 @@ fn margin(s: &InWindow, view: &View, cards: &[Card], beside: bool) -> El {
         let top = rules::card_top(anchor, next);
         let height = rune::memo::layout_size(&card_key(card)).map(|size| size[1]);
         next = rules::next_card(top, height);
-        margin = margin.child(draw_card(s, view, card).pin(Some(12.), Some(top), Some(12.), None));
+        margin = margin.child(draw(card).pin(Some(12.), Some(top), Some(12.), None));
     }
     margin.min_h(next + 60.)
 }
@@ -414,7 +432,7 @@ pub(in crate::panes::document) fn frame_footer(
     );
 }
 
-fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
+fn draw_card(s: &InWindow, view: &View, card: &Card, rendered_quote: Option<&str>) -> El {
     let p = &s.palette;
     let ink = colour(&card.flavor, p);
     let tag = card.tag;
@@ -434,53 +452,62 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
     .py(S2)
     .radius(5.)
     .fill(ink.alpha(0.12));
-    let mut head = row()
+    let quote = rendered_quote.or(card.quote.as_deref());
+    let status = card.status();
+    let whole_draft = status == "Draft";
+    let state = words(status, 11., REGULAR, p.ink_3).min_w(0.);
+    let head = row()
         .center_y()
         .min_w(0.)
         .w_full()
         .gap(S6)
         .mb(6.)
         .child(chip)
-        .child(
-            words(card.status(), 11., REGULAR, p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(if whole_draft {
+            state.nowrap().shrink_by(0.)
+        } else {
+            state.shrink().truncate()
+        })
         .child(rune::el().grow(1.));
+    let mut actions = row().gap(S6).shrink_by(0.);
     if card.draft_actions()
         && let Some(id) = card.client_id()
     {
         // The note's own words tell its buttons from the other notes'; one
         // that has none goes by the words it is about.
-        let about = [Some(card.text.as_str()), card.quote.as_deref()]
+        let about = [Some(card.text.as_str()), quote]
             .into_iter()
             .flatten()
             .find(|words| !words.trim().is_empty())
             .unwrap_or_default();
         let owned = id.to_owned();
         if editing.is_none() {
-            head = head.child(
+            actions = actions.child(
                 button(
                     s,
                     format!("edit-{}", card.id),
-                    &spoken::about_text(rules::EDIT_DRAFT, about),
+                    &spoken::about_text(rules::EDIT_DRAFT, about, sentences::Language::English),
                     Some(rules::EDIT_DRAFT),
                 )
                 .on_press(move |s: &mut App, tx: &mut Tx| edit(s, &owned, tx)),
             );
         }
         let owned = id.to_owned();
-        head = head.child(
+        actions = actions.child(
             button(
                 s,
                 format!("remove-{}", card.id),
-                &spoken::about_text(rules::REMOVE_DRAFT, about),
+                &spoken::about_text(rules::REMOVE_DRAFT, about, sentences::Language::English),
                 Some(rules::REMOVE_DRAFT),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| remove(s, &owned, tx)),
         );
     }
+    let head = if whole_draft {
+        head.flex_wrap().justify_end()
+    } else {
+        head
+    };
     col()
         .key(card_key(card))
         .min_w(0.)
@@ -503,9 +530,9 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
                 }
             }
         })
-        .child(head)
+        .child(head.child(actions))
         .children(card.shown_quote(editing.is_some()).map(|quoted| {
-            let quote = words(quoted, 12., REGULAR, p.ink_2)
+            let quote = words(rendered_quote.unwrap_or(quoted), 12., REGULAR, p.ink_2)
                 .font(TextStyle::new(12., REGULAR).lh(17.))
                 .w_full()
                 .min_w(0.)
@@ -520,7 +547,7 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
             }
         }))
         .child(editing.map_or_else(
-            || reading(s, view, card),
+            || reading(s, view, card, quote),
             |editing| fields(s, card, editing),
         ))
 }
@@ -578,6 +605,7 @@ fn fields(s: &InWindow, card: &Card, editing: &Editing) -> El {
                 .border(1., p.rule_2)
                 .border_layout()
                 .focus_visible_within_ring(2., 0., p.ink_4)
+                .role("textbox")
                 .child(auto_grow(input, rows.0, rows.1))
         };
     col()
@@ -648,7 +676,7 @@ fn fields(s: &InWindow, card: &Card, editing: &Editing) -> El {
         )
 }
 
-fn reading(s: &InWindow, view: &View, card: &Card) -> El {
+fn reading(s: &InWindow, view: &View, card: &Card, quote: Option<&str>) -> El {
     let p = &s.palette;
     let mut body = col().w_full().min_w(0.).gap(S4);
     if card.flavor == Flavor::Change {
@@ -659,8 +687,8 @@ fn reading(s: &InWindow, view: &View, card: &Card) -> El {
                 .min_w(0.)
                 .flex_wrap()
                 .gap(S4)
-                .children(card.quote.as_ref().map(|quote| {
-                    rune::text(quote.clone())
+                .children(quote.map(|quote| {
+                    rune::text(quote.to_owned())
                         .font(small)
                         .color(p.ink_3)
                         .max_w(document::NOTES_MARGIN - 48.)
@@ -774,7 +802,7 @@ fn draft_reply(s: &InWindow, reply: &ReplyDraft, locked: bool, removed: bool) ->
             button(
                 s,
                 format!("edit-{}", reply.id),
-                &spoken::about_text(review_send::EDIT, &reply.text),
+                &spoken::about_text(review_send::EDIT, &reply.text, sentences::Language::English),
                 Some(review_send::EDIT),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| edit_reply(s, &id, &text, tx)),
@@ -784,7 +812,11 @@ fn draft_reply(s: &InWindow, reply: &ReplyDraft, locked: bool, removed: bool) ->
             button(
                 s,
                 format!("delete-{}", reply.id),
-                &spoken::about_text(review_send::DELETE, &reply.text),
+                &spoken::about_text(
+                    review_send::DELETE,
+                    &reply.text,
+                    sentences::Language::English,
+                ),
                 Some(review_send::DELETE),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| remove_reply(s, &id, tx)),
@@ -812,7 +844,7 @@ fn draft_reply(s: &InWindow, reply: &ReplyDraft, locked: bool, removed: bool) ->
 }
 
 /// The field that writes a reply under a sent note, then Add reply and
-/// Cancel. Return adds it and Escape cancels.
+/// Cancel. Escape cancels without adding it to the drafts.
 fn reply_field(s: &InWindow, replying: &Replying) -> El {
     let window = s.id();
     let p = &s.palette;
@@ -827,14 +859,18 @@ fn reply_field(s: &InWindow, replying: &Replying) -> El {
     .placeholder(review_send::REPLY_PLACEHOLDER, p.ink_3)
     .color(p.ink)
     .caret(p.ink, p.text_selection)
-    .wrap_anywhere()
-    .on_edit(move |s: &mut App| {
-        s.editor_or_spare(|s| {
-            let replying = shown_mut(s, window)?.replying.as_mut()?;
-            Some(&mut replying.text)
-        })
-    })
-    .on_submit(add_reply);
+    .wrap_anywhere();
+    let input = crate::chat::composer::message_input(
+        input,
+        move |s| {
+            s.editor_or_spare(|s| {
+                let replying = shown_mut(s, window)?.replying.as_mut()?;
+                Some(&mut replying.text)
+            })
+        },
+        |_, _| {},
+        add_reply,
+    );
     col()
         .w_full()
         .min_w(0.)
@@ -856,6 +892,7 @@ fn reply_field(s: &InWindow, replying: &Replying) -> El {
                 .border(1., p.rule_2)
                 .border_layout()
                 .focus_visible_within_ring(2., 0., p.ink_4)
+                .role("textbox")
                 .child(auto_grow(input, 1, 6)),
         )
         .child(
@@ -881,6 +918,12 @@ fn reply_field(s: &InWindow, replying: &Replying) -> El {
                     .on_press(add_reply),
                 ),
         )
+        .child(
+            row().gap(S6).flex_wrap().children(
+                crate::chat::composer::message_hints(s, review_send::ADD_REPLY)
+                    .map(|hint| crate::dialog::hint_line(s, hint)),
+            ),
+        )
 }
 
 /// A sent note's Reply, and its state control: Done or Open again, or Undo
@@ -892,7 +935,7 @@ fn sent_actions(
     waiting: Option<(&alfonso_core::wire::reviews::Mark, bool)>,
 ) -> El {
     // Every note has these buttons, so each says which note it is on.
-    let named = |words: &str| spoken::about_text(words, &note.text);
+    let named = |words: &str| spoken::about_text(words, &note.text, sentences::Language::English);
     let open = format!("reply-{}", note.id);
     let (reply_review, reply_note) = (review.to_owned(), note.id.clone());
     let control = format!("state-{}", note.id);

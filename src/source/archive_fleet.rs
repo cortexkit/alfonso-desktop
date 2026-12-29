@@ -14,6 +14,10 @@ mod transfer;
 pub(crate) use transfer::{Import, ImportState, begin_import, pick, upload};
 use wire::Imported as WireImport;
 
+pub(crate) fn can_pick(s: &App) -> bool {
+    !s.sample() && s.data.link.is_connected()
+}
+
 #[derive(Default)]
 pub(crate) struct FleetArchives {
     pub(crate) listing: Option<Listing>,
@@ -38,6 +42,20 @@ pub(crate) struct FleetArchives {
 }
 
 impl FleetArchives {
+    pub(crate) fn clear_cannot_ask(&mut self, file: &str) -> bool {
+        let Some(restore) = self.restores.get_mut(file) else {
+            return false;
+        };
+        if let RestoreStart::Tracking(track) = &mut restore.start {
+            return track.cancel.clear_cannot_ask(&mut track.cancel_key);
+        }
+        if !restore.error.as_ref().is_some_and(Error::cannot_ask) {
+            return false;
+        }
+        restore.error = None;
+        true
+    }
+
     /// Whether the archive files here were never read because reading them
     /// failed. A list read before stays, and a later failure is only logged.
     pub(crate) fn unread(&self) -> bool {
@@ -67,13 +85,15 @@ pub(crate) struct Restore {
 }
 
 pub(crate) enum RestoreStart {
+    /// Reopening after a lost reply checks for a running restore just like
+    /// opening a fresh file, but must keep the original request key.
+    Finding(Option<String>),
+    Unread(Option<String>),
     Ready,
     Sending {
         key: String,
         was_uncertain: bool,
     },
-    /// An unanswered start must not put another start button back under
-    /// the pointer. Keep the key for an explicit retry from Fleet.
     CheckFleet(String),
     Unanswered(String),
     Tracking(Box<Track>),
@@ -123,7 +143,7 @@ impl Restore {
             targets: None,
             opening: false,
             error: None,
-            start: RestoreStart::Ready,
+            start: RestoreStart::Finding(None),
             ticket: None,
             target_task: None,
             watch_task: None,
@@ -182,15 +202,21 @@ pub(crate) fn leave(s: &mut App, file: &str) {
         if let Some(task) = restore.target_task.take() {
             task.abort();
         }
-        if let RestoreStart::CheckFleet(key) = &restore.start {
-            restore.start = RestoreStart::Unanswered(key.clone());
-            return true;
+        match &restore.start {
+            RestoreStart::Ready | RestoreStart::Finding(None) | RestoreStart::Unread(None) => {
+                state.restores.remove(file);
+            }
+            RestoreStart::CheckFleet(key)
+            | RestoreStart::Unanswered(key)
+            | RestoreStart::Finding(Some(key))
+            | RestoreStart::Unread(Some(key)) => {
+                // A reply already in the window queue belongs to the old opening.
+                restore.opening_id = outbox::new_id();
+                restore.start = RestoreStart::Finding(Some(key.clone()));
+            }
+            _ => return false,
         }
-        if matches!(restore.start, RestoreStart::Ready) {
-            state.restores.remove(file);
-            return true;
-        }
-        false
+        true
     });
 }
 
@@ -250,7 +276,9 @@ fn in_sight(s: &App) -> bool {
     s.windows.ids().into_iter().any(|window| {
         let state = s.windows.get(window);
         state.on_screen
-            && (matches!(&*state.dialog, Some(Dialog::Restore(_)))
+            && (s
+                .dialog_in(window, |dialog| matches!(dialog, Dialog::Restore(_)))
+                .is_some()
                 || s.shown_panes(window)
                     .iter()
                     .any(|&(_, pane)| pane == Component::Fleet))
@@ -283,6 +311,7 @@ pub(crate) fn poll(s: &mut App, dialog: Option<&str>, now: f64) -> Option<f64> {
     note_failure(s, now);
     poll_list(s, now);
     if let Some(file) = dialog {
+        find_restore(s, file);
         poll_targets(s, file);
     }
     poll_watches(s);
@@ -342,11 +371,89 @@ fn poll_list(s: &mut App, now: f64) {
     }
 }
 
+/// A locked file has no readable label. Its archive ID still identifies the
+/// operation, so reopening a running restore does not need another password.
+fn find_restore(s: &mut App, file: &str) {
+    let Some(restore) = s.data.archive_fleet.restores.get(file) else {
+        return;
+    };
+    if !matches!(restore.start, RestoreStart::Finding(_)) || restore.target_task.is_some() {
+        return;
+    }
+    let opening = restore.opening_id.clone();
+    #[cfg(test)]
+    if let Some(calls) = &mut Shown::quiet(&mut s.data.archive_fleet).calls {
+        let result = wire::reply(calls(
+            alfonso_core::wire::Op::AgentArchives,
+            wire::operations_params(),
+        ));
+        return found_restore(&mut s.data, file, &opening, result);
+    }
+    let key = file.to_owned();
+    if let Some(task) = run(
+        s,
+        |conn| async move { wire::operations(&conn).await },
+        move |data, answer| {
+            found_restore(data, &key, &opening, answer);
+        },
+    ) {
+        Shown::quiet(&mut s.data.archive_fleet)
+            .restores
+            .get_mut(file)
+            .unwrap()
+            .target_task = Some(task);
+    }
+}
+
+fn found_restore(
+    data: &mut Data,
+    file: &str,
+    opening: &str,
+    answer: Result<wire::Operations, Error>,
+) {
+    edit_restore(data, file, |restore| {
+        let RestoreStart::Finding(retry) = &restore.start else {
+            return false;
+        };
+        if restore.opening_id != opening {
+            return false;
+        }
+        restore.target_task = None;
+        let expected = restore
+            .known_agent
+            .as_deref()
+            .or_else(|| restore.label.as_ref().map(|l| l.agent_id.as_str()));
+        restore.start = match wire::restore_in_progress(answer, file, expected) {
+            Ok(Some(found))
+                if restore
+                    .label
+                    .as_ref()
+                    .is_none_or(|l| l.agent_id == found.agent_id) =>
+            {
+                let mut track = Track::new(found.cut_id, found.agent_id);
+                if found.cancel_requested {
+                    track.cancel = archive::Cancel::Pending;
+                }
+                RestoreStart::Tracking(Box::new(track))
+            }
+            Ok(None) => retry
+                .clone()
+                .map_or(RestoreStart::Ready, RestoreStart::Unanswered),
+            _ => RestoreStart::Unread(retry.clone()),
+        };
+        true
+    });
+}
+
 fn poll_targets(s: &mut App, file: &str) {
     let Some(restore) = s.data.archive_fleet.restores.get(file) else {
         return;
     };
-    if restore.targets.is_some() || restore.target_task.is_some() || restore.file.spent {
+    if !matches!(restore.start, RestoreStart::Ready)
+        || restore.targets.is_some()
+        || restore.target_task.is_some()
+        || restore.file.spent
+    {
         return;
     }
     let Some(label) = &restore.label else { return };

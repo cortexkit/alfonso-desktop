@@ -16,19 +16,25 @@ use rune::{
     text_input,
 };
 
-use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::shown::Shown;
 use crate::source::{Data, screen_reader::Target};
 use crate::state::{App, InWindow, Which, WindowId};
-use crate::ui::{REGULAR, SEMIBOLD, avatar, icon};
+use crate::ui::choice_card::{Card, Mark, form_choice};
+use crate::ui::tick::tick_box;
+use crate::ui::{REGULAR, SEMIBOLD, avatar, form_edge, form_field};
 
 use super::{BODY_TAB, Dialog, Foot, Frame, Ground, Head, Hint, Weight, form_button, words};
-use crate::ui::scale::{CLEAR, RADIUS_CONTROL, S2, S4, S8, S10, S16};
+use crate::ui::scale::{CLEAR, CONTROL_FIELD, RADIUS_CARD, S4, S8, S10, S16};
 
 const TITLE: &str = "room-title";
 const LIST: &str = "room-invite-agents";
+const LIST_FRAME: &str = "room-invite-frame";
 const CREATE: &str = "create-room";
+const CANCEL: &str = "create-room-cancel";
+/// Wide enough for the two choices of who may join to say their sentence on
+/// one line each.
+const WIDTH: f32 = 496.;
 /// Each window's one wake for the end of the wait the room hub asked of
 /// its New room form. Any number no other wake in the window uses.
 const WAKE: WakeKey = WakeKey::new(0x524f_4f4d_4d41_4b45);
@@ -38,6 +44,13 @@ pub struct Opened {
     title: TextEdit,
     draft: Draft,
     sending: Option<String>,
+}
+
+impl Opened {
+    /// Whether the person filled something in and no room is made of it.
+    pub(super) fn holds_changes(&self) -> bool {
+        self.sending.is_none() && self.draft.filled(&self.title.text)
+    }
 }
 
 /// Opens the form; no request is sent until Create passes the gate.
@@ -57,6 +70,11 @@ fn opened(s: &mut App, which: impl Which) -> Option<&mut Opened> {
         Some(Dialog::NewRoom(opened)) => Some(opened),
         _ => None,
     }
+}
+
+/// Whether `dialog` is the form that sent the room `id`.
+fn sent(dialog: &Dialog, id: &str) -> bool {
+    matches!(dialog, Dialog::NewRoom(opened) if opened.sending.as_deref() == Some(id))
 }
 
 /// The New room form the window `window` shows, if any.
@@ -145,20 +163,22 @@ pub fn finished(s: &mut App, id: &str, title: &str, result: Result<Receipt, NotC
         room
     });
     // The reply goes back to the window whose dialog sent it, wherever the
-    // keyboard is now; once that dialog has closed, there is none to tell.
-    let Some(window) = s.window_with_dialog(
-        |dialog| matches!(dialog, Dialog::NewRoom(opened) if opened.sending.as_deref() == Some(id)),
-    ) else {
+    // keyboard is now and whether or not another dialog covers it; once that
+    // dialog has closed, there is none to tell.
+    let Some(window) = s.window_holding_dialog(|dialog| sent(dialog, id)) else {
         return;
     };
     // A wait the room hub asks for starts when its answer lands.
     let now = crate::gate::now(s);
-    let dialog = opened(s, window).expect("the dialog that sent the room");
-    dialog.sending = None;
+    let Some(Dialog::NewRoom(dialog)) = s.dialog_in_mut(window, |dialog| sent(dialog, id)) else {
+        return;
+    };
     if let Some(room) = dialog.draft.finished(result, || attempt().1, now) {
         // The room opens in the window whose dialog made it.
         crate::panes::room_list::pick(s, window, room);
-        s.close_dialog(window);
+        s.close_dialog_that(window, |dialog| sent(dialog, id));
+    } else {
+        dialog.sending = None;
     }
 }
 
@@ -214,41 +234,27 @@ fn caption(value: &str, ink: rune::Color) -> El {
 
 fn policy(s: &InWindow, draft: &Draft, policy: &Policy) -> El {
     let window = s.id();
-    let p = &s.palette;
     let open = policy.open;
     let selected = draft.open() == open;
-    col()
-        .key(if open { "join-open" } else { "join-invited" })
-        .role("radio")
-        .label(format!("{}. {}", policy.label, policy.detail))
-        .checked(selected)
-        .focusable(true)
-        .tab_index(BODY_TAB)
-        .press_on_return()
-        .shrink()
-        .min_w(0.)
-        .gap(S2)
-        .px(S10)
-        .py(S8)
-        .radius(8.)
-        .border(
-            1.,
-            if selected {
-                p.picked_rule_strong
-            } else {
-                p.rule
-            },
-        )
-        .border_layout()
-        .fill(if selected { p.sheet_2 } else { p.sheet })
-        .cursor(Cursor::Pointer)
-        .child(words(policy.label, 12.5, SEMIBOLD, p.ink))
-        .child(words(policy.detail, 11.5, REGULAR, p.ink_3))
-        .on_press(move |s: &mut App| {
+    form_choice(
+        s,
+        Card {
+            key: if open { "join-open" } else { "join-invited" }.into(),
+            label: policy.label,
+            detail: &[policy.detail.to_owned()],
+            mark: Mark::Radio(selected),
+            current: selected,
+            aside: None,
+            note: None,
+            danger: false,
+        },
+        move |s: &mut App, _: &mut Tx| {
             if let Some(dialog) = opened(s, window) {
                 dialog.draft.pick_policy(open);
             }
-        })
+        },
+    )
+    .tab_index(BODY_TAB)
 }
 
 /// Draws the form's title, policy, Alfonsos and the words on its Create button.
@@ -258,43 +264,40 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
     let field = text_input(
         &dialog.title,
         TextStyle::new(13., REGULAR).lh(13. * LINE_HEIGHT),
-    )
-    .key(TITLE)
-    .label(creation::TITLE)
-    .single_line()
-    .placeholder(creation::TITLE, p.ink_3)
-    .color(p.ink)
-    .caret(p.ink, p.text_selection)
-    .h(38.)
-    .align_y(rune::Align::Center)
-    .w_full()
-    .px(S10)
-    .radius(RADIUS_CONTROL)
-    .border(1., p.rule)
-    .border_layout()
-    .focus_visible_within_ring(2., 0., p.ink_4)
-    .tab_index(BODY_TAB)
-    .autofocus()
-    .on_edit(move |s: &mut App| {
-        s.editor_or_spare(|s| opened(s, window).map(|opened| &mut opened.title))
-    })
-    // Each change to the title's text counts, an undo too, so a computer
-    // check waiting on Create ends even when the words come back the same.
-    // Moving the caret changes no text and leaves the check waiting.
-    .on_input_change(move |s: &mut App, _| {
-        if let Some(dialog) = opened(s, window) {
-            dialog.draft.title_edited();
-        }
-    })
-    .on_input_key(move |s: &mut App, ev, tx| {
-        if ev.key != Key::Enter || ev.mods != Mods::default() {
-            return false;
-        }
-        if !tx.key_repeat() {
-            create(s, tx);
-        }
-        true
-    });
+    );
+    let field = form_field(field, p)
+        .key(TITLE)
+        .label(creation::TITLE)
+        .single_line()
+        .placeholder(creation::TITLE, p.ink_3)
+        .color(p.ink)
+        .caret(p.ink, p.text_selection)
+        .h(CONTROL_FIELD)
+        .align_y(rune::Align::Center)
+        .w_full()
+        .px(S10)
+        .tab_index(BODY_TAB)
+        .autofocus()
+        .on_edit(move |s: &mut App| {
+            s.editor_or_spare(|s| opened(s, window).map(|opened| &mut opened.title))
+        })
+        // Each change to the title's text counts, an undo too, so a computer
+        // check waiting on Create ends even when the words come back the same.
+        // Moving the caret changes no text and leaves the check waiting.
+        .on_input_change(move |s: &mut App, _| {
+            if let Some(dialog) = opened(s, window) {
+                dialog.draft.title_edited();
+            }
+        })
+        .on_input_key(move |s: &mut App, ev, tx| {
+            if ev.key != Key::Enter || ev.mods != Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                create(s, tx);
+            }
+            true
+        });
     let draft = &dialog.draft;
     let agents = creation::agents(&s.model);
     let height = (8. + 32. * agents.len() as f32).min(240.);
@@ -305,11 +308,6 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
         .children(agents.iter().enumerate().map(|(at, agent)| {
             let selected = draft.invited(&agent.id);
             let id = agent.id.clone();
-            let ink = if selected { p.picked_mark } else { p.ink_4 };
-            let glyph = el()
-                .size(14., 14.)
-                .child(icon(&icons::SQUARE, 14., ink))
-                .children(selected.then(|| icon(&icons::CHECK, 10., ink).absolute(2., 2.)));
             row()
                 .key(format!("room-invite-agent-{at}"))
                 .role("checkbox")
@@ -330,7 +328,7 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
                 })
                 .hover(p.sheet_2)
                 .cursor(Cursor::Pointer)
-                .child(glyph)
+                .child(tick_box(p, selected, true))
                 .child(avatar(s, agent, 20.))
                 .child(
                     words(agent.name.clone(), 12.5, REGULAR, p.ink)
@@ -350,14 +348,22 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
         .focusable(true)
         .tab_index(BODY_TAB)
         .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .child(seat);
+    // The edge stands round the list, not on it: a list that scrolls fades
+    // where it goes on, and its own edge would fade away with its rows.
+    let list = col()
+        .key(LIST_FRAME)
+        .w_full()
         .h(height)
         .min_h(0.)
         .shrink()
-        .radius(8.)
-        .border(1., p.rule)
+        .radius(RADIUS_CARD)
+        .border(1., form_edge(p))
         .border_layout()
-        .scroll(ScrollSpec::default())
-        .child(seat);
+        .child(list);
     let hints: [Hint; 3] = [
         (&["↑", "↓"], creation::MOVE_INVITEE_HINT),
         (&["Space", "Return"], creation::TOGGLE_INVITEE_HINT),
@@ -365,6 +371,13 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
     ];
     let mut foot = Foot::new(hints);
     foot.cancel = true;
+    foot.actions.push(form_button(
+        s,
+        CANCEL,
+        creation::CANCEL,
+        Weight::Plain,
+        super::close_pressed,
+    ));
     // While the room hub's asked-for wait lasts, Create is drawn off and
     // takes no press: a press then would only be turned away again.
     let held = draft.held();
@@ -392,7 +405,7 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
         }),
     );
     Frame {
-        width: 460.,
+        width: WIDTH,
         label: NEW_ROOM.into(),
         ground: Ground::Flat(p.sheet),
         focus_surface: false,

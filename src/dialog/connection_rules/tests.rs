@@ -675,6 +675,28 @@ fn show_older_shows_what_is_held_then_reads_the_next_page() {
     assert!(rect_of(&rt, SHOW_OLDER).is_none(), "nothing older");
 }
 
+/// The history used to say nothing about how a card ended. The rows for a
+/// timeout and a withdrawal now carry the service's own explanation.
+#[test]
+fn a_card_that_ended_or_was_withdrawn_says_so_in_its_row() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/person-action-rules-v1.13/app-ops.json"
+    ))
+    .unwrap();
+    let page = all["audit_list"]["reply"]["body"].clone();
+    let rt = window("policies_set", "rules_add", vec![page]);
+    for (id, said) in [
+        (8, "The approval was withdrawn"),
+        (7, "The approval expired"),
+    ] {
+        let row = rt.elements().into_iter().find(|element| {
+            !element.exiting && element.key.as_deref() == Some(&super::entry_key(id))
+        });
+        let label = row.and_then(|row| row.label).expect("the call's row");
+        assert!(label.ends_with(&format!(" \u{b7} {said}")), "{label}");
+    }
+}
+
 #[test]
 fn the_keys_walk_the_list_open_a_menu_add_a_rule_and_go_back() {
     let mut rt = window("policies_set", "rules_add", Vec::new());

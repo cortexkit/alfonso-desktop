@@ -21,6 +21,7 @@ use alfonso_core::panes::spending::media::RuleTarget;
 use alfonso_core::panes::spending::media::check::{CheckView, view};
 use alfonso_core::panes::spending::media::view::{self as names, name_of};
 use alfonso_core::panes::spending::{self as rules, review as budget_words, settings as limits};
+use alfonso_core::phrases::Sentences as _;
 use alfonso_core::wire::spend_limits::{CheckParams, MediaCheck, RuleMode, Unread};
 use rune::{El, Tx, col, el, row};
 
@@ -609,11 +610,12 @@ fn shown_check(s: &App, view: &CheckView) -> El {
         let spoken = std::iter::once(format!("{}: {decision}", kind.label))
             .chain(kind.also.iter().cloned())
             .collect::<Vec<_>>()
-            .join(". ");
+            .sentences();
         row()
             .w_full()
             .min_w(0.)
             .gap(S12)
+            .items_baseline()
             .role("text")
             .label(spoken)
             .child(
@@ -799,6 +801,8 @@ pub(super) fn draw(s: &InWindow, form: &Form) -> Frame {
     }
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "check_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "check_tests.rs"]
+    mod tests;
+}

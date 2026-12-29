@@ -17,8 +17,9 @@ pub mod in_use;
 pub mod install;
 pub mod local_only;
 pub mod mcp;
+pub mod personas;
 mod readiness;
-pub use readiness::{Selection, flow_hint, selection, version_line};
+pub use readiness::{Selection, flow_hint, parents, removable, selection, version_line};
 pub mod remove;
 pub mod review;
 pub mod update;
@@ -44,12 +45,28 @@ pub const CONNECTIONS_OFFLINE: &str = concat!(
 pub const TRY_AGAIN: &str = "Try again";
 pub const PICK: &str = "Pick a package to see it in full.";
 pub const MORE: &str = "More: the open MCP directory";
-pub const MORE_NOTE: &str =
-    "Services CortexKit hasn\u{2019}t reviewed. Every action asks you first.";
+/// When a tool of a service nobody at CortexKit reviewed asks the person.
+/// The service itself says which of its tools only read, and Service
+/// Connections runs those at once, so nothing here may promise that every
+/// action asks. At the safety level Open most changes run at once, too.
+macro_rules! unreviewed_asks {
+    () => {
+        "Tools that the server marks as read-only run without asking. Your settings decide whether the others ask you first."
+    };
+}
+pub const MORE_NOTE: &str = concat!(
+    "Services CortexKit hasn\u{2019}t reviewed. ",
+    unreviewed_asks!()
+);
 pub const DIRECTORY: &str = "Open directory";
 pub const DIRECTORY_OFFLINE: &str = "The open directory can\u{2019}t be reached right now.";
-pub const NOT_REVIEWED: &str = "Not reviewed: every action asks first";
-pub const DIRECTORY_WARNING: &str = "Not reviewed by CortexKit. Its listing comes from the open MCP directory. Every action a Fonso takes with it asks you first.";
+/// On each row of the directory. The note above the list ([`MORE_NOTE`]) and
+/// the page of the entry picked ([`DIRECTORY_WARNING`]) say when a tool asks.
+pub const NOT_REVIEWED: &str = "Not reviewed.";
+pub const DIRECTORY_WARNING: &str = concat!(
+    "Not reviewed by CortexKit. Its listing comes from the open MCP directory. ",
+    unreviewed_asks!()
+);
 pub const ABOUT: &str = "About";
 pub const NOT_YET: &str = "This computer doesn\u{2019}t report what\u{2019}s installed yet. That comes with the next CortexKit update.";
 /// What an ability says when it doesn't run on the system this app runs
@@ -89,7 +106,7 @@ impl Chip {
             Chip::Plugins => "Plugins",
             Chip::McpServers => "MCP servers",
             Chip::Skills => "Skills",
-            Chip::Flows => "Flows",
+            Chip::Flows => "Automations",
             Chip::Personas => "Personas",
             Chip::MemoryPacks => "Memory packs",
             Chip::Abilities => "Abilities",
@@ -123,7 +140,7 @@ pub fn kind_word(kind: Kind) -> &'static str {
     match kind {
         Kind::Plugin => "Plugin",
         Kind::Skill => "Skill",
-        Kind::Flow => "Flow",
+        Kind::Flow => "Automation",
         Kind::Persona => "Persona",
         Kind::MemoryProfile => "Memory pack",
         Kind::Ability => "Ability",
@@ -184,7 +201,7 @@ pub fn nothing(chip: Chip, query: &str) -> String {
         }
         Chip::Plugins => "a plugin",
         Chip::Skills => "a skill",
-        Chip::Flows => "a flow",
+        Chip::Flows => "an automation",
         Chip::Personas => "a persona",
         Chip::MemoryPacks => "a memory pack",
         Chip::Abilities => "an ability",
@@ -731,7 +748,7 @@ pub mod approval {
 
     /// The note under a review whose only release to approve is a flow.
     pub fn covers_flow(version: &str, computer: &str) -> String {
-        format!("Only version {version} of this flow will be approved for {computer}.")
+        format!("Only version {version} of this automation will be approved for {computer}.")
     }
 
     /// The note under every other review: of the one listed version, or of
@@ -1125,7 +1142,7 @@ pub mod approval {
             );
             assert_eq!(
                 said[6..],
-                ["note: Only version 1.0.0 of this flow will be approved for Studio."]
+                ["note: Only version 1.0.0 of this automation will be approved for Studio."]
             );
             // The flow keeps the fleet card's facts, Details and Source code.
             let Block::Flow(view, _) = &blocks[5] else {
@@ -1162,7 +1179,7 @@ pub mod approval {
             assert!(!said.iter().any(|line| line.contains("No approval needed")));
             assert_eq!(
                 said.last().unwrap(),
-                "note: Only version 1.0.0 of this flow will be approved for Studio."
+                "note: Only version 1.0.0 of this automation will be approved for Studio."
             );
         }
 

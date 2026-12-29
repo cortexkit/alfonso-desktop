@@ -262,7 +262,7 @@ fn reasons_that_differ_read_as_the_common_one_and_no_code_is_ever_said() {
         model_runner(SECOND_RUN, SESSION),
     ]));
     let menu = entries(offer::offer(&partly, &feed_only(&steps)));
-    assert_eq!(menu[0].label, "Run 1 \u{b7} Thalamus");
+    assert_eq!(menu[0].label, "Run 1 \u{b7} Third-Party Harnesses");
     assert_eq!(menu[0].run, Err(Unavailable::Elsewhere));
     assert_eq!(menu[1].run, Err(Unavailable::NoMessage));
     assert_eq!(message_of(&menu[2]), Some("m20"));

@@ -145,8 +145,12 @@ fn codemode_view_waits_for_the_whole_program_and_never_shows_the_bounded_one() {
         "type":"tool", "tool":"codemode", "callId":"recorded-program", "callKey":"program", "status":"completed",
         "arguments":arguments, "argumentsTruncated":false
     }]}]}});
-    let exact =
-        transcript::exact_message(&serde_json::to_vec(&reply).unwrap(), "dialog-step").unwrap();
+    let exact = transcript::exact_message(
+        &serde_json::to_vec(&reply).unwrap(),
+        "dialog-step",
+        sentences::Language::English,
+    )
+    .unwrap();
     land_whole(&mut rt, Ok(exact));
     // The whole program alone doesn't draw the view: the program's tool is
     // pinned to a module, whose page could still replace it.

@@ -10,8 +10,7 @@ use crate::state::App;
 
 pub(super) mod inputs;
 mod quiet;
-#[cfg(tests_in = "screens")]
-mod there;
+tests_in! { screens: mod there; }
 
 pub(super) const WIDTH: u32 = 1728;
 pub(super) const HEIGHT: u32 = 1080;
@@ -115,6 +114,7 @@ const PAGES: &[&str] = &[
     "Usage",
     "Flows",
     "Computers",
+    "Permissions",
     "Artifacts",
     "Analytics",
     "Settings",

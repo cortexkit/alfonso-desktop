@@ -1,7 +1,7 @@
 //! The words and parts of each sample Getting started page, in the pages'
 //! order. Every page is plain sample data: nothing here reads a module or
 //! writes anything. The sample names are the computer "Studio", the person
-//! "Alex Rivera" and the assistant "Alba".
+//! "Alex Rivera" and the Fonso "Alba".
 
 /// What stands at a list row's start.
 #[derive(Clone, Copy)]
@@ -149,7 +149,7 @@ const fn place(location: &'static str) -> Part {
 }
 
 const ADD_NOTE: Part = Part::Tip(
-    "Add creates the folder, registers the project and approves that folder for its Alfonsos.",
+    "Add creates the folder, registers the project and approves that folder for its Fonsos.",
 );
 
 const fn page(
@@ -198,7 +198,7 @@ impl Page {
 pub(super) const WELCOME: &str = "welcome";
 pub(super) const WELCOME_TITLE: &str = "Alfonso";
 pub(super) const WELCOME_BY: &str = "by CortexKit";
-pub(super) const WELCOME_LINE: &str = "Alfonso is where you talk to your AI assistants. CortexKit runs them on your computer, even when this window is closed.";
+pub(super) const WELCOME_LINE: &str = "Alfonso is where you talk to your Fonsos. CortexKit runs them on your computer, even when this window is closed.";
 pub(super) const WELCOME_GO: &str = "Let’s go";
 
 /// The install under way: the parts down the side, and what one of them does.
@@ -206,7 +206,7 @@ pub(super) const INSTALLING: &str = "installing";
 pub(super) const INSTALLING_LABEL: &str = "Installing";
 pub(super) const INSTALLING_PART: &str = "Context and Memory Manager";
 pub(super) const INSTALLING_TITLE: &str = "Picking up where you left off.";
-pub(super) const INSTALLING_LEAD: &str = "An Alfonso can remember a decision you made weeks ago. You can read its memories, correct them or remove them.";
+pub(super) const INSTALLING_LEAD: &str = "A Fonso can remember a decision you made weeks ago. You can read its memories, correct them or remove them.";
 pub(super) const INSTALLING_EXPLORE: &str = "Explore the parts";
 /// The parts installed so far, of the plan's [`PARTS`].
 pub(super) const INSTALLED: usize = 10;
@@ -275,12 +275,12 @@ pub(super) const ORDER: &[&str] = &[
 
 const CHOICES: [Part; 2] = [
     opt(
-        "Personal assistant",
+        "Personal Fonso",
         "Help with everyday work in a personal project. No folder needed.",
         true,
     ),
     opt(
-        "Project Alfonso",
+        "Project Fonso",
         "Work on code in a folder you choose.",
         false,
     ),
@@ -296,7 +296,7 @@ pub(super) static PAGES: &[Page] = &[
         "plan",
         "Install",
         "What runs on this computer?",
-        "CortexKit has separate programs for jobs like storing passwords and running your assistants. Each can update or restart on its own.",
+        "CortexKit has separate programs for jobs like storing passwords and running your Fonsos. Each can update or restart on its own.",
         &[
             cap("CortexKit"),
             row("download", "21 parts", "569 MB to download", button("See all")),
@@ -309,7 +309,7 @@ pub(super) static PAGES: &[Page] = &[
             row(
                 "shield-check",
                 "Approvals",
-                "Asks before an assistant gets new access.",
+                "Asks before a Fonso gets new access.",
                 NO_END,
             ),
             row(
@@ -340,7 +340,7 @@ pub(super) static PAGES: &[Page] = &[
                 "Show me the conversation and the answers.",
                 false,
             ),
-            opt("A little more", "Show me what each assistant is doing.", true),
+            opt("A little more", "Show me what each Fonso is doing.", true),
             opt(
                 "Everything",
                 "Include the commands and the tools they use.",
@@ -365,7 +365,7 @@ pub(super) static PAGES: &[Page] = &[
             row(
                 "laptop",
                 "Work on another computer",
-                "Join your computers to see the same assistants.",
+                "Join your computers to see the same Fonsos.",
                 NO_END,
             ),
             note("You can set up an account later in Computers."),
@@ -377,7 +377,7 @@ pub(super) static PAGES: &[Page] = &[
         "join",
         "Your CortexKit account",
         "Welcome, Alex.",
-        "You’re signed in. If you already have Alfonsos on another computer, bring this one into the same group.",
+        "You’re signed in. If you already have Fonsos on another computer, bring this one into the same group.",
         &[
             cap("Studio"),
             opt(
@@ -396,7 +396,7 @@ pub(super) static PAGES: &[Page] = &[
         "models",
         "Model accounts",
         "Which AI plans do you use?",
-        "Sign in once for your assistants. The Credential Vault keeps your sign-ins on this computer.",
+        "Sign in once for your Fonsos. The Credential Vault keeps your sign-ins on this computer.",
         &[
             cap("Your plans"),
             provider("openai", "ChatGPT", "Plus", End::Done("Signed in")),
@@ -419,7 +419,7 @@ pub(super) static PAGES: &[Page] = &[
                 button("Add API key…"),
             ),
             note(
-                "By default, assistants leave you 5% of Claude’s five-hour limit and 10% of its weekly limit.",
+                "By default, Fonsos leave you 5% of Claude’s five-hour limit and 10% of its weekly limit.",
             ),
         ],
     ),
@@ -427,7 +427,7 @@ pub(super) static PAGES: &[Page] = &[
         "skip-model",
         "Model accounts",
         "Sign in now or later.",
-        "If no model is available when you choose your first assistant, you can come back here. Your progress is saved.",
+        "If no model is available when you choose your first Fonso, you can come back here. Your progress is saved.",
         &[
             cap("Your plans"),
             provider("openai", "ChatGPT", "", button("Sign in…")),
@@ -484,7 +484,7 @@ pub(super) static PAGES: &[Page] = &[
             ),
             opt(
                 "Allow pay-per-use keys",
-                "Assistants can use these keys without asking each time.",
+                "Fonsos can use these keys without asking each time.",
                 false,
             ),
             Part::Space,
@@ -539,24 +539,24 @@ pub(super) static PAGES: &[Page] = &[
     page(
         "safety",
         "Safety level",
-        "When should an assistant ask?",
+        "When should a Fonso ask?",
         "Balanced is the starting point. Lowering the level requires your approval in Alfonso.",
         &[
             cap("On Studio"),
             opt(
                 "Open",
-                "You watch your agents yourself and want almost no questions.",
+                "You watch your Fonsos yourself and want almost no questions.",
                 false,
             ),
             opt(
                 "Balanced",
-                "Agents work freely in their own projects. Anything that widens what they can do asks you.",
+                "Fonsos work freely in their own projects. Anything that widens what they can do asks you.",
                 true,
             ),
-            opt("Careful", "You approve more of what agents start.", false),
+            opt("Careful", "You approve more of what Fonsos start.", false),
             opt(
                 "Locked",
-                "Agents stay inside the project folder. Almost every change asks you.",
+                "Fonsos stay inside the project folder. Almost every change asks you.",
                 false,
             ),
             note("Some actions, like deleting backups, always need approval."),
@@ -637,7 +637,7 @@ pub(super) static PAGES: &[Page] = &[
         "connections",
         "Connections",
         "What else would help?",
-        "You can add these later. Other connections are in the Catalog, where you choose which assistants can use them.",
+        "You can add these later. Other connections are in the Catalog, where you choose which Fonsos can use them.",
         &[
             cap("Optional connections"),
             row(
@@ -657,15 +657,15 @@ pub(super) static PAGES: &[Page] = &[
     .action("Skip for now"),
     page(
         "first",
-        "Your first Alfonso",
+        "Your first Fonso",
         "Who would you like to work with?",
-        "Start with one assistant. You can create more later for other projects.",
+        "Start with one Fonso. You can create more later for other projects.",
         &[cap("Choose a starting point"), CHOICES[0], CHOICES[1]],
     )
     .creature("Clio"),
     page(
         "profile",
-        "Personal assistant",
+        "Personal Fonso",
         "Meet Alba.",
         "Alba gets a personal project without access to any of your folders.",
         &[
@@ -675,7 +675,7 @@ pub(super) static PAGES: &[Page] = &[
             Part::Pair(&[select("Workspace", "Personal"), select("Project", "Personal")]),
             row(
                 "user-round",
-                "Personal assistant",
+                "Personal Fonso",
                 "Personal project · No folder",
                 button("Configure…"),
             ),
@@ -685,12 +685,12 @@ pub(super) static PAGES: &[Page] = &[
     .creature("Clio"),
     page(
         "hello",
-        "Personal assistant",
+        "Personal Fonso",
         "Say hello.",
         "Your first message starts the conversation. You can also create Alba now and write later.",
         &[
             cap("Alba / Personal"),
-            row("user-round", "Personal assistant", "Model Runner · GPT-5.4", NO_END),
+            row("user-round", "Personal Fonso", "Model Runner · GPT-5.4", NO_END),
             Part::Space,
             field(
                 "First message · optional",
@@ -703,7 +703,7 @@ pub(super) static PAGES: &[Page] = &[
     .creature("Clio"),
     page(
         "waiting",
-        "Personal assistant",
+        "Personal Fonso",
         "Choose a model to start.",
         "Setup is saved. You don’t need to start over.",
         &[
@@ -721,15 +721,15 @@ pub(super) static PAGES: &[Page] = &[
         "return",
         "Alfonso",
         "Welcome back, Alex.",
-        "There are no active Alfonsos on your computers. Start a new one or open a conversation you kept.",
+        "There are no active Fonsos on your computers. Start a new one or open a conversation you kept.",
         &[
-            cap("New Alfonso"),
+            cap("New Fonso"),
             CHOICES[0],
             CHOICES[1],
             row(
                 "archive",
                 "Previous conversations",
-                "Read chats from archived Alfonsos.",
+                "Read chats from archived Fonsos.",
                 button("View archive"),
             ),
         ],
@@ -737,12 +737,12 @@ pub(super) static PAGES: &[Page] = &[
     .skip("Open Settings")
     .first()
     .creature("Alma"),
-    // The project alternative follows the personal assistant path.
+    // The project alternative follows the personal Fonso path.
     page(
         "project",
-        "Project Alfonso",
+        "Project Fonso",
         "Where are the files?",
-        "A project Alfonso works in a folder. You choose which folder it can use.",
+        "A project Fonso works in a folder. You choose which folder it can use.",
         &[
             select("Workspace", "Studio projects"),
             opt(
@@ -761,7 +761,7 @@ pub(super) static PAGES: &[Page] = &[
     .action("Choose folder…"),
     page(
         "parent",
-        "Project Alfonso",
+        "Project Fonso",
         "Choose a workspace folder.",
         "Choose once for Studio projects. New project folders will go inside it on this computer.",
         &[
@@ -773,7 +773,7 @@ pub(super) static PAGES: &[Page] = &[
     .action("Approve workspace folder"),
     page(
         "empty",
-        "Project Alfonso",
+        "Project Fonso",
         "Start a new project.",
         "The folder will contain an empty Git repository. It won’t replace an existing folder.",
         &[
@@ -786,7 +786,7 @@ pub(super) static PAGES: &[Page] = &[
     .action("Add"),
     page(
         "github",
-        "Project Alfonso",
+        "Project Fonso",
         "Copy from GitHub.",
         "Choose a repository the CortexKit GitHub App can access. The original stays on GitHub.",
         &[
@@ -801,7 +801,7 @@ pub(super) static PAGES: &[Page] = &[
     .action("Add"),
     page(
         "public",
-        "Project Alfonso",
+        "Project Fonso",
         "Copy a public repository.",
         "Use an HTTPS address that works without signing in. Don’t include a password or access token.",
         &[
@@ -818,9 +818,9 @@ pub(super) static PAGES: &[Page] = &[
     .action("Add"),
     page(
         "clone",
-        "Project Alfonso",
+        "Project Fonso",
         "Copying weather…",
-        "You can cancel while the files are being copied. You’ll choose the project’s Alfonso once they’re ready.",
+        "You can cancel while the files are being copied. You’ll choose the project’s Fonso once they’re ready.",
         &[
             cap("Studio projects"),
             row(
@@ -837,7 +837,7 @@ pub(super) static PAGES: &[Page] = &[
     .action("Cancel copy"),
     page(
         "exists",
-        "Project Alfonso",
+        "Project Fonso",
         "Choose another name.",
         "The existing folder and its files haven’t changed.",
         &[

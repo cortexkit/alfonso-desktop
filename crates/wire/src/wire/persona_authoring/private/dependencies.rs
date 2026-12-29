@@ -180,7 +180,7 @@ fn direct(body: &Body) -> BTreeSet<(PackageName, PackageKind)> {
     };
     let skills = body.skills.iter().filter_map(|skill| match skill.source() {
         SkillSource::Package(name) => Some((name.clone(), PackageKind::Skill)),
-        SkillSource::Github(_) => None,
+        SkillSource::Github(_) | SkillSource::Folder(_) => None,
     });
     let flows = body
         .flows

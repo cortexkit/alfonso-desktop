@@ -116,6 +116,7 @@ fn sha(digit: char) -> String {
 
 fn png(digit: char) -> ToolFile {
     ToolFile {
+        name: None,
         mime: Some("image/png".into()),
         bytes: None,
         sha256: Some(sha(digit)),
@@ -1196,7 +1197,7 @@ fn only_the_branch_shown_counts_in_a_shell_s_fallback() {
     );
 
     let live = read(&|_| Some("live output\n".into()));
-    assert_eq!(live.pictures().reads, [sha('b')]);
+    assert_eq!(live.pictures().reads, [sha('b'), sha('a')]);
     assert!(live.controls.is_empty());
     assert_eq!(
         live.blocks
@@ -1210,7 +1211,10 @@ fn only_the_branch_shown_counts_in_a_shell_s_fallback() {
         live.copy_text(&tree, &[], 0),
         Some(format!("live output\n\n{picture}"))
     );
-    assert_eq!(live.speech(&tree, &[], 0), ["live output\n", picture]);
+    assert_eq!(
+        live.speech(&tree, &[], 0),
+        ["Picture", "live output\n", picture]
+    );
 
     // Whether the page can be drawn never depends on the shell: content
     // the live output replaces is still checked.
@@ -1304,11 +1308,112 @@ fn a_page_reads_each_picture_once_and_at_most_eight() {
             .map(|digit| sha(*digit))
             .collect::<Vec<_>>()
     );
-    assert_eq!(
-        pictures.drawn,
-        [0, 1, 2, 3, 4, 5, 6, 7, 10].map(|at| (at, 0))
-    );
+    assert_eq!(pictures.drawn, [0, 1, 2, 3, 4, 5, 6, 7].map(|at| (at, 0)));
+    assert_eq!(pictures.hidden, [(10, 0)]);
     assert_eq!(pictures.not_shown, 2);
+}
+
+fn with_media(tree: &Tree, media: &[ToolFile]) -> PageParts {
+    project(
+        tree,
+        &Page {
+            media,
+            ..Page::detached()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_returned_picture_follows_page_content_when_there_is_no_output() {
+    let tree = tree(json!([{"c": "CardHeader", "p": {"title": "Read a file"}}]));
+    let page = with_media(&tree, &[png('a')]);
+    assert_eq!(page.attachments_before, None);
+    assert_eq!(page.pictures().attached, [0]);
+    assert_eq!(page.pictures().reads, [sha('a')]);
+    assert_eq!(page.speech(&tree, &[], 0), ["Read a file", "Picture"]);
+    assert_eq!(
+        page.copy_text(&tree, &[], 0).as_deref(),
+        Some("Read a file")
+    );
+}
+
+#[test]
+fn a_picture_named_by_the_page_is_not_inserted_above_its_output() {
+    let tree = tree(json!([
+        {"c": "CodeBlock", "p": {"codeString": "Output"}},
+        {"c": "Picture", "p": {"media": sha('a')}},
+    ]));
+    let page = with_media(&tree, &[png('a')]);
+    assert!(page.attachments.is_empty());
+    assert_eq!(page.pictures().drawn, [(0, 0)]);
+    assert_eq!(page.blocks[0].path, [1]);
+    assert_eq!(page.pictures().reads, [sha('a')]);
+    assert_eq!(
+        page.speech(&tree, &[], 0),
+        ["Code, 1 line", "Picture · PNG · 2 × 1"]
+    );
+}
+
+#[test]
+fn two_returned_pictures_go_above_the_first_text_output_in_media_order() {
+    let tree = tree(json!([{"c": "Card", "k": [
+        {"c": "CardHeader", "p": {"title": "Read a file"}},
+        {"c": "ToolText", "p": {"text": "2 × 1", "tone": "muted"}},
+        {"c": "TextContent", "p": {"text": "Attachment received."}}
+    ]}]));
+    let mut first = png('b');
+    first.name = Some("second.png".into());
+    let mut second = png('a');
+    second.name = Some("first.png".into());
+    let page = with_media(&tree, &[first, second]);
+    assert_eq!(page.attachments_before.as_deref(), Some([0, 2].as_slice()));
+    assert_eq!(page.pictures().reads, [sha('b'), sha('a')]);
+    assert_eq!(page.pictures().attached, [0, 1]);
+    assert_eq!(
+        page.speech(&tree, &[], 0),
+        [
+            "Read a file",
+            "2 × 1",
+            "second.png",
+            "first.png",
+            "Attachment received."
+        ]
+    );
+    assert_eq!(
+        page.copy_text(&tree, &[], 0).as_deref(),
+        Some("Read a file\n2 × 1\nAttachment received.")
+    );
+}
+
+#[test]
+fn nine_returned_pictures_share_the_limit_with_a_named_one() {
+    let tree = tree(json!([
+        {"c": "TextContent", "p": {"text": "Attachment received."}},
+        {"c": "Picture", "p": {"media": sha('8')}},
+    ]));
+    let media: Vec<_> = "01234567877".chars().map(png).collect();
+    let page = with_media(&tree, &media);
+    assert_eq!(page.attachments_before.as_deref(), Some([0].as_slice()));
+    let pictures = page.pictures();
+    assert_eq!(pictures.drawn, [(0, 0)]);
+    assert_eq!(pictures.attached, [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        pictures.reads,
+        "80123456".chars().map(sha).collect::<Vec<_>>()
+    );
+    assert_eq!(pictures.not_shown, 1);
+}
+
+#[test]
+fn a_non_image_and_a_picture_without_a_digest_do_not_change_the_page() {
+    let tree = tree(json!([{"c": "TextContent", "p": {"text": "Attachment received."}}]));
+    let mut text = png('a');
+    text.mime = Some("text/plain".into());
+    let mut picture = png('b');
+    picture.sha256 = None;
+    assert!(!needs_projection(&tree, &[text.clone(), picture.clone()]));
+    assert_eq!(with_media(&tree, &[text, picture]), with_media(&tree, &[]));
 }
 
 #[test]

@@ -4,13 +4,13 @@ use alfonso_core::{
     panes::settings::{
         levels::{Half, ShowTarget},
         shared::{
-            Opening, PairReply, PairTicket, PlanRequest, PublishHandoff, RetryReply, SigningJob,
-            StatusPhase, StatusTicket,
+            CompanionCall, Opening, PairReply, PairTicket, PlanRequest, PublishHandoff, RetryReply,
+            SigningJob, StatusPhase, StatusTicket,
         },
     },
-    panes::spending::shared::Row,
     wire::{
         self,
+        setting_status::fleet_computers,
         settings::{self, Schema, Show, ShowPair},
     },
 };
@@ -110,7 +110,7 @@ pub(super) fn sign(s: &mut App, owner: Owner, job: SigningJob) {
         keys.opener.clone(),
         keys.system,
         keys.daemon.clone(),
-        alfonso_core::panes::spending::shared::approve_shared_limit(&active.draft),
+        active.draft.approval(),
         None,
     );
     let Some(live) = s.live.as_ref() else { return };
@@ -118,12 +118,23 @@ pub(super) fn sign(s: &mut App, owner: Owner, job: SigningJob) {
         .shared_consumer(&s.data)
         .filter(|(at, _)| Some(*at) == epoch);
     let out = live.out.clone();
-    live.runtime.spawn_blocking(move || {
-        let result = match (signer, route) {
+    let checks = job.should_check_readers(Shown::peek(&s.data.module_names));
+    live.runtime.spawn(async move {
+        // Asked after the press, because another computer could have joined
+        // while the review was open. Nobody is asked to confirm before it is
+        // answered.
+        let lists = match &route {
+            Some((at, consumer)) if checks => fleet_computers::read(consumer, *at).await,
+            _ => false,
+        };
+        let run = move || match (signer, route) {
             (Some(signer), Some((at, consumer))) if consumer.current_epoch() == at => {
-                job.run(&signer)
+                job.run_for(&signer, lists)
             }
             _ => job.cancel(),
+        };
+        let Ok(result) = tokio::task::spawn_blocking(run).await else {
+            return;
         };
         let answer = answer(owner, epoch, ReplyTurn::Handoff, move |s| {
             accept(s, owner, |active, rules, machine| {
@@ -175,8 +186,9 @@ pub(super) fn send(s: &mut App, owner: Owner, call: Call) {
     });
 }
 
-fn publish(s: &mut App, owner: Owner, handoff: PublishHandoff) {
+fn publish(s: &mut App, owner: Owner, mut handoff: PublishHandoff) {
     let Some(live) = s.live.as_ref() else { return };
+    let companion = handoff.take_companion();
     let (ticket, request) = handoff.into_parts();
     let epoch = ticket.id().epoch;
     let route = live
@@ -185,6 +197,12 @@ fn publish(s: &mut App, owner: Owner, handoff: PublishHandoff) {
     let out = live.out.clone();
     live.runtime.spawn(async move {
         let reply = publish_once(route.as_ref(), request).await;
+        // The person confirmed both settings with one press, so the second
+        // one goes out from here, also when the dialog has closed by now.
+        let second = companion.map(|call| {
+            let first = reply.as_ref().map(Vec::as_slice);
+            (call.after(first), call)
+        });
         let reply_epoch = (!matches!(&reply, Err(CallError::NotSent(_)))).then_some(epoch);
         let answer = answer(owner, reply_epoch, ReplyTurn::Proof, move |s| {
             accept(s, owner, |active, _, _| {
@@ -203,10 +221,44 @@ fn publish(s: &mut App, owner: Owner, handoff: PublishHandoff) {
                 .shared_answers
                 .push(answer)
         });
+        if let Some((request, call)) = second {
+            let reply = match request {
+                Some(request) => Some(publish_once(route.as_ref(), request).await),
+                None => None,
+            };
+            let answer = companion_answer(owner, call, reply);
+            out.change(move |data| {
+                Shown::quiet(&mut data.settings_reads)
+                    .shared_answers
+                    .push(answer)
+            });
+        }
     });
 }
 
-async fn publish_once(
+/// Hands the review what became of the setting that went out behind its
+/// first one; `reply` is none for one that stayed here.
+fn companion_answer(
+    owner: Owner,
+    call: CompanionCall,
+    reply: Option<Result<Vec<u8>, CallError>>,
+) -> Answer {
+    answer(owner, None, ReplyTurn::Proof, move |s| {
+        accept(s, owner, |active, _, _| {
+            if let Some(Opening::Reviewed(review)) = &mut active.opening {
+                let reply = reply.as_ref();
+                let reply = reply.map(|reply| reply.as_ref().map(Vec::as_slice));
+                review.companion_finished(&call, reply);
+            }
+            None
+        });
+        *s.data.approval_keys.shared_reviews.shown += 1;
+    })
+}
+
+/// Sends one shared setting once, over the very connection in `route`. Every
+/// signed setting leaves the app here.
+pub(in crate::source) async fn publish_once(
     route: Option<&(u64, Arc<SubcConsumer>)>,
     request: wire::Request,
 ) -> Result<Vec<u8>, CallError> {
@@ -424,14 +476,14 @@ async fn read(
             let reply = pair(route.as_ref(), &module, &shown, &above).await;
             answer(owner, epoch, ReplyTurn::Read, move |s| {
                 let mut rebased = None;
+                let zone = super::counted_zone(s);
                 accept(s, owner, |active, rules, machine| {
                     if active.comparing != Some((serial, epoch)) {
                         return None;
                     }
                     active.comparing = None;
                     match reply.as_ref().and_then(|(schema, pair)| {
-                        let row = Row::read(active.draft.scope(), Some(schema), Some(pair)).ok()?;
-                        active.draft.recompare(&row).ok()
+                        active.draft.recompare(schema, pair, zone.as_deref()).ok()
                     }) {
                         Some(Some(draft)) => {
                             rebased = Some(draft.clone());
@@ -450,7 +502,9 @@ async fn read(
                 });
                 if let Some(draft) = rebased {
                     *s.data.approval_keys.shared_reviews.shown += 1;
-                    crate::panes::analytics::budget_shared::rebased(s, owner, &draft);
+                    if let Some(limit) = draft.limit() {
+                        crate::panes::analytics::budget_shared::rebased(s, owner, limit);
+                    }
                 }
             })
         }

@@ -30,6 +30,8 @@ pub(crate) struct Absence {
     pub(super) stage: Stage,
     /// A page took the window at the last poll.
     pub(super) hid: bool,
+    /// The keyboard was on the page's first button at the last poll.
+    pub(super) on_first: bool,
 }
 
 impl Absence {
@@ -39,7 +41,7 @@ impl Absence {
         Self {
             watch: Outage::fixed(stage),
             stage,
-            hid: false,
+            ..Self::default()
         }
     }
 }

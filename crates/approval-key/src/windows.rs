@@ -174,15 +174,15 @@ impl<S: System> SystemCalls for WindowsStore<S> {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        _also: Option<&[u8]>,
+        also: &[&[u8]],
         _reason: &str,
         _check: Check<'_>,
     ) -> Result<Signatures, KeyError> {
         // Hello supplies its own prompt; the API takes a window and message, not caller text.
-        // It asks at every signature, so a second text is left to a question of its own.
+        // It asks at every signature, so any further text is left to a question of its own.
         self.system
             .sign(&slot_name(&slot.namespace), self.window()?, expected, bytes)
-            .map(|signature| (signature, None))
+            .map(|signature| (signature, vec![None; also.len()]))
     }
 }
 

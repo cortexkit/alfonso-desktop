@@ -239,15 +239,22 @@ impl How {
 }
 
 /// Agrees with post `seq` of pane `pane` by `how`: the pointer on the post
-/// first, and for a key, the keyboard on the pane.
+/// first, and for a key, the keyboard on the pane and its two presses.
 fn agree_by(rt: &mut Runtime<App>, pane: u64, seq: u64, how: How) {
     if matches!(how, PhysicalA | LogicalA) {
         focus(rt, crate::holder::pane_key(pane));
     }
     point_at(rt, seq);
     match how {
-        PhysicalA => physical_a(rt),
-        LogicalA => key(rt, Key::Text("a".into()), Mods::default()),
+        PhysicalA => {
+            physical_a(rt);
+            physical_a(rt);
+        }
+        LogicalA => {
+            for _ in 0..2 {
+                key(rt, Key::Text("a".into()), Mods::default());
+            }
+        }
         Click => {
             click(
                 rt,
@@ -314,8 +321,8 @@ fn confirm_agrees(rt: &mut Runtime<App>, at: usize, room: &str, case: &str) {
     assert_eq!(writes(rt).len(), 1, "{case} sent again");
 }
 
-// A click on Agree, in the post's bar or its menu, and the person's own
-// `a` agree at once. A screen reader's press, and `a` with no physical key
+// A click on Agree, in the post's bar or its menu, and the second press of
+// the person's own `a` agree at once. A screen reader's press, and `a` with no physical key
 // behind it, ask one computer check first: until it is confirmed nothing
 // passes the gate, no agreement is made ready and nothing goes; then the
 // agreement goes once, with a send id made only then. The menu closes as
@@ -1080,10 +1087,11 @@ fn a_try_now_check_ends_when_its_post_changes_even_if_it_waits_again() {
     }
 }
 
-// Another post going again by itself leaves a check on Try now to finish,
-// and the post it was pressed for then goes once more, as it first went.
+// The posts of a room go in the order they were written. An earlier one going
+// again by itself leaves a check on a later one's Try now to finish. The press
+// then lets the earlier one try at once, and the later one still waits for it.
 #[test]
-fn another_post_going_again_by_itself_leaves_a_try_now_check_to_finish() {
+fn an_earlier_post_going_again_leaves_a_try_now_check_to_finish_and_goes_first() {
     let (mut rt, pane) = checked(Answer::Unreachable);
     write(&mut rt, pane, "The first words");
     super::enter(&mut rt);
@@ -1115,7 +1123,8 @@ fn another_post_going_again_by_itself_leaves_a_try_now_check_to_finish() {
     assert_eq!(admitted(&mut rt), [Press::Direct, Press::Direct]);
     let (others, tried) = (tries(&rt, &first_post).len(), tries(&rt, &second).len());
     open_retry_check(&mut rt, &mark, RETRY_POST);
-    for _ in 0..12 {
+    // Its next try waits longer than the one before.
+    for _ in 0..60 {
         if tries(&rt, &first_post).len() > others {
             break;
         }
@@ -1135,11 +1144,16 @@ fn another_post_going_again_by_itself_leaves_a_try_now_check_to_finish() {
     rt.frame(0.);
     assert_sent_again(
         &mut rt,
-        &second,
-        tried,
+        &first_post,
+        others + 1,
         posting::post(ROOM, "The second words"),
         Press::Assistive,
-        "the second post",
+        "the first post",
+    );
+    assert_eq!(
+        tries(&rt, &second).len(),
+        tried,
+        "the second went before it"
     );
     assert_eq!(spoken(&mut rt), [], "the second post");
 }

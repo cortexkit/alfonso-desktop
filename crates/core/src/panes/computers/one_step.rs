@@ -9,6 +9,7 @@
 //! buttons with their keys.
 
 use crate::panes::computer_check::VERIFY_MID;
+use crate::wire::computers::{Computers, Device};
 use crate::wire::remote_pairing::Class;
 use crate::wire::remote_pairing_batch::{
     Batch, Code, Failure, Outcome, Refusal, Reply, Snapshot, State, Target, TargetState,
@@ -132,6 +133,74 @@ pub struct Computer {
     pub standing: Standing,
 }
 
+/// A computer that pairing with all of them leaves out, as Connected Devices
+/// says before anybody pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub fingerprint: String,
+    /// Which computer it is, why, and what helps, in one sentence.
+    pub words: String,
+}
+
+/// Whether the phone or app `device` still has to be paired with `computer`,
+/// one of this computer's computers: it isn't there among those that this
+/// computer confirmed for it.
+fn lacks(computer: &Device, device: &str) -> bool {
+    computer.class == "computer"
+        && computer
+            .remote_pairing
+            .as_ref()
+            .is_none_or(|held| !held.confirmed_devices.iter().any(|id| id == device))
+}
+
+/// How many computers one press pairs the phone or app `device` with. One
+/// that is left out doesn't count.
+pub fn others(held: &Computers, device: &str) -> usize {
+    held.inventory.as_ref().map_or(0, |inventory| {
+        inventory
+            .devices
+            .iter()
+            .filter(|computer| lacks(computer, device) && computer.batch_left_out.is_none())
+            .count()
+    })
+}
+
+/// The computers that such a press leaves out, by name. `device` is the phone
+/// or app that is paired, none for this app itself.
+pub fn left_out(held: &Computers, device: Option<&str>) -> Vec<LeftOut> {
+    let Some(inventory) = &held.inventory else {
+        return Vec::new();
+    };
+    let wanted = |computer: &&Device| match device {
+        Some(device) => lacks(computer, device),
+        None => computer.class == "computer",
+    };
+    let mut rows: Vec<_> = inventory
+        .devices
+        .iter()
+        .filter(wanted)
+        .filter_map(|computer| {
+            let why = computer.batch_left_out.as_deref()?;
+            Some((super::called(held, &computer.fingerprint), why, computer))
+        })
+        .collect();
+    rows.sort_by_cached_key(|(name, _, computer)| {
+        (name.to_lowercase(), computer.fingerprint.clone())
+    });
+    rows.into_iter()
+        .map(|(name, why, computer)| LeftOut {
+            fingerprint: computer.fingerprint.clone(),
+            words: match why {
+                "older_version" => format!("{name} needs a newer CortexKit first"),
+                "too_many" => {
+                    format!("One question covers 16 computers. Pair {name} afterwards.")
+                }
+                _ => format!("{name} is left out."),
+            },
+        })
+        .collect()
+}
+
 /// The step the card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -251,6 +320,9 @@ pub struct Card {
     /// A notice for each connection that didn't check out.
     pub alarms: Vec<String>,
     pub rows: Vec<Row>,
+    /// Under those, greyed: the computers that don't take part, a sentence
+    /// each.
+    pub left_out: Vec<String>,
     /// A line under the computers, about what each one gives.
     pub note: Option<String>,
     /// Why updates stopped, when they stopped before the end.
@@ -533,13 +605,14 @@ fn gives(who: Who<'_>) -> String {
 }
 
 /// The card for `who` at `step`, with `computers` in the order this
-/// computer listed them. `cancelling` while a cancel waits for its answer;
-/// `problem` when updates stopped before the end.
+/// computer listed them, and those `left_out`. `cancelling` while a cancel
+/// waits for its answer; `problem` when updates stopped before the end.
 pub fn card(
     here: &str,
     who: Who<'_>,
     step: &Step,
     computers: &[Computer],
+    left_out: &[LeftOut],
     cancelling: bool,
     problem: Option<&Failure>,
 ) -> Card {
@@ -563,6 +636,16 @@ pub fn card(
         words: None,
         alarms: Vec::new(),
         rows: Vec::new(),
+        // One that takes part after all, since the press, isn't also out.
+        left_out: left_out
+            .iter()
+            .filter(|out| {
+                !computers
+                    .iter()
+                    .any(|held| out.fingerprint.starts_with(&held.short_fp))
+            })
+            .map(|out| out.words.clone())
+            .collect(),
         note: None,
         problem: None,
         buttons: Vec::new(),
@@ -608,8 +691,11 @@ pub fn card(
                 }
             };
             card.title = title;
-            card.words = Some(words);
-            card.buttons = vec![pair()];
+            // With every other computer left out there is nothing to press.
+            if others > 0 {
+                card.words = Some(words);
+                card.buttons = vec![pair()];
+            }
         }
         Step::Again(again) => {
             card.title = "Nothing was paired.".into();

@@ -7,8 +7,7 @@ use alfonso_core::panes::ask_dialog::closed_draft::MARK;
 use alfonso_core::panes::asks::{self as rules, CardFit, Outcome, Rows, ThreadMark};
 use alfonso_core::panes::empty::{Empty, Quiet};
 use rune::{
-    Color, Cursor, El, GrowthSpec, Key, KeyEvent, ScrollFade, ScrollSpec, TextStyle, Tx, col, el,
-    row, text,
+    Color, Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text,
 };
 
 use super::{Drawn, detail_end};
@@ -111,7 +110,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
     let ring = super::ringed(s, pane, selection.cursor);
     let count = rules::header_count(asks.open.len());
     let list = col().w_full().px(GUTTER).pb(END).gap(CARD_GAP);
-    let viewport_key = format!("asks-scroll-{pane}");
+    let viewport_key = viewport_key(pane);
     // An empty list's look stands in the scrolling viewport, inside the
     // list's gutters and its padding at the end.
     let empty = |glyph, empty: &Empty| {
@@ -162,14 +161,16 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
                 }))
         }
     };
-    let viewport = col()
-        .key(viewport_key)
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-        .child(list);
+    let viewport = crate::ui::scroll_fade(
+        col()
+            .key(viewport_key)
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        FADE,
+    )
+    .child(list);
     let viewport = if selection.closed {
         let page = Page::ClosedAsks(agent.id.clone());
         let params = (!s.sample()).then(|| s.data.detail_page(&page)).flatten();
@@ -217,7 +218,7 @@ fn note(words: &str, p: &Palette) -> El {
 }
 
 fn question(words: &str, p: &Palette) -> El {
-    text(words)
+    text(alfonso_core::panes::notices_panel::preview_words(words))
         .font(TextStyle::new(14., REGULAR).lh(QUESTION_LINE).family(SERIF))
         .color(p.ink)
         .wrap()
@@ -244,7 +245,7 @@ fn card_frame(reached: bool, p: &Palette) -> El {
 }
 
 pub(super) fn ask_card(
-    s: &App,
+    s: &InWindow,
     q: &Ask,
     thread: &Thread,
     who: bool,
@@ -252,10 +253,11 @@ pub(super) fn ask_card(
     fit: CardFit,
 ) -> El {
     let p = &s.palette;
+    let news = super::document::file_news(s, q);
     let card = rules::ask_card(
         q,
         s.agent(&q.agent),
-        thread,
+        (thread, news),
         who,
         fit.detail,
         s.fleet_model().now,
@@ -391,6 +393,10 @@ fn closed_cards(window: WindowId, agent: &Agent, pane: u64, count: usize) -> El 
         )
 }
 
+fn viewport_key(pane: u64) -> String {
+    format!("asks-scroll-{pane}")
+}
+
 /// `draft` marks a question that still holds words or pictures the person
 /// was writing to it when it closed.
 fn closed_card(
@@ -499,6 +505,13 @@ pub fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut Tx) -> b
     };
     let count = rules::count(&s.model, agent, selection.closed);
     if let Some(next) = rules::step(selection.cursor, count, by) {
+        if let Some(ask) = rules::confirm(&s.model, agent, selection.closed, next) {
+            let row = match ask {
+                rules::OpenAsk::Open(id) => format!("ask-{id}"),
+                rules::OpenAsk::Closed(row) => format!("closed-{}", row.id),
+            };
+            tx.scroll_into_view_in(viewport_key(pane), row);
+        }
         let asks = &mut s.windows.get_mut(tx.window_key()).panes.asks;
         asks.0.entry(pane).or_default().cursor = Some(next);
     }
@@ -540,6 +553,7 @@ mod tests {
                     outcome: "answered".into(),
                     answer: None,
                     closed_at: now - i,
+                    ..ClosedAsk::default()
                 })
                 .collect();
             s.model.closed_asks.insert(agent.clone(), rows);
@@ -574,6 +588,7 @@ mod tests {
                 outcome: outcome.into(),
                 answer: answer.map(str::to_string),
                 closed_at: now - age,
+                ..ClosedAsk::default()
             };
             s.model.closed_asks.insert(
                 agent.clone(),

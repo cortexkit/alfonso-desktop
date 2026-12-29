@@ -458,7 +458,7 @@ pub(super) fn overview_answered(s: &mut App, sent: Stamp, overview: Option<&Over
         };
     });
     run(s, steps);
-    changed
+    changed | stdio::side::overview_answered(s, sent, overview)
 }
 
 /// One of this file's own overview reads answered.

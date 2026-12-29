@@ -6,6 +6,7 @@ use alfonso_core::wire::transcript::Key as ChatKey;
 use rune::Runtime;
 use serde_json::{Value, json};
 
+use super::chat_area;
 use super::paired_reads::{Paired, window_with_recorder};
 use crate::chat::levels::Level;
 use crate::state::App;
@@ -159,7 +160,6 @@ fn messages(numbers: std::ops::RangeInclusive<usize>) -> Vec<Value> {
     numbers.map(message).collect()
 }
 
-const VIEWPORT: &str = "chat-2";
 /// How many messages the long chat has at first.
 const LONG: usize = 90;
 
@@ -189,7 +189,7 @@ fn long_window(renamed: bool) -> (Paired, ChatKey) {
 
 /// The words in sight, and where they stand.
 fn in_sight(rt: &Runtime<App>) -> Vec<(String, [i32; 4])> {
-    let Some([_, top, _, height]) = super::rect_of(rt, VIEWPORT) else {
+    let Some([_, top, _, height]) = super::rect_of(rt, &chat_area(&rt.state, 2)) else {
         return Vec::new();
     };
     let elements = rt.elements().into_iter();
@@ -205,7 +205,7 @@ fn in_sight(rt: &Runtime<App>) -> Vec<(String, [i32; 4])> {
 
 /// Scrolls the chat by `points`, and lets it read what that asks for.
 fn scrolls(w: &mut Paired, points: f32) {
-    w.rt.update(|_, tx| tx.scroll_by(VIEWPORT.to_owned(), 0., points));
+    w.rt.update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., points));
     w.rt.frame(0.);
     w.idle();
     w.rt.frame(0.);
@@ -248,7 +248,10 @@ fn left_further_up(
     happens: impl FnOnce(&mut alfonso_chat::list::sample::Sample),
 ) -> Vec<(String, [i32; 4])> {
     scrolls(w, -1_500.);
-    assert_eq!(w.rt.scroll_at_bottom(VIEWPORT), Some(false));
+    assert_eq!(
+        w.rt.scroll_at_bottom(&chat_area(&w.rt.state, 2)),
+        Some(false)
+    );
     let stood = in_sight(&w.rt);
     assert!(stood.len() > 2, "{stood:?}");
     leave(w);
@@ -375,6 +378,71 @@ fn a_place_further_up_is_there_after_what_nobody_looked_at_was_let_go() {
     reads_on_to(&mut w, last);
 }
 
+/// So many other chats were looked at that all of this one was let go of. What stood
+/// at its top is older than what is read when a chat opens. Until it is read, the
+/// pane says that the chat is being read, and shows no other place.
+#[test]
+fn a_place_further_up_is_read_again_once_nothing_of_the_chat_is_held() {
+    let (mut w, key) = long_window(false);
+    scrolls(&mut w, -1_500.);
+    scrolls(&mut w, -1_500.);
+    let stood = in_sight(&w.rt);
+    assert!(stood.len() > 2, "{stood:?}");
+    leave(&mut w);
+    w.rt.update(|s, _| s.data.forget_chat_list(&key));
+    w.idle();
+    assert!(w.rt.state.data.held_chat_list(&key).is_none());
+    assert!(!has_rows(&w), "nothing of it stays but the place");
+    let reads_it = |rt: &Runtime<App>| {
+        let mut elements = rt.elements().into_iter();
+        elements.any(|one| !one.exiting && one.text.as_deref() == Some("Reading the chat…"))
+    };
+
+    w.here.hold_replies(READ);
+    come_back(&mut w);
+    let newest = format!("m{LONG}#k0");
+    w.until("the chat's end", |rt| {
+        let list = rt.state.data.held_chat_list(&key);
+        list.is_some_and(|list| list.held().entry(&newest).is_some())
+    });
+    w.idle();
+    assert!(w.rt.state.chat_waits_for_its_place(crate::state::FIRST));
+    assert!(in_sight(&w.rt).is_empty(), "it doesn't show another place");
+    assert!(reads_it(&w.rt));
+
+    w.here.release_replies(READ);
+    finds_its_place(&mut w);
+    w.rt.frame(0.);
+    assert_eq!(in_sight(&w.rt), stood, "when it was read");
+    w.idle();
+    w.rt.frame(0.);
+    assert_eq!(in_sight(&w.rt), stood, "once everything was read");
+    assert!(!reads_it(&w.rt));
+    reads_on_to(&mut w, LONG);
+}
+
+/// The same, and what stood there isn't in the chat any more.
+#[test]
+fn a_place_that_is_gone_from_a_chat_let_go_of_leads_to_its_end() {
+    let (mut w, key) = long_window(false);
+    let last = LONG + 100;
+    left_further_up(&mut w, &key, |chat| {
+        let page = json!({"activity": "idle", "messages": messages(LONG + 1..=last)});
+        *chat = alfonso_chat::list::sample::Sample::of_page(&page);
+    });
+    w.idle();
+    w.rt.update(|s, _| s.data.forget_chat_list(&key));
+    come_back(&mut w);
+    let start = format!("Message {last},");
+    w.until("the chat's end", |rt| {
+        in_sight(rt)
+            .iter()
+            .any(|(text, _)| text.starts_with(&start))
+    });
+    let area = chat_area(&w.rt.state, 2);
+    assert_eq!(w.rt.scroll_at_bottom(&area), Some(true));
+}
+
 /// The pane has no rows left, and its place would have to be asked for on another
 /// computer that can't be reached. It shows the chat's end, and doesn't stay empty.
 #[test]
@@ -400,7 +468,10 @@ fn a_pane_without_rows_waits_for_its_place_only_while_somebody_can_answer() {
             .iter()
             .any(|(text, _)| text.starts_with(&start))
     });
-    assert_eq!(w.rt.scroll_at_bottom(VIEWPORT), Some(true));
+    assert_eq!(
+        w.rt.scroll_at_bottom(&chat_area(&w.rt.state, 2)),
+        Some(true)
+    );
 }
 
 /// The message that stood at the pane's top is in the chat no longer, nor is
@@ -429,8 +500,8 @@ fn a_place_that_is_gone_leads_to_the_chats_end() {
         let mut frames = Vec::new();
         for _ in 0..40 {
             let ends = [
-                w.rt.scroll_at_bottom(VIEWPORT),
-                w.rt.scroll_pinned(VIEWPORT),
+                w.rt.scroll_at_bottom(&chat_area(&w.rt.state, 2)),
+                w.rt.scroll_pinned(&chat_area(&w.rt.state, 2)),
             ];
             frames.push((stands(&w.rt), ends));
             std::thread::sleep(std::time::Duration::from_millis(5));

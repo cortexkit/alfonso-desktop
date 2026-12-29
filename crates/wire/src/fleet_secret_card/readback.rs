@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 use subc_client_rs::CallError;
 
 use super::Filing;
-use crate::wire::consent::{CHOICES_FEATURE, UniqueJson, list_features};
+use crate::wire::consent::{CHOICES_FEATURE, UniqueJson, features_on};
 
 /// The feature a list must declare for its silence about a fleet card to
 /// mean anything: without it the service leaves fleet cards out.
@@ -112,8 +112,8 @@ pub struct Fold {
 impl Fold {
     /// A read for `target` started at `now_ms` on the app's clock, with the
     /// list's own features.
-    pub fn new(target: Target, now_ms: i64) -> Self {
-        Self::declaring(target, now_ms, list_features())
+    pub fn new(target: Target, now_ms: i64, settings: bool) -> Self {
+        Self::declaring(target, now_ms, &features_on(settings))
     }
 
     /// A read declaring `features` in place of the list's own: only tests

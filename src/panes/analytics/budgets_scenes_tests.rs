@@ -231,10 +231,14 @@ fn state_faults(rt: &Runtime<App>, state: State) -> Vec<String> {
                 need(words);
             }
         }
-        State::Rollover => need("still counts this month, but not today."),
+        State::Rollover => {
+            need("still counts this month, but not today.");
+            need("Not all computers are included today");
+        }
         State::Waiting => {
             need(computers::NO_REPORT_YET);
             need("The total does not include Portable.");
+            need("Not all computers are included");
         }
         State::Stop => {
             need(sync::NOT_SYNCED);
@@ -251,7 +255,7 @@ fn state_faults(rt: &Runtime<App>, state: State) -> Vec<String> {
     }
     let pane = pane_of(rt);
     // Scrolling to Alfonsos can unmount the summary above the list.
-    let across = state != State::One;
+    let across = !matches!(state, State::One | State::Rollover | State::Waiting);
     if !matches!(state, State::Agent | State::Lower)
         && across != shows(rt, computers::ACROSS_COMPUTERS)
     {
@@ -558,6 +562,38 @@ fn every_state_draws_at_the_three_reference_sizes() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// A computer whose spending can't be read says so under its name in place of
+/// an old report's time, and the total over all computers says that it is
+/// missing there: once, whole at every size, and to a screen reader.
+#[test]
+fn an_unreadable_computer_is_said_on_its_row_and_once_beside_the_total() {
+    const WITHOUT: &str = "Without 1 computer whose spending can\u{2019}t be read.";
+    for size in SIZES.into_iter().chain([(800., 600.)]) {
+        let mut rt = window_of(size);
+        rt.update(|s, _| super::stage(s, super::Sample::UnreadComputer));
+        settle(&mut rt, 6);
+        let pane = pane_of(&rt);
+        let holder = find(&rt, &pane_key(pane)).expect("the pane");
+        let faults = clipping_faults(&rt, &holder);
+        assert!(faults.is_empty(), "{size:?}: {}", faults.join("\n"));
+        let elements = live(&rt);
+        let count = |words: &str| {
+            let said = elements.iter().filter(|e| e.text.as_deref() == Some(words));
+            said.count()
+        };
+        assert_eq!(count(WITHOUT), 1, "{size:?}");
+        assert_eq!(count(computers::SPENDING_UNREAD), 1, "{size:?}");
+        assert!(!shows(&rt, computers::OUT_OF_DATE), "{size:?}");
+        for words in [WITHOUT, computers::SPENDING_UNREAD] {
+            let spoken = elements
+                .iter()
+                .filter_map(|e| e.label.as_deref().filter(|_| e.role == "text"))
+                .filter(|label| label.contains(words));
+            assert_eq!(spoken.count(), 1, "{size:?}: {words}");
+        }
+    }
+}
+
 /// The first window's settings calls are recorded, not sent, it is linked
 /// to the daemon, and its gate lets a real press through. Linking reads
 /// the settings again, so `state`'s sample is installed again to answer
@@ -681,6 +717,7 @@ fn budgets_works_from_the_keyboard_alone() {
         );
         push(&mut rt, Key::Text(" ".into()));
         push(&mut rt, Key::Escape);
+        crate::dialog::discard::let_go(&mut rt);
         assert!(dialog(&rt).is_none(), "{at}: Escape left Budget rules open");
         assert!(
             rt.state

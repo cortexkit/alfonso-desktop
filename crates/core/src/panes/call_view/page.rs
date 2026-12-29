@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use super::{Part, Row, StoredFile, WordsFold};
+use super::{Part, PicturePlace, PictureSelection, Row, StoredFile, WordsFold};
 use crate::panes::call_dialog::{
     hunk::{SuppliedHunk, hunk_lines},
     page::{ShellOutput, Tree},
@@ -192,6 +192,9 @@ pub struct PageParts {
     pub blocks: Vec<PageBlock>,
     /// Each followed shell's live output, at the path of its ShellOutput.
     pub live: Vec<(Vec<usize>, String)>,
+    /// Where returned pictures not named by the page go; `None` means after the last block.
+    pub attachments_before: Option<Vec<usize>>,
+    pub attachments: Vec<StoredFile>,
     /// Every control shown, at the path of the node it belongs to, in
     /// reading order.
     pub controls: Vec<(Vec<usize>, Control)>,
@@ -243,6 +246,11 @@ pub fn project(tree: &Tree, page: &Page<'_>) -> Result<PageParts, Unrepresentabl
     lower::project(tree, page)
 }
 
+/// Older pages only need the projection if a returned picture has to be placed.
+pub fn needs_projection(tree: &Tree, media: &[ToolFile]) -> bool {
+    crate::panes::call_dialog::page::has_new_parts(tree) || media.iter().any(super::is_attachment)
+}
+
 /// Whether the whole of `tree` can be drawn: every node is one the page
 /// draws from the tree or lowers to parts, and each lowered one is valid.
 /// It depends on the tree alone.
@@ -256,9 +264,13 @@ pub struct PagePictures {
     /// The pictures to read, by digest, each once, at most
     /// [`super::PICTURE_READ_LIMIT`].
     pub reads: Vec<String>,
-    /// Each picture part drawn with its picture, by block and part index.
+    /// Each named picture drawn with its picture, by block and part index.
     pub drawn: Vec<(usize, usize)>,
-    /// Picture parts beyond the limit, represented by their details alone.
+    /// Repeated named pictures have no frame or details after their first occurrence.
+    pub hidden: Vec<(usize, usize)>,
+    /// The displayed pictures from `PageParts::attachments`, in media order.
+    pub attached: Vec<usize>,
+    /// Different pictures beyond the limit, including unnamed attachments.
     pub not_shown: usize,
 }
 
@@ -316,30 +328,37 @@ impl PageParts {
         crate::panes::call_dialog::page::lowered_words(tree, self, waiting, now_ms, false)
     }
 
-    /// The pictures to read and draw: each picture once, the first eight
-    /// different ones, in reading order. A part showing a picture already
-    /// read draws it again without another read.
+    /// Named pictures keep their places and claim the budget before unnamed ones.
     pub fn pictures(&self) -> PagePictures {
         let mut pictures = PagePictures::default();
+        let mut selection = PictureSelection::default();
         for (at, block) in self.blocks.iter().enumerate() {
             for (index, part) in block.parts.iter().enumerate() {
-                let PagePart::Native(Part::Picture(StoredFile {
-                    sha256: Some(digest),
-                    ..
-                })) = part
-                else {
+                let PagePart::Native(Part::Picture(file)) = part else {
                     continue;
                 };
-                if !pictures.reads.contains(digest) {
-                    if pictures.reads.len() == super::PICTURE_READ_LIMIT {
-                        pictures.not_shown += 1;
-                        continue;
+                let Some(digest) = file.sha256.as_deref() else {
+                    continue;
+                };
+                match selection.take(Some(digest)) {
+                    PicturePlace::Frame => {
+                        pictures.reads.push(digest.to_owned());
+                        pictures.drawn.push((at, index));
                     }
-                    pictures.reads.push(digest.clone());
+                    PicturePlace::Duplicate => pictures.hidden.push((at, index)),
+                    PicturePlace::OverLimit => {}
                 }
-                pictures.drawn.push((at, index));
             }
         }
+        for (index, file) in self.attachments.iter().enumerate() {
+            if let Some(digest) = file.sha256.as_deref()
+                && matches!(selection.take(Some(digest)), PicturePlace::Frame)
+            {
+                pictures.reads.push(digest.to_owned());
+                pictures.attached.push(index);
+            }
+        }
+        pictures.not_shown = selection.not_shown;
         pictures
     }
 }

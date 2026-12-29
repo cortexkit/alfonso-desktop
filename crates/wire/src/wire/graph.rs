@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::conn::Conn;
 use super::{Op, call_options, decode, describe_core};
+use crate::work_phase::Phase;
 
 /// How often a live run is read again while it shows.
 pub const LIVE_EVERY: Duration = Duration::from_secs(3);
@@ -47,6 +48,8 @@ pub struct Node {
     pub parents: Vec<String>,
     /// One short plain line, such as "2 of 2 seats" or "relaunched".
     pub detail: Option<String>,
+    /// A reported reason for failure, when the work reply includes one.
+    pub failure: Option<String>,
     /// The round, slice or slice check this one ran within, by id, when
     /// Prefrontal says; a chart draws that step as a box holding it. Absent
     /// for a step in none. It may name a step a truncated reply left out.
@@ -90,8 +93,8 @@ impl Graph {
     /// A paused run goes on once its owner lets it.
     pub fn live(&self) -> bool {
         matches!(
-            self.state.as_str(),
-            "pending" | "running" | "paused" | "delivered"
+            Phase::of(&self.state),
+            Phase::Waiting | Phase::Running | Phase::Paused | Phase::Delivered
         )
     }
 
@@ -103,15 +106,19 @@ impl Graph {
     /// steps out keeps Prefrontal's word, since a step it left out may
     /// be running.
     pub fn shown_state(&self) -> &str {
-        if self.state != "running" || self.total.is_some() {
+        if Phase::of(&self.state) != Phase::Running || self.total.is_some() {
             return &self.state;
         }
-        let any = |state: &str| self.nodes.iter().any(|node| node.state == state);
-        if any("running") {
+        let any = |phase| {
+            self.nodes
+                .iter()
+                .any(|node| Phase::of(&node.state) == phase)
+        };
+        if any(Phase::Running) {
             &self.state
-        } else if any("paused") {
+        } else if any(Phase::Paused) {
             "paused"
-        } else if any("delivered") {
+        } else if any(Phase::Delivered) {
             "delivered"
         } else {
             &self.state
@@ -121,13 +128,13 @@ impl Graph {
     /// The pauses its owner holds on the run's steps, oldest first, while
     /// [`Self::shown_state`] reads "paused".
     pub fn pauses(&self) -> Vec<&crate::model::Paused> {
-        if self.shown_state() != "paused" {
+        if Phase::of(self.shown_state()) != Phase::Paused {
             return Vec::new();
         }
         let mut pauses: Vec<_> = self
             .nodes
             .iter()
-            .filter(|node| node.state == "paused")
+            .filter(|node| Phase::of(&node.state) == Phase::Paused)
             .filter_map(|node| node.paused.as_ref())
             .collect();
         pauses.sort_by_key(|paused| paused.at);
@@ -164,6 +171,7 @@ fn node(value: &Value) -> Result<Node, String> {
             .filter_map(|p| p.as_str().map(str::to_string))
             .collect(),
         detail: text(value, "detail"),
+        failure: text(value, "failure").filter(|text| !text.trim().is_empty()),
         group: text(value, "group"),
         paused: value
             .get("pausedAtMs")
@@ -356,6 +364,22 @@ pub fn decode_graph(bytes: &[u8]) -> Result<(Graph, Vec<String>), String> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn worker_execution_failure_survives_old_run_evidence() {
+        let reply = serde_json::json!({"result": {
+            "id": "run", "kind": "campaign", "title": "Review", "version": "1", "state": "error",
+            "nodes": [{"id": "step", "kind": "execution", "label": "Check", "state": "error",
+                       "parents": [], "failure": "The model refused.",
+                       "runState": {"state": "waiting", "sinceMs": 5}}]
+        }});
+        let (graph, unreadable) = decode_graph(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        assert!(unreadable.is_empty());
+        assert!(!graph.live());
+        let step = &graph.nodes[0];
+        assert_eq!(Phase::of(step.shown_state()), Phase::Failed);
+        assert_eq!(step.failure.as_deref(), Some("The model refused."));
+    }
 
     /// The run in Prefrontal's `work-graph-v1` sample `name`, as served.
     pub fn sample(name: &str) -> Graph {

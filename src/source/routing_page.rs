@@ -727,6 +727,18 @@ pub(super) fn settings_changed(data: &mut Data, module: Option<&str>) {
     }
 }
 
+/// The person answered a request to let routing see withheld keys. While the
+/// page says that some are, it is read again.
+pub(super) fn keys_answered(data: &mut Data) {
+    let draft = &mut Shown::quiet(&mut data.routing_page).draft;
+    if draft
+        .page()
+        .is_some_and(|page| !page.keys_withheld.is_empty())
+    {
+        draft.read_again();
+    }
+}
+
 /// Makes `request`'s call, or keeps it for the test that stands in for the
 /// connection.
 fn send(s: &mut App, request: Request) {

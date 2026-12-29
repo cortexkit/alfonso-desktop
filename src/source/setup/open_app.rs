@@ -174,10 +174,15 @@ impl Driver {
                 Some(Start::PackedCk(args)) => {
                     let child = spawn(Ck::Packed, args, Stdio::piped());
                     live.runtime.spawn(async move {
-                        deliver(match child {
+                        let reply = match child {
                             Some(child) => wait_for_reply(child, deadline).await,
                             None => open_app::read(&[], None),
-                        });
+                        };
+                        #[cfg(windows)]
+                        if reply == Answer::Opened {
+                            finish_windows_setup().await;
+                        }
+                        deliver(reply);
                     });
                 }
                 Some(Start::InstalledCk(args)) => {
@@ -329,6 +334,20 @@ async fn read_stdout(stdout: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     stdout.take(MAX_OUTPUT).read_to_end(&mut bytes).await?;
     Ok(bytes)
+}
+
+#[cfg(all(windows, not(test)))]
+async fn finish_windows_setup() {
+    use alfonso_core::setup::program;
+    let (data, home) = homes();
+    if let Some(path) = program::app_place(System::Windows, data.as_deref(), home.as_deref()) {
+        // Window enumeration reads program paths. Neither the UI nor the
+        // daemon reader should have to wait for the filesystem.
+        let _ = tokio::task::spawn_blocking(move || {
+            alfonso_launcher::finish_setup(std::path::Path::new(&path));
+        })
+        .await;
+    }
 }
 
 fn decode(bytes: Option<Vec<u8>>, code: Option<i32>) -> Answer {

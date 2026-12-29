@@ -17,6 +17,27 @@ use crate::state::App;
 use crate::state::window::MAIN;
 
 pub(crate) const SCENES: &[Scene] = &[
+    ("permission-card-mail-folders", |s| {
+        show_mac(s, Feature::Mail, Permission::FullDiskAccess, false, (27, 3))
+    }),
+    ("permission-card-messages-folders", |s| {
+        show_mac(
+            s,
+            Feature::Messages,
+            Permission::FullDiskAccess,
+            false,
+            (27, 3),
+        );
+    }),
+    ("permission-card-monitoring", |s| {
+        show_mac(
+            s,
+            Feature::ComputerUse,
+            Permission::InputMonitoring,
+            false,
+            (27, 3),
+        )
+    }),
     ("permission-card-control-273", |s| {
         show_mac(
             s,
@@ -64,10 +85,10 @@ fn show_mac(
     };
     // The reply names a Mac file even when Windows draws the scene.
     // Path::join would put a backslash before the program on Windows.
-    let folder = if version >= (27, 3) {
-        "/sample/Browser and Computer Use.app/Contents/MacOS"
-    } else {
-        "/sample"
+    let folder = match program {
+        _ if version < (27, 3) => "/sample",
+        Program::CerebellumFda => "/sample/Mail and Messages for Fonsos.app/Contents/MacOS",
+        _ => "/sample/Browser and Computer Use.app/Contents/MacOS",
     };
     let reply = PermissionSetupResolveReply::new(
         PermissionSetupInstallId::new("sample").expect("a plain id"),
@@ -86,7 +107,7 @@ fn show_mac(
     .expect("a well-formed reply");
     s.permission_card.card = Some(Card {
         key: MAIN.into(),
-        guide: super::rules::Guide::for_mac(permission, version),
+        guide: super::rules::Guide::for_row(feature, permission, version),
         handoff: Handoff {
             feature,
             permission,

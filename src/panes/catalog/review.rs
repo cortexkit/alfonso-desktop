@@ -39,7 +39,7 @@ use alfonso_core::panes::lasting::{Signs, Switched};
 use alfonso_core::wire::cloud_catalog::browse::Package;
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::projects::kinds::Local;
-use alfonso_core::wire::projects::review::{PackageRef, SourceRef};
+use alfonso_core::wire::projects::review::{PackageRef, ReviewId, SourceRef};
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use crate::dialog::Dialog;
@@ -50,6 +50,7 @@ use crate::source::catalog_reads::{ApprovalPinState, CheckState, PinContinuity, 
 use crate::source::project_computers::approval_origin;
 use crate::state::{App, WindowId};
 
+pub(crate) mod approval_note;
 mod draw;
 pub(crate) mod remote;
 pub(crate) mod results;
@@ -104,6 +105,9 @@ pub struct Opened {
     /// The Details the person opened, for the review they were opened in:
     /// a new review opens with every Details folded.
     pub(super) details: HashSet<(String, String, String)>,
+    /// A replacement review always starts on Changes, even if the previous
+    /// review of the same version was open on Details.
+    pub(super) details_tab: Option<ReviewId>,
     /// What the last frame drew, as the poll before it saw it: what Return
     /// on the dialog itself approves. A frame is drawn again whenever it
     /// changes.
@@ -122,6 +126,12 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether this computer is asking the person to verify it's them for
+    /// what the review installs.
+    pub(crate) fn verifies(&self) -> bool {
+        self.lasting.verifies()
+    }
+
     /// The package and the computer it is reviewed on, which one window at
     /// most holds.
     pub(crate) fn held(&self) -> Option<Held> {
@@ -144,6 +154,7 @@ impl Opened {
             return_focus: String::new(),
             pane: 0,
             details: HashSet::new(),
+            details_tab: None,
             drawn: None,
             computer: None,
             signs: Switched::default(),
@@ -182,6 +193,32 @@ pub(crate) fn opened(s: &App, window: WindowId) -> Option<&Opened> {
     }
 }
 
+pub(crate) fn drop_cannot_ask_refusals(s: &mut App, window: WindowId) -> bool {
+    let state = &mut *s.windows.get_mut(window);
+    let mut changed = false;
+    for dialog in state
+        .dialog
+        .iter_mut()
+        .chain(state.covered_dialogs.iter_mut().map(|(dialog, _)| dialog))
+    {
+        changed |= match dialog {
+            Dialog::CatalogReview(opened) if remote::fingerprint(&opened.dialog).is_none() => {
+                opened.dialog.clear_cannot_ask(outbox::new_id)
+            }
+            Dialog::UpdateAll(opened) => opened.dialog.clear_cannot_ask(),
+            _ => false,
+        };
+    }
+    if let Some(super::Open::Remove(package)) = &state.panes.catalog.open {
+        let before = crate::shown::write_stamp();
+        Shown::apply(&mut s.data.cloud_catalog, |held| {
+            held.removals.clear_cannot_ask(package)
+        });
+        changed |= crate::shown::write_stamp() != before;
+    }
+    changed
+}
+
 /// "Install" or "Review update…" on the Catalog side pane
 /// `pane`, for `package` at the version the catalog lists: opens the review
 /// over this window at once, asking this computer for the review and for
@@ -200,7 +237,25 @@ pub(crate) fn open(
         version: package.version.clone(),
     };
     let noun = Noun::of_catalog(package.kind);
-    open_release(s, pane, control, release, noun, operation, tx);
+    open_release(s, Some(pane), control, release, noun, operation, tx);
+}
+
+/// A skill review covers the picker instead of replacing its search and draft.
+pub(crate) fn open_skill(
+    s: &mut App,
+    control: String,
+    release: PackageRef,
+    tx: &mut Tx,
+) -> Option<u64> {
+    open_release(
+        s,
+        None,
+        control,
+        release,
+        Noun::of_catalog(alfonso_core::wire::cloud_catalog::browse::Kind::Skill),
+        Operation::Add,
+        tx,
+    )
 }
 
 /// Keep the button's own key for focus. A press begun before a new read
@@ -230,7 +285,7 @@ pub(crate) fn open_update(s: &mut App, pane: u64, control: String, choice: &Choi
         version: choice.to.clone(),
     };
     let noun = Noun::of_catalog(choice.kind);
-    open_release(s, pane, control, release, noun, Operation::Update, tx);
+    open_release(s, Some(pane), control, release, noun, Operation::Update, tx);
 }
 
 /// Whether `choice` is still the offer to act on, whole. The service's
@@ -269,22 +324,22 @@ pub(super) fn update_fits(s: &App, choice: &Choice) -> bool {
 /// the window that already shows that package's review.
 fn open_release(
     s: &mut App,
-    pane: u64,
+    pane: Option<u64>,
     control: String,
     release: PackageRef,
     noun: Noun,
     operation: Operation,
     tx: &mut Tx,
-) {
+) -> Option<u64> {
     if tx.key_repeat() || operation == Operation::ApproveHere {
-        return;
+        return None;
     }
     let held = Held::CatalogReview {
         review: ReviewKey::fleet(HERE, &release.package),
         attempt: None,
     };
     let here = s.windows.id_of(tx.window_key());
-    let landed = s.open_held(&held, By::Press(tx), |s| {
+    let make = |s: &mut App| {
         let id = Shown::quiet(&mut s.data.cloud_catalog)
             .reviews
             .next_opening();
@@ -303,18 +358,30 @@ fn open_release(
         Some(Dialog::CatalogReview(Box::new(Opened {
             queries: Default::default(),
             dialog,
-            return_focus: control,
-            pane,
+            return_focus: control.clone(),
+            pane: pane.unwrap_or_default(),
             details: HashSet::new(),
+            details_tab: None,
             drawn: None,
             computer: None,
             signs: Switched::default(),
             lasting: Default::default(),
         })))
-    });
+    };
+    let landed = if pane.is_some() {
+        s.open_held(&held, By::Press(tx), make)
+    } else {
+        open_covering(s, &held, tx, control.clone(), make)
+    };
     if landed.is_some_and(|landed| landed.window() == here) {
         crate::ui::focus(tx, crate::dialog::SURFACE);
         tx.instant();
+    }
+    match landed {
+        Some(crate::dialog::one_holder::Landed::Here(window)) => {
+            opened(s, window).map(Opened::opening_id)
+        }
+        _ => None,
     }
 }
 
@@ -441,6 +508,7 @@ pub(crate) fn open_approval(
             return_focus: control.clone(),
             pane,
             details: HashSet::new(),
+            details_tab: None,
             drawn: None,
             computer,
             signs: Switched::default(),
@@ -450,7 +518,7 @@ pub(crate) fn open_approval(
     // From a saved result the review covers it, so closing the review
     // brings back every computer's row and its own Review….
     let landed = if saved.is_some() {
-        open_over_result(s, &held, tx, control.clone(), make)
+        open_covering(s, &held, tx, control.clone(), make)
     } else {
         s.open_held(&held, By::Press(tx), make)
     };
@@ -460,12 +528,9 @@ pub(crate) fn open_approval(
     }
 }
 
-/// Opens the review acting on `held` that `make` builds over the saved
-/// result shown in the window `tx` runs in, covering it, unless another
-/// window holds that review ([`App::hand_over`]). Once the review closes,
-/// the result shows again and the keyboard goes back to `focus`, the
-/// Review… that opened it.
-fn open_over_result(
+/// Covers the dialog that opened the review, unless another window holds
+/// that review. Closing it restores the covered dialog and its focus.
+fn open_covering(
     s: &mut App,
     held: &Held,
     tx: &mut Tx,
@@ -576,6 +641,7 @@ pub(crate) fn view_status(s: &mut App, pane: u64, control: String, key: &str, tx
             return_focus: control,
             pane,
             details: HashSet::new(),
+            details_tab: None,
             drawn: None,
             computer,
             signs: Switched::default(),
@@ -1200,6 +1266,18 @@ pub(crate) fn act_pressed(s: &mut App, id: u64, act: Act, tx: &mut Tx) {
         }
     }
     tx.instant();
+}
+
+fn select_tab(s: &mut App, id: u64, shown: &ReviewId, details: bool, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    with_review_in(s, window, id, |_, opened, _| {
+        if opened.dialog.reviewed().is_some_and(|r| {
+            r.opening().operation == Operation::Update && r.review().review_id == *shown
+        }) {
+            opened.details_tab = details.then(|| shown.clone());
+            tx.scroll_to_y("dialog-content", 0.);
+        }
+    });
 }
 
 /// Opens or folds `fold` in the review of the opening `id` over the window

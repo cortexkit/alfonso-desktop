@@ -23,7 +23,7 @@ use alfonso_core::wire::outbox;
 use rune::Tx;
 
 use super::{
-    Dialog, Dispatch, Opened, Page, PairedReads, There, folders_now, heads_runner,
+    Dialog, Dispatch, Opened, Page, PairedReads, Selection, There, folders_now, heads_runner,
     held_opening_mut, opened,
 };
 use crate::source::project_computers::{Folders as Held, offer_now, reach_for};
@@ -82,6 +82,9 @@ pub(super) fn computers(s: &App, opened: &Opened) -> Option<Computers> {
         return None;
     }
     let project = opened.form.place.placement.project()?;
+    if opened.there.as_ref().is_some_and(|there| there.fixed) {
+        return Computers::of(project, &Folders::Unread, &[], false);
+    }
     let here = folders_now(s, project, &Folders::Reading).unwrap_or(Folders::Reading);
     let held = &*s.data.project_computers;
     let entries = s.data.links.paired_entries();
@@ -182,6 +185,44 @@ pub(super) fn link(s: &App, fingerprint: &str) -> Option<WritePlace> {
     })
 }
 
+fn there(fingerprint: &str, name: &str, place: Option<WritePlace>) -> Box<There> {
+    Box::new(There {
+        fingerprint: fingerprint.to_owned(),
+        name: Some(name.to_owned()),
+        fixed: false,
+        lost: place.is_none(),
+        place: place.unwrap_or_else(|| WritePlace::Waiting(fingerprint.to_owned())),
+        reads: PairedReads::due(None, None),
+    })
+}
+
+fn set_there(
+    held: &mut Opened,
+    there: Box<There>,
+    harness: Option<usize>,
+    model: Option<Selection>,
+) {
+    held.form
+        .go_there(there.name.as_deref(), harness.unwrap_or(0), model);
+    held.form.begin_program(harness.is_some());
+    held.dispatch = Some(Box::new(Dispatch::new((held.key)())));
+    held.there = Some(there);
+}
+
+/// A shortcut from a successful Add names the computer directly. If it no
+/// longer shares what Hire needs, keep the form there to say why rather than
+/// falling back to this computer or a different copy of the project.
+pub(super) fn start_there(s: &App, held: &mut Opened, fingerprint: &str, name: &str) {
+    let name = s.data.computer_label(fingerprint).unwrap_or(name);
+    held.computer_set = true;
+    held.picked = true;
+    let (harness, model) = heads_runner(s, held.form.place.head.as_ref());
+    let mut there = there(fingerprint, name, link(s, fingerprint));
+    there.fixed = true;
+    set_there(held, there, harness, model);
+    held.sync_preview();
+}
+
 /// Whether the computer a new hire goes to can be reached now over the very
 /// link its form was read from. A proposal's own review answers this for it.
 pub(super) fn current(s: &App, opened: &Opened) -> bool {
@@ -198,20 +239,17 @@ fn put(s: &mut App, which: WindowId, opening: &str, to: &At, name: &str) -> bool
         return false;
     };
     let place = &held.form.place;
-    let (harness, model) = heads_runner(s, place.head.as_ref());
+    let (harness, model) = match held.form.chosen_program() {
+        Some(at) => (Some(at), None),
+        None => heads_runner(s, place.head.as_ref()),
+    };
     let there = match to {
         At::Here => None,
         At::There(fingerprint) => {
             let Some(place) = link(s, fingerprint) else {
                 return false;
             };
-            Some(Box::new(There {
-                fingerprint: fingerprint.clone(),
-                place,
-                name: Some(name.to_owned()),
-                lost: false,
-                reads: PairedReads::due(None, None),
-            }))
+            Some(there(fingerprint, name, Some(place)))
         }
     };
     let folders = place
@@ -222,17 +260,18 @@ fn put(s: &mut App, which: WindowId, opening: &str, to: &At, name: &str) -> bool
     let held = held_opening_mut(s, which, opening).expect("the form just read");
     held.opening = outbox::new_id();
     held.computer_set = true;
-    if there.is_some() {
-        held.form.go_there(Some(name), harness, model);
-        held.dispatch = Some(Box::new(Dispatch::new((held.key)())));
+    held.picked = true;
+    if let Some(there) = there {
+        set_there(held, there, harness, model);
     } else {
-        held.form.come_here(folders, harness, model);
+        held.there = None;
+        held.form.come_here(folders, harness.unwrap_or(0), model);
+        held.form.begin_program(harness.is_some());
         held.dispatch = None;
         if let Some(flow) = &held.steps {
             flow.personas.fill(&mut held.form);
         }
     }
-    held.there = there;
     held.sync_preview();
     true
 }

@@ -219,7 +219,7 @@ fn the_rows_show_searches_health_and_the_bots_the_overview_names() {
     assert!(shows(&rt, "GitHub bot \u{b7} Off"));
     assert!(shows(&rt, "2 repositories") && shows(&rt, "0 repositories"));
     // Brave's connection works, which its row doesn't mark.
-    assert_eq!(count(&rt, "Needs sign-in again"), 0);
+    assert_eq!(count(&rt, "Needs a sign-in"), 0);
 
     // Service Connections finds Exa's key refused, and switches Brave off.
     change_overview(|body| {
@@ -229,9 +229,9 @@ fn the_rows_show_searches_health_and_the_bots_the_overview_names() {
     });
     rt.update(|s, _| crate::source::connections::frame_for_test(s, "sha256:changed"));
     wait(&mut rt, "Exa's row says it needs a sign-in", |rt| {
-        shows(rt, "Needs sign-in again")
+        shows(rt, "Needs a sign-in")
     });
-    assert_eq!(count(&rt, "Needs sign-in again"), 1, "only Exa's row");
+    assert_eq!(count(&rt, "Needs a sign-in"), 1, "only Exa's row");
     assert!(shows(&rt, "Switched off"), "Brave's row");
     assert_eq!(reads(), 2);
 }

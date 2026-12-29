@@ -29,19 +29,11 @@ pub const HOLD: Duration = crate::hold::DURATION;
 /// How long to wait after typing before asking for a new preview.
 pub const SETTLE: Duration = Duration::from_millis(400);
 
-// Keep the new slash syntax off until it is approved for the shipped app.
-const SLASH_ARGUMENTS_OFFERED: bool = false;
-
-fn slash_arguments_offered(scene: bool) -> bool {
-    SLASH_ARGUMENTS_OFFERED || scene || cfg!(any(test, feature = "test-support"))
-}
-
 /// A slash word searches the list; a word with an argument must name one row.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Slash<'a> {
     name: &'a str,
     rest: Option<&'a str>,
-    aliases: bool,
 }
 
 /// What follows the slash when the entire message box holds a slash word.
@@ -51,23 +43,20 @@ fn filter(text: &str) -> Option<&str> {
 }
 
 /// A command search or an exact invocation from the whole message box.
-pub fn slash(text: &str, scene: bool) -> Option<Slash<'_>> {
-    let aliases = slash_arguments_offered(scene);
+pub fn slash(text: &str) -> Option<Slash<'_>> {
     if let Some(word) = filter(text) {
         return Some(Slash {
             name: word,
             rest: None,
-            aliases,
         });
     }
-    if !aliases || text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+    if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         return None;
     }
     let (name, rest) = text.strip_prefix('/')?.split_once(char::is_whitespace)?;
     (!name.is_empty()).then_some(Slash {
         name,
         rest: Some(rest.trim_start()),
-        aliases,
     })
 }
 
@@ -76,23 +65,28 @@ fn slash_name(word: &str) -> String {
     word.strip_prefix("ctx-").unwrap_or(&word).to_owned()
 }
 
+// The desktop already has a hold dialog that binds the stop to the reviewed
+// session and turn. Don't offer a second route through a module command.
+fn uses_stop_dialog(row: &ListedCommand) -> bool {
+    row.module == "prefrontal" && row.command.id == "stop_everything"
+}
+
 /// The matching titles or ids, in the order the modules list them.
-fn offered<'a>(listed: &'a [ListedCommand], filter: &str, aliases: bool) -> Vec<&'a ListedCommand> {
+fn offered<'a>(listed: &'a [ListedCommand], filter: &str) -> Vec<&'a ListedCommand> {
     let filter = filter.to_lowercase();
-    let alias = aliases.then(|| slash_name(&filter));
+    let alias = slash_name(&filter);
     listed
         .iter()
+        .filter(|c| !uses_stop_dialog(c))
         .filter(|c| {
-            c.command.title.to_lowercase().contains(&filter)
-                || c.command.id.contains(&filter)
-                || alias.as_ref().is_some_and(|alias| {
-                    c.command
-                        .title
-                        .to_lowercase()
-                        .replace('_', "-")
-                        .contains(alias)
-                        || slash_name(&c.command.id).contains(alias)
-                })
+            c.command.title.to_lowercase().contains(&filter) || c.command.id.contains(&filter) || {
+                c.command
+                    .title
+                    .to_lowercase()
+                    .replace('_', "-")
+                    .contains(&alias)
+                    || slash_name(&c.command.id).contains(&alias)
+            }
         })
         .collect()
 }
@@ -125,20 +119,19 @@ impl LocalSlash {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum SlashItem<'a> {
     Command(&'a ListedCommand),
     Local(LocalSlash),
+    StopEverything(String),
 }
 
 impl<'a> Slash<'a> {
     pub fn namespaced(&self) -> bool {
-        self.aliases
-            && self
-                .name
-                .to_ascii_lowercase()
-                .replace('_', "-")
-                .starts_with("ctx-")
+        self.name
+            .to_ascii_lowercase()
+            .replace('_', "-")
+            .starts_with("ctx-")
     }
 
     pub fn rest(&self) -> Option<&'a str> {
@@ -155,7 +148,9 @@ impl<'a> Slash<'a> {
             return vec![SlashItem::Local(*link)];
         }
         if self.rest().is_some() || namespaced && finished {
-            let mut matches = listed.iter().filter(|c| slash_name(&c.command.id) == name);
+            let mut matches = listed
+                .iter()
+                .filter(|c| !uses_stop_dialog(c) && slash_name(&c.command.id) == name);
             // More than one match is not a single command the person named.
             if let Some(command) = matches.next().filter(|_| matches.next().is_none()) {
                 return vec![SlashItem::Command(command)];
@@ -166,7 +161,7 @@ impl<'a> Slash<'a> {
                 Vec::new()
             };
         }
-        let mut rows: Vec<_> = offered(listed, self.name, self.aliases)
+        let mut rows: Vec<_> = offered(listed, self.name)
             .into_iter()
             .map(SlashItem::Command)
             .collect();
@@ -176,6 +171,26 @@ impl<'a> Slash<'a> {
                     id.starts_with(&name).then_some(SlashItem::Local(link))
                 }),
             );
+        }
+        rows
+    }
+
+    /// Keep a Fonso's own controls available even before the list of commands
+    /// arrives. Context commands and arguments belong to their own handlers.
+    pub fn chat_rows<'b>(
+        &self,
+        listed: &'b [ListedCommand],
+        finished: bool,
+        model: &crate::model::Model,
+        agent: &str,
+    ) -> Vec<SlashItem<'b>> {
+        let mut rows = self.rows(listed, finished);
+        if self.rest.is_none()
+            && !self.namespaced()
+            && "stop-everything".starts_with(&slash_name(self.name))
+            && let Some(title) = super::stop_all::command(model, agent)
+        {
+            rows.push(SlashItem::StopEverything(title));
         }
         rows
     }
@@ -294,6 +309,7 @@ pub fn palette_entries(chat: &Key, listed: &[ListedCommand]) -> Section {
         "Commands",
         listed
             .iter()
+            .filter(|listed| !uses_stop_dialog(listed))
             .map(|listed| {
                 Row::new(
                     &listed.command.title,
@@ -659,9 +675,10 @@ pub fn callout(state: Option<&AttemptState>) -> Option<Callout> {
         AttemptState::Answered(reply) => (
             if commands::outcome_done(&reply.outcome) {
                 Tone::Success
-            } else if commands::outcome_words(&reply.outcome) == commands::UNKNOWN_OUTCOME {
-                // An outcome this app doesn't know is neither a success nor a
-                // fault it can name, so it gets the plain information mark.
+            } else if commands::nothing_to_do(&reply.outcome).is_some()
+                || commands::outcome_words(&reply.outcome) == commands::UNKNOWN_OUTCOME
+            {
+                // Neither a no-op nor an unrecognized outcome proves a failure.
                 Tone::Info
             } else {
                 Tone::Warning
@@ -832,7 +849,7 @@ pub fn footer<'a>(
     }
     let hint = match confirmation {
         _ if !preview.is_some_and(|p| p.available) => preview
-            .map(|_| "It becomes available when its module says so.".to_owned())
+            .map(|_| "This can change by itself. You can leave this open.".to_owned())
             .unwrap_or_default(),
         Confirmation::Press => String::new(),
         Confirmation::HoldThenModuleApproval => format!(

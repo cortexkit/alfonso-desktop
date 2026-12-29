@@ -198,8 +198,7 @@ impl Page {
     }
 }
 
-const BOTH: &str = "Ada and Grace may use this service with Linear \u{b7} on Studio and Laptop \
-                    \u{b7} Until you revoke it";
+const BOTH: &str = "Ada and Grace may use this service with Linear";
 
 #[test]
 fn install_signs_what_the_ticks_give_once_and_sends_it_with_the_approval() {
@@ -266,7 +265,7 @@ fn a_check_that_isnt_answered_or_a_changed_tick_sends_nothing() {
     closed.tick(ADA, &[ADA]);
     closed.click(INSTALL);
     closed.rt.update(crate::dialog::close);
-    settle(&mut closed.rt, 3);
+    crate::dialog::discard::let_go(&mut closed.rt);
     closed.check();
     assert_eq!(closed.checks.load(Ordering::Relaxed), 0);
     assert!(closed.sent(Op::CatalogReviewApply).is_empty());

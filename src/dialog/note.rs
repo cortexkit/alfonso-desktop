@@ -5,9 +5,10 @@
 use alfonso_core::artifacts_list::sum_up;
 use alfonso_core::panes::reader::Writing;
 use alfonso_core::wire::reviews::{MarkState, Note};
-use rune::{El, TextEdit, TextStyle, Tx, auto_grow, col, text_input};
+use rune::{El, TextEdit, TextStyle, auto_grow, col, text_input};
 
-use super::{BODY_TAB, Dialog, Foot, Frame, Ground, Head, Hint, Weight, form_button, words};
+use super::{BODY_TAB, Dialog, Foot, Frame, Ground, Head, Weight, form_button, words};
+use crate::chat::composer;
 use crate::panes::document::notes::{OnReview, change_drafts};
 use crate::state::{App, InWindow, Which};
 use crate::ui::REGULAR;
@@ -23,6 +24,13 @@ pub struct Opened {
     writing: Writing,
     draft: TextEdit,
     refusal: Option<&'static str>,
+}
+
+impl Opened {
+    /// Whether the person has typed something that isn't saved.
+    pub(super) fn holds_changes(&self) -> bool {
+        !self.draft.text.trim().is_empty()
+    }
 }
 
 /// Opens the form for note `note` of the review `on` names.
@@ -84,12 +92,14 @@ fn field(s: &InWindow, dialog: &Opened) -> El {
     .placeholder(placeholder, p.ink_3)
     .caret(p.ink, p.text_selection)
     .wrap_anywhere()
-    .on_edit(move |s: &mut App| {
-        s.editor_or_spare(|s| opened(s, window).map(|opened| &mut opened.draft))
-    })
-    .on_submit(move |s: &mut App, tx: &mut Tx| submit(s, tx.window_key()))
     .tab_index(BODY_TAB)
     .autofocus();
+    let editor = composer::message_input(
+        editor,
+        move |s| s.editor_or_spare(|s| opened(s, window).map(|opened| &mut opened.draft)),
+        |_, _| {},
+        |s, tx| submit(s, tx.window_key()),
+    );
     col()
         .w_full()
         .min_w(0.)
@@ -98,6 +108,7 @@ fn field(s: &InWindow, dialog: &Opened) -> El {
         .border(1., p.rule_2)
         .border_layout()
         .focus_visible_within_ring(2., 0., p.ink_4)
+        .role("textbox")
         .child(auto_grow(editor, 2, 8))
 }
 
@@ -115,11 +126,11 @@ pub(super) fn draw(s: &InWindow, dialog: &Opened) -> Frame {
         },
     )
     .bind(|button| button.preserve_focus_on_press(true));
-    let hints: [Hint; 2] = [
-        (&["Shift", "Return"], Writing::LINE_HINT),
-        (&["Return"], Writing::SEND_HINT),
-    ];
-    let mut foot = Foot::new(hints);
+    let mut foot = Foot::new(
+        composer::message_hints(s, Writing::SEND_HINT)
+            .into_iter()
+            .rev(),
+    );
     foot.cancel = true;
     foot.actions.push(mark);
     Frame {

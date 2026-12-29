@@ -385,6 +385,18 @@ pub struct KeyNeeded {
 }
 
 impl Flow {
+    /// Whether a move stopped the flow and it no longer waits for an answer.
+    pub fn move_stopped(&self) -> bool {
+        let Some((Some(by), reason)) = &self.disabled else {
+            return false;
+        };
+        by == "move"
+            && match self.disabled_code.as_deref() {
+                Some(code) => !matches!(code, "waits_for_card" | "waits_for_key"),
+                None => reason.as_deref() != Some("moved_pending_approval"),
+            }
+    }
+
     /// Whether basal stores this flow, so it may be read in full and turned
     /// off or uninstalled as its kind allows. A row that stands for an
     /// attempt alone has only what the overview says of it, and one whose
@@ -404,6 +416,16 @@ impl Flow {
     pub fn first_attempt(&self) -> Option<FirstAttempt> {
         let at = &self.attempt;
         let pending = self.state == "pending_approval";
+        if pending && self.move_stopped() {
+            return None;
+        }
+        if pending && self.disabled.as_ref().and_then(|(by, _)| by.as_deref()) == Some("move") {
+            match self.disabled_code.as_deref() {
+                Some("waits_for_key") => return Some(FirstAttempt::WaitingForKeys),
+                Some("waits_for_card") => return Some(FirstAttempt::WaitingForApproval),
+                _ => {}
+            }
+        }
         match at.projected {
             Projected::No if !pending => return None,
             Projected::Yes if pending => {}
@@ -435,7 +457,12 @@ impl Flow {
     /// How an update stands beside the version that runs, if basal says
     /// anything of one.
     pub fn update(&self) -> Option<Update> {
-        if !self.stored() || matches!(self.state.as_str(), "pending_approval" | "removed") {
+        // Resume after a restore marks its row as an attempt does, and it asks
+        // for the version that is there, not for a new one.
+        if !self.stored()
+            || self.resume.is_some()
+            || matches!(self.state.as_str(), "pending_approval" | "removed")
+        {
             return None;
         }
         let at = &self.attempt;

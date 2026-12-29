@@ -20,8 +20,8 @@ use crate::dialog::harness_program;
 struct Served {
     /// Whether routing offers a model; none when it can't be read.
     models: Option<bool>,
-    /// Why routing offers no model, when it says so.
-    reason: Option<&'static str>,
+    /// What an empty list says about why it offers no models.
+    empty_reason: Option<&'static str>,
     /// The project whose check the person declines.
     declined: Option<&'static str>,
 }
@@ -47,15 +47,22 @@ fn serve(op: Op, params: &Value, served: &Served) -> Result<Vec<u8>, CallError> 
     match op {
         Op::RoutingHeadChoices => match served.models {
             Some(true) => answer(op, params, &Watch::Unknown),
-            Some(false) => Ok(json!({"result": {
-                "catalog_version": "2", "runner_module": params["runner_module"], "models": [],
-                "empty": {"reason": served.reason},
-            }})
-            .to_string()
-            .into_bytes()),
+            Some(false) => {
+                let mut result = json!({
+                    "catalog_version": "2", "runner_module": params["runner_module"], "models": [],
+                });
+                if let Some(reason) = served.empty_reason {
+                    result["empty"] = json!({"reason": reason});
+                }
+                Ok(json!({"result": result}).to_string().into_bytes())
+            }
             None => Err(refusal("unavailable", "Routing can’t be read right now.")),
         },
-        Op::ProjectRegister if served.declined == params["projectId"].as_str() => {
+        Op::ProjectRegister
+            if served
+                .declined
+                .is_some_and(|named| is_new_id(&params["projectId"], named)) =>
+        {
             Err(refusal("operator_declined", "not worded for people"))
         }
         Op::ProjectAssignWorkspace => Ok(json!({"result": {
@@ -262,7 +269,7 @@ fn an_empty_list_leads_to_the_sign_ins_and_is_read_again() {
         let (mut rt, sent, serves) = walk(Stage::Project(0), NONE, OPENCODE_READY, empty());
         rt.update(|s, _| name_workspace(s, "Home", 0));
         settle(&mut rt, 3);
-        let says = "No sign-in or key here works with OpenCode 2. Add one, or sign in again.";
+        let says = "No sign-in or key here works with OpenCode 2.";
         assert_eq!(
             words_of(&rt, &no_model::key(0)).as_deref(),
             Some(says),
@@ -518,7 +525,7 @@ fn an_import_declined_at_the_third_project_says_so_and_goes_on_from_there() {
         act(&mut rt, by, IMPORT);
         let registered = sent_of(&sent, Op::ProjectRegister);
         assert_eq!(registered.len(), 4, "only the shop is sent again");
-        assert_eq!(registered[3]["projectId"], "pj-shop");
+        assert!(is_new_id(&registered[3]["projectId"], "pj-shop"));
         assert_eq!(sent_of(&sent, Op::ProjectAssignWorkspace).len(), 1);
         assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
         assert_eq!(
@@ -594,12 +601,65 @@ fn one_check_adds_all_three_projects() {
         assert_eq!(many.len(), 3);
         assert_eq!(many[0], many[1], "the declined request again");
         assert_eq!(many[2]["projects"].as_array().unwrap().len(), 1);
-        assert_eq!(many[2]["projects"][0]["projectId"], "pj-shop");
+        assert!(is_new_id(&many[2]["projects"][0]["projectId"], "pj-shop"));
         assert_eq!(many[2]["newWorkspaces"], json!([]));
         assert!(sent_of(&sent, Op::ProjectRegister).is_empty());
         assert!(sent_of(&sent, Op::ProjectAssignWorkspace).is_empty());
         assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
         assert_eq!(crate::gate::take_authorized().len(), 3, "one a press");
+    }
+}
+
+#[test]
+fn setup_offer_on_import_project_refusals_keeps_other_stops_and_successes() {
+    use super::setup_offer::{finish_setup, refusal as presence_refusal};
+    for (all, button) in [
+        (true, "import049-all-setup-operator-prompt"),
+        (false, "import049-2-setup-operator-prompt"),
+    ] {
+        let (mut rt, sent, _) = walk(Stage::Review, NONE, OPENCODE_READY, with_models());
+        let log = sent.clone();
+        rt.update(move |s, _| {
+            crate::dialog::setup::operator_prompt_scenes::service_setup_required(s);
+            name_workspace(s, "Home", 2);
+            source::read_again(s, "opencode2");
+            let held = Shown::quiet(&mut s.data.import049);
+            held.registers_together = true;
+            held.calls = Some(Arc::new(move |op, params| {
+                log.lock().unwrap().push((op, params.clone()));
+                if op != Op::ProjectRegisterMany {
+                    return serve(op, params, &with_models());
+                }
+                if all {
+                    Err(presence_refusal("setup_required"))
+                } else {
+                    Ok(together(
+                        params,
+                        &[
+                            ("garden", "repository_owned"),
+                            ("shop", "operator_presence_unavailable"),
+                        ],
+                    )
+                    .to_string()
+                    .into_bytes())
+                }
+            }));
+        });
+        settle(&mut rt, 6);
+        press(&mut rt, IMPORT);
+        until(&mut rt, "back at the review", |s| {
+            stage(s) == Some(Stage::Review)
+        });
+        settle(&mut rt, 4);
+        assert!(rect_of(&rt, button).is_some());
+        assert!(rect_of(&rt, "import049-foot-setup-operator-prompt").is_none());
+        finish_setup(&mut rt, button);
+        assert_eq!(sent_of(&sent, Op::ProjectRegisterMany).len(), 1);
+        assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+        if !all {
+            assert!(rect_of(&rt, "import049-added-0").is_some());
+            assert!(words_of(&rt, "import049-refused").is_some_and(|why| why.contains("Another project already uses this repository")));
+        }
     }
 }
 
@@ -831,6 +891,10 @@ fn a_program_counts_as_starting_until_routing_has_looked_at_it() {
     let words = |rt: &Runtime<App>| words_of(rt, &no_model::key(0)).unwrap();
     let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     assert_eq!(words(&rt), starting);
+    assert_eq!(
+        label_of(&rt, &model_key(0)).as_deref(),
+        Some("Open Sign-ins & keys")
+    );
     let looked = alfonso_core::wire::harness_programs::NOT_LOOKED_AT.as_secs_f64();
     pass(&mut rt, looked - 5.);
     assert_eq!(words(&rt), starting);
@@ -842,38 +906,117 @@ fn a_program_counts_as_starting_until_routing_has_looked_at_it() {
     );
 }
 
-/// On a computer without any sign-in the page never waits for the program that
-/// was just installed: it says what is missing, and leads there and back.
 #[test]
-fn a_missing_sign_in_is_said_at_once_after_the_installation() {
+fn definite_no_login_fits_offers_sign_ins_at_once_and_keeps_import_choices() {
     let served = Served {
-        reason: Some("no_login_fits"),
+        empty_reason: Some("no_login_fits"),
         ..empty()
     };
-    let (mut rt, sent, serves) = walk(Stage::Project(0), NONE, OPENCODE_MISSING, served);
-    rt.update(|s, _| name_workspace(s, "Home", 0));
+    let (mut rt, sent, serves) = walk(Stage::Project(2), NONE, OPENCODE_FAILED, served);
+    rt.update(|s, _| {
+        crate::dialog::empty_models::sample_routing_version(s, "0.1.2");
+        name_workspace(s, "My shops", 2);
+        s.data.harness_programs.programs =
+            alfonso_core::wire::harness_programs::Programs::shown(beside_pi(OPENCODE_READY));
+    });
+    until(&mut rt, "the first list after installation", |s| {
+        s.data.import049.fresh.contains("opencode2")
+            && matches!(s.data.import049.models.get("opencode2"), Some(Listing::Read(list))
+                if list.empty_reason() == Some(alfonso_core::wire::head_model::EmptyReason::NoLoginFits))
+    });
+    let words = "No sign-in or key here works with OpenCode 2.";
+    assert_eq!(words_of(&rt, &no_model::key(0)).as_deref(), Some(words));
+    assert_eq!(foot(&rt).as_deref(), Some("No model for Till yet."));
+    assert!(disabled(&rt, NEXT));
+    assert_eq!(
+        label_of(&rt, &model_key(0)).as_deref(),
+        Some("Open Sign-ins & keys")
+    );
+    let choices = sheet(&rt).setup.clone();
     act(&mut rt, By::Pointer, &model_key(0));
-    act(&mut rt, By::Pointer, harness_program::MAIN);
-    answered(&mut rt, opencode(OPENCODE_INSTALLING));
-    act(&mut rt, By::Pointer, harness_program::CLOSE);
-    status(&mut rt, Ok(beside_pi(OPENCODE_INSTALLING)));
-    pass(&mut rt, 1.);
-    status(&mut rt, Ok(beside_pi(OPENCODE_READY)));
-    let says = "No sign-in or key here works with OpenCode 2. Add one, or sign in again.";
-    assert_eq!(words_of(&rt, &no_model::key(0)).as_deref(), Some(says));
-    assert_eq!(foot(&rt).as_deref(), Some("No model for Notes yet."));
-
-    act(&mut rt, By::Pointer, &model_key(0));
+    assert!(opened(&rt.state, crate::state::FIRST).is_none());
     assert_eq!(
         rt.state.view_of(crate::state::FIRST).template_name(),
         crate::panes::sign_ins::TITLE
     );
-    serves.lock().unwrap().models = Some(true);
+
+    let before = lists_read(&sent);
     rt.update(open);
+    assert_eq!(stage(&rt.state), Some(Stage::Project(2)));
+    assert_eq!(sheet(&rt).setup, choices);
+    until(&mut rt, "the list after returning", |s| {
+        lists_read(&sent) > before
+            && matches!(s.data.import049.models.get("opencode2"), Some(Listing::Read(list))
+                if list.empty_reason() == Some(alfonso_core::wire::head_model::EmptyReason::NoLoginFits))
+    });
+    settle(&mut rt, 4);
+    assert_eq!(words_of(&rt, &no_model::key(0)).as_deref(), Some(words));
+
+    serves.lock().unwrap().models = Some(true);
+    pass(&mut rt, 10.);
     model_menu(&mut rt);
-    assert_eq!(stage(&rt.state), Some(Stage::Project(0)));
-    assert_eq!(sheet(&rt).setup.projects[0].alfonsos[0].name, "Notes");
-    assert_eq!(foot(&rt), None);
-    assert_eq!(installs(&rt), install(), "installed once");
+    assert_eq!(sheet(&rt).setup, choices);
+    assert!(!disabled(&rt, NEXT));
+    act(&mut rt, By::Pointer, NEXT);
+    assert_eq!(stage(&rt.state), Some(Stage::Review));
     assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn the_first_page_offers_sign_ins_without_moving_or_disabling_pick_chats() {
+    let served = Served {
+        empty_reason: Some("no_login_fits"),
+        ..empty()
+    };
+    let (mut rt, sent, _) = walk(Stage::Found, NONE, OPENCODE_READY, served);
+    let button = "import049-found-sign-ins";
+    let note = "import049-found-models-note";
+    rt.update(|s, _| {
+        opened_mut(s, crate::state::FIRST).unwrap().setup = Default::default();
+        Shown::apply(&mut s.data.import049, |held| {
+            held.models.clear();
+            true
+        });
+    });
+    settle(&mut rt, 4);
+    let next = rect_of(&rt, NEXT).unwrap();
+    let scan = rect_of(&rt, SCAN).unwrap();
+    assert!(!disabled(&rt, NEXT));
+    assert!(rect_of(&rt, button).is_none());
+
+    let previous_reads = lists_read(&sent);
+    rt.update(|s, _| crate::dialog::empty_models::sample_routing_version(s, "0.1.2"));
+    until(&mut rt, "the first page’s model list", |s| {
+        matches!(
+            s.data.import049.models.get("opencode2"),
+            Some(Listing::Read(_))
+        )
+    });
+    settle(&mut rt, 4);
+    assert_eq!(lists_read(&sent), previous_reads + 1);
+    assert_eq!(
+        words_of(&rt, note).as_deref(),
+        Some(
+            "No sign-in or key here works with the programs your Fonsos need. Add one, or sign in again."
+        )
+    );
+    assert_eq!(
+        label_of(&rt, button).as_deref(),
+        Some("Open Sign-ins & keys")
+    );
+    assert_eq!(rect_of(&rt, NEXT), Some(next));
+    assert_eq!(rect_of(&rt, SCAN), Some(scan));
+    assert!(!disabled(&rt, NEXT));
+    act(&mut rt, By::Keyboard, button);
+    assert_eq!(
+        rt.state.view_of(crate::state::FIRST).template_name(),
+        crate::panes::sign_ins::TITLE
+    );
+    rt.update(open);
+    assert_eq!(stage(&rt.state), Some(Stage::Found));
+    settle(&mut rt, 4);
+    act(&mut rt, By::Pointer, NEXT);
+    assert_eq!(stage(&rt.state), Some(Stage::Chats));
+    assert!(crate::gate::take_authorized().is_empty());
 }

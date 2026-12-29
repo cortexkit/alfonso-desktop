@@ -148,10 +148,6 @@ fn a_malformed_end_is_refused() {
         with(done(), "reason", json!("clone_failed")),
         with(done(), "project_id", json!("")),
         with(done(), "path", json!("")),
-        without(failed(), "reason"),
-        with(failed(), "reason", json!("disk_full")),
-        with(failed(), "reason", json!("hub_write_unsettled")),
-        with(failed(), "project_id", json!("<registered project id>")),
         with(failed(), "has_lfs", json!(false)),
         with(cancelled(), "has_lfs", json!(false)),
         with(cancelled(), "path", json!("<workspace folder>/Stopped")),
@@ -178,6 +174,57 @@ fn a_malformed_end_is_refused() {
     for reply in changes {
         assert_eq!(read(&reply), None, "{reply}");
     }
+}
+
+#[test]
+fn failed_folder_jobs_are_terminal_even_with_new_reasons_or_a_surviving_copy() {
+    // Written by hand from the folder service's status serializer and failure handler.
+    let read = |fields: Value| {
+        let mut status = json!({"job_id":"folder-1", "state":"failed"});
+        status
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        job_status(
+            &serde_json::to_vec(&json!({"result":status})).unwrap(),
+            "folder-1",
+        )
+        .expect("a failed job's status is readable")
+        .state
+    };
+    for reason in [
+        "root_key_exists",
+        "disk_full",
+        "repository_not_in_installation",
+        "permission_not_accepted",
+        "installation_suspended",
+        "account_sign_in_required",
+        "github_unavailable",
+        "hub_not_ready",
+        "hub_unavailable",
+        "project_not_found",
+    ] {
+        assert!(read(json!({"reason":reason})).ended(), "{reason}");
+    }
+    assert_eq!(
+        read(json!({"reason":"future_reason","message":"The copy was refused."})),
+        JobState::Failed(FailReason::Other {
+            message: Some("The copy was refused.".into())
+        })
+    );
+    assert_eq!(
+        read(json!({"reason":"interrupted","path":"/work/copy"})),
+        JobState::Failed(FailReason::CopyLeft {
+            path: "/work/copy".into()
+        })
+    );
+    assert_eq!(
+        read(json!({"reason":"root_key_exists",
+        "message":"github.com/team/repo belongs to project_id pj-other; use attach_root"})),
+        JobState::Failed(FailReason::RootKeyExists {
+            project_id: Some("pj-other".into())
+        })
+    );
 }
 
 /// A status with both content flags set as given.
@@ -240,7 +287,7 @@ fn structural_registering_reports_both_flags_and_no_project() {
 
 /// Structural, not recorded: the recorded `failed` and `cancelled`
 /// statuses of a job that ended after its checkout, which keep both
-/// content flags. A flag on its own, or a project, is still refused, and
+/// content flags. A flag on its own is still refused, and
 /// a job that ended before its checkout reports neither flag, as recorded.
 #[test]
 fn structural_a_job_that_ended_after_checkout_keeps_both_flags() {
@@ -253,16 +300,6 @@ fn structural_a_job_that_ended_after_checkout_keeps_both_flags() {
         for reply in [
             with(base.clone(), "has_submodules", json!(true)),
             with(base.clone(), "has_lfs", json!(false)),
-            with(
-                after_checkout.clone(),
-                "path",
-                json!("<workspace folder>/Broken"),
-            ),
-            with(
-                after_checkout,
-                "project_id",
-                json!("<registered project id>"),
-            ),
         ] {
             assert_eq!(read(&reply), None, "{reply}");
         }

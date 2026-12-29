@@ -327,7 +327,7 @@ fn does(s: &App, row: &Row, at: &AccessAt) -> Option<String> {
                 .find(|package| package.name == row.ability)
                 .map(|package| package.summary.trim())
                 .filter(|summary| !summary.is_empty());
-            Some(listed.map_or_else(|| row.may.to_owned(), str::to_owned))
+            Some(listed.map_or_else(|| row.may.clone(), str::to_owned))
         }
     }
 }
@@ -497,25 +497,26 @@ struct Under {
     words: Option<String>,
     ink: Color,
     leads: bool,
+    outcome: bool,
 }
 
-/// The one line under the name of a row, which is always there and always as
-/// tall. While the row is open, what went wrong stands below in full, and the
-/// line is about what the row does.
+/// A description stays on one line; what happened to the ability can take
+/// more room. While the row is open, what went wrong stands below in full.
 fn under(s: &App, row: &Row, at: &AccessAt, open: bool) -> Under {
     let p = &s.palette;
-    let plain = |words: Option<String>, ink| Under {
+    let plain = |words: Option<String>, ink, outcome| Under {
         words,
         ink,
         leads: false,
+        outcome,
     };
     if !open && let Some(why) = row.refused() {
-        return plain(Some(why.to_owned()), p.danger);
+        return plain(Some(why.to_owned()), p.danger, true);
     }
     match row {
         Row::Service(service) => {
             if let Some(note) = service.confirm.clone().filter(|_| !open) {
-                return plain(Some(note), p.ink_2);
+                return plain(Some(note), p.ink_2, true);
             }
         }
         Row::Own(own) => {
@@ -527,7 +528,7 @@ fn under(s: &App, row: &Row, at: &AccessAt, open: bool) -> Under {
                     .or_else(|| Some((own.unconfirmed.clone()?, p.ink_2)))
                     .or_else(|| Some((own.source.clone()?, p.page_warning)));
                 if let Some((words, ink)) = said {
-                    return plain(Some(words), ink);
+                    return plain(Some(words), ink, true);
                 }
             }
             let next = (own.asks.clone().map(|words| (words, p.page_warning)))
@@ -538,11 +539,12 @@ fn under(s: &App, row: &Row, at: &AccessAt, open: bool) -> Under {
                     words: Some(words),
                     ink,
                     leads: true,
+                    outcome: false,
                 };
             }
         }
     }
-    plain(does(s, row, at), p.ink_3)
+    plain(does(s, row, at), p.ink_3, false)
 }
 
 /// The picture a row starts with: a package's own logo where the Catalog has
@@ -607,13 +609,19 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .press_on_return()
     };
     let under = under(s, row_of, at, open);
+    let repeats_access =
+        matches!(row_of, Row::Own(own) if under.words.as_deref() == Some(own.may.as_str()));
     let said = under.words.clone().map(|words| {
-        rune::text(words.clone())
+        let line = rune::text(words.clone())
             .font(TEXT)
             .color(under.ink)
             .min_w(0.)
-            .truncate()
-            .help(words)
+            .help(words);
+        if under.outcome {
+            line.wrap_anywhere().max_lines(3)
+        } else {
+            line.truncate()
+        }
     });
     let text_side = col()
         .key(key(if under.leads { "reads" } else { "words" }))
@@ -621,8 +629,11 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .min_w(0.)
         .shrink()
         .gap(1.)
-        .opacity(if check == Check::Greyed { 0.6 } else { 1. })
-        .child(title(s, row_of.title()))
+        .child(if check == Check::Greyed {
+            title(s, row_of.title()).color(p.ink_3)
+        } else {
+            title(s, row_of.title())
+        })
         .children(said);
     let pressed = {
         let (id, drawn) = (id.clone(), at.clone());
@@ -689,7 +700,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
     let head = row()
         .w_full()
         .min_w(0.)
-        .h(DETAILS_LIST_ROW)
+        .min_h(DETAILS_LIST_ROW)
         .shrink_by(0.)
         .px(S16)
         .gap(DETAILS_ROW_GAP)
@@ -706,10 +717,21 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .child(text_side)
         .child(el().w(DETAILS_SWITCH - S6).shrink_by(0.).a11y_hidden())
         .child(arrow);
+    let head = if under.outcome {
+        head
+    } else {
+        head.h(DETAILS_LIST_ROW)
+    };
     let head = if row_of.changed() {
         marked(s, head, DETAILS_LIST_ROW / 2.)
     } else {
         head
+    };
+    let help = match row_of {
+        Row::Own(own) if own.refused.is_some() && *at == AccessAt::Here => {
+            super::mail_access::buttons(s, page, &own.ability)
+        }
+        _ => None,
     };
     let body = open.then(|| {
         col()
@@ -722,7 +744,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
             .gap(S4)
             .children(match row_of {
                 Row::Service(service) => about_service(s, service, at),
-                Row::Own(own) => about_own(s, page, own, at),
+                Row::Own(own) => about_own(s, page, own, at, repeats_access),
             })
     });
     col()
@@ -732,6 +754,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .fill(fill)
         .child(head)
         .children(body)
+        .children(help.map(|buttons| col().w_full().pl(INDENT).pr(S16).pb(S12).child(buttons)))
 }
 
 fn note(line: &str, ink: Color) -> El {
@@ -798,7 +821,13 @@ fn again_button(s: &App, service: &PluginRow, at: &AccessAt) -> El {
 /// What an open ability says. Switched off, it
 /// keeps what it would reach in sight, quiet and out of reach, so that
 /// nothing under it moves.
-fn about_own(s: &InWindow, page: &Opened, own: &AbilityRow, at: &AccessAt) -> Vec<El> {
+fn about_own(
+    s: &InWindow,
+    page: &Opened,
+    own: &AbilityRow,
+    at: &AccessAt,
+    repeats_access: bool,
+) -> Vec<El> {
     if own.check == Check::Off && own.lists.is_none() {
         let place = ability_place(s, page);
         let (read, _) = ability_read(s, page, place.as_ref());
@@ -810,10 +839,10 @@ fn about_own(s: &InWindow, page: &Opened, own: &AbilityRow, at: &AccessAt) -> Ve
                 changes: quiet.changes,
                 ..own.clone()
             };
-            return ability_draw::details(s, page, &as_on, at, Look::Quiet);
+            return ability_draw::details(s, page, &as_on, at, Look::Quiet, repeats_access);
         }
     }
-    ability_draw::details(s, page, own, at, Look::Plain)
+    ability_draw::details(s, page, own, at, Look::Plain, repeats_access)
 }
 
 /// A press on a row's arrow, or on the line that says what is chosen or

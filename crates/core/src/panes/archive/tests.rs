@@ -140,6 +140,34 @@ fn archive_progress_handles_coalesced_watch_and_late_reads() {
 }
 
 #[test]
+fn archive_format_names_only_known_services_and_keeps_retry_for_interruptions() {
+    for (code, module, expected, retry) in [
+        (
+            "archive_format_unconfirmed",
+            "runner",
+            "OpenCode couldn’t confirm the archive format.",
+            false,
+        ),
+        (
+            "archive_format_unconfirmed",
+            "unknown-id",
+            "A part of CortexKit couldn’t confirm the archive format.",
+            false,
+        ),
+        ("interrupted", "runner", "Try again.", true),
+    ] {
+        let mut progress = Progress::new(Kind::Archive, "cut".into(), "agent".into());
+        assert!(progress.apply_status(status(Stage::Failed {
+            step: "freezing".into(),
+            code: code.into(),
+            detail: Some(json!({"module_id":module}))
+        })));
+        assert!(progress.words(&facts()).line.unwrap().contains(expected));
+        assert_eq!(progress.offers_new_archive(), retry);
+    }
+}
+
+#[test]
 fn archive_cancel_refusal_and_cancelled_frame_are_not_retryable() {
     let mut progress = Progress::new(Kind::Restore, "cut".into(), "agent".into());
     assert!(progress.apply_status(status(Stage::TakingOver)));
@@ -187,6 +215,18 @@ fn archive_cancel_refusal_and_cancelled_frame_are_not_retryable() {
         words.line.as_deref(),
         Some("Opening the file: This file is damaged and can’t be opened. Nothing was changed.")
     );
+}
+
+#[test]
+fn a_restore_reports_the_computer_without_guessing_what_happens_to_chat_history() {
+    let mut progress = Progress::new(Kind::Restore, "cut".into(), "agent".into());
+    let first = progress.words(&facts());
+    assert_eq!(first.line.as_deref(), Some("Checking restore progress…"));
+    assert!(progress.apply_status(status(Stage::Done)));
+    let done = progress.words(&facts());
+    assert_eq!(done.title, "Clio is back");
+    assert_eq!(done.note.as_deref(), Some("Clio now runs on Test VM."));
+    assert!(done.line.is_none() && done.close_note.is_none());
 }
 
 #[test]
@@ -377,7 +417,7 @@ fn archived_group_joins_by_id_and_keeps_each_files_restore_state() {
     assert!(rows[0].file_here("Other").is_none());
     assert_eq!(
         BRING_BACK_WHERE_FILE_IS,
-        "Bring it back from the app on a computer that holds its file."
+        "Use Alfonso on the computer with the file, or open a saved copy here."
     );
     assert_eq!(
         archive_age(Some("12 November"), Some("Test VM")),
@@ -395,8 +435,22 @@ fn archived_group_joins_by_id_and_keeps_each_files_restore_state() {
     );
     assert_eq!(
         delete_warning("Clio"),
-        "This may be the only copy of Clio. Deleting it can’t be undone."
+        "This may be the only copy of Clio. An older file can’t bring Clio back. Deleting it can’t be undone."
     );
+    let says = |code: &str, detail: Option<serde_json::Value>| {
+        let code = code.to_owned();
+        refusal_words(&Refusal { code, detail }, &facts())
+    };
+    assert_eq!(says("disk_full", None), says("receiver_disk_full", None));
+    for code in ["disk_full", "verify_failed", "interrupted"] {
+        assert_ne!(says(code, None), REFUSED, "{code}");
+    }
+    let gone = "Part of this conversation was only in the backup, which is gone.";
+    for code in ["cut_history_lost", "cut_history_untrusted"] {
+        let detail = serde_json::json!({ "message": gone });
+        assert_eq!(says(code, Some(detail)), gone);
+        assert_eq!(says(code, None), REFUSED);
+    }
     let in_use = Refusal {
         code: "archive_in_use".into(),
         detail: None,
@@ -464,5 +518,37 @@ fn restore_password_and_compatibility_refusals_keep_distinct_words() {
     assert_eq!(
         compatible_computers(&["mac-garden", "Test VM"], "OpenCode").as_deref(),
         Some("mac-garden and Test VM, which run OpenCode")
+    );
+}
+
+/// What the person has to settle is named, since waiting ends none of it. A
+/// reply under way still ends by itself.
+#[test]
+fn an_archive_names_what_waits_for_the_person() {
+    let says = |participant: &str, reason: &str| {
+        let detail = json!({"refs": [{
+            "ref_kind": "session", "ref": "s", "participant": participant, "reason_code": reason
+        }]});
+        let refusal = Refusal {
+            code: "agent_busy".into(),
+            detail: Some(detail),
+        };
+        refusal_words(&refusal, &facts())
+    };
+    assert_eq!(
+        says("basal", "approval_open"),
+        "An approval for one of Clio’s automations still waits for you. Answer it under Approvals, then try again."
+    );
+    assert_eq!(
+        says("basal", "reconcile_open"),
+        "One of Clio’s automations isn’t through with its last run yet. Look at it under Flows, then try again."
+    );
+    assert_eq!(
+        says("basal", "run_active"),
+        "One of Clio’s automations is running. Try again when it ends."
+    );
+    assert_eq!(
+        says("agent.session_liveness", "session_active"),
+        "Clio is in the middle of a turn. Try again when it ends."
     );
 }

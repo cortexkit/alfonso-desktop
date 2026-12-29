@@ -337,7 +337,7 @@ fn timeline_artifacts_asks_and_catalog_show_the_look_too() {
         (2, timeline::empty_list(&[], &name).unwrap()),
         // The Alfonso's own list names it; the place's names them all.
         (3, artifacts(&format!("{name} makes"))),
-        (4, needs::nothing_waits()),
+        (4, needs::no_questions()),
         (5, artifacts("your Fonsos make")),
         (6, catalog::empty(catalog::Chip::All, "").unwrap()),
     ];

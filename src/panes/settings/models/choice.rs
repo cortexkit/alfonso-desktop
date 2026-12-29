@@ -7,14 +7,27 @@
 //! dropped, never moved to another model. The search, the provider filter
 //! and the pay-per-token switch are the Fonso's model dialog's own
 //! ([`Listing`]), so both lists find, group and count models alike.
+//!
+//! A setting that lists its own models offers exactly those, and Routing is
+//! never asked about them. One that takes a single provider's offers that
+//! provider's part of what Routing lists.
 
 use alfonso_core::panes::model_dialog::{Empty, Group, Listing, Place, Provider};
 use alfonso_core::panes::settings::editing::model_keys::Restriction;
+use alfonso_core::panes::settings::models::kinds::Kind;
 use alfonso_core::panes::settings::models::{Attempt, Offer, Outcome, Settled};
 use alfonso_core::wire::model_names::Names;
 
+#[derive(Clone)]
 pub(super) struct Choice {
+    /// What the setting takes, and so where its models come from.
+    kind: Kind,
+    /// Unanswered for good where the setting lists its own models.
     attempt: Attempt,
+    /// Each model of the attempt once, for a setting that stores a model's
+    /// id alone and names no provider. Empty for any other setting, and
+    /// until the attempt has settled.
+    once: Vec<Offer>,
     /// Why each of the attempt's models can't be picked, in the attempt's
     /// order. Empty until the attempt has settled and the setting's rules
     /// have been applied to its models.
@@ -25,6 +38,8 @@ pub(super) struct Choice {
     listing: Listing,
     /// The exact provider and model picked.
     pick: Option<(String, String)>,
+    /// An exact value from this task's answer, not a suffix inferred from an id.
+    effort: Option<String>,
     /// Counts each change to what a press may act on: the list, the
     /// filters, the pick and what the setting's rules allow. A press that
     /// carries an older count was made on something no longer shown.
@@ -34,17 +49,144 @@ pub(super) struct Choice {
     renamed: u64,
 }
 
+/// The models a setting of this kind offers: its own, or its part of what
+/// Routing listed.
+fn offered<'a>(kind: &'a Kind, attempt: &'a Attempt, once: &'a [Offer]) -> &'a [Offer] {
+    match kind {
+        Kind::Id => once,
+        Kind::Any => attempt.offers(),
+        Kind::Closed(offers) => offers,
+        Kind::Of(provider) => attempt.offers_of(provider),
+    }
+}
+
 impl Choice {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(kind: Kind) -> Self {
         Self {
             attempt: Attempt::start(),
+            once: Vec::new(),
             restrictions: Vec::new(),
             query: String::new(),
-            listing: Listing::exact(),
+            listing: match kind {
+                Kind::Any | Kind::Of(_) => Listing::exact(),
+                Kind::Closed(_) => Listing::unpriced(),
+                Kind::Id => Listing::once(),
+            },
+            kind,
             pick: None,
+            effort: None,
             generation: 0,
             renamed: 0,
         }
+    }
+
+    pub(super) fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    pub(super) fn for_task(consumer: String) -> Self {
+        Self {
+            attempt: Attempt::for_task(consumer),
+            ..Self::new(Kind::Any)
+        }
+    }
+
+    pub(super) fn consumer(&self) -> Option<&str> {
+        self.attempt.consumer()
+    }
+
+    pub(super) fn take_task(
+        &mut self,
+        id: u64,
+        answer: Option<alfonso_core::wire::ladder_choices::Choices>,
+    ) -> bool {
+        if !self.attempt.settle_task(id, answer) {
+            return false;
+        }
+        self.listing.paid_at_first(self.attempt.offers(), None);
+        self.generation += 1;
+        true
+    }
+
+    pub(super) fn efforts(&self) -> Option<&[alfonso_core::wire::ladder_choices::Choice]> {
+        self.attempt.efforts(self.picked_at()?)
+    }
+
+    pub(super) fn step_effort(&mut self, by: isize) -> bool {
+        let Some(levels) = self.efforts() else {
+            return false;
+        };
+        let Some(at) = levels
+            .iter()
+            .position(|choice| Some(&choice.value) == self.effort.as_ref())
+        else {
+            return false;
+        };
+        let next = at.saturating_add_signed(by).min(levels.len() - 1);
+        self.choose_effort(&levels[next].value.clone())
+    }
+
+    pub(super) fn choose_effort(&mut self, value: &str) -> bool {
+        if self.effort.as_deref() == Some(value)
+            || !self
+                .efforts()
+                .is_some_and(|choices| choices.iter().any(|c| c.value == value))
+        {
+            return false;
+        }
+        self.effort = Some(value.to_owned());
+        self.generation += 1;
+        true
+    }
+
+    /// The provider whose models alone are offered, where the setting names
+    /// one by where it stands.
+    pub(super) fn only(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Of(provider) => Some(provider),
+            Kind::Any | Kind::Closed(_) | Kind::Id => None,
+        }
+    }
+
+    /// Whether the list tells its models' providers apart, with a list of
+    /// them beside it.
+    pub(super) fn by_provider(&self) -> bool {
+        matches!(self.kind, Kind::Any | Kind::Closed(_)) && !self.speech()
+    }
+
+    fn speech(&self) -> bool {
+        matches!(&self.kind, Kind::Closed(offers) if offers.iter().any(|offer| offer.provider.is_empty()))
+    }
+
+    /// Whether the list says how its models are paid for.
+    pub(super) fn priced(&self) -> bool {
+        self.listing.priced()
+    }
+
+    /// What the setting stores for the model picked.
+    pub(super) fn picked_value(&self) -> Option<String> {
+        if self.consumer().is_some() {
+            let value = self.effort.as_ref()?;
+            return self
+                .efforts()?
+                .iter()
+                .find(|c| c.value == *value)
+                .map(|c| c.value.clone());
+        }
+        self.picked().map(|offer| self.kind.written(offer))
+    }
+
+    /// What the setting would store for each model offered, in their order.
+    pub(super) fn values(&self) -> Vec<String> {
+        self.offers()
+            .iter()
+            .map(|offer| self.kind.written(offer))
+            .collect()
+    }
+
+    /// Whether every model offered is known, so one can be picked.
+    pub(super) fn settled(&self) -> bool {
+        matches!(self.kind, Kind::Closed(_)) || self.attempt.settled()
     }
 
     pub(super) fn attempt(&self) -> u64 {
@@ -55,23 +197,26 @@ impl Choice {
         self.generation
     }
 
-    #[cfg(test)]
     pub(super) fn query(&self) -> &str {
         &self.query
     }
 
     pub(super) fn outcome(&self) -> Outcome<'_> {
-        self.attempt.outcome()
+        match &self.kind {
+            Kind::Any | Kind::Id => self.attempt.outcome(),
+            Kind::Closed(offers) => Outcome::Listed(offers),
+            Kind::Of(provider) => self.attempt.outcome_of(provider),
+        }
     }
 
     /// Whether a request of the attempt is still unanswered.
     pub(super) fn waiting(&self) -> bool {
-        !self.attempt.settled()
+        !self.settled()
     }
 
-    /// The attempt's models, in its order.
+    /// The models offered, in the order they are listed.
     pub(super) fn offers(&self) -> &[Offer] {
-        self.attempt.offers()
+        offered(&self.kind, &self.attempt, &self.once)
     }
 
     /// The models in sight, by their place in [`Self::offers`], in the
@@ -88,13 +233,17 @@ impl Choice {
     /// Whether the setting's rules still have to be applied to the models
     /// of an attempt that has settled.
     pub(super) fn needs_rules(&self) -> bool {
-        self.attempt.settled() && self.restrictions.len() != self.offers().len()
+        self.settled() && self.restrictions.len() != self.offers().len()
     }
 
     /// Starts listing the models again. Nothing the earlier attempt listed
     /// stays, the pick included; what the person typed does.
     pub(super) fn try_again(&mut self) {
-        self.attempt = Attempt::start();
+        self.attempt = self
+            .consumer()
+            .map_or_else(Attempt::start, |id| Attempt::for_task(id.to_owned()));
+        self.effort = None;
+        self.once.clear();
         self.restrictions.clear();
         self.pick = None;
         self.listing.search(&self.query);
@@ -111,7 +260,11 @@ impl Choice {
             return false;
         }
         if self.attempt.settled() {
-            self.listing.paid_at_first(self.attempt.offers(), None);
+            if self.kind == Kind::Id {
+                self.once = self.attempt.offers_once();
+            }
+            self.listing
+                .paid_at_first(offered(&self.kind, &self.attempt, &self.once), None);
         }
         self.generation += 1;
         true
@@ -148,7 +301,7 @@ impl Choice {
     pub(super) fn show_provider(&mut self, provider: Option<&str>) -> bool {
         if !self
             .listing
-            .choose_provider(self.attempt.offers(), provider)
+            .choose_provider(offered(&self.kind, &self.attempt, &self.once), provider)
         {
             return false;
         }
@@ -159,7 +312,7 @@ impl Choice {
 
     /// Moves the provider shown `by` lines through the list of providers.
     pub(super) fn step_provider(&mut self, by: isize) -> bool {
-        match self.listing.provider_after(self.attempt.offers(), by) {
+        match self.listing.provider_after(self.offers(), by) {
             Some(next) => self.show_provider(next.as_deref()),
             None => false,
         }
@@ -187,7 +340,9 @@ impl Choice {
     /// those names. Says whether a name, what is in sight or the pick
     /// changed.
     pub(super) fn refilter(&mut self, names: &Names) -> bool {
-        let renamed = self.listing.rename(self.attempt.offers(), names);
+        let renamed = self
+            .listing
+            .rename(offered(&self.kind, &self.attempt, &self.once), names);
         if renamed {
             self.renamed += 1;
         }
@@ -204,7 +359,12 @@ impl Choice {
     /// is dropped. Says whether what is in sight or the pick changed.
     fn relist(&mut self) -> bool {
         let before = self.listing.rows().to_vec();
-        self.listing.refilter(self.attempt.offers());
+        self.listing
+            .refilter(offered(&self.kind, &self.attempt, &self.once));
+        if self.speech() {
+            self.listing
+                .group_speech(offered(&self.kind, &self.attempt, &self.once));
+        }
         let mut changed = before != self.listing.rows();
         if self.pick.is_some() && self.picked_at().is_none() {
             self.pick = None;
@@ -223,6 +383,14 @@ impl Choice {
     }
 
     fn position(&self, provider: &str, model: &str) -> Option<usize> {
+        // A setting's own list keeps the order its schema gives it, and one
+        // that names each model once goes by the models alone.
+        if matches!(self.kind, Kind::Closed(_) | Kind::Id) {
+            return self
+                .offers()
+                .iter()
+                .position(|offer| offer.provider == provider && offer.model == model);
+        }
         self.offers()
             .binary_search_by(|offer| {
                 (offer.provider.as_str(), offer.model.as_str()).cmp(&(provider, model))
@@ -244,6 +412,18 @@ impl Choice {
             return false;
         }
         self.pick = Some((offer.provider.clone(), offer.model.clone()));
+        self.effort = self.attempt.efforts(at).and_then(|levels| {
+            levels
+                .iter()
+                .find(|l| l.variant.is_none())
+                .or_else(|| {
+                    levels
+                        .iter()
+                        .find(|l| l.variant.as_deref() == Some("medium"))
+                })
+                .or_else(|| levels.first())
+                .map(|l| l.value.clone())
+        });
         self.generation += 1;
         true
     }
@@ -309,7 +489,15 @@ impl Choice {
 
     /// The heading on line `line`, when that line is one.
     pub(super) fn group(&self, line: usize) -> Option<Group<'_>> {
-        self.listing.group(self.attempt.offers(), line)
+        let mut group = self.listing.group(self.offers(), line)?;
+        if self.speech() {
+            group.provider = if group.provider_id == "local" {
+                "On this computer · free"
+            } else {
+                "Online · paid, with your key"
+            };
+        }
+        Some(group)
     }
 
     /// The provider and the model at `at`, as a person reads them.
@@ -320,7 +508,7 @@ impl Choice {
     /// The list of providers with their counts of models in sight, the
     /// models the setting refuses included.
     pub(super) fn providers(&self) -> Vec<Provider<'_>> {
-        self.listing.providers(self.attempt.offers())
+        self.listing.providers(self.offers())
     }
 
     /// Why a list of models shows none, when the search or the switch
@@ -329,9 +517,9 @@ impl Choice {
         if self.offers().is_empty() {
             return None;
         }
-        self.listing.empty(self.attempt.offers())
+        self.listing.empty(self.offers())
     }
 }
 
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }

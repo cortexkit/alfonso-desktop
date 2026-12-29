@@ -95,7 +95,7 @@ fn a_changed_review_shows_what_changed_and_needs_a_new_press_and_key() {
             closing: Some("Check the revised list before continuing."),
         })
     );
-    assert_eq!(view.heading, "Install this flow?");
+    assert_eq!(view.heading, "Install this automation?");
     assert_eq!(
         dialog.reviewed().unwrap().review().review_id,
         id("<review-2>")
@@ -1272,7 +1272,7 @@ fn every_ending_says_the_words_for_its_kind_and_change() {
     );
     assert_eq!(
         words::review_heading(Operation::Update, Noun::of_review("flow")),
-        "Update this flow?"
+        "Update this automation?"
     );
     assert_eq!(
         words::checking(persona),

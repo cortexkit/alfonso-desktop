@@ -15,7 +15,9 @@
 use crate::panes::settings::depth::Depth;
 use crate::panes::settings::editing::personal;
 use crate::panes::settings::routing_page::words;
-use crate::panes::settings::{Page, editing, label_of, licenses, project_rows, rows};
+use crate::panes::settings::{
+    Page, about, depth, editing, form_sections, label_of, project_rows, rows,
+};
 use crate::wire::settings::{FieldKind, Level, Schema};
 
 /// The row a window is at, by the module and the setting's pointer: the
@@ -177,11 +179,39 @@ pub struct Crumb {
     pub entry: Option<String>,
 }
 
+/// The pointer of a module's one setting, when it has no other and that
+/// setting's values have a page of their own. That page stands for the whole
+/// module: it carries the module's name and has no parent, since the page
+/// above it could hold nothing but the one row that leads to it.
+pub fn only_page(schema: &Schema) -> Option<&str> {
+    let [only] = schema.fields.as_slice() else {
+        return None;
+    };
+    (rows::opens_page(only) && !personal::marked(only)).then_some(only.pointer.as_str())
+}
+
+/// The setting whose own page opens in place of its module's page
+/// ([`only_page`]), at `level` and as far as pages go at `at`. None while
+/// the module's page has something of its own to say: how many settings
+/// another depth adds, or that only another scope can change this one.
+pub fn opens_on<'a>(schema: &'a Schema, level: &Level, at: Depth) -> Option<&'a str> {
+    let path = only_page(schema)?;
+    let shows = form_sections(&schema.fields)
+        .iter()
+        .any(|section| !depth::shown_rows(section, at, None).is_empty());
+    (shows
+        && !rows::only_everywhere(schema, level, path)
+        && !rows::outside_project(schema, level, path))
+    .then_some(path)
+}
+
 /// The parents of `page`, from the module down, as the links over its
 /// title: for a setting's own page, its module's page, then each setting
 /// along its pointer whose values have a page of their own, and each map
 /// entry the pointer passes through, which opens on its map's page. A map
-/// entry is named as its row names it, by its key. Check a task has its
+/// entry is named as its row names it, by its key. A module's only page
+/// ([`only_page`]) has no parents, and stands as the module in the trail of
+/// the pages inside it. Check a task has its
 /// provider's page as its one parent, and a project's licenses have the
 /// Licenses page. Other pages have no parents.
 /// Without the module's schema only the module's page is known.
@@ -191,7 +221,13 @@ pub struct Crumb {
 /// is a project id. The settings above the map stay parents; the review
 /// names the project where it says whose settings change.
 pub fn trail(schema: Option<&Schema>, module_title: &str, page: &Page) -> Vec<Crumb> {
-    crumbs(schema, module_title, page, None)
+    crumbs(schema, module_title, page, None, schema.and_then(only_page))
+}
+
+/// [`trail`] with every setting on the way named, for a review, which says
+/// where a change stands and has no title above it.
+pub fn full_trail(schema: Option<&Schema>, module_title: &str, page: &Page) -> Vec<Crumb> {
+    crumbs(schema, module_title, page, None, None)
 }
 
 /// As [`trail`], for the links over a setting's own page on a project's
@@ -206,7 +242,17 @@ pub fn named_trail(
     page: &Page,
     project: &str,
 ) -> Vec<Crumb> {
-    crumbs(schema, module_title, page, Some(project))
+    let only = schema.and_then(only_page);
+    crumbs(schema, module_title, page, Some(project), only)
+}
+
+/// A project license's only parent is the page that lists the projects.
+pub fn licenses_trail() -> Vec<Crumb> {
+    vec![Crumb {
+        title: about::TITLE.to_owned(),
+        page: Page::Licenses,
+        entry: None,
+    }]
 }
 
 fn crumbs(
@@ -214,15 +260,10 @@ fn crumbs(
     module_title: &str,
     page: &Page,
     project: Option<&str>,
+    only: Option<&str>,
 ) -> Vec<Crumb> {
     let (id, path) = match page {
-        Page::License { .. } => {
-            return vec![Crumb {
-                title: licenses::TITLE.to_owned(),
-                page: Page::Licenses,
-                entry: None,
-            }];
-        }
+        Page::License { .. } => return licenses_trail(),
         Page::Values(id, path) => (id, path),
         Page::Check(id) => {
             return vec![Crumb {
@@ -233,6 +274,9 @@ fn crumbs(
         }
         _ => return Vec::new(),
     };
+    if only == Some(path.as_str()) {
+        return Vec::new();
+    }
     let mut crumbs = vec![Crumb {
         title: module_title.to_owned(),
         page: Page::Module(id.clone()),
@@ -258,7 +302,7 @@ fn crumbs(
                 });
             }
         } else if !field.pointer.is_empty() {
-            if rows::opens_page(field) {
+            if rows::opens_page(field) && only != Some(prefix) {
                 crumbs.push(Crumb {
                     title: label_of(field),
                     page: Page::Values(id.clone(), prefix.to_owned()),

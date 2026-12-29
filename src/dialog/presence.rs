@@ -192,6 +192,7 @@ impl Shown {
 struct Shown {
     shared: bool,
     live: bool,
+    not_counted: bool,
     other: String,
     asked_by: String,
     summary: String,
@@ -239,11 +240,12 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
         .find(|row| row.computer == key.0 && row.request.request_id == key.1);
     let availability = row.as_ref().map(|row| row.availability);
     let ended = match held.phase {
-        Phase::Ended { words, .. } => Some(words),
+        Phase::Ended { words, .. } => Some(words.to_owned()),
+        Phase::NotCounted(failure) => Some(failure.words(&other)),
         _ if now.max(0) as u64 >= held.request.expires_at_ms
             || availability == Some(Availability::Expired) =>
         {
-            Some(words::EXPIRED)
+            Some(words::EXPIRED.into())
         }
         _ => None,
     };
@@ -305,7 +307,11 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
         let face = words::card(&facts, stage, true);
         match face.notice {
             Some((words, Line::Refusal)) => {
-                refusal = Some(words::Refusal { words, code: None });
+                refusal = Some(words::Refusal {
+                    words,
+                    code: None,
+                    waits: false,
+                });
             }
             Some((words, Line::Guidance | Line::Summary | Line::Observer)) => status = Some(words),
             None => {}
@@ -320,12 +326,14 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
     }
     // The audience doesn't change when a request expires or is withdrawn.
     let shared = held.request.broadcast_name().is_some();
+    let not_counted = matches!(held.phase, Phase::NotCounted(_));
     Some(Shown {
         shared,
         live,
+        not_counted,
         asked_by: confirmation(&held.request.asked_by),
         summary: confirmation(&held.request.summary),
-        when: ended.map(str::to_owned).unwrap_or_else(|| {
+        when: ended.unwrap_or_else(|| {
             if shared {
                 words::time_left(held.request.expires_at_ms, now)
             } else {
@@ -348,7 +356,7 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
                 ),
         ),
         glyph: !missing && !check.password_only,
-        primary,
+        primary: if not_counted { None } else { primary },
         cancel,
         other,
     })
@@ -474,7 +482,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         });
         body =
             body.child(line(words::SHARED_GUIDE, TEXT, p.ink_2).spans(actions.collect::<Vec<_>>()));
-    } else if !shown.shared {
+    } else if !shown.shared && !shown.not_counted {
         body = body.child(line(words::FOOT, TEXT, p.ink_3));
     }
 
@@ -491,23 +499,25 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     foot.escape_action("Close");
     let (decline, decline_live) = shown.decline;
     let key = opened.key.clone();
-    foot.actions.push(
-        foot_action(
-            s,
-            DECLINE,
-            decline,
-            if decline_live {
-                Weight::Plain
-            } else {
-                Weight::Preparing
-            },
-        )
-        .bind(|control| {
-            live_control(control, decline_live, move |s, tx| {
-                press_decline(s, &key, tx)
-            })
-        }),
-    );
+    if !shown.not_counted {
+        foot.actions.push(
+            foot_action(
+                s,
+                DECLINE,
+                decline,
+                if decline_live {
+                    Weight::Plain
+                } else {
+                    Weight::Preparing
+                },
+            )
+            .bind(|control| {
+                live_control(control, decline_live, move |s, tx| {
+                    press_decline(s, &key, tx)
+                })
+            }),
+        );
+    }
     if let Some(attempt) = shown.cancel.clone() {
         let key = opened.key.clone();
         foot.actions.push(

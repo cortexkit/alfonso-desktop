@@ -22,6 +22,7 @@ use super::{
 };
 use crate::creatures::PickerSize;
 use crate::dialog::choose_model::{self, Of};
+use crate::dialog::empty_models::{self, Leads};
 use crate::dialog::{
     BODY_TAB, Foot, FootAction, Frame, Ground, Head, Weight, foot_action, head_tile, words,
 };
@@ -29,10 +30,11 @@ use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
-    CONTROL_LARGE, CONTROL_REGULAR, META, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S6, S8,
-    S10, S12, S16, S24, TEXT,
+    CONTROL_FIELD, CONTROL_LARGE, CONTROL_REGULAR, META, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL,
+    S2, S4, S6, S8, S10, S12, S16, S24, TEXT,
 };
-use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
+use crate::ui::tick::{round_mark, tick_box};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, menu_field};
 
 /// From this many lines on, the chats' list builds only those near sight.
 const VIRTUAL_AT: usize = 60;
@@ -186,7 +188,7 @@ pub(super) fn button(
 /// more than a dialog's usual button has room for.
 const IMPORT_W: f32 = 400.;
 
-fn import_button(s: &App, label: &str, enabled: bool) -> FootAction {
+fn import_button(s: &App, opened: &Opened, label: &str, enabled: bool) -> FootAction {
     use crate::ui::action::{self, Size};
     let weight = if enabled {
         Weight::Primary
@@ -194,10 +196,11 @@ fn import_button(s: &App, label: &str, enabled: bool) -> FootAction {
         Weight::Preparing
     };
     let (control, width) = action::draw(&s.palette, label, weight, Size::Form, None, IMPORT_W);
+    let shown_models = super::review_models(s, opened);
     pressing(
         FootAction::fixed(control.key(IMPORT), width),
         enabled,
-        import,
+        move |s, tx| import(s, tx, &shown_models),
     )
 }
 
@@ -338,6 +341,35 @@ fn found_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
                         .children((pair.len() == 1).then(|| el().grow(1.).w(0.))),
                 );
             }
+            let harnesses = super::found_model_harnesses(s, opened);
+            let needs_sign_ins = found::needs_sign_ins(&harnesses, &s.data.import049.models);
+            // Leave room under the introduction so the controls do not move
+            // when the model reads answer.
+            let sign_ins = row()
+                .w_full()
+                .min_w(0.)
+                .min_h(56.)
+                .gap(S12)
+                .center_y()
+                .children(needs_sign_ins.then(|| {
+                    rune::text(found::NEED_SIGN_INS)
+                        .font(TEXT)
+                        .color(p.ink_2)
+                        .key("import049-found-models-note")
+                        .role("status")
+                        .min_w(0.)
+                        .shrink()
+                        .wrap()
+                }))
+                .children(needs_sign_ins.then(|| {
+                    use alfonso_core::panes::empty_models::Open;
+                    crate::ui::action::compact(s, Open::SignIns.label(), None, true, |s, tx| {
+                        super::no_model::open_page(s, Open::SignIns, tx);
+                    })
+                    .key("import049-found-sign-ins")
+                    .tab_index(BODY_TAB)
+                    .press_on_return()
+                }));
             col()
                 .w_full()
                 .min_w(0.)
@@ -360,6 +392,7 @@ fn found_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
                     REGULAR,
                     p.ink_3,
                 ))
+                .child(sign_ins)
         }
     };
     let mut foot = foot(rules::hints(Stage::Found, false, None), false, None, s);
@@ -633,19 +666,9 @@ fn chats_page(
     )
 }
 
-/// A box that is ticked, empty, or greyed for a chat that can't come.
+/// A box that is ticked, empty, or faint for a chat that can't come.
 pub(super) fn check(s: &App, picked: bool, can: bool) -> El {
-    let p = &s.palette;
-    let mark = row().size(16., 16.).center().radius(4.);
-    if !can {
-        mark.fill(p.sheet_3).border(1., p.rule).border_layout()
-    } else if picked {
-        mark.fill(p.ink).child(icon(&icons::CHECK, 12., p.sheet))
-    } else {
-        mark.fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-    }
+    tick_box(&s.palette, picked && can, can)
 }
 
 /// `on` is the place of the row at which Tab enters the list.
@@ -661,13 +684,14 @@ fn chat_line(s: &App, line: &ChatLine, on: usize) -> El {
         }
         ChatLine::Elsewhere(says) => super::memories_row::elsewhere(s, says),
         ChatLine::Chat { row: one, at } => {
-            let (ink, sub_ink) = if one.can {
-                (p.ink, p.ink_3)
-            } else {
-                (p.faint_words(), p.ink_3)
-            };
+            let ink = if one.can { p.ink } else { p.ink_3 };
+            let sub_ink = p.ink_3;
             let spoken = match (one.can, one.picked) {
-                (false, _) => format!("{}, {}", one.title, one.why.as_deref().unwrap_or(&one.sub)),
+                (false, _) => std::iter::once(one.title.as_str())
+                    .chain(one.mark.as_ref().map(|ChipMark(mark)| mark.as_str()))
+                    .chain(one.why.as_deref())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 (true, true) => format!("{}, picked", one.title),
                 (true, false) => format!("{}, not picked", one.title),
             };
@@ -701,15 +725,18 @@ fn chat_line(s: &App, line: &ChatLine, on: usize) -> El {
                                         .shrink()
                                         .truncate(),
                                 )
-                                .children(one.mark.as_ref().map(|ChipMark(mark)| chip(s, mark))),
+                                .children(one.mark.as_ref().map(|ChipMark(mark)| {
+                                    let shown = chip(s, mark);
+                                    if one.can { shown } else { shown.a11y_hidden() }
+                                })),
                         )
-                        .child(
+                        .children((!one.sub.is_empty()).then(|| {
                             words(one.sub.clone(), 12., REGULAR, sub_ink)
                                 .nowrap()
                                 .min_w(0.)
                                 .shrink()
-                                .truncate(),
-                        ),
+                                .truncate()
+                        })),
                 )
                 .child(
                     words(one.harness.clone(), 12., REGULAR, sub_ink)
@@ -742,12 +769,14 @@ fn chat_line(s: &App, line: &ChatLine, on: usize) -> El {
     }
 }
 
-/// A caption beside a project page's field.
-fn caption(s: &App, label: &str, width: f32) -> El {
-    words(label.to_owned(), 12., REGULAR, s.palette.ink_3)
+/// A caption beside what a row of a project's page or of the run holds, level
+/// with the first line or control of that, which is `first` points high.
+fn caption(s: &App, label: &str, width: f32, first: f32) -> El {
+    row()
         .w(width)
-        .nowrap()
-        .pt(S8)
+        .h(first)
+        .center_y()
+        .child(words(label.to_owned(), 12., REGULAR, s.palette.ink_3).nowrap())
 }
 
 /// A one-line field of the sheet.
@@ -771,7 +800,7 @@ fn field(s: &InWindow, edit: &rune::TextEdit, key: String, label: &str) -> El {
         .tab_index(BODY_TAB)
 }
 
-/// A dropdown that opens a menu: Settings' face, as the hire form draws it.
+/// A field that opens a menu, as the hire form draws it.
 /// A press, or Return or Space while it holds the keyboard, opens it. A
 /// choice's detail, such as a model's provider and billing, goes on a line
 /// under it, which the face grows to hold; a screen reader hears it once,
@@ -803,12 +832,10 @@ pub(super) fn choice(
 ) -> El {
     let open = Rc::new(open);
     let by_key = open.clone();
-    crate::panes::settings::dropdown_with_detail(&shown.name, shown.detail.as_deref(), &s.palette)
+    menu_field::choice(&s.palette, &shown.name, shown.detail.as_deref(), true)
         .key(key)
         .label(format!("{label}, {}", shown.spoken()))
         .w(width)
-        .min_h(CONTROL_LARGE)
-        .justify_between()
         .tab_index(BODY_TAB)
         .keyboard_focus_only()
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, tx))
@@ -891,6 +918,17 @@ pub(super) fn open_workspaces(s: &mut App, at: usize, tx: &mut Tx) {
 /// the sheet. `place` is its card's on the page.
 pub(super) fn open_models(s: &mut App, chat: ChatRef, place: usize, tx: &mut Tx) {
     choose_model::open(s, Of::Import(chat), model_key(place), tx);
+}
+
+/// The widths of a card's name, its program and its Model field.
+const NAME_W: f32 = 230.;
+const PROGRAM_W: f32 = 120.;
+const MODEL_W: f32 = 230.;
+
+/// How wide a card's name stands with the two buttons after it. A program
+/// with no model under it is as wide, so that their ends line up.
+fn name_row_width() -> f32 {
+    NAME_W + super::art::buttons_width(S8)
 }
 
 fn project_page(
@@ -991,7 +1029,7 @@ fn project_page(
                 .w_full()
                 .min_w(0.)
                 .gap(S12)
-                .child(caption(s, setup::FOLDER, 92.).pt(0.))
+                .child(caption(s, setup::FOLDER, 92., FACT_LINE))
                 .child(
                     col()
                         .grow(1.)
@@ -1015,10 +1053,15 @@ fn project_page(
                 .w_full()
                 .min_w(0.)
                 .gap(S12)
-                .child(fact_caption(
+                .child(caption(
                     s,
                     setup::WORKSPACE,
-                    page.kept_workspace.is_some(),
+                    92.,
+                    if page.kept_workspace.is_some() {
+                        FACT_LINE
+                    } else {
+                        CONTROL_FIELD
+                    },
                 ))
                 .child(workspace),
         )
@@ -1027,7 +1070,16 @@ fn project_page(
                 .w_full()
                 .min_w(0.)
                 .gap(S12)
-                .child(fact_caption(s, setup::HEAD, page.head.is_some()))
+                .child(caption(
+                    s,
+                    setup::HEAD,
+                    92.,
+                    if page.head.is_some() {
+                        FACT_LINE
+                    } else {
+                        HEAD_CHOICE
+                    },
+                ))
                 .child(heads)
         }));
     let cards = page.cards.iter().enumerate().map(|(place, one)| {
@@ -1036,7 +1088,7 @@ fn project_page(
         let empty = rune::TextEdit::new("");
         let chat = one.chat.clone();
         let name = field(s, edit.unwrap_or(&empty), name_key(place), setup::NAME)
-            .w(230.)
+            .w(NAME_W)
             .on_edit({
                 let chat = chat.clone();
                 move |s: &mut App| {
@@ -1059,8 +1111,41 @@ fn project_page(
                 })
             })
         });
-        let model: El = match label {
-            Some(label) => {
+        // The program is the chat's own, so it is said and not picked.
+        let program = row()
+            .w(PROGRAM_W)
+            .h(CONTROL_FIELD)
+            .px(S10)
+            .center_y()
+            .radius(RADIUS_CONTROL)
+            .fill(p.sheet_3)
+            .label(format!("Harness, {}", one.harness))
+            .child(words(one.harness.clone(), 13., REGULAR, p.ink_2).nowrap());
+        let held = no_model.iter().find(|held| held.chat == one.chat);
+        let missing = held.filter(|held| label.is_none() && !held.reading);
+        let added = opened.rooms.under(
+            &chat,
+            missing.map(|held| {
+                let leads = match &held.act {
+                    None => Leads::Nowhere,
+                    Some((_, no_model::Act::Allow(groups))) => Leads::Allow(groups),
+                    Some((label, _)) => Leads::Button(label),
+                };
+                empty_models::added(s, &held.words, leads, name_row_width())
+            }),
+        );
+        let beside = |program: El, model: El| {
+            row()
+                .w_full()
+                .min_w(0.)
+                .min_h(CONTROL_FIELD + added)
+                .gap(S8)
+                .items_start()
+                .child(program)
+                .child(model)
+        };
+        let runs = match (label, held) {
+            (Some(label), _) => {
                 let chat = chat.clone();
                 let spoken = format!(
                     "{}, {}, {}",
@@ -1068,20 +1153,32 @@ fn project_page(
                     label.spoken(),
                     one.continues
                 );
-                choose_model::opener(choice(
+                let model = choose_model::opener(choice(
                     s,
                     model_key(place),
                     setup::MODEL_MENU,
                     &label,
-                    230.,
+                    MODEL_W,
                     move |s, tx| open_models(s, chat.clone(), place, tx),
-                ))
-                .label(spoken)
+                ));
+                beside(program, model.label(spoken))
             }
-            None => no_model
-                .iter()
-                .find(|held| held.chat == one.chat)
-                .map_or_else(el, |held| super::no_model::draw(s, held, place)),
+            // Until the list is there, the field stands where it will be.
+            (None, Some(held)) if held.reading => {
+                let model = menu_field::choice(p, &held.words, None, false)
+                    .key(super::no_model::key(place))
+                    .label(format!(
+                        "{}, {}, {}",
+                        setup::MODEL_MENU,
+                        held.words,
+                        one.continues
+                    ));
+                beside(program, model.w(MODEL_W))
+            }
+            (None, Some(held)) => {
+                super::no_model::draw(s, program, held, place).w(name_row_width())
+            }
+            (None, None) => beside(program, el()),
         };
         let another = {
             let chat = chat.clone();
@@ -1156,14 +1253,21 @@ fn project_page(
                     .w_full()
                     .min_w(0.)
                     .gap(S12)
-                    .center_y()
-                    .child(super::art::creature_button(
-                        opened
-                            .art
-                            .paint(alfonso.map(|one| &one.avatar), PickerSize::Tile),
-                        label,
-                        open_picker,
-                    ))
+                    .items_start()
+                    // In the middle of the two rows beside it, and still there
+                    // when a line comes under them.
+                    .child(
+                        row()
+                            .h(CONTROL_LARGE + S6 + CONTROL_FIELD)
+                            .center_y()
+                            .child(super::art::creature_button(
+                                opened
+                                    .art
+                                    .paint(alfonso.map(|one| &one.avatar), PickerSize::Tile),
+                                label,
+                                open_picker,
+                            )),
+                    )
                     .child(
                         col()
                             .grow(1.)
@@ -1174,7 +1278,7 @@ fn project_page(
                                 row()
                                     .gap(S8)
                                     .center_y()
-                                    .child(caption(s, setup::NAME, 44.).pt(0.))
+                                    .child(caption(s, setup::NAME, 44., CONTROL_LARGE))
                                     .child(name)
                                     .child(another)
                                     .child(change),
@@ -1184,23 +1288,9 @@ fn project_page(
                                     .w_full()
                                     .min_w(0.)
                                     .gap(S8)
-                                    .center_y()
-                                    .child(caption(s, setup::RUNS, 44.).pt(0.))
-                                    .child(
-                                        row()
-                                            .w(120.)
-                                            .h(32.)
-                                            .px(S10)
-                                            .center_y()
-                                            .radius(6.)
-                                            .fill(p.sheet_3)
-                                            .label(format!("Harness, {}", one.harness))
-                                            .child(
-                                                words(one.harness.clone(), 13., REGULAR, p.ink_2)
-                                                    .nowrap(),
-                                            ),
-                                    )
-                                    .child(model),
+                                    .items_start()
+                                    .child(caption(s, setup::RUNS, 44., CONTROL_FIELD))
+                                    .child(col().grow(1.).shrink().min_w(0.).child(runs)),
                             ),
                     ),
             )
@@ -1254,12 +1344,9 @@ fn project_page(
     (body, foot)
 }
 
-/// The caption of a project page's Workspace or Head row: level with a fact
-/// written beside it, or lowered to the middle of the control beside it.
-fn fact_caption(s: &App, label: &str, fact: bool) -> El {
-    let caption = caption(s, label, 92.);
-    if fact { caption.pt(0.) } else { caption }
-}
+/// How high a line of the page's facts is, and one of the Head row's choices.
+const FACT_LINE: f32 = FACT_TYPE * LINE_HEIGHT;
+const HEAD_CHOICE: f32 = FACT_LINE + 2. * S4;
 
 /// The Head row's choices: each picked chat as a radio, then the line that
 /// says the others become its hires.
@@ -1290,7 +1377,7 @@ fn head_choices(s: &App, page: &setup::Page, at: usize) -> El {
                     .gap(S8)
                     .center_y()
                     .hover(p.sheet_2)
-                    .child(radio(s, choice.on).a11y_hidden())
+                    .child(round_mark(&s.palette, choice.on, true))
                     .child(
                         words(choice.title.clone(), 13., REGULAR, p.ink)
                             .nowrap()
@@ -1322,20 +1409,6 @@ fn head_choices(s: &App, page: &setup::Page, at: usize) -> El {
         )
 }
 
-/// A round mark, filled when on.
-fn radio(s: &App, on: bool) -> El {
-    let p = &s.palette;
-    let mark = row().size(16., 16.).center().radius(8.);
-    if on {
-        mark.fill(p.ink)
-            .child(el().size(6., 6.).radius(3.).fill(p.sheet))
-    } else {
-        mark.fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-    }
-}
-
 fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -> (El, Foot) {
     let p = &s.palette;
     let cards = review::cards(
@@ -1361,6 +1434,13 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
         let id = launching?.launch.id_of(&project.key);
         refusal?.on_card_of(project, id, s.data.operator_prompt())
     };
+    let setup_on_card = |project: &setup::Project| {
+        if super::folders::gone(s, opened, project) {
+            return None;
+        }
+        launching.and_then(|one| refusal?.setup_on_card_of(project, one.launch.id_of(&project.key)))
+    };
+    let over = refusal.and_then(|refusal| refusal.over_cards(s.data.operator_prompt()));
     // What went through before the stop isn't sent again.
     let added =
         |project: &setup::Project| launching.is_some_and(|one| one.launch.added(&project.key));
@@ -1380,15 +1460,15 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                     words(review::about(&opened.setup, groups), 13., REGULAR, p.ink_2)
                         .key("import049-review-about"),
                 )
-                .children(
-                    refusal
-                        .and_then(|refusal| refusal.over_cards(s.data.operator_prompt()))
-                        .map(|why| {
-                            words(why.into_owned(), QUIET_TYPE, REGULAR, p.danger)
-                                .key("import049-refused-all")
-                                .role("status")
-                        }),
-                )
+                .children(over.as_ref().map(|why| {
+                    review_refusal(
+                        s,
+                        "import049-refused-all",
+                        "all",
+                        why,
+                        refusal.and_then(|refusal| refusal.setup_first()),
+                    )
+                }))
         }))
         .children(cards.iter().enumerate().map(|(at, one)| {
             let project = opened.setup.projects.get(at);
@@ -1455,9 +1535,13 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                 )
                 .children(folder)
                 .children(refused.map(|why| {
-                    words(why.into_owned(), QUIET_TYPE, REGULAR, p.danger)
-                        .key("import049-refused")
-                        .role("status")
+                    review_refusal(
+                        s,
+                        "import049-refused",
+                        &at.to_string(),
+                        &why,
+                        project.and_then(setup_on_card),
+                    )
                 }))
                 .children(one.lines.iter().map(|line| {
                     row()
@@ -1536,15 +1620,37 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
             let stands = super::programs::stands(s, opened);
             review::no_model_words(&opened.setup, &s.data.import049.models, stands)
         });
+    let setup_at_foot = refusal
+        .and_then(|refusal| refusal.setup_first().map(|first| (&refusal.words, first)))
+        .filter(|_| {
+            crate::ui::setup_offer::can_offer(s)
+                && over.is_none()
+                && !opened
+                    .setup
+                    .projects
+                    .iter()
+                    .any(|project| setup_on_card(project).is_some())
+        });
     let note = match &off {
         Some(why) => Some((why.clone(), false)),
+        None if setup_at_foot.is_some() => None,
         None => failure.map(|why| (why, true)),
     };
     let mut foot = foot(rules::hints(Stage::Review, false, None), false, note, s);
+    if let Some((today, first)) = setup_at_foot {
+        foot.over = Some(review_refusal(
+            s,
+            "import049-foot-refusal",
+            "foot",
+            today,
+            Some(first),
+        ));
+    }
     foot.actions = vec![
         button(s, BACK, rules::BACK, Weight::Plain, !sending, back),
         import_button(
             s,
+            opened,
             &review::import_words(&opened.setup),
             !sending && off.is_none(),
         )
@@ -1556,6 +1662,33 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
         }),
     ];
     (body, foot)
+}
+
+fn review_refusal(s: &App, key: &'static str, place: &str, today: &str, first: Option<&str>) -> El {
+    use crate::ui::setup_offer::{self, OfferedLine};
+    let line = first.map_or_else(
+        || OfferedLine::unchanged(today),
+        |first| setup_offer::cannot_ask(s, first, today),
+    );
+    refusal_line(s, key, place, &line)
+}
+
+fn refusal_line(
+    s: &App,
+    key: &'static str,
+    place: &str,
+    line: &crate::ui::setup_offer::OfferedLine,
+) -> El {
+    crate::ui::setup_offer::element(
+        s,
+        &format!("import049-{place}-setup-operator-prompt"),
+        line,
+        |why| {
+            words(why.to_owned(), QUIET_TYPE, REGULAR, s.palette.danger)
+                .key(key)
+                .role("status")
+        },
+    )
 }
 
 fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
@@ -1806,7 +1939,14 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
     } else {
         el().size(28., 28.)
     };
-    let retrying = opened.retrying.contains(&line.row);
+    // The read after a Try again whose answer got lost is still to say
+    // whether the row goes on, so what it said when it stopped is no news.
+    let checking =
+        (opened.run.as_deref()).is_some_and(|run| s.data.import049.checking(run, &line.row));
+    let retrying = checking || opened.retrying.contains(&line.row);
+    // A row that is checked again keeps the shape it stopped with.
+    let stopped = failed;
+    let failed = failed && !checking;
     let tab = if stop { BODY_TAB } else { -1 };
     // Drawn before the row's own button, so Tab goes row, "Open the Catalog",
     // Try again, and the arrows between rows are untouched.
@@ -1847,17 +1987,43 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
             move |s, tx| press_row(s, &row_id, tx),
         )
     });
-    let dots = line.dots.as_ref().map(|dots| {
+    let dots = line.dots.as_ref().filter(|_| !stopped).map(|dots| {
         row().gap(3.).a11y_hidden().children(
             dots.iter()
                 .map(|dot| el().size(14., 6.).radius(3.).fill(dot_ink(p, *dot))),
         )
     });
-    let mut said = line.says.clone();
-    if let Some(why) = opened.retry_failed.get(&line.row) {
-        said = format!("{said} {why}");
+    let mut said = if checking {
+        rows::CHECKING.to_owned()
+    } else {
+        line.says.clone()
+    };
+    let retry_notice = opened.retry_failed.get(&line.row);
+    let install_refusal = opened
+        .preparing
+        .as_ref()
+        .and_then(|preparing| preparing.installs.cannot_ask_step())
+        .is_some_and(|row| row == line.row);
+    let offer = if crate::ui::setup_offer::can_offer(s) {
+        if install_refusal {
+            Some(crate::ui::setup_offer::cannot_ask(
+                s,
+                rules::programs::NOTHING_IMPORTED,
+                &line.says,
+            ))
+        } else {
+            retry_notice
+                .filter(|notice| notice.cannot_ask)
+                .map(|notice| crate::ui::setup_offer::unavailable(s, notice.words))
+        }
+    } else {
+        None
+    };
+    if let Some(notice) = retry_notice.filter(|_| offer.is_none()) {
+        said = format!("{said} {}", notice.words);
     }
-    let heard = match &line.why {
+    let why = line.why.as_ref().filter(|_| !checking);
+    let heard = match why {
         Some(why) => format!("{said} {why}"),
         None => said.clone(),
     };
@@ -1867,12 +2033,32 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
     };
     // A failure can explain both what stopped the import and what was
     // already created. Let the row grow rather than cutting off the result.
-    let status = words(said, 12., REGULAR, if failed { p.danger } else { p.ink_3 });
-    // Rows without the extra button draw exactly as before.
-    let buttons = match (catalog_button, button) {
-        (None, button) => button.unwrap_or_else(|| el().w(74.).h(28.)),
-        (catalog, button) => row().gap(S8).center_y().children(catalog).children(button),
-    };
+    let status = words(said, 12., REGULAR, if failed { p.danger } else { p.ink_3 })
+        .w_full()
+        .min_w(0.)
+        .a11y_hidden();
+    let told = !install_refusal || offer.is_none();
+    let offer = offer.map(|offer| {
+        refusal_line(
+            s,
+            "import049-retry-refusal",
+            &format!("retry-{}", line.row),
+            &offer,
+        )
+    });
+    let name = words(line.name.clone(), 13., MEDIUM, p.ink)
+        .nowrap()
+        .min_w(0.)
+        .shrink()
+        .truncate();
+    let why = why.cloned().map(|why| {
+        words(why, QUIET_TYPE, REGULAR, p.ink_2)
+            .key(format!("import049-why-{}", line.row))
+            .w_full()
+            .min_w(0.)
+            .wrap()
+            .a11y_hidden()
+    });
     let main = row()
         .key(row_key(&line.row))
         .role("group")
@@ -1887,70 +2073,104 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
         .gap(S12)
         .px(S12)
         .py(S8)
-        .center_y()
-        .radius(RADIUS_CARD)
-        .child(mark(s, line.mark).a11y_hidden())
-        .child(creature)
-        // The name, with its role as the run reports it under it.
-        .child(
-            col()
-                .w(170.)
-                .min_w(0.)
-                .gap(S2)
-                .a11y_hidden()
-                .child(
-                    words(line.name.clone(), 13., MEDIUM, p.ink)
-                        .nowrap()
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                )
-                .children(line.role.clone().map(|role| {
-                    words(role, QUIET_TYPE, REGULAR, p.ink_3)
-                        .nowrap()
-                        .min_w(0.)
-                        .shrink()
-                        .truncate()
-                })),
-        )
+        .radius(RADIUS_CARD);
+    // The name, with its role as the run reports it under it.
+    let named = |name: El, above: f32| {
+        col()
+            .w(170.)
+            .min_w(0.)
+            .gap(S2)
+            .pt(above)
+            .a11y_hidden()
+            .child(name)
+            .children(line.role.clone().map(|role| {
+                words(role, QUIET_TYPE, REGULAR, p.ink_3)
+                    .nowrap()
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+            }))
+    };
+    if !stopped {
+        let main = main
+            .center_y()
+            .child(mark(s, line.mark).a11y_hidden())
+            .child(creature)
+            .child(named(name, 0.))
+            .child(
+                col()
+                    .grow(1.)
+                    .w(0.)
+                    .min_w(0.)
+                    .shrink()
+                    .children(told.then(|| status.nowrap().truncate())),
+            )
+            .children(dots)
+            .child(button.unwrap_or_else(|| el().w(74.).h(CONTROL_REGULAR)));
+        return col()
+            .w_full()
+            .min_w(0.)
+            .child(main)
+            .children(offer.map(|offer| col().w_full().px(S12).child(offer)));
+    }
+    // A row that stopped says what happened over its whole width, and its
+    // buttons stand under that. How far it got tells nothing any more. The
+    // mark, the creature, the name and the headline share one line.
+    let level = |part: El| row().min_w(0.).h(STOPPED_LINE).center_y().child(part);
+    let actions = (catalog_button.is_some() || button.is_some()).then(|| {
+        row()
+            .w_full()
+            .min_w(0.)
+            .flex_wrap()
+            .gap(S8)
+            .center_y()
+            .children(catalog_button)
+            .children(button)
+    });
+    // An offer to set up this computer's check stands in for the headline
+    // where it says the same.
+    let (status, offer) = if told {
+        (Some(status), offer)
+    } else {
+        (offer, None)
+    };
+    main.items_start()
+        .child(level(mark(s, line.mark).a11y_hidden()))
+        .child(level(creature))
+        .child(named(name, (STOPPED_LINE - FACT_LINE) / 2.))
         .child(
             col()
                 .grow(1.)
                 .w(0.)
                 .min_w(0.)
                 .shrink()
-                .gap(S2)
-                .a11y_hidden()
-                .child(if failed {
-                    status.w_full().min_w(0.)
-                } else {
-                    status.w_full().min_w(0.).nowrap().truncate()
-                })
-                .children(line.why.clone().map(|why| {
-                    words(why, QUIET_TYPE, REGULAR, p.ink_2)
-                        .key(format!("import049-why-{}", line.row))
+                .gap(S8)
+                .child(
+                    col()
                         .w_full()
                         .min_w(0.)
-                        .wrap()
-                })),
-        )
-        .children(dots)
-        .child(buttons);
-    col()
-        .w_full()
-        .min_w(0.)
-        .child(main)
-        .children(
-            line.retry_edits
-                .name
-                .then(|| retry_field(s, opened, line, true)),
-        )
-        .children(
-            line.retry_edits
-                .tag
-                .then(|| retry_field(s, opened, line, false)),
+                        .gap(S2)
+                        .pt((STOPPED_LINE - QUIET_TYPE * LINE_HEIGHT) / 2.)
+                        .children(status)
+                        .children(why),
+                )
+                .children(offer)
+                .children(
+                    line.retry_edits
+                        .name
+                        .then(|| retry_field(s, opened, line, true)),
+                )
+                .children(
+                    line.retry_edits
+                        .tag
+                        .then(|| retry_field(s, opened, line, false)),
+                )
+                .children(actions),
         )
 }
+
+/// How high the first line of a stopped row is: its creature's height.
+const STOPPED_LINE: f32 = 28.;
 
 fn retry_field(s: &InWindow, opened: &Opened, line: &RunLine, name: bool) -> El {
     let window = s.id();
@@ -1979,13 +2199,11 @@ fn retry_field(s: &InWindow, opened: &Opened, line: &RunLine, name: bool) -> El 
     };
     let empty = rune::TextEdit::new(fallback.clone());
     row()
-        .pl(68.)
-        .pb(S6)
+        .w_full()
         .min_w(0.)
-        .shrink()
         .gap(S8)
         .center_y()
-        .child(caption(s, label, 44.).pt(0.).a11y_hidden())
+        .child(caption(s, label, 44., CONTROL_LARGE).a11y_hidden())
         .child(
             field(s, edits.get(&line.row).unwrap_or(&empty), key, label)
                 .w(200.)

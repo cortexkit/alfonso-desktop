@@ -62,6 +62,38 @@ fn a_windows_hello_key_goes_to_the_paired_vault_and_the_vault_decides() {
     }
 }
 
+/// The vault has no capability for taking a request to give a permission: its
+/// entry in the module catalog lists the operation.
+#[test]
+fn the_local_vault_takes_access_requests_only_while_its_catalog_lists_them() {
+    let listing = |module: &str, operation: &str| -> subc_client_rs::CatalogList {
+        serde_json::from_value(serde_json::json!({"generation": 1, "modules": [{
+            "module_id": module, "control_ops": [], "roles": [{
+                "role": "management_surface",
+                "operations": [{"name": operation, "kind": "mutate"}],
+                "config_schema": {}, "observability": [], "identity_scope": [],
+            }],
+        }]}))
+        .unwrap()
+    };
+    let takes = listing("claustrum", "operator.request");
+    let mut vault = LocalVault::default();
+    assert!(!vault.takes_access_requests(Some(1)), "not read yet");
+    assert!(vault.observe(1, Some(&takes)));
+    assert!(vault.takes_access_requests(Some(1)));
+    assert!(!vault.takes_access_requests(Some(2)), "another connection");
+    assert!(!vault.takes_access_requests(None));
+    for other in [
+        None,
+        Some(&listing("claustrum", "operator.op")),
+        Some(&listing("another-module", "operator.request")),
+    ] {
+        vault.observe(1, Some(&takes));
+        vault.observe(1, other);
+        assert!(!vault.takes_access_requests(Some(1)));
+    }
+}
+
 /// Only a catalog read on the current connection says that this computer's
 /// vault refuses a second key for one connection.
 #[test]
@@ -90,5 +122,33 @@ fn the_local_vault_binds_connection_references_only_as_its_current_catalog_says(
         vault.observe(1, Some(&supporting));
         vault.observe(1, unsupporting);
         assert!(!vault.binds_connect_refs(Some(1)));
+    }
+}
+
+/// Moving a sign-in is offered only by the vault's own word on the connection
+/// in use, under the name it gives it.
+#[test]
+fn the_local_vault_moves_sign_ins_only_as_its_current_catalog_says() {
+    let can = catalog("claustrum", true, &["login-move/v1"]);
+    let mut vault = LocalVault::default();
+    assert!(!vault.moves_sign_ins(Some(1)), "not read yet");
+    assert!(vault.observe(1, Some(&can)));
+    assert!(vault.moves_sign_ins(Some(1)));
+    assert!(!vault.moves_sign_ins(None), "no connection");
+    assert!(!vault.moves_sign_ins(Some(2)), "another connection");
+    assert!(vault.moved_sign_ins(), "its last word");
+    assert!(
+        !vault.binds_connect_refs(Some(1)),
+        "one name says nothing of the other"
+    );
+    for cannot in [
+        None,
+        Some(&catalog("claustrum", true, &["connect-ref-bound/v1"])),
+        Some(&catalog("another-module", true, &["login-move/v1"])),
+        Some(&catalog("claustrum", false, &["login-move/v1"])),
+    ] {
+        vault.observe(1, Some(&can));
+        vault.observe(1, cannot);
+        assert!(!vault.moves_sign_ins(Some(1)) && !vault.moved_sign_ins());
     }
 }

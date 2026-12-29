@@ -1,16 +1,18 @@
 //! The review of turning settings protection on or off for this computer, over
-//! Settings. Turning it on lists what counts as approved from then on: the
-//! settings that differ from their defaults, the programs, and last the settings
-//! at their defaults. Turning it off lists what changes by that. Its one write passes the input gate, for
-//! exactly the plan it lists (`source::settings_approval::press`).
+//! Settings. Turning it on shows exceptions to what Setup installs. The
+//! complete list stays open if the service could not compare this computer.
+//! Turning it off lists what changes by that.
+//! A press authorizes only the plan shown in the review
+//! (`source::settings_approval::press`).
 
+use alfonso_core::phrases::Sentences as _;
 use std::borrow::Cow;
 use std::rc::Rc;
 
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::settings::approval::{
     self as rules, ApprovedGroup, ApprovedProgram, ApprovedSetting, ReviewBody, ReviewView,
-    SignerLine,
+    SetupDifference, SignerLine,
 };
 use alfonso_core::wire::settings::approval::Turn;
 use rune::{Color, Cursor, El, GrowthSpec, Key, KeyEvent, Tx, col, el, row, text};
@@ -32,6 +34,7 @@ use crate::ui::scale::{
 pub(crate) const PRESS: &str = "settings-approval-press";
 pub(crate) const CANCEL: &str = "settings-approval-cancel";
 pub(crate) const TRY_AGAIN: &str = "settings-approval-read-again";
+pub(crate) const LIST: &str = "settings-approval-toggle-list";
 /// The line in the foot while the press waits for the computer's check.
 pub(crate) const WAITING: &str = "settings-approval-waiting";
 /// The line over a list that was read again.
@@ -191,14 +194,20 @@ fn body(s: &InWindow, view: &ReviewView) -> El {
                 words(file, p.ink_2).selectable(!s.window().gate.looks_only())
             })),
         ReviewBody::Approves {
+            level,
+            expanded,
+            differences,
             settings,
             defaults,
             releases,
             programs,
         } => column
             .child(words(rules::review_about(view.turn), p.ink_2))
+            .children(level.as_deref().map(|line| words(line, p.ink)))
             .child(approves(
                 s,
+                *expanded,
+                differences,
                 [settings, defaults],
                 releases.as_deref(),
                 programs,
@@ -244,6 +253,12 @@ fn heading(value: &str, p: &Palette) -> El {
 enum Line {
     Heading(&'static str),
     None(&'static str),
+    Difference {
+        at: usize,
+        message: String,
+        path: Option<String>,
+        edge: Edge,
+    },
     Module {
         group: ApprovedGroup,
         /// Whether its settings at their defaults follow.
@@ -268,6 +283,7 @@ impl Line {
     fn key(&self) -> String {
         match self {
             Self::Heading(words) | Self::None(words) => format!("settings-approval-line-{words}"),
+            Self::Difference { at, .. } => format!("settings-approval-difference-{at}"),
             Self::Module { group, defaults } => {
                 let part = if *defaults { "defaults" } else { "module" };
                 format!("settings-approval-{part}-{}", group.module_id)
@@ -292,13 +308,102 @@ impl Line {
     }
 }
 
+fn disclosure(p: &Palette, expanded: bool) -> El {
+    let title = if expanded {
+        rules::HIDE_ALL
+    } else {
+        rules::SHOW_ALL
+    };
+    let chevron = if expanded {
+        &icons::CHEVRON_UP
+    } else {
+        &icons::CHEVRON_DOWN
+    };
+    let button = row()
+        .key(LIST)
+        .role("button")
+        .label(title)
+        .expanded(expanded)
+        .focusable(true)
+        .tab_index(BODY_TAB)
+        .cursor(Cursor::Pointer)
+        .min_h(28.)
+        .min_w(0.)
+        .center_y()
+        .gap(S6)
+        .child(icon(chevron, 14., p.ink_2).a11y_hidden())
+        .child(words(title, p.ink).a11y_hidden());
+    crate::ui::pressable(button, |s: &mut App, tx: &mut Tx| {
+        if !tx.key_repeat()
+            && matches!(
+                s.windows.get(tx.window_key()).dialog.as_ref(),
+                Some(Dialog::SettingsApproval(_))
+            )
+        {
+            crate::shown::Shown::apply(&mut s.data.settings_approval, |inbox| {
+                inbox.page.toggle_list()
+            });
+        }
+    })
+}
+
 fn approves(
     s: &App,
+    expanded: Option<bool>,
+    differences: &[SetupDifference],
     [settings, defaults]: [&[ApprovedGroup]; 2],
     releases: Option<&str>,
     programs: &[ApprovedProgram],
 ) -> El {
-    let mut lines = vec![Line::Heading(rules::SETTINGS_HEADING)];
+    let mut lines = Vec::new();
+    let mut body = col().w_full().min_w(0.).gap(S12);
+    let routine = differences.iter().filter(|row| row.routine).count();
+    let visible = if expanded == Some(false) {
+        differences.len() - routine
+    } else {
+        differences.len()
+    };
+    if visible != 0 {
+        let home = dirs::home_dir();
+        lines.push(Line::Heading(rules::DIFFERENCES_HEADING));
+        lines.extend(
+            differences
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| expanded != Some(false) || !row.routine)
+                .enumerate()
+                .map(|(index, (at, difference))| Line::Difference {
+                    at,
+                    message: difference.message.clone(),
+                    path: difference.file.as_deref().map(|path| {
+                        alfonso_core::panes::folder::shown_path(
+                            path,
+                            home.as_deref().and_then(std::path::Path::to_str),
+                        )
+                    }),
+                    edge: Edge::at(index, visible),
+                }),
+        );
+    }
+    if let Some(open) = expanded {
+        if !lines.is_empty() {
+            body = body.child(line_list(
+                s,
+                "settings-approval-exceptions",
+                std::mem::take(&mut lines),
+            ));
+        } else if !open && routine == 0 {
+            body = body.child(words(rules::NO_DIFFERENCES, s.palette.ink));
+        }
+        if !open && routine != 0 {
+            body = body.child(words(rules::routine_count(routine), s.palette.ink_2));
+        }
+        body = body.child(disclosure(&s.palette, open));
+        if !open {
+            return body;
+        }
+    }
+    lines.push(Line::Heading(rules::SETTINGS_HEADING));
     if settings.is_empty() {
         lines.push(Line::None(rules::NO_SETTINGS));
     }
@@ -344,7 +449,11 @@ fn approves(
         lines.push(Line::None(rules::DEFAULTS_ABOUT));
         listed(&mut lines, defaults, true);
     }
-    let list = col().key("settings-approval-list").w_full().min_w(0.);
+    body.child(line_list(s, "settings-approval-list", lines))
+}
+
+fn line_list(s: &App, key: &'static str, lines: Vec<Line>) -> El {
+    let list = col().key(key).w_full().min_w(0.);
     let first = |at: usize| at == 0;
     if lines.len() < VIRTUAL_AT {
         return list.children(
@@ -372,6 +481,12 @@ fn draw_line(p: &Palette, line: &Line, first: bool) -> El {
             .pb(S4)
             .child(heading(value, p)),
         Line::None(value) => block.child(words(*value, p.ink_2)),
+        Line::Difference {
+            at,
+            message,
+            path,
+            edge,
+        } => frame(difference_row(p, *at, message, path.as_deref()), *edge, p),
         Line::Module { group, .. } => block
             .pt(S8)
             .pb(S6)
@@ -394,6 +509,28 @@ fn draw_line(p: &Palette, line: &Line, first: bool) -> El {
             p,
         ),
     }
+}
+
+fn difference_row(p: &Palette, at: usize, message: &str, path: Option<&str>) -> El {
+    col()
+        .role("listitem")
+        .label(path.map_or_else(|| message.to_owned(), |path| format!("{message} {path}")))
+        .w_full()
+        .min_w(0.)
+        .gap(S2)
+        .px(S12)
+        .py(S8)
+        .child(
+            words(message, p.ink)
+                .key(format!("setup-difference-message-{at}"))
+                .a11y_hidden(),
+        )
+        .children(path.map(|path| {
+            words(path, p.ink_3)
+                .font(TEXT)
+                .key(format!("setup-difference-path-{at}"))
+                .a11y_hidden()
+        }))
 }
 
 /// Who signed a program file. A signature of another file is a warning.
@@ -441,7 +578,7 @@ fn setting_row(p: &Palette, setting: &ApprovedSetting) -> El {
                 .into_iter()
                 .chain(place)
                 .collect::<Vec<_>>()
-                .join(". "),
+                .sentences(),
         )
         .w_full()
         .min_w(0.)

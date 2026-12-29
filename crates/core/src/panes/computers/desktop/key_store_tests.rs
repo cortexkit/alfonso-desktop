@@ -8,7 +8,7 @@ const ASKS: &str = "This computer's key store may ask you to unlock it.";
 
 /// What the card shows, top to bottom: its title, lines and buttons.
 fn drawn(state: &Joining) -> (Option<&'static str>, Vec<String>) {
-    let (title, parts) = steps(state, Absent, false, None, false, false);
+    let (title, parts) = steps(state, Absent, false, None, false, false, (0, Zone::Utc));
     let parts = parts
         .into_iter()
         .flat_map(|part| match part {

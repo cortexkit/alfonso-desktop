@@ -22,17 +22,17 @@ pub(crate) struct Starts {
     /// Noted once for a window: both clocks run at the same pace from then
     /// on, so a wake asked for with [`Now::wake`] never comes a moment too
     /// early.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     windows: HashMap<WindowId, f64>,
     /// In a test, each window's own clock when it was last looked at.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     clocks: HashMap<WindowId, f64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     latest: f64,
 }
 
 impl Starts {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     fn of(&mut self, window: WindowId, clock: f64) -> f64 {
         *self
             .windows
@@ -43,7 +43,7 @@ impl Starts {
     /// A test's windows get their time from the frames it draws, one window
     /// at a time. The first look at a window notes where its clock stands.
     /// Each frame after that moves the time of all of them on.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn of(&mut self, window: WindowId, clock: f64) -> f64 {
         let before = self.clocks.insert(window, clock);
         if self.clocks.len() == 1 {
@@ -57,14 +57,14 @@ impl Starts {
 
 /// The time now, in the window whose frame this is.
 #[derive(Clone, Copy)]
-pub(crate) struct Now {
+pub struct Now {
     started: f64,
     clock: f64,
 }
 
 impl Now {
     /// Seconds since the app started, the same in every window.
-    pub(crate) fn seconds(self) -> f64 {
+    pub fn seconds(self) -> f64 {
         self.started + self.clock
     }
 
@@ -73,53 +73,18 @@ impl Now {
     /// aren't the same, as a window's own clock counts from when that window
     /// opened: ten seconds from now is 3,610 in a window an hour old and 10
     /// in a new one.
-    pub(crate) fn wake(self, at: f64) -> f64 {
+    pub fn wake(self, at: f64) -> f64 {
         at - self.started
     }
 }
 
 /// The shared clock in the frame `tx` belongs to.
-pub(crate) fn now(s: &App, tx: &Tx) -> Now {
+pub fn now(s: &App, tx: &Tx) -> Now {
     let clock = tx.clock();
     let window = s.windows.id_of(tx.window_key());
     let started = s.window_starts.borrow_mut().of(window, clock);
     Now { started, clock }
 }
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use rune::Runtime;
-
-    use super::*;
-    use crate::screen_tests::window_draws::{in_window, two_windows};
-
-    /// What the shared clock says in the window `window`, that window's own
-    /// clock, and the wake it would ask for ten seconds from now.
-    fn look(rt: &mut Runtime<App>, window: Option<&str>) -> (f64, f64, f64) {
-        let seen = Rc::new(Cell::new((0., 0., 0.)));
-        let out = seen.clone();
-        let act = move |s: &mut App, tx: &mut Tx| {
-            let now = now(s, tx);
-            out.set((now.seconds(), tx.clock(), now.wake(now.seconds() + 10.)));
-        };
-        match window {
-            None => rt.update(act),
-            Some(key) => in_window(rt, key, act),
-        }
-        seen.get()
-    }
-
-    #[test]
-    fn a_younger_windows_time_is_the_older_ones() {
-        let (mut rt, b) = two_windows();
-        rt.frame(30.);
-        let (first, ..) = look(&mut rt, None);
-        let (second, own, wake) = look(&mut rt, Some(&b));
-        assert!(own < 10., "the second window's own clock is young: {own}");
-        assert!((second - first).abs() < 1., "{first} and {second}");
-        assert!((wake - own - 10.).abs() < 1e-6, "woken in ten seconds");
-    }
-}
+#[cfg(test)]
+tests_in! { ask_dialog: mod tests; }

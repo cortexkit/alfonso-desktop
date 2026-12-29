@@ -2150,7 +2150,7 @@ fn abilities_bound(data: &Data, agent: &str, changes: &AbilityChanges) -> bool {
             })
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod currency_tests;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod currency_tests; }
+#[cfg(test)]
+tests_in! { source: mod tests; }

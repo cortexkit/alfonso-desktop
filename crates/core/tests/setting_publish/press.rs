@@ -147,6 +147,7 @@ impl Setup {
             ReviewDraft {
                 revision: REVISION,
                 edit: &self.edit,
+                also: None,
                 schema: &self.schema,
                 reference: &self.pair,
             },
@@ -958,6 +959,7 @@ fn set_up_first(setup: &mut Setup, opening: u64) -> (Carried<ReviewedChange>, In
         &ReviewDraft {
             revision: REVISION,
             edit: &setup.edit,
+            also: None,
             schema: &setup.schema,
             reference: &setup.pair,
         },

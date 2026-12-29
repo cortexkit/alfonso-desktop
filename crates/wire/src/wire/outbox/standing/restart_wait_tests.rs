@@ -1,4 +1,4 @@
-use super::super::outcome;
+use super::super::{Outbox, outcome};
 use super::*;
 use crate::wire::transcript::QueuedSend;
 use serde_json::{Value, json};
@@ -27,14 +27,16 @@ fn sent(state: SendState) -> Sent {
 /// How `sent` stands where `entry` says how far it is, and `behind` is the turn
 /// that runs.
 fn stands_with(sent: &Sent, entry: Option<&QueuedSend>, behind: Option<&Behind>) -> Standing {
-    let waits = entry.and_then(QueuedSend::wait_words);
+    let waits =
+        entry.and_then(|entry| entry.waits("Abel", 0, Zone::Local, sentences::Language::English));
     standing_behind(
         sent,
-        (behind, waits),
+        (behind, waits.as_ref()),
         "Abel",
         Computers {
             moved_to: || None,
             serving: None,
+            naming: Default::default(),
         },
         |_| "12:00".into(),
         (0, || 0),
@@ -48,6 +50,129 @@ fn seen(sent: &Sent, entry: &QueuedSend) -> Standing {
 
 fn ordinary(sent: &Sent) -> Standing {
     stands_with(sent, None, None)
+}
+
+#[test]
+fn the_sending_computer_shows_the_account_wait_instead_of_a_turn() {
+    for (recorded, line) in [
+        (
+            fixture!("chat-list-account-wait-v1/limit.json"),
+            "Waiting for the Fonso’s account. Trying again at 00:33.",
+        ),
+        (
+            fixture!("chat-list-account-wait-v1/sign-in.json"),
+            "Waiting for you to sign in to “person@example.invalid”.",
+        ),
+    ] {
+        let answer: Value = serde_json::from_str(recorded).unwrap();
+        let row = answer["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "c-1")
+            .unwrap();
+        let mut queued = row["content"].clone();
+        queued["clientMessageId"] = row["id"].clone();
+        let mut sent = sent(SendState::Taken);
+        sent.id = "c-1".into();
+        let waits =
+            entry(&queued).waits("Abel", 1_000_000, Zone::Utc, sentences::Language::English);
+        let shown = standing_behind(
+            &sent,
+            (None, waits.as_ref()),
+            "Abel",
+            Computers {
+                moved_to: || None,
+                serving: None,
+                naming: Default::default(),
+            },
+            |_| "00:16".into(),
+            (1_000_000, || 1_000_000),
+            Zone::Utc,
+        );
+        assert_eq!(shown.line, line);
+        assert!(!shown.try_now && !shown.try_again);
+    }
+}
+
+/// The person sent it, and then let the Fonso sleep until they wake it. Written
+/// by hand from Chat Views' description, which has no recording yet.
+#[test]
+fn a_message_held_for_a_sleeping_fonso_says_when_it_goes_on() {
+    let entry = entry(&json!({
+        "clientMessageId": "c-first", "state": "queued",
+        "held": {"sinceMs": 1_000, "untilMs": 601_000},
+        "awaits": {"party": "person", "reason": "agent_asleep", "sinceMs": 5_000},
+    }));
+    assert_eq!(entry.wait_words(sentences::Language::English), None);
+    let words = entry.sleep_words("Abel", sentences::Language::English);
+    assert_eq!(words.as_deref(), Some("This waits until Abel wakes up."));
+    let mut held = sent(SendState::Held);
+    assert_eq!(seen(&held, &entry).line, "This waits until Abel wakes up.");
+    assert_eq!(ordinary(&held).line, "Sending\u{2026}");
+    // One that was meant for a turn is in none while Chat Views holds it.
+    held.into_turn = true;
+    assert_eq!(seen(&held, &entry).line, "This waits until Abel wakes up.");
+}
+
+/// Whether the app still holds a message or Chat Views has taken it, a person reads
+/// the same line and the same reason under it. Only the choices differ: the app
+/// has nothing to send again once Chat Views has it. Chat Views recorded four of
+/// the waits; the others are the same entries with another cause.
+#[test]
+fn a_message_that_chat_views_holds_reads_as_one_that_the_app_holds() {
+    let backup = fixture!("chat-list-holds-v1/from-the-backup.json");
+    let sign_in = fixture!("chat-list-holds-v1/paused-for-a-sign-in.json");
+    let limit = fixture!("chat-list-holds-v1/paused-at-a-limit.json");
+    let vault = fixture!("chat-list-holds-v1/locked-vault.json");
+    let mut lines = std::collections::BTreeSet::new();
+    for (recorded, cause) in [
+        (backup, Some("needs_folder")),
+        (backup, Some("still_used")),
+        (backup, Some("failing")),
+        (backup, Some("restoring")),
+        (sign_in, Some("auth_required")),
+        (sign_in, Some("spend_limit")),
+        (sign_in, Some("spend_check")),
+        (sign_in, Some("tool_held")),
+        (limit, Some("account_limit")),
+        (vault, None),
+    ] {
+        let mut recorded: Value = serde_json::from_str(recorded).unwrap();
+        let mut listed = recorded["entries"][0].take();
+        let awaits = &mut listed["content"]["awaits"];
+        if let Some(cause) = cause {
+            awaits["cause"] = json!(cause);
+        }
+        // What the runner answers the app for the same.
+        let mut refusal = subc_protocol::ErrorBody::new("runner_refused", "for the log");
+        refusal.detail = Some(json!({
+            "class": "transient", "runnerCode": awaits["reason"], "cause": cause,
+            "path": awaits["path"],
+        }));
+        let held = QueuedSend::of_entry(&serde_json::from_value(listed).unwrap()).unwrap();
+        let there = seen(&sent(SendState::Held), &held);
+
+        let message = sent(SendState::Sending);
+        let delivery = message.recorded_delivery(Err(subc_client_rs::CallError::Module(refusal)));
+        let mut outbox = Outbox::default();
+        outbox.sent.push(message);
+        outbox.apply_delivery("c-first", delivery);
+        outbox.due_retries_at(0., 0);
+        outbox.due_retries_at(6., 0);
+        let here = ordinary(&outbox.sent[0]);
+
+        assert!(here.reason.is_some(), "{cause:?}");
+        assert_eq!(
+            (&there.line, &there.reason, there.tone, there.floats),
+            (&here.line, &here.reason, here.tone, here.floats),
+            "{cause:?}"
+        );
+        assert_eq!(there.choices().count(), 0, "{cause:?}");
+        assert_eq!((there.press, &there.tip), (None, &None));
+        lines.insert(there.line);
+    }
+    assert_eq!(lines.len(), 3, "{lines:?}");
 }
 
 #[test]
@@ -164,12 +289,12 @@ fn queued_restart_standing_preserves_promotion_steer_and_failure_feedback() {
     assert_eq!(seen(&sent, &waiting).line, "Adding to this turn");
     sent.steer = false;
     sent.into_turn = false;
-    for state in [
-        SendState::NotSent("refused".into()),
-        SendState::Unconfirmed,
-        SendState::Held,
-    ] {
+    for state in [SendState::NotSent("refused".into()), SendState::Unconfirmed] {
         sent.state = state;
         assert_eq!(seen(&sent, &waiting), ordinary(&sent), "{:?}", sent.state);
     }
+    // Chat Views holds the message itself until its chat can take it, so what the
+    // chat waits for is why it isn't on its way.
+    sent.state = SendState::Held;
+    assert_eq!(seen(&sent, &waiting).line, LINE);
 }

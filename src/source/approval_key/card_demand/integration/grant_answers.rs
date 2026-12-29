@@ -18,11 +18,13 @@ mod cutoffs;
 mod dropped;
 mod keys;
 mod lost;
+mod paired_settings;
 mod retained;
 mod same_frame;
 mod scenes;
 pub(super) mod served;
 mod setup;
+mod sign_in;
 mod signing;
 mod time;
 mod under_way;
@@ -227,6 +229,33 @@ fn an_answer_still_on_its_way_shows_sending_and_its_late_reply_closes_the_review
         "pending"
     );
     assert_eq!(answers(&a).len(), 1);
+}
+
+/// Approvals tells its lists that a card is settled before it replies to the
+/// answer that settled it. The person's own answer isn't somebody else's.
+#[test]
+fn a_card_that_leaves_its_list_before_the_reply_closes_with_it_and_blames_nobody() {
+    let (mut w, a) = reviewing();
+    a.reply_when(ANSWER, json!({}), declined_here());
+    let release = a.pause_reply(ANSWER);
+    press(&mut w, "permission-answer-2");
+    w.until("one answer in transport", |_| answers(&a).len() == 1);
+    w.list(Some(A), &[]);
+    assert!(!w.state().data.approvals.cards.contains_key(ID));
+    let blames = |w: &Window| {
+        let words = alfonso_core::panes::ask_dialog::NO_LONGER_WAITING;
+        w.rt.elements()
+            .iter()
+            .any(|element| element.text.as_deref() == Some(words))
+    };
+    for _ in 0..5 {
+        w.rt.frame(0.);
+        assert!(!blames(&w), "the reply isn't here yet");
+    }
+    assert_ne!(opened_serial(w.state()), 0, "the page waits for its reply");
+    release.send(()).unwrap();
+    w.until("the reply closes the review", |s| opened_serial(s) == 0);
+    assert_eq!(answers(&a), vec![decline_params()]);
 }
 
 #[test]

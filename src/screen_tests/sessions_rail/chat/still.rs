@@ -7,6 +7,18 @@ use super::readers::{beside, every_reader};
 use super::*;
 use crate::rail::sessions::LIST;
 
+/// The words that weren't drawn again yet, said when the test gives up.
+#[derive(Default)]
+struct NotBack(std::cell::RefCell<Vec<String>>);
+
+impl Drop for NotBack {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("not back: {:?}", self.0.borrow());
+        }
+    }
+}
+
 #[test]
 fn a_session_stays_as_it_is_while_its_watch_and_its_link_come_back() {
     let Chat { mut rig, a, .. } = beside(every_reader(), |_| ());
@@ -34,8 +46,8 @@ fn a_session_stays_as_it_is_while_its_watch_and_its_link_come_back() {
         let went = before.difference(&now).filter(|text| !marked(text));
         gone.extend(went.map(|text| format!("{what}: {text}")));
     };
-    // Proving that the session is still here opens its watch and reads its
-    // details again. The test service must answer each time, as a real one does.
+    // The details are read again over each new route, and once more whenever
+    // the session's proof went meanwhile. So is the chat's own list watched.
     a.script
         .serve_reply(Archive::ChatV2, "model-runner-02-details");
     a.script.serve_list();
@@ -47,8 +59,11 @@ fn a_session_stays_as_it_is_while_its_watch_and_its_link_come_back() {
     rig.ready_again(A, &a);
     a_while(&mut rig, &mut still, "the link is back");
     // The reads that prove the session again take their own time.
+    let missing = NotBack::default();
     still.until(&mut rig.rt, "every word is back", |rt| {
-        before.is_subset(&drawn(rt))
+        let now = drawn(rt);
+        *missing.0.borrow_mut() = before.difference(&now).cloned().collect();
+        missing.0.borrow().is_empty()
     });
     assert_still(still.faults());
     assert_eq!(gone, [""; 0], "words that went");

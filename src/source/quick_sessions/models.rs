@@ -21,6 +21,7 @@ use alfonso_core::panes::quick_sessions::{AppliedChoices, ModelState, ModelTicke
 use alfonso_core::wire::call_options;
 use alfonso_core::wire::conn::Write;
 use alfonso_core::wire::head_model::Selection;
+use alfonso_core::wire::model_change::Moment;
 use alfonso_core::wire::quick_sessions::ModelWords;
 use rune::Tx;
 use subc_client_rs::{CallError, CallOptions};
@@ -108,6 +109,7 @@ pub(crate) fn words(s: &App, shown: &ShownChat, state: &ModelState) -> Option<St
     match state {
         ModelState::Sending | ModelState::Reading | ModelState::Changed => None,
         ModelState::Refused(said) => Some(words.refused(said.as_deref())),
+        ModelState::Unconfirmed(said) => Some(words.unconfirmed(said.as_deref())),
         ModelState::NotSent => Some(words.not_sent()),
         ModelState::StillOld => Some(words.still_old()),
         ModelState::Unread => Some(words.unread()),
@@ -141,16 +143,37 @@ pub(crate) fn press(
     control: &str,
     tx: &mut Tx,
 ) -> Option<u64> {
+    let link = change_link(s, tx, asked, opened)?;
+    if !s.allows(control, &operation(&asked.shown.row, to), tx) {
+        return None;
+    }
+    send_at(s, &asked.shown, link, to, &Moment::Unspecified, tx)
+}
+
+pub(crate) fn change_link(
+    s: &App,
+    tx: &Tx,
+    asked: &Asked,
+    opened: &QuickReached,
+) -> Option<QuickReached> {
     let shown = &asked.shown;
     let stands = asked.stands(s, tx.window_key())
         && offered(s, shown)
         && change(s, shown).is_none_or(|(_, state)| !state.is_pending());
-    let link = link(s, shown).filter(|link| stands && link.same_route(opened))?;
-    if s.live.is_none() || !s.allows(control, &operation(&shown.row, to), tx) {
-        return None;
-    }
+    link(s, shown).filter(|link| s.live.is_some() && stands && link.same_route(opened))
+}
+
+/// Dispatches a change after the caller has spent the press for that moment.
+pub(crate) fn send_at(
+    s: &mut App,
+    shown: &ShownChat,
+    link: QuickReached,
+    to: &Selection,
+    moment: &Moment,
+    tx: &mut Tx,
+) -> Option<u64> {
     let engine = &mut s.data.quick_sessions.engine;
-    let (ticket, request) = engine.press_model(&shown.row, to).ok()?;
+    let (ticket, request) = engine.press_model_at(&shown.row, to, moment).ok()?;
     let number = ticket.number();
     let live = s.live.as_ref()?;
     let write = Write::new(link.conn, Arc::default());

@@ -51,7 +51,11 @@ async fn a_full_review_alone_schedules_its_clock() {
     let wall = notice["expires_at_ms"].as_i64().unwrap() - 8_000;
     let first = feed_at(&mut f, &notice, wall).unwrap();
     f.show(&first);
-    let clock = |rt: &Runtime<App>| drawn(rt, "review-clock").and_then(|el| el.text).unwrap();
+    let clock = |rt: &Runtime<App>| {
+        drawn(rt, "review-clock")
+            .and_then(|el| el.text)
+            .unwrap_or_else(|| end_line(rt))
+    };
     assert_eq!(clock(&f.rt), "0:08");
     let until = f.rt.clock() + 8.;
     let mut ticks = Vec::new();
@@ -82,6 +86,128 @@ use crate::source::approval_key::operator_local::tests::{
 use crate::ui::scale::{BODY, TEXT};
 
 mod review_drop;
+
+#[tokio::test]
+async fn count_every_intermediate_upgrade_state() {
+    let data: Value = serde_json::from_slice(
+        &std::fs::read("fixtures/operator-review-v1/service-samples.json").unwrap(),
+    )
+    .unwrap();
+    let case = &data["service_reviews"][1];
+    let header = [
+        text(&data, "computer_name"),
+        "CortexKit",
+        text(&data, "opened_by"),
+        text(case, "request_id"),
+    ];
+    let title = text(case, "summary");
+    let (canonical, digest) = frozen(
+        header,
+        title,
+        &[
+            ("What will happen", vec![(title, None)]),
+            ("Who asked", vec![("a local program", None)]),
+        ],
+    );
+    let pushed = Pushed {
+        header: header.map(Into::into),
+        summary: title.into(),
+        expires: EXPIRES,
+        canonical,
+        digest,
+    };
+    let mut f = Fixture::one((1120., 720.));
+    f.rt.window_focus(true);
+    let (mut wire, mut play, identity) = local(&mut f, &pushed, SHOWN).await;
+    f.show(&identity);
+    let mut gpu = crate::screen_tests::gpu::Pictures::sized(1120, 720);
+    let mut report = |f: &mut Fixture, text: &str| {
+        let labels =
+            f.rt.elements()
+                .into_iter()
+                .filter(|el| !el.inert && !el.exiting && el.visible[3] > 0.)
+                .filter_map(|el| el.text)
+                .filter(|t| {
+                    t.contains("pprov")
+                        || t.contains("eclin")
+                        || t.contains("erify it")
+                        || t.contains("croll to")
+                        || t.contains("nswer")
+                })
+                .collect::<Vec<_>>();
+        let (yes, no) = (live(&f.rt, APPROVE), live(&f.rt, DECLINE));
+        println!(
+            "{text}: approve live {yes}, decline live {no}, labels {labels:?} busy {}",
+            busy(&f.rt)
+        );
+        rune::render::write_png(
+            &PathBuf::from(format!("out/{text}.png")),
+            1120,
+            720,
+            &gpu.capture(&mut f.rt),
+        )
+        .unwrap();
+    };
+    report(&mut f, "ready");
+    let positions = |rt: &Runtime<App>| [APPROVE, DECLINE].map(|key| drawn(rt, key).unwrap().rect);
+    let ready = positions(&f.rt);
+    assert!(live(&f.rt, APPROVE) && live(&f.rt, DECLINE));
+    press_on(&mut f.rt, APPROVE, By3::Pointer);
+    assert_eq!(answers(&crate::gate::take_authorized()), ["review.approve"]);
+    let request = answered(&mut wire, pushed.request_id(), "approve").await;
+    step(&mut f.rt, 1. / 60.);
+    report(&mut f, "pressed");
+    assert_eq!(positions(&f.rt), ready);
+    assert!(!live(&f.rt, APPROVE) && !live(&f.rt, DECLINE));
+    f.rt.window_focus(false);
+    step(&mut f.rt, 1. / 60.);
+    report(&mut f, "inactive");
+    assert_eq!(positions(&f.rt), ready);
+    assert!(!live(&f.rt, APPROVE) && !live(&f.rt, DECLINE));
+    take_local(&mut f.rt, &mut play, "the local check", |s| {
+        local_row(s, pushed.request_id())
+            .is_some_and(|(_, st, _, _)| st == LocalStatus::AwaitingReply)
+    })
+    .await;
+    settle(&mut f.rt);
+    report(&mut f, "waiting");
+    assert!(busy(&f.rt));
+    assert!(!live(&f.rt, APPROVE) && !live(&f.rt, DECLINE));
+    let mut held = None;
+    for i in 0..32 {
+        if i % 2 == 0 {
+            f.rt.update(|s, _| held = s.data.approval_keys.local_reviews.take());
+        } else {
+            f.rt.update(|s, _| s.data.approval_keys.local_reviews = held.take());
+        }
+        step(&mut f.rt, 0.15);
+        if i == 0 {
+            report(&mut f, "unlisted");
+        }
+        if i == 1 {
+            report(&mut f, "relisted");
+        }
+        assert!(busy(&f.rt));
+        assert!(shows(&f.rt, words::APPROVING));
+        assert_eq!(positions(&f.rt), ready);
+        assert!(!live(&f.rt, APPROVE) && !live(&f.rt, DECLINE));
+    }
+    wire.quiet().await;
+    wire.send(
+        &request,
+        FrameType::Response,
+        &json!({"op":OPS[1],"outcome":"confirmed"}),
+    )
+    .await;
+    take_local(&mut f.rt, &mut play, "answer", |s| {
+        local_row(s, pushed.request_id()).is_some_and(|(_, st, _, _)| st == LocalStatus::Confirmed)
+    })
+    .await;
+    f.rt.window_focus(true);
+    settle(&mut f.rt);
+    assert!(!shows(&f.rt, title));
+    assert_eq!(f.checks(), 0);
+}
 
 /// The check codes the synthetic Cedar reviews verify to, short and long. The
 /// reference pictures show 7EA-2B1 and D56-2AE, which no review carries.
@@ -518,7 +644,7 @@ async fn the_local_pictures_draw_from_reviews_the_daemon_pushed() {
 /// answer.
 #[tokio::test]
 async fn the_paired_pictures_draw_from_the_recorded_device_notices() {
-    let example = "Example Module on Example Computer  \u{b7}  Opened by Example";
+    let example = "Example Module on Example Computer \u{b7} Opened by Example";
     let (app, device) = (format!("{example} App"), format!("{example} Device"));
     for (state, notice, permitted) in [
         ("5-paired", shared(), vec![]),

@@ -232,7 +232,7 @@ pub fn route(op: Op) -> Route {
         Op::AgentMoves | Op::AgentMoveStatus | Op::AgentMoveAbort => Route::Here,
         // A hire proposal belongs to the computer that filed it, even
         // after the proposing Alfonso moves. Details cannot pick that route.
-        Op::CoreAgentHire => Route::Nowhere,
+        Op::CoreAgentHire | Op::CoreChatHosts => Route::Nowhere,
         // A quick session belongs to its own computer, independent of the
         // Fonso selected in Details.
         Op::CoreSessionOpen
@@ -240,17 +240,20 @@ pub fn route(op: Op) -> Route {
         | Op::CoreSessionWatch
         | Op::CoreSessionDelete
         | Op::CoreSessionSetModel
+        | Op::CoreSessionModelChangeCosts
         | Op::CoreSessionPersonas
         | Op::CoreSessionSetPersonas => Route::Nowhere,
         // An Alfonso's purpose and persona, and the personas it may take,
         // are read and changed on the computer that holds it, which offers
         // them to a paired app. The hire form reads its own list of
         // personas from the computer it names, never through here.
-        Op::CoreAgentSetPurpose | Op::CoreAgentSetPersona | Op::CoreAgentPersonaChoices => {
-            Route::Holder
-        }
-        // A private persona is kept on the computer whose editor the person
-        // opened, never on the computer holding the Alfonso Details shows.
+        Op::CoreAgentSetPurpose
+        | Op::CoreAgentSetPersona
+        | Op::CoreAgentPersonaChoices
+        | Op::CorePersonaSaveForAgent => Route::Holder,
+        // Persona authoring names its computer explicitly. The instructions
+        // editor uses the link it opened on for these supporting calls, not
+        // whichever computer Details happens to be showing later.
         Op::CorePersonaList
         | Op::CorePersonaListWatch
         | Op::CorePersonaRead
@@ -275,6 +278,7 @@ pub fn route(op: Op) -> Route {
         | Op::ProjectAssignWorkspace
         | Op::ProjectSetWorkspaceRoot
         | Op::ProjectApproveRootConfirmed
+        | Op::ProjectRelocateRoot
         | Op::ProjectApproveWorkspaceRootConfirmed
         | Op::ProjectFolderAdd
         | Op::ProjectFolderJob
@@ -298,6 +302,14 @@ pub fn route(op: Op) -> Route {
         // The Permissions page asks every computer for its own answers, and
         // the question before a deletion names the computer.
         Op::ConsentHistory | Op::ConsentHistoryDelete => Route::Nowhere,
+        // Sign-ins & keys reads and changes a login on the computer that keeps
+        // it; Details has no part in it.
+        Op::ConnectorsList
+        | Op::VaultManageLogout
+        | Op::VaultManageRemove
+        | Op::VaultManageReactivate
+        | Op::VaultManageSetPlan
+        | Op::VaultManageClearCondition => Route::Nowhere,
         // The Flows page names the computer whose automations it reads and
         // changes; Details sends none of these by the Fonso it shows.
         Op::BasalFlowOverview

@@ -805,7 +805,7 @@ fn a_tab_with_nothing_says_so() {
     }
     assert_eq!(
         nothing_in(Tab::Flows, Some("Mae")).as_deref(),
-        Some("No flows are available for Mae.")
+        Some("No automations are available for Mae.")
     );
     assert_eq!(
         nothing_in(Tab::Skills, None).as_deref(),
@@ -821,7 +821,10 @@ fn a_tab_with_nothing_says_so() {
 fn the_tabs_follow_the_mode_and_the_keys_move_round() {
     assert_eq!(tabs(Mode::Alfonso), Tab::ALL);
     let words: Vec<&str> = Tab::ALL.iter().map(|tab| tab.words()).collect();
-    assert_eq!(words, ["Tools", "Flows", "Skills", "Workers", "Abilities"]);
+    assert_eq!(
+        words,
+        ["Tools", "Automations", "Skills", "Workers", "Abilities"]
+    );
     for mode in [Mode::Hire, Mode::Preview] {
         assert_eq!(tabs(mode), [Tab::Tools, Tab::Flows, Tab::Skills]);
     }
@@ -908,11 +911,11 @@ fn the_foot_counts_the_changes_or_names_the_defaults() {
 fn made_of_counts_what_is_checked() {
     assert_eq!(
         made_of(&sample("fresh")),
-        "13 capabilities, 2 flows, 1 skill"
+        "13 capabilities, 2 automations, 1 skill"
     );
     assert_eq!(
         made_of(&sample("after_changes")),
-        "14 capabilities, 3 flows, 2 skills"
+        "14 capabilities, 3 automations, 2 skills"
     );
 }
 

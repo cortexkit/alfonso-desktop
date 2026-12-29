@@ -2056,7 +2056,7 @@ impl Bench {
     fn escape(&mut self) {
         let before = self.draft();
         push(&mut self.rt, Key::Escape);
-        settle(&mut self.rt, 2);
+        crate::dialog::discard::let_go_if_asked(&mut self.rt);
         assert!(!sheet_open(&self.rt), "Escape closes the sheet");
         assert_eq!(self.draft(), before, "Escape adds nothing");
     }
@@ -2630,7 +2630,7 @@ fn recorder_sheet_in_two_windows_each_keeps_its_own_words_and_adds_once() {
     assert_eq!(bench.change_at("/tags"), Some(EditAction::Set(a_added)));
     in_b(&mut bench, &mut |window| {
         push(window, Key::Escape);
-        settle(window, 2);
+        crate::dialog::discard::let_go(window);
         open_in_b(window);
         assert!(sheet_ready(window));
         enter(window, SHEET_ADD);

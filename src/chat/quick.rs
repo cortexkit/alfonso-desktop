@@ -14,7 +14,9 @@
 use std::rc::Rc;
 
 use alfonso_core::gate::Press;
-use alfonso_core::panes::model_dialog::{ChatModel, SESSION_HINT};
+use alfonso_core::panes::model_dialog::{ChatModel, SESSION_HINT, chat_model_name};
+use alfonso_core::panes::model_gone::Gone;
+use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use rune::{Cursor, El, HasPopup, Key, KeyEvent, Mods, Phase, Tx, col, row};
 
@@ -333,18 +335,37 @@ fn more(s: &InWindow, visit: &Visit) -> El {
 /// reached, with Check again, which reads the same chat again and writes
 /// nothing.
 pub(super) fn alert(s: &InWindow, c: &Tones) -> Option<El> {
-    if !s.window().quick_look.as_ref()?.away {
+    let known = area::visit(s, s.id()).and_then(|visit| visit.known.as_ref());
+    let ended = known.and_then(|shown| {
+        let machine = shown.owner.as_str();
+        s.data
+            .links
+            .ended_on(machine, s.data.machines().id_of(machine))
+    });
+    if ended.is_none() && !s.window().quick_look.as_ref()?.away {
         return None;
     }
-    let computer = area::visit(s, s.id())
-        .and_then(|visit| visit.known.as_ref())
-        .map_or_else(|| "The computer".to_owned(), |known| known.computer(s));
-    let words = away_words(&computer);
-    let again = crate::ui::action::compact(s, CHECK_AGAIN_WORDS, None, true, |s, tx| {
-        quick::check_again(s, tx.window_key());
-        tx.instant();
-    })
-    .key(CHECK_AGAIN);
+    let computer = known.map_or_else(|| "The computer".to_owned(), |known| known.computer(s));
+    let (words, again) = if let Some(id) = ended {
+        use alfonso_core::panes::computers::{PAIR_AGAIN, pairing_ended};
+        let id = id.to_owned();
+        (
+            pairing_ended(&computer),
+            crate::ui::action::compact(s, PAIR_AGAIN, None, true, move |s, tx| {
+                crate::panes::computers::open_pair_again(s, &id, tx);
+            })
+            .key("quick-chat-pair-again"),
+        )
+    } else {
+        (
+            away_words(&computer),
+            crate::ui::action::compact(s, CHECK_AGAIN_WORDS, None, true, |s, tx| {
+                quick::check_again(s, tx.window_key());
+                tx.instant();
+            })
+            .key(CHECK_AGAIN),
+        )
+    };
     Some(
         row()
             .key(ALERT)
@@ -425,12 +446,17 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
     let at = quick::at(s, which, chat);
     let drawn_key = at.drawn_key();
     let model = visit.known.as_ref().and_then(|known| {
+        let running = crate::dialog::model_moment::running_model(s, &chat.listed());
         let named = alfonso_core::panes::model_dialog::chat_model(
-            Some(&known.model),
+            Some(running.as_ref().unwrap_or(&known.model)),
             None,
             "",
             &s.data.model_names,
         )?;
+        if let Some(gone) = s.data.session_model_gone(chat) {
+            let line = gone_model(s, visit, &known.model, gone, c);
+            return Some(std::iter::once(line).chain(None));
+        }
         let speed = crate::source::stats_reads::quick_place(&s.data, chat)
             .and_then(|place| super::speed::beside(s, pane, place, (Some(&known.model), None), c));
         Some(std::iter::once(model(s, visit, named, c)).chain(speed))
@@ -439,6 +465,11 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
     let refused = refused(s, chat, &files.staged);
     let note = look.note.clone();
     let field = "Message".to_owned();
+    let spoken = if s.data.quick_sessions.chats.sending(window, chat) {
+        "Message, sending".to_owned()
+    } else {
+        field.clone()
+    };
     let prompt = super::pane::prompt(
         s,
         pane,
@@ -446,15 +477,25 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
             chat: ChatRef::Quick(chat),
             shown: Drawn::Quick(at),
             draft: words,
-            drafted: draft.is_some_and(quick::QuickDraft::has_message),
+            drafted: files.lost.is_empty() && draft.is_some_and(quick::QuickDraft::has_message),
             waits_for_file: draft.is_some_and(quick::QuickDraft::waits_for_file),
+            too_long: (!draft
+                .is_some_and(|draft| matches!(draft.outcome, Some(quick::Outcome::TooLong(_)))))
+            .then(|| quick::send::too_long(s, which, chat))
+            .flatten(),
             file_over: draft.is_some_and(|draft| draft.file_over),
             look: &look.chat,
             away: false,
-            spoken: field.clone(),
+            spoken,
             field,
             wake_note: None,
-            tray: super::files::tray(s, ChatRef::Quick(chat), &files.staged, files.waiting()),
+            tray: super::files::tray(
+                s,
+                ChatRef::Quick(chat),
+                &files.staged,
+                &files.lost,
+                files.waiting(),
+            ),
             under: model.into_iter().flatten().collect(),
             spot: voice_spot(which, chat),
             voice: reached(s, which),
@@ -503,6 +544,7 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
                     .min_w(0.)
                     .children(alert(s, c)),
             )
+            .children(crate::dialog::model_moment::quick_row(s))
             .child(prompt),
     ))
 }
@@ -518,6 +560,15 @@ fn model(s: &InWindow, visit: &Visit, named: ChatModel, c: &Tones) -> El {
     let asked = asked(visit);
     super::pane::model_button(line.help(SESSION_HINT), c, move |s, tx| {
         open_picker(s, &asked, tx);
+    })
+}
+
+/// The same while that model can't be used.
+fn gone_model(s: &InWindow, visit: &Visit, model: &Selection, gone: Gone, c: &Tones) -> El {
+    let name = chat_model_name(Some(model), None, "", &s.data.model_names).unwrap_or_default();
+    let asked = asked(visit);
+    super::pane::gone_model(s, &name, gone, changes_model(s, s.id()), c, move |s, tx| {
+        open_picker(s, &asked, tx)
     })
 }
 

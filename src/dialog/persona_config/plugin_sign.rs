@@ -49,7 +49,13 @@ pub(super) fn fonso(s: &App, agent: &str) -> Fonso {
 }
 
 /// Starts `save`, which the gate let through, on the page it was pressed on.
-pub(super) fn begin(s: &mut App, here: WindowId, save: HeldSave, tx: &mut Tx) {
+pub(super) fn begin(
+    s: &mut App,
+    here: WindowId,
+    save: HeldSave,
+    enabled_on_demand: Vec<String>,
+    tx: &mut Tx,
+) {
     let Some(page) = opening_mut(s, here, &save.opening) else {
         return;
     };
@@ -57,10 +63,7 @@ pub(super) fn begin(s: &mut App, here: WindowId, save: HeldSave, tx: &mut Tx) {
     page.signing = Some(Signing::UnderWay);
     page.stays_open = false;
     page.changed_since = false;
-    if let Stand::Details { saved, refused, .. } = &mut page.stand {
-        *saved = false;
-        *refused = None;
-    }
+    page.start_save_feedback(enabled_on_demand);
     details::window::saving(s, here);
     if let Some((save, sorted)) = source::prepare(s, Box::new(save)) {
         prepared(s, here, save, sorted, tx);

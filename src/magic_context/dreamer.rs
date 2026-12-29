@@ -799,7 +799,11 @@ fn not_applied(s: &InWindow, project: &str, at: usize) -> El {
             row()
                 .key(details_key(at))
                 .role("button")
-                .label(spoken::about_text("Details", &text))
+                .label(spoken::about_text(
+                    "Details",
+                    &text,
+                    sentences::Language::English,
+                ))
                 .expanded(open)
                 .focusable(true)
                 .cursor(Cursor::Pointer)

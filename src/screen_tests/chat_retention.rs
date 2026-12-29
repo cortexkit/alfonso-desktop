@@ -5,8 +5,6 @@ use crate::chat::served::{Served, page};
 use alfonso_core::views::{Component, Node};
 use serde_json::{Value, json};
 
-const VIEWPORT: &str = "chat-2";
-
 fn rows(from: u64, through: u64) -> Vec<Value> {
     (from..=through)
         .map(|at| {
@@ -30,7 +28,7 @@ fn fixture() -> (Runtime<App>, String) {
         Served::new(s, &agent, &key, &page(&rows(1, 401)));
     });
     wait(&mut rt, "the chat at its end", |rt| {
-        rt.scroll_at_bottom(VIEWPORT) == Some(true)
+        rt.scroll_at_bottom(&chat_area(&rt.state, 2)) == Some(true)
     });
     (rt, agent)
 }
@@ -54,7 +52,7 @@ fn away(rt: &mut Runtime<App>, scope: &str) {
 
 /// Every element of the chat in sight, by key, with its place.
 fn chat_in_sight(rt: &Runtime<App>) -> Vec<(String, [f32; 4])> {
-    let [_, top, _, height] = rect_of(rt, VIEWPORT).expect("the chat is drawn");
+    let [_, top, _, height] = rect_of(rt, &chat_area(&rt.state, 2)).expect("the chat is drawn");
     let elements = rt.elements().into_iter();
     let rows = elements.filter(|element| {
         let row = element.path.split_once("/rows-2/");
@@ -97,7 +95,8 @@ fn a_chat_is_found_as_it_was_left_but_for_the_ring() {
     settle(&mut rt, 6);
     for scrolled_back in [false, true] {
         if scrolled_back {
-            away(&mut rt, VIEWPORT);
+            let area = chat_area(&rt.state, 2);
+            away(&mut rt, &area);
         }
         settle(&mut rt, 6);
         let before = chat_in_sight(&rt);
@@ -105,7 +104,7 @@ fn a_chat_is_found_as_it_was_left_but_for_the_ring() {
         rt.update(|s, _| s.pick_chat_ring(first, 2, &agent, Some(id.clone())));
         rt.update(|s, _| s.show_pane_alone(agent.clone(), Component::Board));
         settle(&mut rt, 6);
-        assert!(rect_of(&rt, VIEWPORT).is_none());
+        assert!(rect_of(&rt, &chat_area(&rt.state, 2)).is_none());
         assert!(reader(&rt).is_some(), "the pane's reader is gone");
         rt.update(|s, _| s.set_shown_root(root.clone()));
         rt.frame(0.);

@@ -2,12 +2,18 @@
 //! each of its states, drawn from a stand-in state with no key store or
 //! call: a paired computer's row, and this computer's own.
 
+use std::collections::BTreeMap;
+
 use alfonso_core::approval_registration::{
     Busy, ConfirmReason, ConnectedDevices, DeviceFailure, Failure, LocalNote, LocalState,
     Permission, Vault,
 };
 use alfonso_core::panes::approval_key::{KeyState, Remote, System};
+use alfonso_core::setting_renewal::{Note, sample};
+use alfonso_core::wire::health::ModuleNames;
 use alfonso_core::wire::paired_approval::registration::VouchRefusal;
+use alfonso_core::wire::settings::{Schema, decode_schema};
+use serde_json::{Value, json};
 
 use super::scenes::{Storyboard, storyboard};
 use crate::source::approval_key::{HereView, View};
@@ -313,7 +319,131 @@ fn permissions_long(s: &mut App) {
     }
 }
 
+/// This computer's own entry with its key registered.
+fn new_key(s: &mut App) {
+    permissions_here(s);
+    s.data.approval_keys.scene_here(HereView {
+        key: KeyState::Found {
+            password_only: false,
+        },
+        state: LocalState::On,
+        note: None,
+        typed: None,
+        registered: true,
+        vault: false,
+    });
+}
+
+/// The shared settings a replaced key signed, `values`, those at `unticked`
+/// taken out, in the dialog over Computers.
+fn confirm_settings(
+    s: &mut App,
+    values: Vec<(&'static str, String, Value)>,
+    unticked: &[usize],
+    note: Option<Note>,
+) {
+    if !s.sample() {
+        return;
+    }
+    new_key(s);
+    s.data.apply_module_names(service_names());
+    let window = s.windows.first_id();
+    let schemas: BTreeMap<String, Schema> = MADE_UP
+        .into_iter()
+        .filter_map(|(module, title)| Some((module.to_owned(), made_up(module, title)?)))
+        .collect();
+    let step = sample::step(values, unticked, note, &|module, place, value| {
+        crate::dialog::shared_settings::has_words(s, module, place, value, schemas.get(module))
+    });
+    let waiting = step.round().map_or(0, |round| round.waiting());
+    let keys = &mut s.data.approval_keys;
+    let serial = keys.scene_renewal(waiting, Some((window, step)), schemas);
+    crate::dialog::shared_settings::open(s, window, serial);
+}
+
+/// The names CortexKit gives the services in these pictures.
+fn service_names() -> ModuleNames {
+    let modules = [
+        ("astrocyte", "Spending Tracker"),
+        ("aft", "Agent Foundational Toolkit"),
+        ("magic-context", "Context and Memory Manager"),
+    ]
+    .map(
+        |(id, name)| json!({"module_id": id, "display_name": name, "roles": [], "control_ops": []}),
+    );
+    let catalog = serde_json::from_value(json!({"generation": 1, "modules": modules}));
+    ModuleNames::from_catalog(&catalog.expect("a list of services"))
+}
+
+/// Services with settings of this picture alone, by what each is titled.
+const MADE_UP: [(&str, &str); 2] = [
+    ("aft", "Sample setting"),
+    (
+        "magic-context",
+        "A setting whose title is so long that it takes a second line in the dialog, and still \
+         doesn\u{2019}t push anything out",
+    ),
+];
+
+fn made_up(module: &str, title: &str) -> Option<Schema> {
+    let settings: serde_json::Map<String, Value> = (1..=70)
+        .map(|at| {
+            let setting = json!({"type": "integer", "title": format!("{title} {at}")});
+            (format!("setting-{at:02}"), setting)
+        })
+        .collect();
+    let reply = json!({
+        "module_id": module, "schema_digest": "", "schema": {"properties": settings}
+    });
+    decode_schema(&serde_json::to_vec(&reply).ok()?).ok()
+}
+
+fn budget(place: &str, value: Value) -> (&'static str, String, Value) {
+    ("astrocyte", format!("/spend_limits/{place}"), value)
+}
+
+fn shared_settings(s: &mut App) {
+    let values = vec![
+        budget("overall/month_usd", json!(200)),
+        budget("alfonso_default/day_usd", json!(10)),
+        budget("at_limit", json!("card")),
+    ];
+    confirm_settings(s, values, &[2], None);
+}
+
+fn shared_settings_row(s: &mut App) {
+    if s.sample() {
+        new_key(s);
+        let keys = &mut s.data.approval_keys;
+        keys.scene_renewal(2, None, Default::default());
+    }
+}
+
+fn shared_settings_many(s: &mut App) {
+    let values = (1..=70).map(|at| ("aft", format!("/setting-{at:02}"), json!(at * 10)));
+    confirm_settings(s, values.collect(), &[], None);
+}
+
+/// Long titles and values, a setting this app doesn't know, a budget for
+/// projects, Windows' line and what came of an earlier press.
+fn shared_settings_long(s: &mut App) {
+    let values = vec![
+        ("magic-context", "/setting-01".into(), json!(12)),
+        ("magic-context", "/unheard-of".into(), json!("x")),
+        budget(
+            "project",
+            json!({"one": {"month_usd": 1200.5}, "two": {"day_usd": 3, "month_usd": 40}}),
+        ),
+    ];
+    confirm_settings(s, values, &[0], Some(Note::Left(2)));
+    s.data.approval_keys.system = System::Windows;
+}
+
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("computers-shared-settings", shared_settings),
+    ("computers-shared-settings-row", shared_settings_row),
+    ("computers-shared-settings-many", shared_settings_many),
+    ("computers-shared-settings-long", shared_settings_long),
     ("computers-permissions-here", permissions_here),
     ("computers-key-gone-here", key_gone_here),
     ("computers-permissions-off", permissions_off),

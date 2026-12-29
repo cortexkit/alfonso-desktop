@@ -1,0 +1,874 @@
+{
+  "consent_request": {
+    "local": {
+      "method": "consent.request",
+      "params": {
+        "args_digest": "sha256:86a94d5eec32a6d93cafc016c5230592dbf272da986af97b6c5572fdb5fabe62",
+        "dedup_key": "call:sha256:c07f6a4a042fb43003535e42949fe896219f3abec5a84d93098864bd0badd999",
+        "default": "deny",
+        "everyday": true,
+        "expires_in_ms": 60000,
+        "facts": [
+          {
+            "label": "Signature",
+            "value": "None added"
+          }
+        ],
+        "kind": "consent",
+        "late_execution": "notify_only",
+        "material_damage": true,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Send",
+            "once": true
+          },
+          {
+            "effect": "decline",
+            "id": "deny",
+            "label": "Don't send"
+          }
+        ],
+        "prompt": "Send this email with Gmail?",
+        "requester_ref": "req_mail_fixture",
+        "scope": {
+          "computer": "0123456789abcdef0123456789abcdef",
+          "connection_id": "gmail-work",
+          "operation": "gmail.send"
+        },
+        "target": {
+          "kind": "service",
+          "label": "Gmail"
+        },
+        "title": "Send email with Gmail",
+        "transient_preview": {
+          "complete": true,
+          "label": "Email",
+          "text": "From: fixture@example.test\nTo: zoe@example.com\nCc: sam@example.com\nBcc: lee@example.com\nSubject: Status\n\nFirst line.\nSecond line."
+        },
+        "urgency": "normal"
+      }
+    },
+    "local_single_recipient": {
+      "method": "consent.request",
+      "params": {
+        "args_digest": "sha256:1ad00f0d682528463d63fe8a8f7b84c1a1968c282fdb3163a13dfede8b2c7db2",
+        "dedup_key": "req_mail_fixture",
+        "default": "deny",
+        "everyday": true,
+        "expires_in_ms": 60000,
+        "facts": [
+          {
+            "label": "Signature",
+            "value": "None added"
+          }
+        ],
+        "kind": "consent",
+        "late_execution": "notify_only",
+        "material_damage": true,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Send",
+            "once": true
+          },
+          {
+            "effect": "decline",
+            "id": "deny",
+            "label": "Don't send"
+          }
+        ],
+        "prompt": "Send this email with Gmail?",
+        "requester_ref": "req_mail_fixture",
+        "scope": {
+          "computer": "0123456789abcdef0123456789abcdef",
+          "connection_id": "gmail-work",
+          "operation": "gmail.send"
+        },
+        "target": {
+          "kind": "service",
+          "label": "Gmail"
+        },
+        "title": "Send email with Gmail",
+        "transient_preview": {
+          "complete": true,
+          "label": "Email",
+          "text": "From: fixture@example.test\nTo: zoe@example.com\nSubject: Status\n\nFirst line.\nSecond line."
+        },
+        "urgency": "normal"
+      }
+    },
+    "paired": {
+      "method": "consent.request",
+      "params": {
+        "args_digest": "sha256:86a94d5eec32a6d93cafc016c5230592dbf272da986af97b6c5572fdb5fabe62",
+        "dedup_key": "sha256:e4d820998ee2ef96ccd883af3dbd7b19fcad040a777fe899e990d66956387a34",
+        "default": "deny",
+        "everyday": true,
+        "expires_in_ms": 60000,
+        "facts": [
+          {
+            "label": "Action",
+            "value": "Send message"
+          },
+          {
+            "label": "Effect",
+            "value": "Changes data"
+          },
+          {
+            "label": "Signature",
+            "value": "None added"
+          }
+        ],
+        "kind": "consent",
+        "late_execution": "notify_only",
+        "material_damage": true,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Send",
+            "once": true
+          },
+          {
+            "effect": "decline",
+            "id": "deny",
+            "label": "Don't send"
+          }
+        ],
+        "prompt": "make changes in Gmail (Send message)",
+        "requester_ref": "fedcard_mail_fixture",
+        "target": {
+          "kind": "service",
+          "label": "Gmail"
+        },
+        "title": "Send message on Gmail",
+        "transient_preview": {
+          "complete": true,
+          "label": "Email",
+          "text": "From: fixture@example.test\nTo: zoe@example.com\nCc: sam@example.com\nBcc: lee@example.com\nSubject: Status\n\nFirst line.\nSecond line."
+        },
+        "urgency": "normal"
+      }
+    }
+  },
+  "permissions_list": {
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent-mail",
+            "email_scope": {
+              "account": {
+                "account_id": "fixture-google-subject",
+                "address": "fixture@example.test",
+                "credential_id": "oauth:google-workspace"
+              },
+              "computer": "0123456789abcdef0123456789abcdef",
+              "connection_id": "gmail-work",
+              "from": [
+                "fixture@example.test"
+              ],
+              "method": "gmail",
+              "recipients": {
+                "kind": "exact",
+                "value": "zoe@example.com"
+              }
+            },
+            "granted_at_ms": 1767484800000,
+            "holder": {
+              "agent_id": "agent-mail",
+              "kind": "agent",
+              "label": "a Fonso (agent-mail)"
+            },
+            "id": "plxe_fixture_exact",
+            "module": "plexus",
+            "scope": "email_send",
+            "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to zoe@example.com",
+            "subject_label": "Gmail"
+          },
+          {
+            "agent_id": "agent-mail",
+            "email_scope": {
+              "account": {
+                "account_id": "fixture-google-subject",
+                "address": "fixture@example.test",
+                "credential_id": "oauth:google-workspace"
+              },
+              "computer": "0123456789abcdef0123456789abcdef",
+              "connection_id": "gmail-work",
+              "from": [
+                "fixture@example.test"
+              ],
+              "method": "gmail",
+              "recipients": {
+                "kind": "domain",
+                "value": "example.com"
+              }
+            },
+            "granted_at_ms": 1767484800000,
+            "holder": {
+              "agent_id": "agent-mail",
+              "kind": "agent",
+              "label": "a Fonso (agent-mail)"
+            },
+            "id": "plxe_fixture_domain",
+            "module": "plexus",
+            "scope": "email_send",
+            "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to anyone at example.com",
+            "subject_label": "Gmail"
+          },
+          {
+            "agent_id": "agent-mail",
+            "email_scope": {
+              "account": {
+                "account_id": "fixture-google-subject",
+                "address": "fixture@example.test",
+                "credential_id": "oauth:google-workspace"
+              },
+              "computer": "0123456789abcdef0123456789abcdef",
+              "connection_id": "gmail-work",
+              "from": [
+                "fixture@example.test"
+              ],
+              "method": "gmail",
+              "recipients": {
+                "kind": "anyone"
+              }
+            },
+            "granted_at_ms": 1767484800000,
+            "holder": {
+              "agent_id": "agent-mail",
+              "kind": "agent",
+              "label": "a Fonso (agent-mail)"
+            },
+            "id": "plxe_fixture_anyone",
+            "module": "plexus",
+            "scope": "email_send",
+            "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to anyone",
+            "subject_label": "Gmail"
+          },
+          {
+            "agent_id": "agent-mail",
+            "effect": "deny",
+            "email_scope": {
+              "account": {
+                "account_id": "fixture-google-subject",
+                "address": "fixture@example.test",
+                "credential_id": "oauth:google-workspace"
+              },
+              "computer": "0123456789abcdef0123456789abcdef",
+              "connection_id": "gmail-work",
+              "from": [
+                "fixture@example.test"
+              ],
+              "method": "gmail",
+              "recipients": {
+                "kind": "exact",
+                "value": "block@example.com"
+              }
+            },
+            "granted_at_ms": 1767484800000,
+            "holder": {
+              "agent_id": "agent-mail",
+              "kind": "agent",
+              "label": "a Fonso (agent-mail)"
+            },
+            "id": "plxe_fixture_block",
+            "module": "plexus",
+            "scope": "email_send",
+            "scope_label": "a Fonso (agent-mail) may not send email from fixture@example.test to block@example.com",
+            "subject_label": "Gmail"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {
+        "agent_id": "agent-mail"
+      }
+    }
+  },
+  "policies_list": {
+    "reply": {
+      "policies": [
+        {
+          "action": "inspect",
+          "action_label": "inspect",
+          "default": "ask_first",
+          "in_force": "ask_first",
+          "label": "Ask first before letting a Fonso use “Gmail” for inspect",
+          "setting": null,
+          "targets": [],
+          "title": "Inspect"
+        },
+        {
+          "action": "send_message",
+          "action_label": "send_message",
+          "default": "ask_first",
+          "email_send": true,
+          "in_force": "ask_first",
+          "label": "Sends email only with Send once or a matching email rule",
+          "setting": null,
+          "targets": [],
+          "title": "Send email",
+          "words": {
+            "does": "sends email",
+            "to": "send email to"
+          }
+        }
+      ],
+      "rules": []
+    },
+    "request": {
+      "method": "policies.list",
+      "params": {
+        "connection_id": "gmail-work"
+      }
+    }
+  },
+  "policies_list_inherited_allow": {
+    "reply": {
+      "policies": [
+        {
+          "action": "forward",
+          "action_label": "forward",
+          "default": "ask_first",
+          "in_force": "ask_first",
+          "label": "Ask first before letting a Fonso use “Gmail” for forward",
+          "setting": null,
+          "targets": [],
+          "title": "Forward"
+        },
+        {
+          "action": "inspect",
+          "action_label": "inspect",
+          "default": "ask_first",
+          "in_force": "ask_first",
+          "label": "Ask first before letting a Fonso use “Gmail” for inspect",
+          "setting": null,
+          "targets": [],
+          "title": "Inspect"
+        },
+        {
+          "action": "reply",
+          "action_label": "reply",
+          "default": "ask_first",
+          "in_force": "ask_first",
+          "label": "Ask first before letting a Fonso use “Gmail” for reply",
+          "setting": null,
+          "targets": [],
+          "title": "Reply"
+        },
+        {
+          "action": "send_message",
+          "action_label": "send_message",
+          "default": "ask_first",
+          "email_send": true,
+          "in_force": "ask_first",
+          "label": "Sends email only with Send once or a matching email rule",
+          "setting": null,
+          "targets": [],
+          "title": "Send email",
+          "words": {
+            "does": "sends email",
+            "to": "send email to"
+          }
+        },
+        {
+          "action": "*",
+          "action_label": "*",
+          "default": null,
+          "in_force": null,
+          "label": "the setting for actions without their own",
+          "setting": "allow",
+          "targets": [],
+          "title": "Actions without their own setting"
+        }
+      ],
+      "rules": []
+    },
+    "request": {
+      "method": "policies.list",
+      "params": {
+        "connection_id": "gmail-work"
+      }
+    },
+    "setup": {
+      "reply": {
+        "outcome": "set"
+      },
+      "request": {
+        "method": "policies.set",
+        "params": {
+          "action": "*",
+          "connection_id": "gmail-work",
+          "effect": "allow"
+        }
+      }
+    }
+  },
+  "policy_cases": {
+    "named_ask_over_wildcard_block": {
+      "action": "send_message",
+      "args": {
+        "bcc": [
+          "lee@example.com"
+        ],
+        "body": "First line.\nSecond line.",
+        "cc": [
+          "sam@example.com"
+        ],
+        "subject": "Status",
+        "to": [
+          "zoe@example.com"
+        ]
+      },
+      "outcome": {
+        "consent_request": {
+          "method": "consent.request",
+          "params": {
+            "args_digest": "sha256:86a94d5eec32a6d93cafc016c5230592dbf272da986af97b6c5572fdb5fabe62",
+            "dedup_key": "req_mail_fixture",
+            "default": "deny",
+            "everyday": true,
+            "expires_in_ms": 60000,
+            "facts": [
+              {
+                "label": "Signature",
+                "value": "None added"
+              }
+            ],
+            "kind": "consent",
+            "late_execution": "notify_only",
+            "material_damage": true,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Send",
+                "once": true
+              },
+              {
+                "effect": "decline",
+                "id": "deny",
+                "label": "Don't send"
+              }
+            ],
+            "prompt": "Send this email with Gmail?",
+            "requester_ref": "req_mail_fixture",
+            "scope": {
+              "computer": "0123456789abcdef0123456789abcdef",
+              "connection_id": "gmail-work",
+              "operation": "gmail.send"
+            },
+            "target": {
+              "kind": "service",
+              "label": "Gmail"
+            },
+            "title": "Send email with Gmail",
+            "transient_preview": {
+              "complete": true,
+              "label": "Email",
+              "text": "From: fixture@example.test\nTo: zoe@example.com\nCc: sam@example.com\nBcc: lee@example.com\nSubject: Status\n\nFirst line.\nSecond line."
+            },
+            "urgency": "normal"
+          }
+        }
+      },
+      "setup": [
+        {
+          "reply": {
+            "outcome": "set"
+          },
+          "request": {
+            "method": "policies.set",
+            "params": {
+              "action": "*",
+              "connection_id": "gmail-work",
+              "effect": "block"
+            }
+          }
+        },
+        {
+          "reply": {
+            "outcome": "set"
+          },
+          "request": {
+            "method": "policies.set",
+            "params": {
+              "action": "send_message",
+              "connection_id": "gmail-work",
+              "effect": "ask_first"
+            }
+          }
+        }
+      ]
+    },
+    "named_block_over_wildcard_allow": {
+      "action": "send_message",
+      "args": {
+        "bcc": [
+          "lee@example.com"
+        ],
+        "body": "First line.\nSecond line.",
+        "cc": [
+          "sam@example.com"
+        ],
+        "subject": "Status",
+        "to": [
+          "zoe@example.com"
+        ]
+      },
+      "outcome": {
+        "reply": {
+          "error": {
+            "code": "policy_blocked",
+            "message": "The person's settings block this action. Nothing was done.",
+            "terminal": true
+          }
+        }
+      },
+      "setup": [
+        {
+          "reply": {
+            "outcome": "set"
+          },
+          "request": {
+            "method": "policies.set",
+            "params": {
+              "action": "*",
+              "connection_id": "gmail-work",
+              "effect": "allow"
+            }
+          }
+        },
+        {
+          "reply": {
+            "outcome": "set"
+          },
+          "request": {
+            "method": "policies.set",
+            "params": {
+              "action": "send_message",
+              "connection_id": "gmail-work",
+              "effect": "block"
+            }
+          }
+        }
+      ]
+    },
+    "wildcard_policy_block": {
+      "action": "send_message",
+      "args": {
+        "bcc": [
+          "lee@example.com"
+        ],
+        "body": "First line.\nSecond line.",
+        "cc": [
+          "sam@example.com"
+        ],
+        "subject": "Status",
+        "to": [
+          "zoe@example.com"
+        ]
+      },
+      "outcome": {
+        "reply": {
+          "error": {
+            "code": "policy_blocked",
+            "message": "The person's settings block this action. Nothing was done.",
+            "terminal": true
+          }
+        }
+      },
+      "setup": [
+        {
+          "reply": {
+            "outcome": "set"
+          },
+          "request": {
+            "method": "policies.set",
+            "params": {
+              "action": "*",
+              "connection_id": "gmail-work",
+              "effect": "block"
+            }
+          }
+        }
+      ]
+    },
+    "wildcard_rule_deny": {
+      "action": "send_message",
+      "args": {
+        "bcc": [
+          "lee@example.com"
+        ],
+        "body": "First line.\nSecond line.",
+        "cc": [
+          "sam@example.com"
+        ],
+        "subject": "Status",
+        "to": [
+          "zoe@example.com"
+        ]
+      },
+      "outcome": {
+        "reply": {
+          "error": {
+            "code": "target_denied",
+            "message": "The person has forbidden this call. Do not try another way or ask again.",
+            "terminal": true
+          }
+        }
+      },
+      "setup": [
+        {
+          "request": {
+            "method": "rules.add",
+            "params": {
+              "action": "*",
+              "connection_id": "gmail-work",
+              "effect": "deny",
+              "holder": {
+                "agent_id": "agent-mail",
+                "kind": "agent"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "refusals": {
+    "email_argument_unsupported": {
+      "action": "send_message",
+      "args": {
+        "bcc": [
+          "lee@example.com"
+        ],
+        "body": "First line.\nSecond line.",
+        "cc": [
+          "sam@example.com"
+        ],
+        "htmlBody": "Not previewed",
+        "subject": "Status",
+        "to": [
+          "zoe@example.com"
+        ]
+      },
+      "reply": {
+        "error": {
+          "code": "email_argument_unsupported",
+          "field": "htmlBody",
+          "message": "governance denied the connector operation",
+          "terminal": true,
+          "transmission": "not_sent"
+        }
+      }
+    },
+    "email_rule_required": {
+      "reply": {
+        "code": "email_rule_required",
+        "detail": {
+          "action": "send_message",
+          "causes": [
+            {
+              "code": "email_allowed_on_card",
+              "group": "input",
+              "started": "no",
+              "values": {
+                "tool": "send_message"
+              }
+            }
+          ],
+          "field": "action"
+        },
+        "message": "This tool sends email. You can allow that on the card of an email, or block the tool here."
+      },
+      "request": {
+        "method": "rules.add",
+        "params": {
+          "action": "send_message",
+          "connection_id": "gmail-work",
+          "effect": "allow",
+          "holder": {
+            "agent_id": "agent-mail",
+            "kind": "agent"
+          }
+        }
+      }
+    },
+    "policy_email_rule_required": {
+      "reply": {
+        "code": "email_rule_required",
+        "detail": {
+          "action": "send_message",
+          "causes": [
+            {
+              "code": "email_allowed_on_card",
+              "group": "input",
+              "started": "no",
+              "values": {
+                "tool": "send_message"
+              }
+            }
+          ],
+          "field": "action"
+        },
+        "message": "This tool sends email. You can allow that on the card of an email, or block the tool here."
+      },
+      "request": {
+        "method": "policies.set",
+        "params": {
+          "action": "send_message",
+          "connection_id": "gmail-work",
+          "effect": "allow"
+        }
+      }
+    }
+  },
+  "shared_sign_in": {
+    "permissions_list_after": {
+      "reply": {
+        "result": {
+          "grants": [
+            {
+              "agent_id": "agent-mail",
+              "email_scope": {
+                "account": {
+                  "account_id": "fixture-google-subject",
+                  "address": "fixture@example.test",
+                  "credential_id": "oauth:google-workspace"
+                },
+                "computer": "0123456789abcdef0123456789abcdef",
+                "connection_id": "gmail-personal",
+                "from": [
+                  "fixture@example.test"
+                ],
+                "method": "gmail",
+                "recipients": {
+                  "kind": "exact",
+                  "value": "zoe@example.com"
+                }
+              },
+              "granted_at_ms": 1767484800000,
+              "holder": {
+                "agent_id": "agent-mail",
+                "kind": "agent",
+                "label": "a Fonso (agent-mail)"
+              },
+              "id": "plxe_fixture_gmail-personal",
+              "module": "plexus",
+              "scope": "email_send",
+              "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to zoe@example.com",
+              "subject_label": "Gmail"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "permissions.list",
+        "params": {
+          "agent_id": "agent-mail"
+        }
+      }
+    },
+    "permissions_list_before": {
+      "reply": {
+        "result": {
+          "grants": [
+            {
+              "agent_id": "agent-mail",
+              "email_scope": {
+                "account": {
+                  "account_id": "fixture-google-subject",
+                  "address": "fixture@example.test",
+                  "credential_id": "oauth:google-workspace"
+                },
+                "computer": "0123456789abcdef0123456789abcdef",
+                "connection_id": "gmail-personal",
+                "from": [
+                  "fixture@example.test"
+                ],
+                "method": "gmail",
+                "recipients": {
+                  "kind": "exact",
+                  "value": "zoe@example.com"
+                }
+              },
+              "granted_at_ms": 1767484800000,
+              "holder": {
+                "agent_id": "agent-mail",
+                "kind": "agent",
+                "label": "a Fonso (agent-mail)"
+              },
+              "id": "plxe_fixture_gmail-personal",
+              "module": "plexus",
+              "scope": "email_send",
+              "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to zoe@example.com",
+              "subject_label": "Gmail"
+            },
+            {
+              "agent_id": "agent-mail",
+              "email_scope": {
+                "account": {
+                  "account_id": "fixture-google-subject",
+                  "address": "fixture@example.test",
+                  "credential_id": "oauth:google-workspace"
+                },
+                "computer": "0123456789abcdef0123456789abcdef",
+                "connection_id": "gmail-work",
+                "from": [
+                  "fixture@example.test"
+                ],
+                "method": "gmail",
+                "recipients": {
+                  "kind": "exact",
+                  "value": "zoe@example.com"
+                }
+              },
+              "granted_at_ms": 1767484800000,
+              "holder": {
+                "agent_id": "agent-mail",
+                "kind": "agent",
+                "label": "a Fonso (agent-mail)"
+              },
+              "id": "plxe_fixture_gmail-work",
+              "module": "plexus",
+              "scope": "email_send",
+              "scope_label": "a Fonso (agent-mail) may send email from fixture@example.test to zoe@example.com",
+              "subject_label": "Gmail"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "permissions.list",
+        "params": {
+          "agent_id": "agent-mail"
+        }
+      }
+    },
+    "permissions_revoke": {
+      "reply": {
+        "result": {
+          "outcome": "revoked"
+        }
+      },
+      "request": {
+        "method": "permissions.revoke",
+        "params": {
+          "id": "plxe_fixture_gmail-work"
+        }
+      }
+    }
+  }
+}

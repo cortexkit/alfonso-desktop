@@ -209,7 +209,7 @@ fn the_live_model_joins_board_details_and_approval_to_the_alfonso() {
 }
 
 fn expect_reads(data: &mut Data, shown: &HashSet<String>, agent: &str) {
-    let reads = due(data, shown);
+    let reads = due(data, shown, Instant::now());
     let [
         Read::Board {
             agent: owner,
@@ -285,7 +285,7 @@ fn a_new_chat_retires_the_runner_read_even_at_the_same_fleet_change() {
         let retained = data.details_of(SAM).unwrap();
         assert_eq!(retained.purpose.as_deref(), Some("Keep this"));
         assert!(retained.applied_head_model.is_none() && retained.pending_plan_changes.is_none());
-        assert!(due(&data, &shown).contains(&Read::Details {
+        assert!(due(&data, &shown, Instant::now()).contains(&Read::Details {
             agent: SAM.into(),
             change
         }));
@@ -306,13 +306,13 @@ fn reads_are_due_for_shown_alfonsos_once_per_fleet_change() {
     let mut shown = HashSet::from([SAM.into()]);
     expect_reads(&mut data, &shown, SAM);
     assert!(
-        due(&data, &shown).is_empty(),
+        due(&data, &shown, Instant::now()).is_empty(),
         "a redraw with the same fleet row must not schedule another read"
     );
 
     shown.insert(OTHER.into());
     expect_reads(&mut data, &shown, OTHER);
-    assert!(due(&data, &shown).is_empty());
+    assert!(due(&data, &shown, Instant::now()).is_empty());
 
     // The board and details must be refreshed when an item changes state,
     // even though neither timestamp changed.
@@ -328,7 +328,7 @@ fn reads_are_due_for_shown_alfonsos_once_per_fleet_change() {
         .unwrap()[0]
         .blocked += 1;
     expect_reads(&mut data, &shown, SAM);
-    assert!(due(&data, &shown).is_empty());
+    assert!(due(&data, &shown, Instant::now()).is_empty());
 }
 
 /// A workspace's page names its heads with their personas, which only their
@@ -340,20 +340,20 @@ fn a_head_a_page_only_names_has_its_details_read_and_no_board() {
     let mut data = pinned_fleet();
     let named = HashSet::from([SAM.into()]);
     let nothing = HashSet::new();
-    let reads = named_due(&data, &nothing, &named);
+    let reads = named_due(&data, &nothing, &named, Instant::now());
     let [Read::Details { agent, change }] = reads.as_slice() else {
         panic!("expected only Sam's details, got {reads:?}");
     };
     assert_eq!(agent, SAM);
     assert!(data.details.ask(agent, *change).is_some());
     assert!(
-        named_due(&data, &nothing, &named).is_empty(),
+        named_due(&data, &nothing, &named, Instant::now()).is_empty(),
         "asked for once"
     );
 
     let data = pinned_fleet();
-    assert!(named_due(&data, &named, &named).is_empty());
-    assert!(named_due(&data, &nothing, &nothing).is_empty());
+    assert!(named_due(&data, &named, &named, Instant::now()).is_empty());
+    assert!(named_due(&data, &nothing, &nothing, Instant::now()).is_empty());
 }
 
 /// Prefrontal keeps a board with its Alfonso, not with a session. The app
@@ -363,7 +363,7 @@ fn a_head_a_page_only_names_has_its_details_read_and_no_board() {
 fn a_board_is_asked_for_by_agent_and_kept_when_the_session_changes() {
     let mut data = pinned_fleet();
     let shown = HashSet::from([SAM.into()]);
-    let reads = due(&data, &shown);
+    let reads = due(&data, &shown, Instant::now());
     let Some(Read::Board { agent, change }) = reads.first() else {
         panic!("expected Sam's board read first, got {reads:?}");
     };
@@ -390,7 +390,7 @@ fn a_board_is_asked_for_by_agent_and_kept_when_the_session_changes() {
         .unwrap()
         .session = Some("session-after-a-move".into());
     assert!(
-        !due(&data, &shown)
+        !due(&data, &shown, Instant::now())
             .iter()
             .any(|read| matches!(read, Read::Board { .. })),
         "a new session alone asks for no board"
@@ -425,7 +425,7 @@ fn the_home_chat_is_the_fleet_rows_even_beside_a_newer_role_less_worker() {
 async fn an_alfonso_without_a_session_reads_its_board_by_agent_id() {
     let mut data = pinned_fleet();
     assert!(data.chat_of(UNRESIDENT).is_none());
-    let reads = due(&data, &HashSet::from([UNRESIDENT.into()]));
+    let reads = due(&data, &HashSet::from([UNRESIDENT.into()]), Instant::now());
     let [Read::Board { agent, change }] = reads.as_slice() else {
         panic!("a sessionless Fonso still needs a board read, got {reads:?}");
     };

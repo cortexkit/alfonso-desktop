@@ -1,8 +1,8 @@
 //! The number from 0 to 1 that says how soon a Fonso goes ahead with the
 //! default when no one answers its question, as Agent Coordination's
 //! settings serve it. Only that setting, in the shape this app knows, gets
-//! the slider with its stops beside its box; its box takes only a plain
-//! decimal, keeps the exact number typed, and never takes an emptied box as
+//! the slider with its stops beside its box; its box keeps the exact decimal
+//! typed while the person edits it and never takes an emptied box as
 //! taking the value out.
 
 use serde_json::Value;

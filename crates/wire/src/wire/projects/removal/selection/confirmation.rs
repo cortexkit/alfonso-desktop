@@ -257,7 +257,7 @@ impl Reviewed {
     /// The registry confirms the removal of the registration, not deletion
     /// of the selected data. Each service reports its own outcome separately.
     pub fn receipt(&self, result: Result<Vec<u8>, CallError>) -> Result<Receipt, removal::Failure> {
-        let bytes = result.map_err(removal::failure)?;
+        let bytes = result.map_err(removal::write_failure)?;
         let Ok(Object(Envelope {
             result: Object(answer),
         })) = serde_json::from_slice::<Object<Envelope<Removed>>>(&bytes)

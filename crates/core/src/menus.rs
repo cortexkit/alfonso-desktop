@@ -538,11 +538,7 @@ mod tests {
             ),
             (
                 vec![("move", None)],
-                vec![
-                    note("Clio is moving to another computer."),
-                    for_sleep.clone(),
-                    quiet.clone(),
-                ],
+                vec![note("Clio is moving."), for_sleep.clone(), quiet.clone()],
             ),
             (
                 vec![("future", None)],

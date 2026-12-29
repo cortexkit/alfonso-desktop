@@ -20,8 +20,11 @@ fn with_stored_reply(chat: &ChatKey, stored: &Message, key: &str) -> String {
     sent["harness"] = json!("broca");
     assert_eq!(sent, request["params"]);
     let body = mc_recording(&file);
-    assert!(transcript::exact_message(&body, "different-id").is_err());
-    let exact = transcript::exact_message(&body, &stored.message_id).unwrap();
+    assert!(
+        transcript::exact_message(&body, "different-id", sentences::Language::English).is_err()
+    );
+    let exact =
+        transcript::exact_message(&body, &stored.message_id, sentences::Language::English).unwrap();
     assert_eq!(exact.message.ordinal, Some(ordinal));
     assert!(exact.unavailable.is_none());
     let [
@@ -136,7 +139,12 @@ fn recorded_page(call: &str) -> Runtime<App> {
                 match req {
                     Recorded::Exact(Request::Exact(key, at, message), tx) if message == &id => {
                         assert_eq!((*at, key), (ordinal, &chat));
-                        let _ = tx.send(Ok(transcript::exact_message(&exact, message).unwrap()));
+                        let _ = tx.send(Ok(transcript::exact_message(
+                            &exact,
+                            message,
+                            sentences::Language::English,
+                        )
+                        .unwrap()));
                     }
                     Recorded::Page(Request::Page(read), tx) => {
                         let body = match read {

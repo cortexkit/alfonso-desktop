@@ -75,6 +75,13 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         "secrets-fleet-catching-up",
         super::fleet_scenes::catching_up,
     ),
+    ("secrets-there", |s| super::there_scenes::list(s, false)),
+    ("secrets-there-opened", |s| {
+        super::there_scenes::list(s, true)
+    }),
+    ("secrets-there-long", super::there_scenes::long),
+    ("secrets-there-narrow", super::there_scenes::narrow),
+    ("secrets-other-computer", super::there_scenes::restored),
 ];
 
 fn show(s: &mut App, preview: Preview) {
@@ -326,15 +333,20 @@ fn show_rows(s: &mut App, preview: Preview, change: impl FnOnce(&mut Vec<Value>)
         } else {
             let mut rows = rows(s.fleet_model().now, preview == Preview::Long);
             change(&mut rows);
-            // Keep one recording's Fonso unknown and attach the other to a
-            // sample creature, so the opened rows picture both cases.
-            let known = s.model.agents.first().cloned().expect("a sample Fonso");
-            let known_id = known.id;
-            s.model.agents[0].name = alfonso_core::module_names::AFT.into();
+            // The holders are Fonsos of the sample fleet, so that each has
+            // its name and its creature, as on the live page.
+            let agents = &s.model.agents;
+            let id = |name: &str| {
+                let agent = agents.iter().find(|agent| agent.name == name);
+                agent.expect("a sample Fonso").id.clone()
+            };
+            let holders = [("holder-1", id("Mae")), ("holder-2", id("Celia"))];
             for row in &mut rows {
                 for grant in row["grants"].as_array_mut().expect("grant list") {
-                    if grant["agent_id"] == "example-aft" {
-                        grant["agent_id"] = json!(known_id.clone());
+                    for (holder, agent) in &holders {
+                        if grant["agent_id"] == *holder {
+                            grant["agent_id"] = json!(agent);
+                        }
                     }
                 }
             }
@@ -416,9 +428,9 @@ fn rows(now: i64, long: bool) -> Vec<Value> {
         json!({"name":name("atlas-api"),"kind":"agent_api_key","state":"active","host":name("api.example.com"),
             "path_prefix":"/v1/maps","location":"authorization_bearer","grants":[],"flow_grants":[flow("daily-maps",1,1)]}),
         json!({"name":name("github"),"kind":"agent_api_key","state":"active","host":name("api.github.com"),
-            "location":"authorization_bearer","grants":[agent("example-mc","head",0,"agent_and_workers",2),agent("example-aft","worker",now + 2_400_000,"scope",3)],"flow_grants":[flow("nightly-ci",3,4)]}),
+            "location":"authorization_bearer","grants":[agent("holder-1","head",0,"agent_and_workers",2),agent("holder-2","worker",now + 2_400_000,"scope",3)],"flow_grants":[flow("nightly-ci",3,4)]}),
         json!({"name":name("docs-login"),"kind":"site_login","state":"active","origin":name("https://docs.example.com"),
-            "grants":[agent("example-aft","worker",now + 2_400_000,"scope",5)],"flow_grants":[]}),
+            "grants":[agent("holder-2","worker",now + 2_400_000,"scope",5)],"flow_grants":[]}),
         json!({"name":name("ops-sudo"),"kind":"local_program","state":"active","targets":[{"user":name("root")}],"grants":[],"flow_grants":[]}),
         json!({"name":name("old-deploy"),"kind":"local_program","state":"corrupt","targets":[{"user":"root"}],"grants":[],"flow_grants":[]}),
     ];

@@ -119,6 +119,34 @@ fn checking() -> (Retirement, Instant) {
 }
 
 #[test]
+fn the_retirement_says_who_reports_to_the_one_that_goes() {
+    let says = |reports: &[&str]| left_without("Cleo", reports);
+    assert_eq!(says(&[]), None);
+    assert_eq!(
+        says(&["Eve"]).as_deref(),
+        Some("Eve reports to Cleo. Its questions come to you once Cleo is retired.")
+    );
+    assert_eq!(
+        says(&["Eve", "Fay", "Gus", "Ivo"]).as_deref(),
+        Some(
+            "Eve, Fay and 2 more report to Cleo. Their questions come to you once Cleo is retired."
+        )
+    );
+    assert_eq!(
+        heads_first("Max", &["Ned"]).as_deref(),
+        Some(
+            "Ned reports to Max. Before you retire Max, change that at Place in Ned\u{2019}s details."
+        )
+    );
+    assert_eq!(
+        heads_first("Max", &["Ned", "Pia"]).as_deref(),
+        Some(
+            "Ned and Pia report to Max. Before you retire Max, change that at Place in their details."
+        )
+    );
+}
+
+#[test]
 fn only_a_preview_that_agrees_with_itself_lets_a_hold_start() {
     let unread = Retirement::default();
     assert!(unread.preview().is_none());
@@ -339,6 +367,7 @@ fn the_protection_is_the_holders_word_about_this_alfonso_alone() {
     use crate::wire::archive::Targets;
     let targets = |agent: &str| Targets {
         agent_id: agent.into(),
+        open_archive: None,
         targets: Vec::new(),
         protection: TargetProtection::AccountKeys,
     };
@@ -479,4 +508,39 @@ fn until_a_lost_answer_resolves_its_key_goes_only_to_the_pairing_it_was_sent_for
     let (_, here) = retire.request(AGENT, true, key(8)).unwrap();
     retire.start(here);
     assert!(retire.origin().is_none());
+}
+
+#[test]
+fn retirement_limits_individual_reminder_lines_and_says_what_is_removed() {
+    let clock = NameClock {
+        now: 0,
+        zone: crate::clock::Zone::Utc,
+    };
+    let lines = automation_lines(
+        Some(RetirementFlows {
+            reminders: vec![3_600_000, 7_200_000, 10_800_000, 14_400_000, 18_000_000],
+            automations: 2,
+        }),
+        clock,
+    );
+    let words: Vec<_> = lines.iter().map(|line| line.words.as_str()).collect();
+    assert_eq!(
+        words,
+        [
+            "A reminder for 1 Jan at 01:00",
+            "A reminder for 1 Jan at 02:00",
+            "A reminder for 1 Jan at 03:00",
+            "2 more reminders",
+            "2 automations"
+        ]
+    );
+    assert!(lines.iter().all(|line| line.outcome == Some("removed")));
+    assert!(automation_lines(Some(RetirementFlows::default()), clock).is_empty());
+    assert_eq!(
+        automation_lines(None, clock),
+        [OpenLine {
+            words: "Its reminders and automations are removed, too.".into(),
+            outcome: None,
+        }]
+    );
 }

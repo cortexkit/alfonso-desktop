@@ -44,6 +44,8 @@ use crate::wire::{
 
 /// The longest wait before a watch opens again or a failed read goes again.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+// Stop asking after three answers we can't read, so a failed read can't hold Add indefinitely.
+const UNREADABLE_ATTEMPTS: u8 = 3;
 
 /// The lengths, in bytes, a request key may have.
 const KEY_BYTES: RangeInclusive<usize> = 1..=512;
@@ -222,6 +224,8 @@ struct Job {
     wait: Duration,
     not_before: Option<Instant>,
     progress_failed: bool,
+    unreadable: u8,
+    rechecking_unreadable: bool,
     cancel: Cancel,
     readback: Readback,
 }
@@ -238,15 +242,19 @@ impl Job {
             wait: Duration::ZERO,
             not_before: None,
             progress_failed: false,
+            unreadable: 0,
+            rechecking_unreadable: false,
             cancel: Cancel::None,
             readback: Readback::NotYet,
         }
     }
 
     fn ended(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|status| status.state.ended())
+        self.unreadable == UNREADABLE_ATTEMPTS
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|status| status.state.ended())
     }
 
     fn owe(&mut self) {
@@ -265,7 +273,8 @@ impl Job {
     /// can be cancelled, no cancel is waiting or unconfirmed, and no fresh
     /// status is awaited.
     fn can_cancel(&self) -> bool {
-        self.fresh_after.is_none()
+        !self.ended()
+            && self.fresh_after.is_none()
             && matches!(
                 self.cancel,
                 Cancel::None | Cancel::Unconfirmed { confirmed: true }
@@ -285,6 +294,7 @@ impl Job {
         if self.ended() || status.job_id != self.id {
             return;
         }
+        self.unreadable = 0;
         let state = &status.state;
         if fresh || state.ended() {
             self.fresh_after = None;
@@ -403,6 +413,7 @@ pub struct JobView<'a> {
     pub status: Option<&'a JobStatus>,
     /// The last status read failed: "Couldn't update progress.".
     pub progress_failed: bool,
+    pub unreadable: bool,
     pub cancel: Cancel,
     /// Whether Cancel clone may be held now: the last status says the job
     /// can be cancelled, no cancel is waiting or unconfirmed, and after a
@@ -519,6 +530,7 @@ impl Owner {
                 id: &job.id,
                 status: job.status.as_ref(),
                 progress_failed: job.progress_failed,
+                unreadable: job.unreadable == UNREADABLE_ATTEMPTS,
                 cancel: job.cancel,
                 can_cancel: job.can_cancel(),
                 project: match &job.readback {
@@ -848,6 +860,7 @@ impl Owner {
         if held.ended() {
             return;
         }
+        let rechecking = std::mem::take(&mut held.rechecking_unreadable);
         match answer {
             Answer::Reply(status) => {
                 held.progress_failed = false;
@@ -857,7 +870,20 @@ impl Owner {
                 held.take(status, fresh);
                 self.pause_clones(job, now);
             }
-            Answer::Refused(_) | Answer::Unreadable | Answer::Lost(_) => {
+            failure => {
+                if rechecking || matches!(failure, Answer::Unreadable) {
+                    held.unreadable = if rechecking {
+                        UNREADABLE_ATTEMPTS
+                    } else {
+                        held.unreadable + 1
+                    };
+                    if held.ended() {
+                        held.owed = false;
+                        held.not_before = None;
+                        held.cancel = Cancel::None;
+                        return;
+                    }
+                }
                 held.progress_failed = true;
                 held.wait = (held.wait * 2).clamp(REOPEN_AFTER, LONGEST_WAIT);
                 held.not_before = Some(now + held.wait);
@@ -930,7 +956,13 @@ impl Owner {
         let Some(held) = self.job_of(job) else {
             return false;
         };
-        if matches!(held.cancel, Cancel::Unconfirmed { .. }) {
+        if held.unreadable == UNREADABLE_ATTEMPTS {
+            held.unreadable = 0;
+            held.rechecking_unreadable = true;
+            held.wait = Duration::ZERO;
+            held.await_fresh();
+            true
+        } else if matches!(held.cancel, Cancel::Unconfirmed { .. }) {
             held.owe();
             true
         } else if held.readback == Readback::Failed {

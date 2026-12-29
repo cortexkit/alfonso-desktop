@@ -145,7 +145,7 @@ pub fn review(card: &Card, facts: &Facts<'_>, now_ms: i64) -> Result<Review, Ref
         .filter(|duration| statement.durations.contains(duration))
         .filter(|duration| match duration {
             Duration::Once => true,
-            Duration::Session => !local_program,
+            Duration::Hour | Duration::Session => !local_program,
             _ => false,
         })
         .ok_or(Refusal::Duration)?;
@@ -250,7 +250,10 @@ impl Review {
         if !self.open_at(now_ms) {
             return Err(Refusal::Deadline);
         }
-        if !matches!(self.duration, Duration::Once | Duration::Session) {
+        if !matches!(
+            self.duration,
+            Duration::Once | Duration::Hour | Duration::Session
+        ) {
             return Err(Refusal::Duration);
         }
         let grant_expires_at_ms =

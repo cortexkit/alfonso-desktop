@@ -161,6 +161,75 @@ pub(crate) fn persona(s: &mut App) {
     persona_with(s, |_| {});
 }
 
+pub(crate) fn update_tab(s: &mut App, details: bool) {
+    update_notes(s, details, false);
+}
+
+pub(crate) fn update_notes(s: &mut App, details: bool, notes: bool) {
+    const ID: &str = "@cortexkit/persona-swe-head";
+    let mut review: Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/persona-update-more-access-1225/review.json"
+    ))
+    .unwrap();
+    let r = &mut review["result"];
+    r["subject"]["version"] = json!("1.2.6");
+    r["change"]["update"]["version"] = json!("1.2.6");
+    for package in r["packages"].as_array_mut().unwrap() {
+        if package["name"] == ID {
+            package["version"] = json!("1.2.6");
+            package["from_version"] = json!("1.2.5");
+            if notes {
+                package["changelog"] = json!({"source":"publisher","entries":[{"version":"1.2.6","changes":[
+                    "Your project stays on the branch you were using when a Fonso starts work.",
+                    "If the Fonso works on another branch, it names that branch in its reply."
+                ]}],"earlier_missing":false});
+            }
+        } else {
+            package["status"] = json!("present");
+            package.as_object_mut().unwrap().remove("from_version");
+        }
+    }
+    for fact in r["sections"][0]["facts"].as_array_mut().unwrap() {
+        fact["status"] = json!("present");
+        fact["flow"].as_object_mut().unwrap().remove("update");
+    }
+    r["sections"][1]["packages"] = json!([{"package":ID,"version":"1.2.6"}]);
+    r["sections"][1]["text"] = json!("Software Head 1.2.6");
+    r["update"] = json!({"package":ID,"rows":[{"package":ID,"from":{"archive_sha256":"88".repeat(32),"version":"1.2.5"},"to":{"archive_sha256":"99".repeat(32),"version":"1.2.6"}}],"truncated":false,"used_by":[],"used_by_total":0});
+    if notes {
+        let users:Vec<_>=s.model.agents.iter().take(4).map(|a|json!({"detach":"auto", "owner":"prefrontal", "package":ID,"user":{"id":a.id,"kind":"agent"}})).collect();
+        r["update"]["used_by"] = json!(users);
+        r["update"]["used_by_total"] = json!(4);
+    }
+    open_change(
+        s,
+        None,
+        (Operation::Update, ID.into(), "1.2.6".into()),
+        serde_json::to_vec(&review).unwrap(),
+        Then::Read,
+    );
+    list(
+        s,
+        "persona",
+        [("@cortexkit/persona-base", "Fonso base")].into_iter(),
+    );
+    list(
+        s,
+        "skill",
+        [
+            ("@cortexkit/skill-athena-consults", "Athena consults"),
+            ("@cortexkit/skill-spec-campaigns", "Spec campaigns"),
+            (TITLED_SKILL, SKILL_TITLE),
+        ]
+        .into_iter(),
+    );
+    if details
+        && let Some(super::Dialog::CatalogReview(opened)) = s.windows.scene_mut().dialog.as_mut()
+    {
+        opened.details_tab = Some(opened.dialog.reviewed().unwrap().review().review_id.clone());
+    }
+}
+
 /// The same, with its review changed by `edit` first.
 pub(crate) fn persona_with(s: &mut App, edit: impl FnOnce(&mut Value)) {
     let mut review: Value =
@@ -208,7 +277,7 @@ pub(crate) fn persona_with(s: &mut App, edit: impl FnOnce(&mut Value)) {
     });
     result["packages"] = json!(packages);
     result["sections"] = json!([
-        {"label": "Flows (Automations)", "module_id": "basal", "facts": facts},
+        {"label": "Automations", "module_id": "basal", "facts": facts},
         {
             "label": "Personas, Skills (Agent Coordination)", "module_id": "prefrontal",
             "packages": covered,

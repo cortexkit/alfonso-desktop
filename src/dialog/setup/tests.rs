@@ -100,7 +100,7 @@ fn setup_sheet_scenes_show_their_words() {
             "setup-plan",
             &[
                 "Install CortexKit?",
-                "CortexKit 0.17.10, 4 parts. About 38 MB to download.",
+                "CortexKit 0.17.10, 4 parts. About 545 MB to download.",
                 "4 PARTS",
                 "Would install",
                 "Credential Vault",
@@ -114,7 +114,7 @@ fn setup_sheet_scenes_show_their_words() {
             "setup-progress",
             &[
                 "Setting up CortexKit",
-                "Downloading, 0 B of 13 MB",
+                "Downloading, 0 B of 182 MB",
                 "0 of 4 parts done.",
                 "Waiting to install",
             ],
@@ -135,12 +135,7 @@ fn setup_sheet_scenes_show_their_words() {
         ),
         (
             "setup-choose",
-            &[
-                "Choose modules",
-                "needed by Service Connections (plexus)",
-                "100 B",
-                "—",
-            ],
+            &["Choose modules", "Needed by Service Connections", "100 B"],
         ),
         ("setup-stopping", &["Stopping setup"]),
         ("setup-long", &["Setting up CortexKit"]),
@@ -179,7 +174,7 @@ fn setup_sheet_scenes_show_their_words() {
             "setup-protection-off",
             &[
                 "CortexKit is set up",
-                "Verify it's you · This Linux has no polkit",
+                "Verify it's you · CortexKit can't ask whether it's you on this computer",
                 "Settings protection is off. Nobody can be asked on this computer yet.",
             ],
         ),
@@ -201,10 +196,7 @@ fn setup_sheet_scenes_show_their_words() {
         ),
         (
             "setup-too-old",
-            &[
-                "too old to set up from Alfonso",
-                "Run ck setup in a terminal.",
-            ],
+            &["too old to set up from Alfonso", "ck setup"],
         ),
         (
             "setup-no-ck",
@@ -240,13 +232,6 @@ fn setup_sheet_scenes_show_their_words() {
         ),
         ("setup-bad-command", &["Nothing changed"]),
         ("setup-declined", &["Nothing changed"]),
-        (
-            "setup-dry-run",
-            &[
-                "CortexKit is set up",
-                "Recovery key · Not set up yet. In Alfonso, open Sign-ins & keys",
-            ],
-        ),
         ("setup-leave-question", &["Nothing changed"]),
         (
             "setup-plan-changed",
@@ -263,7 +248,7 @@ fn setup_sheet_scenes_show_their_words() {
             "setup-search-unavailable",
             &["CortexKit is set up", "Join your other computers"],
         ),
-        ("setup-stopped", &["Setup stopped"]),
+        ("setup-stopped", &["Setup stopped", "Not installed"]),
         ("setup-stopped-recovery", &["Setup stopped"]),
     ];
     assert_eq!(expected.len(), scenes::SHEET.len());
@@ -444,8 +429,8 @@ fn setup_add_or_remove_starts_choose_and_applies_a_mixed_plan() {
             ][..]
         )
     );
-    assert!(shows(&rt, "Agent Foundational Toolkit (aft)"));
-    assert!(shows(&rt, "Context and Memory Manager (magic-context)"));
+    assert!(shows(&rt, "Agent Foundational Toolkit"));
+    assert!(shows(&rt, "Context and Memory Manager"));
     // Setup starts the cursor on AFT; Down moves it to the next part.
     press(&mut rt, Key::Down);
     assert_eq!(
@@ -536,7 +521,7 @@ fn setup_refused_checklist_shows_the_reason_and_accepts_a_new_answer() {
     advance(&mut rt, REFUSED, 2, 4, None);
     wait_for(&mut rt, "Choose modules");
     wait_for(&mut rt, REASON);
-    assert!(!shows(&rt, "needed by Service Connections (plexus)"));
+    assert!(!shows(&rt, "Needed by Service Connections"));
     assert!(
         inputs(&mut rt).is_empty(),
         "the new question needs a fresh press"
@@ -748,6 +733,34 @@ fn recovery_words_typed_with_tab_after_each_are_sent() {
     );
 }
 
+/// A word that isn't in the list is marked once the keyboard has left it,
+/// and no longer once it is put right. The mark says no word aloud.
+#[test]
+fn a_mistyped_recovery_word_is_marked_once_it_is_typed() {
+    let marked = |rt: &Runtime<App>, at: usize| {
+        let label = format!("Word {}", at + 1);
+        let nodes = rt.accessibility_tree().nodes;
+        nodes
+            .into_iter()
+            .any(|(_, node)| node.label() == Some(label.as_str()) && node.invalid().is_some())
+    };
+    let mut rt = open("setup-words");
+    admit(&mut rt);
+    press(&mut rt, Key::Text("abandom".into()));
+    assert!(!marked(&rt, 0), "it may still be unfinished");
+    press(&mut rt, Key::Tab);
+    assert!(marked(&rt, 0));
+    press(&mut rt, Key::Text("ability".into()));
+    press(&mut rt, Key::Tab);
+    assert!(!marked(&rt, 1));
+    rt.update(|s, tx| {
+        let which = s.windows.id_of(tx.window_key());
+        word_field(s, which, 0).text = "abandon".into();
+    });
+    settle(&mut rt, 2);
+    assert!(!marked(&rt, 0));
+}
+
 /// With a word missing, Tab goes its ordinary way, and Return on Skip skips.
 #[test]
 fn tab_after_an_incomplete_set_of_words_reaches_skip() {
@@ -758,6 +771,74 @@ fn tab_after_an_incomplete_set_of_words_reaches_skip() {
     press(&mut rt, Key::Text("last".into()));
     press(&mut rt, Key::Tab);
     assert_eq!(keyboard_at(&rt).as_deref(), Some("setup-skip"));
+}
+
+/// The words typed go only once the person says so: Escape and the button
+/// ask, a held key answers nothing, and Escape on the question keeps them.
+#[test]
+fn typed_recovery_words_are_skipped_only_after_a_question() {
+    use crate::dialog::discard::{DISCARD, KEEP};
+
+    let question = alfonso_core::panes::discard::SKIP_WORDS.0;
+    let mut rt = open("setup-words");
+    admit(&mut rt);
+    rt.update(|_, tx| tx.focus(field_key(WORDS, 0), false));
+    settle(&mut rt, 2);
+    press(&mut rt, Key::Text("harbour".into()));
+    let field = keyboard_at(&rt);
+    let typed = |rt: &Runtime<App>| {
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .words
+            .typed()
+    };
+
+    press(&mut rt, Key::Escape);
+    assert!(shows(&rt, question) && sheet_open(&rt));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(KEEP));
+    let held = |rt: &mut Runtime<App>, key: Key| {
+        let mods = Mods::default();
+        for _ in 0..3 {
+            let key = key.clone();
+            rt.repeat_key(KeyEvent { key, mods });
+            settle(rt, 1);
+        }
+    };
+    held(&mut rt, Key::Escape);
+    assert!(shows(&rt, question), "a held Escape answered");
+    press(&mut rt, Key::Escape);
+    assert!(!shows(&rt, question));
+    assert_eq!((keyboard_at(&rt), typed(&rt)), (field, 1));
+
+    rt.update(|_, tx| tx.focus("setup-skip", true));
+    settle(&mut rt, 2);
+    press(&mut rt, Key::Enter);
+    held(&mut rt, Key::Enter);
+    assert!(shows(&rt, question), "a held Return answered");
+    press(&mut rt, Key::Enter);
+    assert!(!shows(&rt, question));
+    assert_eq!(typed(&rt), 1);
+    assert!(inputs(&mut rt).is_empty());
+
+    tap(&mut rt, "setup-skip");
+    admit(&mut rt);
+    tap(&mut rt, DISCARD);
+    assert_eq!(
+        inputs(&mut rt),
+        [json!({"type": "secret", "id": 2, "words": null})]
+    );
+    assert_eq!(typed(&rt), 0);
+}
+
+#[test]
+fn with_no_word_typed_one_escape_skips() {
+    let mut rt = open("setup-words");
+    admit(&mut rt);
+    press(&mut rt, Key::Escape);
+    assert_eq!(
+        inputs(&mut rt),
+        [json!({"type": "secret", "id": 2, "words": null})]
+    );
 }
 
 #[test]
@@ -889,4 +970,37 @@ fn not_running_notice_scenes_show_the_drawn_words() {
     assert!(shows(&rt, "Open the doctor") && !shows(&rt, "stopped again"));
     let rt = with(scenes::not_set_up);
     assert!(!shows(&rt, "Start CortexKit"));
+}
+
+#[test]
+fn setup_macos_too_old_shows_the_sentence_and_offers_no_try_again() {
+    const MACOS_TOO_OLD: &str =
+        include_str!("../../../fixtures/ck-setup-stream-v1/macos-too-old.jsonl");
+    const SENTENCE: &str = "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then run setup again.";
+    for entry in [Entry::RunAgain, Entry::OperatorPrompt] {
+        let mut rt = window_of(SIZE);
+        rt.update(|s, _| {
+            super::begin(
+                s,
+                s.windows.first_id(),
+                entry,
+                Some(Recording::Stream {
+                    stdout: MACOS_TOO_OLD,
+                    lines: usize::MAX,
+                    exit: Some(2),
+                }),
+            );
+        });
+        settle(&mut rt, 6);
+        assert!(sheet_open(&rt), "{entry:?} opened no sheet");
+        assert!(shows(&rt, SENTENCE), "{entry:?} doesn't show ck's sentence");
+        assert!(
+            rect_of(&rt, "setup-try-again").is_none(),
+            "{entry:?} offered Try again"
+        );
+        assert!(
+            rect_of(&rt, "setup-close").is_some(),
+            "{entry:?} has no Close"
+        );
+    }
 }

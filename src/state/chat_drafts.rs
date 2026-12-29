@@ -12,13 +12,14 @@ use std::ops::{Deref, DerefMut};
 
 use alfonso_core::drafts::Draft;
 use alfonso_core::model::Model;
-use rune::TextEdit;
+use alfonso_core::panes::chat_files::after_words;
+use rune::{TextEdit, Tx};
 
 use super::App;
 use super::window::boxes::{self, ChatBox};
 use super::window::{Which, WindowId, Windows};
 use crate::chat::pane::Composer;
-use crate::shown::{Change, ShownBy};
+use crate::shown::{Change, Shown, ShownBy};
 
 /// One window's last message-box field for an Alfonso, changed in place.
 /// What it changes reaches the shared draft, and so every other window,
@@ -73,13 +74,17 @@ pub(super) fn follow_in(
 impl App {
     /// A draft can precede both the session and its runner. Do not turn it
     /// into a queued send when neither has been able to accept a message.
-    /// Established chats keep their existing outbox and move handling.
+    /// Even a nonempty chat may belong to the previous computer until the
+    /// move finishes. Check again at the actual press, not only when drawing.
     pub(super) fn first_message_waits(
         &self,
         agent: &str,
         key: Option<&alfonso_core::wire::transcript::Key>,
     ) -> bool {
         use alfonso_core::wire::transcript::Readable;
+        if self.data.arriving(agent).is_some() {
+            return true;
+        }
         let Some(key) = key else {
             return !self.held_chat(agent).is_some_and(|chat| chat.has_items());
         };
@@ -175,6 +180,28 @@ impl App {
     pub(crate) fn save_chat_draft(&mut self, agent: &str) {
         if let Some(chat) = ShownBy::peek(&self.chat_composers).get(agent) {
             self.drafts.set(agent, chat.draft.draft().clone());
+            let kept = chat.files.kept();
+            Shown::quiet(&mut self.drafts).set_files(agent, kept);
+        }
+    }
+
+    /// Makes the drafts file hold the files in every message box as they stand
+    /// now. They join and leave a box in many places, so each frame compares
+    /// them rather than every place telling.
+    pub(crate) fn keep_chat_files(&mut self) {
+        crate::source::quick_sessions::chats::keep_drafts(self);
+        let drafts = Shown::peek(&self.drafts);
+        let changed: Vec<_> = (ShownBy::peek(&self.chat_composers).iter())
+            .filter(|(agent, chat)| {
+                let files = &chat.files;
+                let none = files.staged.is_empty() && files.lost.is_empty();
+                !(none && drafts.files(agent).is_empty())
+            })
+            .map(|(agent, chat)| (agent.clone(), chat.files.kept()))
+            .filter(|(agent, kept)| drafts.files(agent) != kept.as_slice())
+            .collect();
+        for (agent, kept) in changed {
+            Shown::quiet(&mut self.drafts).set_files(&agent, kept);
         }
     }
 
@@ -212,6 +239,28 @@ impl App {
         ShownBy::apply_key(&mut self.chat_composers, agent, |_| true);
         self.follow_chat_draft(agent);
         true
+    }
+
+    /// Writes `words` into `agent`'s message box, below what the person has
+    /// there, with the caret of the window `tx` runs in after them. Words that
+    /// stand there last already aren't written again, so a second press adds
+    /// nothing. This only writes a draft: nothing is sent, and no gate is
+    /// passed.
+    pub(crate) fn write_in_chat(&mut self, agent: &str, words: &str, tx: &Tx) {
+        // The box may never have been drawn.
+        self.keep_composer(agent);
+        let Some(chat) = ShownBy::peek(&self.chat_composers).get(agent) else {
+            return;
+        };
+        let mut draft = chat.draft.draft().clone();
+        if !draft.text.trim_end().ends_with(words) {
+            draft.text = after_words(&draft.text, words);
+            self.set_chat_draft(agent, draft);
+            self.save_chat_draft(agent);
+        }
+        let field = self.chat_draft_field(tx.window_key(), agent, None);
+        let end = field.text.len();
+        field.set_selection(end, end);
     }
 
     /// Catches every window's editors over `agent`'s message up with the

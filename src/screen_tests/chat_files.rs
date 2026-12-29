@@ -1,6 +1,5 @@
 use super::*;
 use alfonso_core::attachments;
-use alfonso_core::model::Place;
 use alfonso_core::wire::outbox::{Delivery, SendState, Upload};
 use alfonso_core::wire::upload::Started;
 use rune::{ClipboardContent, ClipboardImage};
@@ -8,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod length;
 mod local_pictures;
 
 #[test]
@@ -667,10 +667,7 @@ fn file_over(rt: &Runtime<App>, agent: &str) -> Option<u64> {
 }
 
 #[test]
-fn a_drop_stages_allowed_files_and_an_unaccepted_file_becomes_a_path_only_here() {
-    // The notice of a Fonso that lives elsewhere takes the message box away
-    // where its chat can't be read from here, as in this test.
-    alfonso_core::panes::moved_away::off_in_this_test();
+fn a_drop_stages_allowed_files_and_an_unaccepted_file_becomes_a_path_here() {
     let (mut rt, agent) = chat();
     focus(&mut rt, &agent);
     let field = at(&rt, "prompt-words");
@@ -693,36 +690,6 @@ fn a_drop_stages_allowed_files_and_an_unaccepted_file_becomes_a_path_only_here()
             .contains("STRUCTURE.md")
     });
     assert_eq!(names(&rt.state, &agent).len(), 1);
-    let moved = agent.clone();
-    rt.update(move |s, _| {
-        s.chat_draft(crate::state::FIRST, &moved).clear();
-        s.data.places.by_agent.insert(
-            moved.clone(),
-            Place {
-                agent_id: moved,
-                status: "held_elsewhere".into(),
-                holder_name: Some("Studio".into()),
-                holder_box: None,
-                archive_id: None,
-                archived_on: None,
-                archived_on_name: None,
-                stale: false,
-                moving: None,
-            },
-        );
-    });
-    rt.drop_files(vec![document], point);
-    after_read(&mut rt, |s| {
-        s.composer(&agent).unwrap().files.note.is_some()
-    });
-    assert!(
-        top_of(
-            &rt,
-            "This Fonso takes only images and runs on Studio, so STRUCTURE.md was left out."
-        )
-        .is_some()
-    );
-    assert!(rt.state.composer(&agent).unwrap().draft.text.is_empty());
 }
 
 #[test]
@@ -1237,6 +1204,8 @@ fn a_draft_keeps_its_photo_across_alfonsos_and_removal_releases_it() {
     settle(&mut rt, 2);
     let remove = labelled(&rt, "Remove Pasted image.png").unwrap();
     click(&mut rt, remove);
+    // The draft lets the file go after the poll looked for unused pictures.
+    settle(&mut rt, 2);
     assert!(bytes.upgrade().is_none());
     assert!(rt.state.chat_files.picture(image).is_none());
 }
@@ -1303,7 +1272,7 @@ fn wrapping_the_tray_grows_the_box_and_the_chat_keeps_its_place() {
     settle(&mut rt, 4);
     assert!((at(&rt, &pane_key(2))[2] - 420.).abs() < 1.);
     let before = at(&rt, "prompt-2");
-    let list = at(&rt, "chat-2");
+    let list = at(&rt, &chat_area(&rt.state, 2));
     let first = at(&rt, "staged-0");
     assert!((at(&rt, "staged-3")[1] - first[1]).abs() < 1.);
     let last_message = "Please try it on a phone as well.";
@@ -1318,7 +1287,7 @@ fn wrapping_the_tray_grows_the_box_and_the_chat_keeps_its_place() {
     });
     settle(&mut rt, 4);
     let after = at(&rt, "prompt-2");
-    let shorter = at(&rt, "chat-2");
+    let shorter = at(&rt, &chat_area(&rt.state, 2));
     let second_row = at(&rt, "staged-7");
     let field = at(&rt, "prompt-words");
     assert!(second_row[1] > at(&rt, "staged-0")[1]);

@@ -157,6 +157,7 @@ pub struct ScopedListRequest {
     pub(super) query: Query,
     pub(super) limit: u32,
     pub(super) computers: Computers,
+    pub(super) shared_credit_history: bool,
     pub(super) after: Option<ScopedCursor<ListCursor>>,
 }
 
@@ -319,6 +320,7 @@ impl ScopedListRequest {
             query,
             limit,
             computers,
+            shared_credit_history: false,
             after: None,
         }
     }
@@ -332,7 +334,13 @@ impl ScopedListRequest {
             return Err(RequestError::CursorMismatch);
         }
         let params = list_params(&self.query, self.limit, after.map(|after| &after.cursor))?;
-        Ok(scoped_params(params, self.computers))
+        let mut params = scoped_params(params, self.computers);
+        crate::wire::analytics::credit_history::request(
+            self.computers,
+            self.shared_credit_history,
+            &mut params,
+        );
+        Ok(params)
     }
 }
 

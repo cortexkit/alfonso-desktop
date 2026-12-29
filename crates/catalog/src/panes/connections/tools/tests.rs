@@ -27,6 +27,50 @@ pub(super) fn tool(name: &str, status: Status, reason: Option<HeldReason>) -> To
     }
 }
 
+/// The recorded change of a service that replaced its whole list, and the ways
+/// its counts and its day can differ.
+#[test]
+fn a_changed_tool_list_is_said_with_its_day_and_the_counts_there_are() {
+    let body = include_bytes!(
+        "../../../../../../fixtures/connections-app-v1.17/overview-tools-changed.json"
+    );
+    let overview = crate::wire::connections::decode_overview(body).unwrap();
+    let recorded = overview.connections[0].tools.unwrap().last_change.unwrap();
+    let day = 86_400_000;
+    let later = recorded.at_ms + 5 * day;
+    let said = |change: &ToolListChange, now| list_changed("Linear", change, now, Zone::Utc);
+    assert_eq!(
+        said(&recorded, later).as_deref(),
+        Some("Linear changed its tools on 21 December: 135 new, 81 gone.")
+    );
+    assert_eq!(
+        said(&recorded, recorded.at_ms + 30 * day).as_deref(),
+        Some("Linear changed its tools on 21 December 2026: 135 new, 81 gone.")
+    );
+    let counts = |added, changed, removed| ToolListChange {
+        added,
+        changed,
+        removed,
+        ..recorded
+    };
+    for (change, words) in [
+        (counts(1, 2, 3), "1 new, 2 changed, 3 gone"),
+        (counts(0, 1_204, 0), "1,204 changed"),
+        (counts(0, 0, 1), "1 gone"),
+    ] {
+        assert_eq!(
+            said(&change, later),
+            Some(format!("Linear changed its tools on 21 December: {words}."))
+        );
+    }
+    assert_eq!(said(&counts(0, 0, 0), later), None);
+    let never = ToolListChange {
+        at_ms: i64::MAX,
+        ..recorded
+    };
+    assert_eq!(said(&never, later), None);
+}
+
 const NO_OFFER: Offer = Offer {
     review: false,
     turn_off: false,
@@ -112,7 +156,7 @@ fn every_row_of_the_actions_table_reads_and_offers_as_specified() {
             Status::Off,
             Some(NewTool),
             OFF,
-            &[HELD_UNDERNEATH],
+            &[],
             offers(false, false, true, true),
         ),
         (
@@ -385,6 +429,7 @@ fn unknown_values_from_the_wire_never_show_as_written() {
             source: SOURCE_UNAVAILABLE,
             tags: Vec::new(),
             notes: vec![SOME_DETAILS_UNAVAILABLE],
+            detail_note: None,
             offer: NO_OFFER,
         }
     );

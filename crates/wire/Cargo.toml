@@ -6,9 +6,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
-alfonso-chat = { path = "../chat" }
+model-change.workspace = true
+alfonso-chat.workspace = true
 alfonso-pdf-wire = { path = "../pdf-wire" }
 base64.workspace = true
+cause-words.workspace = true
+chat-outbox.workspace = true
+sentences.workspace = true
 chrono.workspace = true
 cingulate-grant.workspace = true
 cortexkit-fleet-records.workspace = true
@@ -29,6 +33,7 @@ image.workspace = true
 # the build.
 percent-encoding = "2"
 icu_properties.workspace = true
+semver = "1"
 serde.workspace = true
 url.workspace = true
 # preserve_order: a tool's parameters show in the order its schema lists
@@ -48,7 +53,7 @@ tokio.workspace = true
 # A note's anchor never starts or ends inside a grapheme cluster, and its
 # context is counted in clusters. Already in the app's build.
 unicode-segmentation = "1"
-cortexkit-occipital-registry = "=0.1.11"
+cortexkit-occipital-registry.workspace = true
 
 # Photos the image crate can't decode (HEIC, HEIF, AVIF) are read by the
 # system's own reader: ImageIO on macOS, the Windows Imaging Component on
@@ -69,7 +74,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 subc-os = "0.1.27"
-windows = { version = "0.61", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
+windows = { version = "0.61", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
@@ -91,7 +96,7 @@ page-samples = []
 permissions-preview = []
 
 [dev-dependencies]
-alfonso-chat = { path = "../chat", features = ["test-support"] }
+alfonso-chat = { workspace = true, features = ["test-support"] }
 p256 = { workspace = true, features = ["ecdsa"] }
 rand_chacha = "0.3"
 tokio = { workspace = true, features = ["test-util"] }

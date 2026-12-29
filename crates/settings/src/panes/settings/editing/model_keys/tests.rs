@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::panes::settings::editing::complete_add::Add;
 use crate::panes::settings::editing::{AddRefusal, DraftForms};
 use crate::panes::settings::models::Offer;
 use crate::panes::settings::state::SettingsState;
@@ -92,6 +93,7 @@ fn offer(provider: &str, model: &str) -> Offer {
         provider: provider.into(),
         model: model.into(),
         billing: Billing::Unknown,
+        title: None,
     }
 }
 
@@ -858,5 +860,227 @@ fn a_model_value_follows_its_setting_or_its_lists_item_rule() {
             set("/ladder", json!(["openai/c", "openai/b", "openai/a"])),
             set("/main", json!("p/p/m"))
         ])
+    );
+}
+
+/// AI Model Routing's schema as Subconscious served it, whose model
+/// overrides have no mark.
+fn overrides() -> Schema {
+    let raw = serde_json::from_slice(fixture_bytes!("route-settings-schema-v1.2/served.json"));
+    schema_of("striatum", raw.unwrap())
+}
+
+fn entry(map: &str) -> ModelTarget<'_> {
+    ModelTarget::Entry(map)
+}
+
+/// A map keyed by models with an object under each takes a model as the key
+/// and then the entry through the sheet's own Add, which writes exactly that
+/// key. A key with a thinking level, or one in any other form, stays as it
+/// is and says nothing against the model without one.
+#[test]
+fn a_model_becomes_the_key_of_an_object_entry_and_other_keys_are_left_alone() {
+    let saved = json!({"models": {
+        "anthropic/claude-sonnet-5-5/high": {"elo": 900},
+        "openrouter/org/family/model:free": {"pin_only": true},
+    }});
+    let schema = overrides();
+    let (mut state, key) = settings(schema, Level::User, json!([user(saved.clone())]), saved);
+    let schema = state.schemas["striatum"].as_ref().unwrap().clone();
+    assert!(takes_entries(&schema, &key, "/models"));
+    let mut form = state.draft_forms(&key).unwrap();
+    assert!(form.model_columns("/models").is_none(), "no single value");
+    for (id, refused) in [
+        ("anthropic/claude-sonnet-5-5", None),
+        (
+            "anthropic/claude-sonnet-5-5/high",
+            Some(Restriction::AlreadySet),
+        ),
+        (
+            "openrouter/org/family/model:free",
+            Some(Restriction::AlreadySet),
+        ),
+        ("openrouter/org/family/model", None),
+        ("no-provider", Some(Restriction::NotAllowed)),
+    ] {
+        assert_eq!(
+            form.model_restriction(entry("/models"), id),
+            refused,
+            "{id}"
+        );
+    }
+    let added = form.complete_add(Add::Key {
+        map: "/models",
+        name: "openrouter/org/family/model",
+        value: Some(json!({"elo": 1200})),
+    });
+    let path = "/models/openrouter~1org~1family~1model";
+    assert_eq!(added, Ok(path.into()));
+    assert_eq!(edits(&form), json!([set(path, json!({"elo": 1200}))]));
+    assert_eq!(
+        form.model_restriction(entry("/models"), "openrouter/org/family/model"),
+        Some(Restriction::AlreadySet),
+        "the draft's own key counts"
+    );
+    let variant = form.preview("/models/anthropic~1claude-sonnet-5-5~1high");
+    assert_eq!(variant, Some(json!({"elo": 900})));
+    assert!(form.stage(
+        "/models/anthropic~1claude-sonnet-5-5~1high/elo",
+        EditAction::Set(json!(950))
+    ));
+    assert!(form.stage(
+        "/models/openrouter~1org~1family~1model:free",
+        EditAction::Remove
+    ));
+}
+
+/// "Already set" asks only what the level being edited holds, as in every
+/// map keyed by models: a model the level above has settings for can be
+/// given its own here, and the sheet's Add agrees with the choice.
+#[test]
+fn a_model_set_above_can_be_given_an_entry_of_its_own() {
+    let schema = demo(json!({
+        "models": {"type": "object", "x-ck-key-kind": "model_ref",
+            "additionalProperties": {"type": "object", "properties": {
+                "size": {"type": "integer"}}}}
+    }));
+    let above = json!({"models": {"openai/a": {"size": 1}}});
+    let here = json!({"models": {"openai/b": {"size": 2}}});
+    let both = json!({"models": {"openai/a": {"size": 1}, "openai/b": {"size": 2}}});
+    let layers = json!([user(above), workspace(here)]);
+    let (mut state, key) = settings(schema, Level::Workspace("W".into()), layers, both);
+    let mut form = state.draft_forms(&key).unwrap();
+    assert_eq!(form.model_restriction(entry("/models"), "openai/a"), None);
+    assert_eq!(
+        form.model_restriction(entry("/models"), "openai/b"),
+        Some(Restriction::AlreadySet)
+    );
+    let add = |form: &mut DraftForms<'_>, name: &str| {
+        form.complete_add(Add::Key {
+            map: "/models",
+            name,
+            value: Some(json!({"size": 3})),
+        })
+    };
+    assert_eq!(
+        add(&mut form, "openai/b"),
+        Err(Refused::Name(AddRefusal::Duplicate))
+    );
+    assert_eq!(add(&mut form, "openai/a"), Ok("/models/openai~1a".into()));
+}
+
+/// Which maps lead on to the sheet: only those marked as keyed by models
+/// whose entries are objects the sheet can fill in.
+#[test]
+fn only_a_marked_map_of_objects_leads_on_to_the_sheet() {
+    let object = json!({"type": "object", "properties": {"size": {"type": "integer"}}});
+    let needs_a_chooser = json!({"type": "object", "required": ["folder"], "properties": {
+        "folder": {"type": "string", "x-ck-kind": "path", "x-ck-path": "folder"}}});
+    let schema = demo(json!({
+        "marked": {"type": "object", "x-ck-key-kind": "model_ref",
+            "additionalProperties": object.clone()},
+        "plain": {"type": "object", "additionalProperties": object.clone()},
+        "unknown": {"type": "object", "x-ck-key-kind": "model_family",
+            "additionalProperties": object},
+        "numbers": {"type": "object", "x-ck-key-kind": "model_ref",
+            "additionalProperties": {"type": "integer"}},
+        "texts": {"type": "object", "x-ck-key-kind": "model_ref",
+            "additionalProperties": {"type": "string"}},
+        "chooser": {"type": "object", "x-ck-key-kind": "model_ref",
+            "additionalProperties": needs_a_chooser},
+    }));
+    let key = DraftKey::new("demo", Level::User);
+    for (map, leads) in [
+        ("/marked", true),
+        ("/plain", false),
+        ("/unknown", false),
+        ("/numbers", false),
+        ("/texts", false),
+        ("/chooser", false),
+    ] {
+        assert_eq!(takes_entries(&schema, &key, map), leads, "{map}");
+    }
+}
+
+/// Routing's limits by model lead on to the sheet as well. A limit is for a
+/// model, so the choice leaves out nothing a key could say.
+#[test]
+fn a_limit_by_model_is_an_entry_of_its_model() {
+    let schema = overrides();
+    let (mut state, key) = settings(
+        schema.clone(),
+        Level::User,
+        json!([user(json!({}))]),
+        json!({}),
+    );
+    assert!(takes_entries(&schema, &key, "/concurrency/models"));
+    let mut form = state.draft_forms(&key).unwrap();
+    let target = entry("/concurrency/models");
+    assert_eq!(form.model_restriction(target, "a/b/c:d"), None);
+    let add = Add::Key {
+        map: "/concurrency/models",
+        name: "a/b/c:d",
+        value: Some(json!({"limit": 2})),
+    };
+    let path = "/concurrency/models/a~1b~1c:d";
+    assert_eq!(form.complete_add(add), Ok(path.into()));
+    assert_eq!(edits(&form), json!([set(path, json!({"limit": 2}))]));
+}
+
+/// A provider's own list of models takes an id as it is, with two slashes
+/// and a colon in it, at the end and in place of an item, and an id written
+/// by hand stays.
+#[test]
+fn a_providers_model_goes_in_byte_for_byte() {
+    let saved = json!({"providers": {"openrouter": {"models": ["kept by hand"]}}});
+    let (mut state, key) = settings(
+        overrides(),
+        Level::User,
+        json!([user(saved.clone())]),
+        saved,
+    );
+    let mut form = state.draft_forms(&key).unwrap();
+    let model = "org/family/model:free";
+    let list = "/providers/openrouter/models";
+    assert_eq!(form.pick_value(ValueTarget::Append(list), model), Ok(true));
+    assert_eq!(
+        edits(&form),
+        json!([set(list, json!(["kept by hand", model]))])
+    );
+    assert_eq!(
+        form.pick_value(ValueTarget::Item(list, 0), "a/b/c:d"),
+        Ok(true)
+    );
+    assert_eq!(form.preview(list), Some(json!(["a/b/c:d", model])));
+}
+
+/// A place in a consumer's own order is picked as a model or typed with a
+/// thinking level, and either way the sheet and the choice write one text.
+#[test]
+fn a_ladder_takes_a_model_picked_or_typed_with_its_level() {
+    let saved = json!({"consumers": {"mason": {"ladder": ["openai/a:high"]}}});
+    let (mut state, key) = settings(
+        overrides(),
+        Level::User,
+        json!([user(saved.clone())]),
+        saved,
+    );
+    let mut form = state.draft_forms(&key).unwrap();
+    let list = "/consumers/mason/ladder";
+    assert_eq!(
+        form.pick_value(ValueTarget::Append(list), "openai/b"),
+        Ok(true)
+    );
+    let typed = Add::Item {
+        list,
+        value: Some(json!("openai/b:low")),
+    };
+    assert_eq!(form.complete_add(typed), Ok(format!("{list}/2")));
+    assert_eq!(
+        edits(&form),
+        json!([set(
+            list,
+            json!(["openai/a:high", "openai/b", "openai/b:low"])
+        )])
     );
 }

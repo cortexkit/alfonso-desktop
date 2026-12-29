@@ -18,7 +18,10 @@ enum Known {
     #[default]
     Unknown,
     NotConnected,
-    Connected(usize),
+    Connected {
+        repositories: usize,
+        by_other: bool,
+    },
     NotWorking(String),
 }
 
@@ -82,6 +85,9 @@ pub struct Connection {
     trouble: Option<Trouble>,
     /// When `ck` first reported the connection broken.
     doubt: Option<f64>,
+    /// The person ended the connection here, and there has been none since.
+    /// It is known only for as long as the app runs.
+    ended_here: bool,
 }
 
 impl Connection {
@@ -104,8 +110,15 @@ impl Connection {
         }
         match &self.known {
             Known::Unknown => State::Unknown,
+            Known::NotConnected if self.ended_here => State::Disconnected,
             Known::NotConnected => State::NotConnected,
-            &Known::Connected(repositories) => State::Connected { repositories },
+            &Known::Connected {
+                repositories,
+                by_other,
+            } => State::Connected {
+                repositories,
+                by_other,
+            },
             Known::NotWorking(sentence) => State::NotWorking {
                 sentence: sentence.clone(),
             },
@@ -221,8 +234,13 @@ impl Connection {
             }
             Event::Done { repositories } => {
                 self.doing = None;
-                self.known = Known::Connected(repositories);
+                // Who watches is only in the answer of the next look.
+                self.known = Known::Connected {
+                    repositories,
+                    by_other: false,
+                };
                 self.doubt = None;
+                self.ended_here = false;
                 Next::Connected
             }
             Event::Refused(refusal) => {
@@ -284,9 +302,16 @@ impl Connection {
                 }
                 return;
             }
-            Standing::Connected { repositories } => {
+            Standing::Connected {
+                repositories,
+                by_other,
+            } => {
                 self.doubt = None;
-                self.known = Known::Connected(repositories);
+                self.ended_here = false;
+                self.known = Known::Connected {
+                    repositories,
+                    by_other,
+                };
                 if matches!(self.trouble, Some(Trouble::Connect { add: false, .. })) {
                     self.trouble = None;
                 }
@@ -294,6 +319,7 @@ impl Connection {
             }
             Standing::NeedsAttention { sentence } => sentence,
         };
+        self.ended_here = false;
         let since = *self.doubt.get_or_insert(now);
         if matches!(self.known, Known::NotWorking(_)) || now >= since + DOUBT {
             self.known = Known::NotWorking(sentence);
@@ -313,6 +339,7 @@ impl Connection {
                 let still = standing != Standing::NotConnected;
                 self.stands(standing, now);
                 if !still {
+                    self.ended_here = true;
                     return;
                 }
                 String::new()

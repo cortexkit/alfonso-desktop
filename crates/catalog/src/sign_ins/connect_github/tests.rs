@@ -1,4 +1,4 @@
-use super::{About, Action::*, Dot, ProjectLine, State, UPDATE_FIRST};
+use super::{About, Action::*, Dot, ProjectLine, State, UPDATE_FIRST, already_in, renamed};
 use crate::wire::connections::coverage::{Coverage, Reason};
 
 /// What `state` says on the page of a project whose repository is not
@@ -23,7 +23,10 @@ fn states() -> [State; 6] {
         State::Unknown,
         State::NotConnected,
         State::Waiting,
-        State::Connected { repositories: 12 },
+        State::Connected {
+            repositories: 12,
+            by_other: false,
+        },
         refused("offline"),
         refused("account_login_required"),
     ]
@@ -53,7 +56,7 @@ fn connect_github_sign_ins_words_and_controls() {
             "12 repositories",
             Dot::Connected,
             None,
-            &[ChooseRepositories, AskDisconnect][..],
+            &[ChooseRepositories, LinkAccount, AskDisconnect][..],
         ),
         (
             offline,
@@ -91,7 +94,7 @@ fn connect_github_sign_ins_words_and_controls() {
                 Some("Finish on GitHub's page. This goes on by itself."),
                 None,
             ),
-            ChooseRepositories => (None, None),
+            ChooseRepositories => (None, Some(super::ASK_TO_WATCH)),
             TryAgain => (Some("The service is offline."), None),
             SignIn => (
                 Some("Sign in to CortexKit first. GitHub's messages come to your account."),
@@ -101,7 +104,10 @@ fn connect_github_sign_ins_words_and_controls() {
         };
         assert_eq!((body.line, body.quiet), (line, quiet));
     }
-    let one = State::Connected { repositories: 1 };
+    let one = State::Connected {
+        repositories: 1,
+        by_other: false,
+    };
     let confirming = one.sign_ins(true, true).unwrap();
     assert_eq!(confirming.status, "1 repository");
     let question = confirming.opened.unwrap();
@@ -109,7 +115,30 @@ fn connect_github_sign_ins_words_and_controls() {
         question.line,
         Some("Your Fonsos won't hear from GitHub any more, unless a key or a bot watches there.")
     );
+    assert_eq!(
+        question.quiet,
+        Some("Your other computers that share their keys with this one won’t either.")
+    );
     assert_eq!(question.buttons, &[Disconnect, Keep]);
+    assert!(question.uninstall);
+    let opened = |state: &State| {
+        state
+            .sign_ins(true, false)
+            .unwrap()
+            .opened
+            .unwrap()
+            .line
+            .map(str::to_owned)
+    };
+    assert_eq!(opened(&one), None);
+    let by_other = State::Connected {
+        repositories: 1,
+        by_other: true,
+    };
+    assert_eq!(
+        opened(&by_other).as_deref(),
+        Some("Another of your computers watches GitHub right now.")
+    );
 }
 
 #[test]
@@ -153,6 +182,54 @@ fn connect_github_new_project_words_and_controls() {
             (Some(title), Some(line), quiet)
         );
         assert_eq!(words.buttons, &[action]);
+    }
+}
+
+#[test]
+fn connect_github_does_not_offer_to_choose_repositories_for_an_ended_account() {
+    use super::Ended;
+    for (cause, words) in [
+        (Ended::AdminLeft, "An administrator of acme can connect it."),
+        (Ended::AppRemoved, "removed from acme on GitHub."),
+        (
+            Ended::Moved,
+            "acme is connected to another CortexKit account now.",
+        ),
+        (
+            Ended::Disconnected,
+            "acme was disconnected from CortexKit's GitHub app.",
+        ),
+        (
+            Ended::Unknown,
+            "CortexKit's GitHub app is no longer connected to acme.",
+        ),
+    ] {
+        let reason = Reason::AccountDisconnected {
+            account: "acme".into(),
+            cause,
+        };
+        for state in states().into_iter().skip(1) {
+            let line = project(&state, reason.clone(), true, &[]).unwrap();
+            assert!(line.line.contains(words), "{}", line.line);
+            assert_eq!(line.button, None);
+            assert!(!state.asks_to_watch(&Coverage::NotCovered(reason.clone())));
+        }
+    }
+}
+
+#[test]
+fn connect_github_a_project_line_says_that_another_account_holds_the_organization() {
+    let reason = Reason::AccountHeldElsewhere {
+        account: "acme".into(),
+    };
+    for state in states().into_iter().skip(1) {
+        let line = project(&state, reason.clone(), true, &[]).unwrap();
+        assert_eq!(
+            line.line,
+            "acme is connected to another CortexKit account. Connect GitHub again once it\u{2019}s free there."
+        );
+        assert_eq!(line.button, None);
+        assert!(!state.asks_to_watch(&Coverage::NotCovered(reason.clone())));
     }
 }
 
@@ -216,7 +293,12 @@ fn connect_github_a_key_that_can_not_read_the_repository_is_named_unless_connect
     assert_eq!(line(State::NotConnected), key);
     assert_eq!(line(refused("offline")), key);
     assert_eq!(
-        line(State::Connected { repositories: 12 }).unwrap().1,
+        line(State::Connected {
+            repositories: 12,
+            by_other: false
+        })
+        .unwrap()
+        .1,
         Some(ChooseRepositories)
     );
     for state in [State::NotConnected, refused("offline")] {
@@ -252,7 +334,10 @@ fn connect_github_a_repository_of_several_projects_names_those_known() {
     ] {
         let ids = (0..all).map(|at| format!("project-{at}")).collect();
         let said = project(
-            &State::Connected { repositories: 12 },
+            &State::Connected {
+                repositories: 12,
+                by_other: false,
+            },
             Reason::SeveralProjects(ids),
             false,
             others,
@@ -260,6 +345,62 @@ fn connect_github_a_repository_of_several_projects_names_those_known() {
         .unwrap();
         assert_eq!((said.line, said.button), (line, None));
     }
+}
+
+/// Choosing a repository that another project has says only that. That no Fonso
+/// hears about it is said where Service Connections refused it for that reason.
+#[test]
+fn connect_github_only_a_refusal_for_several_projects_says_that_nobody_hears() {
+    assert_eq!(
+        already_in("notes"),
+        "This repository is already in the project notes."
+    );
+    let connected = State::Connected {
+        repositories: 12,
+        by_other: false,
+    };
+    let both = vec!["project-1".into(), "project-2".into()];
+    let refused = project(&connected, Reason::SeveralProjects(both), false, &["notes"]);
+    assert_eq!(
+        refused.unwrap().line,
+        "This repository belongs to two projects, so no Fonso hears about its issues and pull requests. The other one is notes."
+    );
+}
+
+#[test]
+fn connect_github_a_repository_that_other_projects_hear_about_too_names_them() {
+    let connected = State::Connected {
+        repositories: 12,
+        by_other: false,
+    };
+    // Whether the connection itself is known doesn't matter for it.
+    for state in [State::Unknown, connected] {
+        for (others, line) in [
+            (&[][..], None),
+            (
+                &["notes"],
+                Some("GitHub events also reach the Fonsos of notes."),
+            ),
+            (
+                &["notes", "shop", "trail"],
+                Some("GitHub events also reach the Fonsos of notes, shop and trail."),
+            ),
+        ] {
+            let said = state.project(About {
+                coverage: &Coverage::Covered,
+                key: false,
+                others,
+            });
+            assert_eq!(
+                said.map(|said| (said.line, said.quiet, said.button)),
+                line.map(|line| (line.into(), None, None))
+            );
+        }
+    }
+    assert_eq!(
+        renamed("example-org/omega"),
+        "On GitHub it\u{2019}s called example-org/omega now."
+    );
 }
 
 #[test]
@@ -347,4 +488,127 @@ fn connect_github_every_button_shown_is_taken_and_none_of_another_state() {
     assert!(!State::Waiting.takes(Connect));
     assert!(!State::NotConnected.takes(Disconnect));
     assert!(!State::Unknown.takes(Connect));
+}
+
+#[test]
+fn connect_github_what_github_goes_on_sending_is_said_before_and_after_a_disconnect() {
+    assert_eq!(
+        super::STILL_SENT,
+        "GitHub goes on sending events to CortexKit’s server until you uninstall the app there."
+    );
+    assert_eq!(super::UNINSTALL, "Uninstall at GitHub…");
+    assert_eq!(
+        super::INSTALLATIONS,
+        "https://github.com/settings/installations"
+    );
+    let said = |state: &State, asking| {
+        let row = state.sign_ins(true, asking).unwrap();
+        row.opened.unwrap().uninstall
+    };
+    let connected = State::Connected {
+        repositories: 12,
+        by_other: false,
+    };
+    assert!(said(&connected, true));
+    assert!(!said(&connected, false));
+    assert!(said(&State::Disconnected, false));
+    // Nobody knows whether GitHub has the app where nothing was ended here.
+    assert!(!said(&State::NotConnected, false));
+    // In all else the two are one: not connected.
+    let of = |state: &State| {
+        let row = state.sign_ins(true, false).unwrap();
+        let body = row.opened.unwrap();
+        (
+            row.status,
+            row.dot,
+            body.line.map(str::to_owned),
+            body.quiet,
+            body.buttons,
+        )
+    };
+    assert_eq!(of(&State::Disconnected), of(&State::NotConnected));
+    assert_eq!(
+        State::Disconnected.sign_ins(false, false),
+        State::NotConnected.sign_ins(false, false)
+    );
+    assert_eq!(
+        State::Disconnected.new_project(),
+        State::NotConnected.new_project()
+    );
+    for key in [true, false] {
+        for reason in [Reason::NotReadable, Reason::NoSignIn] {
+            assert_eq!(
+                project(&State::Disconnected, reason.clone(), key, &[]),
+                project(&State::NotConnected, reason, key, &[])
+            );
+        }
+    }
+    for action in [Connect, UseKey, OpenSignIns, Disconnect] {
+        assert_eq!(
+            State::Disconnected.takes(action),
+            State::NotConnected.takes(action)
+        );
+    }
+}
+
+#[test]
+fn connect_github_a_connection_says_that_a_fonso_must_be_asked() {
+    assert_eq!(
+        super::ASK_TO_WATCH,
+        format!(
+            "A Fonso reads new issues and pull requests once you ask it to, for example: “{}”",
+            super::WATCH
+        )
+    );
+    let connected = |by_other| State::Connected {
+        repositories: 12,
+        by_other,
+    };
+    for by_other in [false, true] {
+        let state = connected(by_other);
+        let row = state.sign_ins(true, false).unwrap();
+        assert_eq!(row.opened.unwrap().quiet, Some(super::ASK_TO_WATCH));
+    }
+
+    // On a project's page only where nothing else is missing, so that it
+    // never stands beside a line that says why nobody hears.
+    let not = |reason| Coverage::NotCovered(reason);
+    for coverage in [Coverage::Covered, not(Reason::NotWatchedYet)] {
+        for state in [
+            connected(false),
+            State::Choosing,
+            State::NotDisconnected {
+                sentence: String::new(),
+            },
+        ] {
+            assert!(state.asks_to_watch(&coverage), "{state:?}");
+            let about = About {
+                coverage: &coverage,
+                key: false,
+                others: &[],
+            };
+            assert_eq!(state.project(about), None);
+        }
+        for state in [
+            State::Unknown,
+            State::NotConnected,
+            State::Disconnected,
+            State::Waiting,
+            refused("offline"),
+        ] {
+            assert!(!state.asks_to_watch(&coverage), "{state:?}");
+        }
+    }
+    for coverage in [
+        Coverage::Unknown,
+        not(Reason::NoSignIn),
+        not(Reason::NotReadable),
+        not(Reason::NotChosen),
+        not(Reason::SeveralProjects(Vec::new())),
+        not(Reason::NoProject),
+        not(Reason::InvalidName),
+        not(Reason::Other),
+    ] {
+        assert!(!connected(false).asks_to_watch(&coverage), "{coverage:?}");
+    }
 }

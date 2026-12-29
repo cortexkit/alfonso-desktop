@@ -9,9 +9,9 @@ fn at(began: Instant, seconds: f64) -> Instant {
 
 /// A run by `way` that said `output` and, where it has, ended with `exit`.
 fn played(way: Way, output: &str, exit: Option<Option<i32>>) -> Run {
-    let mut run = Run::with_sign_in(ACCOUNT, way);
+    let mut run = Run::with_sign_in(ACCOUNT, way, false);
     for text in output.lines() {
-        run.hear(account_login::line(text.as_bytes()));
+        run.hear(account_login::line(text.as_bytes()), 0);
     }
     if let Some(exit) = exit {
         run.ended(exit);
@@ -48,7 +48,7 @@ fn the_app_joins_at_the_first_word_that_decides_and_once() {
         (GitHub, WAITING, None, JOIN),
         (Email, WAITING, None, JOIN),
         (GitHub, LINK, None, JOIN),
-        (Email, LINK, None, JOIN_AND_END),
+        (Email, LINK, None, JOIN),
         (GitHub, REFUSED, None, JOIN),
         (Email, REFUSED, None, JOIN),
         (GitHub, "", Some(Some(2)), JOIN_AND_END),
@@ -94,14 +94,7 @@ fn a_silent_program_holds_the_app_up_for_a_minute_and_is_followed_after_it() {
     assert_eq!(turn.look(&silent, at(began, 60.)), JOIN);
     assert_eq!(turn.look(&silent, at(began, 61.)), NOTHING);
     let link = played(Way::Email, LINK, None);
-    assert_eq!(
-        turn.look(&link, at(began, 62.)),
-        Follows {
-            join: false,
-            end_run: true
-        },
-        "a page that would turn the person away is never shown, however late"
-    );
+    assert_eq!(turn.look(&link, at(began, 62.)), NOTHING);
 }
 
 #[test]
@@ -206,7 +199,7 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
         for way in [Way::Google, Way::Email] {
             let began = Instant::now();
             let mut turn = Turn::after(began);
-            let mut run = Run::with_sign_in(RECORDED, way);
+            let mut run = Run::with_sign_in(RECORDED, way, false);
             let title = |run: &Run| {
                 let card = shown(&Facts {
                     place: if run.done() {
@@ -218,6 +211,7 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
                     app_waits: false,
                     name: None,
                     signed_in_by: Some(way),
+                    email_offered: false,
                     choosing: false,
                     folded: false,
                     waiting: Default::default(),
@@ -231,7 +225,7 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
             for (at, text) in output.lines().enumerate() {
                 let line = account_login::line(text.as_bytes());
                 assert!(matches!(line, account_login::Line::Event(_)), "{text}");
-                assert_eq!(run.hear(line), Next::Nothing, "a page opened by itself");
+                assert_eq!(run.hear(line, 0), Next::Nothing, "a page opened by itself");
                 let follows = turn.look(&run, began);
                 assert_eq!(follows.join, at == 0, "{text}");
                 if at == 0 {
@@ -242,7 +236,7 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
                     break;
                 }
             }
-            assert_eq!(ended, way == Way::Email && first == Some(browser));
+            assert!(!ended, "a link can continue in the browser");
             if !ended {
                 run.ended(Some(exit));
                 assert_eq!(title(&run).as_deref(), last);

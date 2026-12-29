@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/email-send-v1.6/always-allow.json",
+    "category": "account-id",
+    "sha256": "c5f4e2813814122f07979b2b668cd45d717a59132f2bd3f2defeb2a2ff57d5b5",
+    "reason": "The account is the made-up id fixture-google-subject"
+  },
+  {
+    "path": "fixtures/email-send-v1.6/calls.json",
+    "category": "account-id",
+    "sha256": "f0e951f3e2ff4038a1a8d8df43e85d4ee7082aff8eb85b2056dafb6e5431c563",
+    "reason": "The account is the made-up id fixture-google-subject"
+  }
+]

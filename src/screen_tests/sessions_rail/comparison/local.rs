@@ -26,7 +26,6 @@ fn a_paired_session_never_resolves_to_this_computer_once_its_link_is_gone() {
         // chat on each.
         let here = session(&rig, (HERE, "Here"), "same", Some("Same here"), "/w/h", 2);
         rig.service().script.set_rows(vec![here]);
-        offer(&mut rig);
         press_switch(&mut rig, SESSIONS);
         let b = rig.pair("fb", B);
         b.script.set_rows(vec![session(

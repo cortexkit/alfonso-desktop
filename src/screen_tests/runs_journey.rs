@@ -317,8 +317,8 @@ fn explore_show_runs_filters_detail_transcript_and_back_with_the_controls_a_pers
     assert_tabs_and_hints(&rt, pane);
     crate::gate::take_attempted();
 
-    // Explore, by its digit, then Show runs for the whole table: the dates
-    // carry over, and unmanaged usage is listed, since nothing narrows it.
+    // Show runs carries over Explore's dates and its default scope: usage
+    // inside CortexKit, even when the whole table is selected.
     typed(&mut rt, "2");
     assert_eq!(rt.state.data.analytics.tab, Tab::Explore);
     let origin = shared(&rt);
@@ -328,7 +328,7 @@ fn explore_show_runs_filters_detail_transcript_and_back_with_the_controls_a_pers
     assert_eq!(asked.len(), 1, "one read of the list");
     let query = &asked[0].1;
     assert_eq!(query.filter, Filter::default());
-    assert!(query.include_unmanaged);
+    assert!(!query.include_unmanaged);
     assert_eq!(query.range, RECORDED, "the dates Explore showed");
     assert!(shows(&rt, "2 runs"));
     let unfiltered = shared(&rt);

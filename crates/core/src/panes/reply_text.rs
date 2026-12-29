@@ -2,7 +2,9 @@
 //! read the same language by the rules `alfonso-chat` keeps, passed on here.
 
 mod display;
-pub use display::{Block, Decoration, Markdown, Media, Stream, Tone, display};
+pub use display::{
+    Block, Decoration, Markdown, Media, Stream, Tone, display, unstamped, without_tags,
+};
 
 use crate::wire::transcript::RichUi;
 
@@ -43,6 +45,29 @@ mod tests {
             ]
         );
         assert_eq!(&part.source[..part.decorations[0].bytes.start], "- Ready ");
+    }
+
+    /// The words of a list's point end without a line break when a block of its
+    /// own follows them at once, and the block still starts on its own line.
+    #[test]
+    fn a_block_right_under_a_points_words_keeps_its_own_line() {
+        let source = "Ready <Badge text=\"OK\" />\n\n- Before\n  - Close the valve\n  - Empty the barrel\n1. Check\n   > Never when hot\n2. Run\n   ```sh\n   pump\n   ```\n3. Rest\n   ***";
+        let displayed = display(source, &current_stamp()).unwrap();
+        let [Block::Prose(part)] = displayed.as_slice() else {
+            panic!("{displayed:?}")
+        };
+        let lines: Vec<&str> = part.source.lines().map(str::trim_end).collect();
+        for pair in [
+            ["- Before", "  - Close the valve"],
+            ["1. Check", "   > Never when hot"],
+            ["2. Run", "   ```sh"],
+            ["3. Rest", "   ***"],
+        ] {
+            assert!(
+                lines.windows(2).any(|two| two == pair),
+                "{pair:?}: {lines:#?}"
+            );
+        }
     }
 
     #[test]

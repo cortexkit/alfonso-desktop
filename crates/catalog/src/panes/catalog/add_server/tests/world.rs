@@ -406,6 +406,7 @@ pub fn added_row(id: &str, url: &str, state: Health) -> Connection {
         missing_access: Vec::new(),
         ask_for_access: None,
         needs_access: None,
+        change: None,
         problem: None,
         state,
     }

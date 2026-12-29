@@ -13,6 +13,7 @@
 //! build stops at the first press of a control that has neither.
 
 use crate::gate::{Operation, unasked};
+use crate::wire::{head_model::Selection, model_change::ModelFrom};
 
 /// The longest line the service takes, in characters.
 pub const MAX: usize = 200;
@@ -37,6 +38,15 @@ pub trait Names {
     /// The name of the `thing` that `target`, an operation's target, names
     /// by its id ([`names`]), if the app knows one.
     fn name(&self, thing: Thing, target: &str) -> Option<String>;
+
+    /// The Fonso with this exact id, rather than any id found in a scope.
+    fn fonso_name(&self, _id: &str) -> Option<String> {
+        None
+    }
+
+    fn model_name(&self, _model: &Selection) -> Option<String> {
+        None
+    }
 }
 
 /// Whether `target` names `id`: as a whole, or as one part of what the
@@ -57,6 +67,7 @@ enum Line {
     Named(&'static str, Thing, &'static str),
     /// As `Named`, with words after the name.
     Around(&'static str, Thing, &'static str, &'static str),
+    FonsoModel,
     /// Saves this many settings, where the operation spells them out.
     Settings(usize),
 }
@@ -98,9 +109,50 @@ fn single(operation: &Operation, names: &dyn Names) -> Option<String> {
         Line::Says(words) => words.to_owned(),
         Line::Named(does, thing, or) => format!("{does} {}", name(thing, or)),
         Line::Around(does, thing, or, after) => format!("{does} {}{after}", name(thing, or)),
+        Line::FonsoModel => {
+            #[derive(serde::Deserialize)]
+            struct Request {
+                agent_id: String,
+                model: Selection,
+                model_from: Option<ModelFrom>,
+            }
+            // The scope may contain other ids, so only the request identifies the Fonso.
+            match serde_json::from_str::<Request>(&operation.choice) {
+                Ok(request) => {
+                    fonso_model_at(&request.agent_id, &request.model, request.model_from, names)
+                }
+                Err(_) => "Change a Fonso’s model".to_owned(),
+            }
+        }
         Line::Settings(1) => "Save 1 setting".to_owned(),
         Line::Settings(count) => format!("Save {count} settings"),
     })
+}
+
+/// What a picker press would change, before a moment has been chosen.
+pub fn fonso_model(agent: &str, model: &Selection, names: &dyn Names) -> String {
+    fonso_model_at(agent, model, None, names)
+}
+
+fn fonso_model_at(
+    agent: &str,
+    model: &Selection,
+    from: Option<ModelFrom>,
+    names: &dyn Names,
+) -> String {
+    let subject = |name: Option<String>, fallback: &str| {
+        name.map(|name| clipped(&name, NAME_MAX))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| clipped(fallback, NAME_MAX))
+    };
+    let agent = subject(names.fonso_name(agent), "a Fonso");
+    let model = subject(names.model_name(model), &model.model);
+    let when = match from {
+        None => "",
+        Some(ModelFrom::NextStep) => " now",
+        Some(ModelFrom::NextRun) => " at the end of the turn",
+    };
+    format!("Change {agent}’s model to {model}{when}")
 }
 
 fn several(operations: &[Operation], first: &Operation, names: &dyn Names) -> Option<String> {
@@ -198,6 +250,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "ask.dismiss" => Says("Dismiss a question"),
         "ask.keep_for_later" => Says("Keep a question for later"),
         "ask.stop_keeping" => Says("Stop keeping a question for later"),
+        "ask.reopen" => Says("Open the selected question again"),
         "review.round" => Says("Send the review notes and replies"),
         "review.decline" => Says("Decline a request that needs a full review"),
         "grant.answer" => Says("Answer a permission request"),
@@ -216,6 +269,7 @@ fn line(operation: &Operation) -> Option<Line> {
             ),
         },
         "hub.join" => Named("Let this computer join", Computer, a_computer),
+        "hub.move" => Around("Make", Computer, a_computer, " your main computer"),
         "approval_key.first_allow" => Says("Set up approvals here and allow a request"),
         "approval_key.local_setup" | "approval_key.vault_setup" => {
             Says("Set up approvals on this computer")
@@ -227,6 +281,7 @@ fn line(operation: &Operation) -> Option<Line> {
             Says("Replace this computer\u{2019}s approval key")
         }
         "permissions.revoke" => Says("Revoke the selected permission"),
+        "permissions.went_back_seen" => Says("Dismiss the notice about restored permissions"),
         "permissions.confirm" | "permissions.switch_on" => Says("Confirm the permissions shown"),
         "permissions.lift" => Says("Let a Fonso ask again for what it isn\u{2019}t allowed"),
         "rules.add" | "rules.add_for_all" => Says("Add a rule for a connection"),
@@ -234,6 +289,10 @@ fn line(operation: &Operation) -> Option<Line> {
 
         // Chats, commands and runs.
         "session.enqueue_user_message" => Says("Send the chat message"),
+        "session.retry_unsent" => Says("Retry the unsent message on the selected model"),
+        "dnd.clear+session.retry_unsent" => {
+            Says("Wake the Fonso and retry the unsent message on the selected model")
+        }
         "session.promote_send" => Says("Send the queued message now"),
         "session.stop" => Says("Stop the reply"),
         "session.stop+session.enqueue_user_message" => Says("Stop the reply and send the message"),
@@ -252,6 +311,12 @@ fn line(operation: &Operation) -> Option<Line> {
             Says("Wake the Fonso and send the message again in place of the old one")
         }
         "session.stop_all" => Says("Stop everything this chat runs"),
+        "worker.control" => Says(match choice {
+            "pause" => "Pause the selected worker",
+            "resume" => "Resume the selected worker",
+            "cancel" => "Cancel the selected worker",
+            _ => "Change the selected worker’s state",
+        }),
         "session.open" => Says("Start a session"),
         "session.delete" => Says("Delete the selected session"),
         "session.set_model" => Says("Change this session’s model"),
@@ -283,6 +348,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "agent.set_avatar" => Named("Change the picture of", Fonso, a_fonso),
         "agent.configure" => Named("Change the settings of", Fonso, a_fonso),
         "agent.set_persona" => Named("Change the persona of", Fonso, a_fonso),
+        "persona.save_for_agent" => Named("Save instructions for", Fonso, a_fonso),
         "agent.set_purpose" => Named("Change the purpose of", Fonso, a_fonso),
         "agent.set_supervisor" => Named("Change whom to ask first:", Fonso, a_fonso),
         "agent.dispose" => Named("Retire", Fonso, a_fonso),
@@ -296,7 +362,12 @@ fn line(operation: &Operation) -> Option<Line> {
         "agent.switch_harness_cancel" => {
             Named("Stop changing the program that runs", Fonso, a_fonso)
         }
-        "runner_head.set_model" => Named("Change the model of", Fonso, a_fonso),
+        "runner_head.set_model" => Line::FonsoModel,
+        "runner_head.set_model+session.retry_unsent" => Named(
+            "Change the model and retry unsent messages for",
+            Fonso,
+            a_fonso,
+        ),
         "runner_head.flush" => Named("Apply the waiting change of", Fonso, a_fonso),
         // Sleeping and waking are the same two operations, marked in the choice.
         "dnd.set" if choice.starts_with("agent_move") => Around("Put", Fonso, a_fonso, " to sleep"),
@@ -304,7 +375,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "dnd.set" => Named("Turn on Do not disturb for", Fonso, a_fonso),
         "dnd.clear" => Named("Turn off Do not disturb for", Fonso, a_fonso),
         "persona_config.save" => Named("Save the abilities of", Fonso, a_fonso),
-        "persona.flows.override" => Named("Change the flows of", Fonso, a_fonso),
+        "persona.flows.override" => Named("Change the automations of", Fonso, a_fonso),
         "plugin_access.grant" | "ability_access.grant" => {
             Named("Give an ability to", Fonso, a_fonso)
         }
@@ -324,11 +395,15 @@ fn line(operation: &Operation) -> Option<Line> {
         "catalog.review_apply" => Says("Install the reviewed packages"),
         "catalog.remove_from_all" => Says("Remove a package from every computer"),
         "catalog.auto_updates_set" => Says("Change automatic updates"),
-        "flow.uninstall" => Says("Uninstall a flow"),
-        "flow.disable" => Says("Pause a flow"),
-        "flow.enable" => Says("Resume a flow"),
+        "flow.uninstall" => Says("Uninstall an automation"),
+        "flow.disable" => Says("Pause an automation"),
+        "flow.enable" => Says("Resume an automation"),
         "harness.install" => Says("Install a program that chats need"),
         "harness.remove" => Says("Remove a program that chats need"),
+        "models.download" => Says("Download a model for voice messages"),
+        "models.download.cancel" => Says("Stop the download of a model for voice messages"),
+        "models.remove" => Says("Remove a model for voice messages"),
+        "local_speech_model.set" => Says("Choose the model for voice messages"),
 
         // Projects and their folders.
         "register" => Named("Save the project", Project, "shown"),
@@ -341,7 +416,10 @@ fn line(operation: &Operation) -> Option<Line> {
             Says("Allow Fonsos to use a folder")
         }
         "assign_workspace" => Around("Move", Project, "a project", " to a workspace"),
+        "rebind_root" => Named("Use the replacement folder for", Project, "a project"),
+        "project.relocate_root" => Named("Approve the new folder for", Project, "a project"),
         "set_workspace_root" => Named("Change the folder of", Workspace, "a workspace"),
+        "agent_streams.choose_folder" => Says("Choose the working folder for this restored chat"),
         "project.set_domain" => Named("Change the kind of", Project, "a project"),
         "project.set_pack" | "project.clear_pack" => {
             Named("Change what comes with", Project, "a project")
@@ -359,9 +437,20 @@ fn line(operation: &Operation) -> Option<Line> {
         "login.cancel" => Says("Cancel the sign-in"),
         "admin.logout" => Says("Sign out of the selected account"),
         "admin.remove" => Says("Remove the selected sign-in or key"),
+        "admin.lost_login_drop" => Says("Take this line away"),
+        // The same on the computer that keeps a login of which this one has a
+        // copy.
+        "manage.logout" => Says("Sign out on the computer that keeps this login"),
+        "manage.remove" => Says("Remove a login from the computer that keeps it"),
+        "manage.reactivate" => Says("Turn a login on again on the computer that keeps it"),
+        "manage.clear_condition" => Says("Try a login again on the computer that keeps it"),
+        "manage.set_plan" => Says("Change a login\u{2019}s plan on the computer that keeps it"),
         "admin.reactivate" => Says("Turn the selected sign-in on again"),
+        "admin.login_move" => Says("Move a sign-in to another of your computers"),
+        "admin.login_move_cancel" => Says("Stop the move of a sign-in to another computer"),
         "admin.clear_condition" => Says("Try the selected sign-in again"),
         "admin.grant_revoke_v2" => Says("Take away access to a sign-in or key"),
+        "operator.request" => Says("Ask to give a part of CortexKit access to keys"),
         "admin.set_plan" => Says("Change the plan of a sign-in"),
         "admin.set_charge_basis" => Says("Change how a key is charged"),
         "admin.set_this_computer_only" | "admin.secret_set_this_computer_only" => {
@@ -387,6 +476,8 @@ fn line(operation: &Operation) -> Option<Line> {
         "connections.add_mcp" | "apikey.create+connections.add_mcp" => {
             Says("Install an MCP server")
         }
+        "connections.remove_mcp" => Says("Remove an MCP server"),
+        "connections.accept_mcp_change" => Says("Accept the changed program of an MCP server"),
         "config.plan+config.apply" | "apikey.create+config.plan+config.apply" => {
             Says("Save the program of an MCP server")
         }
@@ -411,9 +502,10 @@ fn line(operation: &Operation) -> Option<Line> {
             _ => "Save the settings changes shown",
         }),
         "config.revert" => Says("Undo a settings change"),
-        "config.plan_level" => Says("Change the safety level"),
+        "config.plan_level" | "config.plan_level_all" => Says("Change the safety level"),
         "route.settings_page" => Says("Change which keys may be paid with"),
         "fleet.setting_publish" => Says("Save a limit for all computers"),
+        "fleet.settings_renew" => Says("Confirm your shared settings with the new key"),
         "usage.use_saved_reset" => Says("Use a saved usage reset"),
 
         // Backup.
@@ -490,6 +582,9 @@ fn line(operation: &Operation) -> Option<Line> {
         "account.open_sign_in_page" => Says("Open the sign-in page"),
         "account.cancel_join" => Says("Cancel joining the account"),
         "account.leave" => Says("Leave the account"),
+        "account.remove_saved" => {
+            Says("Remove this app’s saved sign-in and pairings on this computer")
+        }
         "account.pair" => Named("Pair this app with", Computer, a_computer),
         "account.pair_answer" => Says(match operation.target.as_str() {
             "decline" => "Say that the pairing codes differ",
@@ -502,6 +597,7 @@ fn line(operation: &Operation) -> Option<Line> {
 
         // The installation itself.
         "update.start" => Says("Update CortexKit on this computer"),
+        "update.stop" => Says("Stop the update on this computer"),
         "import.start" | "import.retry" => Says("Import from Magic Context"),
         "stack.start" => Says("Start CortexKit"),
         "app.open" => Says("Open Alfonso again"),

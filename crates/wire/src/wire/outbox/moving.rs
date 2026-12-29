@@ -89,7 +89,8 @@ impl Outbox {
     }
 
     /// The press has been admitted and any request to wake the Alfonso has
-    /// finished. A press made during a move joins the waiting queue.
+    /// finished. A press made during a move joins the waiting queue, and one
+    /// in a chat where an earlier message waits goes after that one.
     pub fn ready(&mut self, id: &str) -> bool {
         if let Some(index) = self.sent.iter().position(|sent| sent.id == id) {
             let moving = self.has_move_queue(&self.sent[index].agent);
@@ -100,6 +101,11 @@ impl Outbox {
                 return false;
             }
             sent.ready = true;
+            if moving && sent.replacement.is_some() {
+                sent.ready = false;
+                sent.state = SendState::Unknown(super::MOVED_SINCE.into());
+                return true;
+            }
             // A press on Send again that picks up a refused placement goes
             // only to the chat it was made for, never into or behind a
             // move's queue: it is taken back instead.
@@ -110,6 +116,9 @@ impl Outbox {
                 sent.state = SendState::DeferredByMove;
                 sent.movement = Some(Wait::default());
                 return true;
+            }
+            if !moving && !self.sent[index].resuming_placement() {
+                return self.stand_behind(index, super::now_ms());
             }
         }
         false
@@ -132,6 +141,7 @@ impl Outbox {
                 next.agent == agent
                     && next.state == SendState::Sending
                     && next.attempted.is_none()
+                    && next.replacement.is_none()
                     && next.computer.is_none()
             }) {
                 next.state = SendState::DeferredByMove;

@@ -17,13 +17,13 @@ use crate::analytics::provider_name;
 use crate::clock::Zone;
 use crate::model::{number, written_at};
 use crate::panes::settings::navigation::Tab;
-use crate::phrases::capitalized;
+use crate::phrases::{and_list, capitalized};
 use crate::wire::routing_page as wire;
 use crate::wire::routing_page::{
     AccountState, AccountTrouble, BelowBar, Billing, CatalogState, CellState, Changes, ChoiceKind,
-    EntryState, InvalidReason, Locked, NoPick, NoticeAccount, NoticeCode, Number, Page, PaidKey,
-    QuotaReason, Range, Refused, RuleChange, SeatMissing, SettingChange, Share, Speed, Strategy,
-    Task, Unavailable, UnknownReason, Why,
+    EntryState, InvalidReason, LeftOutReason, Locked, NoPick, NoticeAccount, NoticeCode, Number,
+    Page, PaidKey, QuotaReason, Range, Refused, RuleChange, SeatMissing, SettingChange, Share,
+    Speed, Strategy, Task, Unavailable, UnknownReason, Why,
 };
 use alfonso_wire::model_options::Options;
 
@@ -702,7 +702,10 @@ fn changed_setting(page: &Page, names: &Names, change: &SettingChange) -> Option
             if was <= 0. {
                 format!("{becomes}, before there was none.")
             } else if now <= 0. {
-                format!("{becomes}, before it stopped at {}.", used(was))
+                format!(
+                    "{becomes}, before it stopped when {} of the week was used.",
+                    percent(was)
+                )
             } else {
                 format!("{becomes}, was {}.", percent(was))
             }
@@ -890,6 +893,8 @@ struct About<'a> {
     from_iq: Option<Number>,
     percent: Option<f64>,
     account: Option<&'a NoticeAccount>,
+    plan: Option<&'a str>,
+    left_out: Option<LeftOutReason>,
 }
 
 impl About<'_> {
@@ -914,10 +919,24 @@ impl About<'_> {
                 ))
             }),
             NoticeCode::CatalogWithdrawn => Some(Said::only(CATALOG_WITHDRAWN)),
+            NoticeCode::KeepFreeLeftOut => self.keep_free_left_out(names),
             NoticeCode::Unknown(_) => Some(Said::only(NEEDS_A_LOOK)),
         };
         // The row leaves out what its sentence is about.
         said.unwrap_or_else(|| Said::only(HAS_A_PROBLEM))
+    }
+
+    fn keep_free_left_out(&self, names: &Names) -> Option<Said> {
+        let more = match self.left_out.as_ref()? {
+            LeftOutReason::NoQuotaReading => {
+                "How much of it is left can\u{2019}t be read, so background work would stop there."
+            }
+            LeftOutReason::Unknown(_) => "That isn\u{2019}t possible for this plan right now.",
+        };
+        Some(Said {
+            head: format!("Nothing is kept free of {}.", names.plan(self.plan?)),
+            more: Some(more.into()),
+        })
     }
 
     fn no_model_left(&self, names: &Names) -> Option<Said> {
@@ -930,7 +949,10 @@ impl About<'_> {
             .and_then(|task| task.below_bar.as_ref())
         {
             Some(setting) => match setting.value {
-                BelowBar::Refuse => " These jobs stop and say why.",
+                BelowBar::Refuse => {
+                    " Jobs that only lack quota wait until there is some again. The others stop \
+                     and say why."
+                }
                 BelowBar::BestEffort => " The closest model takes them.",
                 BelowBar::Unknown(_) => "",
             },
@@ -986,6 +1008,8 @@ pub fn notice(names: &Names, notice: &wire::Notice) -> Said {
         from_iq: notice.from_iq,
         percent: notice.percent,
         account: notice.account.as_ref(),
+        plan: None,
+        left_out: None,
     }
     .said(names)
 }
@@ -1004,6 +1028,8 @@ pub fn warning(page: &Page, names: &Names, warning: &wire::Warning) -> Said {
         from_iq: warning.from_iq,
         percent: notice.and_then(|notice| notice.percent),
         account: notice.and_then(|notice| notice.account.as_ref()),
+        plan: warning.plan.as_deref(),
+        left_out: warning.left_out(),
     }
     .said(names)
 }
@@ -1118,15 +1144,18 @@ pub fn empty_seat(why: Option<&SeatMissing>) -> &'static str {
 pub fn why(why: &Why) -> &'static str {
     match why {
         Why::CheapestGoodEnough => "It is the cheapest model that is good enough and has quota.",
-        Why::FirstInOrder => "It is the first model in your order that can run now.",
+        Why::FirstInOrder => {
+            "It is the first model in your order that has quota, or has it again within a few \
+             minutes."
+        }
         Why::ClosestBelowBar => "No model is good enough, so the closest one takes it.",
         Why::Unknown(_) => "Routing picked this model.",
     }
 }
 
-/// Why no model takes a job. When every model that is good enough is out
-/// of quota and routing names when the first one has quota again, it says
-/// so in the time words of a full sign-in.
+/// Why no model takes a job, and what becomes of it. A job that only lacks
+/// quota is held until the first model has some again, and stops only where
+/// nobody can say when that is.
 pub fn no_pick(refused: Option<&wire::Refusal>, now: i64, zone: Zone) -> String {
     let Some(refused) = refused else {
         return "No model can take this job.".to_owned();
@@ -1134,13 +1163,24 @@ pub fn no_pick(refused: Option<&wire::Refusal>, now: i64, zone: Zone) -> String 
     if refused.code == NoPick::OutOfQuota
         && let Some(back) = back_at(refused.resets_at_ms, now, zone)
     {
+        // "14:05" today, "18 Jan 08:00" on another day.
+        let when = match back.rsplit_once(' ') {
+            Some((day, time)) => format!("on {day} at {time}"),
+            None => format!("at {back}"),
+        };
         return format!(
-            "Every model that is good enough is out of quota. The first one is back {back}. The job stops and says why."
+            "Every model that is good enough is out of quota. The first one is back {when}. The \
+             job waits until then."
         );
     }
     let why = match refused.code {
         NoPick::NothingGoodEnough => "No allowed model is good enough.",
-        NoPick::OutOfQuota => "Every model that is good enough is out of quota.",
+        NoPick::OutOfQuota => {
+            return format!(
+                "Every model that is good enough is out of quota. The job waits until one has \
+                 quota again. {STOPS_WITHOUT_A_TIME}"
+            );
+        }
         NoPick::NoModelAllowed => "No model is allowed for this task.",
         NoPick::CatalogWithdrawn => return CATALOG_WITHDRAWN.to_owned(),
         NoPick::Unknown(_) => return "No model can take this job.".to_owned(),
@@ -1148,12 +1188,17 @@ pub fn no_pick(refused: Option<&wire::Refusal>, now: i64, zone: Zone) -> String 
     format!("{why} The job stops and says why.")
 }
 
+/// What ends the wait of a job that only lacks quota.
+const STOPS_WITHOUT_A_TIME: &str = "If nobody can say when, it stops and says why.";
+
 /// Who gets the job once the picked plan is out of quota: another model, or
 /// none.
 pub fn runs_out(plan: &str, then: Option<&str>) -> String {
     match then {
         Some(model) => format!("If {plan} runs out: {model}."),
-        None => format!("If {plan} runs out: the job stops."),
+        None => format!(
+            "If {plan} runs out: the job waits until there is quota again. {STOPS_WITHOUT_A_TIME}"
+        ),
     }
 }
 
@@ -1253,12 +1298,38 @@ pub fn speed(speed: &Speed) -> Option<&'static str> {
     }
 }
 
+/// Where a task runs at another speed, because one is set for a plan or a
+/// model. A speed this app has no word for isn't mentioned.
+pub fn other_speeds(names: &Names, exceptions: &[wire::Exception<Speed>]) -> Option<String> {
+    let mut said: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for exception in exceptions {
+        let target = &exception.target;
+        let name = (target.plan.as_deref().map(|plan| names.plan(plan)))
+            .or_else(|| target.model.as_deref().map(|model| names.model(model)));
+        let (Some(speed), Some(name)) = (speed(&exception.value), name) else {
+            continue;
+        };
+        match said.iter_mut().find(|(at, _)| *at == speed) {
+            Some((_, names)) => names.push(name),
+            None => said.push((speed, vec![name])),
+        }
+    }
+    let lines: Vec<String> = said
+        .iter()
+        .map(|(speed, names)| format!("For {} it\u{2019}s {speed}.", and_list(names)))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+pub const FIXED_ORDER_KEEPS_ACCOUNT: &str =
+    "New chats try sign-ins in order. Existing chats keep their sign-in while it’s available.";
+
 /// A way to use several sign-ins: its title and what it does.
 pub fn strategy(strategy: &Strategy) -> Option<(&'static str, &'static str)> {
     Some(match strategy {
         Strategy::Sticky => (
             "Keep conversations on their account",
-            "Best for long chats. New ones start where there is most quota.",
+            "Best for long chats. New ones start where unused quota would expire first.",
         ),
         Strategy::Hybrid => (
             "Keep conversations, spread new ones",
@@ -1274,6 +1345,38 @@ pub fn strategy(strategy: &Strategy) -> Option<(&'static str, &'static str)> {
         ),
         Strategy::Unknown(_) => return None,
     })
+}
+
+/// Over the sign-ins of the way "Fixed order", where no plan has an order of
+/// the person's own yet.
+pub const NO_ORDER_YET: &str = "No order set yet, so for now:";
+/// The link from that way to the setting that holds the order.
+pub const CHANGE_ORDER: &str = "Change the order in Advanced";
+
+/// How many sign-ins an order names before it counts the rest.
+const ORDER_NAMES: usize = 3;
+
+/// Sign-ins in the order routing takes them: "1. Work · 2. Home". A number
+/// stays on the line its name begins on.
+pub fn in_order(names: &[String]) -> String {
+    let named: Vec<String> = names
+        .iter()
+        .take(ORDER_NAMES)
+        .enumerate()
+        .map(|(at, name)| format!("{}.\u{a0}{name}", at + 1))
+        .collect();
+    let named = named.join(" · ");
+    match names.len().saturating_sub(ORDER_NAMES) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
+
+/// The same for one of several plans. `unset` is whether the line itself has
+/// to say that the plan has no order yet, because another plan has one.
+pub fn plan_in_order(plan: &str, unset: bool, in_order: &str) -> String {
+    let unset = if unset { ", no order set yet" } else { "" };
+    format!("{plan}{unset}: {in_order}")
 }
 
 /// A plan that doesn't follow the general way to use several sign-ins.
@@ -1432,13 +1535,15 @@ pub fn show_models(count: usize) -> String {
 }
 
 pub const BELOW_BAR: &str = "When no model is good enough";
-pub const BELOW_BAR_ABOUT: &str = "Or when all of them are out of quota";
+pub const BELOW_BAR_ABOUT: &str =
+    "Or when all of them are out of quota and nobody can say when there is some again";
 pub const SPEED: &str = "Speed";
 pub const SPEED_ABOUT: &str = "Fast uses more quota for the same answer";
 
 pub const YOUR_ORDER: &str = "Your order";
 pub const DRAG_TO_REORDER: &str = "Drag to reorder.";
-pub const ORDER_ABOUT: &str = "Routing tries them from the top and takes the first one with quota.";
+pub const ORDER_ABOUT: &str = "Routing tries them from the top and takes the first one that has \
+     quota, or has it again within a few minutes.";
 pub const ADD_A_MODEL: &str = "Add a model…";
 pub const THINKING_LEVEL: &str = "Thinking level";
 pub const READING_MODELS: &str = "Reading the models…";
@@ -1457,8 +1562,26 @@ pub fn remove(model: &str) -> String {
 }
 
 pub const PANEL: &str = "Who sits on a review";
-pub const PANEL_ABOUT: &str = "The strongest allowed models, each from a different maker, so they \
-     don’t share the same blind spots.";
+
+/// Who routing seats in the groups of reviewers of one task, by the codes it
+/// names the groups with. Each kind has its own way, so a task with one kind
+/// says that one, and one with several tells the kinds apart.
+pub fn panel_about(kinds: &[&str]) -> &'static str {
+    match kinds {
+        [_, _, ..] => {
+            "Audits take the strongest allowed models, each from a different maker. Design \
+             reviews go by judgment and style, explanations take the cheapest that is good enough."
+        }
+        ["audit" | "spec" | "diagnose" | "evaluate" | "lab"] => {
+            "The strongest allowed models, each from a different maker, so they don’t share the \
+             same blind spots."
+        }
+        ["design_review"] => "Chosen by judgment and style, each from a different maker.",
+        ["explain"] => "The cheapest allowed model that is good enough.",
+        _ => "Routing picks them from the allowed models.",
+    }
+}
+
 pub const REVIEWERS: &str = "Reviewers";
 pub const ALLOWED_MODELS: &str = "Allowed models";
 pub const EMPTY: &str = "Empty";
@@ -1537,7 +1660,10 @@ pub fn plans_about(names: &Names) -> String {
         ),
         _ => "Automatic work stops there.".to_owned(),
     };
-    format!("Drag a handle to keep part of a plan for your own chats. {stops}")
+    format!(
+        "Drag a handle to keep part of a plan’s week for your own chats. {stops} Shorter limits, \
+         such as the five hours, aren’t kept free."
+    )
 }
 
 pub const USAGE_NOT_KNOWN: &str = "Usage isn’t known";
@@ -1588,17 +1714,31 @@ pub fn full(back_at_ms: Option<i64>, now: i64, zone: Zone) -> String {
 
 pub const AUTOMATIC_WORK: &str = "Automatic work";
 
-/// Up to how much of each sign-in automatic work may use.
+const NO_AUTOMATIC_WORK: &str = "No automatic work";
+
+/// How much of the week automatic work may use, as a sentence of its own.
 pub fn automatic_work(stops_at: f64) -> String {
     if stops_at <= 0. {
-        "No automatic work".to_owned()
+        NO_AUTOMATIC_WORK.to_owned()
     } else {
-        format!("Automatic work stops at {} used", percent(stops_at))
+        format!(
+            "Automatic work stops when {} of the week is used",
+            percent(stops_at)
+        )
+    }
+}
+
+/// The same beside the slider, whose row begins with [`AUTOMATIC_WORK`].
+pub fn automatic_work_stops(stops_at: f64) -> String {
+    if stops_at <= 0. {
+        NO_AUTOMATIC_WORK.to_owned()
+    } else {
+        format!("Stops when {} of the week is used", percent(stops_at))
     }
 }
 
 pub fn automatic_work_spoken(plan: &str) -> String {
-    format!("How far automatic work may use {plan}")
+    format!("How much of {plan}’s week automatic work may use")
 }
 
 /// What automatic work leaves for the person.
@@ -1606,7 +1746,7 @@ pub fn kept(share: f64) -> String {
     if share <= 0. {
         "Nothing kept back".to_owned()
     } else {
-        format!("{} kept for your chats", percent(share))
+        format!("{} of the week kept for your chats", percent(share))
     }
 }
 
@@ -1686,7 +1826,8 @@ pub const NOT_USED: &str = "Not used";
 pub const STRONGER: &str = "stronger than needed";
 pub const WHY_ABOUT: &str = "A model must pass all three checks. The one that uses the least quota \
      wins. Models set to “Only when named” are not in this list.";
-pub const WHY_ORDER_ABOUT: &str = "Routing takes the first model in your order that can run now.";
+pub const WHY_ORDER_ABOUT: &str = "Routing takes the first model in your order that has quota, or \
+     has it again within a few minutes.";
 
 /* --------------------------------------------------------------- the tests */
 
@@ -1787,6 +1928,26 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_plan_that_keeps_nothing_free_says_why() {
+        let said = |reason: &str| {
+            only_warning(|reply| {
+                reply["changes"]["warnings"] = json!([
+                    {"code": "keep_free_left_out", "plan": "openai", "reason": reason}
+                ]);
+            })
+        };
+        assert_eq!(
+            said("no_quota_reading"),
+            "Nothing is kept free of OpenAI. How much of it is left can\u{2019}t be read, so \
+             background work would stop there."
+        );
+        assert_eq!(
+            said("something_new"),
+            "Nothing is kept free of OpenAI. That isn\u{2019}t possible for this plan right now."
+        );
     }
 
     #[test]
@@ -1952,7 +2113,8 @@ mod tests {
         assert_eq!(
             only_warning(refusal),
             "3.3% of delegated jobs have no model. No allowed model is good enough and has \
-             quota. These jobs stop and say why."
+             quota. Jobs that only lack quota wait until there is some again. The others stop and \
+             say why."
         );
         let below = |value: Value| {
             only_warning(|reply| {
@@ -2206,15 +2368,15 @@ mod tests {
         for (row, said) in [
             (
                 json!({"kind": "keep_free", "plan": "openai", "before": 20, "after": 30}),
-                "OpenAI: automatic work stops at 70% used, was 80%.",
+                "OpenAI: automatic work stops when 70% of the week is used, was 80%.",
             ),
             (
                 json!({"kind": "keep_free", "plan": "openai", "before": 20, "after": 100}),
-                "OpenAI: no automatic work, before it stopped at 80% used.",
+                "OpenAI: no automatic work, before it stopped when 80% of the week was used.",
             ),
             (
                 json!({"kind": "keep_free", "plan": "openai", "before": 100, "after": 20}),
-                "OpenAI: automatic work stops at 80% used, before there was none.",
+                "OpenAI: automatic work stops when 80% of the week is used, before there was none.",
             ),
             (
                 json!({"kind": "speed", "task": mason, "before": "standard", "after": "fast"}),
@@ -2613,6 +2775,39 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_of_review_says_who_does_it_and_several_are_told_apart() {
+        const AUDIT: &str = "The strongest allowed models, each from a different maker, so they \
+             don’t share the same blind spots.";
+        for (kinds, about) in [
+            (&["audit"][..], AUDIT),
+            (&["lab"], AUDIT),
+            (
+                &["design_review"],
+                "Chosen by judgment and style, each from a different maker.",
+            ),
+            (
+                &["explain"],
+                "The cheapest allowed model that is good enough.",
+            ),
+            // Neither a kind this version doesn't know nor a task without
+            // any says how its reviewers are chosen.
+            (
+                &["a_kind_of_next_year"],
+                "Routing picks them from the allowed models.",
+            ),
+            (&[], "Routing picks them from the allowed models."),
+            (
+                &["audit", "design_review", "explain"],
+                "Audits take the strongest allowed models, each from a different maker. Design \
+                 reviews go by judgment and style, explanations take the cheapest that is good \
+                 enough.",
+            ),
+        ] {
+            assert_eq!(panel_about(kinds), about, "{kinds:?}");
+        }
+    }
+
+    #[test]
     fn every_reason_for_a_pick_has_its_sentence() {
         assert_eq!(
             [
@@ -2623,7 +2818,8 @@ mod tests {
             ],
             [
                 "It is the cheapest model that is good enough and has quota.",
-                "It is the first model in your order that can run now.",
+                "It is the first model in your order that has quota, or has it again within a few \
+                 minutes.",
                 "No model is good enough, so the closest one takes it.",
                 "Routing picked this model."
             ]
@@ -2640,7 +2836,7 @@ mod tests {
             ],
             [
                 "No allowed model is good enough. The job stops and says why.",
-                "Every model that is good enough is out of quota. The job stops and says why.",
+                WAITS,
                 "No model is allowed for this task. The job stops and says why.",
                 CATALOG_WITHDRAWN,
                 "No model can take this job.",
@@ -2650,6 +2846,9 @@ mod tests {
     }
 
     const NOW: i64 = 1_800_014_400_000;
+    /// A job that only lacks quota, where no time is known.
+    const WAITS: &str = "Every model that is good enough is out of quota. The job waits until one \
+         has quota again. If nobody can say when, it stops and says why.";
 
     fn refused(code: NoPick, resets_at_ms: Option<i64>) -> wire::Refusal {
         wire::Refusal { code, resets_at_ms }
@@ -2666,7 +2865,8 @@ mod tests {
                 NOW,
                 Zone::Utc
             ),
-            "Every model that is good enough is out of quota. The first one is back 14:05. The job stops and says why."
+            "Every model that is good enough is out of quota. The first one is back at 14:05. The \
+             job waits until then."
         );
         // Another day names the day before the time.
         let next_day = 1_800_259_200_000;
@@ -2680,14 +2880,15 @@ mod tests {
                 NOW,
                 Zone::Utc
             ),
-            "Every model that is good enough is out of quota. The first one is back 18 Jan 08:00. The job stops and says why."
+            "Every model that is good enough is out of quota. The first one is back on 18 Jan at \
+             08:00. The job waits until then."
         );
-        // A time that has passed, none given, or another reason for no pick
-        // says the sentence as before.
+        // With a time that has passed, or none, nobody can say how long the
+        // job waits. For another reason it doesn't wait at all.
         for resets in [None, Some(NOW - 1), Some(NOW)] {
             assert_eq!(
                 no_pick(Some(&refused(NoPick::OutOfQuota, resets)), NOW, Zone::Utc),
-                "Every model that is good enough is out of quota. The job stops and says why."
+                WAITS
             );
         }
         assert_eq!(
@@ -2764,13 +2965,15 @@ mod tests {
         let page = page(SAVED);
         assert_eq!(
             plans_about(&Names::of(&page)),
-            "Drag a handle to keep part of a plan for your own chats. Delegated work, Quick \
-             lookups and other automatic work stop there."
+            "Drag a handle to keep part of a plan’s week for your own chats. Delegated work, Quick \
+             lookups and other automatic work stop there. Shorter limits, such as the five hours, \
+             aren’t kept free."
         );
         let page = built(SAVED, |reply| reply["tasks"] = json!([]));
         assert_eq!(
             plans_about(&Names::of(&page)),
-            "Drag a handle to keep part of a plan for your own chats. Automatic work stops there."
+            "Drag a handle to keep part of a plan’s week for your own chats. Automatic work stops \
+             there. Shorter limits, such as the five hours, aren’t kept free."
         );
     }
 

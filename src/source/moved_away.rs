@@ -1,7 +1,7 @@
 //! Which Fonsos live on another computer whose chat this app can't reach.
 //! The chat then shows a notice in place of its message box, the panes about
 //! its session say where it is, and nothing is sent for it from here
-//! (`alfonso_core::panes::moved_away` has the words and the switch).
+//! (`alfonso_core::panes::moved_away` has the words).
 //!
 //! The poll works this out and keeps it in a cell of its own, by Fonso: what
 //! it depends on (places, links, the list of paired devices, the chat itself)
@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use alfonso_core::clock::Zone;
 use alfonso_core::panes::computers;
-use alfonso_core::panes::moved_away::{self as rules, Why};
+use alfonso_core::panes::moved_away::Why;
 use alfonso_core::wire::bindings::LinkAnswer;
+use alfonso_core::wire::places::remote_box;
 use alfonso_core::wire::reconnect::outage::KEPT_FOR;
 use rune::Tx;
 
@@ -25,6 +26,27 @@ use crate::shown::{Change, Shown, ShownBy};
 use crate::state::App;
 
 impl Data {
+    /// A receiver can already see a Fonso whose old computer still holds the
+    /// chat. That is not a request to connect back to the old computer.
+    pub(crate) fn arriving(&self, agent: &str) -> Option<&alfonso_core::model::Moving> {
+        self.place_of(agent)?
+            .moving
+            .as_ref()
+            .filter(|moving| moving.side == "receiver")
+    }
+
+    pub(crate) fn arrival_note(&self, agent: &str) -> Option<String> {
+        let moving = self.arriving(agent)?;
+        let name = self.machines().label(
+            moving.peer.as_deref().unwrap_or_default(),
+            moving.peer_name.as_deref(),
+        );
+        let from = name.as_deref().unwrap_or("another computer");
+        Some(format!(
+            "Moving from {from}. You can send when the move finishes."
+        ))
+    }
+
     /// Where the Fonso went, while its chat can't be reached there.
     pub(crate) fn moved_away(&self, agent: &str) -> Option<&MovedAway> {
         ShownBy::of(&self.moved_away, agent).get(agent)
@@ -54,7 +76,20 @@ impl Data {
     /// is `Off` still has to last for a moment ([`KEPT_FOR`]).
     fn why_not_reached(&self, agent: &str, on_screen: bool) -> Option<Why> {
         let place = ShownBy::peek(&self.places).by_agent.get(agent)?;
-        if place.status != "held_elsewhere" || place.stale || self.links.opening() {
+        if place.status != "held_elsewhere" || self.arriving(agent).is_some() {
+            return None;
+        }
+        let opening = self.links.opening();
+        if !opening && self.ended_for(place).is_some() {
+            return Some(Why::PairingEnded);
+        }
+        if place.stale {
+            return None;
+        }
+        if remote_box(place).is_none() {
+            return Some(Why::Unconfirmed);
+        }
+        if opening {
             return None;
         }
         let off = || Why::Off { heard: None };
@@ -76,6 +111,11 @@ impl Data {
                 (!will_link).then_some(Why::NotLinked)
             }
         }
+    }
+
+    fn ended_for(&self, place: &alfonso_core::model::Place) -> Option<&str> {
+        let machine = remote_box(place)?;
+        self.links.ended_on(machine, self.machines().id_of(machine))
     }
 
     /// While Connected Devices says that `computer` isn't connected: when it
@@ -178,31 +218,23 @@ fn on_screen(s: &App) -> BTreeSet<String> {
         .collect()
 }
 
-fn offered(s: &App) -> bool {
-    rules::offered(s.run().uses_sample_data())
-}
-
 /// Whether a window shows a Fonso whose computer's name and connection are
 /// said there, so that Connected Devices has to be followed.
 pub(crate) fn wants_computers(s: &App) -> bool {
-    offered(s)
-        && on_screen(s).iter().any(|agent| {
-            let data = &s.data;
-            ShownBy::peek(&data.moved_away).contains_key(agent)
-                || match data.away(agent) {
-                    Some(Away::Waiting) => true,
-                    Some(Away::Paired) => !data.chat_is_reached(agent),
-                    None => false,
-                }
-        })
+    on_screen(s).iter().any(|agent| {
+        let data = &s.data;
+        ShownBy::peek(&data.moved_away).contains_key(agent)
+            || match data.away(agent) {
+                Some(Away::Waiting) => true,
+                Some(Away::Paired) => !data.chat_is_reached(agent),
+                None => false,
+            }
+    })
 }
 
 /// Works out the answer for every Fonso held elsewhere. Returns whether any
 /// changed.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if !offered(s) {
-        return false;
-    }
     let shown = on_screen(s);
     for agent in &shown {
         if s.data.away(agent).is_none()
@@ -223,9 +255,24 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             continue;
         };
         let place = &ShownBy::peek(&s.data.places).by_agent[agent];
-        let machine = place.holder_box.as_deref().unwrap_or_default();
+        let Some(machine) = remote_box(place) else {
+            waits.remove(agent);
+            found.insert(
+                agent.clone(),
+                MovedAway {
+                    computer: None,
+                    row: None,
+                    why,
+                },
+            );
+            continue;
+        };
         let machines = s.data.machines();
-        let row = machines.id_of(machine).map(str::to_owned);
+        let row = s
+            .data
+            .ended_for(place)
+            .or_else(|| machines.id_of(machine))
+            .map(str::to_owned);
         if let Why::Off { heard } = &mut why {
             // A link that comes and goes in a moment changes nothing in sight.
             let since = *waits.entry(agent.clone()).or_insert(now);

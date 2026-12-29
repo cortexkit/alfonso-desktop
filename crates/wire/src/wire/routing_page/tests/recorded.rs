@@ -16,6 +16,8 @@ const PAID_CHOICE: &str = fixture!("route-settings-page-v1.1/paid-choice.json");
 const NEW_COMPUTER: &str = fixture!("route-settings-page-v1.4/page.json");
 const CLASSIFICATION: &str = fixture!("route-settings-page-v1.5/page.json");
 const CLASSIFICATION_SIMULATION: &str = fixture!("route-settings-page-v1.5/simulate.json");
+const LATER: &str = fixture!("route-settings-page-v1.6-pretag/page.json");
+const LATER_SIMULATION: &str = fixture!("route-settings-page-v1.6-pretag/simulate.json");
 const REFUSALS: &str = fixture!("route-settings-page-v1.1/refusals.json");
 
 #[derive(serde::Deserialize)]
@@ -328,5 +330,44 @@ fn classification_jobs_are_read_and_simulated_like_other_work() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         known(name, &read);
         assert!(read.pick.is_some(), "{name}");
+    }
+}
+
+/// Speeds set for a plan, and a plan that quick setup couldn't keep a share
+/// of free.
+#[test]
+fn a_plans_own_speed_and_a_plan_that_keeps_nothing_free_are_read() {
+    let pages = recorded(LATER);
+    assert_eq!(pages.len(), 3);
+    let read = |name: &str| {
+        let page = page_reply(pages[name].reply.to_string().as_bytes()).unwrap();
+        known(name, &page);
+        page
+    };
+    read("classification-jobs");
+    let page = read("speed-of-a-plan");
+    let speeds: Vec<_> = (page.tasks.iter())
+        .filter_map(|task| task.speed.as_ref())
+        .collect();
+    assert_eq!(speeds.len(), 2);
+    for speed in speeds {
+        assert_eq!(speed.value, Speed::Standard);
+        let [apart] = speed.exceptions.as_slice() else {
+            panic!("one exception: {speed:?}")
+        };
+        assert_eq!(apart.target.plan.as_deref(), Some("openai"));
+        assert_eq!(apart.value, Speed::Fast);
+    }
+    let page = read("keep-free-without-reading");
+    let changes = page.changes.unwrap();
+    let [left_out] = changes.warnings.as_slice() else {
+        panic!("one warning: {:?}", changes.warnings)
+    };
+    assert_eq!(left_out.code, NoticeCode::KeepFreeLeftOut);
+    assert_eq!(left_out.plan.as_deref(), Some("openai"));
+    assert_eq!(left_out.left_out(), Some(LeftOutReason::NoQuotaReading));
+    for (name, Recorded { reply, .. }) in &recorded(LATER_SIMULATION) {
+        let read = simulation_reply(reply.to_string().as_bytes()).unwrap();
+        known(name, &read);
     }
 }

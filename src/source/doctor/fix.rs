@@ -15,8 +15,8 @@ use crate::instance;
 
 #[cfg(not(test))]
 mod child;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 const FIX_KILL_ON_DROP: bool = false;
 

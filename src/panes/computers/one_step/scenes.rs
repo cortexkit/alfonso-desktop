@@ -38,6 +38,17 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-phone-all-done", |s| {
         phone(s, Some((Step::Ended, [Standing::Paired, Standing::Paired])))
     }),
+    ("computers-phone-all-left-out", |s| {
+        phone(s, None);
+        leave_out(s);
+    }),
+    ("computers-phone-all-left-out-confirming", |s| {
+        phone(
+            s,
+            Some((Step::Confirming, [Standing::Waiting, Standing::Waiting])),
+        );
+        leave_out(s);
+    }),
     ("computers-all-rest", |s| this_app(s, Mine::Rest)),
     ("computers-all-confirming", |s| {
         this_app(s, Mine::Confirming)
@@ -130,6 +141,14 @@ fn phone(s: &mut App, step: Option<(Step, [Standing; 2])>) {
         step,
         computers: vec![example(0, first), example(1, second)],
     });
+}
+
+/// A third computer, connected, whose version can't take part.
+fn leave_out(s: &mut App) {
+    computers(s, 3);
+    if let Some(inventory) = &mut s.data.computers.inventory {
+        inventory.devices[2].batch_left_out = Some("older_version".into());
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

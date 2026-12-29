@@ -222,9 +222,7 @@ fn staged_grants_are_dropped_when_abilities_stop_running_and_dont_return() {
     let (mut rt, id, calls, listing) = window_listing("list.granted", "choices.granted", "revoke");
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     // Contacts first: once Calendar's list opens it pushes Contacts' row
     // further down the panel, possibly out of sight, where a click would
     // miss it.
@@ -266,7 +264,7 @@ fn staged_grants_are_dropped_when_abilities_stop_running_and_dont_return() {
     relist(&listing, &all, runs);
     refresh(&mut rt, &calls, &id);
     wait_for(&mut rt, "what Calendar reads, read afresh", |rt| {
-        text(rt, "Work \u{b7} 1")
+        text(rt, READS_WORK)
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, all), [2, 1, 2], "once they run again");
@@ -298,9 +296,7 @@ fn presses_on_their_way_and_opening_again_change_nothing_that_cant_run() {
     let (mut rt, id, calls, listing) = window_listing("list.granted", "choices.granted", "revoke");
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     // Reminders first, by pointer, while no list above it has opened, so
     // its row is still in sight for the click.
     press(&mut rt, &ability_key(REMINDERS, "check"));
@@ -376,9 +372,7 @@ fn presses_on_their_way_and_opening_again_change_nothing_that_cant_run() {
 fn a_row_that_goes_and_comes_back_starts_afresh_and_only_a_grant_reads_again() {
     let (mut rt, id, calls, listing) = window_listing("list.granted", "choices.granted", "revoke");
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     space(&mut rt, ability_key(CONTACTS, "check"));
     open_row(&mut rt, CONTACTS);
     wait_for(&mut rt, "Contacts' list", |rt| {
@@ -403,7 +397,7 @@ fn a_row_that_goes_and_comes_back_starts_afresh_and_only_a_grant_reads_again() {
     *listing.borrow_mut() = full;
     refresh(&mut rt, &calls, &id);
     wait_for(&mut rt, "what Calendar reads, read afresh", |rt| {
-        text(rt, "Work \u{b7} 1")
+        text(rt, READS_WORK)
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, both), [2, 1], "once they are back");

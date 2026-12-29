@@ -3,8 +3,10 @@
 //! recorded `login.providers` reply; no scene installs a route, and the
 //! window only looks.
 
+use alfonso_core::sign_ins::state::{Effect, State as Vault};
 use rune::TextEdit;
 use serde_json::{Value, json};
+use subc_client_rs::CallError;
 
 use super::super::add::{Pick, Picker};
 use super::super::create::{Form, GatewayForm, PlainForm};
@@ -85,6 +87,22 @@ fn gateway_form(address: &str) -> GatewayForm {
     GatewayForm::filled(address, "acme")
 }
 
+/// Has Model Catalog say that no model of `vendor` can be used through a
+/// gateway, as its refusal would, and gives the vendor's place in the form's
+/// Models choice.
+fn no_models(vault: &mut Vault, vendor: &str) -> usize {
+    let Some(Effect::Read(read)) = vault.follow_gateway_vendor(Some(vendor)) else {
+        unreachable!("a vendor just chosen is asked about");
+    };
+    let refusal = json!({"code": "no_coverage", "message": "no billing plane declared"});
+    let refusal = CallError::Module(serde_json::from_value(refusal).expect("a refusal reads"));
+    vault.read_reply(&read, Err(&refusal));
+    vault
+        .gateway_choices()
+        .and_then(|choices| choices.vendors.iter().position(|known| known.id == vendor))
+        .expect("the recorded catalog lists the vendor")
+}
+
 pub(super) fn show(s: &mut App, preview: Preview) {
     s.windows.scene_mut().gate.look_only();
     let place = s
@@ -116,6 +134,11 @@ pub(super) fn show(s: &mut App, preview: Preview) {
             state.create = Some(Form::Gateway(Box::new(gateway_form(
                 "https://llm.acme.example/v1",
             ))));
+        }
+        Preview::GatewayNoModels => {
+            let mut form = gateway_form("https://llm.acme.example/v1");
+            form.vendor = no_models(&mut state.vault, "openai");
+            state.create = Some(Form::Gateway(Box::new(form)));
         }
         Preview::GatewayRefused => {
             state.create = Some(Form::Gateway(Box::new(gateway_form(

@@ -60,6 +60,7 @@ fn window(seen: &Seen) -> Runtime<App> {
             inventory.unpaired_hub = Some(UnpairedHub {
                 fingerprint: BOX.into(),
                 name: "Build box".into(),
+                reason: None,
             });
         });
         s.computer_call = Some(Box::new(move |op, _, _| {

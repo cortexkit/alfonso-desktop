@@ -28,6 +28,7 @@ fn close(rt: &mut Runtime<App>) {
         mods: Mods::default(),
     });
     rt.frame(0.);
+    crate::dialog::discard::let_go_if_asked(rt);
     wait(rt, "Escape closes the dialog", |rt| step(rt).is_none());
 }
 

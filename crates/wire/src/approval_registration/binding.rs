@@ -172,6 +172,22 @@ impl Record {
 }
 
 impl Rules {
+    /// Settings uses this device's approval key, not its vault permissions.
+    /// Require the status read for this link and pairing, not just the key
+    /// remembered from the last connection to the same computer.
+    pub(crate) fn settings_binding(
+        &self,
+        route: &LiveRoute,
+    ) -> Option<(PresenceBinding, PairingIdentity, u64)> {
+        let RouteGeneration::Paired(_) = route.generation() else {
+            return None;
+        };
+        let revision = self.status_revision_on(&route.identity())?;
+        let identity = self.pairing_identity(route.computer())?;
+        let binding = self.presence_binding(route.computer())?;
+        Some((binding, identity, revision.changes))
+    }
+
     pub(super) fn next_pairing_incarnation(&mut self) -> u64 {
         advance_revision(&mut self.pairing_sequence);
         self.pairing_sequence

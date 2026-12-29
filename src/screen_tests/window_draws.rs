@@ -2,10 +2,11 @@
 //! app's state, and Rune draws each under its own key; a draw reads only the
 //! window it draws, so what one window shows never appears in the other.
 
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{ElementInfo, Runtime, Tx};
 
-use crate::placement::WindowFile;
-use crate::state::{App, OPTIONS, Options};
+use crate::state::App;
+use crate::test_support::shortcut;
+pub(crate) use crate::test_support::{in_window, two_windows};
 
 /// The main window, as a handler running in a headless main window names
 /// it.
@@ -25,9 +26,9 @@ fn picture_timing_is_registered_once_per_window() {
     };
     assert_eq!(
         hooks(
-            include_str!("../main.rs"),
+            include_str!("../lib.rs"),
             "fn app_with_state(",
-            "\nfn main()"
+            "\npub fn run("
         ),
         [".on_frame_drawn(windows::frame_drawn)"],
         "the main window must keep the callback that ends picture timing"
@@ -41,45 +42,6 @@ fn picture_timing_is_registered_once_per_window() {
         [".on_frame_drawn(frame_drawn)"],
         "the shared window must keep the callback that ends picture timing"
     );
-}
-
-/// The platform's shortcut key with `letter`.
-fn shortcut(letter: char) -> KeyEvent {
-    KeyEvent {
-        key: Key::Command(letter),
-        mods: Mods {
-            cmd: true,
-            ..Mods::default()
-        },
-    }
-}
-
-/// The design sample started as the real start starts it, with a second
-/// window opened from the first by ⌘N / Ctrl+N. Returns the second
-/// window's key.
-pub(crate) fn two_windows() -> (Runtime<App>, String) {
-    let _ = OPTIONS.set(Options {
-        sample: true,
-        ..Options::default()
-    });
-    crate::windows::let_tests_open_windows();
-    let file = WindowFile::chosen(None, Vec::new());
-    let app = crate::placement::start(crate::app(), file, &[], false);
-    let mut rt = app.headless_runtime((1440., 900.), Env::new(false, 1.));
-    rt.set_wheel_glide(false);
-    rt.frame(0.);
-    rt.key(shortcut('n'));
-    crate::screen_tests::settle(&mut rt, 2);
-    let keys = rt.shared_window_keys();
-    assert_eq!(keys.len(), 1, "\u{2318}N opened one window: {keys:?}");
-    let b = keys[0].to_owned();
-    (rt, b)
-}
-
-/// Runs `act` as a handler of the shared window `key`.
-pub(crate) fn in_window(rt: &mut Runtime<App>, key: &str, act: impl FnOnce(&mut App, &mut Tx)) {
-    rt.with_window(key, |window| window.update(act))
-        .unwrap_or_else(|| panic!("no window {key:?} is open"));
 }
 
 /// What the main window draws once it has settled.
@@ -312,6 +274,7 @@ fn a_closed_question_keeps_its_text_while_another_one_opens_elsewhere() {
         outcome: "dismissed".into(),
         answer: None,
         closed_at: 0,
+        ..ClosedAsk::default()
     };
     let open = |s: &mut App, tx: &mut Tx, id: &str| {
         let agent = s.model.agents[0].id.clone();

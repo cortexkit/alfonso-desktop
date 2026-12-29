@@ -18,7 +18,7 @@ use alfonso_core::artifacts_list::{
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::rail::Choice;
 use alfonso_core::wire::artifacts::{self, Artifacts, Listing, Picked};
-use rune::{Anim, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Spring};
+use rune::{Anim, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, Spring};
 use rune::{TextStyle, Tx};
 use rune::{col, el, row, text};
 
@@ -347,15 +347,17 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
     Some(Drawn {
         recessed: true,
         column: None,
-        body: col()
-            .key(viewport(pane, key))
-            .w_full()
-            .grow(1.)
-            .shrink()
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .scroll_fade(ScrollFade::strength(fade).linear().full_at(0.5))
-            .child(cards),
+        body: crate::ui::scroll_fade(
+            col()
+                .key(viewport(pane, key))
+                .w_full()
+                .grow(1.)
+                .shrink()
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+            fade,
+        )
+        .child(cards),
         count: Some(count),
         bare: false,
         trailing: None,

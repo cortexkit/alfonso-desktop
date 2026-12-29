@@ -449,12 +449,12 @@ pub fn editable(pair: &ShowPair, schema: &Schema) -> Result<Saved, Bar> {
     if !supported(schema) {
         return Err(Bar::Unsupported);
     }
-    // A value the levels above hold would show through as the list's
-    // current value, which the user settings' list replaces whole.
-    if pair.above.value_at(PATH).is_some() {
-        return Err(Bar::Unsupported);
-    }
     let saved = Saved::of(pair);
+    // This computer's own list counts in place of the shared one, never
+    // beside it: its first rule would switch off every shared one here.
+    if saved.value.is_none() && pair.above.value_at(PATH).is_some() {
+        return Err(Bar::Shared);
+    }
     if !saved.familiar() {
         return Err(Bar::Unfamiliar);
     }
@@ -468,6 +468,9 @@ pub enum Bar {
     Unread,
     /// The schema doesn't take the list here, as this app writes it.
     Unsupported,
+    /// The rules that all computers share count here, and this computer has
+    /// none of its own.
+    Shared,
     /// The saved list holds an entry this app can't read, which a whole
     /// list write would lose or change.
     Unfamiliar,
@@ -482,6 +485,9 @@ pub enum Bar {
 pub const UNFAMILIAR: &str =
     "These rules include one this app can\u{2019}t read, so they can\u{2019}t be changed here.";
 
+/// Why this computer can't get a rule of its own while the shared ones count.
+pub const SHARED: &str = "The media rules for all computers count here. A rule for this computer alone would switch them all off here, so it can\u{2019}t be added in Alfonso.";
+
 /// Why a rule can't be saved for a target and kind another rule has.
 pub const COLLIDES: &str = "Another rule already covers this media for the same target.";
 
@@ -491,6 +497,7 @@ impl Bar {
         match self {
             Self::Unread => super::base::BASE_UNREAD,
             Self::Unsupported => super::CANNOT_SAVE,
+            Self::Shared => SHARED,
             Self::Unfamiliar => UNFAMILIAR,
             Self::Collides => COLLIDES,
             Self::Mismatch => draft::NOT_ADDED,

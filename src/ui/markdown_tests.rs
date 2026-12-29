@@ -13,6 +13,7 @@ fn a_reply_shows_raw_html_as_the_words_written() {
         super::markdown_reply(
             s,
             WORDS.to_owned(),
+            || "reply".to_owned(),
             TextStyle::new(13., super::REGULAR),
             |_, _, _| {},
         )

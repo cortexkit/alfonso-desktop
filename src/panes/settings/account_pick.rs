@@ -137,6 +137,12 @@ pub struct Opened {
     revision: u64,
 }
 
+impl Opened {
+    pub(crate) fn holds_changes(&self) -> bool {
+        self.picked.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pick {
     request: u64,
@@ -482,7 +488,7 @@ fn confirm(s: &mut App, drawn: &Confirm, tx: &mut Tx) {
     }
     let account = Value::String(drawn.account.clone());
     if drawn.drawn.edit(s, which, ListEdit::Append(account)) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
         tx.instant();
     }
 }

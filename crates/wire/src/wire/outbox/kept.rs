@@ -13,7 +13,7 @@ use super::list::Listed;
 use super::waiting::Waiting;
 use super::{Key, Outbox, Promote, Readable, SendState, Sent, Upload};
 use crate::wire::files;
-use crate::wire::transcript::ModelList;
+use crate::wire::transcript::{ModelList, Until};
 
 mod saved_file;
 
@@ -66,6 +66,9 @@ pub struct SavedMessage {
     /// That refusal was about the model's accounts.
     #[serde(default, skip_serializing_if = "Not::not")]
     account: bool,
+    /// What that refusal said it waits for without an end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<Until>,
     /// The wait before the next try is the app's own, since the refusal
     /// named no time.
     #[serde(default, skip_serializing_if = "Not::not")]
@@ -89,6 +92,20 @@ pub struct SavedMessage {
     /// the app is closed.
     #[serde(default, skip_serializing_if = "Not::not")]
     had_entry: bool,
+    /// Only present while the person is taking this message back. The
+    /// original files stay in the same snapshot as the shared queue record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    withdrawal: Option<Withdrawal>,
+    /// Old versions must never interpret an interrupted replacement as a
+    /// normal send. They see Unconfirmed and leave the message alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<Box<super::Replacement>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Withdrawal {
+    edit: bool,
+    record: String,
 }
 
 impl SavedMessage {
@@ -120,7 +137,16 @@ impl SavedMessage {
             steer: sent.steer,
             into_turn: sent.into_turn,
             at: sent.at,
-            state: sent.state.clone(),
+            state: if sent.replacement.is_some()
+                && matches!(
+                    sent.state,
+                    SendState::Sending | SendState::Unknown(_) | SendState::TryLater(_)
+                ) {
+                SendState::Unconfirmed
+            } else {
+                sent.state.clone()
+            },
+            replacement: sent.replacement.clone(),
             not_before: sent.not_before,
             renew: sent.renew,
             waits: sent.waiting.as_ref().map(|waiting| waiting.unreachable),
@@ -129,6 +155,7 @@ impl SavedMessage {
                 .as_ref()
                 .is_some_and(|waiting| waiting.refused.is_some()),
             account: sent.waits_for_account(),
+            until: sent.waits_until(),
             own_wait: sent
                 .waiting
                 .as_ref()
@@ -141,7 +168,35 @@ impl SavedMessage {
             uncertain: sent.uncertain,
             never_seen: sent.listed.never_seen(),
             had_entry: sent.listed.had_entry(),
+            withdrawal: None,
         })
+    }
+
+    pub fn withdrawing(sent: &Sent, edit: bool, record: &[u8]) -> Option<Self> {
+        use base64::Engine;
+        let mut saved = Self::of(sent)?;
+        saved.withdrawal = Some(Withdrawal {
+            edit,
+            record: base64::engine::general_purpose::STANDARD.encode(record),
+        });
+        Some(saved)
+    }
+
+    pub fn withdrawal(&self, agent: &str) -> Option<(Sent, bool, Vec<u8>)> {
+        use base64::Engine;
+        let withdrawal = self.withdrawal.as_ref()?;
+        let record = base64::engine::general_purpose::STANDARD
+            .decode(&withdrawal.record)
+            .ok()?;
+        Some((self.restored(agent, ""), withdrawal.edit, record))
+    }
+
+    pub fn message_id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_quick_session(&self) -> bool {
+        crate::wire::quick_chat::listed_computer(&self.chat).is_some()
     }
 
     pub fn files(&self) -> &[SavedFile] {
@@ -160,7 +215,10 @@ impl SavedMessage {
     /// be sent, to edit or delete. Had it arrived all the same, its chat
     /// takes it off when it is read.
     fn restored(&self, agent: &str, closed: &str) -> Sent {
-        let sending = self.state == SendState::Sending;
+        let behind = self.replacement.as_ref().is_some_and(|r| r.after.is_some());
+        let sending = !behind
+            && (self.state == SendState::Sending
+                || (self.replacement.is_some() && self.state == SendState::Unconfirmed));
         let missing: Vec<_> = self
             .files
             .iter()
@@ -169,8 +227,14 @@ impl SavedMessage {
             .map(|(at, file)| (at, file.sha256().unwrap_or_default().to_owned()))
             .collect();
         let whole = missing.is_empty();
-        let state = if !whole {
+        let state = if !whole && self.state == SendState::Unconfirmed {
+            // Losing our local copy of a file says nothing about delivery.
+            // Calling it Not sent would offer to create a second message.
+            SendState::Unconfirmed
+        } else if !whole {
             SendState::NotSent(files::Failure::Missing.words())
+        } else if behind {
+            SendState::Sending
         } else if sending {
             SendState::Unknown(closed.to_string())
         } else {
@@ -210,7 +274,9 @@ impl SavedMessage {
             uncertain: self.uncertain || sending,
             resuming: None,
             listed: Listed::restored(self.never_seen && !sending, self.had_entry),
+            replacement: self.replacement.clone(),
             earlier_ids: Vec::new(),
+            pressed: None,
         };
         if let Some(unreachable) = self.waits
             && let SendState::TryLater(reason) = &sent.state
@@ -221,6 +287,7 @@ impl SavedMessage {
                 unreachable,
                 self.refused.then(|| reason.clone()),
                 self.account,
+                self.until,
                 self.own_wait,
                 self.counts_from,
             ));

@@ -557,6 +557,106 @@ fn basal_v1_10_records_the_three_author_shapes() {
 }
 
 #[test]
+fn install_card_keeps_the_named_recipients_and_the_filed_choices() {
+    for text in [
+        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-agent.json"),
+        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-workspace.json"),
+        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-everyone.json"),
+        fixture!("basal-flow-install-cards-v1.14-pretag/operator-recipient.json"),
+        fixture!("basal-flow-install-cards-v1.14-pretag/moved.json"),
+    ] {
+        let request: Value = serde_json::from_str(text).unwrap();
+        let params = &request["params"];
+        let mut raw = served_flow_card();
+        raw["flowInstall"] = params["flow_install"].clone();
+        raw["facts"] = params["facts"].clone();
+        raw["options"] = params["options"].clone();
+        let card = crate::wire::consent::card(&raw).unwrap();
+        let ask = crate::live::tests_approval(&card);
+        for fact in params["facts"].as_array().unwrap() {
+            let pair = (
+                fact["label"].as_str().unwrap().to_owned(),
+                fact["value"].as_str().unwrap().to_owned(),
+            );
+            assert!(ask.facts.contains(&pair), "missing {pair:?}");
+        }
+        assert_eq!(
+            card.options.len(),
+            params["options"].as_array().unwrap().len()
+        );
+        assert!(!card.options.is_empty());
+    }
+}
+
+#[test]
+fn moved_flow_card_names_its_author_and_keeps_its_fact_and_answers() {
+    let moved: Value =
+        serde_json::from_str(fixture!("basal-flow-install-cards-v1.13/moved.json")).unwrap();
+    let params = &moved["params"];
+    assert!(params["flow_install"]["author"].get("scope").is_none());
+    let mut raw = served_flow_card();
+    raw["flowInstall"] = params["flow_install"].clone();
+    raw["facts"] = params["facts"].clone();
+    raw["options"] = params["options"].clone();
+    let card = crate::wire::consent::card(&raw).unwrap();
+    assert_eq!(card.author_agent.as_deref(), Some("ag_vector_sample"));
+    let ask = crate::live::tests_approval(&card);
+    assert_eq!(ask.agent, "ag_vector_sample");
+    assert_eq!(sheet_for(&card, &ask, Some("Maple")), "Maple asks");
+    assert!(card.facts.contains(&(
+        "Came with a move".into(),
+        "This automation ran on another computer. Approving it lets it run here too.".into(),
+    )));
+    assert!(ask.facts.contains(&(
+        "Came with a move".into(),
+        "This automation ran on another computer. Approving it lets it run here too.".into(),
+    )));
+    let folds = crate::panes::ask_dialog::approval::sheet::Folds::default();
+    let vault = crate::panes::ask_dialog::approval::grants::VaultChoices::of(&ask);
+    let sheet = crate::panes::ask_dialog::approval::sheet::show(
+        Some(&card),
+        &ask,
+        Some("Maple"),
+        crate::panes::ask_dialog::approval::sheet::State {
+            now: 0,
+            clock: Default::default(),
+            folds: &folds,
+            vault: &vault,
+            vault_stop: None,
+            hide_decline: false,
+            armed: None,
+            sending: None,
+            can_act: true,
+            danger_open: false,
+            secret_field: true,
+            notice: None,
+            computer: None,
+            connect_here: true,
+            settings_here: false,
+            picks: None,
+            flow_keys: None,
+            headline_lines: &|_| 1,
+        },
+    );
+    assert!(sheet.details.unwrap().in_sight.iter().any(|(label, value)|
+        label == "Came with a move" && value == "This automation ran on another computer. Approving it lets it run here too."
+    ));
+    let agent: Value =
+        serde_json::from_str(fixture!("basal-flow-install-cards-v1.10/agent.json")).unwrap();
+    assert_eq!(params["options"], agent["params"]["options"]);
+    assert_eq!(
+        card.options
+            .iter()
+            .map(|o| (o.id.as_str(), o.label.as_str(), o.effect.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("approve", "Approve", "grant"),
+            ("decline", "Decline", "decline")
+        ]
+    );
+}
+
+#[test]
 fn a_verified_fonso_author_places_the_flow_card_like_that_fonsos_permission_card() {
     use crate::panes::approvals_panel::{self, Approval, Mark};
 

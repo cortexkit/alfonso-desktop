@@ -13,8 +13,8 @@
 
 pub(in crate::dialog) mod condition;
 mod inputs;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 mod value;
 
 use alfonso_core::panes::persona_authoring::OpeningToken;
@@ -24,6 +24,7 @@ use rune::{Color, El, Key, Mods, TextStyle, Tx, row, text};
 
 use super::persona_editor::{Opened as Editor, Step, step_frame};
 use super::persona_instructions::condition as options_condition;
+use super::persona_preview::InputRead;
 use super::{BODY_TAB, Dialog, Frame};
 use crate::icons;
 use crate::state::{App, InWindow, WindowId};
@@ -36,11 +37,25 @@ pub(crate) use value::open as open_value;
 /// The dialog as it is open: its title and width, and the form it shows.
 pub struct Opened {
     step: Step,
+    pub(super) read: Option<InputRead>,
     /// Insert condition on the author's options, with its form.
     pub(in crate::dialog) condition: Option<options_condition::Opened>,
     /// Insert value, Insert condition on served inputs, or Template
     /// inputs, with its form.
     pub(in crate::dialog) form: Option<Form>,
+}
+
+impl Opened {
+    /// Whether a value or a condition was picked and not yet inserted.
+    pub(super) fn holds_changes(&self) -> bool {
+        let condition = self.condition.as_ref();
+        condition.is_some_and(options_condition::Opened::holds_changes)
+            || match &self.form {
+                Some(Form::Value(form)) => form.holds_changes(),
+                Some(Form::Rows(form)) => form.holds_changes(),
+                Some(Form::Inputs(_)) | None => false,
+            }
+    }
 }
 
 /// The form one of this module's dialogs shows.
@@ -54,6 +69,7 @@ impl Opened {
     fn with(step: Step, form: Form) -> Self {
         Self {
             step,
+            read: None,
             condition: None,
             form: Some(form),
         }
@@ -63,6 +79,7 @@ impl Opened {
     pub(in crate::dialog) fn condition(step: Step, form: options_condition::Opened) -> Self {
         Self {
             step,
+            read: None,
             condition: Some(form),
             form: None,
         }
@@ -70,12 +87,68 @@ impl Opened {
 }
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+    if let Some(read) = opened.read {
+        let window = s.id();
+        // The author’s own options work even when the service can’t supply
+        // the model and tool names. Keep them available beside the retry.
+        let mut frame = if let Some(condition) = opened.condition.as_ref() {
+            options_condition::draw(s, condition)
+        } else {
+            step_frame(
+                s,
+                &opened.step,
+                format!("persona-inputs-{}-read", read.serial),
+            )
+        };
+        let message = read.problem().unwrap_or("Reading template inputs…");
+        let mut status = row().w_full().min_w(0.).center_y().gap(S10).child(
+            words(message, BODY, s.palette.ink_2)
+                .min_w(0.)
+                .shrink()
+                .wrap(),
+        );
+        if read.problem().is_some() {
+            let again = crate::ui::action::button(
+                &s.palette,
+                "Check again",
+                crate::ui::action::Weight::Plain,
+                crate::ui::action::Size::Form,
+                true,
+            )
+            .key(format!("persona-inputs-{}-retry", read.serial))
+            .tab_index(BODY_TAB);
+            status = status.child(crate::ui::pressable(
+                again,
+                move |s: &mut App, _: &mut Tx| {
+                    if on_top(s, window)
+                        .is_some_and(|o| o.read.is_some_and(|r| r.serial == read.serial))
+                    {
+                        start(s, window, read.token);
+                    }
+                },
+            ));
+        }
+        frame.foot.over = Some(status);
+        return frame;
+    }
     match (&opened.condition, &opened.form) {
         (Some(form), _) => options_condition::draw(s, form),
         (None, Some(Form::Value(form))) => value::draw(s, form),
         (None, Some(Form::Rows(form))) => condition::draw(s, form),
         (None, Some(Form::Inputs(form))) => inputs::draw(s, form),
-        (None, None) => step_frame(s, &opened.step, "persona-insert".into()),
+        (None, None) => {
+            let mut frame = step_frame(s, &opened.step, "persona-insert".into());
+            frame.body = frame.body.child(
+                words(
+                    "There are no template inputs to test. Add an option on the Options tab.",
+                    BODY,
+                    s.palette.ink_2,
+                )
+                .min_w(0.)
+                .wrap(),
+            );
+            frame
+        }
     }
 }
 
@@ -130,8 +203,55 @@ fn editor_on_top(s: &App, window: WindowId, token: OpeningToken) -> Option<&Edit
 
 /// Opens `opened` over the editor in window `window`, handing the keyboard
 /// back to `back` when it closes.
-fn cover(s: &mut App, window: WindowId, opened: Opened, back: String) {
+pub(in crate::dialog) fn cover(
+    s: &mut App,
+    window: WindowId,
+    token: OpeningToken,
+    opened: Opened,
+    back: String,
+) {
     s.cover_with_reader(window, Dialog::PersonaInsert(Box::new(opened)), Some(back));
+    if needs_inputs(s) {
+        start(s, window, token);
+    }
+}
+
+/// A scene supplies its own recorded answer. A real opening reads the
+/// current draft, never a vocabulary saved from another draft or setup.
+fn needs_inputs(s: &App) -> bool {
+    #[cfg(test)]
+    if s.data.agent_dialogs.calls.is_some() {
+        return true;
+    }
+    s.live.is_some()
+}
+
+fn start(s: &mut App, window: WindowId, token: OpeningToken) {
+    let Some(editor) = crate::dialog::persona_editor::held_mut(s, window, token) else {
+        return;
+    };
+    editor.served = None;
+    let read = InputRead::start(s, window, token);
+    if let Some(opened) = on_top(s, window) {
+        opened.read = Some(read);
+    }
+}
+
+pub(super) fn read_finished(s: &mut App, window: WindowId, read: InputRead) {
+    let Some(opened) = on_top(s, window) else {
+        return;
+    };
+    if read.problem().is_some() {
+        opened.read = Some(read);
+        return;
+    }
+    opened.read = None;
+    if opened.condition.is_none() && opened.form.is_none() {
+        let rows = covered_editor(s, window, read.token).and_then(condition::loaded);
+        if let Some(opened) = on_top(s, window) {
+            opened.form = rows;
+        }
+    }
 }
 
 /// A picker: what is picked and a chevron, with the key `anchor`. A press,

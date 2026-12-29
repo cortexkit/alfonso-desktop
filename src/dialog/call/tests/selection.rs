@@ -124,6 +124,31 @@ fn pointer_selects_and_copies_the_built_command_output() {
     copy_selection(&mut rt, &passage, "the command's View output");
 }
 
+#[test]
+fn copy_selection_from_expanded_command_output_keeps_blank_lines() {
+    let tail: String = (0..100).map(|i| format!("\nObservation {i:03}")).collect();
+    let words = format!("station ready\n\n\nwind steady{tail}");
+    let mut rt = window_with_message((1180., 800.), shell_message());
+    hit(&mut rt, FIRST);
+    land_whole(&mut rt, Ok(shell_result(&words)));
+    let button = "call-view-4-show";
+    reached(&mut rt, |rt| {
+        crate::screen_tests::rect_of(rt, button).is_some()
+    });
+    hit(&mut rt, button);
+    let list = "call-view-4-lines";
+    reached(&mut rt, |rt| {
+        crate::screen_tests::rect_of(rt, list).is_some()
+    });
+    assert!(!super::has_text(&rt, "Observation 099"));
+    rt.update(|_, tx| tx.select_all_text(list));
+    settle(&mut rt, 2);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    copy_key(&mut rt);
+    assert_eq!(clipboard.content().unwrap().text(), words);
+}
+
 fn raw_window() -> Runtime<App> {
     let mut rt = window((1180., 800.));
     hit(&mut rt, FIRST);

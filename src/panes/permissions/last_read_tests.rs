@@ -160,7 +160,7 @@ fn revoking_a_row_as_last_read_sends_one_request_and_leaves_it_waiting() {
         let read = (
             Op::PermissionsList,
             json!({"method":"permissions.list_all",
-                "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}}),
+                "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}}),
         );
         assert_eq!(requests(&rt), [request.clone(), read.clone()]);
         let after = away(|rows| {

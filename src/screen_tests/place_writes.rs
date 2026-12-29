@@ -22,6 +22,7 @@ use crate::state::{App, Options};
 use crate::views::Component;
 
 mod check_arrivals;
+mod check_retry;
 mod check_seats;
 mod check_times;
 mod check_windows;
@@ -565,7 +566,7 @@ fn uninstall_failure_draws_the_reason_without_resending() {
     assert!(
         top_of(
             &rt,
-            "Agent Coordination manages this flow, so it can’t be uninstalled here."
+            "Agent Coordination manages this automation, so it can’t be uninstalled here."
         )
         .is_some()
     );
@@ -1276,11 +1277,14 @@ fn the_sender_sees_the_chosen_id_on_disk_and_a_definite_outcome_closes_it() {
         &folder,
         calls.sender(move |_, params| {
             let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(disk[&target().key()], params["request_id"]);
+            let entry = &disk[&target().key()];
+            assert_eq!(entry["id"], params["request_id"]);
+            assert_eq!(entry["first_pressed_ms"], check_retry::FIRST);
             reset_answer(Op::InsulaUseSavedReset, params)
         }),
         false,
     );
+    check_retry::clock(&mut rt, check_retry::FIRST);
     pick_reset(&mut rt, &target());
     hold_key(&mut rt);
     assert_eq!(calls.requests().len(), 1);
@@ -1327,6 +1331,7 @@ fn a_lost_reset_reuses_its_id_on_the_next_hold_and_after_reopening_the_window() 
     let calls = Recorded::default();
     let lost = |_, _: &Value| Some(Err(CallError::OutcomeUnknown("recorded lost reset".into())));
     let mut rt = quota_window(&folder, calls.sender(lost), false);
+    let time = check_retry::clock(&mut rt, check_retry::FIRST);
     pick_reset(&mut rt, &target());
     hold_key(&mut rt);
     assert!(rt.elements().iter().any(|e| {
@@ -1341,11 +1346,13 @@ fn a_lost_reset_reuses_its_id_on_the_next_hold_and_after_reopening_the_window() 
         1,
         "a lost reply must not resend on its own"
     );
+    time.set(check_retry::FIRST + check_retry::DAY - 2);
     hold_key(&mut rt);
     assert_eq!(calls.ids().len(), 2);
     assert_eq!(calls.ids()[0], calls.ids()[1]);
     drop(rt);
     let mut restarted = quota_window(&folder, calls.sender(reset_answer), false);
+    check_retry::clock(&mut restarted, check_retry::FIRST + check_retry::DAY - 1);
     assert_eq!(calls.ids().len(), 2, "opening the window must not resend");
     pick_reset(&mut restarted, &target());
     hold_key(&mut restarted);
@@ -1357,14 +1364,20 @@ fn a_lost_reset_reuses_its_id_on_the_next_hold_and_after_reopening_the_window() 
 fn a_hold_does_not_reuse_a_settled_reset_id() {
     let folder = Folder::new();
     let key = target().key();
-    fs::write(folder.file(), json!({&key: "open-id"}).to_string()).unwrap();
+    fs::write(
+        folder.file(),
+        json!({&key: {"id": "open-id", "first_pressed_ms": check_retry::FIRST}}).to_string(),
+    )
+    .unwrap();
     let calls = Recorded::default();
     let mut rt = quota_window(&folder, calls.sender(reset_answer), false);
+    check_retry::clock(&mut rt, check_retry::FIRST);
     pick_reset(&mut rt, &target());
     hold_key(&mut rt);
     assert_eq!(calls.ids(), ["open-id"]);
     drop(rt);
     let mut rt = quota_window(&folder, calls.sender(reset_answer), false);
+    check_retry::clock(&mut rt, check_retry::FIRST);
     pick_reset(&mut rt, &target());
     hold_key(&mut rt);
     assert_eq!(calls.ids().len(), 2);

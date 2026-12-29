@@ -3,13 +3,14 @@
 mod deposit;
 pub mod fleet;
 mod key_place;
+pub mod there;
 mod words;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::gate::Operation;
 use crate::wire::secrets::{
-    self, Entry, Failure, Fleet, Grant, Listing, Put, PutRequest, PutValues,
+    self, Entry, Failure, Fleet, Grant, Listing, Put, PutRequest, PutValues, There,
 };
 use crate::wire::{Op, Request, vault_approval::Authority, vault_cards::home::Home};
 
@@ -29,13 +30,17 @@ pub struct State {
     /// Whether the last list says that the vault would take a key for a port
     /// or an IP address.
     rule_ports: bool,
+    /// The sudo passwords of the person's other computers.
+    there: Vec<There>,
     /// What the last list said in fleet mode; none in forwarded mode.
     fleet: Option<Fleet>,
     /// The revokes of copies on other computers that this app sent and the
     /// vault took, by computer and grant id, until that computer reports the
     /// grant gone. A revoke started on another device is marked by the vault
-    /// on the grant itself instead (`FleetGrant::removing`).
-    removing: HashSet<(String, String)>,
+    /// on the grant itself instead (`FleetGrant::removing`). A newer vault
+    /// marks this app's own as well; the value says whether it did, because a
+    /// mark that goes while the grant stays means that the removal failed.
+    removing: HashMap<(String, String), bool>,
     pub list_error: Option<Failure>,
     /// The chooser of a secret's value, when the person's computers saved
     /// different values under its name.
@@ -77,6 +82,13 @@ pub enum HomeState {
 }
 
 impl State {
+    /// The page that shows this goes, or its connection: an open chooser of
+    /// values goes, and no answer to a Keep comes any more. The list stays.
+    pub fn leave(&mut self) {
+        self.versions = None;
+        self.resolving = None;
+    }
+
     pub fn set_home(&mut self, home: Result<Home, Failure>) {
         self.home = match home {
             Ok(home) if home.proves(None) => HomeState::Local(home),
@@ -85,6 +97,7 @@ impl State {
         };
         if !matches!(self.home, HomeState::Local(_)) {
             self.rows = None;
+            self.there.clear();
             self.fleet = None;
             self.versions = None;
         }
@@ -99,6 +112,7 @@ impl State {
             Ok(list) => {
                 self.rows = Some(list.secrets);
                 self.rule_ports = list.rule_ports;
+                self.there = list.there;
                 self.fleet = list.fleet;
                 self.forget_removed();
                 self.list_error = None;
@@ -119,6 +133,7 @@ impl State {
         {
             self.home = HomeState::Elsewhere(remedy_member.clone());
             self.rows = None;
+            self.there.clear();
             self.fleet = None;
             self.list_error = None;
             self.versions = None;
@@ -215,6 +230,7 @@ impl State {
         let current = self.entry(&entry.name)?;
         let change = if keep { Change::Keep } else { Change::Share };
         (sync_on
+            && may_share(entry)
             && self.writable()
             && self.same_entry(entry)
             && current.this_computer_only == entry.this_computer_only
@@ -435,6 +451,12 @@ pub fn groups<'a>(rows: &'a [Entry], query: &str) -> Vec<(Kind, Vec<&'a Entry>)>
     groups
 }
 
+fn finds_target(targets: &[secrets::UserTarget], query: &Query) -> bool {
+    targets
+        .iter()
+        .any(|target| query.finds(&words::sudo_as_one(target)))
+}
+
 fn matches(row: &Entry, query: &Query) -> bool {
     let contains = |text: &str| query.finds(text);
     contains(&row.name)
@@ -445,11 +467,13 @@ fn matches(row: &Entry, query: &Query) -> bool {
             .flow_grants
             .iter()
             .any(|grant| contains(&grant.flow.flow_id))
-        || (row.kind == Kind::LocalProgram
-            && row
-                .targets
-                .iter()
-                .any(|target| contains(&format!("For sudo as {}", target.user))))
+        || (row.kind == Kind::LocalProgram && finds_target(&row.targets, query))
+}
+
+/// Whether the person can choose which of their computers keep `entry`. A
+/// password that only another computer can use stays as it is.
+pub fn may_share(entry: &Entry) -> bool {
+    entry.unusable_reason != Some(secrets::Unusable::OtherComputer)
 }
 
 pub fn grant_live(grant: &Grant, now_ms: i64) -> bool {

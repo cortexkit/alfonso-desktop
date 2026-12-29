@@ -48,6 +48,8 @@ pub(super) fn titled(s: &mut App, case: &str) {
 /// reference picture and in each recorded kind of package, from the
 /// service's recorded reviews.
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("update-tab-changes", |s| many::update_tab(s, false)),
+    ("update-tab-details", |s| many::update_tab(s, true)),
     ("catalog-linear-list", linear_list),
     ("catalog-linear-search", |s| linear_scene(s, true)),
     ("catalog-package-opening", opening),
@@ -68,6 +70,13 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("catalog-package-failed", |s| recorded(s, Look::FetchFailed)),
     ("catalog-package-skill", |s| recorded(s, Look::Skill)),
     ("catalog-package-update", |s| recorded(s, Look::Update)),
+    ("catalog-package-update-details", |s| {
+        recorded(s, Look::Update);
+        let Some(Dialog::CatalogReview(opened)) = s.windows.scene_mut().dialog.as_mut() else {
+            panic!("the sample opens an update review");
+        };
+        opened.details_tab = Some(opened.dialog.reviewed().unwrap().review().review_id.clone());
+    }),
     ("catalog-package-update-clipped", |s| {
         recorded(s, Look::UpdateClipped)
     }),
@@ -102,6 +111,18 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("catalog-package-update-with-picks", |s| {
         recorded(s, Look::UpdateWithPicks)
+    }),
+    ("catalog-update-setup-required", |s| {
+        let case = "app-update-with-picks";
+        open_reply(
+            s,
+            None,
+            SECTIONS,
+            case,
+            compared_update(SECTIONS, case),
+            Then::CannotAsk,
+        );
+        crate::dialog::setup::scenes::service_setup_required(s);
     }),
     ("catalog-plugin-server-connect", |s| {
         server_sign_in_connect(s)
@@ -138,6 +159,12 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("catalog-plugin-action-rows", |s| {
         permissions::show(s, permissions::ACTION_ROWS)
+    }),
+    ("catalog-plugin-actions-open-approvals", |s| {
+        permissions::action_approvals(s, "allow")
+    }),
+    ("catalog-plugin-actions-ask-first", |s| {
+        permissions::action_approvals(s, "ask_first")
     }),
     ("catalog-plugin-action-rows-keeps-access", |s| {
         permissions::show(s, permissions::ACTION_ROWS_KEPT)
@@ -298,6 +325,7 @@ enum Then {
     /// The approval was refused with the recorded refusal `case` of the
     /// refusals' recording.
     Refused(&'static str),
+    CannotAsk,
     /// The approval saved the choice.
     Saved,
 }
@@ -424,6 +452,51 @@ pub(crate) fn more_access(s: &mut App, allowed: bool) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn access_notes(s: &mut App) {
+    let mut review: Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/persona-update-more-access-1225/review.json"
+    ))
+    .unwrap();
+    let mut names = std::collections::BTreeMap::new();
+    let mut sample = s.model.agents.iter();
+    for row in review["result"]["update"]["used_by"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let id = row["user"]["id"].as_str().unwrap().to_owned();
+        let name = names
+            .entry(id)
+            .or_insert_with(|| sample.next().map(|a| a.id.clone()));
+        if let Some(name) = name {
+            row["user"]["id"] = json!(name);
+        }
+    }
+    for package in review["result"]["packages"].as_array_mut().unwrap() {
+        let text = match package["name"].as_str().unwrap() {
+            "@cortexkit/persona-swe-head" => {
+                "Software Head can now ask for a second opinion on a design."
+            }
+            MORE_ACCESS_FLOW => {
+                "When a repository is missing, the automation explains how to add it."
+            }
+            _ => continue,
+        };
+        package["changelog"] = json!({"source":"publisher","entries":[{"version":package["version"],"changes":[text]}],"earlier_missing":false});
+    }
+    open_change(
+        s,
+        None,
+        (
+            Operation::Update,
+            "@cortexkit/persona-swe-head".into(),
+            "1.2.5".into(),
+        ),
+        serde_json::to_vec(&review).unwrap(),
+        Then::Read,
+    );
+}
+
 /// The flow of [`more_access`] that gets more access.
 pub(crate) const MORE_ACCESS_FLOW: &str = "@cortexkit/flow-github-repo-events";
 
@@ -446,6 +519,17 @@ fn open_reply(
 fn open_change(
     s: &mut App,
     window: Option<&str>,
+    change: (Operation, String, String),
+    review: Vec<u8>,
+    then: Then,
+) {
+    open_change_on(s, window, HERE, change, review, then);
+}
+
+fn open_change_on(
+    s: &mut App,
+    window: Option<&str>,
+    route: &str,
     (operation, package, version): (Operation, String, String),
     review: Vec<u8>,
     then: Then,
@@ -468,7 +552,7 @@ fn open_change(
         .reviews
         .next_opening();
     let opening = Opening {
-        route: HERE.into(),
+        route: route.into(),
         operation,
         package,
         version,
@@ -479,7 +563,7 @@ fn open_change(
     let (mut dialog, asked) = rules::Opened::open(opening, Noun::Package, &attempts);
     let mut keys = || "scene-key".to_owned();
     let answered = Answered {
-        route: HERE.into(),
+        route: route.into(),
         opening: id,
     };
     if let Some(asked) = asked {
@@ -508,6 +592,10 @@ fn open_change(
         }
     }
     if !matches!(then, Then::Read | Then::Reading | Then::Unread) {
+        if matches!(then, Then::CannotAsk) {
+            assert!(dialog.toggle_pick("calendar", "cal-personal", &attempts, &mut keys));
+            assert!(dialog.toggle_pick("digest", "room-updates", &attempts, &mut keys));
+        }
         let (connection, current, revision) = now(s);
         let installed = s.data.cloud_catalog.installed.clone();
         let now = Now {
@@ -527,11 +615,17 @@ fn open_change(
                     "The answer was lost on its way.".into(),
                 ))),
                 Then::Refused(refusal) => Some(wire::apply_reply(Err(module_error(refusal)))),
+                Then::CannotAsk => Some(wire::apply_reply(Err(CallError::Module(
+                    serde_json::from_value(json!({"code": "operator_presence_unavailable", "message": "No prompt available"})).unwrap(),
+                )))),
                 Then::Saved => Some(wire::apply_reply(Ok(reply(CTO, "apply")))),
                 Then::Applying | Then::Read | Then::Reading | Then::Unread => None,
             };
             if let Some(answer) = answer {
                 attempts.apply_answered(&sent.key, answer);
+            }
+            if matches!(then, Then::CannotAsk) {
+                let _ = dialog.poll(&attempts, &now, &mut keys);
             }
             if matches!(then, Then::Saved) {
                 // What this computer has ready once the choice is saved, as
@@ -539,6 +633,9 @@ fn open_change(
                 let rows = wire::readiness(&reply(CTO, "installed-on-desktop"));
                 Shown::quiet(&mut s.data.cloud_catalog).readiness_here = Some(rows.map_err(|_| ()));
             }
+        }
+        if matches!(then, Then::CannotAsk) {
+            assert!(dialog.can_resume_after_setup());
         }
     }
     Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts = attempts;
@@ -1760,7 +1857,7 @@ pub(super) mod approve_here {
                             assert!(shows(&rt, "@example/flow-board-tidy \u{b7} Version 1.0.0"));
                             assert!(shows(
                                 &rt,
-                                "Only version 1.0.0 of this flow will be approved for Studio."
+                                "Only version 1.0.0 of this automation will be approved for Studio."
                             ));
                             assert!(spoken(&rt, "Approve for Studio"), "{at}");
                             assert_eq!(approve(&rt), Some(true), "{at}");
@@ -1907,7 +2004,7 @@ pub(super) mod approve_here {
             assert!(shows(&rt, "@example/flow-board-tidy · Version 1.0.0"));
             assert!(shows(
                 &rt,
-                "Only version 1.0.0 of this flow will be approved for Studio."
+                "Only version 1.0.0 of this automation will be approved for Studio."
             ));
             assert_eq!(count(&here, Op::CatalogReviewApply), 0);
             assert_eq!(count(&here, Op::CatalogReviewStatus), 0);

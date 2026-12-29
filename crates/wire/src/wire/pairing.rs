@@ -15,7 +15,9 @@
 //!
 //! "They match" can name this app too ([`WithApp`]). The daemon's one question
 //! then covers the pairing of the computers, adding this app to the other
-//! computer and, with its approval key, letting it answer there.
+//! computer and, with its approval key, letting it answer there. Where the
+//! window's opening says so (`app_may_allow_introductions`), the same answer
+//! can also let the other computer add computers here ([`Allows`]).
 //!
 //! A window lives five minutes, and the code must be answered within 120
 //! seconds of appearing. Opening a window ends any older one, so the app
@@ -76,6 +78,8 @@ pub enum Step {
         /// pairing failed because of that ([`ALREADY_PAIRED`]).
         old_device: Option<OldDevice>,
     },
+    /// The other computer has this computer's own ID, not an old peer's ID.
+    CopyOfThisComputer,
     /// The window could not be opened or followed, and why.
     Refused(String),
 }
@@ -102,6 +106,7 @@ impl Step {
                 | Step::Declined { .. }
                 | Step::Expired { .. }
                 | Step::Failed { .. }
+                | Step::CopyOfThisComputer
                 | Step::Refused(_)
         )
     }
@@ -115,11 +120,17 @@ pub struct Session {
     pub window: Option<u64>,
     /// When the window lapses.
     pub expires_at: Option<i64>,
+    /// "They match" may name this app and allow introductions at once
+    /// ([`Window::app_may_allow_introductions`]).
+    pub app_may_allow_introductions: bool,
     pub step: Step,
     /// The other computers named with the code, kept once the pairing succeeds.
     pub also_pairs: Option<Vec<AlsoPair>>,
     /// "They match" is waiting for the daemon's confirmation.
     pub confirming: bool,
+    /// This computer's "They match" went through. The code stands until the
+    /// other computer has answered, too, and isn't asked about again here.
+    pub confirmed: bool,
     /// Why the person's last answer or cancel did not go through.
     pub refusal: Option<String>,
     /// How a "They match" that named this app was answered, until the app has
@@ -150,9 +161,11 @@ impl Pairing {
             name: name.to_string(),
             window: None,
             expires_at: None,
+            app_may_allow_introductions: false,
             step: Step::Opening,
             also_pairs: None,
             confirming: false,
+            confirmed: false,
             refusal: None,
             answer: None,
             cancelled: false,
@@ -225,6 +238,21 @@ impl Pairing {
 struct Opened {
     window_id: u64,
     expires_at_ms: i64,
+    /// Read as it comes, so that one this app can't read still opens the
+    /// window.
+    #[serde(default)]
+    app_may_allow_introductions: Value,
+}
+
+/// A pairing window that callosum opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub id: u64,
+    /// When it lapses.
+    pub expires_at: i64,
+    /// The answer to its code may carry this app and `allow_introductions`
+    /// together. A version that doesn't say so refuses the two at once.
+    pub app_may_allow_introductions: bool,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +266,7 @@ struct Event {
     reason: Option<String>,
     /// Read on its own, so that one this app can't read still leaves the end.
     old_device: Option<Value>,
+    this_computer: Option<bool>,
     also_pairs: Option<Value>,
 }
 
@@ -300,6 +329,13 @@ fn event_step(event: Event) -> Result<Option<Step>, String> {
         }),
         "declined" => Some(Step::Declined { here }),
         "expired" => Some(Step::Expired { here }),
+        "failed"
+            if event.reason.as_deref() == Some(ALREADY_PAIRED)
+                && event.old_device.is_none()
+                && event.this_computer == Some(true) =>
+        {
+            Some(Step::CopyOfThisComputer)
+        }
         "failed" => Some(Step::Failed {
             reason: event.reason.unwrap_or_default(),
             old_device: event
@@ -366,33 +402,35 @@ pub fn refusal_for(error: &CallError, write: Option<Op>) -> String {
 }
 
 /// Opens a pairing window with the computer `fingerprint` and starts
-/// following it, sending each step to `tx`; returns the window and when it
-/// lapses.
+/// following it, sending each step to `tx`; returns the window.
 pub async fn open_window(
     consumer: Arc<SubcConsumer>,
     fingerprint: &str,
     tx: mpsc::UnboundedSender<Result<Notice, String>>,
-) -> Result<(u64, i64), String> {
-    let (window, expires_at) = open_using(fingerprint, async |op, params| {
+) -> Result<Window, String> {
+    let window = open_using(fingerprint, async |op, params| {
         let (target, identity, body) = request(op, &params);
         super::call(&consumer, target, identity, body, call_options()).await
     })
     .await?;
-    tokio::spawn(watch(consumer, window, tx));
-    Ok((window, expires_at))
+    tokio::spawn(watch(consumer, window.id, tx));
+    Ok(window)
 }
 
 /// Asks callosum to open a pairing window with the computer `fingerprint`
-/// through `call`, and reads its answer: the window and when it lapses. A
-/// test passes a `call` that plays back callosum's recorded replies.
+/// through `call`, and reads its answer. A test passes a `call` that plays back callosum's recorded replies.
 pub async fn open_using(
     fingerprint: &str,
     call: impl AsyncFnOnce(Op, Value) -> Result<Vec<u8>, CallError>,
-) -> Result<(u64, i64), String> {
+) -> Result<Window, String> {
     let params = serde_json::json!({ "fingerprint": fingerprint });
     match call(Op::CallosumPairOpen, params).await {
         Ok(bytes) => serde_json::from_slice::<Opened>(&bytes)
-            .map(|opened| (opened.window_id, opened.expires_at_ms))
+            .map(|opened| Window {
+                id: opened.window_id,
+                expires_at: opened.expires_at_ms,
+                app_may_allow_introductions: opened.app_may_allow_introductions == true,
+            })
             .map_err(|error| {
                 format!(
                     "{module}\u{2019}s answer could not be read: {error}",
@@ -471,6 +509,15 @@ pub struct WithApp {
     pub approval_key: Option<String>,
 }
 
+/// What a "They match" allows beside the pairing of the two computers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Allows {
+    /// This app on the other computer.
+    pub app: Option<WithApp>,
+    /// That the other computer may add computers here.
+    pub introductions: bool,
+}
+
 /// Why an answer to a window's code did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unconfirmed {
@@ -482,16 +529,16 @@ pub struct Unconfirmed {
 }
 
 /// Answers window `window`'s code: `matches` when the person sees the same
-/// code on both computers, with `app` when the question is to name this app
-/// too. "They match" waits for the daemon's confirmation, up to
+/// code on both computers, with all that this answer `allows`. "They match"
+/// waits for the daemon's confirmation, up to
 /// [`CONFIRM_TIMEOUT`].
 pub async fn send_confirm(
     consumer: &SubcConsumer,
     window: u64,
     matches: bool,
-    app: Option<&WithApp>,
+    allows: &Allows,
 ) -> Result<(), Unconfirmed> {
-    send_confirm_using(window, matches, app, async |op, params, options| {
+    send_confirm_using(window, matches, allows, async |op, params, options| {
         let (target, identity, body) = request(op, &params);
         super::call(consumer, target, identity, body, options).await
     })
@@ -503,11 +550,14 @@ pub async fn send_confirm(
 pub async fn send_confirm_using(
     window: u64,
     matches: bool,
-    app: Option<&WithApp>,
+    allows: &Allows,
     call: impl AsyncFnOnce(Op, Value, CallOptions) -> Result<Vec<u8>, CallError>,
 ) -> Result<(), Unconfirmed> {
     let mut params = serde_json::Map::new();
-    if let Some(app) = app {
+    if allows.introductions {
+        params.insert("allow_introductions".into(), true.into());
+    }
+    if let Some(app) = &allows.app {
         let mut named = serde_json::Map::new();
         if let Some(key) = &app.approval_key {
             named.insert("approval_key".into(), key.as_str().into());
@@ -590,6 +640,7 @@ mod tests {
             (reply.window_id, reply.expires_at_ms),
             (4294967297, 4000000300000)
         );
+        assert_eq!(reply.app_may_allow_introductions, Value::Null);
     }
 
     #[test]
@@ -668,7 +719,14 @@ mod tests {
             reply("computer_open_success")
         })
         .await;
-        assert_eq!(opened, Ok((4294967297, 4000000300000)));
+        assert_eq!(
+            opened,
+            Ok(Window {
+                id: 4294967297,
+                expires_at: 4000000300000,
+                app_may_allow_introductions: false,
+            })
+        );
         let refused = open_using("9f72ea0cf49536e3c66c787f705186df", async |_, _| {
             reply("computer_open_not_available")
         })
@@ -677,11 +735,16 @@ mod tests {
             refused,
             Err("This computer can’t be paired now: it is not available on the account.".into())
         );
-        let answered = send_confirm_using(4294967297, true, None, async |op, params, options| {
-            assert_eq!(options.timeout, CONFIRM_TIMEOUT);
-            sent.borrow_mut().push((op, params));
-            reply("computer_confirm_success")
-        })
+        let answered = send_confirm_using(
+            4294967297,
+            true,
+            &Allows::default(),
+            async |op, params, options| {
+                assert_eq!(options.timeout, CONFIRM_TIMEOUT);
+                sent.borrow_mut().push((op, params));
+                reply("computer_confirm_success")
+            },
+        )
         .await;
         assert_eq!(answered, Ok(()));
         let cancelled = send_cancel_using(4294967298, async |op, params| {
@@ -734,14 +797,14 @@ mod tests {
             ("computer_confirm_app_success", None),
         ] {
             let recorded = &case(id)["request"]["params"];
-            let app = WithApp {
-                device_key: recorded["app"]["device_key"].as_str().unwrap().into(),
-                approval_key: recorded["app"]["approval_key"].as_str().map(Into::into),
+            let allows = Allows {
+                app: Some(recorded_app(recorded)),
+                introductions: false,
             };
             let window = recorded["window_id"].as_u64().unwrap();
             let matches = recorded["match"].as_bool().unwrap();
             let answered =
-                send_confirm_using(window, matches, Some(&app), async |op, params, options| {
+                send_confirm_using(window, matches, &allows, async |op, params, options| {
                     assert_eq!(op.name(), case(id)["request"]["method"], "{id}");
                     // This app never asks for both at once, so the member
                     // that callosum refuses beside it is only the sample's.
@@ -766,15 +829,68 @@ mod tests {
         }
     }
 
+    fn recorded_app(params: &Value) -> WithApp {
+        WithApp {
+            device_key: params["app"]["device_key"].as_str().unwrap().into(),
+            approval_key: params["app"]["approval_key"].as_str().map(Into::into),
+        }
+    }
+
+    /// Callosum says as it opens the window that one answer can carry both
+    /// this app and introductions, and takes exactly this request then.
+    #[tokio::test]
+    async fn one_answer_carries_the_app_and_introductions() {
+        let cases: Value =
+            serde_json::from_str(fixture!("computer-pairing-ops-v14-pretag/cases.json")).unwrap();
+        let case = |id: &str| {
+            let cases = cases["cases"].as_array().unwrap();
+            cases.iter().find(|case| case["id"] == id).unwrap().clone()
+        };
+        let opens = async |reply: Value| {
+            let answer = async |_, _| Ok(serde_json::to_vec(&reply).unwrap());
+            open_using("02d449a31fbb267c8f352e9968a79e3e", answer)
+                .await
+                .unwrap()
+                .app_may_allow_introductions
+        };
+        let mut reply = case("computer_open_success")["reply"].clone();
+        assert!(opens(reply.clone()).await);
+        for odd in [Value::Null, false.into(), "true".into(), 1.into()] {
+            reply["app_may_allow_introductions"] = odd.clone();
+            assert!(!opens(reply.clone()).await, "{odd}");
+        }
+
+        let recorded = case("computer_confirm_app_and_introductions");
+        let params = &recorded["request"]["params"];
+        let allows = Allows {
+            app: Some(recorded_app(params)),
+            introductions: true,
+        };
+        let window = params["window_id"].as_u64().unwrap();
+        let answered = send_confirm_using(window, true, &allows, async |op, sent, _| {
+            assert_eq!(op.name(), recorded["request"]["method"]);
+            assert_eq!(
+                serde_json::to_string(&sent).unwrap(),
+                serde_json::to_string(params).unwrap()
+            );
+            answer(&recorded)
+        })
+        .await;
+        assert_eq!(answered, Ok(()));
+    }
+
     /// Without an approval key the member is left out, not sent empty; and an
     /// answer that never came has no code.
     #[tokio::test]
     async fn an_app_without_an_approval_key_leaves_the_member_out() {
-        let app = WithApp {
-            device_key: "99".repeat(32),
-            approval_key: None,
+        let allows = Allows {
+            app: Some(WithApp {
+                device_key: "99".repeat(32),
+                approval_key: None,
+            }),
+            introductions: false,
         };
-        let lost = send_confirm_using(7, true, Some(&app), async |_, params, _| {
+        let lost = send_confirm_using(7, true, &allows, async |_, params, _| {
             assert_eq!(
                 params["app"],
                 serde_json::json!({ "device_key": "99".repeat(32) })
@@ -989,7 +1105,7 @@ mod tests {
     async fn a_missing_confirmation_shows_callosums_sentence() {
         use crate::wire::operator_confirmation::samples::{older, refusals};
         let confirmed = async |refusal| {
-            send_confirm_using(4294967297, true, None, async |_, _, _| {
+            send_confirm_using(4294967297, true, &Allows::default(), async |_, _, _| {
                 Err(CallError::Module(refusal))
             })
             .await

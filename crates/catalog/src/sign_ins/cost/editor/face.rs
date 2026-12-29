@@ -37,6 +37,8 @@ pub const ALLOWANCE_WORDS: &str = "One allowance across all computers, reset eac
 pub const COUNTS_ONLY: &str =
     "CortexKit counts only usage it records. Your provider may count other usage.";
 pub const BOTH_USES: &str = "This setting applies to both AI models and Search.";
+/// Beside a key that the vault keeps in step across the person's computers.
+pub const EVERYWHERE: &str = "This also changes it on your other computers.";
 pub const PLAN_UNCHANGED: &str = "It doesn\u{2019}t change your plan with the provider.";
 pub const CANCEL: &str = "Cancel";
 pub const CLOSE: &str = "Close";
@@ -50,13 +52,19 @@ pub const AMOUNT: &str = "Allowance amount";
 pub const UNIT: &str = "Allowance unit";
 /// The key the dialog opened for no longer matches the inventory.
 pub const CHANGED: &str = "This key changed. Close this window and review the current key.";
+/// The vault refused a save because the key had changed on another computer,
+/// and its cost is still the one the person saw.
+pub const PRESS_AGAIN: &str = "This key has just changed. Press Save once more.";
+/// The same, when its cost is another one now, which the dialog then shows.
+pub const COST_ELSEWHERE: &str = "This key\u{2019}s cost was changed on another computer.";
 
 const INVALID_DOLLARS: &str = "Enter a positive amount with at most two decimal places.";
 const INVALID_COUNT: &str = "Enter a positive whole number.";
 const UNCONFIRMED: &str = "The vault didn\u{2019}t confirm the change. Check the key\u{2019}s current cost before trying again.";
-const GONE: &str = "This key is no longer available. Close this window and check the list.";
-const VERSIONS_CHANGED: &str =
+pub const GONE: &str = "This key is no longer available. Close this window and check the list.";
+pub const VERSIONS_CHANGED: &str =
     "The saved versions changed. Close this window and review the current key.";
+const CONFLICTED: &str = "This key\u{2019}s copies differ between your computers. Close this window and choose which copy to keep first.";
 const NOT_SAVED: &str = "The vault couldn\u{2019}t save this cost setting.";
 const DECLINED: &str = "The change was declined. Nothing changed.";
 const UNCONFIRMABLE: &str =
@@ -64,10 +72,7 @@ const UNCONFIRMABLE: &str =
 
 /// What the question about a key that was just saved is about.
 pub fn asked(company: &str) -> String {
-    format!(
-        "CortexKit doesn\u{2019}t know whether {company} charges this key for each use. Until \
-         you say it, its calls don\u{2019}t count toward your spending limits."
-    )
+    format!("CortexKit doesn\u{2019}t know whether {company} charges this key for each use.")
 }
 
 /// One unit the allowance may be counted in, with its name in the menu.
@@ -104,12 +109,18 @@ pub struct Face {
     /// the app's own records hold counts against it.
     pub counts_only: bool,
     pub applies: String,
+    /// The key is synced, so the setting travels with it.
+    pub everywhere: Option<&'static str>,
     /// The notice while Model Catalog has withdrawn its list. The dialog's
     /// own notices come before it. The unit can't be changed while it holds.
     pub withdrawn: Option<&'static str>,
     /// Save would send the choice: it differs from the saved setting and is
     /// a setting the vault takes.
     pub can_save: bool,
+    /// How many times a newer row of the key took the place of the one the
+    /// dialog opened for. Save names the versions of the row it was drawn
+    /// for, so a dialog that took over a newer one is another dialog to it.
+    pub takeovers: u64,
 }
 
 impl Face {
@@ -156,6 +167,7 @@ pub fn dispatch_notice(outcome: DispatchOutcome) -> Option<Notice> {
             (UNCONFIRMED, true)
         }
         DispatchOutcome::StaleName => (GONE, true),
+        DispatchOutcome::Refused(Refusal::SyncConflictUnresolved) => (CONFLICTED, true),
         DispatchOutcome::Refused(Refusal::StatementOutdated | Refusal::Conflict) => {
             (VERSIONS_CHANGED, true)
         }
@@ -221,11 +233,13 @@ impl Coordinator {
             removal,
             counts_only: input.is_some(),
             applies,
+            everywhere: row.sync.is_some().then_some(EVERYWHERE),
             withdrawn: self.editor.withdrawn.then_some(match view.choice {
                 Choice::Default => WITHDRAWN_DEFAULT,
                 Choice::PayPerUse(_) | Choice::CoveredByPlan => WITHDRAWN,
             }),
             can_save: matches!(view.proposal, Proposal::Changed { .. }),
+            takeovers: opening.takeovers,
         })
     }
 }

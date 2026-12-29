@@ -1,4 +1,9 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
 use alfonso_core::{
     gate::Press as GatePress,
@@ -9,11 +14,11 @@ use alfonso_core::{
     },
     wire::device_access::{Aggregate, Target},
 };
-use rune::{Cursor, El, GrowthSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::state::{InWindow, Which, WindowId};
 use crate::ui::action::Size;
-use crate::ui::scale::{S4, S6, S8, S10, S12};
+use crate::ui::scale::{S4, S8, S10, S12, TEXT};
 use crate::{
     holder::pane_key,
     icons::{CHEVRON_DOWN, CHEVRON_RIGHT, MONITOR},
@@ -21,7 +26,7 @@ use crate::{
     shown::Shown,
     source::device_access as source,
     state::App,
-    ui::{REGULAR, SEMIBOLD, icon, key_cap},
+    ui::{REGULAR, SEMIBOLD, icon, key_cap, setup_offer},
     views::Component,
 };
 
@@ -29,10 +34,12 @@ use crate::{
 pub(super) enum VisiblePart {
     Body,
     Uses,
+    Foot,
 }
 
 /// Where an open row's body begins: under the name.
 const BODY_INSET: f32 = 41.;
+const DETAIL_LINE: f32 = 18.;
 
 /// The open rows in sight: the window and pane each is in, its device, and
 /// which part of it is in sight. The pages are shared, so the same pane can
@@ -41,8 +48,8 @@ const BODY_INSET: f32 = 41.;
 type VisibleRows = HashSet<(WindowId, u64, String, VisiblePart)>;
 pub(super) type Visibility = Rc<RefCell<VisibleRows>>;
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 
 /// Follows the devices whose rows are open and in sight in any window. Every
 /// window's poll asks for the same ones: a device that only another window
@@ -70,6 +77,23 @@ fn visible_devices(s: &App) -> HashSet<String> {
         })
         .map(|(_, _, id, _)| id.clone())
         .collect()
+}
+
+fn follow(s: &InWindow, pane: u64, id: &str, part: VisiblePart, content: El) -> El {
+    let visible = s.panes.computers.access_visible.clone();
+    let wake = s.poll_waker();
+    let mark = (s.id(), pane, id.to_owned(), part);
+    content.on_visible_any(move |on, tx| {
+        let changed = if on {
+            visible.borrow_mut().insert(mark.clone())
+        } else {
+            visible.borrow_mut().remove(&mark)
+        };
+        if changed && let Some(wake) = &wake {
+            wake();
+        }
+        tx.live_only();
+    })
 }
 
 pub(super) fn devices(s: &InWindow, pane: u64, devices: Vec<DeviceRow>) -> El {
@@ -101,7 +125,12 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
     let p = &s.palette;
     let id = &device.fingerprint;
     let open = s.window().panes.computers.open(pane) == Some(id.as_str());
-    let editor = open.then(|| s.data.device_access.get(id)).flatten();
+    let editor = s.data.device_access.get(id);
+    let changed = if open {
+        0
+    } else {
+        editor.map_or(0, Editor::changed_count)
+    };
     let computer = super::local_name(s);
     let has_uses = editor
         .and_then(Editor::reported)
@@ -125,12 +154,56 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
         None if open && has_uses => rules::caption(computer),
         None => super::rules::summary_with_version(&device.summary, device.version.as_deref()),
     };
+    let (spoken, summary) = if changed != 0 {
+        let prefix = device
+            .summary_prefix
+            .as_ref()
+            .map(|prefix| format!("{prefix} · "));
+        let warning = rules::unsaved(changed);
+        // Keep the whole warning even when the name and kind need truncation.
+        let warning_width = rune::text::measure(&warning, &[], TextStyle::new(12., REGULAR), None)
+            .0
+            .ceil();
+        let spoken = format!(
+            "{}, {}{warning}",
+            device.spoken_name,
+            prefix.as_deref().unwrap_or("")
+        );
+        let visible_prefix = match (&device.short_id, prefix) {
+            (Some(id), prefix) => Some(format!("{id} · {}", prefix.as_deref().unwrap_or(""))),
+            (None, prefix) => prefix,
+        };
+        (
+            spoken,
+            row()
+                .min_w(warning_width)
+                .shrink()
+                .children(visible_prefix.map(|prefix| truncated(prefix, 12., REGULAR, p.ink_3)))
+                .child(
+                    super::line(warning, 12., REGULAR, p.page_warning)
+                        .shrink_by(0.)
+                        .key(summary_key(pane, id)),
+                ),
+        )
+    } else {
+        let spoken = format!("{}, {summary}", device.spoken_name);
+        let summary = device
+            .short_id
+            .as_ref()
+            .map_or_else(|| summary.clone(), |id| format!("{id} · {summary}"));
+        (
+            spoken,
+            truncated(summary, 12., REGULAR, p.ink_3)
+                .grow(1.)
+                .key(summary_key(pane, id)),
+        )
+    };
     let click = id.clone();
     let focused = crate::panes::shows_ring(s, pane);
     let head = row()
         .key(format!("computers-{pane}-device-{id}"))
         .role("button")
-        .label(format!("{}, {summary}", device.name))
+        .label(spoken)
         .expanded(open)
         .focusable(false)
         .focus_selected(device.picked && !open)
@@ -154,11 +227,7 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
             icon(&MONITOR, 14., p.ink_3).a11y_hidden()
         })
         .child(truncated(device.name.clone(), 13., SEMIBOLD, p.ink))
-        .child(
-            truncated(summary, 12., REGULAR, p.ink_3)
-                .grow(1.)
-                .key(summary_key(pane, id)),
-        )
+        .child(summary)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if super::cursor(s, tx.window_key(), pane) != Some(click.as_str()) {
                 let own = &mut s.windows.get_mut(tx.window_key()).panes.computers;
@@ -168,7 +237,7 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
             crate::ui::focus(tx, pane_key(pane));
         });
     let reset = editor
-        .filter(|editor| !off && editor.reported().is_some_and(|access| access.customized))
+        .filter(|editor| open && !off && editor.reported().is_some_and(|access| access.customized))
         .map(|editor| write_button(s, pane, id, editor, Control::Reset));
     let head = row()
         .min_w(0.)
@@ -188,7 +257,9 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
         .as_ref()
         .filter(|_| !off)
         .filter(|unproven| !unproven.silent || crate::dialog::add_phone::offered(s))
-        .map(|unproven| super::unproven(s, pane, &device.fingerprint, &device.name, unproven));
+        .map(|unproven| {
+            super::unproven(s, pane, &device.fingerprint, &device.spoken_name, unproven)
+        });
     col()
         .w_full()
         .min_w(0.)
@@ -246,9 +317,6 @@ fn body(
 ) -> El {
     let p = &s.palette;
     let id = &device.fingerprint;
-    let visible = s.panes.computers.access_visible.clone();
-    let wake = s.poll_waker();
-    let mark = (s.id(), pane, id.clone(), VisiblePart::Body);
     let body = col()
         .w_full()
         .min_w(0.)
@@ -256,18 +324,8 @@ fn body(
         .pr(13.)
         .pb(S10)
         .gap(S8)
-        .key(format!("computers-{pane}-device-access-{id}"))
-        .on_visible_any(move |on, tx| {
-            let changed = if on {
-                visible.borrow_mut().insert(mark.clone())
-            } else {
-                visible.borrow_mut().remove(&mark)
-            };
-            if changed && let Some(wake) = &wake {
-                wake();
-            }
-            tx.live_only();
-        });
+        .key(format!("computers-{pane}-device-access-{id}"));
+    let body = follow(s, pane, id, VisiblePart::Body, body);
     let off = super::removal::on_way(s, id);
     // The version stands as one fact line at the top of the row's details,
     // as Connection stands at the top of a computer's open row, and is there
@@ -301,7 +359,7 @@ fn body(
         );
     };
     if access.modules.is_empty() {
-        let (heading, empty) = rules::empty(&device.name, computer);
+        let (heading, empty) = rules::empty(&device.spoken_name, computer);
         return body
             .child(super::heading(&heading, p))
             .child(super::line(empty, 12., REGULAR, p.ink_3).wrap());
@@ -358,8 +416,41 @@ fn body(
                 false
             }),
     )
-    .children(footer(s, pane, id, editor, computer))
+    .children(
+        (!has_bar(editor, editor.changed_count()))
+            .then(|| problems(s, editor, computer))
+            .into_iter()
+            .flatten()
+            .map(|line| super::line(line, 12., REGULAR, p.danger).wrap()),
+    )
+    .children(
+        (!has_bar(editor, editor.changed_count()))
+            .then(|| set_up(s, pane, id, editor))
+            .flatten(),
+    )
     .child(hints(p, editor.armed(pane, Control::Save)))
+}
+
+/// The refusal of a change this computer can't ask about yet, where its
+/// service can set that up: the sentence with "Set up…" under it. It stands
+/// in the place of the plain sentence.
+fn set_up(s: &InWindow, pane: u64, id: &str, editor: &Editor) -> Option<El> {
+    let line = setup_offer::confirmation(s, editor.cannot_ask()?, true);
+    let danger = s.palette.danger;
+    line.button.then(|| {
+        setup_offer::element(s, &set_up_key(pane, id), &line, |words| {
+            text(words.to_owned())
+                .font(TEXT)
+                .color(danger)
+                .w_full()
+                .min_w(0.)
+                .wrap()
+        })
+    })
+}
+
+fn set_up_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-device-{id}-setup-operator-prompt")
 }
 
 fn row_key(pane: u64, target: &Target) -> String {
@@ -521,8 +612,7 @@ fn toggle(s: &mut App, id: &str, target: Target) {
     s.wake_for_poll();
 }
 
-fn footer(s: &InWindow, pane: u64, id: &str, editor: &Editor, computer: &str) -> Option<El> {
-    let p = &s.palette;
+fn problems(s: &InWindow, editor: &Editor, computer: &str) -> impl Iterator<Item = String> {
     let problem = s
         .panes
         .computers
@@ -530,66 +620,173 @@ fn footer(s: &InWindow, pane: u64, id: &str, editor: &Editor, computer: &str) ->
         .and_then(scenes::Story::example_failure)
         .map(str::to_owned)
         .or_else(|| editor.problem(computer));
-    let preview_problem = editor.preview_problem();
-    let preview = editor.preview_words(computer);
-    let changed = editor.changed_count();
-    if !editor.draft() && problem.is_none() && preview_problem.is_none() && preview.is_empty() {
+    // [`set_up`] says this one, with its button.
+    let offered = editor
+        .cannot_ask()
+        .is_some_and(|words| setup_offer::confirmation(s, words, true).button);
+    problem
+        .filter(|_| !offered)
+        .into_iter()
+        .chain(editor.preview_problem().map(str::to_owned))
+}
+
+fn details_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-device-details-{id}")
+}
+
+fn undo_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-device-undo-{id}")
+}
+
+fn details(s: &InWindow, pane: u64, id: &str, editor: &Editor) -> Option<El> {
+    let computer = super::local_name(s);
+    let p = &s.palette;
+    let lines: Vec<_> = problems(s, editor, computer)
+        .map(|line| (line, true))
+        .chain(
+            editor
+                .preview_words(computer)
+                .into_iter()
+                .map(|line| (line, false)),
+        )
+        .collect();
+    if lines.is_empty() {
         return None;
     }
-    let mut note = col()
+    let mut stamp = DefaultHasher::new();
+    lines.hash(&mut stamp);
+    let key = details_key(pane, id);
+    let to_top = key.clone();
+    let max = crate::panes::room(pane).map_or(3. * DETAIL_LINE, |[_, height]| {
+        (height / 3.).max(3. * DETAIL_LINE)
+    });
+    let danger = p.danger;
+    let quiet = p.ink_3;
+    let list = col()
+        .key(format!("{key}-{}", stamp.finish()))
+        .w_full()
         .min_w(0.)
-        .shrink()
-        .grow(1.)
-        .gap(3.)
-        .children(problem.map(|line| super::line(line, 12., REGULAR, p.danger).wrap()))
-        .children(preview_problem.map(|line| super::line(line, 12., REGULAR, p.danger).wrap()));
-    if editor.draft() {
-        note = note
-            .children(
-                (changed != 0).then(|| super::line(rules::unsaved(changed), 12., REGULAR, p.ink_2)),
-            )
-            .children(
-                preview
-                    .into_iter()
-                    .map(|line| super::line(line, 11., REGULAR, p.ink_3).wrap()),
-            );
-    }
-    let undo_id = id.to_owned();
-    Some(
+        .shrink_by(0.)
+        .growth(GrowthSpec::default())
+        // Scroll to the first problem or refusal when the displayed lines change.
+        // Redrawing the same lines leaves the scroll position alone.
+        .on_mount(move |_: &mut App, tx| tx.scroll_to_instant(&to_top, 0., 0.))
+        .virtual_rows(
+            lines.len(),
+            DETAIL_LINE,
+            |_: &App, i| format!("permission-detail-{i}").into(),
+            move |_: &App, i| {
+                let (line, warning) = &lines[i];
+                super::line(
+                    line.clone(),
+                    12.,
+                    REGULAR,
+                    if *warning { danger } else { quiet },
+                )
+                .w_full()
+                .min_w(0.)
+                .wrap_anywhere()
+            },
+        );
+    let viewport = crate::ui::scroll_fade(
         col()
-            .min_w(0.)
+            .key(key.clone())
             .w_full()
-            .gap(S8)
-            .child(el().w_full().h(1.).fill(p.rule).a11y_hidden())
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.)
-                    .gap(S6)
-                    .center_y()
-                    .px(7.)
-                    .child(note)
-                    .children(editor.draft().then(|| {
-                        super::control_if(
-                            rules::UNDO,
-                            &super::Control::Plain,
-                            Size::Form,
-                            !editor.busy(),
-                            p,
-                        )
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            source::edit(&mut s.data, &undo_id, Editor::undo);
-                            s.wake_for_poll();
-                            crate::ui::focus(tx, pane_key(pane));
-                        })
-                    }))
-                    .children(
-                        editor
-                            .draft()
-                            .then(|| write_button(s, pane, id, editor, Control::Save)),
-                    ),
+            .min_w(0.)
+            .max_h(max)
+            .role("group")
+            .label("What changes when you save:")
+            .scroll(ScrollSpec::default())
+            .child(list),
+        S4,
+    );
+    Some(crate::ui::scrolled_by_keys(viewport, key, DETAIL_LINE).keyboard_focus_only())
+}
+
+fn has_bar(editor: &Editor, changed: usize) -> bool {
+    changed != 0 || editor.retrying(Control::Save) || editor.preview_refused()
+}
+
+fn open_draft<'a>(s: &'a InWindow<'_>, pane: u64) -> Option<(&'a str, &'a Editor, usize)> {
+    let id = s.window().panes.computers.open(pane)?;
+    let editor = s.data.device_access.get(id)?;
+    let changed = editor.changed_count();
+    if !has_bar(editor, changed)
+        || super::rules::picked_device(&s.data.computers, Some(id)).is_none()
+    {
+        return None;
+    }
+    Some((id, editor, changed))
+}
+
+pub(super) fn offers_save(s: &InWindow, pane: u64) -> bool {
+    open_draft(s, pane)
+        .is_some_and(|(_, editor, changed)| changed != 0 || editor.retrying(Control::Save))
+}
+
+pub(super) fn foot_controls(s: &InWindow, pane: u64, keys: &mut Vec<String>) {
+    let Some((id, editor, _)) = open_draft(s, pane) else {
+        return;
+    };
+    let computer = super::local_name(s);
+    if problems(s, editor, computer).next().is_some() || !editor.preview_words(computer).is_empty()
+    {
+        keys.push(details_key(pane, id));
+    }
+    if set_up(s, pane, id, editor).is_some() {
+        keys.push(set_up_key(pane, id));
+    }
+    if !editor.busy() {
+        keys.push(undo_key(pane, id));
+    }
+    if can_write(s, s.id(), id, editor, Control::Save) {
+        keys.push(write_key(pane, id, Control::Save));
+    }
+}
+
+pub(super) fn footer(s: &InWindow, pane: u64, width: f32) -> Option<El> {
+    use crate::panes::settings::review::{bar, frame_page_foot};
+
+    let (id, editor, changed) = open_draft(s, pane)?;
+    let p = &s.palette;
+    let undo_id = id.to_owned();
+    let controls = bar()
+        .child(
+            row().grow(1.).shrink().min_w(0.).children(
+                (changed != 0)
+                    .then(|| super::line(rules::unsaved(changed), 12., REGULAR, p.ink_2).wrap()),
             ),
-    )
+        )
+        .child(
+            super::control_if(
+                rules::UNDO,
+                &super::Control::Plain,
+                Size::Form,
+                !editor.busy(),
+                p,
+            )
+            .key(undo_key(pane, id))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                source::edit(&mut s.data, &undo_id, Editor::undo);
+                s.wake_for_poll();
+                crate::ui::focus(tx, pane_key(pane));
+            }),
+        )
+        .children(
+            (changed != 0 || editor.retrying(Control::Save))
+                .then(|| write_button(s, pane, id, editor, Control::Save)),
+        );
+    let content = col()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .children(details(s, pane, id, editor))
+        .children(set_up(s, pane, id, editor))
+        .child(controls);
+    let frame = frame_page_foot(content, super::GUTTER, width, p)
+        .key(format!("computers-{pane}-device-edits-{id}"));
+    // Saving still needs the device's preview when its switches scroll out of sight.
+    Some(follow(s, pane, id, VisiblePart::Foot, frame))
 }
 
 fn write_button(s: &InWindow, pane: u64, id: &str, editor: &Editor, control: Control) -> El {
@@ -610,13 +807,17 @@ fn write_button(s: &InWindow, pane: u64, id: &str, editor: &Editor, control: Con
     } else {
         (super::Control::Plain, Size::Compact)
     };
+    let enabled = can_write(s, window, id, editor, control);
     let id = id.to_owned();
-    let enabled = editor.can_press(control)
-        && !s.windows.get(window).gate.looks_only()
-        && !super::removal::on_way(s, &id);
     super::control_if(title, &look, size, enabled, &s.palette)
         .key(write_key(pane, &id, control))
         .on_press(move |s: &mut App, tx: &mut Tx| press(s, pane, &id, control, tx))
+}
+
+fn can_write(s: &App, window: WindowId, id: &str, editor: &Editor, control: Control) -> bool {
+    editor.can_press(control)
+        && !s.windows.get(window).gate.looks_only()
+        && !super::removal::on_way(s, id)
 }
 
 fn write_key(pane: u64, id: &str, control: Control) -> String {

@@ -12,16 +12,16 @@ use alfonso_core::panes::autonomy_level::STOPS;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_configuration::{Hint, HintKind};
 use rune::accesskit::{Action, ActionData};
-use rune::{Key, KeyEvent, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::*;
 use crate::dialog::details::scenes;
 use crate::dialog::details::tests::{
-    Calls, default_reply, element, press, sent, show, text, window,
+    Calls, default_reply, element, press, sent, show, text, turn_to, window,
 };
-use crate::screen_tests::{rect_of, settle};
+use crate::screen_tests::{click, rect_of, settle};
 
 mod paired;
 
@@ -190,6 +190,17 @@ pub(super) fn slider() -> String {
 fn on_slider(rt: &Runtime<App>, value: f32) -> (f32, f32) {
     let [x, y, w, h] = rect_of(rt, &slider()).expect("the slider is drawn");
     (x + 9. + value * (w - 18.), y + h / 2.)
+}
+
+fn pull_to_wait(rt: &mut Runtime<App>) {
+    let (from, y) = on_slider(rt, 0.9);
+    let (to, _) = on_slider(rt, 0.);
+    rt.pointer_move(from, y);
+    rt.pointer_down(from, y);
+    rt.pointer_move(to, y);
+    rt.pointer_up(to, y);
+    until(rt, "the staged level", |rt| says(rt, Some("0")));
+    assert_eq!(staged(rt), Some(Change::Set(Level::MIN)));
 }
 
 /// A pointer picks the stop at `at` in the stops: pressed on the track
@@ -451,7 +462,7 @@ fn each_stop_sets_its_number_and_save_sends_it_once() {
 }
 
 #[test]
-fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
+fn typed_text_stays_as_typed_and_only_a_decimal_in_range_can_save() {
     let (mut rt, _, calls, _) = ready(Server::holding(2, None));
     focus(&mut rt, FIELD);
     assert_eq!(box_text(&rt), "");
@@ -463,7 +474,7 @@ fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
         ("-0", None),
         ("1.5", None),
         ("1e-2", None),
-        ("0,4", None),
+        ("0,4", Some(Change::Set(level("0.4")))),
         ("", None),
     ] {
         rt.update(|s, _| {
@@ -493,9 +504,12 @@ fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
     assert!(configures(&calls).is_empty());
     // Typing by keys reaches the box as the person typed it.
     focus(&mut rt, FIELD);
-    tap(&mut rt, Key::Text("0.372".into()));
-    assert_eq!(box_text(&rt), "0.372");
+    tap(&mut rt, Key::Text("0,372".into()));
+    assert_eq!(box_text(&rt), "0,372");
     assert_eq!(staged(&rt), Some(Change::Set(level("0.372"))));
+    focus(&mut rt, CANCEL);
+    assert_eq!(box_text(&rt), "0.372");
+    focus(&mut rt, FIELD);
     tap(&mut rt, Key::Enter);
     assert_eq!(
         configures(&calls).iter().map(change_of).collect::<Vec<_>>(),
@@ -569,6 +583,126 @@ fn removing_an_override_sends_null_and_cancel_or_escape_change_nothing() {
         json!([{"kind": "autonomy", "level": null}])
     );
     until(&mut rt, "the row follows Settings", |rt| says(rt, None));
+}
+
+const CLOSE_QUESTION: &str = "details-closing";
+const KEEP_EDITING: &str = "details-closing-keep";
+const DISCARD: &str = "details-closing-discard";
+
+#[test]
+fn closing_details_asks_before_the_pulled_slider_is_lost() {
+    use alfonso_core::app_update::Unfinished;
+    use alfonso_core::panes::details_dialog::window::Part;
+
+    for how in ["button", "outside", "escape"] {
+        let (mut rt, id, calls, _) = ready(Server::holding(4, Some(json!(0.9))));
+        pull_to_wait(&mut rt);
+        assert!(crate::unfinished::before_closing(&rt.state, None).contains(&Unfinished::Form));
+        let close = |rt: &mut Runtime<App>| match how {
+            "escape" => {
+                turn_to(rt, Part::Memory);
+                tap(rt, Key::Escape);
+            }
+            "outside" => {
+                let [x, y, _, h] = rect_of(rt, crate::dialog::SURFACE).unwrap();
+                click(rt, [x / 2., y + h / 2., 1., 1.]);
+                settle(rt, 3);
+            }
+            _ => press(rt, crate::dialog::CLOSE_BUTTON),
+        };
+        close(&mut rt);
+        let question = element(&rt, |e| e.key.as_deref() == Some(CLOSE_QUESTION))
+            .unwrap_or_else(|| panic!("the close question after {how}"));
+        assert_eq!(question.label.as_deref(), Some("1 change isn’t saved."));
+        press(&mut rt, KEEP_EDITING);
+        assert!(rect_of(&rt, CLOSE_QUESTION).is_none());
+        turn_to(&mut rt, Part::About);
+        assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
+
+        close(&mut rt);
+        press(&mut rt, DISCARD);
+        assert!(opened(&rt.state, crate::state::FIRST).is_none());
+        show(&mut rt, &id);
+        until(&mut rt, "the saved level", |rt| says(rt, Some("0.9")));
+        assert!(!questions(&rt).changed());
+        assert!(configures(&calls).is_empty());
+    }
+}
+
+#[test]
+fn escape_on_about_still_cancels_the_slider_in_place() {
+    let (mut rt, _, calls, _) = ready(Server::holding(4, Some(json!(0.9))));
+    pull_to_wait(&mut rt);
+    tap(&mut rt, Key::Escape);
+    assert!(says(&rt, Some("0.9")));
+    assert!(!questions(&rt).changed());
+    assert!(rect_of(&rt, CLOSE_QUESTION).is_none());
+    assert!(configures(&calls).is_empty());
+}
+
+#[test]
+fn closing_details_stops_asking_when_the_slider_is_saved_in_place() {
+    let (mut rt, _, calls, _) = ready(Server::holding(4, Some(json!(0.9))));
+    pull_to_wait(&mut rt);
+    press(&mut rt, crate::dialog::CLOSE_BUTTON);
+    assert!(rect_of(&rt, CLOSE_QUESTION).is_some());
+    press(&mut rt, SAVE);
+    until(&mut rt, "the level saved and the question gone", |rt| {
+        rect_of(rt, CLOSE_QUESTION).is_none() && says(rt, Some("0")) && !questions(rt).changed()
+    });
+    assert!(opened(&rt.state, crate::state::FIRST).is_some());
+    assert_eq!(configures(&calls).len(), 1);
+    tap(&mut rt, Key::Escape);
+    assert!(opened(&rt.state, crate::state::FIRST).is_none());
+}
+
+#[test]
+fn closing_details_counts_the_slider_and_ability_together() {
+    use crate::dialog::persona_config::{self, NOTE, ability_scenes};
+    use alfonso_core::panes::details_dialog::window::Part;
+
+    let (mut rt, id, calls, _) = app(Server::holding(4, Some(json!(0.9))));
+    rt.update(|s, _| {
+        let mut call = s.data.agent_dialogs.calls.take().unwrap();
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            let reply = match op {
+                Op::AbilityAccessList => ability_scenes::reply("list.granted"),
+                Op::AbilityAccessChoices => ability_scenes::reply("choices.granted"),
+                _ => return call(op, params),
+            };
+            Ok(reply.as_bytes().to_vec())
+        }));
+    });
+    show(&mut rt, &id);
+    watch_starts(&mut rt, &id);
+    until(&mut rt, "the saved level", |rt| says(rt, Some("0.9")));
+    pull_to_wait(&mut rt);
+    turn_to(&mut rt, Part::Abilities);
+    let check = persona_config::ability_key("@cortexkit/ability-calendar", "check");
+    until(&mut rt, "Calendar in Abilities", |rt| {
+        rect_of(rt, &check).is_some()
+    });
+    press(&mut rt, &check);
+    until(&mut rt, "the ability change", |rt| text(rt, "1 change"));
+    press(&mut rt, crate::dialog::CLOSE_BUTTON);
+    let question = element(&rt, |e| e.key.as_deref() == Some(NOTE)).expect("the close question");
+    assert_eq!(question.text.as_deref(), Some("2 changes aren’t saved."));
+    assert!(rect_of(&rt, persona_config::SAVE).is_none());
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert!(
+        rect_of(&rt, CLOSE_QUESTION).is_some(),
+        "the shortcut cannot save and close"
+    );
+    press(&mut rt, DISCARD);
+    assert!(opened(&rt.state, crate::state::FIRST).is_none());
+    assert!(configures(&calls).is_empty());
 }
 
 /// A press on the slider stages where it lands, moves nothing under the

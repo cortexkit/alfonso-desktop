@@ -74,6 +74,7 @@ fn a_persona_in_use_is_removed_in_one_press() {
     let shown = removal_box(
         &package(name_of, "persona"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
@@ -100,6 +101,7 @@ fn a_memory_pack_names_its_projects_and_their_default() {
     let shown = removal_box(
         &package(name_of, "memory-profile"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
@@ -189,6 +191,7 @@ fn a_kinds_default_pack_cannot_be_removed() {
     let shown = removal_box(
         &package(name_of, "memory-profile"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
@@ -230,7 +233,13 @@ fn a_stale_plan_is_read_again_and_confirmed_under_a_new_key() {
     assert_ne!(second, first);
     assert_eq!(removals.key(name_of, &second, || "k2".into()), "k2");
     let removing = removals.of(name_of).unwrap();
-    let shown = removal_box(&package(name_of, "persona"), removing, name, short);
+    let shown = removal_box(
+        &package(name_of, "persona"),
+        removing,
+        PluginConsequences::default(),
+        name,
+        short,
+    );
     assert_eq!(shown.lines[0], (Tone::Notice, STALE.into()));
 }
 
@@ -245,6 +254,7 @@ fn a_removal_ends_removed_or_in_words() {
     let busy = removal_box(
         &package(name_of, "persona"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
@@ -253,6 +263,7 @@ fn a_removal_ends_removed_or_in_words() {
     let refused = removal_box(
         &package(name_of, "persona"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
@@ -267,11 +278,112 @@ fn a_removal_ends_removed_or_in_words() {
     let removed = removal_box(
         &package(name_of, "persona"),
         removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
         name,
         short,
     );
     assert_eq!(removed.title, "fleet-persona is removed");
     assert_eq!(removed.button, None);
+}
+
+#[test]
+fn an_unconfirmed_removal_needs_a_new_review_but_keeps_the_request_key() {
+    let id = "@example/fleet-persona";
+    let preview = || preview_reply(fleet("preview_detach"));
+    let mut removals = planned(id, preview());
+    let digest = removals.of(id).unwrap().plan().unwrap().digest.clone();
+    let key = removals.key(id, &digest, || "first".into());
+    removals.removing(id, &digest, key.clone());
+    let answer = removals.answered(&key, RemoveAnswer::Unconfirmed);
+    assert!(answer.changed && answer.finished.is_none() && answer.preview.is_none());
+    let removing = removals.of(id).unwrap();
+    assert!(removing.plan().is_none());
+    let shown = removal_box(
+        &package(id, "persona"),
+        removing,
+        PluginConsequences::default(),
+        name,
+        short,
+    );
+    assert_eq!(shown.button, None);
+    assert!(shown.groups.is_empty());
+    assert_eq!(shown.lines, [(Tone::Notice, UNCONFIRMED.into())]);
+    assert!(removals.previewing(id));
+    assert!(removals.planned(id, preview()));
+    assert_eq!(removals.of(id).unwrap().plan().unwrap().digest, digest);
+    assert_eq!(removals.key(id, &digest, || "another".into()), key);
+}
+
+#[test]
+fn a_plugin_enabled_here_cannot_be_removed_with_an_empty_list_of_uses() {
+    let id = "@example/fleet-persona";
+    let plugin = package(id, "plugin");
+    let facts = PluginConsequences {
+        connected: true,
+        enabled_here: Some(1),
+        signed_in: Some("Example"),
+    };
+    let preview = |case| {
+        let removal = planned(id, preview_reply(fleet(case)));
+        removal_box(&plugin, removal.of(id).unwrap(), facts, name, short)
+    };
+    let held = preview("preview");
+    assert_eq!(held.button, None);
+    assert_eq!(held.close, CLOSE);
+    assert_eq!(
+        held.lines,
+        [
+            (Tone::Text, "Enabled for 1 Fonso on this computer.".into()),
+            (Tone::Notice, INCOMPLETE.into())
+        ]
+    );
+    let complete = preview("preview_detach");
+    assert!(matches!(complete.button, Some((_, true))));
+    assert_eq!(complete.groups[0].users[0].id, "agent_0000000000000042");
+}
+
+#[test]
+fn the_plugin_removal_names_deleted_permissions_and_only_a_known_sign_in() {
+    let package_name = "@example/plugin-notion";
+    let plugin = package(package_name, "plugin");
+    let plan = planned(package_name, preview_reply(fleet("preview_detach")));
+    let removing = plan.of(package_name).unwrap();
+    let facts = |signed_in| PluginConsequences {
+        connected: true,
+        enabled_here: None,
+        signed_in,
+    };
+    let shown = |signed_in| removal_box(&plugin, removing, facts(signed_in), name, short);
+    assert!(shown(Some("Notion")).lines.ends_with(&[
+        (
+            Tone::Quiet,
+            "What you allowed or blocked for its tools is deleted, too.".into()
+        ),
+        (
+            Tone::Quiet,
+            "You stay signed in to Notion until you remove it in Sign-ins & keys.".into()
+        ),
+    ]));
+    assert!(shown(None).lines.ends_with(&[(
+        Tone::Quiet,
+        "What you allowed or blocked for its tools is deleted, too.".into()
+    )]));
+    let unknown = removal_box(
+        &plugin,
+        removing,
+        PluginConsequences::default(),
+        name,
+        short,
+    );
+    assert_eq!(unknown.lines.len() + 1, shown(None).lines.len());
+    let unread = removal_box(
+        &plugin,
+        &Removing::default(),
+        facts(Some("Notion")),
+        name,
+        short,
+    );
+    assert_eq!(unread.lines, [(Tone::Quiet, READING.into())]);
 }
 
 /// The press names the plan's digest, so it authorizes that plan only.

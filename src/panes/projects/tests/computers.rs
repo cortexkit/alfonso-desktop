@@ -693,13 +693,14 @@ fn a_paired_computers_folders_show_under_its_name_and_the_computers_are_counted(
     w.idle();
     assert_eq!(enumerates(&workshop), 1, "one read serves every record");
     assert_eq!(w.directory_reads(), 1);
-    // This computer's own list was read once, for its own projects only.
+    // This computer reads its own list once for the place, then once for
+    // each of the three project pages. The Workshop's list is still shared.
     let here = w.calls.ops();
     assert_eq!(
         here.iter()
             .filter(|op| **op == Op::ProjectsEnumerate)
             .count(),
-        1
+        4
     );
 }
 
@@ -1246,6 +1247,8 @@ fn a_page_adds_its_computers_to_the_observed_offers_and_lets_go_of_only_those() 
             pairing(SHED, SHED_BOX, "Shed", &shed),
         ],
         |s| {
+            // The list of quick sessions looks at every paired computer.
+            s.data.quick_sessions.need_nothing();
             // Atlas's head is held on the shed.
             let there = crate::source::reach::tests::elsewhere(MIRA, SHED_BOX, "Shed");
             s.data.places.by_agent.insert(MIRA.into(), there);

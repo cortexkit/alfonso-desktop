@@ -2,9 +2,8 @@
 //! window. An open control also stops referring to a holder that moved.
 
 use alfonso_core::gate::Gate;
-use alfonso_core::wire::outbox::SendState;
 
-use super::super::{click, rect_of, running_composer, settle};
+use super::super::{click, running_composer, settle};
 use super::*;
 
 #[test]
@@ -94,60 +93,6 @@ fn a_hold_after_a_move_goes_to_the_holder_only_after_a_fresh_press() {
     assert_eq!(change.params, Change::Set(None).params(&agent));
     assert_eq!(workshop.answered(method), 1);
     assert!(w.here.asked().iter().all(|call| !call.write));
-}
-
-/// The line under the message box of an Alfonso on the workshop.
-fn away_words(rt: &Runtime<App>, agent: &str) -> String {
-    let name = rt.state.agent(agent).unwrap().name.clone();
-    format!("{name} is on Workshop. This app reads it there and can't act on it yet.")
-}
-
-#[test]
-fn a_message_waiting_for_a_paired_link_is_sent_nowhere_and_can_be_edited() {
-    // The notice of a Fonso that moved away is off here: this test checks
-    // what people see until that notice is switched on.
-    alfonso_core::panes::moved_away::off_in_this_test();
-    let mut w = window_with(|s, agent| {
-        place_elsewhere(
-            s,
-            agent,
-            &[(WORKSHOP, WORKSHOP_BOX, None)],
-            (WORKSHOP_BOX, "Workshop"),
-        );
-    });
-    let agent = w.agent.clone();
-    w.until("a link still being made", |rt| {
-        rt.state.data.away(&agent) == Some(Away::Waiting)
-    });
-    let id = agent.clone();
-    w.rt.update(move |s, _| {
-        s.chat_draft(crate::state::FIRST, &id)
-            .insert("Are you there?");
-        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
-    });
-    settle(&mut w.rt, 2);
-    assert!(drawn(&w.rt, &away_words(&w.rt, &agent)));
-    let send = rect_of(&w.rt, "send").expect("the way to send is drawn");
-    click(&mut w.rt, send);
-    w.until("the unsent bubble", |rt| drawn(rt, "send there yet"));
-    let sent: Vec<_> = w.rt.state.data.outbox.for_agent(&agent).collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].state, SendState::Elsewhere);
-    assert_eq!(sent[0].text, "Are you there?");
-    // The words wait under the chat, with Edit to take them back.
-    let edit = format!("sent-edit-{}", sent[0].id);
-    assert!(rect_of(&w.rt, &edit).is_some(), "Edit is offered");
-    assert!(drawn(&w.rt, "send there yet"));
-    assert_eq!(w.asked_here_about(&agent), Vec::<String>::new());
-    assert!(!w.here.asked().iter().any(|asked| asked.write));
-    let edit = rect_of(&w.rt, &edit).unwrap();
-    click(&mut w.rt, edit);
-    assert!(
-        w.rt.state
-            .composer(&agent)
-            .is_some_and(|chat| chat.draft.message().contains("Are you there?")),
-        "Edit gave the words back"
-    );
 }
 
 /// Moves the Alfonso to the workshop while the window is open, as its place

@@ -13,8 +13,9 @@ use destinations::Purpose;
 pub enum Action {
     OpenMove,
     ConfirmMove,
+    /// Of a move that a paired computer leaves. Trying a stuck stop again isn't
+    /// here: that computer takes it only from its own app.
     Stop,
-    TryAgain,
     OpenArchive,
     ConfirmArchive,
     Cancel,
@@ -51,7 +52,7 @@ impl Action {
                 ],
                 true,
             ),
-            Self::Stop | Self::TryAgain => (Origin, &[AgentMoveAbort], true),
+            Self::Stop => (Origin, &[AgentMoveAbort], true),
             Self::OpenArchive | Self::ConfirmArchive | Self::ArchiveInstead => (
                 Holder,
                 &[
@@ -119,7 +120,6 @@ impl Action {
             self,
             Self::ConfirmMove
                 | Self::Stop
-                | Self::TryAgain
                 | Self::ConfirmArchive
                 | Self::ArchiveInstead
                 | Self::Cancel

@@ -496,23 +496,25 @@ pub const PROJECT_KIND: &str = "Project";
 /// one link to Everywhere.
 pub const ONLY_UNDER_EVERYWHERE: &str = "Some settings can only be changed under Everywhere.";
 pub const VIEW_EVERYWHERE: &str = "View Everywhere";
+/// The line under the title of the MCP Servers page, which lists the local
+/// servers.
+pub const MCP_SERVERS_ABOUT: &str = "The MCP servers that your Fonsos can use.";
 
 /// The mark on Settings' bar while Subconscious says this installation has
 /// no release stamp: a change written straight into a settings file is
 /// used without asking. It says only what is known; whether approval for
 /// such changes can be turned on isn't in any reply, so it never says.
-pub const FILE_CHANGES_APPLY: &str = "File changes apply immediately";
+pub const FILE_CHANGES_APPLY: &str = "Outside changes apply immediately";
 /// The explanation the mark opens.
-pub const FILE_CHANGES_TITLE: &str = "Settings file changes apply immediately";
-pub const FILE_CHANGES_ABOUT: &str =
-    "CortexKit does not ask before using changes made directly to a settings file.";
-pub const FILE_CHANGES_REVIEW: &str = "You can still review changes you make in the app.";
+pub const FILE_CHANGES_TITLE: &str = "Changes made outside Alfonso apply immediately";
+pub const FILE_CHANGES_ABOUT: &str = "CortexKit doesn’t ask before it uses them.";
+pub const FILE_CHANGES_REVIEW: &str = "You can still review changes you make in Alfonso.";
 /// The explanation's title once Subconscious no longer confirms the
 /// installation is unstamped.
-pub const FILE_CHANGES_HEAD: &str = "Settings file changes";
+pub const FILE_CHANGES_HEAD: &str = "Changes made outside Alfonso";
 /// The explanation once Subconscious no longer says the installation is
 /// unstamped, or can't be read: it claims nothing about the current state.
-pub const FILE_CHANGES_UNKNOWN: &str = "Settings can\u{2019}t tell right now whether changes made directly to a settings file wait for your approval.";
+pub const FILE_CHANGES_UNKNOWN: &str = "Settings can\u{2019}t tell right now whether changes made outside Alfonso wait for your approval.";
 pub const DONE: &str = "Done";
 
 /// The tags beside a setting's value, each saying where the value stands.

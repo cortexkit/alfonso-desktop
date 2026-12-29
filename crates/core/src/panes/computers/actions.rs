@@ -10,6 +10,18 @@ use super::{allowed, details};
 
 /// How long an armed control waits for a second press.
 pub const ARMED_FOR: Duration = Duration::from_secs(5);
+/// The same for Unpair on the person's main computer, whose row then says
+/// what that costs: long enough to read it.
+const ARMED_WITH_WORDS: Duration = Duration::from_secs(15);
+
+/// How long Unpair on the computer `fingerprint` waits for its second press.
+pub fn unpair_armed_for(held: &Computers, fingerprint: &str) -> Duration {
+    if super::hub::is_main(held, fingerprint) {
+        ARMED_WITH_WORDS
+    } else {
+        ARMED_FOR
+    }
+}
 
 /// How long a control that widens a device's access must be held.
 pub const HOLD: Duration = crate::hold::DURATION;

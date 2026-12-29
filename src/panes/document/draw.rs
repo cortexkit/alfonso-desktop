@@ -19,6 +19,7 @@ use super::{
 use crate::panes::reader::{say, words};
 use crate::state::InWindow;
 use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CONTROL, S2, S4, S6, S8, S10};
+use crate::ui::tables::{id_of, with_tables_in_root};
 use crate::{
     dialog::{Foot, Frame, Ground, Head, frame_text, head_icon_control, line_width},
     icons,
@@ -220,7 +221,7 @@ pub(crate) fn in_ask(
         view,
         file_width - 2.,
         height - 32.,
-        content(s, view, file_width - 2., height, page, None),
+        content(s, view, file_width - 2., height.max(0.), page, None),
         false,
     )
     .grow(1.)
@@ -370,14 +371,7 @@ pub(crate) fn open_in_button(s: &InWindow, anchor: String, framed: bool) -> El {
         .menu
         .as_ref()
         .is_some_and(|menu| menu.anchored_to(&anchor));
-    let open_in = if framed {
-        command(s, anchor, open.label(), true).child(chevron)
-    } else {
-        // The ask keeps the chevron before the label.
-        button(s, anchor, open.label(), None)
-            .child(chevron)
-            .child(words(open.label(), 12.5, SEMIBOLD, p.ink_2).nowrap())
-    };
+    let open_in = command(s, anchor, open.label(), framed).child(chevron);
     crate::menu::trigger(open_in, expanded)
 }
 
@@ -587,7 +581,10 @@ pub(super) fn content(
     footer: Option<&mut Option<sending::Footer>>,
 ) -> El {
     let framed = footer.is_some();
-    let reading_width = if framed && matches!(view.body, Body::Markdown(_)) {
+    // The ground of the notes reaches the dialog's edges, so a document with
+    // notes keeps the room beside its text itself.
+    let noted = visible_notes(view, page).is_some();
+    let reading_width = if framed && !noted && matches!(view.body, Body::Markdown(_)) {
         (width - 2. * TEXT_INSET).max(0.)
     } else {
         width
@@ -623,6 +620,7 @@ pub(super) fn content(
         body(s, view, reading_width, height, footer)
     };
     if framed
+        && !noted
         && !(page && !view.source_face)
         && view.compare_from.is_none()
         && !matches!(
@@ -833,12 +831,12 @@ fn body(
         }
         Body::Markdown(content) => markdown_body(s, view, content, width, height, footer),
         Body::Source {
+            text,
             lines,
             rows,
             note,
             row: at,
             syntax,
-            ..
         } => {
             let syntax = syntax
                 .get_or_init(|| {
@@ -856,7 +854,7 @@ fn body(
             let heights = rows.heights(SOURCE_HEIGHT, (width / SOURCE_CHARACTER).max(1.));
             let opens = initial.map(|line| rows.opens_at(line));
             let (count, cut) = (rows.len(), rows.is_cut());
-            let copied = (lines.clone(), rows.clone());
+            let copied = (text.clone(), rows.clone());
             let marks = view
                 .find
                 .as_ref()
@@ -882,22 +880,24 @@ fn body(
                 .virtual_rows_version((
                     view.serial,
                     view.find.as_ref().map(|find| find.source_version()),
-                ));
-            // Only a file with a line in pieces needs a guess for each row,
-            // and a copy that puts those pieces together again.
+                ))
+                .virtual_document_copy(view.serial, move |range| {
+                    let [from, to] = [range.start(), range.end()].map(|end| {
+                        let line = end
+                            .child_path()
+                            .split('/')
+                            .find_map(|key| key.strip_prefix(SOURCE_CODE))
+                            .and_then(|number| number.parse::<usize>().ok())
+                            .and_then(|number| number.checked_sub(1));
+                        (end.row_index(), line, end.byte_offset())
+                    });
+                    let (text, rows) = &copied;
+                    rows.copied(text, from, to)
+                });
+            // Only a file with a line in pieces needs a guess for each row.
             let list = if cut {
                 list.virtual_row_estimates(move |_: &App, i| heights[i])
                     .virtual_row_estimates_version((view.serial, width.to_bits()))
-                    .virtual_document_copy(view.serial, move |range| {
-                        let [from, to] = [range.start(), range.end()].map(|end| {
-                            let mut keys = end.child_path().split('/');
-                            let number = keys.find_map(|key| key.strip_prefix(SOURCE_CODE));
-                            let line = number.and_then(|number| number.parse::<usize>().ok());
-                            (end.row_index(), line.map(|n| n - 1), end.byte_offset())
-                        });
-                        let (lines, rows) = &copied;
-                        rows.copied(lines, from, to)
-                    })
             } else {
                 list
             };
@@ -912,7 +912,7 @@ fn body(
                 .scroll(ScrollSpec::default())
                 .selection_group(true)
                 .on_secondary_press(move |s: &mut App, point, tx| {
-                    selection_menu(s, point, tx, folder.as_deref(), scoped);
+                    selection_menu(s, point, tx, folder.as_deref(), scoped, true);
                 })
                 .child(list);
             let scroll = if let Some((row, within)) = opens {
@@ -1024,9 +1024,10 @@ pub(crate) fn markdown(
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
     // No dialog that shows a text this way has a menu of its own.
-    let markdown = look(s, Markdown::new(content.clone()), false, None);
-    let markdown = crate::ui::links::linked_alone(s, markdown, &content, None, on_link);
-    built(s, markdown)
+    let markdown = Markdown::new(content.as_str());
+    drawn(s, (&content, markdown), None, false, None, |markdown| {
+        crate::ui::links::linked_alone(s, markdown, &content, None, on_link)
+    })
 }
 
 pub(crate) fn file_markdown(
@@ -1035,44 +1036,43 @@ pub(crate) fn file_markdown(
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
     let Some(matter) = rules::markdown_line::front_matter(content) else {
-        return markdown_with(s, Markdown::new(content), (content, None), on_link);
+        return markdown_with(s, (content, None), Markdown::new(content), on_link);
     };
-    let body = matter.markdown();
-    let markdown = Markdown::new(body.clone());
+    let source = matter.markdown();
+    let markdown = Markdown::new(source.as_str());
+    let body = markdown_with(s, (&source, None), markdown, on_link);
     col()
         .w_full()
         .min_w(0.)
         .child(front_matter::draw(s, &matter))
-        .child(markdown_with(s, markdown, (&body, None), on_link))
+        .child(body)
 }
 
 /// `content`, made from the text `source`, whose relative links start from
 /// `folder`.
 pub(super) fn markdown_with(
     s: &InWindow,
-    content: Markdown,
     (source, folder): (&str, Option<&str>),
+    content: Markdown,
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
-    let content = look(s, content, false, None);
-    built(
-        s,
-        crate::ui::links::linked(s, content, source, folder, on_link),
-    )
-}
-
-fn built(s: &InWindow, content: Markdown) -> El {
-    content.build(&s.kit).w_full().min_w(0.)
+    drawn(s, (source, content), None, false, None, |markdown| {
+        crate::ui::links::linked(s, markdown, source, folder, on_link)
+    })
 }
 
 /// `diagrams` is the width of the text and a key for this document, for a
-/// view that draws its Mermaid fences. Without it they stay code.
-fn look(
+/// view that draws its Mermaid fences. Without it they stay code. `root` is the
+/// key of the drawn Markdown, for a view that asks what is selected in it.
+/// `linked` says what a press on a link does.
+fn drawn(
     s: &InWindow,
-    content: Markdown,
+    (source, content): (&str, Markdown),
+    root: Option<String>,
     finding: bool,
     diagrams: Option<(f32, String)>,
-) -> Markdown {
+    linked: impl FnOnce(Markdown) -> Markdown,
+) -> El {
     let window = s.id();
     let mut style = crate::ui::markdown_fonts(
         crate::ui::markdown_style(s),
@@ -1086,18 +1086,30 @@ fn look(
             .highlight_current_bg(p.found_current)
             .highlight_current_ring(Some((p.ink, 1.)));
     }
-    let content = match diagrams {
-        Some((width, id)) => crate::ui::with_diagrams(content, style, width, id),
-        None => content.style(style),
-    };
-    content
-        .html_as_text(true)
-        // A window that a script drives selects nothing: a selection is what
-        // Copy takes, and a scripted run must put nothing of the person's
-        // documents on their clipboard.
-        .selectable(!s.windows.get(window).gate.looks_only())
-        .tasks_read_only()
-        .wrap_anywhere(true)
+    with_tables_in_root(
+        s,
+        source,
+        || id_of(source),
+        root,
+        style,
+        |style| {
+            let content = match diagrams {
+                Some((width, id)) => crate::ui::with_diagrams(content, style, width, id),
+                None => content.style(style),
+            };
+            let content = content
+                .html_as_text(true)
+                // A window that a script drives selects nothing: a selection is what
+                // Copy takes, and a scripted run must put nothing of the person's
+                // documents on their clipboard.
+                .selectable(!s.windows.get(window).gate.looks_only())
+                .tasks_read_only()
+                .wrap_anywhere(true);
+            linked(content)
+        },
+    )
+    .w_full()
+    .min_w(0.)
 }
 
 fn selection_menu(
@@ -1106,11 +1118,21 @@ fn selection_menu(
     tx: &mut Tx,
     folder: Option<&str>,
     scoped: bool,
+    source: bool,
 ) {
     use menus::Row;
 
     const LABEL: &str = "Document commands";
-    let Some(selected) = menu::selection(tx) else {
+    let selected = if source {
+        // A passage of source can consist entirely of line breaks or spaces.
+        tx.text_selection()
+            .map(|selection| selection.text())
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    } else {
+        menu::selection(tx)
+    };
+    let Some(selected) = selected else {
         // Only a link under the pointer has commands then.
         return menu::Opened::show_at(s, tx, point, LABEL, None::<Row<Item>>, |item| item);
     };
@@ -1186,20 +1208,20 @@ fn markdown_body(
         .min_h(0.)
         .scroll(ScrollSpec::default());
     let menu = move |s: &mut App, point, tx: &mut Tx| {
-        selection_menu(s, point, tx, folder.as_deref(), scoped);
+        selection_menu(s, point, tx, folder.as_deref(), scoped, false);
     };
     let linked = view.markdown_link();
     let finding = view.find.is_some() || linked.is_some_and(|link| !link.marks.is_empty());
     let matter = rules::markdown_line::front_matter(content);
     let metadata = matter.as_ref().map(|matter| front_matter::draw(s, matter));
-    let text = matter.as_ref().map_or_else(
+    let source = matter.as_ref().map_or_else(
         || content.to_owned(),
         rules::markdown_line::FrontMatter::markdown,
     );
+    let source = source.as_str();
     let tips_folder = rules::link_folder(&view.document);
-    let source = text.clone();
     let markdown = || {
-        let markdown = Markdown::new(source.clone());
+        let markdown = Markdown::new(source);
         match linked {
             Some(link) => markdown.block_keys([(link.block_start, super::find::LINK_BLOCK)]),
             None => markdown,
@@ -1215,22 +1237,24 @@ fn markdown_body(
         ))
     };
     let Some(notes) = view.notes.as_ref() else {
-        #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
-        use super::markdown_link_tests::timing::{Stage, checkpoint};
-        #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
+        #[cfg(all(test, not(debug_assertions)))]
+        use super::markdown_link_timing::{Stage, checkpoint};
+        #[cfg(all(test, not(debug_assertions)))]
         if linked.is_some() {
             checkpoint(Stage::Building);
         }
-        let markdown = look(
+        let markdown = drawn(
             s,
-            markdown().highlights(marks),
+            (source, markdown().highlights(marks)),
+            None,
             finding,
             diagrams(2. * MARKDOWN_INSET),
+            |markdown| {
+                let folder = tips_folder.as_deref();
+                crate::ui::links::linked(s, markdown, source, folder, on_link)
+            },
         );
-        let folder = tips_folder.as_deref();
-        let markdown = crate::ui::links::linked(s, markdown, &text, folder, on_link);
-        let markdown = built(s, markdown);
-        #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
+        #[cfg(all(test, not(debug_assertions)))]
         if linked.is_some() {
             checkpoint(Stage::Built);
         }
@@ -1250,11 +1274,12 @@ fn markdown_body(
     } else {
         0.
     };
-    let diagrams = diagrams(NOTED_LEFT + NOTED_RIGHT + margin);
+    let left = NOTED_LEFT + if footer.is_some() { TEXT_INSET } else { 0. };
+    let diagrams = diagrams(left + NOTED_RIGHT + margin);
     notes::panels(
         s,
         notes,
-        content,
+        (content, source, &view.rendered),
         width,
         scroll,
         footer,
@@ -1262,16 +1287,23 @@ fn markdown_body(
             let content = markdown().track_source(true).highlights(
                 marks.chain(notes.into_iter().map(|(range, mark)| (vec![range], mark))),
             );
-            let content = look(s, content, finding, diagrams);
-            let folder = tips_folder.as_deref();
-            let content = crate::ui::links::linked(s, content, &text, folder, on_link);
             space
-                .pl(NOTED_LEFT)
+                .pl(left)
                 .pr(NOTED_RIGHT)
                 .pt(26.)
                 .pb(80.)
                 .children(metadata)
-                .child(built(s, content).key(key))
+                .child(drawn(
+                    s,
+                    (source, content),
+                    Some(key),
+                    finding,
+                    diagrams,
+                    |content| {
+                        let folder = tips_folder.as_deref();
+                        crate::ui::links::linked(s, content, source, folder, on_link)
+                    },
+                ))
                 .children(tail())
                 .on_secondary_press(menu)
         },

@@ -402,7 +402,7 @@ fn a_lost_start_is_followed_only_when_its_own_record_is_found_where_it_was_sent(
 }
 
 #[test]
-fn a_lost_stop_or_try_is_settled_only_by_a_record_that_shows_how_it_went() {
+fn a_lost_stop_is_settled_only_by_a_record_that_shows_how_it_went() {
     let mut follow = from_studio("sealed", OFFICE, 1);
     let (_, stop) = follow.stop(AGENT, false, || "stop-1".into()).unwrap();
     follow.pressed(&stop);
@@ -422,22 +422,33 @@ fn a_lost_stop_or_try_is_settled_only_by_a_record_that_shows_how_it_went() {
     assert!(follow.proves_abort(AGENT, &record("released", OFFICE, SOURCE)));
     follow.abort_settled();
     assert_eq!(follow.uncertain_abort(), None);
+}
 
-    // Try again under a stuck stop: the record must have moved on.
+/// The computer a move leaves takes another try of a stuck stop only from its
+/// own app. For a move from a paired one the row says so and offers none; a
+/// move from this computer keeps its button.
+#[test]
+fn a_stuck_stop_of_a_paired_computers_move_is_tried_again_only_there() {
+    let names = ModuleNames::default();
     let mut stuck = record("sealed", OFFICE, SOURCE);
     stuck.status = Some(wire::ABORT_STUCK.into());
-    stuck.abort_requested = asked.abort_requested.clone();
-    let mut follow = Follow::showing(stuck.clone());
+    stuck.abort_requested = Some(wire::AbortRequested {
+        reason: Some("operator".into()),
+    });
+    let mut follow = Follow::showing(stuck);
+    let here = follow.retry(AGENT, || "retry-1".into());
+    assert!(here.is_some(), "from this computer");
     follow.adopt(studio(1));
-    let (_, retry) = follow.retry(AGENT, || "retry-1".into()).unwrap();
-    follow.pressed(&retry);
-    follow.stopped(Err(Failure::Unanswered));
-    assert_eq!(follow.uncertain_abort(), Some("retry-1"));
-    assert!(
-        !follow.proves_abort(AGENT, &stuck),
-        "still stuck says nothing"
+    assert!(follow.retry(AGENT, || "retry-1".into()).is_none());
+    let place = place("held_elsewhere", STUDIO, false);
+    let Shown::Stuck { second, there, .. } = row(&follow, Some(&place), &names).shown() else {
+        panic!("the stop is stuck")
+    };
+    assert_eq!(second, "Part of the move wouldn’t undo itself.");
+    assert_eq!(
+        there.as_deref(),
+        Some("Once it’s fixed, try again in Alfonso on Studio.")
     );
-    assert!(follow.proves_abort(AGENT, &record("aborted", OFFICE, SOURCE)));
 }
 
 /// `record` as another Alfonso's, or as the receiving side's, with the

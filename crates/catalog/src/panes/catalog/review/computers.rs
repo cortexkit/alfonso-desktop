@@ -295,7 +295,7 @@ fn all_ready(reading: Reading<'_>, releases: &[&PackageRef]) -> &'static str {
                     ("persona", "flow") | ("flow", "persona")
                 ) =>
         {
-            "The persona and its flow are ready."
+            "The persona and its automation are ready."
         }
         _ => "All listed versions are ready.",
     }

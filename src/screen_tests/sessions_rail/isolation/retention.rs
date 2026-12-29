@@ -13,12 +13,11 @@ use serde_json::{Value, json};
 use super::super::chat::back;
 use super::*;
 use crate::screen_tests::window_draws::{in_window, two_windows};
-use crate::screen_tests::{focus_message_box, press_text};
+use crate::screen_tests::{chat_area, focus_message_box, press_text};
 use crate::views::{Component, NodeView as _};
 
 /// The Chat pane of a page that shows one Fonso's chat alone.
 const PANE: u64 = 2;
-const VIEWPORT: &str = "chat-2";
 /// The messages the chat holds.
 const HELD: usize = 401;
 
@@ -124,7 +123,8 @@ fn back_shows_a_chat_at_the_row_fold_draft_and_pane_it_was_left_with() {
     let folded = open(&rt, &fold);
     focus_message_box(&mut rt);
     press_text(&mut rt, "half a thought");
-    scroll_back(&mut rt, VIEWPORT);
+    let area = chat_area(&rt.state, 2);
+    scroll_back(&mut rt, &area);
     let left = in_sight(rt.elements());
     assert!(left.len() > 3, "{left:?}");
     assert_eq!(*rt.state.windows.first().focused_pane, Some(PANE));
@@ -162,7 +162,8 @@ fn back_shows_a_chat_as_it_was_while_another_window_read_its_newest_message() {
     let left = rt
         .with_window(&b, |window| {
             settle(window, 6);
-            scroll_back(window, VIEWPORT);
+            let area = chat_area(&window.state, 2);
+            scroll_back(window, &area);
             in_sight(window.elements())
         })
         .unwrap();
@@ -170,7 +171,7 @@ fn back_shows_a_chat_as_it_was_while_another_window_read_its_newest_message() {
     in_window(&mut rt, &b, cover);
     rt.with_window(&b, |window| settle(window, 3)).unwrap();
     wait(&mut rt, "the first window at the newest message", |rt| {
-        rt.scroll_at_bottom(VIEWPORT) == Some(true)
+        rt.scroll_at_bottom(&chat_area(&rt.state, 2)) == Some(true)
     });
     settle(&mut rt, 6);
     in_window(&mut rt, &b, uncover);
@@ -198,7 +199,8 @@ fn connected() -> (Rig, Arc<Recorder>, ChatKey, String) {
     let held = key.clone();
     rig.rt.update(move |s, _| hold(s, &held));
     settle(&mut rig.rt, 6);
-    (rig, a, key, format!("chat-{pane}"))
+    let area = chat_area(&rig.rt.state, pane);
+    (rig, a, key, area)
 }
 
 #[test]

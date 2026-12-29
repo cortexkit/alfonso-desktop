@@ -1,5 +1,4 @@
-//! Pictures of the Project form's new folder choices, one for each of the 21
-//! states of the new project folder choices, each named
+//! Pictures of the Project form's new folder choices, each named
 //! `projects-folder-<state>` after the state it draws.
 //!
 //! The form is the one the Bakehouse workspace's Add a project… opens, on
@@ -46,6 +45,7 @@ pub(crate) const FOLDER_SCENES: &[crate::Scene] = &[
     ("projects-folder-done", |s| offline(s, done)),
     ("projects-folder-cancelled", |s| offline(s, cancelled)),
     ("projects-folder-exists", |s| offline(s, exists)),
+    ("projects-folder-duplicate", |s| offline(s, duplicate)),
     ("projects-folder-declined", |s| offline(s, declined)),
     ("projects-folder-cannot-ask", |s| offline(s, cannot_ask)),
     ("projects-folder-private", |s| offline(s, private)),
@@ -406,6 +406,18 @@ fn exists(s: &mut App) {
     with_form(s, |form| form.new.draft.refused(Refusal::FolderExists));
 }
 
+fn duplicate(s: &mut App) {
+    job(
+        s,
+        JobState::Failed(FailReason::RootKeyExists {
+            project_id: Some(super::super::scenes::MC.into()),
+        }),
+        Counts::default(),
+        None,
+    );
+    failed_job(s);
+}
+
 /// Nobody confirmed the Add: the form is as it was, with why under it.
 fn declined(s: &mut App) {
     empty(s);
@@ -431,7 +443,7 @@ fn cannot_ask(s: &mut App) {
 /// The clone asked for credentials: the address isn't public.
 fn private(s: &mut App) {
     public(s);
-    with_form(s, |form| form.new.draft.failed(FailReason::UrlNotPublic));
+    with_form(s, |form| form.new.draft.failed(&FailReason::UrlNotPublic));
 }
 
 /// No folder, for a project named Reading list.

@@ -681,6 +681,7 @@ fn a_closed_covered_or_replaced_sheet_keeps_no_press() {
     answer(&mut rt, body("every-provider.json"));
     let closed = pick_from_fresh_sheet(&mut rt, ACCOUNT_A);
     click_on(&mut rt, account_pick::CANCEL);
+    crate::dialog::discard::let_go(&mut rt);
     wait_for(&mut rt, |rt| !sheet_open(rt));
     press_kept(&mut rt, &closed);
     assert_eq!(plan(&rt), None, "a press from the closed sheet");

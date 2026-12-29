@@ -25,6 +25,28 @@ const LINEAR: &str = "oauth:mcp:linear";
 const PNG: &[u8] = include_bytes!("../../../../fixtures/catalog-browse-v1.1/icon.png");
 const DIGEST: &str = "f68d581ed440b1aae9ecccd7e7696c3d3157c81fae0e39e9eccd073af648c73e";
 
+#[test]
+fn page_fault_opened_key_facts_align_and_only_show_an_applicable_cost() {
+    let mut github = scene("sign-ins-purposes", (1280., 800.));
+    let mut search = scene("keys-limit", (1280., 800.));
+    let text_y = |rt: &Runtime<App>, words| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(words))
+            .map(|e| e.rect[1])
+    };
+    wait(&mut github, "GitHub's details", |rt| {
+        text_y(rt, "Pull requests").is_some()
+    });
+    assert!(text_y(&github, "Cost").is_none());
+    wait(&mut search, "the search key's facts", |rt| {
+        text_y(rt, "Searches").is_some()
+    });
+    let cost = text_y(&search, "Cost").unwrap();
+    let unknown = text_y(&search, "Unknown").unwrap();
+    assert!((cost - unknown).abs() <= 1.);
+}
+
 fn at(id: &str) -> String {
     let section = match id {
         "apikey:openai" => Section::AiModels,
@@ -82,7 +104,10 @@ fn sign_ins_names_a_plugins_row_by_its_title_and_shows_its_logo() {
         spoken(&rt, LINEAR),
         "Linear, person@example.com, added 17 Dec"
     );
-    assert_eq!(name(&rt, "oauth:google:person"), "Google Workspace");
+    assert_eq!(
+        name(&rt, "oauth:google-workspace:person"),
+        "Google Workspace"
+    );
     assert_eq!(
         name(&rt, "apikey:artificial-analysis"),
         "artificial-analysis"
@@ -410,11 +435,13 @@ fn sign_ins_list_connections_of_one_name_as_one_row_by_purpose() {
     assert!(labelled(&rt, "Rules and history for GitHub Actions").is_some());
     assert_eq!(text_at(&rt, &format!("{shared}-state")), None);
 
-    // One of them fails: the common row says so, and its details which.
+    // The failed purpose names the problem, not the heading the purposes share.
     rt.update(|s, _| scenes::names::hold_purposes(s, &["conn-github-prs"]));
-    wait(&mut rt, "the common row says it", |rt| {
-        text_at(rt, &format!("{shared}-state")).as_deref() == Some("Not working right now")
+    wait(&mut rt, "the failed purpose says it", |rt| {
+        text_at(rt, &format!("{services}-conn-github-prs-state")).as_deref()
+            == Some("Not working right now")
     });
+    assert_eq!(text_at(&rt, &format!("{shared}-state")), None);
     for (id, _) in ids {
         assert_eq!(
             text_at(&rt, &format!("{services}-{id}-state")).is_some(),
@@ -430,4 +457,47 @@ fn sign_ins_list_connections_of_one_name_as_one_row_by_purpose() {
         rt.state.windows.first().dialog.is_some()
     });
     assert!(super::words(&rt, "GitHub · Releases"));
+}
+
+#[test]
+fn sign_ins_show_a_failure_only_at_the_most_specific_visible_line() {
+    const FAILURE: &str = "Not working right now";
+    let mut rt = scene("sign-ins-purposes", (1440., 1100.));
+    let github = at("apikey:github");
+    let toggle = format!("{github}-disclose");
+    let row_status = format!("{github}-status");
+    let services = format!("{github}-services");
+    let pull_requests = format!("{services}-conn-github-prs-state");
+    let actions = format!("{services}-conn-github-actions-state");
+    let says = |rt: &Runtime<App>| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(&toggle)
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.contains(FAILURE))
+        })
+    };
+
+    wait(&mut rt, "the failed purpose shows", |rt| {
+        text_at(rt, &pull_requests).as_deref() == Some(FAILURE)
+    });
+    assert!(text_at(&rt, &row_status).is_none() && !says(&rt));
+    assert!(text_at(&rt, &format!("{services}-shared-conn-github-state")).is_none());
+
+    rt.update(|s, _| scenes::names::hold_purposes(s, &["conn-github-actions"]));
+    wait(
+        &mut rt,
+        "the failed service without a purpose shows",
+        |rt| text_at(rt, &actions).as_deref() == Some(FAILURE),
+    );
+    assert!(text_at(&rt, &pull_requests).is_none());
+    assert!(text_at(&rt, &row_status).is_none() && !says(&rt));
+
+    let button = rect_of(&rt, &toggle).unwrap();
+    click(&mut rt, button);
+    wait(&mut rt, "the closed key says it instead", |rt| {
+        text_at(rt, &row_status).as_deref() == Some(FAILURE)
+    });
+    assert!(text_at(&rt, &actions).is_none() && says(&rt));
 }

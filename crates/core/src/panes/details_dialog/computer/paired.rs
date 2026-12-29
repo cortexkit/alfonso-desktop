@@ -425,9 +425,8 @@ impl Follow {
             .flatten()
     }
 
-    /// Whether `record`, read after a stop or a try whose answer was lost
-    /// had ended, shows how it went: the move ended, or for Stop it was
-    /// asked to stop, for Try again it no longer waits on the stuck stop.
+    /// Whether `record`, read after a stop whose answer was lost had ended,
+    /// shows how it went: the move ended, or it was asked to stop.
     /// A record of another move, another Alfonso or the receiving side, or
     /// one that still waits as before, says nothing.
     pub fn proves_abort(&self, agent: &str, record: &Move) -> bool {
@@ -438,12 +437,7 @@ impl Follow {
         {
             return false;
         }
-        !record.open()
-            || if presses.retry {
-                record.held() != Some(super::ABORT_STUCK)
-            } else {
-                record.abort_requested.is_some()
-            }
+        !record.open() || record.abort_requested.is_some()
     }
 
     /// Whether `record` is the followed move as the computer it leaves
@@ -468,15 +462,14 @@ impl Follow {
         self.presses.failure = None;
     }
 
-    /// In a fresh opening, a stop or a try of the followed move sent from
+    /// In a fresh opening, a stop of the followed move sent from
     /// an opening since closed, whose answer was lost: its key `key` is
     /// kept for an explicit try of the same one.
-    pub fn resume_abort(&mut self, key: String, retry: bool) {
+    pub fn resume_abort(&mut self, key: String) {
         self.presses = super::Presses {
             key: Some(key),
             failure: Some(Failure::Unanswered),
             cut: self.cut_id.clone(),
-            retry,
             ..super::Presses::default()
         };
     }

@@ -45,6 +45,10 @@ use crate::state::App;
 const OVERVIEW: &[u8] = include_bytes!("../../../fixtures/connections-app-v1.13/overview.json");
 const TOOLS: &[u8] = include_bytes!("../../../fixtures/connections-app-v1.13/tools.json");
 
+/// The recorded overview of a plugin whose service replaced its whole list.
+const LIST_CHANGED: &[u8] =
+    include_bytes!("../../../fixtures/connections-app-v1.17/overview-tools-changed.json");
+
 const LINEAR: &str = "@cortexkit/plugin-linear";
 
 /// How many tools the busiest picture lists.
@@ -61,6 +65,12 @@ const LONG_PROSE: &str = "Removes an item from the demo service. The item is gon
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("server-tools", |s| show(s, Look::Tools)),
     ("server-added", |s| show(s, Look::Added)),
+    ("server-address-remove-button", |s| {
+        address_removal(s, false)
+    }),
+    ("server-address-remove-question", |s| {
+        address_removal(s, true)
+    }),
     ("server-review", |s| show(s, Look::Review)),
     ("server-changed", |s| show(s, Look::Changed)),
     ("server-label", |s| show(s, Look::Label)),
@@ -72,6 +82,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     // name and account go, every row open, with a review open on the
     // first tool.
     ("server-tools-long", |s| show(s, Look::Long)),
+    // The service replaced its list since the tools were first read.
+    ("server-tools-replaced", |s| show(s, Look::Replaced)),
     // Hundreds of tools, in every state that offers controls.
     ("server-tools-many", |s| show(s, Look::Many)),
     // The first tool open, its description long enough to scroll in its
@@ -89,6 +101,41 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     // 135 tools waiting for approval: the line over the search.
     ("catalog-tools-held", |s| held(s, Together::Line)),
 ];
+
+fn address_removal(s: &mut App, question: bool) {
+    use crate::source::connections::add_server::stdio::side::sides_mut;
+    use alfonso_core::panes::catalog::add_server::stdio::side::Request;
+    use alfonso_core::wire::plugin_access;
+
+    show(s, Look::Removal);
+    let id = "plugin-added__teamdocs";
+    let row = super::server(s, id)
+        .expect("the added server")
+        .row()
+        .clone();
+    let agents: Vec<_> = s
+        .model
+        .agents
+        .iter()
+        .take(2)
+        .map(|agent| agent.id.clone())
+        .collect();
+    let plugins = serde_json::to_vec(&json!({"plugins": [{
+        "package": "@local/plugin-teamdocs", "state": "granted", "tag": "teamdocs", "title": "Team docs"
+    }]})).unwrap();
+    let uses = plugin_access::listed(&plugins).expect("the sample plugin list reads");
+    let sides = sides_mut(s);
+    sides.link_changed(Some(1));
+    if question {
+        for read in sides.ask_removal(&row, agents).expect("the question opens") {
+            let Request::ReadUses { question, agent } = read else {
+                unreachable!("opening only reads who can use it")
+            };
+            sides.uses_answered(question, &agent, Some(&uses));
+        }
+        s.windows.scene_mut().panes.catalog.open = Some(super::Open::RemoveServer(id.into()));
+    }
+}
 
 /// The dialog Review all… opens. It stands over the tool area, so these are
 /// apart from the scenes whose tool area the tests point at and press.
@@ -218,6 +265,7 @@ fn held(s: &mut App, look: Together) {
 enum Look {
     /// An added server has a saved connection, but no Catalog release.
     Added,
+    Removal,
     /// The recorded list: a tool waiting for approval and a tool on.
     Tools,
     /// The review open on the tool waiting for approval.
@@ -232,6 +280,8 @@ enum Look {
     /// The review open on a tool waiting for approval that changes data.
     ReviewWrite,
     Long,
+    /// The server's whole list replaced since it was first read.
+    Replaced,
     Many,
     Open,
     Search,
@@ -251,6 +301,10 @@ fn show(s: &mut App, look: Look) {
             package.plugin = Some(Plugin::Discovery {
                 tools: ToolSource::FromServer,
             });
+            if look == Look::Replaced {
+                // The line under the heading names the service.
+                package.title = Some("Linear".into());
+            }
         }
     }
     let (name, identity) = if long {
@@ -261,7 +315,12 @@ fn show(s: &mut App, look: Look) {
     } else {
         ("Linear", "ada@example.com")
     };
-    hold_rows(s, vec![account("oauth:linear", name, identity)]);
+    let rows = if look == Look::Removal {
+        vec![account("oauth:teamdocs", "Team docs", "ada@example.com")]
+    } else {
+        vec![account("oauth:linear", name, identity)]
+    };
+    hold_rows(s, rows);
     let digest = hold_overview(s, look);
     s.windows.scene_mut().gate.look_only();
 
@@ -293,6 +352,8 @@ fn show(s: &mut App, look: Look) {
         Look::Added | Look::Review | Look::ReviewWrite | Look::Long => Some(DraftKind::Review),
         Look::Label => Some(DraftKind::Label(None)),
         Look::Tools
+        | Look::Replaced
+        | Look::Removal
         | Look::Changed
         | Look::Off
         | Look::Many
@@ -337,12 +398,16 @@ fn show(s: &mut App, look: Look) {
 /// digest.
 fn hold_overview(s: &mut App, look: Look) -> String {
     let mut body: Value = serde_json::from_slice(OVERVIEW).expect("the sample overview");
-    if look == Look::Added {
+    if matches!(look, Look::Added | Look::Removal) {
         let mut server: Value = serde_json::from_str(include_str!(
             "../../../fixtures/connections-app-v1.13/mcp-overview-row.json"
         ))
         .unwrap();
         server["state"] = json!("active");
+        if look == Look::Removal {
+            server["credential"] = json!("oauth:teamdocs");
+            server["enabled_for"] = json!(2);
+        }
         // A server installed by its address is listed under MCP servers.
         s.windows.scene_mut().panes.catalog.chip = Chip::McpServers;
         s.windows.scene_mut().panes.catalog.pick = Some(Pick::Server(
@@ -354,6 +419,11 @@ fn hold_overview(s: &mut App, look: Look) -> String {
         if connection["plugin"] == LINEAR {
             connection["credential"] = json!("oauth:linear");
             connection["state"] = json!("active");
+            if look == Look::Replaced {
+                let recorded: Value =
+                    serde_json::from_slice(LIST_CHANGED).expect("the recorded overview");
+                connection["tools"] = recorded["connections"][0]["tools"].clone();
+            }
         }
     }
     read_overview(s, &body)
@@ -382,7 +452,13 @@ fn list(look: Look) -> List {
         Look::Long => long(rows),
         Look::Many | Look::Search | Look::Filter | Look::Nothing => *rows = many(rows),
         Look::Open => rows[0]["description"] = json!(LONG_PROSE),
-        Look::Added | Look::Tools | Look::Review | Look::Changed | Look::Label => {}
+        Look::Added
+        | Look::Removal
+        | Look::Tools
+        | Look::Replaced
+        | Look::Review
+        | Look::Changed
+        | Look::Label => {}
     }
     list_reply(Ok(serde_json::to_vec(&body).expect("a sample tool list")))
         .expect("the sample tool list reads")

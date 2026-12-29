@@ -654,9 +654,9 @@ fn a_new_folder_is_registered_before_a_start_without_chats() {
     assert_eq!(parts[0]["params"]["workspaceId"], "wk-personal");
     assert_eq!(
         parts[1]["params"]["projects"],
-        json!([{"projectId": "pj-field-notes"}])
+        json!([{"projectId": "pj-field-notes-x"}])
     );
-    assert_eq!(sent.projects["pj-field-notes"], "field-notes");
+    assert_eq!(sent.projects["pj-field-notes-x"], "field-notes");
     assert!(sent.avatars.is_empty());
 }
 
@@ -671,6 +671,7 @@ fn a_refused_project_says_so_on_its_card() {
                 message: String::new(),
                 project: project.map(str::to_owned),
                 import: None,
+                cannot_ask: false,
             },
             &BTreeMap::new(),
         )

@@ -30,6 +30,10 @@ pub(crate) struct Held {
     going: Option<Going>,
     /// What a picture says goes along with "They match".
     pub(crate) scene: Option<Along>,
+    /// The pairing, by its generation, for which the person ticked that the
+    /// other computer may add computers here. The next pairing begins without
+    /// the tick.
+    pub(crate) adds_computers: Option<u64>,
 }
 
 struct Going {
@@ -61,6 +65,7 @@ impl Held {
         let along = Along {
             device_key: String::new(),
             approval: None,
+            computers: None,
         };
         let (mut rules, _) = Together::pressed(computer.into(), 0, along);
         rules.apply(Event::Paired { typed: false }, Instant::now());
@@ -315,13 +320,13 @@ fn run(s: &mut App, action: Action) -> Option<Event> {
             }
             s.data.approval_keys.make_for_pairing();
         }
-        Action::Confirm(app) => {
+        Action::Confirm(allows) => {
             if !super::still_matches(s, window, &going.also_pairs) {
                 let generation = s.data.computer_pairing.generation();
                 answered(&mut s.data, generation, Ok(()), false);
                 return Some(Event::Stopped);
             }
-            answer(s, window, true, app);
+            answer(s, window, true, allows);
         }
         Action::NotSent => {
             let generation = s.data.computer_pairing.generation();

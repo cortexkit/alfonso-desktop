@@ -189,6 +189,45 @@ fn one_press_sends_the_gateway_once_and_success_reads_the_list_again() {
 }
 
 #[test]
+fn a_gateway_no_model_can_use_opens_its_row_and_says_so() {
+    let listed: Value =
+        serde_json::from_slice(fixture_bytes!("connectors-v1/gateway.metadata.json")).unwrap();
+    let id = "apikey:openai-gw-acme";
+    for coverage in [Some("none"), None] {
+        let mut vault = Vault::new();
+        let (sent, _, _) = vault.add_gateway(Press::Direct).unwrap();
+        let mut answer: Value =
+            serde_json::from_slice(&sample("gateway.create", &["success"])).unwrap();
+        if let Some(word) = coverage {
+            answer["result"]["gateway_model_coverage"] = json!(word);
+        }
+        let answer = serde_json::to_vec(&answer).unwrap();
+        let Some(Effect::Read(list)) = vault.state.create_reply(sent, Ok(&answer)) else {
+            panic!("the list is read again");
+        };
+        assert_eq!(
+            vault.state.take_turn(),
+            Some(Turn::Added(id.into())),
+            "the form closes either way"
+        );
+        let list_body = serde_json::to_vec(&listed).unwrap();
+        vault.state.read_reply(&list, Ok(&list_body));
+        if coverage.is_some() {
+            assert_eq!(vault.state.opened_row(), Some(id));
+            assert_eq!(
+                vault.state.done_notes(id),
+                [
+                    "Saved. No model uses a gateway for OpenAI yet, so it has no effect until the model list supports it."
+                ]
+            );
+        } else {
+            assert_eq!(vault.state.opened_row(), None);
+            assert!(vault.state.done_notes(id).is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_press_the_gate_refuses_sends_nothing_and_leaves_the_key_in_the_form() {
     let mut vault = Vault::new();
     let taken = Cell::new(false);

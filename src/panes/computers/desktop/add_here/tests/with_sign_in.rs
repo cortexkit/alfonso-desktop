@@ -11,8 +11,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use super::saved::{CANCELLED, SAVED};
 use super::*;
 
+mod retries;
+
 const ADDING: &str = "Adding this computer\u{2026}";
-const CANT_YET: &str = "This computer can\u{2019}t be added yet";
 const STOPPED: &str = "Adding this computer stopped before it was done.";
 const DONE: &str = r#"{"event":"done","account":"acct-example-0001"}"#;
 
@@ -25,8 +26,15 @@ fn token() -> String {
 
 /// The page with the app in no account, and this computer as `status` says.
 fn signed_out(status: (Option<i32>, &'static str)) -> Runtime<App> {
+    signed_out_with_methods(status, None)
+}
+
+fn signed_out_with_methods(
+    status: (Option<i32>, &'static str),
+    methods: Option<&'static str>,
+) -> Runtime<App> {
     // The status is read once more when the app's own account changes.
-    let mut rt = page(None, &[status, status]);
+    let mut rt = page_with_methods(None, &[status, status], methods);
     rt.update(|s, _| {
         s.panes.computers.account = Account::for_test(RuntimeState::NotJoined { reason: None });
     });
@@ -77,11 +85,6 @@ fn card(rt: &Runtime<App>) -> bool {
     rect_of(rt, &format!("computers-{}-here", pane_id(rt))).is_some()
 }
 
-fn exit(rt: &mut Runtime<App>, code: Option<i32>) {
-    rt.update(|s, _| s.panes.computers.add_here.exit(code));
-    settle(rt, 3);
-}
-
 #[test]
 fn the_sentence_and_the_operation_name_this_computer_only_when_it_is_in_no_account() {
     for (status, too) in [
@@ -110,26 +113,65 @@ fn one_sign_in_adds_this_computer_first_and_then_the_app() {
         let mut rt = signed_out(NOT_IN);
         sign_in_by(&mut rt, way);
         assert!(shows(&rt, ADDING) && !card(&rt));
-        assert_eq!(script(&rt).started, [signed_in_args(way.method())]);
+        assert_eq!(script(&rt).started, [signed_in_args(way.method(false))]);
         let expected = format!(
             "{{\"account\":\"{ACCOUNT}\",\"account_jwt\":\"{}\",\"signin_context\":\
              \"example-context\"}}\n",
             token()
         );
         assert_eq!(script(&rt).given.len(), 1);
-        assert_eq!(script(&rt).given[0].as_bytes(), expected.as_bytes());
+        assert!(
+            script(&rt).given[0]
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|line| line.as_bytes() == expected.as_bytes())
+        );
         assert_eq!(joins(&rt), 0, "the computer goes first");
 
         say(&mut rt, DONE);
         assert_eq!(joins(&rt), 1);
         assert!(!shows(&rt, ADDING));
         app_joined(&mut rt, way);
-        assert!(shows(&rt, desktop_rules::MEMBER) && !card(&rt));
+        assert!(shows(&rt, desktop_rules::BOTH_MEMBERS) && !card(&rt));
         exit(&mut rt, Some(0));
         assert!(!card(&rt) && !place(&rt.state).to_do());
         assert_eq!((joins(&rt), script(&rt).started.len()), (0, 1));
         assert_eq!(script(&rt).ended, 0);
         assert!(rt.take_url_requests().is_empty());
+    }
+}
+
+#[test]
+fn the_apps_email_sign_in_uses_the_email_fallback_only_when_ck_offers_it() {
+    let workaround =
+        "Sign in once more for this computer, with a way that belongs to the same account:";
+    for (methods, expected) in [
+        (None, "account login --pair --json --signed-in"),
+        (
+            Some(EMAIL_METHODS),
+            "account login --pair --json --signed-in --method email",
+        ),
+    ] {
+        let mut rt = signed_out_with_methods(NOT_IN, methods);
+        sign_in_by(&mut rt, Way::Email);
+        assert_eq!(script(&rt).started[0].join(" "), expected);
+        if methods.is_none() {
+            exit(&mut rt, Some(2));
+            app_joined(&mut rt, Way::Email);
+            assert!(shows(&rt, workaround));
+        } else {
+            say(&mut rt, recorded!("stopped.jsonl"));
+            app_joined(&mut rt, Way::Email);
+            assert!(shows(&rt, "Confirm in your browser") && shows(&rt, PHRASE));
+            assert!(!shows(&rt, workaround));
+            assert!(
+                rt.take_url_requests().is_empty(),
+                "the fallback still needs a press to open its page"
+            );
+            click_on(&mut rt, "Open the page");
+            assert_eq!(rt.take_url_requests(), [LINK]);
+        }
     }
 }
 
@@ -162,7 +204,24 @@ fn whatever_becomes_of_the_computer_the_app_joins() {
         assert!(shows(&rt, words), "{output} {code:?}");
         assert!(labelled(&rt, button).is_some(), "{output} {code:?}");
         assert!(rt.take_url_requests().is_empty(), "nobody pressed for it");
-        if ["Try again", ADD].contains(&button) {
+        if button == "Try again" {
+            click_on(&mut rt, button);
+            if output == refused {
+                assert_eq!(
+                    script(&rt).started.len(),
+                    1,
+                    "a different sign-in needs a choice"
+                );
+                settle(&mut rt, 3);
+                click_on(&mut rt, "GitHub");
+                assert_eq!(
+                    script(&rt).started[1].join(" "),
+                    "account login --pair --json --method github --account acct-example-0001"
+                );
+            } else {
+                assert_eq!(script(&rt).started[1], signed_in_args(Some(Method::GitHub)));
+            }
+        } else if button == ADD {
             click_on(&mut rt, button);
             assert_eq!(
                 script(&rt).started[1].join(" "),
@@ -203,50 +262,6 @@ fn a_page_the_account_asks_for_opens_by_a_press_only() {
     settle(&mut rt, 2);
     assert!(labelled(&rt, "Open the page").is_none(), "it opens once");
     assert!(labelled(&rt, "Start over").is_some());
-}
-
-#[test]
-fn after_an_emailed_code_no_page_shows_and_a_refusal_says_what_works() {
-    let mut rt = signed_out(NOT_IN);
-    sign_in_by(&mut rt, Way::Email);
-    say(&mut rt, recorded!("stopped.jsonl"));
-    assert_eq!((joins(&rt), script(&rt).ended), (1, 1));
-    app_joined(&mut rt, Way::Email);
-    assert!(shows(&rt, CANT_YET) && !shows(&rt, PHRASE));
-    assert!(rt.take_url_requests().is_empty());
-
-    let mut rt = signed_out(NOT_IN);
-    sign_in_by(&mut rt, Way::Email);
-    say(&mut rt, recorded!("refused-vault_error.jsonl"));
-    exit(&mut rt, Some(1));
-    app_joined(&mut rt, Way::Email);
-    assert!(labelled(&rt, "Try again").is_none());
-    let named = "Hold to leave your account";
-    assert!(labelled(&rt, named).is_some(), "the button the card names");
-    let words =
-        format!("To try again, choose \u{201c}{named}\u{201d} and sign in with a new code.");
-    assert!(shows(&rt, &words));
-
-    // Leaving leads back to the form, and the new sign-in is for both again.
-    rt.update(|s, _| {
-        s.panes
-            .computers
-            .account
-            .record_left(alfonso_fed::LeaveEnd::Gone);
-    });
-    // The form came back only now, with its button where one was pressed at
-    // the start: a press that lands before it has stood for a moment is taken
-    // for the second of a double click.
-    settle(&mut rt, 60);
-    rt.update(|s, _| s.gate_clock += 1.);
-    click_on(&mut rt, "Join your account");
-    settle(&mut rt, 2);
-    assert!(shows(&rt, JOINS_TOO));
-    sign_in_by(&mut rt, Way::Email);
-    assert_eq!(
-        script(&rt).started,
-        [signed_in_args(None), signed_in_args(None)]
-    );
 }
 
 #[test]

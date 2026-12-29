@@ -11,7 +11,11 @@ use super::{
 use crate::screen_tests::{click, labelled, rect_of, top_of, window_of};
 
 fn window(story: Story, height: f32) -> (Runtime<App>, u64) {
-    let mut rt = window_of((958., height + 80.));
+    window_sized(story, (958., height + 80.))
+}
+
+fn window_sized(story: Story, size: (f32, f32)) -> (Runtime<App>, u64) {
+    let mut rt = window_of(size);
     let mut pane = 0;
     rt.update(|s, tx| {
         pane = stage(s, story);
@@ -42,6 +46,294 @@ fn hit(rt: &mut Runtime<App>, label: &str) {
     let rect = labelled(rt, label).unwrap_or_else(|| panic!("missing button {label:?}"));
     click(rt, rect);
     rt.frame(0.51);
+}
+
+fn fully_visible(node: &rune::ElementInfo) -> bool {
+    node.rect[2] > 0.
+        && node.rect[3] > 0.
+        && (node.rect[2] - node.visible[2]).abs() < 0.01
+        && (node.rect[3] - node.visible[3]).abs() < 0.01
+}
+
+#[track_caller]
+fn shown(rt: &Runtime<App>, matches: impl Fn(&rune::ElementInfo) -> bool) -> rune::ElementInfo {
+    let node = rt
+        .elements()
+        .into_iter()
+        .find(|node| !node.exiting && matches(node));
+    let node = node.expect("expected control to be drawn");
+    assert!(
+        fully_visible(&node),
+        "not fully in sight: {:?} at {:?}, visible {:?}",
+        node.label,
+        node.rect,
+        node.visible
+    );
+    node
+}
+
+fn first_switch(rt: &mut Runtime<App>, state: &str) -> rune::ElementInfo {
+    let label = format!("Agent Coordination, {state}");
+    let matches = |node: &rune::ElementInfo| node.label.as_deref() == Some(label.as_str());
+    for _ in 0..15 {
+        if rt
+            .elements()
+            .iter()
+            .any(|node| !node.exiting && matches(node))
+        {
+            return shown(rt, matches);
+        }
+        rt.frame(0.016);
+    }
+    panic!("the pane did not show {label:?}");
+}
+
+fn scroll_switches(rt: &mut Runtime<App>, scroll: &str, to_end: bool) {
+    for _ in 0..15 {
+        rt.update(|_, tx| {
+            if to_end {
+                tx.scroll_to_bottom_instant(scroll);
+            } else {
+                tx.scroll_to_instant(scroll, 0., 0.);
+            }
+        });
+        rt.frame(0.016);
+        // The last switch can already be mounted while the list still has
+        // room to scroll. Measure the viewport, not the presence of that row.
+        let reached = if to_end {
+            rt.scroll_at_bottom(scroll) == Some(true)
+        } else {
+            rt.scroll_offset_f64(scroll)
+                .is_some_and(|(_, y)| y.abs() < 0.01)
+        };
+        if reached {
+            return;
+        }
+    }
+    panic!(
+        "the list did not reach its {}",
+        if to_end { "end" } else { "start" }
+    );
+}
+
+#[test]
+fn device_access_unsaved_bar_stays_above_the_scrolling_list() {
+    let (mut rt, pane) = window_sized(Story::Opened, (1280., 800.));
+    let save = write_key(pane, PHONE, Control::Save);
+    assert!(rect_of(&rt, &save).is_none());
+    assert!(top_of(&rt, "Save when ready").is_none());
+    let first = first_switch(&mut rt, "on");
+    click(&mut rt, first.rect);
+    wait_for(&mut rt, "Save");
+    wait_for(&mut rt, "Save when ready");
+    let save_y =
+        |rt: &Runtime<App>| shown(rt, |node| node.key.as_deref() == Some(save.as_str())).rect[1];
+    let initial = save_y(&rt);
+    let scroll = format!("computers-{pane}");
+    scroll_switches(&mut rt, &scroll, true);
+    assert!((save_y(&rt) - initial).abs() < 0.01);
+    let last = shown(&rt, |node| {
+        node.label.as_deref() == Some("AI Model Routing, on")
+    });
+    let foot = rect_of(&rt, &format!("computers-{pane}-device-edits-{PHONE}")).unwrap();
+    assert!(
+        last.rect[1] + last.rect[3] <= foot[1],
+        "the bar covers the last switch"
+    );
+    scroll_switches(&mut rt, &scroll, false);
+    assert!((save_y(&rt) - initial).abs() < 0.01);
+}
+
+#[test]
+fn device_access_unsaved_long_refusals_scroll_separately_from_switches() {
+    use alfonso_core::wire::device_access::{Failure, Preview, Reason, Refusal, UseRef};
+
+    let (mut rt, pane) = window_sized(Story::Opened, (980., 640.));
+    let first = first_switch(&mut rt, "on");
+    click(&mut rt, first.rect);
+    rt.update(|s, _| {
+        source::edit(&mut s.data, PHONE, |editor| {
+            let ticket = editor.preview_request().expect("a switch changed");
+            let refused = (0..30)
+                .map(|i| Refusal {
+                    target: UseRef {
+                        module: "agents".into(),
+                        surface: Some("tool".into()),
+                        name: if i == 29 {
+                            "asks_example_5".into()
+                        } else {
+                            format!("unknown_{i}")
+                        },
+                    },
+                    reason: Reason::RequiresUnavailable,
+                })
+                .collect();
+            editor.previewed(
+                &ticket,
+                Ok(Preview {
+                    also_on: vec![],
+                    also_off: vec![],
+                    refused,
+                    asks: false,
+                }),
+            );
+        })
+    });
+    wait_for(&mut rt, "Can't turn on another requested use.");
+    let details = details_key(pane, PHONE);
+    let save = write_key(pane, PHONE, Control::Save);
+    let save_at =
+        |rt: &Runtime<App>| shown(rt, |node| node.key.as_deref() == Some(save.as_str())).rect;
+    let initial = save_at(&rt);
+    let [_, _, _, details_height] = rect_of(&rt, &details).unwrap();
+    assert!((3. * DETAIL_LINE..=640. / 3.).contains(&details_height));
+    assert_eq!(rt.scroll_at_bottom(&details), Some(false));
+
+    let switches = format!("computers-{pane}");
+    assert_eq!(rt.scroll_at_bottom(&switches), Some(false));
+    scroll_switches(&mut rt, &switches, true);
+    assert_eq!(save_at(&rt), initial);
+
+    for _ in 0..10 {
+        press_key(&mut rt, Key::Tab);
+        if rt
+            .elements()
+            .iter()
+            .any(|node| node.focused && node.key.as_deref() == Some(details.as_str()))
+        {
+            break;
+        }
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|node| node.focused && node.key.as_deref() == Some(details.as_str()))
+    );
+    let last = |node: &rune::ElementInfo| {
+        node.text
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Can't turn on Example use 6."))
+    };
+    for _ in 0..15 {
+        press_key(&mut rt, Key::End);
+        rt.frame(0.016);
+        if rt
+            .elements()
+            .iter()
+            .any(|node| last(node) && fully_visible(node))
+        {
+            break;
+        }
+    }
+    shown(&rt, last);
+    assert!(rt.scroll_offset_f64(&details).is_some_and(|(_, y)| y > 0.));
+    assert_eq!(save_at(&rt), initial);
+
+    rt.update(|s, _| {
+        source::edit(&mut s.data, PHONE, |editor| {
+            let ticket = editor.preview_request().expect("the draft is still held");
+            editor.previewed(&ticket, Err(Failure::Unknown));
+        })
+    });
+    let problem = "Couldn't check these changes.";
+    wait_for(&mut rt, problem);
+    shown(&rt, |node| node.text.as_deref() == Some(problem));
+    assert_eq!(rt.scroll_at_bottom(&details), Some(false));
+    assert_eq!(save_at(&rt), initial);
+}
+
+#[test]
+fn device_access_unsaved_closed_row_names_the_count_until_undo() {
+    let (mut rt, pane) = window_sized(Story::Opened, (1280., 800.));
+    let row = format!("computers-{pane}-device-{PHONE}");
+    let scroll = format!("computers-{pane}");
+    let save = write_key(pane, PHONE, Control::Save);
+    rt.update(|_, tx| tx.scroll_to_bottom_instant(&scroll));
+    wait_for(&mut rt, "AI Model Routing");
+    let last = shown(&rt, |node| {
+        node.label.as_deref() == Some("AI Model Routing, on")
+    });
+    click(&mut rt, last.rect);
+    wait_for(&mut rt, "1 change not saved");
+    press_key(&mut rt, Key::Escape);
+    assert!(rect_of(&rt, &save).is_none());
+    let closed = shown(&rt, |node| node.key.as_deref() == Some(row.as_str()));
+    assert_eq!(
+        closed.label.as_deref(),
+        Some("Ada’s iPhone, Phone · iOS · 1 change not saved")
+    );
+    let warning = shown(&rt, |node| {
+        node.text.as_deref() == Some("1 change not saved")
+    });
+    assert_eq!(warning.text_color, Some(rt.state.palette.page_warning));
+    click(&mut rt, closed.rect);
+    wait_for(&mut rt, "Undo changes");
+    hit(&mut rt, "Undo changes");
+    assert!(rect_of(&rt, &save).is_none());
+    assert!(top_of(&rt, "Save when ready").is_none());
+    press_key(&mut rt, Key::Escape);
+    wait_for(&mut rt, "Phone · iOS · Connected");
+    assert!(top_of(&rt, "1 change not saved").is_none());
+}
+
+#[test]
+fn device_access_unsaved_warning_outlasts_a_long_device_name() {
+    let (mut rt, _) = window_sized(Story::Long, (1280., 800.));
+    wait_for(&mut rt, "View only");
+    rt.update(|s, _| {
+        source::edit(&mut s.data, PHONE, |editor| {
+            editor.toggle(Target::Module("approval".into()));
+        });
+    });
+    press_key(&mut rt, Key::Escape);
+    let words = "6 changes not saved";
+    for width in [1280., 640.] {
+        rt.set_viewport((width, 800.), 1.);
+        crate::screen_tests::settle(&mut rt, 3);
+        let warning = shown(&rt, |node| node.text.as_deref() == Some(words));
+        assert!(
+            !warning.text_cut,
+            "the warning is shortened at {width} points"
+        );
+    }
+}
+
+#[test]
+fn device_access_unsaved_close_and_quit_name_the_device_until_reverted() {
+    use crate::dialog::before_closing;
+
+    let (mut rt, _) = window_sized(Story::Opened, (1280., 800.));
+    let close = |rt: &mut Runtime<App>, quit| {
+        let mut asked = false;
+        rt.update(|s, tx| {
+            asked = if quit {
+                before_closing::app(s, tx)
+            } else {
+                let window = s.windows.first_id();
+                before_closing::window(s, window, tx)
+            };
+        });
+        asked
+    };
+    assert!(!close(&mut rt, false));
+    let first = first_switch(&mut rt, "on");
+    click(&mut rt, first.rect);
+    wait_for(&mut rt, "Save");
+    for quit in [false, true] {
+        assert!(close(&mut rt, quit));
+        wait_for(&mut rt, alfonso_core::app_update::CLOSE_ALFONSO);
+        wait_for(
+            &mut rt,
+            "What Ada’s iPhone may do is changed but not saved, and the change would be lost.",
+        );
+        hit(&mut rt, alfonso_core::app_update::KEEP_OPEN);
+    }
+    let first = first_switch(&mut rt, "off");
+    click(&mut rt, first.rect);
+    assert!(!rt.state.data.device_access[PHONE].draft());
+    assert!(top_of(&rt, "Save").is_none());
+    assert!(!close(&mut rt, false));
+    assert!(!close(&mut rt, true));
 }
 
 #[test]
@@ -183,6 +475,35 @@ fn device_access_look_only_switches_are_local_and_reset_needs_two_presses() {
 }
 
 #[test]
+fn device_access_a_computer_that_cant_ask_offers_to_set_that_up_and_keeps_the_choices() {
+    let mut rt = window_of((1280., 800.));
+    let mut pane = 0;
+    rt.update(|s, tx| {
+        pane = super::scenes::asked_stage(s, true);
+        tx.focus(pane_key(pane), false);
+    });
+    wait_for(&mut rt, "Set up…");
+    let offer = set_up_key(pane, PHONE);
+    shown(&rt, |node| node.key.as_deref() == Some(offer.as_str()));
+    // The sentence that tells the person to type a command gives way to it.
+    assert!(top_of(&rt, "Run ck setup operator-prompt").is_none());
+    let editor = |rt: &Runtime<App>| rt.state.data.device_access.get(PHONE).cloned().unwrap();
+    let chosen = editor(&rt).shown();
+
+    // Once this computer can ask, the refusal goes and the choices stay.
+    rt.update(|s, _| {
+        source::drop_cannot_ask(&mut s.data);
+    });
+    for _ in 0..15 {
+        rt.frame(0.016);
+    }
+    assert!(rect_of(&rt, &offer).is_none());
+    assert_eq!(editor(&rt).shown(), chosen);
+    assert_eq!(editor(&rt).problem("mac-garden"), None);
+    wait_for(&mut rt, "Save");
+}
+
+#[test]
 fn the_profile_reset_beside_the_device_row_is_a_compact_command() {
     use crate::screen_tests::buttons::{COMPACT, assert_flat, command};
     use crate::ui::action::Weight;
@@ -306,7 +627,7 @@ fn device_access_builds_only_uses_near_viewport() {
 /// What a phone may do, changed and not saved, is lost when Alfonso closes.
 /// The page stays with the switches, so the person can undo them there.
 #[test]
-fn unsaved_switches_hold_a_restart_until_they_are_undone() {
+fn device_access_unsaved_switches_hold_a_restart_until_they_are_undone() {
     use crate::module_health::recovery::restarted::{replaces_view, tests::holds_until};
     use alfonso_core::app_update::Unfinished;
 
@@ -315,8 +636,12 @@ fn unsaved_switches_hold_a_restart_until_they_are_undone() {
     assert!(crate::unfinished::list(&rt.state).is_empty());
     press_key(&mut rt, Key::Text(" ".into()));
     assert!(rt.state.data.device_access[PHONE].draft());
-    assert_eq!(crate::unfinished::list(&rt.state), [Unfinished::Form]);
-    holds_until(&mut rt, Unfinished::Form, |rt| {
+    let permissions = Unfinished::DevicePermissions("Ada’s iPhone".into());
+    assert_eq!(
+        crate::unfinished::list(&rt.state),
+        std::slice::from_ref(&permissions)
+    );
+    holds_until(&mut rt, permissions, |rt| {
         assert!(!replaces_view(&rt.state, crate::state::FIRST));
         hit(rt, "Undo changes");
         assert!(!rt.state.data.device_access[PHONE].draft());
@@ -405,7 +730,7 @@ mod versions {
         inventory.devices.retain(|d| {
             d.fingerprint != V_PHONE && d.fingerprint != V_APP && d.fingerprint != NO_VER_PHONE
         });
-        // A paired computer carrying a version must still never show one.
+        // Paired computers name a version of their own.
         for paired in inventory
             .devices
             .iter_mut()
@@ -483,11 +808,14 @@ mod versions {
         let phone_head = head_index(&elements, pane, V_PHONE);
         assert_eq!(
             texts_under(&elements, phone_head),
-            ["Ada’s iPhone", "Phone · iOS · Connected · 1.1 (553)"]
+            [
+                "Ada’s iPhone",
+                "Phone · iOS · Connected · Alfonso 1.1 (553)"
+            ]
         );
         assert_eq!(
             elements[phone_head].label.as_deref(),
-            Some("Ada’s iPhone, Phone · iOS · Connected · 1.1 (553)")
+            Some("Ada’s iPhone, Phone · iOS · Connected · Alfonso 1.1 (553)")
         );
         // Quiet style and separator as the summary words beside it: 12 pt
         // regular in ink_3, in the same single line.
@@ -502,7 +830,7 @@ mod versions {
             texts_under(&elements, head_index(&elements, pane, V_APP)),
             [
                 "Alfonso on ada-mbp",
-                "Desktop app · macOS · Connected · 2.4"
+                "Desktop app · macOS · Connected · Alfonso 2.4"
             ]
         );
         // A phone with no version has nothing after the state: exactly its two usual texts.
@@ -513,17 +841,6 @@ mod versions {
                 head_index(plain_elements, pane, NO_VER_PHONE)
             ),
             ["Ada’s Pixel", "Phone · Android · Connected"]
-        );
-        // A paired computer never shows the version the inventory gave it.
-        assert!(top_of(&rt, "9.9 (999)").is_none());
-        assert!(
-            !elements.iter().any(|e| {
-                e.text
-                    .as_deref()
-                    .is_some_and(|t| t.contains("9.9") || t.contains("999"))
-                    || e.label.as_deref().is_some_and(|l| l.contains("999"))
-            }),
-            "a paired computer's version leaked into its row"
         );
         assert_eq!(
             top_of(&rt, "Version"),
@@ -549,7 +866,7 @@ mod versions {
         });
         crate::screen_tests::settle(&mut rt, 3);
         let label_y = top_of(&rt, "Version").expect("Version label on the open row");
-        let value_y = top_of(&rt, "1.1 (553)").expect("version value on the open row");
+        let value_y = top_of(&rt, "Alfonso 1.1 (553)").expect("version value on the open row");
         assert!(
             (label_y - value_y).abs() <= 1.,
             "Version label and value share a line"
@@ -561,7 +878,7 @@ mod versions {
             .unwrap();
         let value_at = elements
             .iter()
-            .position(|e| e.text.as_deref() == Some("1.1 (553)") && !e.exiting)
+            .position(|e| e.text.as_deref() == Some("Alfonso 1.1 (553)") && !e.exiting)
             .unwrap();
         assert!(elements[value_at].rect[0] > elements[label_at].rect[0]);
         assert_eq!(elements[value_at].text_color, Some(rt.state.palette.ink_2));
@@ -571,8 +888,29 @@ mod versions {
         click(&mut rt, plain_rect);
         crate::screen_tests::settle(&mut rt, 3);
         assert_eq!(top_of(&rt, "Version"), None);
-        assert_eq!(top_of(&rt, "1.1 (553)"), None);
-        assert!(top_of(&rt, "Phone · iOS · Connected · 1.1 (553)").is_some());
+        assert_eq!(top_of(&rt, "Alfonso 1.1 (553)"), None);
+        assert!(top_of(&rt, "Phone · iOS · Connected · Alfonso 1.1 (553)").is_some());
+    }
+
+    /// Phones, desktop apps and computers say it alike, last in their row.
+    #[test]
+    fn every_kind_of_device_says_alfonso_before_its_version() {
+        let mut rt = window_of((1280., 900.));
+        let scenes = crate::scene_table::picture_scenes();
+        let show = scenes
+            .iter()
+            .find(|(name, _)| *name == "computers-device-versions");
+        let show = show.unwrap().1;
+        rt.update(|s, _| show(s));
+        crate::screen_tests::settle(&mut rt, 3);
+        for words in [
+            "macOS · Connected · Alfonso 0.2.0 (214)",
+            "Phone · iOS · Connected · Alfonso 1.1 (553)",
+            "Desktop app · macOS · Connected · Alfonso 0.2.0",
+            "Phone · Android · Connected",
+        ] {
+            assert!(top_of(&rt, words).is_some(), "missing {words:?}");
+        }
     }
 
     #[test]
@@ -613,8 +951,11 @@ mod versions {
             stamp_before,
             "a change only to a version is a visible change, not swallowed"
         );
-        assert_eq!(top_of(&rt, "Phone · iOS · Connected · 1.1 (553)"), None);
-        assert!(top_of(&rt, "Phone · iOS · Connected · 1.2 (554)").is_some());
+        assert_eq!(
+            top_of(&rt, "Phone · iOS · Connected · Alfonso 1.1 (553)"),
+            None
+        );
+        assert!(top_of(&rt, "Phone · iOS · Connected · Alfonso 1.2 (554)").is_some());
 
         let after = snapshot(&rt);
         assert_eq!(before.len(), after.len(), "no element came or went");
@@ -643,7 +984,7 @@ mod versions {
             settled_stamp,
             "an unchanged version does not mark the computers cell written"
         );
-        assert!(top_of(&rt, "Phone · iOS · Connected · 1.2 (554)").is_some());
+        assert!(top_of(&rt, "Phone · iOS · Connected · Alfonso 1.2 (554)").is_some());
     }
 
     #[test]
@@ -651,7 +992,7 @@ mod versions {
         let (mut rt, pane) = window_with_versions((1100., 1000.));
         let key = summary_key(pane, V_PHONE);
         let state_len = "Phone · iOS · Connected".len();
-        let full_len = "Phone · iOS · Connected · 1.1 (553)".len();
+        let full_len = "Phone · iOS · Connected · Alfonso 1.1 (553)".len();
 
         assert!(!summary_element(&rt, pane, V_PHONE).text_cut);
 
@@ -664,7 +1005,7 @@ mod versions {
             let summary = summary_element(&rt, pane, V_PHONE);
             assert_eq!(
                 summary.text.as_deref(),
-                Some("Phone · iOS · Connected · 1.1 (553)")
+                Some("Phone · iOS · Connected · Alfonso 1.1 (553)")
             );
             if summary.text_cut {
                 let [x, y, w, h] = summary.rect;

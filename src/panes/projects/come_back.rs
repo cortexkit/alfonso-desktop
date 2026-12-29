@@ -1,6 +1,6 @@
 //! Reads the list of projects once more when the person comes to it: the
-//! place, or a step of New Alfonso that lists the workspaces or projects,
-//! comes into sight, or a window that shows one becomes active. Entorhinal
+//! place, a project's own page, or a step of New Alfonso that lists the
+//! workspaces or projects comes into sight, or its window becomes active. Entorhinal
 //! sends no notice when another program, such as `ck` in a terminal, changes
 //! the list, so this is when the page can catch up. A list that comes back
 //! the same writes nothing.
@@ -33,6 +33,9 @@ struct Look {
 #[derive(Default)]
 pub(super) struct Looks {
     seen: Vec<Look>,
+    /// Each open project page and whether its window was active.
+    projects: Vec<(WindowId, String, bool)>,
+    project_due: bool,
     /// The person came to the list since it was last asked for.
     due: bool,
     /// A poll is set for when the list may be read again.
@@ -44,6 +47,7 @@ impl Looks {
     pub(super) fn reading(&mut self) {
         self.due = false;
         self.timer = false;
+        self.project_due = false;
     }
 }
 
@@ -75,6 +79,7 @@ fn looks(s: &App) -> Vec<Look> {
 fn busy(s: &App) -> bool {
     let state = &s.panes.projects;
     state.sending.is_some()
+        || state.locate.choosing()
         || state.looks.seen.iter().any(|look| {
             state
                 .form
@@ -99,7 +104,25 @@ fn busy(s: &App) -> bool {
 /// read again as soon as it may be. Called once a poll, before the read.
 pub(super) fn poll(s: &mut App) {
     let now = looks(s);
+    let projects: Vec<_> = now
+        .iter()
+        .filter(|look| look.lists == Lists::Page)
+        .filter_map(|look| {
+            page_shown(s, look.window).map(|project| (look.window, project, look.active))
+        })
+        .collect();
     let state = &mut Shown::quiet(&mut s.panes.projects).looks;
+    state.project_due = !projects.is_empty()
+        && (state.project_due
+            || projects.iter().any(|(window, project, active)| {
+                !state
+                    .projects
+                    .iter()
+                    .any(|(old_window, old_project, was_active)| {
+                        old_window == window && old_project == project && (*was_active || !*active)
+                    })
+            }));
+    state.projects = projects;
     let came = now.iter().any(|look| {
         !state.seen.iter().any(|was| {
             (was.window, was.lists) == (look.window, look.lists) && (was.active || !look.active)
@@ -107,7 +130,12 @@ pub(super) fn poll(s: &mut App) {
     });
     state.due = !now.is_empty() && (state.due || came);
     state.seen = now;
-    if !state.due || !source::connected(s) || busy(s) {
+    let project_due = state.project_due;
+    if !(state.due || project_due) || !source::connected(s) || busy(s) {
+        return;
+    }
+    if project_due {
+        Shown::quiet(&mut s.data.projects).check_due = true;
         return;
     }
     // A list that was never read, or couldn't be, has a read of its own due.

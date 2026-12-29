@@ -11,7 +11,11 @@ use tokio::{runtime::Handle, time::Instant};
 use super::{Event, Kind, Sink, tasks::Tasks};
 use crate::{
     quick_sessions::{PageTicket, WatchId},
-    wire::{call_options, conn::Conn, quick_sessions::Request},
+    wire::{
+        call_options,
+        conn::{Conn, not_offered_code},
+        quick_sessions::Request,
+    },
 };
 
 /// How long a new subscription may take to deliver its first notice, from
@@ -28,13 +32,23 @@ pub(super) enum End {
     /// The computer refused the subscription, it could not be opened, or the
     /// stream broke off with an error.
     Refused,
+    /// The computer or its router explicitly did not recognize the operation.
+    NotOffered,
 }
 
 impl End {
     fn of(result: &Result<(), CallError>) -> Self {
         match result {
             Ok(()) => Self::Clean,
-            Err(_) => Self::Refused,
+            Err(error) => Self::refusal(error),
+        }
+    }
+
+    fn refusal(error: &CallError) -> Self {
+        if not_offered_code(error).is_some() {
+            Self::NotOffered
+        } else {
+            Self::Refused
         }
     }
 
@@ -42,7 +56,7 @@ impl End {
     /// none of the refusal's own words, which may hold the computer's text;
     /// the growing pause after each end keeps these lines few.
     pub(super) fn report(self) {
-        if self == Self::Refused {
+        if self != Self::Clean {
             crate::log_line!(
                 "quick sessions: a computer's session watch was refused or could not open; \
                  subscribing again after a pause"
@@ -90,7 +104,7 @@ impl Epoch {
                     // the way the stream ended, never as a frame.
                     End::of(&stream.ended().await)
                 }
-                Err(_) => End::Refused,
+                Err(error) => End::refusal(&error),
             };
             sink(Event(Kind::Ended { watch, end }));
         });

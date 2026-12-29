@@ -36,7 +36,7 @@ impl Clock {
         }
     }
 
-    #[cfg(test)]
+    /// Whether it stands still, as in the design's samples and in pictures.
     pub(crate) fn is_pinned(&self) -> bool {
         self.pinned.is_some()
     }

@@ -305,6 +305,104 @@ struct Authorization {
     pressed_in: Option<u64>,
 }
 
+use crate::wire::{
+    head_model::Selection,
+    model_change::{Moment, Target as ModelTarget},
+};
+
+/// A selection pressed in a model picker. `scope` identifies the same
+/// computer and route the picker was drawn for, not just the chat id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelPick {
+    scope: String,
+    id: String,
+    quick: bool,
+    selection: Selection,
+}
+
+impl ModelPick {
+    pub fn new(scope: String, target: ModelTarget<'_>, selection: Selection) -> Self {
+        let (id, quick) = match target {
+            ModelTarget::Fonso(id) => (id, false),
+            ModelTarget::QuickSession(id) => (id, true),
+        };
+        Self {
+            scope,
+            id: id.into(),
+            quick,
+            selection,
+        }
+    }
+
+    fn target(&self) -> ModelTarget<'_> {
+        if self.quick {
+            ModelTarget::QuickSession(&self.id)
+        } else {
+            ModelTarget::Fonso(&self.id)
+        }
+    }
+
+    /// What an explicit press authorizes. The basis is part of the choice
+    /// just as the effort and the speed are.
+    pub fn operation(&self, moment: &Moment) -> Operation {
+        let (op, params) = self.target().write(&self.selection, moment);
+        Operation {
+            kind: op.name(),
+            target: format!("{:?}", (&self.scope, &self.id)),
+            choice: params.to_string(),
+        }
+    }
+}
+
+/// Only reads and facts belonging to the picker that holds the token can
+/// resolve its press. A sheet offering a decision drops the token instead.
+pub enum ModelPickAnswer<'a> {
+    AtRest,
+    TurnEnded,
+    CostsNotOffered,
+    Costs(&'a [u8]),
+}
+
+impl ModelPickAnswer<'_> {
+    fn permits(self, pick: &ModelPick, moment: &Moment) -> bool {
+        match self {
+            Self::AtRest | Self::CostsNotOffered => *moment == Moment::Unspecified,
+            Self::TurnEnded => matches!(moment, Moment::Unspecified | Moment::NextRun),
+            Self::Costs(body) => {
+                let Some(costs) = pick
+                    .target()
+                    .result(body)
+                    .and_then(model_change::Costs::read)
+                else {
+                    return false;
+                };
+                !costs.ask
+                    && costs.model.is_none_or(|model| {
+                        model.provider == pick.selection.provider
+                            && model.model == pick.selection.model
+                    })
+                    && match (costs.basis.as_deref(), moment) {
+                        (None, Moment::NextRun) => true,
+                        (Some(given), Moment::NextStep(sent)) => given == sent,
+                        _ => false,
+                    }
+            }
+        }
+    }
+}
+
+/// One press for a model pick, distinct from a system picker or a write
+/// whose whole operation is already visible at the press.
+#[derive(Debug)]
+pub struct ModelPickToken(Arc<()>);
+
+struct AuthorizedModelPick {
+    token: Arc<()>,
+    pick: ModelPick,
+    issued: Instant,
+    window: u64,
+}
+
 /// What a press that opened the system's picker authorized: one operation
 /// of `kind` on `target`, whatever the picker answers, for the picker that
 /// holds the token numbered `token`.
@@ -391,6 +489,7 @@ pub struct Gate {
     /// is the one held.
     stable: Option<(u64, Instant)>,
     authorization: Option<Authorization>,
+    model_pick: Option<AuthorizedModelPick>,
     /// What the press that opened the system's picker authorized, while
     /// that picker may still answer.
     picking: Option<Picking>,
@@ -441,6 +540,7 @@ impl Gate {
             return;
         }
         self.authorization = None;
+        self.model_pick = None;
         self.drop_confirmation();
         self.close_waits();
     }
@@ -457,6 +557,7 @@ impl Gate {
         {
             *since = now;
             self.authorization = None;
+            self.model_pick = None;
             self.drop_confirmation();
             self.close_waits();
         }
@@ -475,6 +576,7 @@ impl Gate {
         }
         self.stable = None;
         self.authorization = None;
+        self.model_pick = None;
         self.drop_confirmation();
         self.close_waits();
     }
@@ -487,6 +589,7 @@ impl Gate {
     /// first press on the page counts.
     pub fn drop_unused(&mut self) {
         self.authorization = None;
+        self.model_pick = None;
         self.drop_confirmation();
         self.picking = None;
         self.close_waits();
@@ -503,6 +606,7 @@ impl Gate {
         now: Instant,
     ) -> Result<(), Refusal> {
         self.authorization = None;
+        self.model_pick = None;
         // Before the confirmation: the person isn't asked to confirm what the
         // window hasn't shown them.
         if std::mem::take(&mut self.unread) {
@@ -603,6 +707,21 @@ impl Gate {
         self.unconfirmed.clear();
     }
 
+    /// Drops a check for this operation alone. A check for a list of
+    /// operations must not turn into a check for a different list.
+    pub fn drop_single_confirmation(&mut self, operation: &Operation) {
+        if self.unconfirmed.as_slice() == std::slice::from_ref(operation) {
+            self.unconfirmed.clear();
+        }
+        if self
+            .confirmed
+            .as_ref()
+            .is_some_and(|held| held.operations.as_slice() == std::slice::from_ref(operation))
+        {
+            self.confirmed = None;
+        }
+    }
+
     /// Whether an assistive press for `operation` would pass now because the
     /// person confirmed it. A control that readies itself with one press and
     /// acts with the next takes such a press as the one that acts.
@@ -675,6 +794,7 @@ impl Gate {
     pub fn look_only(&mut self) {
         self.looking_only = true;
         self.authorization = None;
+        self.model_pick = None;
         self.drop_confirmation();
         self.picking = None;
         self.close_waits();
@@ -701,6 +821,62 @@ impl Gate {
         let valid = self.authorized(operation, now);
         self.authorization = None;
         valid.then_some(()).ok_or(Refusal::NotAuthorized)
+    }
+
+    /// Binds the selection before its cost read. The usual window dwell and
+    /// confirmation still apply, but the runner's answer can supply one
+    /// opaque basis that the person could not have seen in the picker.
+    pub fn authorize_model_pick(
+        &mut self,
+        pick: ModelPick,
+        press: Press,
+        now: Instant,
+    ) -> Result<ModelPickToken, Refusal> {
+        self.authorization = None;
+        self.model_pick = None;
+        if std::mem::take(&mut self.unread) {
+            return Err(Refusal::Unread);
+        }
+        self.check_press(press, now)?;
+        self.check_confirmed(&pick.operation(&Moment::Unspecified), press, now)?;
+        let (window, _) = self.stable.ok_or(Refusal::NotAuthorized)?;
+        let token = Arc::new(());
+        self.model_pick = Some(AuthorizedModelPick {
+            token: token.clone(),
+            pick,
+            issued: now,
+            window,
+        });
+        Ok(ModelPickToken(token))
+    }
+
+    /// Uses the initial press once, for the same pick in the same window and
+    /// only for a change that needs no decision from the person.
+    pub fn consume_model_pick(
+        &mut self,
+        token: ModelPickToken,
+        pick: &ModelPick,
+        moment: &Moment,
+        answer: ModelPickAnswer<'_>,
+        now: Instant,
+    ) -> Result<Operation, Refusal> {
+        let held = self
+            .model_pick
+            .take_if(|held| Arc::ptr_eq(&held.token, &token.0))
+            .ok_or(Refusal::NotAuthorized)?;
+        if held.pick != *pick
+            || self.stable.map(|(window, _)| window) != Some(held.window)
+            || now.duration_since(held.issued) > EXPIRY
+            || !answer.permits(pick, moment)
+        {
+            return Err(Refusal::NotAuthorized);
+        }
+        Ok(pick.operation(moment))
+    }
+
+    /// The picker was closed, or a decision sheet took over from its press.
+    pub fn drop_model_pick(&mut self) {
+        self.model_pick = None;
     }
 
     /// A grant press belongs to the window showing the review. A press from a
@@ -1028,6 +1204,40 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_saved_reset_confirmation_preserves_other_operations() {
+        let reset = Operation {
+            kind: "usage.use_saved_reset",
+            target: "codex/account".into(),
+            choice: String::new(),
+        };
+        let other = Operation {
+            target: "codex/other".into(),
+            ..reset.clone()
+        };
+        let now = Instant::now();
+        let mut gate = Gate::settled(now);
+        gate.confirm_assistive(vec![other.clone()], now);
+        gate.drop_single_confirmation(&reset);
+        assert!(gate.confirms(&other, now));
+        gate.confirm_assistive(vec![reset.clone()], now);
+        gate.drop_single_confirmation(&reset);
+        assert!(!gate.confirms(&reset, now));
+
+        assert_eq!(
+            gate.press(&other, Press::Assistive, now),
+            Err(Refusal::Unconfirmed)
+        );
+        gate.drop_single_confirmation(&reset);
+        assert_eq!(gate.take_unconfirmed(), [other]);
+        assert_eq!(
+            gate.press(&reset, Press::Assistive, now),
+            Err(Refusal::Unconfirmed)
+        );
+        gate.drop_single_confirmation(&reset);
+        assert!(!gate.wants_confirmation());
+    }
 
     mod assistive;
     mod presence;

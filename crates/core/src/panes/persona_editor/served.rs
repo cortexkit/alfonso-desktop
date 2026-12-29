@@ -81,17 +81,31 @@ pub fn inputs(read: &ForNew) -> Inputs {
         capabilities: lists
             .capabilities
             .iter()
-            .map(|row| served(&row.tag, &row.title, row.summary.as_deref()))
+            .map(|row| {
+                let fallback;
+                let title = if row.title.trim().is_empty() {
+                    fallback = crate::panes::persona_config::tool_line(row);
+                    if fallback.is_empty() {
+                        super::UNKNOWN
+                    } else {
+                        &fallback
+                    }
+                } else {
+                    &row.title
+                };
+                served(&row.tag, title, row.summary.as_deref())
+            })
             .collect(),
         flows: lists
             .flows
             .iter()
             .map(|row| served(&row.package, &row.title, row.summary.as_deref()))
             .collect(),
-        skills: lists.skills.iter().map(skill).collect(),
+        skills: lists.skills.iter().filter_map(skill).collect(),
     };
     let offered = of(&read.other);
-    let mut names = of(&read.inherited);
+    let inherited = of(&read.inherited);
+    let mut names = inherited.clone();
     names
         .capabilities
         .extend(offered.capabilities.iter().cloned());
@@ -100,6 +114,7 @@ pub fn inputs(read: &ForNew) -> Inputs {
     Inputs {
         names,
         offered,
+        inherited,
         base_options: read.options.iter().map(base_option).collect(),
     }
 }
@@ -130,18 +145,27 @@ fn served(id: &str, title: &str, summary: Option<&str>) -> Served {
         title: title.to_owned(),
         summary: summary.map(str::to_owned),
         github: None,
+        local: false,
     }
 }
 
-fn skill(row: &Skill) -> Served {
+fn skill(row: &Skill) -> Option<Served> {
+    if row.local {
+        let name = row.pin.as_ref()?.skill.as_deref()?;
+        crate::wire::persona_authoring::FolderSkill::parse(name)?;
+        return Some(Served {
+            local: true,
+            ..served(name, &row.title, row.summary.as_deref())
+        });
+    }
     let github = row.pin.as_ref().and_then(|pin| {
         let (commit, digest) = (pin.commit.as_ref()?, pin.content_sha256.as_ref()?);
         GithubSkill::new(&row.id, commit, digest).ok()
     });
-    Served {
+    Some(Served {
         github,
-        ..served(&row.id, &row.title, None)
-    }
+        ..served(&row.id, &row.title, row.summary.as_deref())
+    })
 }
 
 /// One read sent: which, and of what.

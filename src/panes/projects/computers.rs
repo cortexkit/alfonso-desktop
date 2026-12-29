@@ -54,6 +54,7 @@ pub(super) fn poll(s: &mut App) -> bool {
         .into_iter()
         .any(|window| visible(s, window).is_some())
         || s.panes.projects.form.is_some()
+        || crate::panes::commands::new_alfonso::wants_project_computers(s)
         || crate::panes::sign_ins::allowance_needs_names(s)
         || crate::panes::catalog::approval_selection_visible(s)
         || reviews::approval_directory_wanted(s)
@@ -150,7 +151,9 @@ fn wanted(s: &App) -> (BTreeMap<String, String>, BTreeSet<String>) {
         .iter()
         .map(|candidate| candidate.fingerprint.to_owned())
         .collect();
-    if s.panes.projects.form.is_some() {
+    if s.panes.projects.form.is_some()
+        || crate::panes::commands::new_alfonso::wants_project_computers(s)
+    {
         offers.extend(
             computers
                 .candidates()
@@ -568,25 +571,35 @@ pub(super) fn project_peer(s: &InWindow, pane: u64, project: Option<&str>, peer:
         .w_full()
         .min_w(0.)
         .children(folders.iter().enumerate().map(|(index, folder)| {
+            if folder.missing()
+                && let Some(id) = project
+                && let Some(entry) = super::locate::entry(s, id, folder.path, Some(peer.machine))
+            {
+                return super::draw::location::missing(s, pane, entry, &peer_words(peer));
+            }
             let remote = folder
                 .record
                 .and_then(|record| record.remotes.as_ref())
                 .and_then(|remotes| remotes.iter().find_map(|remote| remote.url()));
-            let approval = approval_words(folder.state()).map(|said| {
-                if folder.state() == Some(ApprovalState::Unapproved)
-                    && let Some(id) = project
-                    && let Some(action) =
-                        super::paired_approval::project(s, peer.machine, id, folder.path)
-                {
-                    return super::paired_approval::button(s, pane, action);
-                }
-                let approved = folder.state() == Some(ApprovalState::Approved);
-                row()
-                    .gap(S4)
-                    .center_y()
-                    .children(approved.then(|| icon(&icons::CHECK, TICK, p.ok).a11y_hidden()))
-                    .child(words(said, TEXT, p.ink_3))
-            });
+            let identity_notice = folder.identity_notice();
+            let approval = approval_words(folder.state())
+                .filter(|_| identity_notice.is_none())
+                .map(|said| {
+                    if folder.can_approve()
+                        && let Some(id) = project
+                        && let Some(action) =
+                            super::paired_approval::project(s, peer.machine, id, folder.path)
+                    {
+                        return super::paired_approval::button(s, pane, action);
+                    }
+                    let approved = folder.state() == Some(ApprovalState::Approved);
+                    row()
+                        .gap(S4)
+                        .center_y()
+                        .children(approved.then(|| icon(&icons::CHECK, TICK, p.ok).a11y_hidden()))
+                        .child(words(said, TEXT, p.ink_3))
+                });
+            let missing = folder.missing();
             row()
                 .key(format!("projects-folder-on:{}:{index}", peer.machine))
                 .w_full()
@@ -594,7 +607,11 @@ pub(super) fn project_peer(s: &InWindow, pane: u64, project: Option<&str>, peer:
                 .gap(S12)
                 .py(S6)
                 .center_y()
-                .child(mark(p.ink_3))
+                .child(if missing {
+                    icon(&icons::CIRCLE_ALERT, 16., p.page_warning).a11y_hidden()
+                } else {
+                    mark(p.ink_3)
+                })
                 .child(
                     col()
                         .grow(1.)
@@ -605,9 +622,21 @@ pub(super) fn project_peer(s: &InWindow, pane: u64, project: Option<&str>, peer:
                         .child(super::draw::path_line(s, folder.path))
                         .children(remote.map(|remote| {
                             words(remote, META, p.ink_3).min_w(0.).shrink().truncate()
+                        }))
+                        .children(
+                            identity_notice.map(|notice| {
+                                words(notice, META, p.ink_3).min_w(0.).wrap_anywhere()
+                            }),
+                        )
+                        .children(missing.then(|| {
+                            let said = folder
+                                .record
+                                .and_then(|record| record.reason())
+                                .unwrap_or(super::rules::FOLDER_MISSING);
+                            words(said, META, p.page_warning).min_w(0.).wrap_anywhere()
                         })),
                 )
-                .children(approval)
+                .children(approval.filter(|_| !missing))
         }))
 }
 

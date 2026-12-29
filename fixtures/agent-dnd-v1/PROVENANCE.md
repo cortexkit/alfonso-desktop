@@ -1,12 +1,12 @@
 # Desktop fixture pin
 
 The producer's README.md and samples are from Prefrontal's
-`test-vectors/agent-dnd-v1/` at tag `agent-dnd-v1.5`, commit
-`a1bce574356ccc1f3f4e1708be38a43142536784`.
+`test-vectors/agent-dnd-v1/` at tag `agent-dnd-v1`, commit
+`b0d07f069bd0c78af0f2d46399b430a7b49bf3a7`.
 
 SHA-256 of the producer's `SHA256SUMS`:
-`71320331c35d9cf924d01633c6c50d56f3a13b363b6ccef6a6937194fe71894d`.
-All 28 sample checksums were verified with `shasum -a 256 -c SHA256SUMS`.
+`f72f4f389f91ba898287fd69433e38e55bd69d7b298ee502fae11db09e545e13`.
+All sample checksums were verified against `SHA256SUMS`.
 
 These are the requests, replies and refusals of `dnd.set` and `dnd.clear`,
 the two operations that pause notices to an agent (Do not disturb) and end

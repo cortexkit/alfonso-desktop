@@ -23,6 +23,7 @@ use super::{
     SIZE, Sent, WEB_SEARCH, answering, editor, holds, preview, serial, shows, token, tool_answer,
     window,
 };
+use crate::dialog::Dialog;
 use crate::dialog::persona_editor::held_mut;
 use crate::dialog::persona_save::source::read_for_editor;
 use crate::screen_tests::buttons::scene;
@@ -36,6 +37,108 @@ const CREATED: &str = "persona-editor-created";
 const EXTENDED: &str = "persona-editor-extended";
 /// The instructions typed before the preview opens.
 const TYPED: &str = "Review the changes.";
+
+#[test]
+fn the_insert_dialogs_read_the_default_once_without_opening_preview() {
+    for action in ["template-inputs", "insert-value", "insert-condition"] {
+        let mut rt = scene(CREATED, SIZE);
+        let sent = answering(&mut rt, tool_answer);
+        let (window, token) = (window(&rt), token(&rt));
+        rt.update(move |s, tx| {
+            let editor = held_mut(s, window, token).unwrap();
+            editor.instructions.type_for_scene(TYPED, 0..0);
+            assert!(editor.served.is_none());
+            match action {
+                "insert-condition" => {
+                    crate::dialog::persona_instructions::condition::open_as_drawn(
+                        s, window, token, tx,
+                    )
+                }
+                "insert-value" => {
+                    crate::dialog::persona_insert::open_value(s, window, token, String::new())
+                }
+                _ => crate::dialog::persona_insert::open_inputs(s, window, token, String::new()),
+            }
+        });
+        settle(&mut rt, 4);
+        let requests = previews_sent(&sent);
+        assert_eq!(requests.len(), 1, "{action}");
+        assert!(requests[0].get("context").is_none());
+        assert!(requests[0].get("agent_id").is_none());
+        assert!(requests[0].to_string().contains(TYPED));
+        assert!(
+            matches!(
+                rt.state.windows.first().dialog.as_ref(),
+                Some(Dialog::PersonaInsert(_))
+            ),
+            "{action}"
+        );
+        assert!(editor(&rt).served.is_some(), "{action}");
+        assert!(!shows(&rt, "Reading template inputs…"));
+        assert!(!shows(&rt, "Template inputs haven't been read yet."));
+        assert!(
+            matches!(rt.state.windows.first().dialog.as_ref(), Some(Dialog::PersonaInsert(o)) if o.form.is_some())
+        );
+        assert_eq!(editor(&rt).instructions.rules.text(), Some(TYPED));
+    }
+}
+
+#[test]
+fn a_closed_inputs_read_cannot_fill_a_later_opening() {
+    let mut rt = scene(CREATED, SIZE);
+    let sent = answering(&mut rt, tool_answer);
+    let (window, token) = (window(&rt), token(&rt));
+    let show = move |s: &mut App| {
+        held_mut(s, window, token)
+            .unwrap()
+            .instructions
+            .type_for_scene(TYPED, 0..0);
+        crate::dialog::persona_insert::open_inputs(s, window, token, String::new());
+    };
+    let old = holding(&mut rt, show);
+    rt.update(crate::dialog::close);
+    settle(&mut rt, 2);
+    let new = holding(&mut rt, show);
+    assert_eq!(previews_sent(&sent).len(), 2);
+    release(&mut rt, old, &[0]);
+    assert!(editor(&rt).served.is_none());
+    assert!(shows(&rt, "Reading template inputs…"));
+    release(&mut rt, new, &[0]);
+    assert!(shows(&rt, "This Fonso"));
+    assert!(editor(&rt).served.is_some());
+}
+
+#[test]
+fn a_failed_template_read_can_be_retried_from_the_keyboard() {
+    let mut rt = scene(CREATED, SIZE);
+    let first = answering(&mut rt, |_| b"{}".to_vec());
+    let (window, token) = (window(&rt), token(&rt));
+    rt.update(move |s, _| {
+        held_mut(s, window, token)
+            .unwrap()
+            .instructions
+            .type_for_scene(TYPED, 0..0);
+        crate::dialog::persona_insert::open_inputs(s, window, token, String::new());
+    });
+    settle(&mut rt, 4);
+    assert_eq!(previews_sent(&first).len(), 1);
+    assert!(editor(&rt).served.is_none());
+    let retry = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .find(|key| key.starts_with("persona-inputs-") && key.ends_with("-retry"))
+        .unwrap();
+    let again = answering(&mut rt, tool_answer);
+    super::focus(&mut rt, retry);
+    super::press(&mut rt, rune::Key::Enter);
+    settle(&mut rt, 4);
+    assert_eq!(previews_sent(&again), previews_sent(&first));
+    assert!(editor(&rt).served.is_some());
+    assert!(shows(&rt, "This Fonso"));
+    assert!(!shows(&rt, "Check again"));
+}
 
 /// Preview answers held back by a test until it lets them through.
 type Kept = Rc<RefCell<Vec<Reply>>>;

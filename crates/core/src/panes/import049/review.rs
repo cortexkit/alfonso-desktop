@@ -18,7 +18,7 @@ use super::programs::Stands;
 use super::setup::{
     HEAD, Models, Project, Setup, Workspace, existing_head, model_label, reports_to, workspace_of,
 };
-use super::{Known, count, harness_words};
+use super::{Known, continues_in, count};
 
 pub const KNOWLEDGE: &str = "Its memories, notes, primers and indexed commits come along.";
 pub const PROMISE: &str = "Nothing in your old setup is changed. The chats stay where they were and keep working with the 0.49 plugin; here each one continues as a copy, with every message, its summaries and its notes. No model is called during the import.";
@@ -251,7 +251,7 @@ pub fn cards(
                         Some(from) => format!("{title} \u{b7} {from}"),
                         None => title,
                     };
-                    let harness = harness_words(&one.chat.harness);
+                    let harness = continues_in(&one.chat.harness);
                     let (runs, detail) = match model_label(models, one, names) {
                         Some(label) => (format!("{harness} \u{b7} {}", label.name), label.detail),
                         None => (harness, None),

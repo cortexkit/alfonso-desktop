@@ -14,6 +14,115 @@ use crate::wire::consent::Card;
 use crate::wire::vault_approval::Duration::{self, Hour, Once, Permanent, Session};
 use crate::wire::vault_cards::{FleetUse, VaultCard};
 
+mod deferred;
+
+#[test]
+fn without_hour_support_the_new_card_permits_a_decline_only() {
+    let suite: Value =
+        serde_json::from_str(fixture!("grant-hour-v1/app-without-the-feature.json")).unwrap();
+    for route in ["local-desktop", "paired-desktop"] {
+        use crate::wire::consent::grant_frame::PendingGrant;
+        let outer = &suite[route]["get"]["reply"]["result"];
+        let at = outer["servedAtMs"].as_i64().unwrap();
+        let expires = outer["expiresAtMs"].as_i64().unwrap();
+        assert!(at < expires);
+        let off = crate::fleet_secret_card::switched_for_tests(false);
+        let read = card(outer);
+        assert!(
+            matches!(read.pending_grant(&read.id,at),Some(PendingGrant::DeclineOnly{deadline_ms}) if deadline_ms == expires),
+            "{route}"
+        );
+        assert!(read.pending_grant(&read.id, expires).is_none());
+        assert!(!read.offers_records());
+        drop(off);
+        let enabled = card(outer);
+        assert!(enabled.offers_records());
+        assert!(matches!(
+            enabled.pending_grant(&enabled.id, at),
+            Some(PendingGrant::Offered(_))
+        ));
+        assert!(enabled.pending_grant(&enabled.id, expires).is_none());
+        let mut missing = outer.clone();
+        missing["options"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|o| o["duration"] != "hour");
+        let incomplete = card(&missing);
+        assert!(matches!(
+            incomplete.pending_grant(&incomplete.id, at),
+            Some(PendingGrant::DeclineOnly { .. })
+        ));
+        missing["grant"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hour")
+            .unwrap();
+        let supported = card(&missing);
+        assert!(matches!(
+            supported.pending_grant(&supported.id, at),
+            Some(PendingGrant::Offered(_))
+        ));
+        missing["grant"]["extra"] = json!({});
+        let unknown = card(&missing);
+        assert!(unknown.pending_grant(&unknown.id, at).is_none());
+    }
+}
+
+#[test]
+fn an_hour_built_at_the_yes_matches_the_requesting_computers_record() {
+    for suite in [
+        fixture!("grant-hour-v1/key-card.json"),
+        fixture!("grant-hour-v1/login-card-in-its-last-hour.json"),
+    ] {
+        let suite: Value = serde_json::from_str(suite).unwrap();
+        for route in ["local-desktop", "paired-desktop"] {
+            let case = &suite[route];
+            let outer = &case["get"]["reply"]["result"];
+            let grant = &outer["grant"];
+            let hour = &grant["hour"];
+            let from = hour["from"].as_str().unwrap();
+            let id = hour["grant_id"].as_str().unwrap();
+            let alternatives = grant[ALTERNATIVES]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|one| {
+                    let bytes = RecordBytes::of(one);
+                    let checked = CheckedRecord::decode(
+                        outer,
+                        one.as_object().unwrap(),
+                        &bytes,
+                        Form::Alternatives,
+                        &mut DecodeFacts::default(),
+                    )
+                    .unwrap();
+                    assert!(checked.in_scope);
+                    (checked, bytes)
+                })
+                .collect::<Vec<_>>();
+            let (base, bytes) = alternatives
+                .iter()
+                .find(|(record, _)| record.grant_id() == from)
+                .unwrap();
+            let FleetRecord::Grant(base) = base.signed().record() else {
+                panic!("expected a grant")
+            };
+            let (payload, issued, _) = grant_payload(base, bytes).unwrap();
+            let yes = case["answer"]["params"]["issuedAtMs"].as_i64().unwrap();
+            assert!(yes > issued);
+            let (record, payload) = cingulate_grant::hour_grant(base, &payload, id, yes).unwrap();
+            assert_eq!(record.deliver_until_ms, (yes + 3_600_000) as u64);
+            let built = RecordBytes::of(&case["built"]);
+            assert_eq!(
+                FleetRecord::Grant(record).canonical_bytes().unwrap(),
+                built.record.unwrap()
+            );
+            assert_eq!(payload.canonical_bytes(), built.payload.unwrap());
+            assert_eq!(case["answer"]["params"], case["the_same_again"]["params"]);
+        }
+    }
+}
+
 pub(crate) const HOUR_ID: &str = "16161616161616161616161616161616";
 pub(crate) const LASTING_ID: &str = "23232323232323232323232323232323";
 pub(crate) const WORKERS_ID: &str = "24242424242424242424242424242424";
@@ -233,6 +342,37 @@ fn options_and_records_that_do_not_belong_together_leave_only_decline() {
     ] {
         only_declined(what, &outer);
     }
+}
+
+#[test]
+fn an_hour_from_the_yes_and_a_prepared_hour_leave_only_decline_together() {
+    use crate::fleet_secret_card::samples::{HOUR, recording};
+
+    let refusal = recording(HOUR, "refusal.json");
+    assert_eq!(
+        refusal["reply"]["error"]["code"],
+        "elicitation_invalid_request"
+    );
+    let mut both = stated(|statement| statement["durations"] = json!(["once", "hour", "session"]));
+    both["grant"]["local_choices"] = refusal["params"]["grant"]["local_choices"].clone();
+    assert_eq!(
+        both["grant"]["local_choices"],
+        json!(["once", "hour", "session"])
+    );
+    both["options"].as_array_mut().unwrap().push(json!({
+        "id": "hour", "effect": "grant", "label": "For an hour",
+    }));
+    only_declined("two kinds of hour", &both);
+
+    // Apart from the two hours, the filing is usable: removing the prepared
+    // record and its matching option is enough to allow the hour from the yes.
+    let at = option(&mut both, &format!("grant:{HOUR_ID}"));
+    both["options"].as_array_mut().unwrap().remove(at);
+    entries(&mut both).retain(|record| record["card"]["expert"]["grant_id"] != HOUR_ID);
+    assert_eq!(
+        asks(&card(&both)).unwrap().item.decoded.durations,
+        [Once, Hour, Session]
+    );
 }
 
 /// The statement behind the short choices names the very Fonso, secret,

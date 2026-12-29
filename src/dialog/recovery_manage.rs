@@ -360,6 +360,7 @@ fn replace_pressed(s: &mut App, tx: &mut Tx) {
     let Some((window, _)) = acting(s, tx) else {
         return;
     };
+    crate::panes::sign_ins::recovery::asks_anew(s);
     let step = rules::opening(s.panes.sign_ins.recovery.known.status.as_ref());
     super::recovery_key::open(s, window, step);
     tx.instant();

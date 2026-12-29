@@ -27,6 +27,7 @@ fn row(id: &str, kind: Kind, category: Option<&str>, groups: &[&str]) -> Connect
         gateway: None,
         sync: None,
         sync_conflict: None,
+        moving: None,
         this_computer_only: false,
         cost: crate::wire::connectors::cost::Metadata::Unknown,
     }
@@ -320,4 +321,21 @@ fn an_opened_shared_listing_names_the_other_sections_in_words_for_its_kind() {
         Some("This removes it from AI models and Communication.")
     );
     assert_eq!(replace_scope(&account), None);
+}
+
+#[test]
+fn a_new_keys_form_says_what_goes_on_with_the_old_key() {
+    let mut one = key("brave", Some("search"), &["web-search"]);
+    one.status.state = State::Ok;
+    assert_eq!(
+        replace_running(&one),
+        Some("Work that is running now can still use the old key until it ends.")
+    );
+    // Nothing runs on a key that the provider refuses.
+    one.status.state = State::KeyRefused;
+    assert_eq!(replace_running(&one), None);
+    // Signing in again isn't a new key.
+    one.status.state = State::Ok;
+    one.kind = Kind::Account;
+    assert_eq!(replace_running(&one), None);
 }

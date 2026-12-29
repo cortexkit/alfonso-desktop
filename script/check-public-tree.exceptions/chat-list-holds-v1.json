@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/chat-list-holds-v1/from-the-backup.json",
+    "category": "home-path",
+    "sha256": "71a7e973186b972e0352b35e500200585f01bc6fc9e5e63114322f2e83844d1e",
+    "reason": "An invented home folder: Chat Views made up the chat for its sample"
+  }
+]

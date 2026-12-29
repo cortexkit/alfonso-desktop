@@ -12,6 +12,7 @@ use super::{Opened, State, retry, select};
 use crate::state::InWindow;
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{S6, S8, S10, S16};
+use crate::ui::tables::id_of;
 use crate::{
     dialog::{BODY_TAB, Foot, Frame, Ground, Head, Hint, SURFACE},
     panes::LINE_HEIGHT,
@@ -238,16 +239,23 @@ fn markdown(s: &InWindow, value: &str) -> El {
         TextStyle::new(13., REGULAR).lh(13. * LINE_HEIGHT),
     )
     .text(s.palette.ink);
-    Markdown::new(value.to_owned())
-        .html_as_text(true)
-        .link_menu(false)
-        .style(style)
-        .selectable(!s.windows.get(window).gate.looks_only())
-        .tasks_read_only()
-        .wrap_anywhere(true)
-        .build(&s.kit)
-        .w_full()
-        .min_w(0.)
+    crate::ui::tables::with_tables(
+        s,
+        value,
+        || id_of(value),
+        style,
+        |style| {
+            Markdown::new(value.to_owned())
+                .html_as_text(true)
+                .link_menu(false)
+                .style(style)
+                .selectable(!s.windows.get(window).gate.looks_only())
+                .tasks_read_only()
+                .wrap_anywhere(true)
+        },
+    )
+    .w_full()
+    .min_w(0.)
 }
 
 fn control(key: &str, label: &str, s: &App) -> El {

@@ -61,7 +61,7 @@ pub(crate) fn strip(s: &InWindow, spot: &Spot) -> Option<El> {
         .justify_end()
         .center_y();
     let status = |line: El| line.role("status").min_w(STATUS_MIN).grow(1.);
-    match session.phase {
+    match &session.phase {
         Phase::Recording => {
             // Only the waveform gives up width. Keep its newest levels at
             // the right edge in view even before the first sound arrives.
@@ -97,12 +97,15 @@ pub(crate) fn strip(s: &InWindow, spot: &Spot) -> Option<El> {
                 .child(status(words(voice::STOPPED, 13., REGULAR, p.ink).wrap()))
                 .child(words(voice::ESC_CANCELS, 13., REGULAR, p.ink_3).nowrap());
         }
-        Phase::Transcribing => {
+        Phase::Checking | Phase::Transcribing => {
+            let label = if session.phase == Phase::Checking {
+                "Checking speech recognition…"
+            } else {
+                voice::TRANSCRIBING
+            };
             strip = strip
                 .child(icon(&crate::icons::LOADER_CIRCLE, 14., p.ink_3))
-                .child(status(
-                    words(voice::TRANSCRIBING, 13., REGULAR, p.ink_3).wrap(),
-                ));
+                .child(status(words(label, 13., REGULAR, p.ink_3).wrap()));
         }
         Phase::Ended(end) => {
             let ink = if end.is_failure() { p.danger } else { p.ink };
@@ -110,7 +113,7 @@ pub(crate) fn strip(s: &InWindow, spot: &Spot) -> Option<El> {
             strip = strip.child(status(words(end.words(mac), 13., REGULAR, ink).wrap()));
         }
     }
-    let controls = voice::controls(session.phase, s.voice.system());
+    let controls = voice::controls(&session.phase, s.voice.system());
     strip = strip.child(
         row()
             .shrink()

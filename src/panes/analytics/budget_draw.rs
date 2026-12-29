@@ -419,6 +419,7 @@ pub(super) fn foot(s: &App, window: WindowId, pane: u64, lay: Layout) -> Option<
     let own_review = edit::reviewing(s).is_some_and(|(reviewer, _)| reviewer == window);
     let why = review_blocked
         .clone()
+        .or_else(|| edit::set_aside(s))
         .or(discard_blocked.clone())
         .filter(|_| !own_review);
     // Nothing can be applied any more, and Alfonso waits for these changes to

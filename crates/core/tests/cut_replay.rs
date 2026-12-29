@@ -20,7 +20,7 @@ fn replay(short: &[u8], full: &[u8], bytes: u64, failed: bool) {
     assert_eq!(*output_bytes, Some(bytes));
     assert_eq!(*is_error, failed.then_some(true));
     assert!(content.is_none());
-    let exact = exact_message(full, &row.message_id).unwrap();
+    let exact = exact_message(full, &row.message_id, sentences::Language::English).unwrap();
     assert!(exact.unavailable.is_none());
     let [
         Part::Tool {
@@ -86,7 +86,7 @@ fn replay_own_line(short: &[u8], full: &[u8], kept: &str, note: &str) {
     assert_eq!(*is_error, None);
     assert!(content.is_none());
     let listed = *output_bytes;
-    let exact = exact_message(full, &row.message_id).unwrap();
+    let exact = exact_message(full, &row.message_id, sentences::Language::English).unwrap();
     assert!(exact.unavailable.is_none());
     let [
         Part::Tool {

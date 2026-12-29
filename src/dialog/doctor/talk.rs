@@ -101,7 +101,7 @@ fn transcript(s: &InWindow, talk: &Column, width: f32) -> El {
                                 width.to_bits(),
                                 entry_stamp(other),
                             ),
-                            || entry_row(s, other, width).key(key),
+                            || entry_row(s, other, width, &key).key(key.clone()),
                         )
                     }
                 };
@@ -137,7 +137,7 @@ fn entry_stamp(entry: &Entry) -> (u8, &str, &'static str) {
     }
 }
 
-fn entry_row(s: &App, entry: &Entry, width: f32) -> El {
+fn entry_row(s: &App, entry: &Entry, width: f32, key: &str) -> El {
     let p = &s.palette;
     #[cfg(test)]
     tests::count_row(entry);
@@ -154,7 +154,9 @@ fn entry_row(s: &App, entry: &Entry, width: f32) -> El {
                 .child(plain(words, 13., REGULAR, p.ink).a11y_hidden()),
         ),
         Entry::Text { markdown, .. } => {
-            crate::ui::markdown_reply(s, markdown.clone(), face(13., REGULAR), |s, href, tx| {
+            let id = || key.to_owned();
+            let face = face(13., REGULAR);
+            crate::ui::markdown_reply(s, markdown.clone(), id, face, |s, href, tx| {
                 crate::panes::document::open_link(s, href, Default::default(), None, tx)
             })
             .w_full()

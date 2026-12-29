@@ -100,17 +100,25 @@ pub(in crate::dialog::details) fn content(
             ));
             (
                 rules::archive_title(&agent.name),
-                body().child(error_note(
+                with_error_note(
                     s,
+                    body(),
+                    &mut foot,
                     &rejection.error,
                     &facts,
                     13.,
                     origin.is_none(),
-                )),
+                ),
                 foot,
                 false,
             )
         }
+        None if matches!(form.holder, Reading::InFlight) || form.open_cut.is_some() => (
+            rules::archive_title(&agent.name),
+            body().child(wrap(super::super::rules::CHECKING, 13., s.palette.ink_2)),
+            close_foot(s, rules::CLOSE),
+            false,
+        ),
         state => {
             let rejected = match state {
                 Some(State::Rejected(rejection)) => Some(&rejection.error),
@@ -143,15 +151,46 @@ fn body() -> El {
         .gap(14.)
 }
 
-fn error_note(s: &InWindow, error: &Error, facts: &Facts<'_>, size: f32, here: bool) -> El {
+fn with_error_note(
+    s: &InWindow,
+    body: El,
+    foot: &mut Foot,
+    error: &Error,
+    facts: &Facts<'_>,
+    size: f32,
+    here: bool,
+) -> El {
+    use crate::ui::setup_offer;
+    use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+
     let prompt = here.then(|| s.data.operator_prompt()).flatten();
-    let note = match error {
-        Error::Refused(refusal) => rules::refusal_words_with_prompt(refusal, facts, prompt),
-        _ => super::super::rules::UNANSWERED.into(),
+    let line = match error {
+        Error::Refused(refusal) => {
+            let today = rules::refusal_words_with_prompt(refusal, facts, prompt);
+            if here && error.cannot_ask() {
+                setup_offer::cannot_ask(
+                    s,
+                    presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""),
+                    &today,
+                )
+            } else {
+                setup_offer::OfferedLine::unchanged(today)
+            }
+        }
+        _ => setup_offer::OfferedLine::unchanged(super::super::rules::UNANSWERED),
     };
-    crate::ui::refusal_text(&note, !s.windows.get(s.id()).gate.looks_only(), |words| {
-        wrap(words, size, s.palette.danger)
-    })
+    let note = setup_offer::element(s, "details-archive-setup-operator-prompt", &line, |note| {
+        crate::ui::refusal_text(note, !s.windows.get(s.id()).gate.looks_only(), |words| {
+            wrap(words, size, s.palette.danger)
+        })
+    });
+    if line.button {
+        foot.note = None;
+        foot.over = Some(note);
+        body
+    } else {
+        body.child(note)
+    }
 }
 
 fn confirm(
@@ -204,7 +243,8 @@ fn confirm(
         )),
         _ => body
             .child(contents(s, rules::IN_THE_FILE))
-            .child(contents(s, rules::NOT_IN_THE_FILE)),
+            .child(contents(s, rules::NOT_IN_THE_FILE))
+            .child(wrap(rules::AUTOMATIONS_REST, 12., p.ink_2)),
     };
     if s.data.chat_of(&agent.id).is_some() {
         body = body.child(wrap(rules::CHAT_OPEN, 12., p.ink_2));
@@ -249,7 +289,15 @@ fn confirm(
     let local_failed = !held_there
         && form.protection == Reading::Failed
         && !matches!(form.before(), BeforeArchive::Blocked(_));
-    if form.work == Reading::Failed || local_failed || check_again {
+    if !held_there && form.holder == Reading::Failed {
+        body = body.child(wrap(
+            "Alfonso couldn’t check whether an archive is in progress.",
+            13.,
+            p.danger,
+        ));
+    }
+    if form.work == Reading::Failed || form.holder == Reading::Failed || local_failed || check_again
+    {
         body = body.child(
             button(
                 s,
@@ -280,7 +328,7 @@ fn confirm(
                 .archives
                 .get(opened.agent())
                 .is_none_or(|entry| entry.origin.is_none());
-        body = body.child(error_note(s, error, facts, 12., here));
+        body = with_error_note(s, body, &mut foot, error, facts, 12., here);
     }
     (body, foot)
 }
@@ -458,9 +506,9 @@ fn progress(
     if let source::Cancel::Failed(error) = &held.cancel
         && held.active()
     {
-        body = body.child(error_note(s, error, facts, 12., origin.is_none()));
+        body = with_error_note(s, body, &mut foot, error, facts, 12., origin.is_none());
     }
-    if failure || phase == Phase::Cancelled {
+    if held.progress.offers_new_archive() {
         let again = match origin {
             Some(_) => row_control(s, opened).button() == Some(true),
             None => local_agent(s, &held.progress.agent_id),

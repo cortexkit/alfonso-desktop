@@ -627,12 +627,13 @@ mod tests {
     }
 
     #[test]
-    fn without_a_pick_the_job_stops_and_nobody_is_next() {
+    fn without_a_pick_the_job_waits_for_quota_and_nobody_is_next() {
         let answer = answer(&reply(OUT, |_| {}));
         assert_eq!((&answer.model, answer.name.as_str()), (&None, "No model"));
         assert_eq!(
             answer.why,
-            "Every model that is good enough is out of quota. The job stops and says why."
+            "Every model that is good enough is out of quota. The job waits until one has quota \
+             again. If nobody can say when, it stops and says why."
         );
         assert_eq!(
             (answer.runs_on.as_ref(), answer.next.as_ref()),
@@ -655,7 +656,8 @@ mod tests {
         assert_eq!(said.name, "No model");
         assert_eq!(
             said.why,
-            "Every model that is good enough is out of quota. The first one is back 18 Jan 08:00. The job stops and says why."
+            "Every model that is good enough is out of quota. The first one is back on 18 Jan at \
+             08:00. The job waits until then."
         );
         assert_eq!((&said.runs_on, &said.next), (&None, &None));
 
@@ -663,7 +665,8 @@ mod tests {
         let without = answer(&reply(OUT, |_| {}));
         assert_eq!(
             without.why,
-            "Every model that is good enough is out of quota. The job stops and says why."
+            "Every model that is good enough is out of quota. The job waits until one has quota \
+             again. If nobody can say when, it stops and says why."
         );
         let no_member = simulation_reply(
             {
@@ -698,7 +701,10 @@ mod tests {
         );
         assert_eq!(
             then(SIMULATE, Some(Value::Null)).as_deref(),
-            Some("If OpenAI runs out: the job stops.")
+            Some(
+                "If OpenAI runs out: the job waits until there is quota again. If nobody can say \
+                 when, it stops and says why."
+            )
         );
         for beside_no_pick in [None, Some(Value::Null), Some(opus)] {
             assert_eq!(then(OUT, beside_no_pick), None);

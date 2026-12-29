@@ -1,14 +1,17 @@
 //! Delivery snapshots from this computer's Connected Devices. Delivery of a
 //! shared setting is tied to its exact record, not to the newest setting seen.
 
+pub mod fleet_computers;
 mod plan;
 pub use plan::expected_payload;
 mod publish_reply;
+pub mod renewal;
 mod reply;
 pub(crate) use reply::Object;
 mod signing;
 mod status_evidence;
 mod subjects;
+mod together;
 mod unique_json;
 
 pub use plan::{PlanBinding, PlanError, ValidatedPlan};
@@ -20,6 +23,7 @@ pub use status_evidence::{
     PlanChainError, StatusError, StatusEvidence, SubjectEvidence, SubjectRecord,
 };
 pub use subjects::SettingRecords;
+pub use together::{SettingTexts, Signatures};
 
 use std::{collections::BTreeMap, fmt};
 

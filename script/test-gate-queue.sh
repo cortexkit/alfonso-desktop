@@ -8,7 +8,7 @@ mkdir -p "$dir/script/release" "$dir/bin"
 cp "$(dirname "$0")"/{gate,windows-graphics.py} "$dir/script/"
 cd "$dir"
 export PATH="$dir/bin:$PATH" TMPDIR="$dir"
-for tool in bin/{git,cargo,sleep} script/{file-sizes,source-checks,cortexkit-layout,test-cortexkit-layout.sh,test-gate-output.sh,test-gate-queue.sh} script/release/test-{entitlements,macos-sign-notarize,package-archives,version,publish}.sh; do
+for tool in bin/{git,cargo,sleep} script/{format-check,file-sizes,source-checks,cortexkit-layout,test-cortexkit-layout.sh,test-gate-output.sh,test-gate-queue.sh} script/release/test-{entitlements,macos-sign-notarize,package-archives,version,publish}.sh; do
     printf '#!/bin/bash\nexit 0\n' > "$tool"
     chmod +x "$tool"
 done
@@ -50,6 +50,36 @@ echo 'tests: 1 passed, 0 failed'
 echo 'renderer tests: 3 passed, 0 failed'
 STUB
 chmod +x bin/ck
+
+# A build server copies working files, but its Git index contains the last
+# commit. A successful scan of that index would not cover uncommitted edits.
+cat >bin/git <<'GIT'
+#!/bin/bash
+case "$1" in
+    rev-parse) echo test-commit ;;
+    status) printf '%s' "${TEST_STATUS:-}" ;;
+    *) exit 1 ;;
+esac
+GIT
+export CK_REMOTE_SOURCE_COMMIT=test-commit
+if CK_REMOTE_SOURCE_CLEAN=0 bash script/gate --fast >log 2>&1; then
+    echo 'The gate accepted a remote snapshot with uncommitted files.' >&2
+    exit 1
+fi
+grep -Fq 'Commit the files on a private branch' log || { cat log >&2; exit 1; }
+export CK_REMOTE_SOURCE_CLEAN=1
+if CK_REMOTE_SOURCE_COMMIT=other bash script/gate --fast >log 2>&1; then exit 1; fi
+grep -Fq 'differs from its commit' log
+for changed in ' M script/gate' 'M  script/gate' '?? new-file'; do
+    if TEST_STATUS="$changed" bash script/gate --fast >log 2>&1; then exit 1; fi
+    grep -Fq 'must match the commit' log
+done
+bash script/gate --fast >log 2>&1 || { cat log >&2; exit 1; }
+grep -Fq 'fast checks passed' log
+echo 'Remote source: rejected uncommitted changes and accepted a clean snapshot'
+
+# These local stand-ins exercise the normal submission path.
+unset CK_REMOTE_SOURCE_CLEAN CK_REMOTE_SOURCE_COMMIT
 
 check() {
     local status=0

@@ -302,7 +302,7 @@ impl ApprovalKeys {
 
     #[cfg(test)]
     pub(crate) fn test_turned_off(&mut self, turned_off: bool) {
-        self.first.choice = Choice { turned_off };
+        self.first.choice.turned_off = turned_off;
         self.changed();
     }
 
@@ -313,14 +313,27 @@ impl ApprovalKeys {
 
     /// The person's own press on Turn off went through.
     pub(super) fn turned_off_here(&mut self) {
-        self.choose(Choice { turned_off: true });
+        self.choose(|choice| choice.turned_off = true);
     }
 
-    fn choose(&mut self, choice: Choice) {
+    /// The keys that were replaced here, while settings they signed may wait.
+    pub(super) fn replaced_keys_kept(&self) -> &[String] {
+        &self.first.choice.replaced_keys
+    }
+
+    /// The settings of those keys that the person took out.
+    pub(super) fn left_alone(&self) -> &std::collections::BTreeSet<String> {
+        &self.first.choice.left_alone
+    }
+
+    /// Changes what is kept of this computer's approvals, and saves it.
+    pub(super) fn choose(&mut self, change: impl FnOnce(&mut Choice)) {
+        let mut choice = self.first.choice.clone();
+        change(&mut choice);
         if self.first.choice == choice {
             return;
         }
-        self.first.choice = choice;
+        self.first.choice = choice.clone();
         self.changed();
         let Some(dir) = self.first.dir.clone().filter(|_| !self.look_only) else {
             return;
@@ -330,7 +343,7 @@ impl ApprovalKeys {
                 .write(&dir)
                 .inspect_err(|error| {
                     alfonso_core::log_line!(
-                        "could not save whether approvals are turned off: {error}"
+                        "could not save what is kept of this computer's approvals: {error}"
                     );
                 })
                 .is_ok()
@@ -432,7 +445,7 @@ fn settled(s: &App, window: WindowId) -> bool {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let keys = &mut s.data.approval_keys;
     if keys.first.choice.turned_off && keys.registration.local_on_since_change() {
-        keys.choose(Choice::default());
+        keys.choose(|choice| choice.turned_off = false);
     }
     let before = keys.seen();
     if let Some(chain) = keys.first.chain.take() {

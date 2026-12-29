@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use subc_client_rs::{CallError, SubcConsumer};
 
+use alfonso_chat::words::Machine;
+
 use super::outbox::SendState;
 use super::snapshot::{Keyed, Snapshot, Source, Update};
 pub use super::unsent::Wait;
@@ -276,6 +278,9 @@ pub struct RoomEvent {
     /// When it happened, when Prefrontal says.
     pub at: Option<i64>,
     pub author: Option<EventMember>,
+    /// The computer the author was on when it wrote this. Absent where that
+    /// isn't known, and on the person's own posts.
+    pub written_on: Option<Machine>,
     pub what: Happening,
     /// For a post mentioning the person, where Prefrontal sent it: absent on
     /// any other event.
@@ -411,11 +416,25 @@ fn event(value: &Value) -> Result<RoomEvent, String> {
         send_id: text("sendId"),
         at: value.get("createdAt").and_then(Value::as_i64),
         author: who(value.get("author"), "authorLabel"),
+        written_on: value
+            .get("author")
+            .and_then(|author| author.get("computer"))
+            .and_then(machine),
         what,
         deliver: value
             .get("deliver")
             .and_then(Value::as_str)
             .and_then(super::delivery::Deliver::of),
+    })
+}
+
+/// The computer beside a post's author. One without an id says nothing.
+fn machine(value: &Value) -> Option<Machine> {
+    let text = |key| value.get(key).and_then(Value::as_str);
+    let id = text("id").filter(|id| !id.is_empty())?;
+    Some(Machine {
+        id: id.to_owned(),
+        name: text("name").map(str::to_owned),
     })
 }
 
@@ -538,9 +557,17 @@ struct Waiting {
     since: Option<f64>,
     /// It has waited long enough for its mark to show.
     marked: bool,
+    /// It goes only once the waiting post before it in its room has.
+    behind: bool,
 }
 
 impl PendingSend {
+    /// Whether the room's later posts go only after it: it waits, or is on a
+    /// try the app made by itself.
+    fn goes_first(&self) -> bool {
+        self.waiting.is_some() && matches!(self.state, SendState::TryLater(_) | SendState::Sending)
+    }
+
     /// Whether the person may send it again under its first request: it
     /// may not have arrived, or the module couldn't take it for now. A
     /// refused post, one on its way, or one taken, may not.
@@ -951,6 +978,7 @@ impl RoomWrites {
                     retry_after: None,
                     since: None,
                     marked: false,
+                    behind: false,
                 });
                 waiting.unreachable = wait.unreachable;
                 waiting.retry_after = wait.retry_after;
@@ -979,10 +1007,48 @@ impl RoomWrites {
         Some((pending.op, pending.params.clone()))
     }
 
+    /// Lets post `id`, whose press was let through, wait behind an earlier
+    /// post of `room` that waits, and lets that one try at once. Returns
+    /// whether there is one; if not, the post may go.
+    pub fn stand_behind(&mut self, room: &str, id: &str) -> bool {
+        let Some(posts) = self.pending.get_mut(room) else {
+            return false;
+        };
+        let Some(at) = posts.iter().position(|post| post.id == id) else {
+            return false;
+        };
+        let (earlier, rest) = posts.split_at_mut(at);
+        let post = &mut rest[0];
+        let Some(first) = earlier.iter_mut().find(|post| post.goes_first()) else {
+            return false;
+        };
+        if post.op != Op::CoreRoomPost {
+            return false;
+        }
+        let reason = match &first.state {
+            SendState::TryLater(reason) => {
+                first.retry_at = Some(f64::NEG_INFINITY);
+                reason.clone()
+            }
+            _ => String::new(),
+        };
+        post.state = SendState::TryLater(reason);
+        post.retry_at = None;
+        post.waiting = first.waiting.clone().map(|first| Waiting {
+            since: None,
+            behind: true,
+            ..first
+        });
+        true
+    }
+
     /// Takes every waiting post whose wait is over at `now` to go again by
     /// itself under its first request, starts the wait of each that has
     /// none, and marks each that has waited [`MARK_AFTER`]. `now` is in
     /// seconds on a clock that only moves forward, the same at every call.
+    /// The posts of one room arrive in the order they were written: while one
+    /// waits, those after it wait behind it, and each goes as soon as the
+    /// one before it was taken, refused or deleted.
     /// Returns the posts to send, as id, operation and params, when the next
     /// wait or mark is due, and whether a mark changed.
     pub fn due_retries(&mut self, now: f64) -> Retries {
@@ -992,10 +1058,26 @@ impl RoomWrites {
         };
         let mut due = Vec::new();
         let mut marked = false;
-        for pending in self.pending.values_mut().flatten() {
+        let in_order = self.pending.values_mut().flat_map(|posts| {
+            let mut first = None;
+            posts.iter_mut().map(move |post| {
+                let before = first.clone();
+                if first.is_none() && post.goes_first() {
+                    first.clone_from(&post.waiting);
+                }
+                (before, post)
+            })
+        });
+        for (before, pending) in in_order {
             let Some(waiting) = pending.waiting.as_mut() else {
                 continue;
             };
+            let released = before.is_none() && waiting.behind;
+            waiting.behind = before.is_some();
+            if let Some(first) = before {
+                marked |= waiting.unreachable != first.unreachable;
+                waiting.unreachable = first.unreachable;
+            }
             let since = *waiting.since.get_or_insert(now);
             if !waiting.marked {
                 let at = since + MARK_AFTER.as_secs_f64();
@@ -1008,6 +1090,13 @@ impl RoomWrites {
             }
             if !matches!(pending.state, SendState::TryLater(_)) {
                 continue;
+            }
+            if waiting.behind {
+                pending.retry_at = None;
+                continue;
+            }
+            if released {
+                pending.retry_at = Some(f64::NEG_INFINITY);
             }
             let wait = resend_wait(waiting.retry_after).as_secs_f64();
             let at = *pending.retry_at.get_or_insert(now + wait);
@@ -1072,6 +1161,7 @@ impl RoomWrites {
                 retry_after: None,
                 since: None,
                 marked: false,
+                behind: false,
             });
             held.push(PendingSend {
                 id: id.to_string(),
@@ -1924,6 +2014,38 @@ pub mod tests {
                 Err(EventFailure::Unknown(_))
             ));
         }
+    }
+
+    /// The recorded post of a Fonso says which computer it was written on, and
+    /// the person's own beside it says nothing. A name may be missing, and a
+    /// computer without an id is none.
+    #[test]
+    fn a_post_says_which_computer_it_was_written_on() {
+        let read = |edit: &dyn Fn(&mut Value)| {
+            let mut exchange: Value = serde_json::from_str(fixture!(
+                "desktop-operator-vectors-v1.17/rooms-read-shared-committed-a.json"
+            ))
+            .unwrap();
+            let reply = &mut exchange["reply"];
+            edit(&mut reply["result"]["events"][0]["author"]["computer"]);
+            let bytes = serde_json::to_vec(reply).unwrap();
+            let events = decode_detail(&bytes).unwrap().read.events;
+            let written: Vec<_> = events.into_iter().map(|event| event.written_on).collect();
+            assert_eq!(written.len(), 2);
+            assert_eq!(written[1], None, "the person's own post");
+            written[0].clone()
+        };
+        let on = |name: Option<&str>| Machine {
+            id: "b".repeat(32),
+            name: name.map(str::to_owned),
+        };
+        assert_eq!(read(&|_| ()), Some(on(None)));
+        let named = read(&|computer| computer["name"] = "Birch".into());
+        assert_eq!(named, Some(on(Some("Birch"))));
+        for id in [Value::Null, "".into(), 7.into()] {
+            assert_eq!(read(&|computer| computer["id"] = id.clone()), None);
+        }
+        assert_eq!(read(&|computer| *computer = "Birch".into()), None);
     }
 
     #[test]
@@ -2854,6 +2976,7 @@ pub mod tests {
             send_id: None,
             at: None,
             author: None,
+            written_on: None,
             what: Happening::Entered,
             deliver: None,
         };

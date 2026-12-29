@@ -4,6 +4,60 @@ use cortexkit_agent_identity::AgentFleetIdentityReply;
 use serde_json::{Value, json};
 
 #[test]
+fn projects_root_identity_distinguishes_unavailable_folders_from_approval() {
+    for (identity, unverifiable) in [
+        ("bound", false),
+        ("unbound", false),
+        ("replaced", false),
+        ("retired", false),
+        ("unverifiable", true),
+        ("future", false),
+    ] {
+        for state in [Some("approved"), Some("unapproved"), Some("future"), None] {
+            let project: Project = serde_json::from_value(json!({
+                "name":"A", "roots":["/a"], "rootRecords":[{
+                    "root":"/a", "identity":identity,
+                    "approval":state.map(|state| json!({"state":state}))
+                }]
+            }))
+            .unwrap();
+            let missing = unverifiable && state != Some("approved");
+            let folder = &folders(&project)[0];
+            assert_eq!(folder.missing(), missing, "{identity}, {state:?}");
+            assert_eq!(
+                folder.can_approve(),
+                !missing
+                    && !matches!(identity, "unbound" | "replaced")
+                    && state == Some("unapproved")
+            );
+            assert_eq!(
+                missing_folder_summary(&project),
+                missing.then_some(FOLDER_MISSING)
+            );
+        }
+    }
+    let project: Project = serde_json::from_value(json!({
+        "name":"A", "roots":["/a", "/b"], "rootRecords":[
+            {"root":"/a", "identity":"bound", "approval":{"state":"unapproved"}},
+            {"root":"/b", "identity":"unverifiable", "approval":{"state":"unapproved"}}
+        ]
+    }))
+    .unwrap();
+    let card = cards::who(
+        ProjectRow {
+            project: &project,
+            index: 0,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        card.words().as_deref(),
+        Some("One of its folders can’t be found or opened.")
+    );
+}
+
+#[test]
 fn projects_model_joins_the_combined_sample_without_guessing() {
     let records: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../../fixtures/projects-place-v1/list.json"
@@ -67,28 +121,35 @@ fn projects_model_joins_the_combined_sample_without_guessing() {
 #[test]
 fn projects_partial_rows_and_duplicate_names_do_not_make_up_ids() {
     let list: Listing = serde_json::from_value(json!({
-        "workspaces": [{"name":"Unreported"}, {"workspaceId":"wk-garden", "name":"Garden", "root":null}],
-        "projects": [{"name":"Plain", "projectId":"pj-plain"}, {"name":"Plain", "projectId":"pj-plain-2"}, {"name":"Other"}]
+        "workspaces": [{"name":"Unreported"}, {"workspaceId":"wk-garden-1f", "name":"Garden", "root":null}],
+        "projects": [{"name":"Plain", "projectId":"pj-plain-1f"}, {"name":"Plain", "projectId":"pj-plain-1f-2"}, {"name":"Other"}]
     })).unwrap();
     let projects = list.projects.as_ref().unwrap();
     assert!(projects[2].rename("Plain", "key").is_none());
     assert!(projects[0].rename("Plain", "key").is_some());
     assert_eq!(
-        new_project_id(&list, "   Plain! ", "unused"),
-        Some("pj-plain-3".into()),
+        new_project_id(&list, "   Plain! ", "1f"),
+        Some("pj-plain-1f-3".into()),
         "the new id must not identify a listed project"
     );
     assert_eq!(
-        new_workspace_id(&list, "Garden", "unused"),
-        Some("wk-garden-2".into())
+        new_workspace_id(&list, "Garden", "1f"),
+        Some("wk-garden-1f-2".into())
     );
     assert_eq!(
         new_workspace_id(&list, "花園", "a9b39f02"),
         Some("wk-a9b39f02".into())
     );
     assert_eq!(
-        new_project_id(&list, &format!("{}-long", "x".repeat(47)), "unused").unwrap(),
-        format!("pj-{}", "x".repeat(47))
+        new_project_id(&list, &format!("{}-long", "x".repeat(47)), "1f").unwrap(),
+        format!("pj-{}-1f", "x".repeat(47))
+    );
+    let named = |name| new_project_id(&list, name, "1f").unwrap();
+    assert_eq!(named("Implicit 7"), "pj-implicit-7-1f");
+    assert_eq!(
+        named("Implicit7 notes"),
+        "pj-1f",
+        "a reserved id is refused"
     );
     let rows = groups(&list, "");
     assert_eq!(rows[0].group.name(), "Garden");

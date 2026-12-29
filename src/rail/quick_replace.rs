@@ -8,7 +8,7 @@
 //! over the three. What is listed, and whether a persona can be made here, is
 //! [`crate::source::quick_sessions::saves::replace`]'s to say.
 //!
-//! Fork an existing persona… opens a menu of the personas it can copy, so
+//! Make a copy of a persona… opens a menu of the personas it can copy, so
 //! nothing opens in the editor before the person said which.
 
 use std::borrow::Cow;
@@ -53,12 +53,12 @@ pub(crate) fn choose_key(selector: &str) -> String {
 /// What the list says.
 pub(crate) const YOURS: &str = "Your session personas";
 pub(crate) const MAKE: &str = "Make a session persona in Catalog";
-pub(crate) const FORK_WORDS: &str = "Fork an existing persona\u{2026}";
+pub(crate) const FORK_WORDS: &str = "Make a copy of a persona\u{2026}";
 pub(crate) const CREATE_WORDS: &str = "Create from scratch\u{2026}";
 pub(crate) const CHOOSE_WORDS: &str = "Choose";
 pub(crate) const BACK_WORDS: &str = "Back";
 /// What a screen reader calls the menu of personas to copy.
-const FORK_MENU: &str = "Fork an existing persona";
+const FORK_MENU: &str = "Make a copy of a persona";
 
 /// The list's measures.
 const HEADING: TextStyle = TextStyle::new(HEADING_SIZE, SEMIBOLD).lh(HEADING_LINE);
@@ -89,7 +89,7 @@ pub(crate) fn none_words(place: &str) -> String {
 /// Where personas are made for another computer, which a sentence names
 /// `place`.
 pub(crate) fn elsewhere_words(place: &str) -> String {
-    format!("To fork or create a persona, open Catalog in Alfonso on {place}.")
+    format!("To copy or create a persona, open Catalog in Alfonso on {place}.")
 }
 
 /// The list of what can stand at position `at` of `sheet`.
@@ -279,7 +279,7 @@ fn way(p: &Palette, key: &'static str, glyph: &'static rune::Icon, words: &str, 
         )
 }
 
-/// Shows the personas that can be copied, under Fork an existing persona….
+/// Shows the personas that can be copied.
 /// Two of one title each say which they are.
 fn open_forks(s: &mut App, tx: &mut Tx) {
     let found = replace::forkable(s, tx.window_key());

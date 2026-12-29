@@ -216,14 +216,24 @@ impl View<'_> {
             .children((!field.children.is_empty()).then(|| self.members(field, path)))
             .children(list)
             .children(
-                // A map keyed by models whose entries hold more than one
-                // value is one the model choice can't add to, and it
-                // offers no other way to add one either. Any other map
-                // adds an entry through the Add sheet.
-                (enabled && !map.model_keys && value_template_allows(map.value, self.key))
-                    .then(|| self.add_sheet(path, Place::Map(path)))
+                (enabled && value_template_allows(map.value, self.key))
+                    .then(|| self.add_entry(path))
                     .flatten(),
             )
+    }
+
+    /// The way to add an entry to the map at `path`, whose entries hold more
+    /// than one value: its Add sheet, or for a map keyed by models the model
+    /// dialog, which leads on to that sheet with the model as the new key.
+    fn add_entry(&self, path: &str) -> Option<El> {
+        if self.key.part == DraftPart::Module
+            && editing::model_keys::takes_entries(self.schema(), self.key, path)
+        {
+            let target = models::Target::Entry;
+            let add = models::add(self.s, self.key, self.pane, path, target);
+            return Some(row().child(add));
+        }
+        self.add_sheet(path, Place::Map(path))
     }
 
     /// A map keyed by models on its own page: the entry for every model
@@ -343,7 +353,7 @@ impl View<'_> {
         let limit = path
             .rsplit_once('/')
             .filter(|(map, _)| media_limits::is_limits(&self.key.module_id, map))
-            .map(|_| media_limits::limit(s.data.module_names.media_providers(), name));
+            .map(|_| media_limits::limit(s.data.module_names.media_providers_drawn(), name));
         let shown = limit.as_ref().map_or(name, |limit| limit.name.as_str());
         let value = match &marks.preview {
             rows::Preview::Value(value) => value.as_ref(),
@@ -692,9 +702,10 @@ impl View<'_> {
         let label = rules::label_of(field);
         // A list of models or of paths adds through its own chooser, ahead
         // of the sheet.
+        let picks = self.key.part == DraftPart::Module && Kind::of(path, &item).is_some();
         let add = editable
             .then(|| match scalar {
-                forms::Scalar::Model => Some(models::add(
+                _ if picks || scalar == forms::Scalar::Model => Some(models::add(
                     self.s,
                     &key,
                     pane,

@@ -2,12 +2,11 @@
 
 use rune::{ElementInfo, Runtime};
 
-use super::{rect_of, settle, window_of};
+use super::{chat_area, rect_of, settle, window_of};
 use crate::chat::levels::Level;
 use crate::panes::newest::RESERVED;
 use crate::state::{App, FIRST};
 
-const VIEW: &str = "chat-2";
 const BUTTON: &str = "chat-newest-2";
 
 fn near(a: f32, b: f32) -> bool {
@@ -34,7 +33,7 @@ fn chat_above_its_end() -> Runtime<App> {
         s.windows
             .get(FIRST)
             .chat_ring_positions
-            .at_end(VIEW)
+            .at_end(&chat_area(s, 2))
             .note(false);
     });
     settle(&mut rt, 3);
@@ -53,7 +52,7 @@ fn the_newest_button_is_a_round_arrow_centred_on_the_chats_bottom_inside_the_roo
     let rt = chat_above_its_end();
     let drawn = rt.elements();
     let button = button(&drawn);
-    let [vx, vy, vw, vh] = rect_of(&rt, VIEW).expect("the chat is drawn");
+    let [vx, vy, vw, vh] = rect_of(&rt, &chat_area(&rt.state, 2)).expect("the chat is drawn");
     let [x, y, w, h] = button.rect;
     assert_eq!(button.role, "button");
     assert_eq!(button.label.as_deref(), Some("Jump to the newest message"));

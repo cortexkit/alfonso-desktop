@@ -288,12 +288,9 @@ fn the_page_and_its_sheet_use_the_limits_own_words() {
         !shows(&rt, copy::NAME),
         "the provider is picked, never typed"
     );
-    // The number's bounds start at the sheet's lowest, and keep the
-    // schema's highest.
-    assert!(shows(
-        &rt,
-        "Must be at least 1. Must be at most 9,007,199,254,740,991."
-    ));
+    // The number starts at the sheet's lowest. The schema's highest is only
+    // the largest whole number a computer keeps exactly, so it isn't said.
+    assert!(shows(&rt, "Must be at least 1."));
     assert!(!shows(&rt, "Must be at least 0."));
     assert!(!add_enabled(&rt), "nothing picked or typed yet");
 }
@@ -372,6 +369,7 @@ fn escape_and_cancel_keep_the_draft_and_give_the_keyboard_back_to_the_opener() {
     let number = number_key(&rt);
     type_in(&mut rt, &number, "9");
     key_press(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(opened(&rt).is_none());
     assert_eq!(held(&rt), before);
     assert_eq!(focused(&rt), Some(opener.clone()));
@@ -382,6 +380,7 @@ fn escape_and_cancel_keep_the_draft_and_give_the_keyboard_back_to_the_opener() {
     type_in(&mut rt, &number, "9");
     tab_to(&mut rt, CANCEL_KEY, 3);
     key_press(&mut rt, Key::Enter);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(opened(&rt).is_none());
     assert_eq!(held(&rt), before);
     assert_eq!(focused(&rt), Some(opener));
@@ -439,7 +438,7 @@ fn picked_openai(rt: &mut Runtime<App>) {
 fn picked(rt: &Runtime<App>) -> Option<String> {
     match &sheet_of(rt).own {
         Own::Limits { picked } => picked.clone(),
-        Own::Generic | Own::Website(_) => panic!("the limits' own sheet"),
+        Own::Generic | Own::Website(_) | Own::Model(_) => panic!("the limits' own sheet"),
     }
 }
 
@@ -603,10 +602,7 @@ fn text_at(rt: &Runtime<App>, name: &str) -> Option<String> {
 fn served_caps_from_one_keep_zero_off_the_sheet_and_send_nothing() {
     let mut rt = window_with(caps_from_one(), json!({}), Some(SERVED));
     open_by_keyboard(&mut rt);
-    assert!(shows(
-        &rt,
-        "Must be at least 1. Must be at most 9,007,199,254,740,991."
-    ));
+    assert!(shows(&rt, "Must be at least 1."));
     assert!(!shows(&rt, "Must be at least 0."));
     pick_by_pointer(&mut rt, "Google");
     let number = number_key(&rt);
@@ -625,6 +621,7 @@ fn served_caps_from_one_keep_zero_off_the_sheet_and_send_nothing() {
     assert!(opened(&rt).is_some(), "the sheet stays open");
     assert_eq!(held(&rt), Vec::new());
     key_press(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(opened(&rt).is_none());
     review(&mut rt);
     assert_eq!(held(&rt), Vec::new());

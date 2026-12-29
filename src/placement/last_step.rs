@@ -248,22 +248,22 @@ mod tests {
         assert_eq!(held.unwrap(), "whole");
     }
 
-    /// No test can run `main` or Rune's own event loop, and without any one of
+    /// No test can run `run` or Rune's own event loop, and without any one of
     /// these lines the app quits as before and never opens the other copy.
     #[test]
     fn the_app_ends_with_the_last_step_its_windows_know() {
-        let main = include_str!("../main.rs");
+        let start = include_str!("../lib.rs");
         let mut from = 0;
         for line in [
             "    placement::last_step::LastStep::of_process().keep(running, log);\n",
             "    rune::fast_exit(placement::last_step::run);\n",
             "    placement::run(\n",
         ] {
-            let at = main[from..].find(line).expect(line);
+            let at = start[from..].find(line).expect(line);
             from += at + line.len();
         }
-        let start = include_str!("../placement.rs");
-        assert!(start.contains("    file.last_step = last_step::LastStep::of_process();\n"));
+        let placement = include_str!("../placement.rs");
+        assert!(placement.contains("    file.last_step = last_step::LastStep::of_process();\n"));
         // Rune keeps the first function it is given.
         assert!(!include_str!("../poll_log.rs").contains("fast_exit("));
     }

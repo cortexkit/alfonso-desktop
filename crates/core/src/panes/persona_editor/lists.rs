@@ -45,7 +45,7 @@ pub const TOOLS_NOTE: &str =
 pub const TOOLS_SEARCH_NOTE: &str = "Search makes a tool available to find when needed.";
 pub const SKILLS_NOTE: &str =
     "Pinned skills appear in the instructions. Other skills are available through search.";
-pub const FLOWS_NOTE: &str = "Adding a flow does not approve it for a Fonso.";
+pub const FLOWS_NOTE: &str = "Adding an automation does not approve it for a Fonso.";
 /// The Add picker's buttons: Back closes it and changes nothing.
 pub const BACK: &str = "Back";
 pub const ADD_SELECTED: &str = "Add selected";
@@ -78,7 +78,7 @@ impl Kind {
             Tab::Tools => Some(Kind::Tools),
             Tab::Skills => Some(Kind::Skills),
             Tab::Flows => Some(Kind::Flows),
-            Tab::Overview | Tab::Instructions | Tab::Options => None,
+            Tab::Persona | Tab::Advanced => None,
         }
     }
 
@@ -87,7 +87,7 @@ impl Kind {
         match self {
             Kind::Tools => "Tools",
             Kind::Skills => "Skills",
-            Kind::Flows => "Flows",
+            Kind::Flows => "Automations",
         }
     }
 
@@ -95,8 +95,8 @@ impl Kind {
     pub fn add(self) -> &'static str {
         match self {
             Kind::Tools => "Add tools\u{2026}",
-            Kind::Skills => "Add skill\u{2026}",
-            Kind::Flows => "Add flow\u{2026}",
+            Kind::Skills => "Add skills\u{2026}",
+            Kind::Flows => "Add automation\u{2026}",
         }
     }
 
@@ -104,8 +104,8 @@ impl Kind {
     pub fn picker_title(self) -> &'static str {
         match self {
             Kind::Tools => "Add tools",
-            Kind::Skills => "Add skills",
-            Kind::Flows => "Add flows",
+            Kind::Skills => "Add a skill",
+            Kind::Flows => "Add automations",
         }
     }
 
@@ -114,7 +114,7 @@ impl Kind {
         match self {
             Kind::Tools => "Search tools",
             Kind::Skills => "Search skills",
-            Kind::Flows => "Search flows",
+            Kind::Flows => "Search automations",
         }
     }
 
@@ -124,7 +124,7 @@ impl Kind {
         match self {
             Kind::Tools => "The tool list couldn\u{2019}t be read.",
             Kind::Skills => "The skill list couldn\u{2019}t be read.",
-            Kind::Flows => "The flow list couldn\u{2019}t be read.",
+            Kind::Flows => "The automation list couldn\u{2019}t be read.",
         }
     }
 
@@ -133,7 +133,7 @@ impl Kind {
         match self {
             Kind::Tools => "There are no more tools to add.",
             Kind::Skills => "There are no more skills to add.",
-            Kind::Flows => "There are no more flows to add.",
+            Kind::Flows => "There are no more automations to add.",
         }
     }
 
@@ -141,8 +141,8 @@ impl Kind {
     pub fn no_match(self) -> &'static str {
         match self {
             Kind::Tools => "No tools match.",
-            Kind::Skills => "No skills match.",
-            Kind::Flows => "No flows match.",
+            Kind::Skills => "No skill matches.",
+            Kind::Flows => "No automations match.",
         }
     }
 
@@ -229,6 +229,8 @@ pub struct Served {
     /// For a skill from GitHub, what the persona declares it by: its name,
     /// its commit and the digest of its content. None for anything else.
     pub github: Option<GithubSkill>,
+    /// The ID is the folder's declared name, not the service's row key.
+    pub local: bool,
 }
 
 /// Served entries of each kind. The members are named as
@@ -260,6 +262,7 @@ impl ServedLists {
 pub struct Inputs {
     pub names: ServedLists,
     pub offered: ServedLists,
+    pub inherited: ServedLists,
     /// The options the base the read was for gives the persona.
     pub base_options: Vec<BaseOption>,
 }
@@ -301,6 +304,21 @@ pub struct Lists {
 }
 
 impl Lists {
+    /// An inherited declaration is already shown if this persona lists it
+    /// explicitly. Compare identifiers, not titles that may happen to match.
+    pub fn from_base<'a>(&self, kind: Kind, inputs: &'a Inputs) -> Vec<&'a Served> {
+        let Some(own) = self.rows(kind, &inputs.names) else {
+            return Vec::new();
+        };
+        let mut seen: BTreeSet<&str> = own.iter().map(|row| row.id.as_str()).collect();
+        inputs
+            .inherited
+            .of(kind)
+            .iter()
+            .filter(|row| seen.insert(&row.id))
+            .collect()
+    }
+
     /// The lists an opening on `start` begins with.
     pub fn new(start: &Start) -> Self {
         Self {
@@ -537,10 +555,11 @@ impl Lists {
             return Vec::new();
         }
         let held = self.ids(kind);
+        let mut seen: BTreeSet<&str> = held.iter().map(String::as_str).collect();
         offered
             .of(kind)
             .iter()
-            .filter(|served| !held.contains(&served.id) && declarable(kind, served))
+            .filter(|served| declarable(kind, served) && seen.insert(&served.id))
             .collect()
     }
 
@@ -592,7 +611,7 @@ impl Held {
 
 /// Whether a persona can declare `served` in list `kind`: any tag as a tool
 /// group, a Catalog package as a flow, and as a skill either a Catalog
-/// package or a GitHub skill whose commit and content digest came with it.
+/// package, a pinned GitHub skill or a folder on this computer.
 fn declarable(kind: Kind, served: &Served) -> bool {
     match kind {
         Kind::Tools => !served.id.is_empty(),
@@ -603,6 +622,10 @@ fn declarable(kind: Kind, served: &Served) -> bool {
 
 /// Where a persona that adds the skill `served` takes it from.
 fn skill_source(served: &Served) -> Option<SkillSource> {
+    if served.local {
+        return crate::wire::persona_authoring::FolderSkill::parse(&served.id)
+            .map(SkillSource::Folder);
+    }
     match &served.github {
         Some(github) => Some(SkillSource::Github(github.clone())),
         None => PackageName::parse(&served.id).map(SkillSource::Package),

@@ -3,9 +3,8 @@
 //! ([`crate::source::update`]) and owns only the backup's tick, so closing it
 //! changes nothing about a run, and opening it again shows the same one.
 //!
-//! One press here writes: Update (Verify it's you to update, on a computer
-//! that asks), which the input gate admits for exactly the plan drawn and
-//! the backup choice drawn. Every other button closes, reads or shows.
+//! The input gate admits Update for exactly the plan and backup choice
+//! drawn, and Stop update for exactly the run drawn.
 
 use alfonso_core::panes::settings::updates::UPDATE_FROM_APP;
 use alfonso_core::panes::setup::{Follow, part_in_progress};
@@ -28,6 +27,7 @@ mod tests;
 /// keyboard can stay on it from one page to the next.
 const CLOSE: &str = "update-close";
 const START: &str = "update-start";
+const STOP: &str = "update-stop";
 const BACKUP: &str = "update-backup";
 
 pub struct Opened {
@@ -118,6 +118,7 @@ fn key_of(act: &Act) -> &'static str {
     match act {
         Act::Close => CLOSE,
         Act::Start { .. } => START,
+        Act::Stop(_) | Act::Stopping => STOP,
         Act::ReadPlan | Act::LookAgain => "update-try-again",
         Act::OpenLog => "update-details",
         Act::RestartAlfonso => "update-restart",
@@ -140,6 +141,8 @@ fn act(s: &mut App, act: Act, tx: &mut Tx) {
     match act {
         Act::Close => super::close(s, tx),
         Act::Start { digest, backup } => start(s, &digest, backup, tx),
+        Act::Stop(id) => stop(s, &id, tx),
+        Act::Stopping => {}
         Act::ReadPlan => {
             let run = s.run();
             s.update_run
@@ -192,6 +195,16 @@ fn start(s: &mut App, digest: &str, backup: bool, tx: &mut Tx) {
     if started {
         // The key that pressed may still be down. Its repeats press nothing,
         // on this button or on Close.
+        crate::ui::focus(tx, CLOSE);
+    }
+}
+
+fn stop(s: &mut App, id: &str, tx: &mut Tx) {
+    if !Driver::may_stop(&s.data, id) || !s.allows(STOP, &rules::stop_operation(id), tx) {
+        return;
+    }
+    let run = s.run();
+    if s.update_run.stop(&mut s.data, s.live.as_ref(), run, id) {
         crate::ui::focus(tx, CLOSE);
     }
 }
@@ -265,9 +278,37 @@ fn outside(s: &mut App, tx: &mut Tx) -> bool {
         link_up,
         clock.seconds(),
     );
+    let ended = Shown::peek(&s.data.update).unseen_end();
+    let line = shown.and_then(rules::Run::outside_line);
+    let unfinished = shown.is_some_and(rules::unfinished);
+    if let Some(run) = shown.filter(|run| run.over()) {
+        let left = rules::end_row(run).filter(|_| unfinished);
+        let read = Shown::peek(&s.data.update);
+        let id = run.id().filter(|_| left.is_some());
+        if read.left != left || read.left_run.as_deref() != id {
+            let id = id.map(str::to_owned);
+            let read = Shown::quiet(&mut s.data.update);
+            read.left = left;
+            read.left_run = id;
+        }
+    } else if shown.is_none()
+        && let alfonso_core::wire::updates::Report::Snapshot(status) =
+            &Shown::peek(&s.data.software).0
+        && let Some(id) = alfonso_core::wire::updates::partly_installed(status)
+        && Shown::peek(&s.data.update).left_run.as_deref() != Some(id)
+    {
+        // The app missed this run's stream. Keep any more specific account
+        // of this same run that the dialog or the startup check already saw.
+        let read = Shown::quiet(&mut s.data.update);
+        read.left = Some(rules::remaining_parts());
+        read.left_run = Some(id.to_owned());
+    }
     let next = Outside {
-        line: shown.and_then(rules::Run::outside_line),
-        ended: Shown::peek(&s.data.update).unseen_end(),
+        line,
+        unfinished: ended.is_some() && unfinished,
+        left: (Shown::peek(&s.data.update).left.clone())
+            .filter(|_| crate::panes::settings::updates_page::says_unfinished(s)),
+        ended,
         restarting,
     };
     if let Some(deadline) = s.update_run.restart.deadline() {

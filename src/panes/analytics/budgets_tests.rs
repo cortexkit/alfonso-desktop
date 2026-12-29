@@ -353,6 +353,27 @@ fn budgets_shows_the_trackers_words_in_order() {
 }
 
 #[test]
+fn inherited_budgets_are_described_once_but_each_row_still_speaks_its_default() {
+    let mut rt = window_of((1280., 800.));
+    rt.update(|s, _| budgets_scenes::approved(s, budgets_scenes::State::Lower));
+    settle(&mut rt, 3);
+    let seen = whole_list(&mut rt);
+    for words in [rules::EVERY_ALFONSO_ABOUT, rules::OWN_BUDGET] {
+        assert!(seen.iter().any(|e| e.text.as_deref() == Some(words)));
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|e| e.text.as_deref() == Some(rules::USES_DEFAULT))
+    );
+    assert!(seen.iter().any(|e| {
+        e.label
+            .as_deref()
+            .is_some_and(|label| label.contains(rules::USES_DEFAULT))
+    }));
+}
+
+#[test]
 fn budgets_has_no_span_trail_or_time_note_and_mounts_its_edit_controls() {
     let mut rt = ready(Sample::InPeriod, (1280., 800.));
     let pane = pane_of(&rt);
@@ -469,8 +490,32 @@ fn an_ended_day_waits_for_its_new_total_and_the_month_stays() {
     let mut rt = ready(Sample::InPeriod, (1280., 800.));
     rt.update(|s, _| s.model.now = DAY_RESET);
     settle(&mut rt, 2);
-    assert!(shows(&rt, rules::WAITING));
+    assert!(shows(&rt, rules::WAITING_TOTALS));
     assert!(shows(&rt, "$11.00"), "this month's total stays current");
+}
+
+#[test]
+fn waiting_budget_cells_use_ellipses_and_share_one_visible_notice() {
+    let mut rt = ready(Sample::InPeriod, (1280., 800.));
+    assert!(!shows(&rt, rules::WAITING_TOTALS));
+    rt.update(|s, _| s.model.now = DAY_RESET);
+    settle(&mut rt, 2);
+    let seen = whole_list(&mut rt);
+    let count = |words| {
+        seen.iter()
+            .filter(|e| e.in_list && e.text.as_deref() == Some(words))
+            .count()
+    };
+    assert_eq!(count(rules::WAITING_TOTALS), 1);
+    assert_eq!(count(rules::WAITING), 0);
+    assert!(count("\u{2026}") > 1);
+    let order = [rules::BUDGETS_INTRO, rules::WAITING_TOTALS, rules::OVERALL];
+    assert!(tops(&seen, &order).is_sorted());
+    assert!(seen.iter().any(|e| {
+        e.label
+            .as_deref()
+            .is_some_and(|label| label.contains("Today: Waiting for the new total."))
+    }));
 }
 
 #[test]

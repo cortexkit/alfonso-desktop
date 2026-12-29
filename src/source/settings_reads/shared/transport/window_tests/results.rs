@@ -89,7 +89,7 @@ fn shared_budget_results_cold_open_keeps_two_periods_and_a_newer_refusal_distinc
     assert_eq!(
         view.sections
             .iter()
-            .map(|s| (s.unit, s.key, s.accepted, s.newer, s.change))
+            .map(|s| (s.unit, s.key, s.accepted, s.newer, s.value))
             .collect::<Vec<_>>(),
         [
             (Unit::OverallDay, Some(&daily), true, false, None),

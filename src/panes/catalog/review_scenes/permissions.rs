@@ -160,6 +160,64 @@ pub(crate) fn show(s: &mut App, sample: &str) {
     }
 }
 
+/// The same review and stored settings in Light, with the effective setting
+/// set separately so the picture shows what is actually in force.
+pub(crate) fn action_approvals(s: &mut App, effective: &str) {
+    show(s, ACTION_ROWS);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    approval_roster(s);
+    approval_setting(s, effective);
+}
+
+#[cfg(test)]
+pub(crate) fn paired_action_approvals(s: &mut App) {
+    let (change, reply) = review(fact(ACTION_ROWS));
+    let route = crate::source::catalog_reads::reviews::remote::route(
+        "test-device-workshop",
+        "fedcba0987654321fedcba0987654321",
+    );
+    super::open_change_on(s, None, &route, change, reply, Then::Read);
+    approval_roster(s);
+    approval_setting(s, "allow");
+}
+
+fn approval_roster(s: &mut App) {
+    use alfonso_core::wire::health::ModuleNames;
+
+    let catalog = json!({"op": "catalog.list", "generation": 1, "modules": [{
+        "module_id": "plexus", "state": "running", "ready": true,
+        "module_version": "0.1.20", "roles": [], "control_ops": []
+    }]});
+    *s.data.module_names = ModuleNames::from_catalog(&serde_json::from_value(catalog).unwrap());
+}
+
+pub(crate) fn approval_setting(s: &mut App, effective: &str) {
+    use alfonso_core::panes::settings::levels::{Half, Reads};
+    use alfonso_core::wire::settings::{DraftKey, Level, decode_show};
+
+    let key = DraftKey::new("plexus", Level::User);
+    let read = Reads::default().begin(key.clone(), None, &[], 0).unwrap();
+    let show = |half| {
+        let target = read.target(half);
+        decode_show(&serde_json::to_vec(&json!({
+            "module_id": key.module_id,
+            "project_id": target.project_id,
+            "through": target.through,
+            "base_generation": 1,
+            "effective": {"approvals": {"ask_first_writes": effective}},
+            "sources": {},
+            "layers": [{"layer": "user", "document": {"approvals": {"ask_first_writes": "allow"}}}],
+            "stamped": true
+        })).unwrap()).unwrap()
+    };
+    crate::source::settings_reads::Driver::sample_shows(
+        &mut s.data,
+        &key,
+        show(Half::Shown),
+        show(Half::Above),
+    );
+}
+
 /// The widened Google Mail update, its Google Workspace sign-in connected,
 /// with the saved accounts and the pick `look` names under its row.
 pub(crate) fn rescope(s: &mut App, look: Accounts) {

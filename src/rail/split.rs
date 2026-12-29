@@ -163,6 +163,11 @@ impl Place {
     fn is_rooms(self, s: &App) -> bool {
         matches!(self, Self::View(_)) && self.title(s) == alfonso_core::panes::rooms::ROOMS_TITLE
     }
+
+    fn account_needs_attention(self, s: &App) -> bool {
+        matches!(self, Self::View(index) if s.views()[index].id == views::COMPUTERS_PLACE)
+            && s.panes.computers.account.ended.is_some()
+    }
 }
 
 /// The places in the rail's order, each by where it stands among the pages.
@@ -202,15 +207,19 @@ fn rooms_news(s: &App) -> (usize, usize) {
 
 /// Whether `place` has something new, which its mark shows.
 fn news(s: &App, place: Place) -> bool {
-    place.is_rooms(s) && {
-        let (unread, named) = rooms_news(s);
-        unread > 0 || named > 0
-    }
+    place.account_needs_attention(s)
+        || place.is_rooms(s) && {
+            let (unread, named) = rooms_news(s);
+            unread > 0 || named > 0
+        }
 }
 
 /// The mark at the end of a place's row: for Rooms, a count of the rooms
 /// that name the person, or a dot while one has something unread.
 fn mark(s: &App, place: Place) -> Option<El> {
+    if place.account_needs_attention(s) {
+        return Some(dot(s.palette.ink_3).key("computers-account-attention"));
+    }
     if !place.is_rooms(s) {
         return None;
     }

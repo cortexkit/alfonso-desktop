@@ -523,12 +523,10 @@ fn a_saved_copy_is_listed_and_chosen_only_by_the_person() {
     settle_gate(&mut own.rig.rt);
     own.clicks(SAVE);
     own.rig.until("the save", |rig| {
-        rig.service().script.count("session.set_personas") > 0
-            || rig
-                .service()
-                .received()
-                .iter()
-                .any(|got| got.op == "session.set_personas")
+        rig.service()
+            .received()
+            .iter()
+            .any(|got| got.op == "session.set_personas")
     });
     assert_eq!(own.stored(), [stores([CUSTOM, CODE, COPY])]);
 }

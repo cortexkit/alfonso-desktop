@@ -1,5 +1,6 @@
 use alfonso_core::panes::spending::{Scope, Span, shared::Change};
 
+use super::super::super::delivery::Saved;
 use super::{races::notify, samples::DEFAULT_MONTH, service::Reply, *};
 
 const CHANGED: &str = "Someone changed the shared budget.";
@@ -80,7 +81,7 @@ fn fresh_comparison(before_initial_reply: bool) {
     assert_ne!(Some(&apply), old_apply.as_ref());
     comparison_text(&mut w.rt, &["$14.00", "$20.00"]);
     let own = owner(&w.rt.state).unwrap();
-    let compared = view(&w.rt.state, own).unwrap().draft;
+    let compared = view(&w.rt.state, own).unwrap().draft.limit().unwrap();
     assert_eq!(compared.amounts(Span::Day).shared, Some(1_400));
     assert_eq!(compared.change(), Change::Set(2_000));
     assert_eq!(
@@ -313,7 +314,7 @@ fn shared_budget_units_default_alfonso_monthly_removal_has_exact_copy_and_handof
         ],
     );
     let own = owner(&w.rt.state).unwrap();
-    let comparison = view(&w.rt.state, own).unwrap().draft;
+    let comparison = view(&w.rt.state, own).unwrap().draft.limit().unwrap();
     assert_eq!(comparison.scope(), &Scope::EveryAlfonso);
     assert_eq!(comparison.span(), Span::Month);
     assert_eq!(comparison.amounts(Span::Month).shared, Some(3_000));
@@ -348,10 +349,10 @@ fn shared_budget_units_default_alfonso_monthly_removal_has_exact_copy_and_handof
     text(&mut w.rt, "Monthly limit · Each Fonso by default");
     let pin = published(&w.rt.state, own).unwrap();
     assert_eq!(
-        (pin.unit, pin.change, pin.key),
+        (pin.unit, pin.value, pin.key),
         (
             super::super::super::delivery::Unit::DefaultMonth,
-            Change::Remove,
+            Saved::Limit(Change::Remove),
             w.samples.key.clone()
         )
     );
@@ -435,5 +436,8 @@ fn shared_budget_units_zero_is_a_set_in_the_comparison_plan_and_publication() {
     until(&mut w.rt, "a published zero", |rt| {
         published(&rt.state, own).is_some()
     });
-    assert_eq!(published(&w.rt.state, own).unwrap().change, Change::Set(0));
+    assert_eq!(
+        published(&w.rt.state, own).unwrap().value,
+        Saved::Limit(Change::Set(0))
+    );
 }

@@ -12,8 +12,8 @@
 //! files. It also holds the words the Settings page, the review dialog and
 //! the title bar's Approvals list say about it.
 //!
-//! Who changed the settings and why ([`Origin`]) isn't in Subconscious's
-//! replies yet: a change read from them has nobody's name on it.
+//! File authorship is separate from the plan a person approves. In particular,
+//! a command description isn't a reason for changing a setting.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,8 +24,10 @@ use crate::panes::settings::state::SettingsState;
 use crate::settings_card_approval::{Hidden, Plan, Said, hidden_sides};
 use crate::wire::health::ModuleNames;
 use crate::wire::maybe_sent;
+use crate::wire::settings::authors::Attribution;
 use crate::wire::settings::file_change::{
-    ChangedFile, Loosened, RefusedFile, changed_files, loosened, refused_files,
+    ChangedFile, Loosened, RefusedFile, WaitingProjectFile, capture_files, changed_files, loosened,
+    refused_files, skipped_files,
 };
 use crate::wire::settings::safety::Direction;
 use crate::wire::settings::{
@@ -34,6 +36,8 @@ use crate::wire::settings::{
 
 use super::review::{UNTOLD, change_label};
 use super::{apply_label, module_own_name, module_title, text_of, words};
+
+pub mod writers;
 
 /// The button that approves the change. It opens the computer's own check.
 pub const APPROVE: &str = "Approve";
@@ -52,20 +56,24 @@ pub const LOOSENS: &str = "Loosens a protection";
 /// asks the person to approve a plan. The review of a file change says nothing.
 pub const TIGHTENS: &str = "Tightens a protection";
 /// What changed where no setting's value is known to have.
-pub(super) const A_FILE: &str = "A settings file changed";
+pub(super) const A_FILE: &str = "Settings were changed outside Alfonso";
 /// The button that reads the change again after a write was refused.
 pub const REVIEW_AGAIN: &str = "Review again";
 /// What the foot says while Approve waits for the computer's own check.
 pub const CHECKING: &str = crate::panes::computer_check::WAITING;
 /// Why Approve or Undo did nothing: a file changed again after the review.
-pub const CHANGED_AGAIN: &str = "The files changed again after this review. Nothing was changed.";
+pub const CHANGED_AGAIN: &str =
+    "The settings were changed again after this review, so your answer didn’t count.";
 /// What the review says while it reads the change.
 pub const READING: &str = "Reading the change\u{2026}";
 /// What a write whose reply never came says.
 pub const NO_REPLY: &str = words::APPLY_NO_REPLY;
+const INCOMPLETE_CAPTURE: &str = "This version of Alfonso can’t show all of this change. Run “ck config plan” in a terminal to read it.";
 
 /// The note on a module's page while a change to its settings file waits.
-pub const BANNER_TITLE: &str = "A change in its settings file waits for approval";
+/// These words never name the file: the person approves settings, and nothing
+/// here asks them to open it.
+pub const BANNER_TITLE: &str = "A change made outside Alfonso waits for approval";
 /// The note's button, which opens the review.
 pub const BANNER_REVIEW: &str = "Review\u{2026}";
 /// What the mark beside a module in the list down the left says aloud.
@@ -80,53 +88,86 @@ pub const ROW_LINK: &str = "Review in Settings";
 /// The words under the note's title, for the module named `module`.
 pub fn banner_body(module: &str) -> String {
     format!(
-        "Its settings file was edited outside this app. {module} keeps the settings shown here \
-         until the change is approved, here or on your phone."
+        "{module} keeps the settings shown here until the change is approved, here or on your \
+         phone."
     )
 }
 
 /// The note on a project's page of a module while its settings file holds a
-/// change nobody approved. Subconscious files no card for such a file and
-/// lists no plan for it, so there is nothing to review here.
-pub const PROJECT_TITLE: &str =
-    "A change in this project\u{2019}s settings file waits for approval";
+/// change nobody approved.
+pub const PROJECT_TITLE: &str = "A change for this project waits for approval";
 /// The words under that title.
-pub const PROJECT_BODY: &str = "The file was edited outside this app, and the change doesn\u{2019}t \
-    count yet: this page shows what counts. To read and approve it, run \u{201C}ck config \
+pub const PROJECT_BODY: &str = "It was made outside Alfonso and doesn\u{2019}t count yet: this page \
+    shows what counts. To read and approve it, run \u{201C}ck config \
     plan\u{201D} in a terminal, then \u{201C}ck config apply\u{201D} with the code it gives. Or \
     set the value here.";
 
 /// The words under the title on the page that counts everywhere.
 pub const OF_PROJECTS_BODY: &str = "It doesn\u{2019}t count until then. Pick the project at the top \
     of this page to see how to approve it.";
+const PROJECT_REVIEW_BODY: &str = "It was made outside Alfonso and doesn’t count yet: this page \
+    shows what counts.";
+const OF_PROJECTS_REVIEW_BODY: &str = "It doesn’t count until then.";
+
+pub struct ProjectNote {
+    pub title: String,
+    pub body: &'static str,
+    pub review: bool,
+}
 
 /// The note over module `module`'s page at `level` for the projects whose
 /// settings files hold a change nobody approved: its title and its body. The
 /// page that counts everywhere names those projects by `name_of`.
 pub fn project_note(
     state: &SettingsState,
+    files: &[WaitingProjectFile],
     module: &str,
     level: &Level,
     name_of: &dyn Fn(&str) -> Option<String>,
-) -> Option<(String, &'static str)> {
-    let rows = &state.modules.as_ref()?.as_ref().ok()?.projects;
-    let waiting: Vec<String> = rows
-        .iter()
+) -> Option<ProjectNote> {
+    let rows = state.modules.as_ref().and_then(|rows| rows.as_ref().ok());
+    let named = files.iter().filter(|file| file.module_id == module);
+    let mut waiting: Vec<String> = rows
+        .into_iter()
+        .flat_map(|rows| &rows.projects)
         .filter(|row| row.module_id == module && row.status == Status::PendingProposal)
         .filter_map(|row| row.project_id.clone())
         .collect();
+    for file in named.clone() {
+        if !waiting.contains(&file.project_id) {
+            waiting.push(file.project_id.clone());
+        }
+    }
     match level {
         Level::Project(project) if waiting.contains(project) => {
-            Some((PROJECT_TITLE.to_owned(), PROJECT_BODY))
+            let review = named.clone().any(|file| file.project_id == *project);
+            Some(ProjectNote {
+                title: PROJECT_TITLE.into(),
+                body: if review {
+                    PROJECT_REVIEW_BODY
+                } else {
+                    PROJECT_BODY
+                },
+                review,
+            })
         }
         Level::User if !waiting.is_empty() => {
             let names = super::project_names(&waiting, name_of);
             let title = if waiting.len() == 1 {
-                format!("The settings file for {names} has a change that waits for approval")
+                format!("A change for {names} waits for approval")
             } else {
-                format!("The settings files for {names} have changes that wait for approval")
+                format!("Changes for {names} wait for approval")
             };
-            Some((title, OF_PROJECTS_BODY))
+            let review = named.count() > 0;
+            Some(ProjectNote {
+                title,
+                body: if review {
+                    OF_PROJECTS_REVIEW_BODY
+                } else {
+                    OF_PROJECTS_BODY
+                },
+                review,
+            })
         }
         _ => None,
     }
@@ -136,8 +177,8 @@ pub fn project_note(
 /// its file holds now.
 pub fn file_says(value: Option<&str>) -> String {
     match value {
-        Some(value) => format!("The file says {value}. It waits for approval."),
-        None => "The file no longer sets it. It waits for approval.".into(),
+        Some(value) => format!("A change to {value} waits for approval."),
+        None => "Removing this value waits for approval.".into(),
     }
 }
 
@@ -187,12 +228,12 @@ pub(super) fn by(authors: &[Author]) -> Option<String> {
 /// What the change is, as the review and the Approvals list title it.
 fn title(authors: &[Author], settings: usize) -> String {
     match (who(authors), settings) {
-        (Some(who), 0) => format!("{who} changed a settings file"),
+        (Some(who), 0) => format!("{who} changed settings"),
         (Some(who), 1) => format!("{who} changed a setting"),
         (Some(who), n) => format!("{who} changed {n} settings"),
         (None, 0) => A_FILE.to_owned(),
-        (None, 1) => "A setting was changed in CortexKit\u{2019}s files".to_owned(),
-        (None, n) => format!("{n} settings were changed in CortexKit\u{2019}s files"),
+        (None, 1) => "A setting was changed outside Alfonso".to_owned(),
+        (None, n) => format!("{n} settings were changed outside Alfonso"),
     }
 }
 
@@ -295,6 +336,8 @@ pub fn revert_answer(result: Result<(), &CallError>) -> Answer {
                 Answer::Files(files)
             } else if gone(&body.code) {
                 Answer::Gone
+            } else if body.code == "config_changed_since_review" {
+                Answer::Changed
             } else {
                 Answer::Refused(refusal_sentence(&body.code).map_or_else(
                     || format!("CortexKit refused: {}", body.message),
@@ -310,7 +353,7 @@ pub fn revert_answer(result: Result<(), &CallError>) -> Answer {
 /// `config.plan_get` and `config.revert` name a plan that no longer waits
 /// one way, `config.apply` the other.
 fn gone(code: &str) -> bool {
-    matches!(code, "unknown_plan" | "plan_unknown")
+    matches!(code, "unknown_plan" | "plan_unknown" | "plan_stale")
 }
 
 /// The change that waits: its plan, and the files the plan's view groups it
@@ -318,6 +361,7 @@ fn gone(code: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub plan: PlanView,
+    attribution: Option<Attribution>,
     pub files: Vec<ChangedFile>,
     pub origin: Origin,
     /// The settings whose new value loosens a protection.
@@ -330,6 +374,7 @@ impl Change {
     fn new(plan: PlanView, files: Vec<ChangedFile>, origin: Origin) -> Self {
         let mut change = Self {
             loosened: loosened(&plan),
+            attribution: Attribution::from_plan(&plan),
             plan,
             files,
             origin,
@@ -449,11 +494,19 @@ enum Found {
 enum Outcome {
     Changed,
     Gone,
+    Lost,
     Files(Vec<RefusedFile>),
     Said(String),
 }
 
+#[derive(Clone, Copy)]
+enum ReviewSource {
+    Card,
+    Capture { due: bool },
+}
+
 struct Review {
+    source: ReviewSource,
     /// What the review shows and its writes act on: the change as it was
     /// read when the review opened or was read again. None once nothing
     /// waits.
@@ -472,6 +525,7 @@ struct Review {
 
 struct Sent {
     request: Request,
+    capture_list: Option<u64>,
     /// Once the reply was lost: the serial of the last read begun before.
     /// The write stays locked until a read begun after that answers.
     lost_after: Option<u64>,
@@ -488,6 +542,10 @@ pub struct Waiting {
     serial: u64,
     found: Option<Found>,
     failed: Option<String>,
+    /// The approval feed changed before Settings told us whether the old
+    /// file still waits. Keep its description, not its authority to write.
+    checking_delivery: bool,
+    project_files: Vec<WaitingProjectFile>,
     review: Option<Review>,
     /// Counts the lists the review has shown ([`Review::list`]).
     lists: u64,
@@ -495,11 +553,40 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    pub fn project_files(&self) -> &[WaitingProjectFile] {
+        &self.project_files
+    }
+
+    /// Only a current status reply can replace the last known list.
+    pub fn take_project_files(&mut self, serial: u64, files: Vec<WaitingProjectFile>) -> bool {
+        if self.reading != Some(serial) || self.project_files == files {
+            return false;
+        }
+        self.project_files = files;
+        true
+    }
+
     /// Reads `config.status` and then `config.plan_get` again: the one
     /// place every reason to look again goes through. Returns whether a
     /// read was not already due.
     pub fn recheck(&mut self) -> bool {
         !std::mem::replace(&mut self.due, true)
+    }
+
+    /// A vanished card may mean a decision elsewhere, a replacement, or a
+    /// file that still waits without a card. Only a *later* status can tell.
+    pub fn delivery_changed(&mut self) {
+        self.reading = None;
+        self.checking_delivery = self.change().is_some();
+        // Even if the same file comes back before the next frame, a press
+        // begun on the earlier review must not finish on the new buttons.
+        if let Some(review) = self.review.as_mut()
+            && matches!(review.source, ReviewSource::Card)
+        {
+            self.lists += 1;
+            review.list = self.lists;
+        }
+        self.recheck();
     }
 
     /// Takes the module rows a watch of the module list holds, after a
@@ -508,7 +595,7 @@ impl Waiting {
     pub fn take_rows(&mut self, rows: &[ModuleRow], resync: bool) -> bool {
         let pending: BTreeMap<String, String> = rows
             .iter()
-            .filter(|row| row.project_id.is_none())
+            .filter(|row| row.project_id.is_none() && row.status == Status::PendingProposal)
             .filter_map(|row| Some((row.module_id.clone(), row.pending_plan.clone()?)))
             .collect();
         let changed = pending != self.pending;
@@ -572,6 +659,7 @@ impl Waiting {
         match found {
             Ok(found) => {
                 self.failed = None;
+                self.checking_delivery = false;
                 self.found = Some(found);
             }
             // A failed read keeps what the last good one found, so a row the
@@ -588,6 +676,7 @@ impl Waiting {
             self.sent = None;
         }
         if let Some(review) = &mut self.review
+            && matches!(review.source, ReviewSource::Card)
             && review.awaiting
         {
             review.awaiting = false;
@@ -616,6 +705,9 @@ impl Waiting {
         let Some(review) = self.review.as_mut() else {
             return;
         };
+        if !matches!(review.source, ReviewSource::Card) {
+            return;
+        }
         let Some(shown) = &review.change else { return };
         if self.sent.is_some() || matches!(review.outcome, Some(Outcome::Files(_))) {
             return;
@@ -640,9 +732,20 @@ impl Waiting {
                 review.came_in = 0;
                 review.outcome = Some(Outcome::Gone);
             }
-            Some(Found::Change(current)) if current.plan.digest != shown.plan.digest => {
+            Some(Found::Change(current))
+                if current.plan.digest != shown.plan.digest
+                    || current.plan.base_revision != shown.plan.base_revision =>
+            {
                 review.came_in = 0;
                 review.outcome = Some(Outcome::Gone);
+            }
+            Some(Found::Change(current)) if current.attribution != shown.attribution => {
+                // A command can finish after the file was read. The plan stays
+                // the same, but a press begun before the new lines appeared
+                // must not land on a button in the rearranged review.
+                self.lists += 1;
+                review.list = self.lists;
+                review.change = Some((**current).clone());
             }
             _ => {}
         }
@@ -668,12 +771,64 @@ impl Waiting {
         }
         self.lists += 1;
         self.review = Some(Review {
+            source: ReviewSource::Card,
             change: self.change().cloned(),
             list: self.lists,
             came_in: 0,
             awaiting,
             outcome: None,
         });
+    }
+
+    /// Capture has no card. Keep its plan in the dialog that asked for it.
+    pub fn open_capture(&mut self) -> bool {
+        if self.review.is_some() || self.project_files().is_empty() {
+            return false;
+        }
+        self.lists += 1;
+        self.review = Some(Review {
+            source: ReviewSource::Capture { due: true },
+            change: None,
+            list: self.lists,
+            came_in: 0,
+            awaiting: true,
+            outcome: None,
+        });
+        true
+    }
+
+    pub fn begin_capture(&mut self) -> Option<u64> {
+        let review = self.review.as_mut()?;
+        let ReviewSource::Capture { due: true } = review.source else {
+            return None;
+        };
+        review.source = ReviewSource::Capture { due: false };
+        Some(review.list)
+    }
+
+    pub fn capture_answered(&mut self, list: u64, read: Read) -> bool {
+        let Some(review) = self.review.as_mut() else {
+            return false;
+        };
+        if !matches!(review.source, ReviewSource::Capture { due: false })
+            || !review.awaiting
+            || review.list != list
+        {
+            return false;
+        }
+        review.awaiting = false;
+        match read {
+            Read::Nothing => review.outcome = Some(Outcome::Gone),
+            Read::Failed(why) => review.outcome = Some(Outcome::Said(why)),
+            Read::Plan(plan) => match capture_files(&plan) {
+                Ok(files) => review.change = Some(Change::new(*plan, files, Origin::default())),
+                Err(error) => {
+                    crate::log_line!("settings: cannot show the whole capture: {error}");
+                    review.outcome = Some(Outcome::Said(INCOMPLETE_CAPTURE.into()));
+                }
+            },
+        }
+        true
     }
 
     /// Closes the review. A write already sent goes on: the computer's own
@@ -687,6 +842,36 @@ impl Waiting {
         self.review.is_some()
     }
 
+    /// A late card must not replace the file under a press. A review opened
+    /// from a project file has its own plan, not this personal file change.
+    pub fn reviewing_change(&self) -> bool {
+        self.review.as_ref().is_some_and(|review| {
+            matches!(review.source, ReviewSource::Card)
+                && review
+                    .change
+                    .as_ref()
+                    .zip(self.change())
+                    .is_some_and(|(shown, current)| {
+                        shown.plan.digest == current.plan.digest
+                            && shown.plan.base_revision == current.plan.base_revision
+                    })
+        })
+    }
+
+    /// An unanswered Approve or Undo in Settings holds the matching approval
+    /// card too, even if the person closes Settings during confirmation.
+    pub fn awaiting_file_result(&self, plan: &Plan) -> bool {
+        self.sent.as_ref().is_some_and(|sent| {
+            sent.capture_list.is_none() && plan.has_digest(&sent.request.digest)
+        })
+    }
+
+    pub fn capture_open(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|review| matches!(review.source, ReviewSource::Capture { .. }))
+    }
+
     /// Only a new read is allowed after losing both a write's answer and
     /// the check of it. Closing the window does not settle either one.
     fn failed_check(&self) -> Option<&str> {
@@ -697,7 +882,8 @@ impl Waiting {
     /// Shows the change as the newest read found it, after a write was
     /// refused; waits for a read that is due or under way.
     pub fn review_again(&mut self) -> bool {
-        let retry_read = self.failed_check().is_some();
+        let retry_read = self.failed_check().is_some()
+            || (self.checking_delivery && !self.capture_open() && self.failed.is_some());
         let reading = self.reading() || retry_read;
         let change = self.change().cloned();
         let Some(review) = self.review.as_mut() else {
@@ -705,6 +891,17 @@ impl Waiting {
         };
         if self.sent.is_some() && !retry_read {
             return false;
+        }
+        if matches!(review.source, ReviewSource::Capture { .. }) {
+            if !retry_read && !review.awaiting {
+                self.lists += 1;
+                review.list = self.lists;
+                review.change = None;
+                review.outcome = None;
+                review.awaiting = true;
+                review.source = ReviewSource::Capture { due: true };
+            }
+            return retry_read || review.awaiting;
         }
         review.outcome = None;
         if reading {
@@ -724,11 +921,18 @@ impl Waiting {
         let review = self.review.as_ref()?;
         let change = review.change.as_ref()?;
         if review.awaiting
+            || (self.checking_delivery && matches!(review.source, ReviewSource::Card))
             || self.sent.is_some()
             || matches!(&review.outcome, Some(outcome) if !matches!(outcome, Outcome::Said(_)))
             || match act {
-                Act::Approve => !can_approve(change),
-                Act::Undo => !has_changes(&change.plan),
+                Act::Approve => !can_approve(
+                    change,
+                    matches!(review.source, ReviewSource::Capture { .. }),
+                ),
+                Act::Undo => !has_review_changes(
+                    change,
+                    matches!(review.source, ReviewSource::Capture { .. }),
+                ),
             }
         {
             return None;
@@ -748,6 +952,11 @@ impl Waiting {
         };
         self.sent = Some(Sent {
             request: request.clone(),
+            capture_list: self
+                .review
+                .as_ref()
+                .filter(|review| matches!(review.source, ReviewSource::Capture { .. }))
+                .map(|review| review.list),
             lost_after: None,
         });
         if let Some(review) = self.review.as_mut() {
@@ -790,9 +999,16 @@ impl Waiting {
         if self.sending() != Some(request) {
             return false;
         }
+        let capture_list = self.sent.as_ref().and_then(|sent| sent.capture_list);
+        if capture_list.is_some() {
+            // Status may have been taken before the write finished, including
+            // when only some files could be restored.
+            self.reading = None;
+            self.recheck();
+        }
         // A read already in flight can still return the old plan. A newer
         // plan that has already arrived belongs to a different review.
-        if matches!(answer, Answer::Done | Answer::Gone) {
+        if capture_list.is_none() && matches!(answer, Answer::Done | Answer::Gone) {
             self.reading = None;
             if self
                 .change()
@@ -805,6 +1021,10 @@ impl Waiting {
         let same_review = self
             .review
             .as_ref()
+            .filter(|review| match review.source {
+                ReviewSource::Card => capture_list.is_none(),
+                ReviewSource::Capture { .. } => capture_list == Some(review.list),
+            })
             .and_then(|r| r.change.as_ref())
             .is_some_and(|c| c.plan.digest == request.digest);
         let outcome = match answer {
@@ -824,7 +1044,11 @@ impl Waiting {
                     sent.lost_after = Some(after);
                 }
                 self.recheck();
-                Outcome::Said(NO_REPLY.into())
+                if capture_list.is_some() {
+                    Outcome::Lost
+                } else {
+                    Outcome::Said(NO_REPLY.into())
+                }
             }
             Answer::Refused(why) => {
                 self.sent = None;
@@ -860,10 +1084,15 @@ fn has_changes(plan: &PlanView) -> bool {
     !plan.nothing_to_approve && !plan.fields.is_empty()
 }
 
+fn has_review_changes(change: &Change, capture: bool) -> bool {
+    has_changes(&change.plan)
+        || (capture && !change.plan.nothing_to_approve && !change.files.is_empty())
+}
+
 /// Whether Approve may be offered for `change`: no refusal, something to
 /// approve ([`has_changes`]), and words for when each change takes effect.
-fn can_approve(change: &Change) -> bool {
-    change.plan.can_apply() && has_changes(&change.plan) && change.told()
+fn can_approve(change: &Change, capture: bool) -> bool {
+    change.plan.can_apply() && has_review_changes(change, capture) && change.told()
 }
 
 fn waiting_part_lines(plan: &PlanView) -> Vec<String> {
@@ -918,6 +1147,8 @@ pub struct Row {
     pub place: Option<String>,
     /// Who made the change, where the changes listed have several authors.
     pub by: Option<String>,
+    /// Matched before grouping, sorting or collapsing inherited values.
+    pub writers: Option<crate::wire::settings::authors::Writers>,
     /// The change in the words its card has for it, with `label` the title
     /// that goes with them. `path`, `old` and `new` stay what the person
     /// approves, so a drawing that shows these keeps those in reach.
@@ -955,6 +1186,8 @@ pub struct Group {
     pub icon: Option<String>,
     /// The names of the module's files the change was made in.
     pub files: String,
+    /// Full file paths when the review covers both personal and project files.
+    pub file_lines: Vec<String>,
     pub rows: Vec<Row>,
 }
 
@@ -1035,6 +1268,9 @@ pub(super) fn module_name(state: &SettingsState, names: &ModuleNames, module: &s
         || {
             names
                 .display_name(module)
+                // A setup review can arrive before either the module list
+                // or the catalog. Keep known names readable on that first visit.
+                .or_else(|| crate::module_names::plain(module))
                 .map_or_else(|| module_own_name(module), str::to_owned)
         },
         |row| module_title(row, names),
@@ -1050,19 +1286,21 @@ fn groups(
     state: &SettingsState,
     names: &ModuleNames,
     project_name: &dyn Fn(&str) -> Option<String>,
+    capture: bool,
 ) -> Vec<Group> {
     let mut groups: Vec<Group> = change
         .modules()
         .into_iter()
         .map(|module| {
             let mut files: Vec<&str> = Vec::new();
-            for file in change.files.iter().filter(|file| file.module_id == module) {
+            let named = change.files.iter().filter(|file| file.module_id == module);
+            for file in named.clone().filter(|_| !capture) {
                 let file = file_name(&file.path);
                 if !files.contains(&file) {
                     files.push(file);
                 }
             }
-            group(
+            let mut group = group(
                 module,
                 &change.plan.fields,
                 files.join(", "),
@@ -1071,8 +1309,21 @@ fn groups(
                 Listing::Files {
                     change,
                     project_name,
+                    capture,
                 },
-            )
+            );
+            if capture {
+                group.file_lines = named
+                    .map(|file| match file.project_id.as_deref() {
+                        Some(project) if file.layer == "project" => {
+                            let name = project_name(project).unwrap_or_else(|| "A project".into());
+                            format!("{name} · {}", file.path)
+                        }
+                        _ => file.path.clone(),
+                    })
+                    .collect();
+            }
+            group
         })
         .collect();
     // What loosens a protection comes first, so it isn't found last, or not
@@ -1093,6 +1344,7 @@ fn groups(
 /// ever listed as one. When a module's changes take effect is `plan`'s to
 /// say, since they do so together. A change the card has words for in `said`,
 /// at the same place as in `fields`, goes by them.
+/// Only plans from this computer can use the schemas held here.
 pub fn plan_groups(
     fields: &[ChangedField],
     said: &[Said],
@@ -1100,12 +1352,14 @@ pub fn plan_groups(
     state: &SettingsState,
     names: &ModuleNames,
     project_name: &dyn Fn(&str) -> Option<String>,
+    here: bool,
 ) -> Vec<Group> {
     let listing = Listing::Card {
         plan,
         said,
         project_name,
         page_words: false,
+        schema_here: here,
     };
     module_groups(fields, listing, state, names)
 }
@@ -1124,6 +1378,7 @@ pub(super) fn waiting_groups(
         said: &[],
         project_name,
         page_words: true,
+        schema_here: true,
     };
     module_groups(fields, listing, state, names)
 }
@@ -1153,6 +1408,7 @@ enum Listing<'a> {
     Files {
         change: &'a Change,
         project_name: &'a dyn Fn(&str) -> Option<String>,
+        capture: bool,
     },
     /// A card's own plan.
     Card {
@@ -1163,6 +1419,7 @@ enum Listing<'a> {
         /// Whether a switch says "On", as on its page, rather than the value
         /// the file holds.
         page_words: bool,
+        schema_here: bool,
     },
 }
 
@@ -1247,13 +1504,27 @@ fn group(
             || module_name(state, names, module),
             |words| words.module_name,
         );
-    let schema = state
-        .schemas
-        .get(module)
-        .and_then(|schema| schema.as_ref().ok());
+    let schema = if matches!(
+        listing,
+        Listing::Card {
+            schema_here: false,
+            ..
+        }
+    ) {
+        None
+    } else {
+        state
+            .schemas
+            .get(module)
+            .and_then(|schema| schema.as_ref().ok())
+    };
     let mut rows: Vec<Row> = Vec::new();
     for (at, field) in changes {
-        let Said { words, direction } = of_card(at);
+        let Said {
+            words,
+            direction,
+            writers,
+        } = of_card(at);
         let (title, worded) = words.map_or((None, None), |words| {
             let (from, to) = (words.from, words.to);
             (Some(words.title), Some(Worded { from, to, at }))
@@ -1299,10 +1570,14 @@ fn group(
             Listing::Files {
                 change,
                 project_name,
+                capture,
             } => (
-                change
-                    .one_project(field)
-                    .map(|project| only_in(project_name(project))),
+                (if capture {
+                    field.project_id.as_deref()
+                } else {
+                    change.one_project(field)
+                })
+                .map(|project| only_in(project_name(project))),
                 change.changed_by(module, &field.path),
                 (field.apply != "live")
                     .then(|| apply_label(&field.apply, &name))
@@ -1314,7 +1589,11 @@ fn group(
         let [from, to] = worded
             .as_ref()
             .map_or([&old, &new], |worded| [&worded.from, &worded.to]);
-        let mut spoken = format!("{label}: {from} to {to}");
+        let mut spoken = if card && worded.is_none() && label != field.path {
+            format!("{label}, {}: {from} to {to}", field.path)
+        } else {
+            format!("{label}: {from} to {to}")
+        };
         let protection = [loosens.then_some(LOOSENS), tightens.then_some(TIGHTENS)];
         for line in protection.into_iter().flatten().chain(
             [&by, &place, &takes_effect]
@@ -1327,6 +1606,13 @@ fn group(
         }
         let row = Row {
             label,
+            writers: match listing {
+                Listing::Files { change, .. } => change
+                    .attribution
+                    .as_ref()
+                    .and_then(|notes| writers::at(notes, at)),
+                Listing::Card { .. } => writers,
+            },
             path: field.path.clone(),
             old,
             new,
@@ -1341,7 +1627,7 @@ fn group(
         };
         // A workspace file's value reaches each project that takes it: the
         // same change, listed once.
-        if card || !rows.contains(&row) {
+        if card || matches!(listing, Listing::Files { capture: true, .. }) || !rows.contains(&row) {
             rows.push(row);
         }
     }
@@ -1350,6 +1636,7 @@ fn group(
         name,
         icon: names.icon_name(module).map(str::to_owned),
         files,
+        file_lines: Vec::new(),
         rows,
     }
 }
@@ -1363,6 +1650,7 @@ impl Waiting {
         project_name: &dyn Fn(&str) -> Option<String>,
     ) -> Option<ReviewView> {
         let review = self.review.as_ref()?;
+        let capture = matches!(review.source, ReviewSource::Capture { .. });
         let change = review.change.as_ref().filter(|_| !review.awaiting);
         let authors = change.map_or(&[][..], |change| change.origin.authors.as_slice());
         let mut view = ReviewView {
@@ -1382,7 +1670,7 @@ impl Waiting {
                 })
                 .collect(),
             groups: change.map_or_else(Vec::new, |change| {
-                groups(change, state, names, project_name)
+                groups(change, state, names, project_name, capture)
             }),
             waiting_parts: Vec::new(),
             list: review.list,
@@ -1406,6 +1694,17 @@ impl Waiting {
             view.review_again = true;
             return Some(view);
         }
+        if self.checking_delivery && !capture && self.sent.is_none() {
+            if let Some(why) = &self.failed
+                && !self.reading()
+            {
+                view.failures.push(why.clone());
+                view.review_again = true;
+            } else {
+                view.notice = Some(READING.into());
+            }
+            return Some(view);
+        }
         let Some(change) = change else {
             view.notice = Some(
                 match &review.outcome {
@@ -1416,7 +1715,7 @@ impl Waiting {
             );
             return Some(view);
         };
-        if !has_changes(&change.plan) {
+        if !capture && !has_changes(&change.plan) {
             // The service keeps no plan here to approve or undo. Only its
             // sentences for what still waits in parts that don't run show.
             view.about = None;
@@ -1435,10 +1734,34 @@ impl Waiting {
             return Some(view);
         }
         view.waiting_parts = waiting_part_lines(&change.plan);
+        if capture {
+            view.waiting_parts
+                .extend(skipped_files(&change.plan).into_iter().map(|file| {
+                    let module = module_name(state, names, &file.module_id);
+                    let mut name = match file.project_id.as_deref() {
+                        Some(project) => format!(
+                            "{module} · {}",
+                            project_name(project).unwrap_or_else(|| "A project".into())
+                        ),
+                        None => module,
+                    };
+                    if !file.path.is_empty() {
+                        name.push_str(" · ");
+                        name.push_str(&file.path);
+                    }
+                    let reason = match file.code.as_str() {
+                        "config_unavailable" => "This file’s folder couldn’t be reached.",
+                        "project_registry_unavailable" => "The list of projects couldn’t be read.",
+                        code => refusal_sentence(code).unwrap_or("This file couldn’t be read."),
+                    };
+                    format!("{name}: {reason}")
+                }));
+        }
         view.failures = match &review.outcome {
             None => Vec::new(),
             Some(Outcome::Changed) => vec![CHANGED_AGAIN.into()],
             Some(Outcome::Gone) => vec![gone_words().into()],
+            Some(Outcome::Lost) => vec![NO_REPLY.into()],
             Some(Outcome::Said(why)) => vec![why.clone()],
             Some(Outcome::Files(files)) => files
                 .iter()
@@ -1452,9 +1775,15 @@ impl Waiting {
             }));
         if matches!(
             review.outcome,
-            Some(Outcome::Changed | Outcome::Gone | Outcome::Files(_))
+            Some(Outcome::Changed | Outcome::Gone | Outcome::Lost | Outcome::Files(_))
         ) {
             view.review_again = true;
+            return Some(view);
+        }
+        if !has_review_changes(change, capture) {
+            if view.waiting_parts.is_empty() {
+                view.notice = Some(gone_words().into());
+            }
             return Some(view);
         }
         view.told = told(authors);
@@ -1471,14 +1800,39 @@ impl Waiting {
             },
             operation: self.operation(Act::Undo),
         });
-        view.approve = can_approve(change).then(|| Button {
+        view.approve = can_approve(change, capture).then(|| Button {
             label: APPROVE,
             operation: self.operation(Act::Approve),
         });
         Some(view)
     }
 
-    /// The Approvals list's row, while a change waits that can be approved.
+    /// The file is the decision. When its card has reached this computer,
+    /// Settings and Approvals open the same review. Until the card arrives
+    /// (or if no device can receive one), the file has its own local review.
+    pub fn decision<'a>(
+        &'a self,
+        cards: &'a crate::wire::consent::Approvals,
+        now: i64,
+    ) -> Option<Decision<'a>> {
+        let change = self.change()?;
+        let row = self.approval()?;
+        let attached = cards.cards.values().find(|card| {
+            card.state == "pending"
+                && card.expires_at.is_none_or(|end| end > now)
+                && cards.computer_of(&card.id).is_none()
+                && card
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.for_change(&row.digest, change.plan.base_revision))
+        });
+        Some(match attached {
+            Some(card) => Decision::Card(&card.id),
+            None => Decision::File(row),
+        })
+    }
+
+    /// The local change's summary, independent of how it can be answered.
     pub fn approval(&self) -> Option<&ApprovalRow> {
         self.change()
             .filter(|change| has_changes(&change.plan))
@@ -1547,6 +1901,11 @@ impl Waiting {
             })
             .collect()
     }
+}
+
+pub enum Decision<'a> {
+    Card(&'a str),
+    File(&'a ApprovalRow),
 }
 
 #[cfg(test)]

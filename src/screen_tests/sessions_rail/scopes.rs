@@ -96,7 +96,6 @@ fn h1_selected() -> Rig {
     // The stand-in daemon has the row before the list is first read.
     let row = session(&rig, (HERE, "Here"), "h1", Some("Here"), "/w/here", 1);
     rig.service().script.set_rows(vec![row]);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("this computer's row", |rig| {
         drawn(rig) == [key_of(HERE, "h1")]
@@ -296,7 +295,6 @@ fn a_page_naming_another_computer_keeps_what_the_list_knew() {
     // The stand-in daemon has the rows before the list is first read.
     let first = vec![here(&rig, "h1", 1), here(&rig, "h0", 2)];
     rig.service().script.set_rows(first);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let b = rig.pair("fb", B);
     b.script.set_rows(vec![session(
@@ -362,7 +360,6 @@ fn listed(rig: &Rig) -> Vec<String> {
 #[test]
 fn only_clean_reads_with_no_rows_are_empty() {
     let mut rig = Rig::with_service_sized((1280., 800.));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     rig.until("both read", |rig| {
@@ -383,6 +380,20 @@ fn only_clean_reads_with_no_rows_are_empty() {
     assert!(element(&rig.rt, LIST).is_some());
 }
 
+#[test]
+fn an_unreadable_local_list_answer_stays_blank_without_an_update_notice() {
+    let mut rig = Rig::with_service();
+    rig.service()
+        .script
+        .queue_page(json!({"result": {"sessions": null}}));
+    press_switch(&mut rig, SESSIONS);
+    rig.until("the malformed local list answer", |rig| {
+        rig.status(1, HERE) == Some(ScopeStatus::IncompleteOrFailed)
+    });
+    assert!(element(&rig.rt, LIST).is_some());
+    assert!(notice(&rig.rt).is_none());
+}
+
 /// Before the directory names this computer, the list is loading: it
 /// never says that there are no sessions. It uses the Fonso list's own
 /// words: why the app's connection is down, or else that it is reading.
@@ -390,7 +401,6 @@ fn only_clean_reads_with_no_rows_are_empty() {
 fn a_list_with_no_id_for_this_computer_is_still_loading() {
     let mut rig = Rig::sized((1280., 800.));
     rig.directory_names(None);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     rig.settle();

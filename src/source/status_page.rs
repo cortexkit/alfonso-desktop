@@ -258,6 +258,10 @@ impl<W: Clone + Eq + Hash> Driver<W> {
         self.planner.spawn_event();
     }
 
+    pub(crate) fn drawn_by_processor(&mut self, by_processor: bool) {
+        self.planner.drawn_by_processor(by_processor);
+    }
+
     pub(crate) fn window(&self, id: &W) -> Option<&WindowReads<W>> {
         ShownBy::of(&self.windows, id).get(id)
     }

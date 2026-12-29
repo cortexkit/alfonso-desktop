@@ -274,6 +274,29 @@ fn a_refusal_says_what_helps_and_leads_there() {
 }
 
 #[test]
+fn a_switched_off_program_opens_everywhere_even_from_project_settings() {
+    let mut rt = window("harness-settings");
+    rt.update(|s, tx| {
+        crate::panes::settings::opening_level(
+            s,
+            tx.window_key(),
+            Some(("pj-garden".into(), "Garden".into())),
+        );
+    });
+    settle(&mut rt);
+    assert!(!crate::panes::settings::programs::shown_in(
+        &rt.state,
+        crate::state::FIRST
+    ));
+    rt.update(open_settings);
+    wait(&mut rt, "the computer’s program controls appear", |rt| {
+        crate::panes::settings::programs::shown_in(&rt.state, crate::state::FIRST)
+            && shows(rt, alfonso_core::panes::harness_install::PROGRAMS)
+    });
+    assert!(writes(&rt).is_empty());
+}
+
+#[test]
 fn the_settings_list_the_programs_and_remove_only_cortexkits_copy() {
     let mut rt = window("harness-settings");
     let pane = rt
@@ -390,4 +413,36 @@ fn every_scene_draws_its_words() {
             );
         }
     }
+}
+
+/// Where this computer can't ask the person, the page says so and offers to
+/// set that up. Once it can ask, the question stands as before, and nothing
+/// was installed by itself.
+#[test]
+fn a_computer_that_cannot_ask_offers_to_set_that_up() {
+    use crate::dialog::setup::operator_prompt_scenes as cut;
+    let mut rt = window("harness-install-cannot-ask");
+    assert!(shows(&rt, rules::CANNOT_ASK));
+    assert!(!shows(&rt, "operator confirmation refused"));
+    assert!(rect_of(&rt, SET_UP).is_some());
+    assert!(rect_of(&rt, MAIN).is_some(), "Try again stays");
+    rt.update(|s, _| cut::complete_on_open(s));
+    press(&mut rt, SET_UP);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::Setup(_))
+    ));
+    crate::gate::take_authorized();
+    wait(&mut rt, "setup can close", |rt| {
+        rect_of(rt, "setup-close").is_some()
+    });
+    press(&mut rt, "setup-close");
+    wait(&mut rt, "the page under the sheet", is_open);
+    assert!(rect_of(&rt, SET_UP).is_some());
+    rt.update(|s, _| cut::service_ready(s));
+    wait(&mut rt, "the question", |rt| {
+        rect_of(rt, SET_UP).is_none() && !shows(rt, rules::CANNOT_ASK)
+    });
+    assert!(rect_of(&rt, MAIN).is_some());
+    assert!(writes(&rt).is_empty(), "nobody pressed Install");
 }

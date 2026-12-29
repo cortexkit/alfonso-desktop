@@ -24,8 +24,8 @@
 //! constant.
 //!
 //! When a Fonso itself asks, the vault files a permission card that offers a
-//! choice instead: "Once" and "For a day" on this computer alone, and one
-//! signed record for each longer duration. It reads as a fleet card
+//! choice instead: durations for this computer alone, and prepared records
+//! for permissions that count on several computers. It reads as a fleet card
 //! ([`crate::wire::vault_cards::FleetUse::records`]) and takes the same two
 //! actions. The short durations and the Decline go the ways above; an answer
 //! then names the duration in place of `allow` ([`Filing::choice_id`]). A
@@ -36,9 +36,11 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::wire::consent::{CHOICE_FEATURES, Card, Choice, FLEET_FEATURES};
+use crate::wire::consent::{
+    CHOICE_FEATURES, Card, Choice, FLEET_FEATURES, HOUR_FEATURES, grants_sign_in, with_sign_in,
+};
 use crate::wire::vault_approval::Duration;
-use crate::wire::vault_cards::{FleetUse, VaultCard};
+use crate::wire::vault_cards::{FleetUse, VaultCard, names_hour, names_sign_in};
 
 pub mod decline;
 pub mod local;
@@ -76,7 +78,7 @@ pub const VAULT: &str = "reserved:claustrum";
 pub const MOST_SAFE: i64 = 9_007_199_254_740_991;
 
 /// When a fleet grant issued at `issued_at_ms` for `duration` ends, on
-/// either route: ten minutes after for once, a day after for session. None
+/// either route: ten minutes after for once, an hour for hour, a day for session. None
 /// for any other duration, for an issue time outside `0..=MOST_SAFE`, and
 /// for an end past [`MOST_SAFE`]: such an Allow is refused, never clamped
 /// to the largest safe time or to the card's deadline.
@@ -87,6 +89,7 @@ pub fn grant_expires_at_ms(
     use crate::wire::vault_approval::Duration;
     let span = match duration {
         Duration::Once => 600_000,
+        Duration::Hour => 3_600_000,
         Duration::Session => 86_400_000,
         _ => return None,
     };
@@ -224,6 +227,10 @@ const REQUESTER_SPELLINGS: [&str; 6] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Filing {
     members: Map<String, Value>,
+    /// Its yes also covers signing in with a saved login, as far as that can
+    /// be read of a card that may be unreadable.
+    signs_in: bool,
+    hour: bool,
 }
 
 impl Filing {
@@ -234,6 +241,8 @@ impl Filing {
         let marked = crate::wire::vault_cards::fleet_marked(card) || offers_choice(card);
         marked.then(|| {
             Arc::new(Self {
+                signs_in: grants_sign_in(&card["grant"]) || names_sign_in(card),
+                hour: crate::grant_review::offers_hour(&card["grant"]) || names_hour(card),
                 members: KEPT
                     .iter()
                     .filter_map(|name| Some(((*name).to_owned(), card.get(*name)?.clone())))
@@ -263,10 +272,25 @@ impl Filing {
 
     /// What an answer to this card declares.
     pub(crate) fn answer_features(&self) -> &'static [&'static str] {
-        if self.offers_choice() {
+        // Once and Session use the vault's statement, but still answer the
+        // same card as the hour issued at the press. Decline does too.
+        if self
+            .member("grant")
+            .is_some_and(|grant| grant.get("hour").is_some())
+        {
+            return crate::wire::consent::issued_hour_features(self.signs_in);
+        }
+        let features: &'static [&'static str] = if self.hour {
+            &HOUR_FEATURES
+        } else if self.offers_choice() {
             &CHOICE_FEATURES
         } else {
             &FLEET_FEATURES
+        };
+        if self.signs_in {
+            with_sign_in(features)
+        } else {
+            features
         }
     }
 

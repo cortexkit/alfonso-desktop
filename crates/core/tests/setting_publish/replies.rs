@@ -129,6 +129,7 @@ fn prepare(rules: &Rules, plan: ConfigFleetPlan, action: EditAction) -> Review<u
         ReviewDraft {
             revision: REVISION,
             edit: &edit,
+            also: None,
             schema: &schema,
             reference: &pair,
         },

@@ -11,8 +11,11 @@ use rune_kit::markdown::Markdown;
 use super::{Dialog, FOOT_HEIGHT, Foot, Frame, Ground, Head, SURFACE, close, words};
 use crate::state::{InWindow, Which};
 use crate::ui::scale::{S10, S12, S16};
+use crate::ui::tables::{id_of, with_tables};
 use crate::{
-    App, icons,
+    App,
+    chat::after_click,
+    icons,
     panes::room_posts as posts,
     ui::{BOLD, REGULAR, icon},
     views::Component,
@@ -155,9 +158,16 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32; 2]) -> Fra
     let mut foot = Foot::new([alfonso_core::history::HISTORY_HINT]);
     foot.fill = Some(p.sheet);
     if room.is_some() {
-        foot.hints.extend(rules::READ_HINTS);
-        if posts::can_write(s, s.id(), PANE) {
-            foot.hints.extend(rules::WRITE_HINTS);
+        if after_click::types(s, PANE) {
+            foot.hints.extend(rules::CLICKED_HINTS);
+            if after_click::selected(s, s.id(), PANE) {
+                foot.hints.push(rules::QUOTE_HINT);
+            }
+        } else {
+            foot.hints.extend(rules::READ_HINTS);
+            if posts::can_write(s, s.id(), PANE) {
+                foot.hints.extend(rules::WRITE_HINTS);
+            }
         }
     }
     Frame {
@@ -209,6 +219,7 @@ pub(crate) fn unreadable(s: &App, note: &str, fallback: Option<&str>) -> El {
         .scroll(ScrollSpec::default())
         .child(words(note, 12.5, REGULAR, p.ink_3).wrap_anywhere())
         .children(fallback.filter(|text| !text.is_empty()).map(|text| {
+            let style = crate::ui::markdown_style(s);
             col()
                 .key("room-dialog-fallback")
                 .w_full()
@@ -218,25 +229,45 @@ pub(crate) fn unreadable(s: &App, note: &str, fallback: Option<&str>) -> El {
                 .fill(p.sheet)
                 .border(1., p.rule)
                 .border_layout()
-                .child({
-                    let markdown = Markdown::new(text.to_owned())
-                        .html_as_text(true)
-                        .style(crate::ui::markdown_style(s))
-                        .selectable(true)
-                        .tasks_read_only()
-                        .wrap_anywhere(true);
-                    let open = |s: &mut App, href: &str, tx: &mut Tx| {
-                        let origin = Default::default();
-                        crate::panes::document::open_link(s, href, origin, None, tx);
-                    };
-                    crate::ui::links::linked_alone(s, markdown, text, None, open).build(&s.kit)
-                })
+                .child(with_tables(
+                    s,
+                    text,
+                    || id_of(text),
+                    style,
+                    |style| {
+                        let markdown = Markdown::new(text.to_owned())
+                            .html_as_text(true)
+                            .style(style)
+                            .selectable(true)
+                            .tasks_read_only()
+                            .wrap_anywhere(true);
+                        let open = |s: &mut App, href: &str, tx: &mut Tx| {
+                            let origin = Default::default();
+                            crate::panes::document::open_link(s, href, origin, None, tx);
+                        };
+                        crate::ui::links::linked_alone(s, markdown, text, None, open)
+                    },
+                ))
         }))
+}
+
+/// A press in the window while the dialog is open, `at` as seen from the
+/// dialog. Behind a dialog the window itself hears no press, so the dialog
+/// notes that the pointer led there.
+pub(super) fn pressed(s: &mut App, _: rune::PointerButton, at: rune::PointerEvent, tx: &mut Tx) {
+    let inside = at.x >= 0. && at.x < at.w && at.y >= 0. && at.y < at.h;
+    if inside && s.windows.has(tx.window_key()) {
+        s.pointer_leads(tx.window_key(), true);
+        posts::dialog_pressed(s, tx.window_key());
+    }
 }
 
 pub(super) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focus_within(&posts::box_key(PANE)) {
         return false;
+    }
+    if after_click::key(s, event, tx) {
+        return true;
     }
     // Return and Space open and scroll the posts while the dialog itself has
     // the keyboard. On a button they press it.

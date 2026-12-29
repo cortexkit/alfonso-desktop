@@ -3,6 +3,7 @@
 //! retried, and how a failure reads in words for the person.
 
 pub mod ability_access;
+pub mod access_request;
 pub mod account_choices;
 pub mod agent_configuration;
 pub mod agent_details;
@@ -16,14 +17,18 @@ pub mod artifacts;
 pub mod ask_again;
 pub mod ask_calls;
 pub mod ask_keep;
+pub mod ask_reopen;
 pub mod asks;
 pub mod avatars;
 pub mod awaited;
 pub mod backup;
 pub mod bindings;
 pub mod board;
+pub mod bot_setup;
 pub mod browser_detect;
 pub mod cache_why;
+#[cfg(test)]
+mod callosum_recordings;
 pub mod card_picks;
 pub mod catalog;
 mod catalog_title;
@@ -60,6 +65,7 @@ pub mod harness_switch;
 pub mod head_model;
 pub mod health;
 pub mod hire;
+pub mod identity;
 pub mod import_run;
 pub mod ladder_choices;
 pub mod login;
@@ -69,12 +75,14 @@ pub mod mcp_adapter;
 pub mod media;
 pub mod memories;
 pub mod misses;
+pub mod model_change;
 pub mod model_names;
 pub mod notes;
 pub mod notices;
 pub mod operator_confirmation;
 pub mod outbox;
 pub mod page;
+pub mod paid_extras;
 pub mod paired_approval;
 pub mod pairing;
 pub mod peers;
@@ -106,6 +114,8 @@ pub mod remote_pairing;
 pub mod remote_pairing_batch;
 pub mod reporting;
 pub mod residence;
+pub mod restore_folder;
+pub mod restore_run;
 pub mod review_moves;
 pub mod reviews;
 pub mod rooms;
@@ -125,6 +135,7 @@ pub mod setting_status;
 pub mod settings;
 pub mod shells;
 pub mod snapshot;
+pub mod speech_models;
 pub mod spend_limits;
 pub mod start_status;
 pub mod steps;
@@ -146,6 +157,7 @@ pub mod vault_cards;
 pub mod voice;
 pub mod wake;
 pub mod work_row;
+pub mod worker_control;
 pub mod worker_roles;
 
 /// A name or confirmation shown on one line must not change the line
@@ -173,6 +185,8 @@ pub use conn::Reach;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     UsageStepsSubscribe,
+    UsageStepsHosts,
+    UsageStepsSummary,
     UsageStepsRead,
     UsageCacheSteps,
     /// How many tokens a second this computer's models wrote over the last
@@ -189,6 +203,7 @@ pub enum Op {
     /// A notice when calls, charges or rebuilt summaries change the Runs ledger.
     UsageRunsSubscribe,
     SpendQuotaHistory,
+    SpendFirstRecorded,
     SpendReport,
     SpendMultiplierReport,
     /// What was spent against each spend limit on this computer, today and
@@ -215,6 +230,7 @@ pub enum Op {
     AgentArchiveWatch,
     AgentArchiveCancel,
     AgentArchiveTargets,
+    AgentArchives,
     AgentRestore,
     AgentRestoreStatus,
     AgentRestoreWatch,
@@ -285,9 +301,13 @@ pub enum Op {
     UserGet,
     ProjectGetPack,
     ProjectCatalogDefaults,
+    /// The projects the person removed, each with the name it had.
+    ProjectRemoved,
     ProjectRegister,
     ProjectRegisterMany,
     ProjectApproveRoot,
+    ProjectRebindRoot,
+    ProjectRelocateRoot,
     ProjectApproveRootConfirmed,
     ProjectApproveWorkspaceRootConfirmed,
     ProjectAddRoot,
@@ -400,9 +420,10 @@ pub enum Op {
     /// Dismisses a question only at the revision the person saw; a question
     /// the agent changed since is refused and stays open.
     CoreAskDismissChecked,
-    /// Keeps a question for later, with the person's note, or stops keeping
-    /// it; the question stays open either way.
+    /// Parks a question, with an optional note, or unparks it.
     CoreAskKeepForLater,
+    /// Opens a closed question at the revision the person saw.
+    CoreAskReopen,
     /// One ask by id, open or closed, with how it ended.
     CoreAskGet,
     /// The messages two Alfonsos wrote to each other, newest first.
@@ -447,8 +468,12 @@ pub enum Op {
     /// Change the model a session's next message uses, on the owning
     /// computer.
     CoreSessionSetModel,
+    /// Ask the owning computer what this selection would change in the current turn.
+    CoreSessionModelChangeCosts,
     /// Read the owning computer's quick-session persona choices.
     CoreSessionPersonas,
+    /// Programs registered for a new Fonso or quick session on the chosen computer.
+    CoreChatHosts,
     /// Replace the owning computer's three quick-session persona choices.
     CoreSessionSetPersonas,
     /// The person's private personas on one computer: the versions it keeps,
@@ -461,6 +486,8 @@ pub enum Op {
     CorePersonaRead,
     CorePersonaRequestStatus,
     CorePersonaSave,
+    /// Save a private persona and give it to the named Fonso together.
+    CorePersonaSaveForAgent,
     CorePersonaDelete,
     CorePersonaPreview,
     /// Writes one kept private version, at its exact digest, as a release
@@ -475,9 +502,13 @@ pub enum Op {
     CoreWorkScoreReport,
     /// One piece of delegated work, even outside an Alfonso's loaded pages.
     CoreWorkRow,
+    CoreWorkerControlState,
+    CoreWorkerControl,
     /// Changing the model, effort and service tier of an Alfonso a runner
     /// hosts, from its next run.
     CoreRunnerHeadSetModel,
+    /// Ask the owning computer what this selection would change in the current turn.
+    CoreRunnerHeadModelChangeCosts,
     /// What waits in a newer plan for an Alfonso a runner hosts, and
     /// applying it at once.
     CoreRunnerHeadPendingChanges,
@@ -574,9 +605,29 @@ pub enum Op {
     HarnessStatus,
     HarnessInstall,
     HarnessRemove,
+    HarnessChooseFolder,
+    /// The Local AI Engine's models that turn speech into text on this
+    /// computer: its list, a download and how it stands, stopping one, and
+    /// removing a model.
+    SpeechModels,
+    SpeechModelDownload,
+    SpeechModelStatus,
+    SpeechModelStop,
+    SpeechModelRemove,
     VaultOperator,
+    /// Asking the vault to give a part of CortexKit a permission. The vault
+    /// files an approval card for it, which the person answers.
+    VaultAccessRequest,
     /// Keeping one value of a synced name that two computers saved differently.
     VaultSyncResolve,
+    /// Changing a login on the paired computer that keeps it, from a computer
+    /// that only has a copy. The vault there asks the person on this one. This
+    /// computer's own logins are changed with [`Op::VaultOperator`].
+    VaultManageLogout,
+    VaultManageRemove,
+    VaultManageReactivate,
+    VaultManageSetPlan,
+    VaultManageClearCondition,
     /// Telling the vault which approval key this desktop has here, and that
     /// it has none any more. The vault takes only the key Connected Devices
     /// names for this computer.
@@ -635,6 +686,7 @@ pub enum Op {
     /// The standing permissions the person gave, and revoking one.
     PermissionsList,
     PermissionsRevoke,
+    PermissionsWentBackSeen,
     FleetSettingPublish,
     PermissionsPrepare,
     FleetRecordPublish,
@@ -670,6 +722,7 @@ pub enum Op {
     /// search provider's searches this month; and a watch that names the
     /// overview's digest whenever it changes.
     ConnectionsOverview,
+    GithubBot,
     GithubCoverage,
     ConnectionsSignInScopes,
     ConnectionsWatch,
@@ -687,6 +740,11 @@ pub enum Op {
     /// Connections on this computer, with the Alfonsos picked to use it,
     /// after this computer's own check, which Service Connections asks for.
     ConnectionsAddMcp,
+    /// Removing an added server with all access to it, and accepting the
+    /// changed settings entry of a local one. Service Connections asks this
+    /// computer's own check for both.
+    ConnectionsRemoveMcp,
+    ConnectionsAcceptMcpChange,
     /// Setting or clearing one search provider's monthly limit.
     SearchSetMonthlyLimit,
     /// What Alfonsos may do with one of Service Connections' connections:
@@ -824,9 +882,15 @@ pub enum Op {
     /// change, and once.
     CallosumDevicesWatch,
     CallosumDevicesRead,
+    /// The Connected Devices identity of the computer running this app.
+    CallosumIdentityRead,
+    /// The local Connected Devices enrollment, independent of the machine key.
+    CallosumAccountRead,
     /// This computer and the paired ones, each with its machine id beside its
     /// fingerprint and its name.
     CallosumComputersRead,
+    /// What forms of shared settings the computers in this account can read.
+    CallosumFleetComputersRead,
     /// Delivery of shared settings, each identified by its record id and digest.
     CallosumFleetRecordStatus,
     /// The same full delivery snapshot on open and whenever it changes.
@@ -865,6 +929,8 @@ pub enum Op {
     /// that may never have arrived.
     OccipitalChatTakeBack,
     OccipitalSendMessage,
+    /// Atomically replace one terminal quota refusal on the selected model.
+    OccipitalRetryUnsent,
     /// "Send now": a message waiting behind the running turn moves into it.
     OccipitalPromoteSend,
     OccipitalStop,
@@ -918,6 +984,9 @@ pub enum Op {
     McMemoriesFit,
     McObservationsPage,
     McFactsPage,
+    /// Every project that has a memory or a note in Magic Context's store, of
+    /// those that exist and of those that were removed.
+    McProjectsList,
     /// Dreamer schedules and recorded runs, and managed sessions and notes.
     McDreamerStatus,
     McDreamerRuns,
@@ -927,6 +996,8 @@ pub enum Op {
     /// Magic Context's review and recorded outcomes for one computer.
     McProjectRemovalReview,
     McProjectRemovalStatus,
+    /// Settings checks what a voice message model needs on this computer.
+    ColliculusEngines,
     /// Turning a voice message into text through Voice & Media: an
     /// Alfonso's word list and privacy, the recording's upload, the job
     /// that transcribes it, its state and its text.
@@ -966,13 +1037,16 @@ pub enum ChangeOrder {
 }
 
 impl Op {
-    /// Third-Party Harnesses installs and removes programs for the person
-    /// alone. It tells them from a chat by a route that names no session, and
-    /// refuses any other with `caller_forbidden`.
+    /// Third-Party Harnesses distinguishes the person from a chat by a route
+    /// that names no session. Even a folder choice for a particular chat uses
+    /// that route: the request body names the chat, not the caller identity.
     fn is_for_no_session(self) -> bool {
         matches!(
             self,
-            Self::HarnessStatus | Self::HarnessInstall | Self::HarnessRemove
+            Self::HarnessStatus
+                | Self::HarnessInstall
+                | Self::HarnessRemove
+                | Self::HarnessChooseFolder
         )
     }
 
@@ -1023,6 +1097,7 @@ impl Op {
             | Self::OccipitalCommandsPreview
             | Self::OccipitalCommandsRun
             | Self::OccipitalSendMessage
+            | Self::OccipitalRetryUnsent
             | Self::OccipitalPromoteSend
             | Self::OccipitalStop
             | Self::OccipitalStopAll
@@ -1043,6 +1118,7 @@ impl Op {
             | Self::CoreAsksWatch
             | Self::CoreAskDismissChecked
             | Self::CoreAskKeepForLater
+            | Self::CoreAskReopen
             | Self::CoreAskGet
             | Self::CoreDndSet
             | Self::CoreDndClear
@@ -1053,12 +1129,16 @@ impl Op {
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
             | Self::CoreSessionSetModel
+            | Self::CoreSessionModelChangeCosts
             | Self::CoreSessionPersonas
+            | Self::CoreChatHosts
             | Self::CoreSessionSetPersonas
             | Self::CorePersonaList
             | Self::CorePersonaListWatch
             | Self::CorePersonaRead
+            | Self::CorePersonaRequestStatus
             | Self::CorePersonaSave
+            | Self::CorePersonaSaveForAgent
             | Self::CorePersonaDelete
             | Self::CorePersonaPreview
             // A release folder is written on the computer that keeps the
@@ -1086,9 +1166,12 @@ impl Op {
             | Self::CoreAttachmentStatus
             | Self::CoreAttachmentCommit
             | Self::CoreRunnerHeadSetModel
+            | Self::CoreRunnerHeadModelChangeCosts
             | Self::RoutingHeadChoices
             | Self::CoreAgentDetails
             | Self::CoreWorkRow
+            | Self::CoreWorkerControlState
+            | Self::CoreWorkerControl
             | Self::CoreWorkGraph
             | Self::CoreWorkGraphWatch
             // What an Alfonso is made of, its move to another harness and
@@ -1127,6 +1210,8 @@ impl Op {
             | Self::McProjectRemovalReview
             | Self::McProjectRemovalStatus
             | Self::UsageStepsSubscribe
+            | Self::UsageStepsHosts
+            | Self::UsageStepsSummary
             | Self::UsageStepsRead
             | Self::UsageCacheSteps
             | Self::UsageSpeedRead
@@ -1154,6 +1239,15 @@ impl Op {
             // So is an automation's request for connections, with this
             // desktop's own signature.
             | Self::VaultSecretApproveSigned
+            // A login is read and changed on the paired computer that keeps
+            // it, which its copy here names. This computer's own list is read
+            // over its own connection.
+            | Self::ConnectorsList
+            | Self::VaultManageLogout
+            | Self::VaultManageRemove
+            | Self::VaultManageReactivate
+            | Self::VaultManageSetPlan
+            | Self::VaultManageClearCondition
             // The agent details dialog chooses the holder or the computer
             // that started the operation. This list only permits a paired link.
             | Self::AgentArchive
@@ -1234,12 +1328,12 @@ impl Op {
             | Self::BasalFlowDisable
             | Self::BasalFlowEnable
             | Self::BasalFlowTemplates => Reach::Holder,
-            Self::CorePersonaRequestStatus
-            | Self::UsageRunsList
+            Self::UsageRunsList
             | Self::UsageRunsRows
             | Self::UsageRunsDetail
             | Self::UsageRunsSubscribe
             | Self::SpendQuotaHistory
+            | Self::SpendFirstRecorded
             | Self::SpendReport
             | Self::SpendMultiplierReport
             | Self::SpendLimitsStatus
@@ -1252,6 +1346,7 @@ impl Op {
             | Self::AgentRename
             | Self::AgentSetAvatar
             | Self::AgentDispose
+            | Self::AgentArchives
             | Self::AgentRestore
             | Self::AgentRestoreStatus
             | Self::AgentRestoreWatch
@@ -1289,8 +1384,11 @@ impl Op {
             | Self::UserGet
             | Self::ProjectGetPack
             | Self::ProjectCatalogDefaults
+            | Self::ProjectRemoved
             | Self::ProjectRegisterMany
             | Self::ProjectApproveRoot
+            | Self::ProjectRebindRoot
+            | Self::ProjectRelocateRoot
             | Self::ProjectApproveRootConfirmed
             | Self::ProjectApproveWorkspaceRootConfirmed
             | Self::ProjectSetDomain
@@ -1330,14 +1428,20 @@ impl Op {
             | Self::VaultSecretDelete
             | Self::VaultSecretHome
             | Self::VaultSecretList
-            | Self::ConnectorsList
             | Self::ConnectorsWatch
             | Self::McpAdapterList
             | Self::McpAdapterWatch
             | Self::HarnessStatus
             | Self::HarnessInstall
             | Self::HarnessRemove
+            | Self::HarnessChooseFolder
+            | Self::SpeechModels
+            | Self::SpeechModelDownload
+            | Self::SpeechModelStatus
+            | Self::SpeechModelStop
+            | Self::SpeechModelRemove
             | Self::VaultOperator
+            | Self::VaultAccessRequest
             | Self::VaultSyncResolve
             | Self::VaultDesktopKeyRegister
             | Self::VaultDesktopKeyRemove
@@ -1370,6 +1474,7 @@ impl Op {
             | Self::GithubInstallationRepositories
             | Self::PermissionsList
             | Self::PermissionsRevoke
+            | Self::PermissionsWentBackSeen
             | Self::FleetSettingPublish
             | Self::PermissionsPrepare
             | Self::FleetRecordPublish
@@ -1385,6 +1490,7 @@ impl Op {
             | Self::PermissionStatus
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
+            | Self::GithubBot
             | Self::GithubCoverage
             | Self::ConnectionsSignInScopes
             | Self::ConnectionsWatch
@@ -1393,6 +1499,8 @@ impl Op {
             | Self::ConnectionsToolsApprove
             | Self::ConnectionsToolsSet
             | Self::ConnectionsAddMcp
+            | Self::ConnectionsRemoveMcp
+            | Self::ConnectionsAcceptMcpChange
             | Self::SearchSetMonthlyLimit
             | Self::ConnectionPoliciesList
             | Self::ConnectionAuditList
@@ -1468,7 +1576,10 @@ impl Op {
             | Self::CallosumVaultHoldClear
             | Self::CallosumDevicesWatch
             | Self::CallosumDevicesRead
+            | Self::CallosumIdentityRead
+            | Self::CallosumAccountRead
             | Self::CallosumComputersRead
+            | Self::CallosumFleetComputersRead
             | Self::CallosumFleetRecordStatus
             | Self::CallosumFleetRecordStatusWatch
             | Self::InsulaUsageGet
@@ -1479,9 +1590,11 @@ impl Op {
             | Self::ShellsOutput
             | Self::ShellsStop
             | Self::McObservationsPage
+            | Self::McProjectsList
             | Self::McFactsPage
             | Self::McDreamerRun
             | Self::McSessionsPage
+            | Self::ColliculusEngines
             | Self::ColliculusContextForAgent
             | Self::ColliculusUploadBegin
             | Self::ColliculusUploadAppend
@@ -1519,6 +1632,7 @@ impl Op {
             | Self::OccipitalCommandsPreview
             | Self::OccipitalCommandsRun
             | Self::OccipitalSendMessage
+            | Self::OccipitalRetryUnsent
             | Self::OccipitalPromoteSend
             | Self::OccipitalStop
             | Self::OccipitalStopAll
@@ -1585,6 +1699,7 @@ impl Op {
             | Self::CoreAsksWatch
             | Self::CoreAskDismissChecked
             | Self::CoreAskKeepForLater
+            | Self::CoreAskReopen
             | Self::CoreAskGet
             | Self::CoreDndSet
             | Self::CoreDndClear
@@ -1606,9 +1721,12 @@ impl Op {
             | Self::CoreAttachmentStatus
             | Self::CoreAttachmentCommit
             | Self::CoreRunnerHeadSetModel
+            | Self::CoreRunnerHeadModelChangeCosts
             | Self::CoreAgentDetails
             | Self::CoreAgentOpenWork
             | Self::CoreWorkRow
+            | Self::CoreWorkerControlState
+            | Self::CoreWorkerControl
             | Self::CoreWorkGraph
             | Self::CoreWorkGraphWatch
             | Self::CoreAgentConfiguration
@@ -1635,12 +1753,16 @@ impl Op {
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
             | Self::CoreSessionSetModel
+            | Self::CoreSessionModelChangeCosts
             | Self::CoreSessionPersonas
+            | Self::CoreChatHosts
             | Self::CoreSessionSetPersonas
             | Self::CorePersonaList
             | Self::CorePersonaListWatch
             | Self::CorePersonaRead
+            | Self::CorePersonaRequestStatus
             | Self::CorePersonaSave
+            | Self::CorePersonaSaveForAgent
             | Self::CorePersonaDelete
             | Self::CorePersonaPreview
             | Self::CorePersonaPublishPrepare => Some("prefrontal"),
@@ -1661,6 +1783,8 @@ impl Op {
             | Self::McProjectRemovalReview
             | Self::McProjectRemovalStatus => Some("magic-context"),
             Self::UsageStepsSubscribe
+            | Self::UsageStepsHosts
+            | Self::UsageStepsSummary
             | Self::UsageStepsRead
             | Self::UsageCacheSteps
             | Self::UsageSpeedRead => Some("astrocyte"),
@@ -1680,7 +1804,13 @@ impl Op {
             | Self::CallosumPresenceAnswer => Some("callosum"),
             Self::VaultPhoneKeysRegister
             | Self::VaultAccessApprove
-            | Self::VaultSecretApproveSigned => Some("claustrum"),
+            | Self::VaultSecretApproveSigned
+            | Self::ConnectorsList
+            | Self::VaultManageLogout
+            | Self::VaultManageRemove
+            | Self::VaultManageReactivate
+            | Self::VaultManageSetPlan
+            | Self::VaultManageClearCondition => Some("claustrum"),
             Self::BasalFlowOverview
             | Self::BasalFlowOverviewWatch
             | Self::BasalFlowDetails
@@ -1693,6 +1823,7 @@ impl Op {
             | Self::UsageRunsDetail
             | Self::UsageRunsSubscribe
             | Self::SpendQuotaHistory
+            | Self::SpendFirstRecorded
             | Self::SpendReport
             | Self::SpendMultiplierReport
             | Self::SpendLimitsStatus
@@ -1705,6 +1836,7 @@ impl Op {
             | Self::AgentRename
             | Self::AgentSetAvatar
             | Self::AgentDispose
+            | Self::AgentArchives
             | Self::AgentRestore
             | Self::AgentRestoreStatus
             | Self::AgentRestoreWatch
@@ -1742,10 +1874,13 @@ impl Op {
             | Self::UserGet
             | Self::ProjectGetPack
             | Self::ProjectCatalogDefaults
+            | Self::ProjectRemoved
             | Self::ProjectRegisterMany
             | Self::ProjectApproveRoot
             | Self::ProjectApproveRootConfirmed
             | Self::ProjectApproveWorkspaceRootConfirmed
+            | Self::ProjectRebindRoot
+            | Self::ProjectRelocateRoot
             | Self::ProjectSetDomain
             | Self::ProjectSetPack
             | Self::ProjectClearPack
@@ -1783,14 +1918,20 @@ impl Op {
             | Self::VaultSecretDelete
             | Self::VaultSecretHome
             | Self::VaultSecretList
-            | Self::ConnectorsList
             | Self::ConnectorsWatch
             | Self::McpAdapterList
             | Self::McpAdapterWatch
             | Self::HarnessStatus
             | Self::HarnessInstall
             | Self::HarnessRemove
+            | Self::HarnessChooseFolder
+            | Self::SpeechModels
+            | Self::SpeechModelDownload
+            | Self::SpeechModelStatus
+            | Self::SpeechModelStop
+            | Self::SpeechModelRemove
             | Self::VaultOperator
+            | Self::VaultAccessRequest
             | Self::VaultSyncResolve
             | Self::VaultDesktopKeyRegister
             | Self::VaultDesktopKeyRemove
@@ -1823,6 +1964,7 @@ impl Op {
             | Self::GithubInstallationRepositories
             | Self::PermissionsList
             | Self::PermissionsRevoke
+            | Self::PermissionsWentBackSeen
             | Self::FleetSettingPublish
             | Self::PermissionsPrepare
             | Self::FleetRecordPublish
@@ -1838,6 +1980,7 @@ impl Op {
             | Self::PermissionStatus
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
+            | Self::GithubBot
             | Self::GithubCoverage
             | Self::ConnectionsSignInScopes
             | Self::ConnectionsWatch
@@ -1846,6 +1989,8 @@ impl Op {
             | Self::ConnectionsToolsApprove
             | Self::ConnectionsToolsSet
             | Self::ConnectionsAddMcp
+            | Self::ConnectionsRemoveMcp
+            | Self::ConnectionsAcceptMcpChange
             | Self::SearchSetMonthlyLimit
             | Self::ConnectionPoliciesList
             | Self::ConnectionAuditList
@@ -1918,7 +2063,10 @@ impl Op {
             | Self::CallosumVaultHoldClear
             | Self::CallosumDevicesWatch
             | Self::CallosumDevicesRead
+            | Self::CallosumIdentityRead
+            | Self::CallosumAccountRead
             | Self::CallosumComputersRead
+            | Self::CallosumFleetComputersRead
             | Self::CallosumFleetRecordStatus
             | Self::CallosumFleetRecordStatusWatch
             | Self::InsulaUsageGet
@@ -1929,9 +2077,11 @@ impl Op {
             | Self::ShellsOutput
             | Self::ShellsStop
             | Self::McObservationsPage
+            | Self::McProjectsList
             | Self::McFactsPage
             | Self::McDreamerRun
             | Self::McSessionsPage
+            | Self::ColliculusEngines
             | Self::ColliculusContextForAgent
             | Self::ColliculusUploadBegin
             | Self::ColliculusUploadAppend
@@ -1942,7 +2092,6 @@ impl Op {
             | Self::RoutingSelect
             | Self::RoutingDescribe
             | Self::RoutingWhatIf
-            | Self::CorePersonaRequestStatus
             | Self::RoutingAccountChoices
             | Self::RoutingLadderChoices
             | Self::RoutingSettingsPage
@@ -1954,6 +2103,8 @@ impl Op {
     pub fn module(self) -> &'static str {
         match self {
             Op::UsageStepsSubscribe
+            | Op::UsageStepsHosts
+            | Op::UsageStepsSummary
             | Op::UsageStepsRead
             | Op::UsageCacheSteps
             | Op::UsageSpeedRead
@@ -1962,6 +2113,7 @@ impl Op {
             | Op::UsageRunsDetail
             | Op::UsageRunsSubscribe
             | Op::SpendQuotaHistory
+            | Op::SpendFirstRecorded
             | Op::SpendReport
             | Op::SpendMultiplierReport
             | Op::SpendLimitsStatus
@@ -1979,6 +2131,7 @@ impl Op {
             | Op::AgentArchiveWatch
             | Op::AgentArchiveCancel
             | Op::AgentArchiveTargets
+            | Op::AgentArchives
             | Op::AgentRestore
             | Op::AgentRestoreStatus
             | Op::AgentRestoreWatch
@@ -1995,9 +2148,12 @@ impl Op {
             | Op::UserGet
             | Op::ProjectGetPack
             | Op::ProjectCatalogDefaults
+            | Op::ProjectRemoved
             | Op::ProjectRegister
             | Op::ProjectRegisterMany
             | Op::ProjectApproveRoot
+            | Op::ProjectRebindRoot
+            | Op::ProjectRelocateRoot
             | Op::ProjectApproveRootConfirmed
             | Op::ProjectApproveWorkspaceRootConfirmed
             | Op::ProjectAddRoot
@@ -2053,6 +2209,7 @@ impl Op {
             | Op::CoreAskClarify
             | Op::CoreAskDismissChecked
             | Op::CoreAskKeepForLater
+            | Op::CoreAskReopen
             | Op::CoreAskGet
             | Op::CorePeerThread
             | Op::CoreNoticeList
@@ -2078,13 +2235,16 @@ impl Op {
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
             | Op::CoreSessionSetModel
+            | Op::CoreSessionModelChangeCosts
             | Op::CoreSessionPersonas
+            | Op::CoreChatHosts
             | Op::CoreSessionSetPersonas
             | Op::CorePersonaList
             | Op::CorePersonaListWatch
             | Op::CorePersonaRead
             | Op::CorePersonaRequestStatus
             | Op::CorePersonaSave
+            | Op::CorePersonaSaveForAgent
             | Op::CorePersonaDelete
             | Op::CorePersonaPreview
             | Op::CorePersonaPublishPrepare
@@ -2093,7 +2253,10 @@ impl Op {
             | Op::CoreAgentOpenWork
             | Op::CoreWorkScoreReport
             | Op::CoreWorkRow
+            | Op::CoreWorkerControlState
+            | Op::CoreWorkerControl
             | Op::CoreRunnerHeadSetModel
+            | Op::CoreRunnerHeadModelChangeCosts
             | Op::CoreRunnerHeadPendingChanges
             | Op::CoreRunnerHeadFlush
             | Op::CoreAgentSwitchHarness
@@ -2157,6 +2320,7 @@ impl Op {
             | Op::OccipitalChatRead
             | Op::OccipitalChatTakeBack
             | Op::OccipitalSendMessage
+            | Op::OccipitalRetryUnsent
             | Op::OccipitalPromoteSend
             | Op::OccipitalStop
             | Op::OccipitalStopAll
@@ -2224,7 +2388,10 @@ impl Op {
             | Op::CallosumVaultHoldClear
             | Op::CallosumDevicesWatch
             | Op::CallosumDevicesRead
+            | Op::CallosumIdentityRead
+            | Op::CallosumAccountRead
             | Op::CallosumComputersRead
+            | Op::CallosumFleetComputersRead
             | Op::CallosumFleetRecordStatus
             | Op::CallosumFleetRecordStatusWatch => "callosum",
             Op::InsulaUsageGet | Op::InsulaUsageWatch | Op::InsulaUseSavedReset => "insula",
@@ -2245,6 +2412,7 @@ impl Op {
             | Op::ConsentHistoryDelete
             | Op::PermissionsList
             | Op::PermissionsRevoke
+            | Op::PermissionsWentBackSeen
             | Op::FleetSettingPublish
             | Op::PermissionsPrepare
             | Op::FleetRecordPublish
@@ -2254,6 +2422,7 @@ impl Op {
             | Op::PluginAccessGrant
             | Op::PluginAccessRevoke
             | Op::ConnectionsOverview
+            | Op::GithubBot
             | Op::GithubCoverage
             | Op::ConnectionsSignInScopes
             | Op::ConnectionsWatch
@@ -2262,6 +2431,8 @@ impl Op {
             | Op::ConnectionsToolsApprove
             | Op::ConnectionsToolsSet
             | Op::ConnectionsAddMcp
+            | Op::ConnectionsRemoveMcp
+            | Op::ConnectionsAcceptMcpChange
             | Op::SearchSetMonthlyLimit
             | Op::ConnectionPoliciesList
             | Op::ConnectionAuditList
@@ -2286,7 +2457,13 @@ impl Op {
             | Op::ConnectorsList
             | Op::ConnectorsWatch
             | Op::VaultOperator
+            | Op::VaultAccessRequest
             | Op::VaultSyncResolve
+            | Op::VaultManageLogout
+            | Op::VaultManageRemove
+            | Op::VaultManageReactivate
+            | Op::VaultManageSetPlan
+            | Op::VaultManageClearCondition
             | Op::VaultDesktopKeyRegister
             | Op::VaultDesktopKeyRemove
             | Op::VaultApproverKeyStatus
@@ -2317,9 +2494,15 @@ impl Op {
             | Op::GithubInstallations
             | Op::GithubInstallationRepositories => "claustrum",
             Op::McpAdapterList | Op::McpAdapterWatch => mcp_adapter::MODULE_ID,
-            Op::HarnessStatus | Op::HarnessInstall | Op::HarnessRemove => {
-                harness_programs::MODULE_ID
-            }
+            Op::HarnessStatus
+            | Op::HarnessInstall
+            | Op::HarnessRemove
+            | Op::HarnessChooseFolder => harness_programs::MODULE_ID,
+            Op::SpeechModels
+            | Op::SpeechModelDownload
+            | Op::SpeechModelStatus
+            | Op::SpeechModelStop
+            | Op::SpeechModelRemove => speech_models::MODULE_ID,
             Op::FusiformCatalogGet | Op::FusiformPlanPrices => "fusiform",
             // Named for the record only: [`call_routing`] sends it to whichever
             // module provides routing. AI Model Routing's settings page alone
@@ -2333,7 +2516,8 @@ impl Op {
             // Always sent to this id, never to another module that took over
             // routing: that module's settings are not the ones on the page.
             Op::RoutingSettingsPage | Op::RoutingSettingsSimulate => "striatum",
-            Op::ColliculusContextForAgent
+            Op::ColliculusEngines
+            | Op::ColliculusContextForAgent
             | Op::ColliculusUploadBegin
             | Op::ColliculusUploadAppend
             | Op::ColliculusUploadCommit
@@ -2351,6 +2535,7 @@ impl Op {
             | Op::McMemoriesGet
             | Op::McMemoriesFit
             | Op::McObservationsPage
+            | Op::McProjectsList
             | Op::McFactsPage
             | Op::McDreamerStatus
             | Op::McDreamerRuns
@@ -2416,6 +2601,7 @@ impl Op {
             | Op::McMemoriesGet
             | Op::McMemoriesFit
             | Op::McObservationsPage
+            | Op::McProjectsList
             | Op::McFactsPage
             | Op::McDreamerStatus
             | Op::McDreamerRuns
@@ -2454,7 +2640,9 @@ impl Op {
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
             | Op::CoreSessionSetModel
+            | Op::CoreSessionModelChangeCosts
             | Op::CoreSessionPersonas
+            | Op::CoreChatHosts
             | Op::CoreSessionSetPersonas => RouteTarget::ManagementSurface { module_id },
             _ => RouteTarget::ManagementSurface { module_id },
         }
@@ -2470,6 +2658,8 @@ impl Op {
             Op::ShellsOutput => "shells.output",
             Op::ShellsStop => "shells.stop",
             Op::UsageStepsSubscribe => cortexkit_usage_steps::OP_SUBSCRIBE,
+            Op::UsageStepsHosts => "usage.steps.hosts",
+            Op::UsageStepsSummary => "usage.steps.summary",
             Op::UsageStepsRead => cortexkit_usage_steps::OP_READ,
             Op::UsageCacheSteps => "usage.cache.steps",
             Op::UsageSpeedRead => "usage.speed.read",
@@ -2478,6 +2668,7 @@ impl Op {
             Op::UsageRunsDetail => "usage.runs.detail",
             Op::UsageRunsSubscribe => "usage.runs.subscribe",
             Op::SpendQuotaHistory => "spend.quota.history",
+            Op::SpendFirstRecorded => "spend.first_recorded",
             Op::SpendReport => "spend.report",
             Op::SpendMultiplierReport => "spend.multiplier.report",
             Op::SpendLimitsStatus => "spend.limits.status",
@@ -2495,6 +2686,7 @@ impl Op {
             Op::AgentArchiveWatch => "agent.archive_watch",
             Op::AgentArchiveCancel => "agent.archive_cancel",
             Op::AgentArchiveTargets => "agent.archive_targets",
+            Op::AgentArchives => "agent.archives",
             Op::AgentRestore => "agent.restore",
             Op::AgentRestoreStatus => "agent.restore_status",
             Op::AgentRestoreWatch => "agent.restore_watch",
@@ -2546,9 +2738,12 @@ impl Op {
             Op::UserGet => "user.get",
             Op::ProjectGetPack => "project.get_pack",
             Op::ProjectCatalogDefaults => "catalog.defaults",
+            Op::ProjectRemoved => "project.removed",
             Op::ProjectRegister => "register",
             Op::ProjectRegisterMany => "project.register_many",
             Op::ProjectApproveRoot => "approve_root",
+            Op::ProjectRebindRoot => "rebind_root",
+            Op::ProjectRelocateRoot => "project.relocate_root",
             Op::ProjectApproveRootConfirmed => "approve_root_confirmed",
             Op::ProjectApproveWorkspaceRootConfirmed => "approve_workspace_root_confirmed",
             Op::ProjectAddRoot => "add_root",
@@ -2608,6 +2803,7 @@ impl Op {
             Op::CoreAskClarify => "ask.request_clarification",
             Op::CoreAskDismissChecked => "ask.resolve_user_ask_checked",
             Op::CoreAskKeepForLater => "ask.keep_for_later",
+            Op::CoreAskReopen => "ask.reopen",
             Op::CoreAskGet => "ask.get",
             Op::CorePeerThread => "peer.thread",
             Op::CoreNoticeList => "notice.list",
@@ -2617,6 +2813,7 @@ impl Op {
             Op::CoreNoticeMute => "notice.mute",
             Op::CoreNoticeUnmute => "notice.unmute",
             Op::OccipitalSendMessage => "session.enqueue_user_message",
+            Op::OccipitalRetryUnsent => "session.retry_unsent",
             Op::CoreAttachmentBegin => "attachment.begin",
             Op::CoreAttachmentAppend => "attachment.append",
             Op::CoreAttachmentStatus => "attachment.status",
@@ -2648,13 +2845,16 @@ impl Op {
             Op::CoreSessionWatch => "session.watch",
             Op::CoreSessionDelete => "session.delete",
             Op::CoreSessionSetModel => "session.set_model",
+            Op::CoreSessionModelChangeCosts => "session.model_change_costs",
             Op::CoreSessionPersonas => "session.personas",
+            Op::CoreChatHosts => "chat.hosts",
             Op::CoreSessionSetPersonas => "session.set_personas",
             Op::CorePersonaList => "persona.list",
             Op::CorePersonaListWatch => "persona.list_watch",
             Op::CorePersonaRead => "persona.read",
             Op::CorePersonaRequestStatus => "persona.request_status",
             Op::CorePersonaSave => "persona.save",
+            Op::CorePersonaSaveForAgent => "persona.save_for_agent",
             Op::CorePersonaDelete => "persona.delete",
             Op::CorePersonaPreview => "persona.preview",
             Op::CorePersonaPublishPrepare => "persona.publish_prepare",
@@ -2662,8 +2862,11 @@ impl Op {
             Op::CoreAgentSetSupervisor => "agent.set_supervisor",
             Op::CoreAgentOpenWork => "agent.open_work",
             Op::CoreWorkRow => "work.row",
+            Op::CoreWorkerControlState => worker_control::CONTROL_STATE_METHOD,
+            Op::CoreWorkerControl => worker_control::CONTROL_METHOD,
             Op::CoreWorkScoreReport => "work.score_report",
             Op::CoreRunnerHeadSetModel => "runner_head.set_model",
+            Op::CoreRunnerHeadModelChangeCosts => "runner_head.model_change_costs",
             Op::CoreRunnerHeadPendingChanges => "runner_head.pending_changes",
             Op::CoreRunnerHeadFlush => "runner_head.flush",
             Op::CoreAgentSwitchHarness => "agent.switch_harness",
@@ -2717,8 +2920,20 @@ impl Op {
             Op::HarnessStatus => "harness.status",
             Op::HarnessInstall => "harness.install",
             Op::HarnessRemove => "harness.remove",
+            Op::HarnessChooseFolder => "agent_streams.choose_folder",
+            Op::SpeechModels => "models.catalog",
+            Op::SpeechModelDownload => "models.download",
+            Op::SpeechModelStatus => "model.status",
+            Op::SpeechModelStop => "models.download.cancel",
+            Op::SpeechModelRemove => "models.remove",
             Op::VaultOperator => "operator.op",
+            Op::VaultAccessRequest => "operator.request",
             Op::VaultSyncResolve => "sync.resolve",
+            Op::VaultManageLogout => "manage.logout",
+            Op::VaultManageRemove => "manage.remove",
+            Op::VaultManageReactivate => "manage.reactivate",
+            Op::VaultManageSetPlan => "manage.set_plan",
+            Op::VaultManageClearCondition => "manage.clear_condition",
             Op::VaultDesktopKeyRegister => "fleet.desktop_key_register",
             Op::VaultDesktopKeyRemove => "fleet.desktop_key_remove",
             Op::VaultApproverKeyStatus => "approver.key_status",
@@ -2750,6 +2965,7 @@ impl Op {
             Op::GithubInstallationRepositories => "github.installation_repositories",
             Op::PermissionsList => "permissions.list_all",
             Op::PermissionsRevoke => "permissions.revoke",
+            Op::PermissionsWentBackSeen => "permissions.went_back_seen",
             Op::FleetSettingPublish => "fleet.setting_publish",
             Op::PermissionsPrepare => "permissions.prepare",
             Op::FleetRecordPublish => "fleet.record_publish",
@@ -2765,6 +2981,7 @@ impl Op {
             Op::PermissionStatus => "permission.status",
             Op::RemoteBuildsEligibility => "remote_builds.eligibility",
             Op::ConnectionsOverview => "connections.overview",
+            Op::GithubBot => "github.bot",
             Op::GithubCoverage => "github.coverage",
             Op::ConnectionsSignInScopes => "connections.sign_in_scopes",
             Op::ConnectionsWatch => "connections.watch",
@@ -2773,6 +2990,8 @@ impl Op {
             Op::ConnectionsToolsApprove => "connections.tools.approve",
             Op::ConnectionsToolsSet => "connections.tools.set",
             Op::ConnectionsAddMcp => "connections.add_mcp",
+            Op::ConnectionsRemoveMcp => "connections.remove_mcp",
+            Op::ConnectionsAcceptMcpChange => "connections.accept_mcp_change",
             Op::SearchSetMonthlyLimit => "search.set_monthly_limit",
             Op::ConnectionPoliciesList => "policies.list",
             Op::ConnectionAuditList => "audit.list",
@@ -2862,7 +3081,10 @@ impl Op {
             Op::CallosumVaultHoldClear => "callosum.vault_hold_clear",
             Op::CallosumDevicesWatch => "callosum.devices_watch",
             Op::CallosumDevicesRead => "callosum.devices_read",
+            Op::CallosumIdentityRead => "callosum.identity_read",
+            Op::CallosumAccountRead => "callosum.account_read",
             Op::CallosumComputersRead => "callosum.computers_read",
+            Op::CallosumFleetComputersRead => "callosum.fleet_computers_read",
             Op::CallosumFleetRecordStatus => "callosum.fleet_record_status",
             Op::CallosumFleetRecordStatusWatch => "callosum.fleet_record_status_watch",
             Op::InsulaUsageGet => "usage.get",
@@ -2887,6 +3109,7 @@ impl Op {
             Op::McMemoriesGet => "memories.get",
             Op::McMemoriesFit => "memories.fit",
             Op::McObservationsPage => "observations.page",
+            Op::McProjectsList => "projects.list",
             Op::McFactsPage => "facts.page",
             Op::McDreamerStatus => "dreamer.status",
             Op::McDreamerRuns => "dreamer.runs",
@@ -2895,6 +3118,7 @@ impl Op {
             Op::McNotesPage => "notes.page",
             Op::McProjectRemovalReview => "project.removal_review",
             Op::McProjectRemovalStatus => "project.removal_status",
+            Op::ColliculusEngines => "colliculus.engines",
             Op::ColliculusContextForAgent => "context.for_agent",
             Op::ColliculusUploadBegin => "media.upload_begin",
             Op::ColliculusUploadAppend => "media.upload_append",
@@ -3038,6 +3262,51 @@ pub fn waiting_helps(error: &subc_client_rs::CallError) -> bool {
         }
         CallError::StaleRouteHandle(_) | CallError::CapabilityUnprovided { .. } => true,
         _ => false,
+    }
+}
+
+/// Whether the same read may go through later with nothing changed but time:
+/// `module` or its computer couldn't be reached, is starting or busy, or took
+/// too long. Not after an answer about what was asked for, nor where this app
+/// or the other computer is too old or isn't let in.
+pub fn waiting_helps_a_read(module: &str, error: &subc_client_rs::CallError) -> bool {
+    use subc_client_rs::CallError;
+    match error {
+        CallError::Module(refusal) => {
+            transient_refusal(refusal.detail.as_ref())
+                || busy_wait_for_error(module, error).is_some()
+                || matches!(
+                    refusal.code.as_str(),
+                    "module_reloading"
+                        | "module_warming"
+                        | "target_unavailable"
+                        | "route_busy"
+                        | "busy"
+                        | "transient"
+                        | "unavailable"
+                        | "rate_limited"
+                        | "store_busy"
+                        | "store_unavailable"
+                        | "fed_busy"
+                        | "fed_peer_unreachable"
+                        | "fed_target_unavailable"
+                )
+        }
+        CallError::NotSent(source)
+            if source.is::<conn::Withheld>()
+                || source.is::<conn::LocalOnly>()
+                || source.is::<conn::ReadNotShared>()
+                || source.is::<conn::DetailsUnavailable>()
+                || source.is::<conn::TooOld>() =>
+        {
+            false
+        }
+        CallError::DaemonTooOld { .. }
+        | CallError::CapabilityAmbiguous { .. }
+        | CallError::InvalidCapabilityIdentifier { .. } => false,
+        _ => error
+            .route_open_refusal()
+            .is_none_or(|body| !route_refusal::not_let_in(body)),
     }
 }
 
@@ -3244,6 +3513,13 @@ pub fn out_of_reach(module_id: &str, error: &subc_client_rs::CallError) -> Strin
         CallError::NotSent(source)
             if source
                 .downcast_ref::<conn::PairedNotSent>()
+                .is_some_and(|reason| reason.0 == conn::PairedFailure::Restoring) =>
+        {
+            "The other computer is being brought back from a backup.".into()
+        }
+        CallError::NotSent(source)
+            if source
+                .downcast_ref::<conn::PairedNotSent>()
                 .is_some_and(|reason| reason.0 == conn::PairedFailure::TimedOut) =>
         {
             format!("{who} didn\u{2019}t answer in time.")
@@ -3354,8 +3630,16 @@ pub fn read_refusal(
         format!("refused: code={code:?} message={message:?}"),
     );
     let who = crate::module_names::label(module_id);
-    alfonso_chat::refusal::read_refusal(module_id, who, what, code, retries, gone)
-        .unwrap_or_else(|| not_running(who))
+    alfonso_chat::refusal::read_refusal(
+        module_id,
+        who,
+        alfonso_chat::refusal::ReadSubject::Named(what),
+        code,
+        retries,
+        gone,
+        sentences::Language::English,
+    )
+    .unwrap_or_else(|| not_running(who))
 }
 
 fn log_link_detail(who: &str, detail: String) {
@@ -3721,6 +4005,9 @@ pub fn call_options() -> CallOptions {
     }
 }
 
+/// Also used by the last request to reopen the app, after its windows close.
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Options for every call that may ask the person at this computer (Touch ID,
 /// Windows Hello or the password): the service may wait 290 seconds for them.
 /// The client doesn't withdraw the question when a call runs out of time, so
@@ -3728,7 +4015,7 @@ pub fn call_options() -> CallOptions {
 /// still open and may yet be confirmed.
 pub fn confirmation_options() -> CallOptions {
     CallOptions {
-        timeout: Duration::from_secs(300),
+        timeout: CONFIRMATION_TIMEOUT,
         ..call_options()
     }
 }

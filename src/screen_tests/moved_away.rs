@@ -7,7 +7,7 @@ use alfonso_core::wire::computers::{Candidate, Candidates, Device, DeviceEvent, 
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::paired_reads::{Paired, computer, drawn, window};
-use super::{click, keyboard_at, physical_return, rect_of, settle, top_of, window_of};
+use super::{click, keyboard_at, labelled, physical_return, rect_of, settle, top_of, window_of};
 use crate::chat::composer::words_key;
 use crate::chat::moved_away::{button_key, notice_key};
 use crate::source::moved_away::BIRCH;
@@ -93,27 +93,92 @@ fn draft(w: &Paired) -> String {
 }
 
 #[test]
-fn a_notice_as_high_as_the_box_takes_its_place_and_nothing_is_sent() {
+fn an_incoming_chat_keeps_the_draft_but_never_queues_it() {
+    let (mut w, pane) = typing();
+    let agent = w.agent.clone();
+    let name = agent.clone();
+    w.rt.update(move |s, _| {
+        s.data.scene_birch(Some(BIRCH[2]));
+        let mut place = s.data.scene_on_birch(&name);
+        place.moving = Some(alfonso_core::model::Moving {
+            side: "receiver".into(),
+            peer: Some(BIRCH[0].into()),
+            peer_name: None,
+        });
+        s.data.places.by_agent.insert(name, place);
+    });
+    let note = "Moving from Birch. You can send when the move finishes.";
+    w.until("the receiving computer's notice", |rt| drawn(rt, note));
+    assert!(w.rt.state.chat_look(&agent).unwrap().draft_only);
+    assert!(rect_of(&w.rt, &notice_key(pane)).is_none());
+    assert!(rect_of(&w.rt, &words_key(pane, &agent)).is_some());
+    let name = agent.clone();
+    w.rt.update(move |s, tx| {
+        s.chat_draft(FIRST, &name).insert(" Tomorrow?");
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+        assert!(!s.chat_send(&name, false, "send", &format!("chat-{pane}"), false, tx));
+    });
+    settle(&mut w.rt, 2);
+    assert_eq!(draft(&w), format!("{DRAFT} Tomorrow?"));
+    assert!(w.rt.state.data.outbox.for_agent(&agent).next().is_none());
+    let name = agent.clone();
+    w.rt.update(move |s, _| {
+        let place = s.data.places.by_agent.get_mut(&name).unwrap();
+        place.moving = None;
+        place.status = "held_here".into();
+        place.holder_box = None;
+    });
+    w.until("the move has finished", |rt| {
+        !drawn(rt, note)
+            && rt
+                .state
+                .chat_look(&agent)
+                .is_some_and(|look| !look.draft_only)
+    });
+    assert_eq!(draft(&w), format!("{DRAFT} Tomorrow?"));
+    assert!(w.rt.state.data.outbox.for_agent(&agent).next().is_none());
+}
+
+#[test]
+fn a_notice_as_high_as_its_words_takes_the_boxs_place_and_nothing_is_sent() {
     let (mut w, pane) = typing();
     let agent = w.agent.clone();
     let chat = w.rt.state.data.chat_of(&agent);
     assert!(chat.is_some());
     let boxed = rect_of(&w.rt, &crate::chat::pane::prompt_key(pane)).expect("the box");
-    // A notice drawn before any box is as high as a box of one line.
-    assert!(
-        (boxed[3] - crate::chat::moved_away::BOX_LEAST).abs() < 0.6,
-        "{boxed:?}"
-    );
     moves(&mut w);
     w.until("the notice", |rt| rect_of(rt, &notice_key(pane)).is_some());
     settle(&mut w.rt, 2);
     assert!(drawn(&w.rt, &title(&w)));
     assert!(drawn(
         &w.rt,
-        "Connect Alfonso to Birch to go on with this chat here."
+        "Connect Alfonso to Birch to go on with this chat."
     ));
-    // At the box's very place, so nothing over it moves.
-    assert_eq!(rect_of(&w.rt, &notice_key(pane)), Some(boxed));
+    // It stands where the box ended, and is as high as its two lines with
+    // the same room over and under them.
+    let notice = rect_of(&w.rt, &notice_key(pane)).unwrap();
+    assert_eq!([notice[0], notice[2]], [boxed[0], boxed[2]]);
+    assert!((notice[1] + notice[3] - (boxed[1] + boxed[3])).abs() < 0.6);
+    let line = |words: &str| {
+        let elements = w.rt.elements();
+        let found = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(words));
+        found.unwrap_or_else(|| panic!("{words:?} is drawn")).rect
+    };
+    let first = line(&title(&w));
+    let last = line("Connect Alfonso to Birch to go on with this chat.");
+    // The border takes a point of its own at each edge.
+    let room = crate::chat::moved_away::INSET + 1.;
+    assert!(
+        (first[1] - notice[1] - room).abs() < 0.6,
+        "{first:?} {notice:?}"
+    );
+    let under = notice[1] + notice[3] - (last[1] + last[3]);
+    assert!((under - room).abs() < 0.6, "{last:?} {notice:?}");
+    // Its button says where it leads.
+    let button = labelled(&w.rt, "Connect to Birch…");
+    assert_eq!(button, rect_of(&w.rt, &button_key(pane)));
     assert!(rect_of(&w.rt, "send").is_none(), "no box is left");
     assert!(rect_of(&w.rt, "attach").is_none());
 
@@ -249,7 +314,7 @@ fn a_computer_without_a_name_reads_as_a_sentence_until_its_name_comes() {
     assert!(drawn(&w.rt, " lives on another computer now."));
     assert!(drawn(
         &w.rt,
-        "Connect Alfonso to that computer to go on with this chat here."
+        "Connect Alfonso to that computer to go on with this chat."
     ));
     w.rt.update(|s, _| s.data.scene_birch(Some(BIRCH[2])));
     settle(&mut w.rt, 2);
@@ -257,16 +322,35 @@ fn a_computer_without_a_name_reads_as_a_sentence_until_its_name_comes() {
     assert!(!drawn(&w.rt, "another computer"));
 }
 
-/// What people get until the notice is on.
 #[test]
-fn nothing_of_it_shows_while_it_is_switched_off() {
-    alfonso_core::panes::moved_away::off_in_this_test();
+fn a_pairing_is_no_proof_that_the_fonso_still_belongs_to_that_computer() {
     let (mut w, pane) = typing();
-    moves(&mut w);
-    w.idle();
+    let agent = w.agent.clone();
+    let there = computer(&[&agent]);
+    let link = there.link();
+    w.rt.update(move |s, _| {
+        s.data.scene_birch(Some(BIRCH[2]));
+        s.data
+            .links
+            .stand_in(&[(BIRCH[1], BIRCH[0])], [(BIRCH[1].into(), Some(link))]);
+        s.data.scene_on_birch(&agent);
+        s.data.places.by_agent.get_mut(&agent).unwrap().holder_box = None;
+    });
+    w.until("the unconfirmed location", |rt| {
+        drawn(rt, "until CortexKit confirms which computer")
+    });
+    assert!(drawn(&w.rt, "lives on another computer now."));
+    assert!(rect_of(&w.rt, &button_key(pane)).is_none());
+    assert!(rect_of(&w.rt, "send").is_none());
+    assert_eq!(draft(&w), DRAFT);
+    assert!(!w.here.asked().iter().any(|asked| asked.write));
+    let agent = w.agent.clone();
+    w.rt.update(move |s, _| {
+        s.data.scene_on_birch(&agent);
+    });
+    w.until("the confirmed pairing", |rt| rect_of(rt, "send").is_some());
     assert!(rect_of(&w.rt, &notice_key(pane)).is_none());
-    assert!(rect_of(&w.rt, "send").is_some());
-    assert!(!drawn(&w.rt, "On Birch"));
+    assert_eq!(draft(&w), DRAFT);
 }
 
 /// The rail's line of a Fonso, on Fleet too, whose cards name no computer:
@@ -298,6 +382,144 @@ fn the_rail_names_a_moved_fonsos_computer_and_follows_a_rename() {
     assert_eq!(lines(&w.rt, "Another computer"), 0);
 }
 
+/// Nobody here knows what the Fonso does there, so nothing says that it works
+/// or for how long, and no message of the person's claims to wait for its turn.
+/// The one that waits for Birch says so and offers nothing that would send it.
+#[test]
+fn a_moved_fonsos_page_says_nothing_of_what_it_does_now() {
+    let show = |name: &str| {
+        let scenes = crate::scene_table::picture_scenes();
+        let show = scenes.iter().find(|(held, _)| *held == name).unwrap().1;
+        let mut rt = window_of((1280., 900.));
+        rt.update(|s, _| show(s));
+        settle(&mut rt, 4);
+        rt
+    };
+    // The same page while the Fonso is here.
+    let here = show("focus");
+    assert!(top_of(&here, "Working").is_some(), "its chat works");
+    for (name, waits) in [
+        (
+            "focus-moved-away",
+            "Waits until Alfonso is connected to Birch",
+        ),
+        ("focus-moved-away-off", "Waits until Birch is connected"),
+        (
+            "focus-moved-away-unconfirmed",
+            "Waiting for the chat’s location",
+        ),
+    ] {
+        let rt = show(name);
+        assert!(top_of(&rt, waits).is_some(), "{name}: {waits}");
+        assert!(
+            rect_of(&rt, "now").is_none(),
+            "{name}: no line that it works"
+        );
+        for element in rt.elements().into_iter().filter(|e| !e.exiting) {
+            for words in [element.text, element.label].into_iter().flatten() {
+                let claims = [
+                    "Working",
+                    "Queued: sends",
+                    "Send now",
+                    "Try now",
+                    "2 m 14 s",
+                ];
+                let claim = claims.iter().find(|claim| words.contains(**claim));
+                assert!(claim.is_none(), "{name}: {words:?}");
+            }
+        }
+    }
+}
+
+/// Beside the button where both fit, and over it where they don't: the words
+/// never break into a narrow column.
+#[test]
+fn the_notices_button_goes_under_its_words_where_they_dont_fit_side_by_side() {
+    let show = crate::scene_table::picture_scenes()
+        .iter()
+        .find(|(name, _)| *name == "focus-moved-away")
+        .unwrap()
+        .1;
+    for (size, beside) in [((1280., 900.), true), ((1000., 760.), false)] {
+        let mut rt = window_of(size);
+        rt.update(|s, _| show(s));
+        settle(&mut rt, 4);
+        let pane = chat_pane(&rt);
+        let notice = rect_of(&rt, &notice_key(pane)).unwrap();
+        let button = rect_of(&rt, &button_key(pane)).unwrap();
+        let elements = rt.elements();
+        let line = elements
+            .iter()
+            .find(|e| {
+                let words = e.text.as_deref().unwrap_or_default();
+                !e.exiting && words.starts_with("Connect Alfonso to Birch")
+            })
+            .unwrap()
+            .rect;
+        assert_eq!(line[0] + line[2] <= button[0], beside, "{size:?}");
+        if beside {
+            assert!(line[3] < 24., "one line: {line:?}");
+            let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.;
+            assert!((middle(button) - middle(notice)).abs() < 1.);
+        } else {
+            assert!(button[1] >= line[1] + line[3] + 7., "{line:?} {button:?}");
+            assert_eq!(button[0], line[0]);
+            assert!(line[3] < 40., "two lines at most: {line:?}");
+        }
+    }
+}
+
+/// A turn that ran, and two messages that stood in line behind it, one of them
+/// sent from another device, when the Fonso moved: the chat stays as it was
+/// last read, and says of all of it no more than that.
+#[test]
+fn a_turn_and_a_queued_message_of_a_moved_fonso_are_only_what_was_last_read() {
+    use alfonso_core::wire::outbox::{SendState, new_sent};
+
+    // Messages that stand alike share one line in sight, and each is spoken
+    // with it.
+    let spoken = |rt: &Runtime<App>, says: &str| {
+        let tree = rt.accessibility_tree();
+        let labels = tree.nodes.iter().filter_map(|(_, node)| node.label());
+        labels.filter(|label| label.contains(says)).count()
+    };
+    let (mut w, pane) = typing();
+    let agent = w.agent.clone();
+    let id = agent.clone();
+    w.rt.update(move |s, _| {
+        s.chats.remove(&id);
+        let key = crate::chat::scenes::running_turn(s, &id);
+        let now = s.model.now;
+        let words = "And the oats?".to_owned();
+        let mut sent = new_sent(&id, &key, words, Vec::new(), now, false, None);
+        sent.state = SendState::Taken;
+        s.data.outbox.sent.push(sent);
+        let from_the_phone = crate::chat::scenes::queued(include_bytes!(
+            "../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
+        ));
+        s.data
+            .hold_chat_page(&key, &crate::chat::scenes::running_page());
+        s.data.chat_waits(&key, &[from_the_phone]);
+    });
+    w.until("its turn", |rt| {
+        rect_of(rt, "now").is_some() && spoken(rt, "Queued: sends when") == 2
+    });
+    moves(&mut w);
+    w.until("the notice", |rt| rect_of(rt, &notice_key(pane)).is_some());
+    w.until("the last known words of both", |rt| {
+        spoken(rt, "Queued when Alfonso last read this chat") == 2
+    });
+    settle(&mut w.rt, 2);
+    assert!(rect_of(&w.rt, "now").is_none());
+    for claim in ["Queued: sends when", "Send now"] {
+        let elements = w.rt.elements();
+        let found = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(claim)));
+        assert!(found.is_none(), "{claim}: {:?}", found.map(|e| &e.path));
+    }
+}
+
 /// Panes with nothing of the session say where the Fonso is, and none that it
 /// has no session, or that it reads for good.
 #[test]
@@ -319,7 +541,8 @@ fn the_panes_about_its_session_say_where_it_is() {
             use Component as C;
             matches!(
                 component,
-                C::Board
+                C::Alfonso
+                    | C::Board
                     | C::Asks
                     | C::Work
                     | C::Timeline
@@ -330,7 +553,7 @@ fn the_panes_about_its_session_say_where_it_is() {
             )
         })
         .collect();
-    assert!(about.len() >= 6, "{about:?}");
+    assert!(about.len() >= 7, "{about:?}");
     let said = rt.elements().into_iter();
     let said = said
         .filter(|e| !e.exiting && e.text.as_deref() == Some("On Birch"))

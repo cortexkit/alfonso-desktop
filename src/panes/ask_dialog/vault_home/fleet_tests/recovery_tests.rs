@@ -57,7 +57,7 @@ const HIDING: [&str; 18] = [
 
 /// What the app's own list declares while it answers fleet cards, written
 /// out.
-const DECLARING: [&str; 20] = [
+const DECLARING: [&str; 23] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -78,6 +78,9 @@ const DECLARING: [&str; 20] = [
     "secret-rule-port",
     "secret-use-envelope",
     "grant-card-alternatives",
+    "secret-hour",
+    "grant-hour",
+    "secret-sign-in",
 ];
 
 fn page(records: &[&Value], next: Option<&str>) -> Value {

@@ -37,7 +37,6 @@ fn reads_allow(action: Action, reads: &Reads<'_>) -> bool {
             reads.target.is_some_and(|target| target.can_take) && reads.no_source_move
         }
         Action::Stop => reads.stoppable,
-        Action::TryAgain => reads.abort_stuck,
         Action::ConfirmArchive | Action::ArchiveInstead => {
             reads.protection == Some(TargetProtection::AccountKeys)
                 && reads
@@ -105,9 +104,8 @@ pub struct Reads<'a> {
     /// The chosen target from the successful targets read.
     pub target: Option<&'a Target>,
     pub no_source_move: bool,
-    /// Existing stop/retry predicates evaluated on the matched source record.
+    /// The existing predicate of Stop, evaluated on the matched source record.
     pub stoppable: bool,
-    pub abort_stuck: bool,
     pub protection: Option<TargetProtection>,
     /// A successful open-work preview; a refusal is never an empty result.
     pub work: Option<&'a OpenWork>,

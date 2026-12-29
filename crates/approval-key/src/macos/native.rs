@@ -187,7 +187,7 @@ impl Keychain for Security {
         group: &str,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
     ) -> Result<Signatures, KeyError> {
         autoreleasepool(|_| {
@@ -217,15 +217,15 @@ impl Keychain for Security {
                 Ok::<_, KeyError>(cf_result(signature, error, true)?.to_vec())
             };
             let signature = sign(bytes)?;
-            let second = also.and_then(|text| {
+            if !also.is_empty() {
                 // The person has just passed this context's check, which covers the
-                // key's next use through it. Should the system want to ask again all
+                // key's next uses through it. Should the system want to ask again all
                 // the same, it may not: the text stays unsigned.
                 // SAFETY: A plain property of the live context.
                 unsafe { context.setInteractionNotAllowed(true) };
-                sign(text).ok()
-            });
-            Ok((signature, second))
+            }
+            let others = also.iter().map(|text| sign(text).ok()).collect();
+            Ok((signature, others))
         })
     }
 }

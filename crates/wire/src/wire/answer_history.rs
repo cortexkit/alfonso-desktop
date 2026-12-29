@@ -127,6 +127,17 @@ pub struct Entry {
     pub shortened: bool,
 }
 
+impl Entry {
+    /// Whether the person gave or took this away on a page by themselves, where
+    /// nobody had asked them. A kind this app doesn't know counts as an answer.
+    pub fn is_choice(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "permission_given" | "permission_removed" | "denial_given" | "denial_removed"
+        )
+    }
+}
+
 /// Who asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Subject {
@@ -160,10 +171,16 @@ pub struct Fact {
 pub struct AnsweredBy {
     /// None for somebody this app doesn't know.
     pub by: Option<By>,
+    /// A command did it, and who ran that command was never checked. It may
+    /// have been the person, a program or a Fonso, so nobody is named.
+    pub command: bool,
     /// The Fonso that answered.
     pub agent: Option<String>,
     /// Answered in the app on the computer that keeps this history.
     pub at_computer: bool,
+    /// A reported press can name the kind of device without identifying
+    /// an app or device. It is relative to the computer keeping the entry.
+    pub place: Option<Place>,
     /// The fingerprint of the paired device that answered.
     pub device: Option<String>,
     /// Its name now, or the last one known.
@@ -173,6 +190,27 @@ pub struct AnsweredBy {
     pub device_removed: bool,
     /// The person passed "Verify it's you".
     pub verified: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    ThisComputer,
+    PairedComputer,
+    Phone,
+}
+
+fn reported_place(by: &Value) -> Option<Place> {
+    // Never use a less specific hint to reinterpret a device or a surface
+    // that a newer version understands and this one does not.
+    if by.get("surface").is_some() || by.get("device").is_some() {
+        return None;
+    }
+    match by.get("place")?.as_str()? {
+        "this_computer" => Some(Place::ThisComputer),
+        "paired_computer" => Some(Place::PairedComputer),
+        "phone" => Some(Place::Phone),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,8 +290,10 @@ fn entry(value: &Value) -> Result<Entry, &'static str> {
         picked: texts(value, "picked"),
         answered_by: AnsweredBy {
             by: text(by, "kind").as_deref().and_then(By::read),
+            command: text(by, "kind").as_deref() == Some("command"),
             agent: text(by, "agentId"),
             at_computer: text(by, "surface").as_deref() == Some("operator_app"),
+            place: reported_place(by),
             device: text(by, "device"),
             device_name: text(by, "deviceName"),
             device_kind: match text(by, "deviceKind").as_deref() {

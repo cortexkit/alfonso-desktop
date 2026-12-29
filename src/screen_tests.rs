@@ -12,6 +12,11 @@ use crate::chat::levels::Level;
 use crate::chat::sample;
 use crate::holder::pane_key;
 use crate::state::{self, App, Options, now_ms};
+pub(crate) use crate::test_support::new_ids::{self, is_new_id};
+pub(crate) use crate::test_support::{
+    buttons, click, keyboard_at, labelled, offers, rect_of, settle, top_of, window,
+    window_at_scale, window_of, window_starting,
+};
 
 /// A helper can take a whole runtime by value and return it through several
 /// more helpers. The Calendar test exhausted the Windows test stack this
@@ -23,192 +28,120 @@ fn a_window_keeps_bulk_state_off_the_stack() {
 }
 
 mod accent;
-#[cfg(tests_in = "screens")]
-mod app_icon;
-#[cfg(tests_in = "screens_chat")]
-mod arrival_cards;
+tests_in! { screens_chat: mod after_click; }
+tests_in! { screens: mod app_icon; }
+tests_in! { screens_chat: mod arrival_cards; }
 pub(crate) mod arrivals;
-#[cfg(tests_in = "screens")]
-mod brain_windows;
+tests_in! { screens: mod brain_windows; }
 mod busy_fleet;
-pub(crate) mod buttons;
-#[cfg(tests_in = "screens_chat")]
-mod call_dialog_chat;
-#[cfg(tests_in = "screens_chat")]
-mod chat_call_words;
-#[cfg(tests_in = "screens_chat")]
-mod chat_detail;
+tests_in! { screens_chat: mod call_dialog_chat; }
+tests_in! { screens_chat: mod chat_call_words; }
+tests_in! { screens_chat: mod chat_detail; }
 mod chat_files;
-#[cfg(tests_in = "screens_chat")]
-mod chat_fill;
-#[cfg(tests_in = "screens_chat")]
-mod chat_hand_off;
+tests_in! { screens_chat: mod chat_fill; }
+tests_in! { screens_chat: mod chat_hand_off; }
 mod chat_keys;
-#[cfg(tests_in = "screens_chat")]
-mod chat_left;
+tests_in! { screens_chat: mod chat_left; }
 mod chat_marks;
-#[cfg(tests_in = "screens_chat")]
-mod chat_narrow_rows;
-#[cfg(tests_in = "screens_chat")]
-mod chat_not_readable;
-#[cfg(tests_in = "screens_chat")]
-mod chat_notices;
+tests_in! { screens_chat: mod chat_narrow_rows; }
+tests_in! { screens_chat: mod chat_not_readable; }
+tests_in! { screens_chat: mod chat_notices; }
+tests_in! { screens_chat: mod chat_places; }
 mod chat_quotes;
-#[cfg(tests_in = "screens_chat")]
-mod chat_replay;
-#[cfg(tests_in = "screens_chat")]
-mod chat_result_cut;
-#[cfg(tests_in = "screens_chat")]
-mod chat_result_cut_hosts;
-#[cfg(tests_in = "screens_chat")]
-mod chat_retention;
+tests_in! { screens_chat: mod chat_replay; }
+tests_in! { screens_chat: mod chat_result_cut; }
+tests_in! { screens_chat: mod chat_result_cut_hosts; }
+tests_in! { screens_chat: mod chat_retention; }
 pub(crate) mod chat_retry;
-#[cfg(tests_in = "screens_chat")]
-mod chat_ring;
-#[cfg(tests_in = "screens_chat")]
-mod chat_running;
-#[cfg(tests_in = "screens_chat")]
-mod chat_say;
-#[cfg(tests_in = "screens_chat")]
-mod chat_say_video;
+tests_in! { screens_chat: mod chat_ring; }
+tests_in! { screens_chat: mod chat_running; }
+tests_in! { screens_chat: mod chat_say; }
+tests_in! { screens_chat: mod chat_say_video; }
 mod chat_shortcuts;
-#[cfg(tests_in = "screens_chat")]
-mod chat_speed;
-#[cfg(tests_in = "screens_chat")]
-mod chat_start;
-#[cfg(tests_in = "screens_chat")]
-mod chat_steps;
-#[cfg(tests_in = "screens_chat")]
-mod chat_still;
-#[cfg(tests_in = "screens_chat")]
-mod chat_tabs;
-#[cfg(tests_in = "screens_chat")]
-mod chat_unlocking;
-#[cfg(tests_in = "screens_chat")]
-mod chat_video;
-#[cfg(tests_in = "screens_windows")]
-mod clock;
-#[cfg(tests_in = "screens")]
-mod computer_names;
-#[cfg(tests_in = "screens")]
-mod detail_pages;
+tests_in! { screens_chat: mod chat_speed; }
+tests_in! { screens_chat: mod chat_start; }
+tests_in! { screens_chat: mod chat_steps; }
+tests_in! { screens_chat: mod chat_still; }
+tests_in! { screens_chat: mod chat_tabs; }
+tests_in! { screens_chat: mod chat_unlocking; }
+tests_in! { screens_chat: mod chat_video; }
+tests_in! { screens_windows: mod clock; }
+tests_in! { screens: mod computer_names; }
+tests_in! { screens: mod detail_pages; }
 mod dialog_widths;
-#[cfg(tests_in = "screens")]
-mod doctor_offers;
-#[cfg(tests_in = "screens_windows")]
-mod drafts;
-#[cfg(tests_in = "screens")]
-mod drawn_contrast;
-#[cfg(tests_in = "screens_chat")]
-mod fallback_round;
+tests_in! { screens: mod doctor_offers; }
+tests_in! { screens_windows: mod drafts; }
+tests_in! { screens: mod drawn_contrast; }
+tests_in! { screens_chat: mod fallback_round; }
 mod field_rings;
-#[cfg(tests_in = "screens")]
-mod fleet_lists;
-#[cfg(tests_in = "screens")]
-mod flows_elsewhere;
-#[cfg(tests_in = "screens")]
-mod focus_rings;
-#[cfg(tests_in = "screens")]
-mod gap_drag;
+tests_in! { screens: mod fleet_lists; }
+tests_in! { screens: mod flows_elsewhere; }
+tests_in! { screens: mod focus_rings; }
+tests_in! { screens: mod gap_drag; }
 pub(crate) mod gpu;
-#[cfg(tests_in = "screens_windows")]
-mod history;
+tests_in! { screens_chat: mod held_waits; }
+tests_in! { screens_windows: mod history; }
 mod input_keys;
-#[cfg(tests_in = "screens")]
-mod input_settings;
+tests_in! { screens: mod input_settings; }
 pub(crate) mod kept_rows;
-#[cfg(tests_in = "screens")]
-mod key_caps;
+tests_in! { screens: mod key_caps; }
+tests_in! { screens_chat: mod last_turn_failure; }
 pub(crate) mod layout_mode;
-#[cfg(tests_in = "screens_windows")]
-mod long_lists;
+tests_in! { screens: mod lines_up; }
+tests_in! { screens_windows: mod long_lists; }
 pub(crate) mod menus;
-#[cfg(tests_in = "screens_chat")]
-mod model_fallback;
-#[cfg(tests_in = "screens_chat")]
-mod model_labels;
+tests_in! { screens_chat: mod model_fallback; }
+tests_in! { screens_chat: mod model_gone; }
+tests_in! { screens_chat: mod model_labels; }
 mod model_marks;
-#[cfg(tests_in = "screens_windows")]
-mod mounted_budget;
-#[cfg(tests_in = "screens_chat")]
-mod moved_away;
-#[cfg(tests_in = "screens_chat")]
-mod newest_button;
-#[cfg(tests_in = "screens")]
-mod notes;
+tests_in! { screens_windows: mod mounted_budget; }
+tests_in! { screens_chat: mod moved_away; }
+tests_in! { screens_chat: mod newest_button; }
+tests_in! { screens: mod notes; }
 pub(crate) mod nothing_touches;
-#[cfg(tests_in = "screens_windows")]
-mod open_close;
-#[cfg(tests_in = "screens")]
-mod package_review;
-#[cfg(tests_in = "screens_windows")]
-mod pages;
+tests_in! { screens: mod page_faults; }
+tests_in! { screens_windows: mod open_close; }
+tests_in! { screens: mod package_review; }
+tests_in! { screens_windows: mod pages; }
 mod paired_reads;
+tests_in! { screens_windows: pub(crate) use paired_reads::live_sample_fleet; }
 pub(crate) mod pane_cells;
-#[cfg(tests_in = "screens_windows")]
-mod pane_rings;
-#[cfg(tests_in = "screens_chat")]
-mod peer_reply;
-#[cfg(tests_in = "screens")]
-mod permission_results;
-#[cfg(tests_in = "screens")]
-mod place_writes;
-#[cfg(tests_in = "screens")]
-mod pointer_cursor;
-#[cfg(tests_in = "screens")]
-mod press_after_change;
-#[cfg(tests_in = "screens")]
-mod project_folder_scenes;
-#[cfg(tests_in = "screens_windows")]
-mod rail_dnd;
-#[cfg(tests_in = "screens_windows")]
-mod rail_filters;
-#[cfg(tests_in = "screens_windows")]
-mod rail_panels;
-#[cfg(tests_in = "screens_windows")]
-mod rail_reports;
-#[cfg(tests_in = "screens")]
-mod refresh_still;
-#[cfg(tests_in = "screens")]
-mod remote_builds;
-#[cfg(tests_in = "screens")]
-mod return_press;
+tests_in! { screens_windows: mod pane_rings; }
+tests_in! { screens_chat: mod peer_reply; }
+tests_in! { screens: mod permission_results; }
+tests_in! { screens: mod place_writes; }
+tests_in! { screens: mod pointer_cursor; }
+tests_in! { screens: mod press_after_change; }
+tests_in! { screens: mod project_folder_scenes; }
+tests_in! { screens_windows: mod rail_dnd; }
+tests_in! { screens_windows: mod rail_filters; }
+tests_in! { screens_windows: mod rail_panels; }
+tests_in! { screens_windows: mod rail_reports; }
+tests_in! { screens_windows: mod rail_sight; }
+tests_in! { screens: mod refresh_still; }
+tests_in! { screens: mod remote_builds; }
+tests_in! { screens: mod return_press; }
 mod runs_frames;
-#[cfg(tests_in = "screens_windows")]
-mod runs_journey;
-#[cfg(tests_in = "screens")]
-mod saved_choices;
-#[cfg(tests_in = "screens_chat")]
-mod server_fallback;
-#[cfg(tests_in = "screens_windows")]
-mod sessions_rail;
-#[cfg(tests_in = "screens")]
-mod spoken_names;
-#[cfg(tests_in = "screens")]
-mod stands_still;
-#[cfg(tests_in = "screens")]
-mod status;
-#[cfg(tests_in = "screens_chat")]
-mod step_far_away;
-#[cfg(tests_in = "screens_chat")]
-mod step_log_scrolled;
-#[cfg(tests_in = "screens_chat")]
-mod tool_live;
-#[cfg(tests_in = "screens_windows")]
-mod two_windows;
-#[cfg(tests_in = "screens")]
-mod voice;
-#[cfg(tests_in = "screens_windows")]
-mod window_boxes;
+tests_in! { screens_windows: mod runs_journey; }
+tests_in! { screens: mod saved_choices; }
+tests_in! { screens_windows: mod scroll_fades; }
+tests_in! { screens_chat: mod server_fallback; }
+tests_in! { screens_windows: mod sessions_rail; }
+tests_in! { screens: mod spoken_names; }
+tests_in! { screens: mod stands_still; }
+tests_in! { screens: mod status; }
+tests_in! { screens_chat: mod step_far_away; }
+tests_in! { screens_chat: mod step_log_scrolled; }
+tests_in! { screens: mod survey; }
+tests_in! { screens_chat: mod tool_live; }
+tests_in! { screens_windows: mod two_windows; }
+tests_in! { screens: mod voice; }
+tests_in! { screens_windows: mod window_boxes; }
 pub(crate) mod window_draws;
-#[cfg(tests_in = "screens_windows")]
-mod window_file;
-#[cfg(tests_in = "screens_windows")]
-mod window_gates;
-#[cfg(tests_in = "screens_windows")]
-mod window_reads;
-#[cfg(tests_in = "screens")]
-mod work_dialog;
+tests_in! { screens_windows: mod window_file; }
+tests_in! { screens_windows: mod window_gates; }
+tests_in! { screens_windows: mod window_reads; }
+tests_in! { screens: mod work_dialog; }
 
 /// Each test window holds this guard, including windows with custom setup.
 /// Rune keeps warnings on the rendering thread, not on the runtime itself.
@@ -305,43 +238,6 @@ pub(crate) fn approval_time() -> i64 {
     now_ms()
 }
 
-/// A window on the design sample, as wide as a chat pane alone needs.
-pub(crate) fn window() -> Runtime<App> {
-    window_of((838., 900.))
-}
-
-/// A window on the design sample, `size` points wide and high.
-pub(crate) fn window_of(size: (f32, f32)) -> Runtime<App> {
-    window_at_scale(size, 1.)
-}
-
-/// A window like [`window_of`] whose state `before` changes ahead of its
-/// first frame, as the app's own start does before Rune draws anything.
-pub(crate) fn window_starting(size: (f32, f32), before: impl FnOnce(&mut App)) -> Runtime<App> {
-    let _ = state::OPTIONS.set(Options {
-        sample: true,
-        ..Options::default()
-    });
-    let mut rt = crate::app().headless_runtime(size, Env::new(false, 1.));
-    rt.set_wheel_glide(false);
-    rt.update(|s, _| before(s));
-    rt.frame(0.);
-    rt
-}
-
-pub(crate) fn window_at_scale(size: (f32, f32), scale: f32) -> Runtime<App> {
-    // Every test here asks for the sample, and the first to run sets it for
-    // them all.
-    let _ = state::OPTIONS.set(Options {
-        sample: true,
-        ..Options::default()
-    });
-    let mut rt = crate::app().headless_runtime(size, Env::new(false, scale));
-    rt.set_wheel_glide(false);
-    rt.frame(0.);
-    rt
-}
-
 /// Reads the approval card open in the window to its end, and the text it
 /// shows in a box of its own, as a person does before they allow it.
 pub(crate) fn read_card(rt: &mut Runtime<App>) {
@@ -379,14 +275,6 @@ pub(crate) fn read_form(rt: &mut Runtime<App>) {
     panic!("the last question never came into sight");
 }
 
-/// Where the element with `key` is drawn: x, y, width and height.
-pub(crate) fn rect_of(rt: &Runtime<App>, key: &str) -> Option<[f32; 4]> {
-    rt.elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
-        .map(|element| element.rect)
-}
-
 /// Checks that the text field `key`, taller than its one line of text,
 /// draws that line, and the placeholder with it, in the middle of its box.
 /// Rune puts the line at the top of a taller box unless the field asks for
@@ -416,22 +304,22 @@ pub(crate) fn recessed(rt: &Runtime<App>, id: u64) -> bool {
     sheet.fill == rt.state.palette.recessed
 }
 
-/// How far down the window the words `words` are drawn, if they are.
-pub(crate) fn top_of(rt: &Runtime<App>, words: &str) -> Option<f32> {
-    rt.elements()
-        .into_iter()
-        .find(|element| element.text.as_deref() == Some(words) && !element.exiting)
-        .map(|element| element.rect[1].round())
+/// Baseline of the first line of plain text, in window points. Shape the
+/// actual text because a font's ascent and descent can differ by weight.
+pub(crate) fn baseline(element: &rune::ElementInfo) -> f32 {
+    let style = element.text_style.as_ref().expect("text style");
+    let style = rune::TextStyle::new(style.size, style.weight).lh(style.line_height);
+    let text = element.text.as_deref().expect("plain text");
+    let lines = rune::text::measure_lines(text, style, None);
+    element.rect[1] + element.inset[1] + lines.first().expect("a line of text").1
 }
 
-/// Where the control a screen reader calls `label` is drawn.
-pub(crate) fn labelled(rt: &Runtime<App>, label: &str) -> Option<[f32; 4]> {
-    rt.elements()
-        .into_iter()
-        .find(|element| {
-            element.label.as_deref() == Some(label) && element.focusable && !element.exiting
-        })
-        .map(|element| element.rect)
+/// The name of the scroll area of the Fonso's chat in pane `pane` of the first
+/// window.
+pub(crate) fn chat_area(s: &App, pane: u64) -> String {
+    let root = &s.view_of(crate::state::FIRST).root;
+    let (_, agent) = root.pane_subject(pane).expect("a pane that shows a Fonso");
+    crate::chat::subject::Subject::Alfonso(agent.to_owned()).viewport(pane)
 }
 
 /// Whether something is called `label`, also what can't be pressed now.
@@ -439,15 +327,6 @@ pub(crate) fn is_named(rt: &Runtime<App>, label: &str) -> bool {
     let named =
         |element: &rune::ElementInfo| element.label.as_deref() == Some(label) && !element.exiting;
     rt.elements().iter().any(named)
-}
-
-/// Whether `element` is the control that shows `words`. In a list its spoken
-/// name goes on with the thing it acts on: "Remove work laptop", "Try again:
-/// work laptop".
-pub(crate) fn offers(element: &rune::ElementInfo, words: &str) -> bool {
-    let label = element.label.as_deref().unwrap_or_default();
-    let after = label.strip_prefix(words.trim_end_matches('…'));
-    !element.exiting && (label == words || after.is_some_and(|after| after.starts_with([' ', ':'])))
 }
 
 /// The place among `elements` of the control that shows `words`: one with just
@@ -465,15 +344,6 @@ pub(crate) fn offered(rt: &Runtime<App>, words: &str) -> Option<[f32; 4]> {
     let mut elements = rt.elements();
     elements.retain(|element| element.focusable);
     offering(&elements, words).map(|at| elements[at].rect)
-}
-
-/// A click in the middle of `rect`, and the frame after it.
-pub(crate) fn click(rt: &mut Runtime<App>, rect: [f32; 4]) {
-    let (x, y) = (rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.);
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(0.);
 }
 
 /// A click in the middle of `rect` as a person makes it: the button stays
@@ -543,7 +413,7 @@ pub(crate) fn physical_return(rt: &mut Runtime<App>) {
     physical_return_with(rt, Mods::default());
 }
 
-fn physical_return_with(rt: &mut Runtime<App>, mods: Mods) {
+pub(crate) fn physical_return_with(rt: &mut Runtime<App>, mods: Mods) {
     for pressed in [true, false] {
         queue_physical_key(
             rt,
@@ -580,12 +450,12 @@ fn queue_physical_key(rt: &mut Runtime<App>, event: KeyEvent, pressed: bool, rep
     );
 }
 
-/// Draws `frames` frames a sixtieth of a second apart, so whatever is
-/// moving comes to rest.
-pub(crate) fn settle(rt: &mut Runtime<App>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(1. / 60.);
-    }
+/// The person clicks the notification of ask or card `id`, which opens in
+/// the first window at its next frame.
+pub(crate) fn click_notification(rt: &mut Runtime<App>, id: &str) {
+    let opens = alfonso_core::notify::Opens::Ask(id.to_owned());
+    rt.update(move |s, _| s.windows.first_mut().notice_clicks.push(opens.into()));
+    settle(rt, 3);
 }
 
 /// Stop the sample chat’s spinners before checking an app timer. Rune
@@ -595,6 +465,109 @@ pub(crate) fn quiet_motion(rt: &mut Runtime<App>) {
     rt.set_system_reduced_motion(true);
     rt.frame(0.);
     assert!(rt.reduced_motion());
+}
+
+/// Lets `seconds` go by on the window's clock with every loader on it held
+/// still, for a test that waits for a timer of the app and not for motion.
+///
+/// The working mark in a chat turns thirty times a second. An open window
+/// draws only the mark again for that, but a window with no screen takes a
+/// whole frame each time, so a minute beside a running chat took 1,800 of
+/// them. Nothing else is left out: Rune stops at each timer the app or a
+/// hint has set, and polls there, as in one long frame.
+pub(crate) fn let_pass(rt: &mut Runtime<App>, seconds: f64) {
+    let held = rt.reduced_motion();
+    rt.set_system_reduced_motion(true);
+    rt.frame(seconds);
+    rt.set_system_reduced_motion(held);
+}
+
+/// A minute beside a chat at work takes a handful of frames under
+/// [`let_pass`], and the chat's loader turns again afterwards.
+#[test]
+fn time_passes_beside_a_turning_loader_without_a_frame_for_each_turn() {
+    let mut rt = window();
+    let turns = |rt: &Runtime<App>| {
+        let mut elements = rt.elements().into_iter();
+        elements.any(|e| e.role == "progressbar" && !e.exiting && e.visible[3] > 0.)
+    };
+    settle(&mut rt, 4);
+    assert!(turns(&rt), "the sample's first chat is at work");
+    let from = rt.clock();
+    let log = crate::poll_log::capture(|| let_pass(&mut rt, 60.));
+    let taken = log.app.polls;
+    assert!((1..20).contains(&taken), "a minute took {taken} polls");
+    assert!((rt.clock() - from - 60.).abs() < 1e-6);
+    settle(&mut rt, 1);
+    assert!(turns(&rt) && !rt.reduced_motion());
+    let tick = rt.next_wake().expect("the loader turns").as_secs_f64();
+    assert!(tick <= 1. / 30. + 1e-6, "next wake in {tick} s");
+}
+
+/// What the window shows: every element's place in the tree, words, box, how
+/// much of it is in sight, and whether it holds the keyboard, is off, picked or
+/// open. A test that plays several cases in one window keeps it from before the
+/// first ([`assert_put_back`]).
+pub(crate) fn look(rt: &Runtime<App>) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter(|e| !e.exiting)
+        .map(|e| {
+            format!(
+                "{} {:?} {:?} {:?} {:?} {:?} focused {} off {} picked {} {:?} open {:?}",
+                e.path,
+                e.text,
+                e.label,
+                e.rect,
+                e.visible,
+                e.fill,
+                e.focused,
+                e.disabled,
+                e.item_selected,
+                e.selected,
+                e.expanded
+            )
+        })
+        .collect()
+}
+
+/// [`look`] with what follows `name` cut off wherever it is in a path, up to the
+/// path's next part: a number that only ever counts on, or one made from it.
+pub(crate) fn look_without(rt: &Runtime<App>, name: &str) -> Vec<String> {
+    let mut shown = look(rt);
+    for line in &mut shown {
+        let mut from = 0;
+        while let Some(at) = line[from..].find(name) {
+            from += at + name.len();
+            let end = line[from..]
+                .find(['/', ' '])
+                .map_or(line.len(), |at| from + at);
+            line.replace_range(from..end, "");
+        }
+    }
+    shown
+}
+
+/// Fails unless the window shows exactly what it did when `before` was taken:
+/// nothing that a case did in it is left for the next one.
+#[track_caller]
+pub(crate) fn assert_put_back(rt: &Runtime<App>, before: &[String], case: &str) {
+    assert_same_look(&look(rt), before, case);
+}
+
+#[track_caller]
+pub(crate) fn assert_same_look(now: &[String], before: &[String], case: &str) {
+    let gone = before.iter().filter(|was| !now.contains(was));
+    let came = now.iter().filter(|is| !before.contains(is));
+    let differ: Vec<String> = gone
+        .map(|was| format!("- {was}"))
+        .chain(came.map(|is| format!("+ {is}")))
+        .collect();
+    assert!(
+        now == before,
+        "{case}: the window isn't as it was:\n{}",
+        differ.join("\n")
+    );
 }
 
 /// Whether the last frame asked Rune for the next one at once: a wake it
@@ -1581,15 +1554,7 @@ fn the_composer_buttons_steer_now_or_wait_for_the_turn_through_the_send_gate() {
     assert_eq!(rt.state.chat_sends.as_ref().unwrap().len(), 2);
 }
 
-/// The element that holds the keyboard, by its key.
-pub(crate) fn keyboard_at(rt: &Runtime<App>) -> Option<String> {
-    rt.elements()
-        .into_iter()
-        .find(|element| element.focused && !element.exiting)
-        .and_then(|element| element.key)
-}
-
-fn press_key(rt: &mut Runtime<App>, key: Key) {
+pub(crate) fn press_key(rt: &mut Runtime<App>, key: Key) {
     press_with(rt, key, Mods::default());
 }
 

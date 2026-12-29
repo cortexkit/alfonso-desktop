@@ -152,7 +152,9 @@ fn refusal_on<'a>(failure: &Failure, registry: Option<&'a Listing>, paired: bool
         },
         // A folder change names no Alfonso, so a name clash reads as any
         // other refusal of it.
-        Failure::NameConflict(_) => "The folder change was refused.".into(),
+        Failure::NameConflict(_) | Failure::SupervisorLinks(_) => {
+            "The folder change was refused.".into()
+        }
         Failure::PeerTooOld(_) | Failure::FolderNotApproved(_) | Failure::NotVerified => {
             failure.words().into()
         }

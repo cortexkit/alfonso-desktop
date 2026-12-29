@@ -6,7 +6,7 @@ use super::replies::{
     Page, PersonaChoices, Row, Slot, decode_delete, decode_list, decode_open, decode_personas,
     decode_set_personas,
 };
-use crate::wire::maybe_sent;
+use crate::wire::{Op, log_write_refusal, maybe_sent, not_offered};
 
 /// A quick-session refusal code. Unknown codes keep their exact identity, not
 /// the provider's message text.
@@ -21,6 +21,9 @@ pub enum RefusalCode {
     FolderTooBroad,
     /// It can't be used just now. The same choice may work a moment later.
     FolderUnavailable,
+    /// Spending could not be checked before the service started the session.
+    /// A check still in progress returns `session_open_unconfirmed` instead.
+    SpendingNotChecked,
     PersonaNotInstalled,
     NotASessionPersona,
     HostUnavailable,
@@ -34,6 +37,9 @@ pub enum RefusalCode {
     /// It couldn't read or write its sessions, so what the request did isn't
     /// known.
     SessionStoreUnavailable,
+    /// Whether a change of the model arrived isn't known yet. The computer
+    /// goes on asking, and names the session on its watch if it did.
+    ChangeUnconfirmed,
     /// The computer goes on with a delete by itself, also after a restart, as
     /// soon as the program that runs the chat answers. Its watch says when the
     /// session is gone.
@@ -52,6 +58,7 @@ impl From<&str> for RefusalCode {
             "folder_not_found" => Self::FolderNotFound,
             "folder_too_broad" => Self::FolderTooBroad,
             "folder_unavailable" => Self::FolderUnavailable,
+            "spend_check_unavailable" => Self::SpendingNotChecked,
             "persona_not_installed" => Self::PersonaNotInstalled,
             "not_a_session_persona" => Self::NotASessionPersona,
             "host_unavailable" => Self::HostUnavailable,
@@ -62,9 +69,59 @@ impl From<&str> for RefusalCode {
             "session_delivery_unsupported" => Self::SessionDeliveryUnsupported,
             "session_unknown" => Self::SessionUnknown,
             "session_store_unavailable" => Self::SessionStoreUnavailable,
+            "change_unconfirmed" => Self::ChangeUnconfirmed,
             "session_delete_waiting" => Self::SessionDeleteWaiting,
             "operator_carrier_required" => Self::OperatorCarrierRequired,
             other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+impl RefusalCode {
+    /// Whether this answer to a session's first message proves that nothing
+    /// started. Prefrontal gives these before it hands the message to the
+    /// runner, or after the runner itself turned it down. Any other code, also
+    /// one this app doesn't know, can come once the runner has the message and
+    /// is working on it: the store that failed may be the one that notes the
+    /// runner's answer. Such a message may have arrived.
+    pub fn opened_nothing(&self) -> bool {
+        match self {
+            Self::ProjectNotFound
+            | Self::SessionNeedsFolder
+            | Self::FolderNotApproved
+            | Self::FolderNotFound
+            | Self::FolderTooBroad
+            | Self::FolderUnavailable
+            | Self::SpendingNotChecked
+            | Self::PersonaNotInstalled
+            | Self::NotASessionPersona
+            | Self::HostUnavailable
+            | Self::ModelUnavailable
+            | Self::SessionPartsUnsupported
+            | Self::RequestKeyReused
+            | Self::InvalidParams
+            | Self::SessionDeliveryUnsupported
+            | Self::OperatorCarrierRequired => true,
+            Self::SessionUnknown
+            | Self::SessionStoreUnavailable
+            | Self::ChangeUnconfirmed
+            | Self::SessionDeleteWaiting => false,
+            Self::Other(code) => {
+                not_offered(code)
+                    || matches!(
+                        code.as_str(),
+                        // A module the person allowed holds the session up.
+                        "persona_capability_unserved"
+                            // The persona's parts aren't there to start from.
+                            | "private_persona_missing"
+                            | "persona_unavailable"
+                            | "session_persona_archive_missing"
+                            // Changes are paused, or the store was busy before
+                            // the request wrote anything.
+                            | "breaker_active"
+                            | "store_busy"
+                    )
+            }
         }
     }
 }
@@ -169,14 +226,25 @@ pub fn set_personas_outcome(call: Result<&[u8], &CallError>) -> Result<[Slot; 3]
 }
 
 /// Return an open row only when it decodes and matches the attempt's owner and
-/// key. The caller still checks known evidence and compares the frozen request
+/// key. A refusal counts as one only when it proves that nothing was opened
+/// ([`RefusalCode::opened_nothing`]). The caller still checks known evidence and compares the frozen request
 /// before considering the open confirmed.
 pub fn open_outcome(
     call: Result<&[u8], &CallError>,
     owner: &str,
     request_key: &str,
 ) -> Result<Row, Failure> {
-    let row = decode_open(call.map_err(call_failure)?).map_err(|_| Failure::Ambiguous)?;
+    let body = call.map_err(|error| match call_failure(error) {
+        Failure::Refused(refusal) if !refusal.code.opened_nothing() => {
+            // The form only says that no clear answer came.
+            if let CallError::Module(refusal) = error {
+                log_write_refusal("prefrontal", Op::CoreSessionOpen.name(), refusal);
+            }
+            Failure::Ambiguous
+        }
+        failure => failure,
+    })?;
+    let row = decode_open(body).map_err(|_| Failure::Ambiguous)?;
     if row.computer.id != owner || row.open_request_key != request_key {
         return Err(Failure::Ambiguous);
     }

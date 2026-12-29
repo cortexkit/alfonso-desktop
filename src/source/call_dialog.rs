@@ -40,19 +40,19 @@ mod driver;
 pub(crate) mod named_reads;
 mod opened_page;
 pub(crate) mod running;
-#[cfg(all(test, tests_in = "source"))]
-mod running_tests;
+#[cfg(test)]
+tests_in! { source: mod running_tests; }
 mod search_titles;
-#[cfg(all(test, tests_in = "source"))]
-mod search_titles_tests;
+#[cfg(test)]
+tests_in! { source: mod search_titles_tests; }
 pub(crate) use search_titles::{Searches, Stamp as SearchStamp, dialog_heads, list_titles};
 pub(crate) mod shell;
 use driver::{Driver, Input};
 pub(crate) use opened_page::CallLink;
 pub(crate) use opened_page::Over;
 use opened_page::{Flight, Following, Route};
-#[cfg(all(test, tests_in = "source"))]
-mod cache_tests;
+#[cfg(test)]
+tests_in! { source: mod cache_tests; }
 mod selected;
 
 type Answer<T, E = String> = Result<T, E>;

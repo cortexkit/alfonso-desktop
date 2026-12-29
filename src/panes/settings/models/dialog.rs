@@ -5,20 +5,24 @@
 //! models are being read, and when none can be offered, the list's place
 //! says so instead, and no values show.
 
+use alfonso_core::analytics::provider_name;
 use alfonso_core::panes::model_dialog::{self as picker, Place, Provider};
+use alfonso_core::panes::settings::editing;
 use alfonso_core::panes::settings::editing::model_keys::Restriction;
+use alfonso_core::panes::settings::models::kinds::{self, Kind};
 use alfonso_core::panes::settings::models::{LOADING, NO_MODELS, Outcome, SOME_UNCHECKED};
-use alfonso_core::panes::settings::{preview, rows, words};
+use alfonso_core::panes::settings::{label_of, preview, rows, words};
+use alfonso_core::wire::voice::engines::{Engines, State};
 use rune::{Cursor, El, Key, KeyEvent, Mods, ScrollSpec, Tx, col, el, row, text};
 use serde_json::Value;
 
-use super::{ALREADY_SET, NOT_ALLOWED, Opened, own, update, values};
+use super::{ALREADY_SET, NOT_ALLOWED, Opened, Target, own, update, values};
 use crate::dialog::model::{self as shared, Acts, ChoiceLine};
 use crate::dialog::{BODY_TAB, Dialog, Foot, Frame, Ground, Head, Weight, foot_action};
 use crate::panes::settings::routing_page::says_locked;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::Size;
-use crate::ui::scale::{BODY, FLOW_HEADING, S12};
+use crate::ui::scale::{BODY, FLOW_HEADING, S8, S12, TEXT};
 
 /// The button that puts the pick in the draft, and the one that closes
 /// the dialog without changing anything.
@@ -33,6 +37,8 @@ pub(in crate::panes::settings) const PARTIAL: &str = "settings-model-partial";
 const PARTIAL_HEIGHT: f32 = 40.;
 /// The row under the columns that says why nothing can be added now.
 pub(in crate::panes::settings) const LOCKED: &str = "settings-model-locked";
+/// The button that leaves the list for typing an id or a key.
+pub(in crate::panes::settings) const TYPE: &str = "settings-model-type";
 /// The list's place while there is no list to show.
 const EMPTY: &str = "settings-model-empty";
 /// The columns never shrink below this, however short the window.
@@ -42,8 +48,16 @@ const ADD_TITLE: &str = "Add a model";
 const CHOOSE_TITLE: &str = "Choose a model";
 /// The button that puts the model picked in place of a setting's value.
 const CHOOSE_MODEL: &str = "Choose model";
+/// The button that leads on to the sheet for a new entry, which is added
+/// there.
+const CONTINUE: &str = "Continue";
 /// What the subtitle says after the page's title.
-const SUBTITLE: &str = " \u{b7} Models available on this computer";
+const SUBTITLE: &str = "Models available on this computer";
+/// A global override names a catalog entry, not a task's effort.
+const ONE_LEVEL_KEY: &str = "For a custom override, type the exact model key.";
+const TYPE_KEY: &str = "Type a key\u{2026}";
+/// Also where no list offers a model whose id alone is stored.
+const TYPE_ID: &str = "Type an id\u{2026}";
 /// Over the reason the models couldn't be listed.
 const COULD_NOT_LOAD: &str = "Couldn\u{2019}t load available models";
 
@@ -60,6 +74,24 @@ const ACTS: Acts = Acts {
     show_paid,
     providers_key,
     show_provider,
+    pick_option: |s, window, _, value| {
+        update(s, window, |choice, _| choice.choose_effort(value));
+    },
+    option_key: |s, _, ev, tx| {
+        if ev.mods != Mods::default() {
+            return false;
+        }
+        let by = match ev.key {
+            Key::Left => -1,
+            Key::Right => 1,
+            _ => return false,
+        };
+        let window = window_of(s, tx);
+        if update(s, window, |choice, _| choice.step_effort(by)) {
+            tx.instant();
+        }
+        true
+    },
 };
 
 /// The window's choice as its dialog draws it, read so the draw follows
@@ -212,13 +244,36 @@ fn line_key(opened: &Opened, line: usize) -> String {
     }
 }
 
+/// The line under the title: the page, and which models the list holds. A
+/// setting that lists its own names itself there, since nothing says which of
+/// those this computer has.
+fn subtitle(s: &InWindow, opened: &Opened) -> String {
+    let page = &opened.page_title;
+    let what = match opened.choice.kind() {
+        Kind::Any | Kind::Id => SUBTITLE.to_owned(),
+        Kind::Of(provider) => format!("{} models", provider_name(provider)),
+        Kind::Closed(_) => match setting_title(s, opened) {
+            Some(title) if title != *page => title,
+            _ => return page.clone(),
+        },
+    };
+    format!("{page} \u{b7} {what}")
+}
+
+fn setting_title(s: &InWindow, opened: &Opened) -> Option<String> {
+    let opener = &opened.opener;
+    let schema = s.data.settings.schemas.get(&opener.key.module_id)?;
+    let field = editing::known_field(schema.as_ref().ok()?, &opener.path)?;
+    Some(label_of(field))
+}
+
 pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
     let window = s.id();
     let adds = opened.opener.target.adds();
     let title = if adds { ADD_TITLE } else { CHOOSE_TITLE };
     let mut head = Head::new(s, title);
-    head.subtitle = Some(format!("{}{SUBTITLE}", opened.page_title));
+    head.subtitle = Some(subtitle(s, opened));
     let outcome = opened.choice.outcome();
     let listed = matches!(outcome, Outcome::Listed(_) | Outcome::Partial(_));
     // While no setting here can be changed, the dialog says why and keeps
@@ -231,7 +286,15 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let columns = shared::columns(s, window, ACTS, height)
         .min_h(LEAST_COLUMNS)
         .shrink();
-    let columns = if listed {
+    let columns = if !opened.choice.by_provider() {
+        // One provider's models, and models whose provider doesn't count,
+        // need no list of providers beside them.
+        columns.child(if listed {
+            models(s, opened)
+        } else {
+            empty(s, opened, outcome)
+        })
+    } else if listed {
         columns
             .child(shared::providers(s, &opened.choice.providers(), true, ACTS))
             .child(models(s, opened))
@@ -244,7 +307,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         };
         columns
             .child(shared::providers(s, &[all], false, ACTS))
-            .child(empty(s, outcome))
+            .child(empty(s, opened, outcome))
     };
     let body = col()
         .w_full()
@@ -254,12 +317,20 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .child(shared::tools(
             s,
             &opened.edit,
-            opened.choice.paid_shown(),
+            if opened.choice.by_provider() {
+                picker::SEARCH
+            } else {
+                "Search models"
+            },
+            (opened.choice.priced()
+                && (opened.choice.by_provider() || !opened.choice.offers().is_empty()))
+            .then(|| opened.choice.paid_shown()),
             ACTS,
         ))
         .children(partial.then(|| partial_row(s)))
         .child(columns)
         .children(listed.then(|| values::rows(s, opened)).flatten())
+        .children(opened.levels.then(|| one_level(s, opened)))
         .children(locked.map(|why| {
             row()
                 .key(LOCKED)
@@ -290,7 +361,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .on_press(cancel)
         }),
     );
-    let label = if adds { words::ADD_MODEL } else { CHOOSE_MODEL };
+    let label = match opened.opener.target {
+        Target::Entry => CONTINUE,
+        _ if adds => words::ADD_MODEL,
+        _ => CHOOSE_MODEL,
+    };
     let ready = opened.ready && locked.is_none();
     let generation = opened.choice.generation();
     foot.actions.push(
@@ -365,6 +440,62 @@ fn partial_row(s: &InWindow) -> El {
         .child(retry(s))
 }
 
+/// Keep the same height before and after the pick, so the list stays still.
+fn one_level(s: &InWindow, opened: &Opened) -> El {
+    let p = &s.palette;
+    let (control, button) = match opened.opener.target {
+        Target::Keys | Target::Entry => (
+            shared::say(ONE_LEVEL_KEY, TEXT, p.ink_3)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+            TYPE_KEY,
+        ),
+        Target::Field | Target::Item(_) | Target::Append => {
+            let control = match (opened.choice.efforts(), opened.choice.picked_value()) {
+                (Some(choices), Some(picked))
+                    if choices.len() > 1 || choices.iter().any(|c| c.variant.is_some()) =>
+                {
+                    shared::option_row(
+                        s,
+                        picker::Options::Effort,
+                        "model-effort",
+                        choices
+                            .iter()
+                            .map(|c| (c.value.as_str(), c.variant.as_deref())),
+                        &picked,
+                        ACTS,
+                    )
+                }
+                _ => el(),
+            };
+            (control, TYPE_ID)
+        }
+    };
+    row()
+        .w_full()
+        .min_w(0.)
+        .h(PARTIAL_HEIGHT)
+        .min_h(PARTIAL_HEIGHT)
+        .px(shared::INSET)
+        .gap(S12)
+        .center_y()
+        .child(control)
+        .child(el().grow(1.))
+        .child(type_button(s, button))
+}
+
+fn type_button(s: &InWindow, label: &str) -> El {
+    let window = s.id();
+    super::fields::activate(
+        super::fields::command(&s.palette, label, Weight::Plain, Size::Compact, true)
+            .tab_index(BODY_TAB)
+            .shrink_by(0.),
+        TYPE,
+        move |s, tx| super::type_instead(s, tx, window),
+    )
+}
+
 fn retry(s: &InWindow) -> El {
     let window = s.id();
     super::fields::activate(
@@ -382,8 +513,10 @@ fn retry(s: &InWindow) -> El {
 }
 
 /// The list's place while there is no list: the models being read, why
-/// none could be listed with Try again, or that this computer lists none.
-fn empty(s: &InWindow, outcome: Outcome<'_>) -> El {
+/// none could be listed with Try again, or that this computer lists none. A
+/// setting that stores a model's id alone can have it typed instead, as long
+/// as nothing here offers any.
+fn empty(s: &InWindow, opened: &Opened, outcome: Outcome<'_>) -> El {
     let p = &s.palette;
     let words = |line: &str| {
         text(line.to_owned())
@@ -393,15 +526,35 @@ fn empty(s: &InWindow, outcome: Outcome<'_>) -> El {
             .wrap()
             .align(rune::Align::Center)
     };
+    let only = opened.choice.only();
+    let ways = || {
+        row()
+            .gap(S8)
+            .center_y()
+            .child(retry(s))
+            .children((!opened.choice.by_provider()).then(|| type_button(s, TYPE_ID)))
+    };
     let content = match outcome {
         Outcome::Loading => col().child(words(LOADING).role("status")),
         Outcome::Failed(reason) => col()
             .child(shared::say(COULD_NOT_LOAD, FLOW_HEADING, p.ink).role("status"))
             .child(words(reason))
-            .child(retry(s)),
-        Outcome::NoModels => col()
-            .child(shared::say(NO_MODELS, FLOW_HEADING, p.ink).role("status"))
-            .child(retry(s)),
+            .child(ways()),
+        Outcome::NoModels => {
+            let none = only.map_or_else(|| NO_MODELS.to_owned(), kinds::none_of);
+            col()
+                .child(
+                    text(none.clone())
+                        .font(FLOW_HEADING)
+                        .color(p.ink)
+                        .role("status")
+                        .label(none)
+                        .min_w(0.)
+                        .wrap()
+                        .align(rune::Align::Center),
+                )
+                .child(ways())
+        }
         Outcome::Listed(_) | Outcome::Partial(_) => col(),
     };
     shared::list_column(s.id(), ACTS).center().child(
@@ -452,8 +605,81 @@ fn models(s: &InWindow, opened: &Opened) -> El {
     )
     // Lines built before a name arrived, a rule changed or the arrows
     // moved the pick are built again.
-    .virtual_rows_version((opened.choice.version(), opened.keyed));
+    .virtual_rows_version((
+        opened.choice.version(),
+        opened.keyed,
+        crate::shown::Shown::version(&s.data.module_names),
+        engines(s, opened).is_some(),
+    ));
     column.scroll(ScrollSpec::default()).child(lines)
+}
+
+fn engines<'a>(s: &App, opened: &'a Opened) -> Option<&'a Engines> {
+    if opened.catalog != crate::shown::Shown::version(&s.data.module_names) {
+        return None;
+    }
+    opened.speech.as_ref()
+}
+
+/// These shortcuts open existing dialogs. A key, a model choice or a
+/// download always needs another press in its own form.
+fn with_setup(s: &InWindow, opened: &Opened, at: usize, line: El) -> El {
+    let offer = &opened.choice.offers()[at];
+    let value = offer.value();
+    let state = engines(s, opened).and_then(|list| list.state(&value));
+    let label = match state {
+        Some(State::Downloadable) => "Download…",
+        Some(State::NeedsKey) => "Add a key…",
+        _ => return line,
+    };
+    let key = format!("settings-speech-setup-{}-{at}", opened.choice.attempt());
+    let window = s.id();
+    let attempt = opened.choice.attempt();
+    let button = super::fields::activate(
+        super::fields::command(&s.palette, label, Weight::Plain, Size::Compact, true)
+            .shrink_by(0.)
+            .tab_index(BODY_TAB)
+            .label(format!(
+                "{label} {}",
+                offer.title.as_deref().unwrap_or(&offer.model)
+            )),
+        key.clone(),
+        move |s, tx| {
+            let Some(opened) = shown(s, window) else {
+                return;
+            };
+            if tx.key_repeat()
+                || window_of(s, tx) != window
+                || !super::bound(s, window, opened)
+                || opened.choice.attempt() != attempt
+                || engines(s, opened).and_then(|list| list.state(&value)) != state
+                || opened.choice.restriction(at).is_some()
+            {
+                return;
+            }
+            let offer = &opened.choice.offers()[at];
+            if state == Some(State::Downloadable) {
+                crate::dialog::speech_model::open_at(s, &key, Some(offer.model.clone()), tx);
+            } else {
+                let entry = s.panes.sign_ins.vault.providers().and_then(|rows| {
+                    let mut keys = rows.iter().filter(|row| {
+                        row.provider == offer.provider
+                            && row.mode == alfonso_core::wire::login::ProviderMode::Key
+                    });
+                    let only = keys.next()?;
+                    keys.next().is_none().then(|| only.id.clone())
+                });
+                crate::panes::sign_ins::add_at(s, entry.as_deref(), tx);
+            }
+        },
+    );
+    row()
+        .w_full()
+        .min_w(0.)
+        .h(shared::LINE)
+        .center_y()
+        .child(line.shrink())
+        .child(button)
 }
 
 /// One model: its name, a check on the pick, and why the setting refuses
@@ -470,22 +696,60 @@ fn model_line(s: &InWindow, opened: &Opened, at: usize) -> El {
     let refused = opened
         .choice
         .restriction(at)
-        .map(|restriction| why(opened, &offer.value(), restriction));
+        .map(|restriction| why(opened, &opened.choice.kind().written(offer), restriction));
     let can_pick = refused.is_none();
+    let needs = match opened.choice.kind() {
+        Kind::Closed(offers)
+            if engines(s, opened).is_some_and(|list| {
+                offer.provider.is_empty() || list.state(&offer.value()).is_some()
+            }) =>
+        {
+            engines(s, opened).and_then(|list| kinds::speech_note(list, offer, offers))
+        }
+        Kind::Closed(_) => kinds::availability_note(
+            (&opened.opener.key.module_id, &opened.opener.path),
+            offer,
+            if opened.opener.path == kinds::SPEECH_MODEL.1 {
+                s.data.module_names.speech_models()
+            } else {
+                s.data.module_names.call_models()
+            },
+        ),
+        Kind::Any | Kind::Of(_) | Kind::Id => None,
+    };
+    let bare = *opened.choice.kind() == Kind::Id || offer.provider.is_empty();
+    let mut spoken = if bare {
+        model.to_owned()
+    } else {
+        format!("{model}, {provider}")
+    };
+    if opened.choice.priced() {
+        spoken = format!("{spoken}, {}", picker::billing_words(offer.billing));
+    }
+    if let Some(needs) = &needs {
+        spoken = format!("{spoken}, {needs}");
+    }
     let line = shared::choice_line(
         s,
         ChoiceLine {
             provider_id: &offer.provider,
             model_id: &offer.model,
             name: model,
-            spoken: format!(
-                "{model}, {provider}, {}",
-                picker::billing_words(offer.billing)
-            ),
-            exact: format!("{} / {}", offer.provider, offer.model),
+            spoken,
+            exact: if bare {
+                offer.model.clone()
+            } else {
+                format!("{} / {}", offer.provider, offer.model)
+            },
             picked: opened.choice.picked_at() == Some(at),
             keyed: opened.keyed,
-            beside: None,
+            beside: needs.map(|needs| {
+                shared::say(needs, TEXT, s.palette.ink_3)
+                    .a11y_hidden()
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+            }),
             refused,
         },
     );
@@ -493,7 +757,9 @@ fn model_line(s: &InWindow, opened: &Opened, at: usize) -> El {
         return line;
     }
     let (provider, model) = (offer.provider.clone(), offer.model.clone());
-    line.on_press(move |s: &mut App, tx: &mut Tx| press_option(s, tx, window, &provider, &model))
+    let line = line
+        .on_press(move |s: &mut App, tx: &mut Tx| press_option(s, tx, window, &provider, &model));
+    with_setup(s, opened, at, line)
 }
 
 /// Why a model can't be picked: the setting's rules refuse it, or the map
@@ -502,6 +768,11 @@ fn model_line(s: &InWindow, opened: &Opened, at: usize) -> El {
 fn why(opened: &Opened, key: &str, restriction: Restriction) -> String {
     match restriction {
         Restriction::NotAllowed => NOT_ALLOWED.to_owned(),
+        Restriction::Unmet => opened
+            .unmet
+            .iter()
+            .find(|(value, _)| value == key)
+            .map_or_else(|| NOT_ALLOWED.to_owned(), |(_, why)| why.clone()),
         Restriction::AlreadySet => match held_percent(opened, key) {
             Some(value) => format!("{ALREADY_SET} \u{b7} {value}%"),
             None => ALREADY_SET.to_owned(),

@@ -162,8 +162,10 @@ fn the_note_names_both_models_under_the_reply_on_opencode2_and_pi() {
             rt.update(move |s, _| s.chat_pick(crate::state::FIRST, &picked, level));
             let at = format!("{} at {level:?}", host.name);
             assert!(
-                until(&mut rt, |rt| shows(rt, level.name())
-                    && shows(rt, host.by_id)
+                until(&mut rt, |rt| shows(
+                    rt,
+                    &level.name(sentences::Language::English)
+                ) && shows(rt, host.by_id)
                     && shows(rt, REPLY)
                     && shows(rt, THINKING) == thinking),
                 "{at} draws the note and the reply: {:?}",
@@ -212,8 +214,10 @@ fn without_the_turns_answer_the_reply_is_work_and_has_no_note() {
             rt.update(move |s, _| s.chat_pick(crate::state::FIRST, &picked, level));
             let at = format!("{} at {level:?}", host.name);
             assert!(
-                until(&mut rt, |rt| shows(rt, level.name())
-                    && shows(rt, REPLY) == drawn
+                until(&mut rt, |rt| shows(
+                    rt,
+                    &level.name(sentences::Language::English)
+                ) && shows(rt, REPLY) == drawn
                     && shows(rt, THINKING) == drawn),
                 "{at}: {:?}",
                 texts(&rt)

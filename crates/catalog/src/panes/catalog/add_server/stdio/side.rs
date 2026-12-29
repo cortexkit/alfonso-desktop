@@ -1,6 +1,8 @@
 //! What the Catalog shows beside an installed program on this computer: the
 //! sandbox saved for it, how it stands or why it didn't start, and the
-//! dialog that changes its sandbox.
+//! dialog that changes its sandbox. Its removal is in [`removal`], and the
+//! acceptance of one whose program changed in [`change`]; both keep what they
+//! hold in [`Sides`], too.
 //!
 //! The sandbox, its folders and the status come from the adapter's own row
 //! for the server ([`crate::wire::mcp_adapter`]), found by the server's slug,
@@ -42,17 +44,22 @@ use subc_client_rs::CallError;
 
 use super::advanced::Limits;
 use super::choices::{self, Offered, Sandbox};
+use super::container::Container;
 use super::entry::{self, Entry};
 use super::{Asked, Latest, Reading, form};
 use crate::gate::Operation;
+use crate::panes::connections::tools::shared::{CHECKING_TOOLS, Stamp, View as ToolView};
 use crate::panes::settings::safety::{self, Answer, Planned, plan_asks};
 use crate::panes::settings::words;
 use crate::wire::Request as Call;
-use crate::wire::connections::{Connection, tools};
+use crate::wire::connections::{Connection, Overview, tools};
 use crate::wire::mcp_adapter::{Access, List, MODULE_ID, Row, Status};
 use crate::wire::settings::{
     ChangedField, DraftKey, Edit, EditAction, Level, PlanView, Show, refusal_sentence,
 };
+
+pub mod change;
+pub mod removal;
 
 /// The heading over the sandbox.
 pub const HEADING: &str = "Sandbox on this computer";
@@ -74,6 +81,8 @@ pub const UNREAD: &str = "Couldn\u{2019}t read this server\u{2019}s sandbox.";
 /// Why the sandbox can't be changed while the settings hold another one than
 /// the adapter runs the server in.
 pub const NOT_LOADED: &str = "This server hasn\u{2019}t loaded its latest sandbox yet.";
+/// When the settings no longer hold the server that is installed.
+pub const MISSING: &str = "Its entry is missing in this computer\u{2019}s MCP server settings.";
 /// While a change to the adapter's settings waits for the person's approval.
 pub const PENDING: &str = "A change to the local servers\u{2019} settings is waiting for approval.";
 /// Why the sandbox can't be changed while the server's entry can't be read.
@@ -82,6 +91,10 @@ pub const SETTINGS_UNREAD: &str = "Couldn\u{2019}t read this server\u{2019}s set
 /// changed.
 pub const TOOLS_WAIT: &str =
     "This server\u{2019}s tools wait for your review because its settings changed.";
+/// The same while the changed program's own list of tools can't be read, so
+/// that there is nothing to review yet.
+pub const TOOLS_UNREAD: &str =
+    "This server\u{2019}s settings changed, and its tools can\u{2019}t be read yet.";
 /// A failed start for any reason without words of its own.
 pub const DIDNT_START: &str = "The server didn\u{2019}t start.";
 /// A saved key the server needs and couldn't read, when nothing names it.
@@ -108,15 +121,18 @@ pub const CHANGE_KIND: &str = "config.plan";
 /// The overview's codes for a failed start that are shown before the
 /// adapter's own.
 const SERVER_CHANGED: &str = "server_changed";
+/// The overview's code for a server the settings no longer hold.
+const NOT_CONFIGURED: &str = "server_not_configured";
 const CREDENTIAL_UNAVAILABLE: &str = "credential_unavailable";
 /// The adapter's reason for the second of them.
 const CREDENTIAL_RESOLUTION: &str = "credential_resolution";
 
 /// How a server stands, unless it didn't start ([`failure`]). A state this
 /// app doesn't know says nothing.
-fn status_line(state: &str) -> Option<&'static str> {
+fn status_line(state: &str, awaiting_tools: bool) -> Option<&'static str> {
     match state {
         "disabled" => Some("Off"),
+        "ready" if awaiting_tools => Some(CHECKING_TOOLS),
         "ready" => Some("Starts when a Fonso uses it"),
         "starting" => Some("Starting\u{2026}"),
         "running" => Some("Running"),
@@ -277,6 +293,12 @@ impl Saved {
     fn scope(&self) -> Scope<'_> {
         Scope::new(self.access, &self.folders)
     }
+
+    /// What its command comes to when the program is Docker or Podman.
+    fn container(&self) -> Option<Container> {
+        let args = texts(self.own.get("args"))?;
+        Container::of(self.own.get("command")?.as_str()?, &args)
+    }
 }
 
 /// The sandbox a settings entry names, with its folders. An entry that names
@@ -362,20 +384,25 @@ pub enum Shown<'a> {
     /// It has no readable row for this server ([`UNREAD`]). Try again reads
     /// its list once more.
     Unread,
+    /// The settings no longer hold the server, and the adapter has none.
+    Missing,
     Current(Current<'a>),
 }
 
-/// The sandbox the adapter has for a server. Its words are those of
-/// [`choices::title`], [`choices::can_read`] and [`choices::can_write`].
+/// The sandbox the adapter has for a server. Its other words are those of
+/// [`choices::can_read`] and [`choices::can_write`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Current<'a> {
     pub access: Access,
+    /// What it is called ([`choices::title_for`]).
+    pub title: &'static str,
     pub folders: &'a [String],
     pub working_folder: Option<&'a str>,
     /// Whether the server runs in it. False for one the adapter refuses to
     /// start, whose sandbox is only what the settings ask for.
     pub in_force: bool,
-    /// The warning beside a program that runs without a sandbox.
+    /// The warning beside a program that runs without a sandbox, or that its
+    /// container keeps the server apart.
     pub notice: Option<&'static str>,
 }
 
@@ -391,6 +418,8 @@ pub struct Problem {
 /// What the side says under the sandbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Note {
+    /// The settings no longer hold the server ([`MISSING`]).
+    Missing,
     /// The settings hold another sandbox than the adapter has.
     NotLoaded,
     /// A change made outside this app waits for approval.
@@ -402,6 +431,7 @@ pub enum Note {
 impl Note {
     pub fn words(self) -> &'static str {
         match self {
+            Self::Missing => MISSING,
             Self::NotLoaded => NOT_LOADED,
             Self::Pending => PENDING,
             Self::SettingsUnread => SETTINGS_UNREAD,
@@ -431,6 +461,15 @@ pub struct Side<'a> {
     pub change: Option<Button>,
     /// Whether Retry stands beside it ([`retry`]).
     pub retry: bool,
+    /// The program changed and waits to be accepted: what changed, in place
+    /// of the sentence that the tools wait.
+    pub card: Option<change::Card>,
+    /// The change was accepted, and its tools are read
+    /// ([`change::READING_TOOLS`]).
+    pub accepted: bool,
+    /// The last press found the program accepted already
+    /// ([`change::UNCHANGED`]).
+    pub unchanged: bool,
 }
 
 /// Why the change can't be applied now.
@@ -515,6 +554,11 @@ impl Review {
         self.saved.access
     }
 
+    /// What its command comes to when the program is Docker or Podman.
+    pub fn container(&self) -> Option<Container> {
+        self.saved.container()
+    }
+
     pub fn proposed(&self) -> Access {
         self.proposed
     }
@@ -544,19 +588,23 @@ impl Review {
                 "This limits what the program can do and restarts the server on {computer}."
             ),
             Direction::Change => {
-                let with = if internet {
-                    "with internet access on"
+                let restart = if internet {
+                    "restart with internet access on"
                 } else if new.access.limited() {
-                    "with the new sandbox"
+                    "restart with the new sandbox"
+                } else if self.container().is_some_and(Container::apart) {
+                    // The review calls this one isolated, so it isn't
+                    // "without a sandbox" here.
+                    "restart"
                 } else {
-                    "without a sandbox"
+                    "restart without a sandbox"
                 };
                 if self.approval {
                     format!(
-                        "This computer asks you to verify it\u{2019}s you. The server will then restart {with}."
+                        "This computer asks you to verify it\u{2019}s you. The server will then {restart}."
                     )
                 } else {
-                    format!("The server will restart {with}.")
+                    format!("The server will {restart}.")
                 }
             }
         }
@@ -770,8 +818,29 @@ pub enum Request {
     /// [`Sides::plan_found`].
     FindPlan { check: u64, digest: String },
     /// The settings read that says what became of a change whose answer was
-    /// lost. The answer goes to [`Sides::settled`].
+    /// lost, or that finds the entry of a removed server. The answer goes to
+    /// [`Sides::removal_settled`], and to [`Sides::settled`] when it was for
+    /// no removal.
     Settle { check: u64 },
+    /// `plugin_access.list` of one Fonso, for the question whether to remove a
+    /// server. The answer goes to [`Sides::uses_answered`].
+    ReadUses { question: u64, agent: String },
+    /// `connections.remove_mcp`. The answer goes to [`Sides::removed`].
+    Remove { press: u64, connection: String },
+    /// `connections.accept_mcp_change`. The answer goes to
+    /// [`Sides::acceptance_answered`].
+    Accept {
+        press: u64,
+        connection: String,
+        digest: String,
+    },
+    /// `policies.list` of one connection. The answer goes to
+    /// [`Sides::rules_answered`].
+    ReadRules { number: u64, connection: String },
+    /// One read of the overview. That it went goes to
+    /// [`Sides::overview_sent`], and its answer, like every other overview's,
+    /// to [`Sides::overview_answered`].
+    ReadOverview(u64),
 }
 
 /// What `config.plan_get` says of the app's own plan.
@@ -947,6 +1016,13 @@ pub struct Sides {
     last: u64,
     dialog: Option<Dialog>,
     out: Vec<Out>,
+    /// The removals asked for and what became of them, by connection.
+    removals: BTreeMap<String, removal::Removal>,
+    /// The acceptances of a changed program, by connection.
+    accepts: BTreeMap<String, change::Accepting>,
+    /// What the rules of a server that waits to be accepted say, by
+    /// connection.
+    rules: BTreeMap<String, change::Rules>,
 }
 
 impl Sides {
@@ -1031,6 +1107,7 @@ impl Sides {
         self.offered.link_changed();
         self.offered_asked = None;
         self.settings.retire();
+        self.forget_rules();
         for out in &mut self.out {
             out.retired = true;
         }
@@ -1062,6 +1139,9 @@ impl Sides {
         self.offered.link_changed();
         self.offered_asked = None;
         self.settings.retire();
+        self.forget_kept();
+        self.forget_said();
+        self.forget_rules();
     }
 
     pub fn list_reading(&self) -> Reading {
@@ -1119,29 +1199,64 @@ impl Sides {
         this_computer: bool,
         tools: Option<&tools::List>,
     ) -> Option<Side<'_>> {
+        self.side_with_tools(row, this_computer, tools, false)
+    }
+
+    /// The same for a page that may still be waiting for the server's first
+    /// list of tools.
+    pub fn side_in_view(
+        &self,
+        row: &Connection,
+        this_computer: bool,
+        view: Option<ToolView<'_>>,
+    ) -> Option<Side<'_>> {
+        self.side_with_tools(
+            row,
+            this_computer,
+            view.and_then(|view| view.list()),
+            view.is_some_and(|view| view.awaiting_first_list()),
+        )
+    }
+
+    fn side_with_tools(
+        &self,
+        row: &Connection,
+        this_computer: bool,
+        tools: Option<&tools::List>,
+        awaiting_tools: bool,
+    ) -> Option<Side<'_>> {
         if !this_computer || !row.local() {
             return None;
         }
         let server = row.server.as_deref()?;
         let read = self.row(server);
         let status = read.ok().map(|(row, _)| &row.status);
-        let problems = problems(row, status, tools);
+        let accepted = self.accepted(row);
+        let unchanged = self.unchanged(row);
+        let card = self.card(row).filter(|_| !accepted && !unchanged);
+        let waits = card.is_some() || accepted;
+        let problems = problems(row, status, tools, waits || unchanged);
+        let missing = self.entry_missing(row);
+        let program = row.command.as_deref();
+        let container = program.and_then(|program| Container::of(program, &row.args));
         let sandbox = match read {
+            Err(_) if missing => Shown::Missing,
             Err(Gap::Reading) => Shown::Reading,
             Err(_) => Shown::Unread,
             Ok((row, access)) => Shown::Current(Current {
                 access,
+                title: choices::title_for(access, container),
                 folders: &row.folders,
                 working_folder: row.working_folder.as_deref(),
                 in_force: row.in_force().is_some(),
-                notice: self.offered.notice(access),
+                notice: choices::kept_apart(access, container)
+                    .or_else(|| self.offered.notice(access, container)),
             }),
         };
         let mut notes = Vec::new();
         match self.loaded(server) {
+            _ if missing => notes.push(Note::Missing),
             Ok(false) => notes.push(Note::NotLoaded),
-            // The adapter still has a server the settings no longer hold.
-            Err(Gap::Missing) => notes.push(Note::NotLoaded),
             _ if self.saved(server) == Err(Gap::Unread) => notes.push(Note::SettingsUnread),
             _ => {}
         }
@@ -1154,20 +1269,37 @@ impl Sides {
         }
         let changeable = self.offered.changeable(read.ok().map(|(_, access)| access));
         Some(Side {
-            sandbox,
-            status: status.and_then(|status| status_line(&status.state)),
+            status: if card.is_some() {
+                Some(change::WAITS)
+            } else {
+                status
+                    .filter(|_| !accepted)
+                    .and_then(|status| status_line(&status.state, awaiting_tools))
+            },
             notes,
-            change: changeable.then(|| Button {
-                label: if problems.is_empty() { CHANGE } else { REVIEW },
+            // Without an entry there is no sandbox to change, and none shows.
+            change: (changeable && sandbox != Shown::Missing).then(|| Button {
+                // The sandbox is no way out of a change that waits.
+                label: if problems.is_empty() || waits {
+                    CHANGE
+                } else {
+                    REVIEW
+                },
                 enabled: self.can_open(server),
             }),
-            retry: !problems.is_empty(),
+            // Asking a changed program for its tools again can't help.
+            retry: !problems.is_empty() && !waits,
             problems,
+            card,
+            accepted,
+            unchanged,
+            sandbox,
         })
     }
 
     fn can_open(&self, server: &str) -> bool {
         self.link.is_some()
+            && !self.removing(server)
             && self.loaded(server) == Ok(true)
             && self
                 .row(server)
@@ -1216,6 +1348,12 @@ impl Sides {
     /// The slug of the server whose dialog is open.
     pub fn server(&self) -> Option<&str> {
         Some(&self.dialog.as_ref()?.server)
+    }
+
+    /// What that server's command comes to when its program is Docker or
+    /// Podman.
+    pub fn container(&self) -> Option<Container> {
+        self.saved(self.server()?).ok()?.container()
     }
 
     /// The pick and its folders, none until the page has its settings.
@@ -1317,15 +1455,16 @@ impl Sides {
         })
     }
 
-    /// Whether a press from any opening has a request out for `server`.
+    /// Whether a press from any opening has a request out for `server`, or
+    /// the server is being removed.
     pub fn held(&self, server: &str) -> bool {
-        self.out.iter().any(|out| out.server == server)
+        self.out.iter().any(|out| out.server == server) || self.removing(server)
     }
 
     /// Whether a press from any opening has a request out that may change the
     /// settings.
     pub fn busy(&self) -> bool {
-        !self.out.is_empty()
+        !self.out.is_empty() || self.removes()
     }
 
     /// The press the input gate let through for `approval`: gives the one
@@ -1375,6 +1514,9 @@ impl Sides {
     /// still those reviewed, and it makes exactly the reviewed change.
     /// Otherwise it is discarded.
     pub fn planned(&mut self, press: u64, answer: Planned) -> Vec<Request> {
+        if self.removal_plans(press) {
+            return self.removal_planned(press, answer);
+        }
         let Some(at) = self
             .out
             .iter()
@@ -1450,6 +1592,9 @@ impl Sides {
     /// the settings hold. Reads then tell: whether the plan still waits, and
     /// once it doesn't, what the settings hold.
     pub fn applied(&mut self, press: u64, answer: Answer) -> Vec<Request> {
+        if self.removal_plans(press) {
+            return self.removal_applied(press, answer);
+        }
         let Some(at) = self
             .out
             .iter()
@@ -1594,6 +1739,25 @@ impl Sides {
         true
     }
 
+    /// The read that [`Request::ReadOverview`] asked for went out at `at`. It
+    /// couldn't go when `went` is false.
+    pub fn overview_sent(&mut self, number: u64, at: Stamp, went: bool) {
+        self.removal_overview_sent(number, at, went);
+        self.acceptance_overview_sent(number, at, went);
+    }
+
+    /// An overview read sent at `sent` answered, or failed (none). Gives
+    /// whether a page shows something new, and what to send next.
+    pub fn overview_answered(
+        &mut self,
+        sent: Stamp,
+        overview: Option<&Overview>,
+    ) -> (bool, Vec<Request>) {
+        let accepted = self.acceptance_overview(sent, overview);
+        let (removed, requests) = self.removal_overview(sent, overview);
+        (accepted || removed, requests)
+    }
+
     /// Check again: one more read, never a write.
     pub fn check_again(&mut self) -> Option<Request> {
         let dialog = self.dialog.as_mut()?;
@@ -1631,11 +1795,13 @@ impl Sides {
 
 /// Why the server of the overview's row `row` didn't start. What Service
 /// Connections says comes first. The adapter's reason for a key it couldn't
-/// read adds nothing when Service Connections names the same failure.
+/// read adds nothing when Service Connections names the same failure. That the
+/// program changed isn't one while a card says it (`waits`).
 fn problems(
     row: &Connection,
     status: Option<&Status>,
     tools: Option<&tools::List>,
+    waits: bool,
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
     let mut key_named = false;
@@ -1652,14 +1818,25 @@ fn problems(
                 review_tools: false,
             });
         }
-        Some(SERVER_CHANGED) => problems.push(Problem {
-            words: TOOLS_WAIT.into(),
-            review_tools: tools.is_some_and(|list| {
-                list.tools
-                    .iter()
-                    .any(|tool| tool.status == tools::Status::Held)
-            }),
-        }),
+        Some(SERVER_CHANGED) if !waits => {
+            let held = |reason| {
+                tools.is_some_and(|list| {
+                    let mut tools = list.tools.iter();
+                    tools.any(|tool| {
+                        tool.status == tools::Status::Held && tool.held_reason == Some(reason)
+                    })
+                })
+            };
+            let review_tools = tools.is_some_and(|list| {
+                let mut tools = list.tools.iter();
+                tools.any(|tool| crate::panes::connections::tools::face(tool).offer.review)
+            });
+            let unread = !review_tools && held(tools::HeldReason::ListFailed);
+            problems.push(Problem {
+                words: if unread { TOOLS_UNREAD } else { TOOLS_WAIT }.into(),
+                review_tools,
+            });
+        }
         _ => {}
     }
     if let Some(status) = status

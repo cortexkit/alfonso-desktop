@@ -99,10 +99,7 @@ pub fn row_status(row: &Connector, catalog_name: Option<&str>) -> RowStatus {
             "The vault can’t read this",
             "The vault can’t read this. Remove it, then sign in or add the key again.",
         ),
-        State::Unknown => (
-            "Not working",
-            "The vault reports a state this app doesn’t know.",
-        ),
+        State::Unknown => ("Not working", super::words::UNKNOWN_STATE),
     };
     RowStatus {
         line: Some(line.into()),
@@ -193,6 +190,9 @@ pub fn row_buttons(row: &Connector, opened: bool, catalog_name: Option<&str>) ->
         return Vec::new();
     }
     let mut buttons = Vec::new();
+    // The destination may already have the old plan and condition. Only a
+    // fresh sign-in can replace the record while it moves, ending the move.
+    let on_its_way = row.moving.is_some();
     let condition = shown_condition(row);
     // While Google suspends an Antigravity sign-in, signing in again can't
     // bring it back: only Google can, so the row offers no sign-in.
@@ -220,7 +220,9 @@ pub fn row_buttons(row: &Connector, opened: bool, catalog_name: Option<&str>) ->
                 action: OpenPage(link),
             });
         }
-        push(&mut buttons, clear_label(reason), ClearCondition);
+        if !on_its_way {
+            push(&mut buttons, clear_label(reason), ClearCondition);
+        }
     } else {
         match row.status.state {
             State::NeedsSignIn if resignable => push(&mut buttons, "Sign in again", SignInAgain),
@@ -228,6 +230,7 @@ pub fn row_buttons(row: &Connector, opened: bool, catalog_name: Option<&str>) ->
             State::KeyRefused if row.gateway.is_none() => {
                 push(&mut buttons, "Replace the key", ReplaceKey)
             }
+            State::SignedOut if on_its_way => {}
             State::SignedOut => push(&mut buttons, "Turn back on", TurnBackOn),
             State::Ok | State::KeyRefused | State::Damaged | State::Unknown => {}
         }
@@ -243,7 +246,7 @@ pub fn row_buttons(row: &Connector, opened: bool, catalog_name: Option<&str>) ->
                     if !suspended && resignable {
                         push(&mut buttons, "Sign in again", SignInAgain);
                     }
-                    if row.status.state != State::SignedOut {
+                    if row.status.state != State::SignedOut && !on_its_way {
                         push(&mut buttons, "Sign out", SignOut);
                     }
                 }
@@ -256,7 +259,9 @@ pub fn row_buttons(row: &Connector, opened: bool, catalog_name: Option<&str>) ->
                 Kind::ApiKey | Kind::Unknown => {}
             }
         }
-        push(&mut buttons, "Remove…", Remove);
+        if !on_its_way {
+            push(&mut buttons, "Remove…", Remove);
+        }
     }
 
     buttons
@@ -272,7 +277,8 @@ fn push(buttons: &mut Vec<RowButton>, label: &'static str, action: RowAction) {
 }
 
 pub(super) fn can_set_plan(row: &Connector) -> bool {
-    row.fusiform_provider_id.is_some()
+    row.moving.is_none()
+        && row.fusiform_provider_id.is_some()
         && row.sync_conflict.is_none()
         && row.sync.as_ref().is_none_or(|sync| !sync.items.is_empty())
         && row.home_computer.is_none()
@@ -283,8 +289,7 @@ pub(super) fn can_set_plan(row: &Connector) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopyFacts {
     pub line: Cow<'static, str>,
-    pub kept_on: Cow<'static, str>,
-    pub home_step: &'static str,
+    pub home_step: Option<&'static str>,
     pub opened_note: Cow<'static, str>,
 }
 
@@ -299,9 +304,9 @@ pub fn copy_facts(row: &Connector, names: &impl Names) -> Option<CopyFacts> {
         .find(|step| step.step == "home")
         .map(|step| step.state)
     {
-        Some(SetupState::Done) => "Checked with that computer",
-        Some(SetupState::Needed) => "That computer reports a problem with it",
-        Some(SetupState::Unknown) | None => "Not checked with that computer yet",
+        Some(SetupState::Done) => None,
+        Some(SetupState::Needed) => Some("The last check didn\u{2019}t work"),
+        Some(SetupState::Unknown) | None => Some("Not checked with that computer yet"),
     };
     // While Google suspends the account, signing in again can't help, and
     // Google restored access is offered only on the computer that keeps it.
@@ -313,21 +318,18 @@ pub fn copy_facts(row: &Connector, names: &impl Names) -> Option<CopyFacts> {
             "Appeal to Google. Once Google restores access, choose ‘Google restored access’ on {place}."
         ))
     });
-    let (line, kept_on, opened_note) = match computer {
+    let (line, opened_note) = match computer {
         Some(name) => (
-            format!("A copy kept on {name}").into(),
-            name.clone().into(),
-            format!("This computer uses a copy. To sign in again, sign out or remove it, open this page on {name}.").into(),
+            format!("Kept on {name}").into(),
+            format!("Manage this sign-in on {name}.").into(),
         ),
         None => (
-            "A copy kept on another of your computers".into(),
-            "Another of your computers".into(),
-            "This computer uses a copy. To sign in again, sign out or remove it, open this page on the computer that keeps it.".into(),
+            "Kept on another computer".into(),
+            "Manage this sign-in on the computer that keeps it.".into(),
         ),
     };
     Some(CopyFacts {
         line,
-        kept_on,
         home_step,
         opened_note: suspension_note.unwrap_or(opened_note),
     })

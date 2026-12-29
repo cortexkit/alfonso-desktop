@@ -63,9 +63,54 @@ fn show_tried_again(s: &mut App) {
 pub(crate) const FOLD_SCENES: &[crate::Scene] = &[
     ("call-tool-fits", |s| show(s, "tool-fits")),
     ("call-tried-again", show_tried_again),
+    (
+        "call-aft-read-attached-picture-page",
+        show_read_picture_page,
+    ),
 ];
 pub(crate) use file::FILE_SCENES;
 pub(crate) use twins::SCENES as TWIN_SCENES;
+
+fn show_read_picture_page(s: &mut App) {
+    let (digest, bytes) = built::STATION_PNG;
+    let message: Message = serde_json::from_value(json!({
+        "messageId":"call-picture-scene","role":"assistant","parts":[{
+            "type":"tool","tool":"read","status":"completed","content":aft::PICTURE_OUTPUT,
+            "media":[{"type":"file","name":"station.png","mime":"image/png",
+                "sha256":digest,"byteCount":bytes,"width":640,"height":160}]
+        }]
+    }))
+    .unwrap();
+    let part = message.parts[0].clone();
+    let heading = Heading::of(&part);
+    let mut opened = Opened::new(
+        Some(("opencode2".into(), "sample-pictures".into())),
+        CallId {
+            message: message.message_id,
+            part: 0,
+        },
+        part,
+        heading,
+    );
+    let agent = s.model.agents.first();
+    opened.author = agent.map(|agent| agent.name.clone()).unwrap_or_default();
+    opened.agent = agent.map(|agent| agent.id.clone());
+    opened.reads.offline = true;
+    // The sample transcript leaves out the input so the built-in adapter
+    // defers to the recorded provider page.
+    opened.scene_page = Some(aft::picture_page("captures/station.png"));
+    picture_reply(
+        s,
+        digest,
+        Ok(media::Thumb {
+            mime: "image/png".into(),
+            width: 640,
+            height: 160,
+            bytes: crate::chat::scenes::map_png(640, 160, 0),
+        }),
+    );
+    present(s, opened);
+}
 
 /// A file read whose lines the chat left out, open while the dialog reads
 /// the whole call. The read's own view is built once, from the whole call,

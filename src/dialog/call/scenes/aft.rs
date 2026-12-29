@@ -1,20 +1,57 @@
 //! Offline examples of code and shell calls.
 
-use alfonso_core::panes::call_view::{Head, Icon, Part, View};
+use alfonso_core::{
+    panes::{
+        call_dialog::page::Tree,
+        call_view::{Head, Icon, Part, View},
+    },
+    wire::tool_display::{self, Template},
+};
 use serde_json::{Value, json};
 
 use super::{Opened, built};
+use crate::dialog::call::parts::file::Face;
+
+pub(in crate::dialog::call) const PICTURE_OUTPUT: &str =
+    "Read image attachment (image/png, 640×160).";
+
+pub(in crate::dialog::call) fn picture_page(path: &str) -> Tree {
+    let reply: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/phone-reader-aft-read-side-v1/04-template-read-page-1.json"
+    ))
+    .unwrap();
+    let template: Template = serde_json::from_value(reply["result"]["template"].clone()).unwrap();
+    tool_display::evaluate(
+        &template,
+        json!({"path":path}),
+        json!({"record":{
+            "readKind":"picture", "outcome":"success", "widthPx":640, "heightPx":160
+        }, "output":PICTURE_OUTPUT}),
+        Vec::new(),
+        0,
+        "UTC",
+    )
+    .expect("the recorded read template draws the picture result as text")
+}
 
 pub(super) fn scene(name: &str) -> Option<Opened> {
     if name != "aft-numbered-sparse" {
-        let call = sample(name)?;
-        return Some(built::make(
+        // The same read, after the reader pressed something on its card.
+        let (read, face) = match name {
+            "aft-read-markdown-source" => ("aft-read-markdown", Some(Face::on_source())),
+            "aft-read-markdown-whole" => ("aft-read-markdown", Some(Face::unfolded())),
+            name => (name, None),
+        };
+        let call = sample(read)?;
+        let mut opened = built::make(
             call.tool,
             call.tool,
             call.input,
             call.answer.as_deref(),
             call.status,
-        ));
+        );
+        opened.file_faces.extend(face.map(|face| (vec![0], face)));
+        return Some(opened);
     }
     let mut opened = built::make(
         "example",
@@ -117,6 +154,21 @@ pub(in crate::dialog::call) fn sample(name: &str) -> Option<Sample> {
         "aft-read-unknown" => extra_read(
             "observations.unregistered-format",
             "fn describe(count: usize) -> &'static str {\n    // This file has no known language.\n    if count == 0 { \"Empty\" } else { \"Ready\" }\n}",
+        ),
+        "aft-read-markdown" => numbered_read(
+            json!({"path":"~/sample/docs/station-handbook.md"}),
+            1,
+            &handbook(),
+            Some(LONG_FILE),
+        ),
+        "aft-read-markdown-range" => handbook_lines(57, 81),
+        // These lines begin with the end of a code block.
+        "aft-read-markdown-in-code" => handbook_lines(41, 59),
+        "aft-read-long-code" => numbered_read(
+            json!({"path":"~/sample/src/observations/feed.rs"}),
+            1,
+            LONG_CODE,
+            Some(LONG_FILE),
         ),
         "aft-read-folder" => Sample::done(
             "read",
@@ -262,14 +314,110 @@ fn read() -> Sample {
 }
 
 fn extra_read(path: &str, source: &str) -> Sample {
-    let answer = source
+    numbered_read(json!({"path":path}), 1, source, None)
+}
+
+/// A read as the tool answers it: a number before every line, and what it
+/// says of a long file below them.
+fn numbered_read(input: Value, first: usize, source: &str, footer: Option<&str>) -> Sample {
+    let mut answer = source
         .lines()
         .enumerate()
-        .map(|(i, line)| format!("{}: {line}", i + 1))
+        .map(|(i, line)| format!("{}: {line}", first + i))
         .collect::<Vec<_>>()
         .join("\n");
-    Sample::done("read", json!({"path":path}), answer)
+    if let Some(footer) = footer {
+        answer.push_str("\n\n");
+        answer.push_str(footer);
+    }
+    Sample::done("read", input, answer)
 }
+
+fn handbook_lines(first: usize, last: usize) -> Sample {
+    let handbook = handbook();
+    let lines: Vec<_> = handbook
+        .lines()
+        .skip(first - 1)
+        .take(last + 1 - first)
+        .collect();
+    let input =
+        json!({"path":"~/sample/docs/station-handbook.md","startLine":first,"endLine":last});
+    numbered_read(input, first, &lines.join("\n"), None)
+}
+
+const LONG_FILE: &str = "(File is large; use startLine/endLine or offset/limit to read a section.)";
+
+const HANDBOOK: &str = "# Station handbook
+
+How the **weather stations** report, and what to do when one falls silent.
+The words used here are in [the glossary](glossary.md).
+
+## The stations
+
+| Station | Height | Reports every |
+| --- | ---: | --- |
+| Eastern Ridge | 1,240 m | 10 minutes |
+| North Harbour | 4 m | hour |
+
+- Read the clock first.
+- Keep the last good reading.
+  - Mark the gap after it.
+
+## Read one station
+
+Ask for the newest reading, and check its time before you use it:
+
+```sh
+station read --name north-harbour --last 1
+```
+
+A reading has three parts:
+
+1. The time, by the station's own clock.
+2. The values, with `null` where a gauge gave none.
+3. The state of the battery.
+";
+
+/// The handbook with a page on each month, so that it is a long file.
+fn handbook() -> String {
+    let months = ["January", "February", "March", "April", "May", "June"];
+    let pages = months.iter().map(|month| {
+        format!(
+            "\n## {month}\n\nThe readings of {month}, as they were checked at its end.\n\n\
+             | Station | Rain | Gaps |\n| --- | ---: | ---: |\n\
+             | Eastern Ridge | 41 mm | 2 |\n| North Harbour | 63 mm | 0 |\n\n\
+             ```rust\nlet rain = readings.month(\"{month}\").rain();\n```\n"
+        )
+    });
+    std::iter::once(HANDBOOK.to_owned()).chain(pages).collect()
+}
+
+const LONG_CODE: &str = "use crate::{clock::Clock, station::Station};
+
+/// The readings of every station, in the order in which they came.
+pub struct Feed {
+    stations: Vec<Station>,
+    clock: Clock,
+    seen: u64,
+}
+
+impl Feed {
+    /// Takes one reading and says whether it was new.
+    pub fn take(&mut self, name: &str, reading: Reading) -> bool {
+        let Some(station) = self.stations.iter_mut().find(|it| it.name == name) else {
+            return false;
+        };
+        // A late reading is kept, but it doesn't move the clock back.
+        self.clock.at_least(reading.time);
+        self.seen += 1;
+        station.record(reading)
+    }
+
+    pub fn silent(&self, minutes: u64) -> impl Iterator<Item = &Station> {
+        let limit = self.clock.now() - minutes * 60;
+        self.stations.iter().filter(move |it| it.last < limit)
+    }
+}";
 
 fn grep() -> Sample {
     let Part::Matches(files) = built::search_hits(false) else {

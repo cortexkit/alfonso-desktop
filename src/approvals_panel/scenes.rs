@@ -55,7 +55,9 @@ pub fn long(s: &mut App) {
     }
     let mut devices = s.data.device_approvals.pending();
     devices[0].device_name = long;
-    s.data.device_approvals.landed(Ok((devices, Vec::new())));
+    s.data
+        .device_approvals
+        .landed(Ok((devices.into(), Vec::new())));
     reach_first(s);
 }
 
@@ -251,7 +253,9 @@ pub(super) fn prepare(s: &mut App, n: usize, soon: bool, device: bool) {
     } else {
         Vec::new()
     };
-    s.data.device_approvals.landed(Ok((cards, Vec::new())));
+    s.data
+        .device_approvals
+        .landed(Ok((cards.into(), Vec::new())));
 }
 
 /// A browser request with no deadline, or a nearer timed command with two

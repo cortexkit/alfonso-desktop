@@ -87,6 +87,46 @@ fn request_preview(calls: &Calls, workspace: bool, answer: Value, delay: bool) -
     rt
 }
 
+/// Only once Magic Context said that it lists its projects.
+#[test]
+fn the_review_says_where_what_stays_is_found() {
+    use alfonso_core::magic_context::removed::FOUND_UNDER;
+    use alfonso_core::wire::memories::{Failure, RefusalKind, StoredProjects};
+    let none = StoredProjects {
+        projects: Vec::new(),
+        unmanaged_unchecked: false,
+    };
+    let refused = || {
+        Err(Failure::Refused {
+            kind: RefusalKind::Other("unknown_method".into()),
+            message: String::new(),
+        })
+    };
+    for (answer, listed) in [
+        (None, false),
+        (Some(refused()), false),
+        (Some(Ok(none)), true),
+    ] {
+        let mut rt = opened(&Calls::default(), false, preview(false));
+        if let Some(answer) = answer {
+            rt.update(move |s, _| {
+                crate::shown::Shown::quiet(&mut s.data.magic_context)
+                    .removed
+                    .take_stored(answer)
+            });
+            for _ in 0..4 {
+                rt.frame(0.);
+            }
+        }
+        let stays = rt.elements().into_iter().find_map(|e| {
+            e.text
+                .filter(|words| words.starts_with("Its memories, notes and chat summaries stay"))
+        });
+        let says = stays.expect("what stays").ends_with(FOUND_UNDER);
+        assert_eq!(says, listed);
+    }
+}
+
 #[test]
 fn project_and_workspace_have_different_confirmed_effects_and_targets() {
     for workspace in [false, true] {
@@ -115,6 +155,21 @@ fn project_and_workspace_have_different_confirmed_effects_and_targets() {
             && e.text.as_deref().is_some_and(
                 |t| t.contains("all your computers") && t.contains("files stay on disk")
             )));
+        let says_what_stays = rt.elements().iter().any(|e| {
+            let words = e.text.as_deref().unwrap_or_default();
+            !e.exiting && words.starts_with("Its memories, notes and chat summaries stay")
+        });
+        assert_eq!(says_what_stays, !workspace);
+        // Opening a project page checks its own list; the workspace page
+        // doesn't. In either case removal itself refreshes the list once.
+        let lists = || {
+            calls
+                .ops()
+                .iter()
+                .filter(|o| **o == Op::ProjectsEnumerate)
+                .count()
+        };
+        let before = lists();
         if workspace {
             tab_to(&mut rt, CONFIRM);
             key(&mut rt, Key::Enter);
@@ -144,14 +199,7 @@ fn project_and_workspace_have_different_confirmed_effects_and_targets() {
         key(&mut rt, Key::Enter);
         settle(&mut rt, 3);
         assert_eq!(calls.writes().len(), 1);
-        assert_eq!(
-            calls
-                .ops()
-                .into_iter()
-                .filter(|o| *o == Op::ProjectsEnumerate)
-                .count(),
-            2
-        );
+        assert_eq!(lists(), before + 1);
     }
 }
 

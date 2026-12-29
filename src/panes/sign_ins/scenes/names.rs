@@ -131,7 +131,7 @@ fn connections(long: bool) -> Value {
         row["account"] = json!(server::address_label(url));
         row
     };
-    let google = "oauth:google:person";
+    let google = "oauth:google-workspace:person";
     json!([
         one(
             "linear",
@@ -190,7 +190,7 @@ pub(in crate::panes::sign_ins) fn rows(long: bool) -> Vec<Value> {
         row
     };
     let mut google = connector(
-        "oauth:google:person",
+        "oauth:google-workspace:person",
         &tailed("Google Workspace", long),
         "communication",
         "ok",

@@ -5,7 +5,7 @@ use alfonso_core::{
 };
 
 use crate::chat::served::{self, Served, rows::rows};
-use crate::{chat::levels::Level, state::FIRST};
+use crate::{chat::levels::Level, screen_tests::chat_area, state::FIRST};
 
 use super::{
     Notice, State, focused, hit, hold, letter, open, prepared, reach, rect_of, sent, settle,
@@ -16,7 +16,6 @@ use serde_json::json;
 use crate::state::App;
 
 const PANE: u64 = 2;
-const VIEWPORT: &str = "chat-2";
 const TARGET_MS: i64 = 1_707_000;
 const WORDS: &str = "The release notes are ready.";
 const NEWEST: &str = "Release update 1839";
@@ -340,7 +339,7 @@ fn leaving_the_page_while_following_drops_the_jump() {
 #[test]
 fn scrolling_away_from_a_notice_does_not_jump_when_its_step_lands() {
     let (mut rt, _, key) = before_step();
-    let [x, y, w, h] = rect_of(&rt, VIEWPORT).unwrap();
+    let [x, y, w, h] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + w / 2., y + h / 2.));
     wait(&mut rt, "cancel the late jump", |rt| {
         rt.state.windows.first().going.is_empty()
@@ -448,7 +447,7 @@ fn an_earlier_chat_explanation_is_above_the_rows_and_dismissible() {
         visible(rt, "That message is in an earlier chat.")
     });
     let [_, top, _, height] = rect_of(&rt, "chat-notice-note").unwrap();
-    let [_, rows, ..] = rect_of(&rt, VIEWPORT).unwrap();
+    let [_, rows, ..] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     assert!(
         top + height <= rows,
         "note ends at {}, list begins at {rows}",
@@ -518,7 +517,7 @@ fn scrolling_drops_the_notice_reveal_before_a_late_answer_arrives() {
         visible(rt, NEWEST)
     });
     wait(&mut rt, "the read to be out", |rt| reads(rt, &chat));
-    let [x, y, w, h] = rect_of(&rt, VIEWPORT).unwrap();
+    let [x, y, w, h] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + w / 2., y + h / 2.));
     wait(
         &mut rt,

@@ -2,6 +2,7 @@
 //! the window through the same queue as the fleet's other reads.
 
 use alfonso_core::wire::head_model::{self, Changed, Choices, KnownChoices, Refused, Selection};
+use alfonso_core::wire::model_change::{Moment, Target};
 use alfonso_core::wire::stop_all::{self, StopAllFailed, StoppedAll};
 use alfonso_core::wire::transcript::Key;
 use alfonso_core::wire::{Op, call_options, conn::Conn};
@@ -26,6 +27,8 @@ pub(crate) struct Inbox {
     #[cfg(test)]
     pub held_model_replies: Option<Vec<Reply>>,
     #[cfg(test)]
+    pub held_model_costs: Option<Vec<Reply>>,
+    #[cfg(test)]
     pub held_details_replies: Option<Vec<Reply>>,
     /// A test's stand-in for this computer's registry, which a paired
     /// Details change that goes here reaches after its last checks.
@@ -40,7 +43,8 @@ pub(crate) struct Inbox {
 
 pub(crate) enum Reply {
     Choices(ChoiceRead, Result<Choices, String>),
-    Changed(ModelChange, Result<Changed, Refused>),
+    Changed(Box<ModelChange>, Result<Changed, Refused>),
+    ModelCosts(u64, model_change::AskId, CostsRead),
     Stopped(String, Result<StoppedAll, StopAllFailed>),
     Details(Box<details::Reply>),
     Hire(Box<hire::Reply>),
@@ -51,12 +55,30 @@ pub(crate) enum Reply {
     /// An answer to a save or deletion of a private persona, or to a read
     /// the editor or the deletion's confirmation asked for.
     PersonaSave(Box<crate::dialog::persona_save::source::Reply>),
+    PersonaForFonso(Box<crate::dialog::persona_for_fonso::Reply>),
     /// An answer to the persona editor's read of what its Tools, Skills
     /// and Flows tabs name and offer.
     PersonaLists(Box<crate::dialog::persona_lists::source::Reply>),
     /// An answer to the read of the verified publishers, or to the
     /// preparation of a release, for the dialog that prepares one.
     PersonaPublish(Box<crate::dialog::persona_publish::source::Reply>),
+}
+
+/// Keeps instructions work on the source thread, even when its editor closes.
+pub(crate) fn instructions(
+    s: &App,
+    work: impl Future<Output = crate::dialog::persona_for_fonso::Reply> + Send + 'static,
+) {
+    let Some(live) = s.live.as_ref() else { return };
+    let out = live.out.clone();
+    live.runtime.spawn(async move {
+        let reply = work.await;
+        out.change(move |data| {
+            data.agent_dialogs
+                .replies
+                .push(Reply::PersonaForFonso(Box::new(reply)))
+        });
+    });
 }
 
 #[derive(Clone)]
@@ -72,6 +94,76 @@ pub(crate) struct ModelChange {
     pub agent: String,
     pub runner: String,
     pub to: Selection,
+    pub moment: Moment,
+    pub destination: super::reach::ChatDestination,
+    pub quota: Option<Box<alfonso_core::wire::outbox::QuotaRetry>>,
+}
+
+pub(crate) enum CostsRead {
+    Answer(Vec<u8>),
+    Lost,
+    NotOffered,
+}
+
+/// A result belongs to one opening and one ask within that opening. The
+/// binding is checked again by the opening before it accepts that result.
+pub(crate) fn model_costs(
+    s: &mut App,
+    target: Target<'_>,
+    quick: Option<Conn>,
+    model: &Selection,
+    opening: u64,
+    ask: model_change::AskId,
+) {
+    let (op, params) = target.costs(model);
+    let answer = move |result| Reply::ModelCosts(opening, ask, cost_answer(result));
+    #[cfg(test)]
+    if let Some(calls) = &mut s.data.agent_dialogs.calls {
+        let reply = answer(calls(op, params));
+        let inbox = &mut *s.data.agent_dialogs;
+        inbox
+            .held_model_costs
+            .as_mut()
+            .unwrap_or(&mut inbox.replies)
+            .push(reply);
+        return;
+    }
+    let live = s.live.as_ref();
+    let conn = match (live, target) {
+        (Some(live), Target::Fonso(id)) => live.reach(&mut s.data, id).map(|from| from.conn),
+        (_, Target::QuickSession(_)) => quick,
+        _ => None,
+    };
+    let Some((live, conn)) = live.zip(conn) else {
+        s.data
+            .agent_dialogs
+            .replies
+            .push(Reply::ModelCosts(opening, ask, CostsRead::Lost));
+        return;
+    };
+    let out = live.out.clone();
+    live.runtime.spawn(async move {
+        let response = conn.call(op, &params, call_options()).await;
+        out.change(move |data| data.agent_dialogs.replies.push(answer(response)));
+    });
+}
+
+fn cost_answer(reply: Result<Vec<u8>, subc_client_rs::CallError>) -> CostsRead {
+    match reply {
+        Ok(body) => CostsRead::Answer(body),
+        Err(error) if alfonso_core::wire::model_change::costs_not_offered(&error) => {
+            CostsRead::NotOffered
+        }
+        Err(_) => CostsRead::Lost,
+    }
+}
+
+pub(crate) fn read_back_model(s: &mut App, request: &ModelChange) {
+    if request.destination == super::reach::ChatDestination::of(&s.data, &request.agent)
+        && let Some(live) = s.live.as_ref()
+    {
+        live.read_details_again(&mut s.data, &request.agent);
+    }
 }
 
 /// Sends one read over this computer's own connection, off the window
@@ -151,9 +243,10 @@ pub(crate) fn choices(s: &mut App, request: ChoiceRead) {
 pub(crate) fn change(s: &mut App, request: ModelChange) -> bool {
     #[cfg(test)]
     if let Some(calls) = &mut s.data.agent_dialogs.calls {
-        let result = ready(head_model::set_using(
+        let result = ready(head_model::set_at_using(
             &request.agent,
             &request.to,
+            &request.moment,
             |op, params| std::future::ready(calls(op, params)),
         ));
         let place = s.data.write_place(&request.agent);
@@ -163,7 +256,7 @@ pub(crate) fn change(s: &mut App, request: ModelChange) -> bool {
             .held_model_replies
             .as_mut()
             .unwrap_or(&mut inbox.replies)
-            .push(Reply::Changed(request, result));
+            .push(Reply::Changed(Box::new(request), result));
         return true;
     }
     s.live
@@ -245,10 +338,14 @@ impl Live {
         let from = write.conn().paired_fingerprint().map(str::to_owned);
         let (out, task) = (self.out.clone(), self.runtime.handle().clone());
         self.runtime.spawn(async move {
-            let (agent, to) = (request.agent.clone(), request.to.clone());
+            let (agent, to, moment) = (
+                request.agent.clone(),
+                request.to.clone(),
+                request.moment.clone(),
+            );
             let result = task
                 .spawn(async move {
-                    head_model::set_using(&agent, &to, |op, params| async move {
+                    head_model::set_at_using(&agent, &to, &moment, |op, params| async move {
                         write.call(op, &params, call_options()).await
                     })
                     .await
@@ -261,7 +358,7 @@ impl Live {
                 let result = model_move_words(data, &request.agent, from.as_deref(), result);
                 data.agent_dialogs
                     .replies
-                    .push(Reply::Changed(request, result))
+                    .push(Reply::Changed(Box::new(request), result))
             });
         });
         true

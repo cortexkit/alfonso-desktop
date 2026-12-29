@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wrap a built executable in an application bundle. macOS addresses
 # notifications, and its accessibility tree, only to a bundle.
-# Usage: script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | path/to/alfonso-desktop]
+# Usage: script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE]
 # With no argument, use this workspace's debug build; with --release, its
 # release build. Builds nothing itself. Prints the bundled executable.
 # The PDF reader `alfonso-desktop-pdf` must be built beside the executable:
@@ -14,21 +14,22 @@
 # --keychain PATH, and a rehearsal can include a --build-label LABEL.
 # --profile embeds a provisioning profile for passkeys in a development
 # or release bundle signed with an identity, not an ad hoc or review build.
-# --setup makes Alfonso Setup.app, the small program a person downloads first
-# to set CortexKit up: the same executable under its own bundle identifier,
-# which is how it knows what it is, with CortexKit's CK program in
-# Contents/Helpers in place of the PDF reader and no Dock plug-in. CK is already signed and is
-# sealed as it is, never signed again. This bundle takes no provisioning
-# profile.
+# --setup uses alfonso-setup instead of alfonso-desktop. Build it with
+# `cargo build -p alfonso-program --features mac-setup --bin alfonso-setup`.
+# Alfonso Setup has its own bundle identifier. The CK argument names the
+# signed CortexKit command. It goes in Contents/Helpers instead of the PDF
+# reader and keeps its original signature.
+# It takes no Dock plug-in or provisioning profile.
 # --release-id and --setup, for bundles people download, also need the license
 # texts of everything inside, THIRD-PARTY-NOTICES.md, beside the executable; the
-# release workflow writes it there. Other bundles stay on this computer and
-# carry none. CK's own texts, ck-THIRD-PARTY-NOTICES.md, come from beside CK.
+# release workflow writes it there. Development and review bundles include
+# that file when supplied, so Settings can show the same Licenses page.
+# CK's own texts, ck-THIRD-PARTY-NOTICES.md, come from beside CK.
 # Without them a tag build stops, and any other build says so and goes on.
 set -euo pipefail
 
 usage() {
-    echo 'Run script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | path/to/alfonso-desktop] on macOS.' >&2
+    echo 'Run script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE] on macOS.' >&2
     exit 2
 }
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -138,6 +139,7 @@ else
     profile=debug
     [[ "$#" == 1 ]] && profile=release
     binary="$target/$profile/alfonso-desktop"
+    if [[ -n "$setup_ck" ]]; then binary="$target/$profile/alfonso-setup"; fi
 fi
 if [[ ! -f "$binary" || ! -x "$binary" ]]; then
     echo "No built executable at $binary" >&2
@@ -249,7 +251,7 @@ cp "$project/assets/icon/Alfonso.icns" "$project/assets/icon/macos/Assets.car" "
 # The license texts must be in place before signing, which seals them. The same
 # output path may still hold the ones of an earlier release bundle.
 rm -f -- "$app/Contents/Resources/THIRD-PARTY-NOTICES.md" "$app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md"
-if [[ "$release_id" == true || -n "$setup_ck" ]]; then
+if [[ "$release_id" == true || -n "$setup_ck" || -s "$notices" ]]; then
     cp "$notices" "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
 fi
 if [[ -n "$ck_notices" ]]; then

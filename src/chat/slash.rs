@@ -15,6 +15,8 @@ use crate::ui::scale::{BODY, S2, S4, S6, S8, S10};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 const LIST: &str = "chat-slash-list";
+/// The mark before a command's words.
+const MARK: f32 = 22.;
 const ROWS: &str = "chat-slash-rows";
 const EDGE: f32 = 8.;
 const GAP: f32 = 8.;
@@ -81,10 +83,7 @@ fn input<'a>(s: &'a App, agent: &str) -> Option<Slash<'a>> {
     if s.data.out_of_hand(agent) {
         return None;
     }
-    rules::slash(
-        &s.composer(agent)?.draft.text,
-        *s.data.sample_context_commands,
-    )
+    rules::slash(&s.composer(agent)?.draft.text)
 }
 
 /// A miss in the reserved namespace is not a chat message, even if the command
@@ -126,9 +125,11 @@ fn offered<'a>(s: &'a App, which: impl Which, owner: &BoxAt) -> Option<Offered<'
         .data
         .chat_of(agent)
         .and_then(|chat| command_reads::known(s, &chat));
-    let rows = input.rows(
+    let rows = input.chat_rows(
         known.as_ref().map_or(&[], |(_, listed)| *listed),
         s.windows.get(which).composer_commands.finished,
+        &s.model,
+        agent,
     );
     Some(Offered {
         input,
@@ -190,7 +191,7 @@ fn close(s: &mut App, which: impl Which) {
         .clear();
 }
 
-fn pick(s: &mut App, index: Option<usize>, tx: &mut Tx) -> bool {
+fn pick(s: &mut App, pressed: Option<(usize, bool)>, tx: &mut Tx) -> bool {
     let owner = s
         .windows
         .get(tx.window_key())
@@ -203,13 +204,30 @@ fn pick(s: &mut App, index: Option<usize>, tx: &mut Tx) -> bool {
     let Some(Offered { input, rows, .. }) = offered(s, tx.window_key(), owner) else {
         return false;
     };
-    let Some(item) = rows.get(index.unwrap_or(s.windows.get(tx.window_key()).composer_commands.at))
-    else {
+    let Some(item) = rows.get(pressed.map_or(
+        s.windows.get(tx.window_key()).composer_commands.at,
+        |(at, _)| at,
+    )) else {
         return !rows.is_empty();
     };
+    // A module list may arrive between pointer down and release, moving
+    // the local row. A press on either side cannot pick the other.
+    if let Some((_, stop)) = pressed
+        && stop != matches!(item, SlashItem::StopEverything(_))
+    {
+        return true;
+    }
     let link = match item {
         SlashItem::Local(LocalSlash::Unknown) => return true,
         SlashItem::Local(link) => Some(*link),
+        SlashItem::StopEverything(_) => {
+            crate::dialog::stop_everything::open(
+                s,
+                crate::dialog::one_holder::By::Press(tx),
+                agent,
+            );
+            None
+        }
         SlashItem::Command(command) => {
             use crate::dialog::one_holder::{By, Landed};
             let (module, id) = (command.module.clone(), command.command.id.clone());
@@ -310,7 +328,7 @@ pub(crate) fn submit(s: &mut App, pane: u64, chat: ChatRef, tx: &mut Tx) -> bool
             state.at = 0;
             tx.instant();
         }
-        return pick(s, Some(0), tx);
+        return pick(s, Some((0, false)), tx);
     }
     pick(s, None, tx)
 }
@@ -390,6 +408,9 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
         let width = w.min((wide - 2. * EDGE).max(0.));
         let left = x.min(wide - width - EDGE).max(EDGE);
         let rows_height = (high - bottom - EDGE - 58.).max(0.);
+        // What a row has for its words: the list without its border and the
+        // room at its sides, a row's own room, and the mark before the words.
+        let words_width = (width - 2. - 2. * S6 - 2. * S10 - MARK - S10).max(0.);
         let viewport = cx.layout(ROWS);
         let p = &s.palette;
         let picked = s
@@ -420,11 +441,12 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                                 .wrap(),
                         );
                 }
-                let args = match item {
+                let stop = matches!(item, SlashItem::StopEverything(_));
+                let args = match &item {
                     SlashItem::Command(command) => subject.as_ref().and_then(|subject| {
                         rules::params(subject, &command.module, &command.command)
                     }),
-                    SlashItem::Local(_) => None,
+                    SlashItem::Local(_) | SlashItem::StopEverything(_) => None,
                 };
                 if let Some(args) = &args {
                     let in_sight = match (viewport, cx.layout(&row_key)) {
@@ -438,6 +460,12 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                     }
                 }
                 let words = match item {
+                    SlashItem::StopEverything(title) => rules::SlashRow {
+                        title,
+                        line: "Review what will stop before you confirm.".into(),
+                        module: String::new(),
+                        available: true,
+                    },
                     SlashItem::Command(command) => {
                         rules::slash_row(&s.data.commands.all, command, args.as_ref())
                     }
@@ -472,11 +500,11 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                         Color::TRANSPARENT
                     })
                     .on_press(move |s: &mut App, tx: &mut Tx| {
-                        pick(s, Some(index), tx);
+                        pick(s, Some((index, stop)), tx);
                     })
                     .child(
                         row()
-                            .size(22., 22.)
+                            .size(MARK, MARK)
                             .radius(6.)
                             .fill(p.sheet_2)
                             .center()
@@ -501,11 +529,12 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                                             .shrink()
                                             .truncate(),
                                     )
+                                    // The command's name gives way to it, so
+                                    // that it always reads whole. Only a name
+                                    // wider than the row itself is cut.
                                     .child(
                                         line(words.module, 11.5, REGULAR, p.ink_3)
-                                            .max_w(160.)
-                                            .min_w(0.)
-                                            .shrink()
+                                            .max_w(words_width)
                                             .truncate(),
                                     ),
                             )

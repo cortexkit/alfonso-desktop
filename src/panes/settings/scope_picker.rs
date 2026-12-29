@@ -190,8 +190,7 @@ fn open_picker(s: &mut App, pane: u64, tx: &mut Tx) {
     let opened = picker_of(s, window, pane, &choices, None);
     picker::open(s, opened, tx);
     views_mut(s, window).scope_rows = Some(choices);
-    // The registry is read while a window's scope picker is open.
-    s.wake_for_poll();
+    Driver::scope_picker_opened(s);
 }
 
 /// Opens the scope picker under the button `button` of a search's match,
@@ -218,7 +217,7 @@ pub(super) fn choose(
     let own = views_mut(s, window);
     own.scope_rows = Some(choices);
     own.choosing = Some(choosing);
-    s.wake_for_poll();
+    Driver::scope_picker_opened(s);
 }
 
 /// Keeps window `tx`'s open scope picker current: a registry read that

@@ -74,6 +74,8 @@ fn start(at: Instant, baseline: Status) -> (Schedule, Ticket) {
         schedule.inventory_answered(ticket, Some(baseline), at),
         CURRENT
     );
+    assert_eq!(schedule.poll(at, FREE), None);
+    schedule.request(at);
     let walk = check(&mut schedule, at);
     (schedule, walk)
 }
@@ -94,7 +96,7 @@ fn first_cursor_required_and_pre_reply_completion_requires_verification() {
     schedule.request(at);
     assert_eq!(schedule.tag_inventory_read(at), None);
     assert_eq!(schedule.poll(at, FREE), None);
-    assert_eq!(schedule.section(at), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
 
     assert!(schedule.watch_resync(FIRST));
     assert_eq!(schedule.poll(at, INVENTORY_BUSY), None);
@@ -104,6 +106,8 @@ fn first_cursor_required_and_pre_reply_completion_requires_verification() {
         schedule.inventory_answered(baseline, Some(status(recording("never-checked"))), at),
         CURRENT
     );
+    assert_eq!(schedule.poll(at, FREE), None);
+    schedule.request(at);
     assert_eq!(schedule.poll(at, CHECK_BUSY), None);
     let walk = check(&mut schedule, at);
     assert_eq!(schedule.poll(at, FREE), None);
@@ -117,7 +121,7 @@ fn first_cursor_required_and_pre_reply_completion_requires_verification() {
         schedule.inventory_answered(first, Some(result), at + MS),
         CURRENT
     );
-    assert_eq!(schedule.section(at + MS), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     assert!(schedule.check_answered(walk, receipt("started"), at + MS));
     assert!(!schedule.choices_current());
 
@@ -127,11 +131,8 @@ fn first_cursor_required_and_pre_reply_completion_requires_verification() {
         schedule.inventory_answered(ticket, Some(result), verified),
         CURRENT
     );
-    assert_eq!(
-        schedule.section(verified),
-        Section::Current { checked_at_ms: 700 }
-    );
-    assert_eq!(schedule.wake_at(verified), Some(verified + TEN_MINUTES));
+    assert_eq!(schedule.section(), Section::Current { checked_at_ms: 700 });
+    assert_eq!(schedule.wake_at(verified), None);
     assert_eq!(schedule.poll(verified, FREE), None);
 
     let later = at + 3 * MS;
@@ -144,13 +145,13 @@ fn first_cursor_required_and_pre_reply_completion_requires_verification() {
         CURRENT
     );
     assert_eq!(
-        schedule.section(later),
+        schedule.section(),
         Section::Incomplete { checked_at_ms: 700 },
         "a fresh read that the verified check no longer covers is partial, not current"
     );
-    assert_eq!(schedule.wake_at(later), Some(verified + TEN_MINUTES));
+    assert_eq!(schedule.wake_at(later), None);
     assert_eq!(schedule.poll(verified + TEN_MINUTES - MS, FREE), None);
-    check(&mut schedule, verified + TEN_MINUTES);
+    assert_eq!(schedule.poll(verified + TEN_MINUTES, FREE), None);
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn invalid_baseline_is_not_absent_and_failed_read_has_its_own_disposition() {
             schedule.inventory_answered(ticket, outcome, failed),
             expected
         );
-        assert_eq!(schedule.section(failed), Section::Unavailable);
+        assert_eq!(schedule.section(), Section::Unavailable);
         assert_eq!(schedule.wake_at(failed), Some(failed + TEN_MINUTES));
         assert_eq!(schedule.poll(failed + TEN_MINUTES - MS, FREE), None);
         let retry = read(&mut schedule, failed + TEN_MINUTES);
@@ -190,6 +191,8 @@ fn invalid_baseline_is_not_absent_and_failed_read_has_its_own_disposition() {
                 CURRENT
             }
         );
+        assert_eq!(schedule.poll(failed + TEN_MINUTES, FREE), None);
+        schedule.request(failed + TEN_MINUTES);
         check(&mut schedule, failed + TEN_MINUTES);
     }
 }
@@ -200,7 +203,7 @@ fn verified_partial(at: Instant, partial: Status) -> Schedule {
     let (mut schedule, walk) = start(at, Status::NotReported);
     assert_eq!(noticed(&mut schedule, at, partial), CURRENT);
     assert_eq!(
-        schedule.section(at),
+        schedule.section(),
         Section::Checking,
         "a partial read from before the check answered proves nothing"
     );
@@ -227,16 +230,16 @@ fn a_verified_incomplete_check_is_partial_only_while_it_stays_verified_and_fresh
     let later = at + 2 * MS;
 
     let mut schedule = verified_partial(at, partial);
-    assert_eq!(schedule.section(at + MS), shown);
+    assert_eq!(schedule.section(), shown);
     // A notice waits for a fresh read, which can confirm it again.
     schedule.invalidate_inventory();
-    assert_eq!(schedule.section(later), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     let fresh = read(&mut schedule, later);
     assert_eq!(
         schedule.inventory_answered(fresh, Some(partial), later),
         CURRENT
     );
-    assert_eq!(schedule.section(later), shown);
+    assert_eq!(schedule.section(), shown);
 
     // A report that went back in time, or went missing, no longer follows
     // on from the verified check.
@@ -250,20 +253,16 @@ fn a_verified_incomplete_check_is_partial_only_while_it_stays_verified_and_fresh
     ] {
         let mut schedule = verified_partial(at, partial);
         assert_eq!(noticed(&mut schedule, later, regressed), DISPLAY_ONLY);
-        assert_eq!(
-            schedule.section(later),
-            Section::Unavailable,
-            "{regressed:?}"
-        );
+        assert_eq!(schedule.section(), Section::Unavailable, "{regressed:?}");
     }
 
     // A watch that stopped, and a later check that failed or was refused.
     let mut schedule = verified_partial(at, partial);
     schedule.watch_interrupted();
-    assert_eq!(schedule.section(later), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     let mut schedule = verified_partial(at, partial);
     schedule.watch_refused();
-    assert_eq!(schedule.section(later), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     for failure in [CheckReply::Failed, CheckReply::Denied] {
         let mut schedule = verified_partial(at, partial);
         schedule.request(later);
@@ -274,7 +273,7 @@ fn a_verified_incomplete_check_is_partial_only_while_it_stays_verified_and_fresh
             schedule.inventory_answered(refreshed, Some(partial), later),
             CURRENT
         );
-        assert_eq!(schedule.section(later), Section::Unavailable, "{failure:?}");
+        assert_eq!(schedule.section(), Section::Unavailable, "{failure:?}");
     }
 }
 
@@ -293,13 +292,10 @@ fn started_cannot_complete_by_returning_to_the_frozen_timestamp() {
         DISPLAY_ONLY
     );
     assert_eq!(noticed(&mut schedule, at + 3 * MS, complete(700)), CURRENT);
-    assert_eq!(schedule.section(at + 3 * MS), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     assert_eq!(schedule.wake_at(at + 3 * MS), Some(at + TEN_MINUTES));
     assert_eq!(noticed(&mut schedule, at + 4 * MS, complete(701)), CURRENT);
-    assert_eq!(
-        schedule.section(at + 4 * MS),
-        Section::Current { checked_at_ms: 701 }
-    );
+    assert_eq!(schedule.section(), Section::Current { checked_at_ms: 701 });
 }
 
 #[test]
@@ -313,18 +309,15 @@ fn running_reply_cannot_verify_by_recovering_only_to_the_frozen_timestamp() {
         DISPLAY_ONLY
     );
     assert!(!schedule.choices_current());
-    assert_eq!(schedule.section(at + MS), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     assert_eq!(noticed(&mut schedule, at + 2 * MS, complete(700)), CURRENT);
     assert_eq!(
-        schedule.section(at + 2 * MS),
+        schedule.section(),
         Section::Checking,
         "700 meets started_at_ms but is not newer than the frozen 700 baseline"
     );
     assert_eq!(noticed(&mut schedule, at + 3 * MS, complete(701)), CURRENT);
-    assert_eq!(
-        schedule.section(at + 3 * MS),
-        Section::Current { checked_at_ms: 701 }
-    );
+    assert_eq!(schedule.section(), Section::Current { checked_at_ms: 701 });
 }
 
 #[test]
@@ -341,7 +334,7 @@ fn running_and_recent_verify_at_equality_even_with_incomplete_coverage() {
             schedule.inventory_answered(first, Some(complete(699)), at + MS),
             ReadDisposition::Accepted { .. }
         ));
-        assert_eq!(schedule.section(at + MS), Section::Checking);
+        assert_eq!(schedule.section(), Section::Checking);
         let verified = at + 2 * MS;
         assert_eq!(
             noticed(
@@ -352,10 +345,10 @@ fn running_and_recent_verify_at_equality_even_with_incomplete_coverage() {
             CURRENT
         );
         assert_eq!(
-            schedule.section(verified),
+            schedule.section(),
             Section::Incomplete { checked_at_ms: 700 }
         );
-        assert_eq!(schedule.wake_at(verified), Some(verified + TEN_MINUTES));
+        assert_eq!(schedule.wake_at(verified), None);
     }
 }
 
@@ -374,7 +367,7 @@ fn retirements_notices_and_receipts_coalesce_while_an_inventory_read_drains() {
         ReadDisposition::Discarded
     );
     assert!(!schedule.choices_current());
-    assert_eq!(schedule.section(at + 3 * MS), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     let fresh = read(&mut schedule, at + 3 * MS);
     assert_ne!(fresh, old);
     assert_eq!(schedule.poll(at + 3 * MS, FREE), None);
@@ -382,10 +375,7 @@ fn retirements_notices_and_receipts_coalesce_while_an_inventory_read_drains() {
         schedule.inventory_answered(fresh, Some(complete(700)), at + 4 * MS),
         CURRENT
     );
-    assert_eq!(
-        schedule.section(at + 4 * MS),
-        Section::Current { checked_at_ms: 700 }
-    );
+    assert_eq!(schedule.section(), Section::Current { checked_at_ms: 700 });
     assert_eq!(schedule.poll(at + 4 * MS, FREE), None);
 
     schedule.invalidate_inventory();
@@ -396,10 +386,10 @@ fn retirements_notices_and_receipts_coalesce_while_an_inventory_read_drains() {
         ReadDisposition::Failed
     );
     assert!(!schedule.choices_current());
-    assert_eq!(schedule.section(at + 5 * MS), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert_eq!(
         schedule.wake_at(at + 5 * MS),
-        Some(at + 4 * MS + TEN_MINUTES)
+        Some(at + 5 * MS + TEN_MINUTES)
     );
 }
 
@@ -420,10 +410,10 @@ fn reply_retirement_and_expiry_wait_for_one_read_after_reopening_the_watch() {
     );
     assert!(schedule.check_answered(walk, receipt("started"), at + 4 * MS));
     assert_eq!(schedule.poll(hard - MS, FREE), None);
-    assert_eq!(schedule.section(hard - MS), Section::Checking);
+    assert_eq!(schedule.section(), Section::Checking);
     assert_eq!(schedule.wake_at(hard - MS), Some(hard));
     assert_eq!(schedule.poll(hard, FREE), None);
-    assert_eq!(schedule.section(hard), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert_eq!(schedule.wake_at(hard), None);
     schedule.request(hard + MS);
     assert_eq!(schedule.poll(hard + MS, FREE), None);
@@ -436,6 +426,8 @@ fn reply_retirement_and_expiry_wait_for_one_read_after_reopening_the_watch() {
         CURRENT
     );
     assert_eq!(schedule.poll(hard + 3 * MS, INVENTORY_BUSY), None);
+    assert_eq!(schedule.poll(hard + 3 * MS, FREE), None);
+    schedule.request(hard + 3 * MS);
     let next = check(&mut schedule, hard + 3 * MS);
     assert_ne!(next, walk);
     assert_eq!(schedule.poll(hard + 3 * MS, FREE), None);
@@ -462,7 +454,7 @@ fn all_unverified_receipts_expire_at_ten_minutes_from_send() {
             schedule.inventory_answered(fresh, Some(complete(700)), hard + MS),
             CURRENT
         );
-        check(&mut schedule, hard + MS);
+        assert_eq!(schedule.poll(hard + MS, FREE), None);
         assert_eq!(schedule.poll(hard + MS, FREE), None);
     }
 }
@@ -497,6 +489,7 @@ fn expiry_serializes_transports_and_retires_the_old_check_ticket() {
         schedule.inventory_answered(fresh, Some(complete(701)), drained),
         CURRENT
     );
+    schedule.request(drained);
     assert_eq!(schedule.poll(drained, CHECK_BUSY), None);
 
     let check_drained = drained + MS;
@@ -536,6 +529,8 @@ fn failed_replacement_baseline_backs_off_from_its_answer_not_the_expiry() {
         schedule.inventory_answered(baseline, Some(complete(700)), retry),
         CURRENT
     );
+    assert_eq!(schedule.poll(retry, FREE), None);
+    schedule.request(retry);
     check(&mut schedule, retry);
     assert_eq!(schedule.poll(retry, FREE), None);
 }
@@ -547,7 +542,7 @@ fn refusal_ends_discovery_without_reopening_or_accepting_outstanding_work() {
     assert!(!schedule.watch_resync(FIRST));
     let old = read(&mut schedule, at);
     schedule.watch_refused();
-    assert_eq!(schedule.section(at), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert_eq!(schedule.wake_at(at), None);
     assert!(!schedule.check_answered(walk, receipt("started"), at));
     assert_eq!(
@@ -568,7 +563,7 @@ fn denial_and_missing_op_latch_across_a_reopen_but_manual_refresh_still_works() 
     for denied in [CheckReply::Denied, CheckReply::NotOffered] {
         let (mut schedule, walk) = start(at, complete(600));
         assert!(schedule.check_answered(walk, denied, at + MS));
-        assert_eq!(schedule.section(at + MS), Section::Unavailable);
+        assert_eq!(schedule.section(), Section::Unavailable);
         let refreshed = read(&mut schedule, at + MS);
         assert_eq!(
             schedule.inventory_answered(refreshed, Some(complete(600)), at + MS),
@@ -587,7 +582,7 @@ fn denial_and_missing_op_latch_across_a_reopen_but_manual_refresh_still_works() 
         assert_eq!(schedule.wake_at(late), None);
         schedule.request(late);
         let manual = check(&mut schedule, late);
-        assert_eq!(schedule.section(late), Section::Unavailable);
+        assert_eq!(schedule.section(), Section::Unavailable);
         assert_eq!(schedule.poll(late, FREE), None);
         assert!(schedule.check_answered(manual, receipt("recent"), late));
         let verify = read(&mut schedule, late);
@@ -595,12 +590,9 @@ fn denial_and_missing_op_latch_across_a_reopen_but_manual_refresh_still_works() 
             schedule.inventory_answered(verify, Some(complete(700)), late),
             CURRENT
         );
-        assert_eq!(
-            schedule.section(late),
-            Section::Current { checked_at_ms: 700 }
-        );
+        assert_eq!(schedule.section(), Section::Current { checked_at_ms: 700 });
         assert_eq!(schedule.poll(late + TEN_MINUTES - MS, FREE), None);
-        check(&mut schedule, late + TEN_MINUTES);
+        assert_eq!(schedule.poll(late + TEN_MINUTES, FREE), None);
     }
 }
 
@@ -629,7 +621,7 @@ fn a_timed_out_manual_retry_does_not_clear_the_denial_latch() {
         schedule.inventory_answered(fresh, Some(complete(700)), hard),
         CURRENT
     );
-    assert_eq!(schedule.section(hard), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert_eq!(schedule.poll(hard, FREE), None);
     assert_eq!(schedule.wake_at(hard), None);
 
@@ -664,6 +656,8 @@ fn new_incarnation_clears_the_denial_and_restart_needs_a_new_baseline() {
         schedule.inventory_answered(first, Some(Status::NotReported), at),
         CURRENT
     );
+    assert_eq!(schedule.poll(at, FREE), None);
+    schedule.request(at);
     check(&mut schedule, at);
 }
 
@@ -677,7 +671,7 @@ fn reconnect_and_stop_retire_old_tickets_projections_and_deadlines() {
     assert_eq!(schedule.generation(), None);
     assert_eq!(schedule.wake_at(at), None);
     assert!(!schedule.choices_current());
-    assert_eq!(schedule.section(at), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert!(!schedule.check_answered(walk, receipt("started"), at));
     assert_eq!(
         schedule.inventory_answered(pending, Some(complete(700)), at),
@@ -690,6 +684,8 @@ fn reconnect_and_stop_retire_old_tickets_projections_and_deadlines() {
         schedule.inventory_answered(baseline, Some(Status::NotReported), at),
         CURRENT
     );
+    assert_eq!(schedule.poll(at, FREE), None);
+    schedule.request(at);
     let next = check(&mut schedule, at);
     assert_ne!(next, walk);
     assert!(schedule.set_epoch(None));
@@ -712,10 +708,7 @@ fn failed_or_malformed_manual_check_withdraws_known_until_another_walk_verifies(
             schedule.inventory_answered(verified, Some(complete(700)), at),
             CURRENT
         );
-        assert_eq!(
-            schedule.section(at),
-            Section::Current { checked_at_ms: 700 }
-        );
+        assert_eq!(schedule.section(), Section::Current { checked_at_ms: 700 });
         schedule.request(at + MS);
         let manual = check(&mut schedule, at + MS);
         let failed = at + 2 * MS;
@@ -725,10 +718,12 @@ fn failed_or_malformed_manual_check_withdraws_known_until_another_walk_verifies(
             schedule.inventory_answered(refreshed, Some(complete(700)), failed),
             CURRENT
         );
-        assert_eq!(schedule.section(failed), Section::Unavailable);
+        assert_eq!(schedule.section(), Section::Unavailable);
         let next = failed + TEN_MINUTES;
-        assert_eq!(schedule.wake_at(failed), Some(next));
+        assert_eq!(schedule.wake_at(failed), None);
         assert_eq!(schedule.poll(next - MS, FREE), None);
+        assert_eq!(schedule.poll(next, FREE), None);
+        schedule.request(next);
         let walk = check(&mut schedule, next);
         assert!(schedule.check_answered(walk, receipt("recent"), next));
         let verified = read(&mut schedule, next);
@@ -736,15 +731,12 @@ fn failed_or_malformed_manual_check_withdraws_known_until_another_walk_verifies(
             schedule.inventory_answered(verified, Some(complete(700)), next),
             CURRENT
         );
-        assert_eq!(
-            schedule.section(next),
-            Section::Current { checked_at_ms: 700 }
-        );
+        assert_eq!(schedule.section(), Section::Current { checked_at_ms: 700 });
     }
 }
 
 #[test]
-fn failed_verification_retries_from_a_fresh_baseline_ten_minutes_after_failure() {
+fn failed_verification_retries_only_the_inventory_until_a_new_press() {
     let at = Instant::now();
     let (mut schedule, walk) = start(at, complete(600));
     assert!(schedule.check_answered(walk, receipt("running"), at + MS));
@@ -754,7 +746,7 @@ fn failed_verification_retries_from_a_fresh_baseline_ten_minutes_after_failure()
         schedule.inventory_answered(verification, None, failed),
         ReadDisposition::Failed
     );
-    assert_eq!(schedule.section(failed), Section::Unavailable);
+    assert_eq!(schedule.section(), Section::Unavailable);
     assert!(!schedule.choices_current());
     assert_eq!(schedule.wake_at(failed), Some(failed + TEN_MINUTES));
     assert_eq!(schedule.poll(failed + TEN_MINUTES - MS, FREE), None);
@@ -763,11 +755,13 @@ fn failed_verification_retries_from_a_fresh_baseline_ten_minutes_after_failure()
         schedule.inventory_answered(baseline, Some(complete(700)), failed + TEN_MINUTES),
         CURRENT
     );
+    assert_eq!(schedule.poll(failed + TEN_MINUTES, FREE), None);
+    schedule.request(failed + TEN_MINUTES);
     check(&mut schedule, failed + TEN_MINUTES);
 }
 
 #[test]
-fn a_manual_request_at_the_automatic_deadline_sends_only_one_check() {
+fn a_manual_request_after_ten_minutes_sends_only_one_check() {
     let at = Instant::now();
     let (mut schedule, first) = start(at, complete(700));
     assert!(schedule.check_answered(first, receipt("recent"), at + MS));
@@ -794,7 +788,7 @@ fn a_manual_request_at_the_automatic_deadline_sends_only_one_check() {
         CURRENT
     );
     assert_eq!(schedule.poll(completed, FREE), None);
-    assert_eq!(schedule.wake_at(completed), Some(completed + TEN_MINUTES));
+    assert_eq!(schedule.wake_at(completed), None);
     assert_eq!(schedule.poll(completed + TEN_MINUTES - MS, FREE), None);
-    check(&mut schedule, completed + TEN_MINUTES);
+    assert_eq!(schedule.poll(completed + TEN_MINUTES, FREE), None);
 }

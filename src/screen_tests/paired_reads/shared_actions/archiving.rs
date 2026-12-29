@@ -315,6 +315,36 @@ fn entry_state(w: &Paired) -> Option<&State> {
 }
 
 #[test]
+fn reopening_archive_follows_and_cancels_only_on_the_original_holder() {
+    let agent = focus_agent();
+    let workshop = archiver(&agent);
+    let shed = archiver(&agent);
+    let mut reply: Value = serde_json::from_slice(&targets(&agent, Some("account_keys"))).unwrap();
+    reply["result"]["open_archive"] = json!({"cut_id":CUT});
+    workshop.replace_reply_when("agent.archive_targets", json!({}), &bytes(&reply));
+    let mut w = held_on(&workshop, &shed);
+    press_on(&mut w, ARCHIVE);
+    w.until("the holder confirmed the running archive", |rt| {
+        shows(rt, CANCEL)
+    });
+    assert!(!shows(&w.rt, START));
+    assert_eq!(count(&workshop, "agent.archive"), 0);
+    assert_eq!(count(&workshop, "agent.archive_cancel"), 0);
+    assert_eq!(
+        asked(&workshop, "agent.archive_status")[0].0,
+        json!({"cut_id":CUT})
+    );
+    press_on(&mut w, CANCEL);
+    let held = workshop.clone();
+    w.until("the original holder received Cancel", move |_| {
+        count(&held, "agent.archive_cancel") == 1
+    });
+    cancelled(&workshop, 1);
+    assert_eq!(count(&shed, "agent.archive_status"), 0);
+    assert_eq!(count(&shed, "agent.archive_cancel"), 0);
+}
+
+#[test]
 fn an_archive_reads_the_holder_starts_there_once_and_is_saved_there() {
     let agent = focus_agent();
     let workshop = archiver(&agent);

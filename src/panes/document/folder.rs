@@ -2,8 +2,8 @@
 
 mod draw;
 pub(in crate::panes::document) mod scenes;
-#[cfg(all(test, tests_in = "document"))]
-mod tests;
+#[cfg(test)]
+tests_in! { document: mod tests; }
 
 use std::{cell::Cell, sync::mpsc};
 

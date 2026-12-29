@@ -877,6 +877,40 @@ fn project_folders_a_pending_cancel_ends_when_the_job_starts_registering() {
 }
 
 #[test]
+fn project_folders_unreadable_progress_stops_and_check_again_only_reads() {
+    let (mut world, job) = World::running();
+    for _ in 0..3 {
+        world.owner.notice(&here());
+        assert_eq!(world.demand(), [Demand::Read(job.clone())]);
+        world.read(&job, Answer::Unreadable);
+        world.now += LONGEST_WAIT;
+    }
+    assert!(world.view().unreadable);
+    assert!(world.owner.cancel(ME, &job, true).is_none());
+    world.owner.notice(&here());
+    assert!(world.demand().is_empty());
+    assert!(world.owner.check_again(ME, &job));
+    assert_eq!(world.demand(), [Demand::Watch(here())]);
+    world.owner.watch_opened(&here());
+    assert_eq!(world.demand(), [Demand::Read(job.clone())]);
+    world.read(&job, Answer::Lost(Lost::Unknown));
+    assert!(
+        world.view().unreadable,
+        "Check again reads only once without a readable reply"
+    );
+    assert!(world.demand().is_empty());
+    assert!(world.owner.check_again(ME, &job));
+    assert_eq!(world.demand(), [Demand::Watch(here())]);
+    world.owner.watch_opened(&here());
+    assert_eq!(world.demand(), [Demand::Read(job.clone())]);
+    world.read(
+        &job,
+        Answer::Reply(status(JobState::Failed(FailReason::DiskFull))),
+    );
+    assert!(world.owner.dispatch(attempt("key-2")).is_ok());
+}
+
+#[test]
 fn project_folders_an_ended_job_can_be_left_and_a_new_add_go() {
     let (mut world, job) = World::running();
     assert!(!world.owner.dismiss(ME, &job), "not while it runs");

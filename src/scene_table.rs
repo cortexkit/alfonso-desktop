@@ -1,15 +1,17 @@
-//! Every named scene the app can draw: the main table in `main.rs` plus each
-//! area's own table. A new area's scenes are registered here, so the entry
-//! file doesn't grow with every place.
+//! Every named scene the app can draw: the main table in `lib.rs` plus each
+//! page's own table. A new page's scenes are listed here, so the entry file
+//! doesn't grow with every place; those of an area come with the table of
+//! areas (`area.rs`).
 
 use crate::{
-    SCENES, Scene, analytics_scenes, approvals_panel, ask_photos, chat, dialog, documents,
+    SCENES, Scene, analytics_scenes, approvals_panel, area, ask_photos, chat, dialog, documents,
     notices_panel, panes,
 };
 
-pub(crate) fn picture_scenes() -> &'static [Scene] {
-    dialog::details::scenes::with_base([
+pub fn picture_scenes() -> &'static [Scene] {
+    let before = [
         SCENES,
+        crate::stopped_error_scenes::SCENES,
         approvals_panel::scenes::SCENES,
         dialog::usage_account::scenes::SCENES,
         dialog::connection_rules::scenes::SCENES,
@@ -17,6 +19,7 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::settings::CAPY_SCENES,
         panes::settings::BROWSER_SCENES,
         panes::settings::INPUT_SCENES,
+        panes::settings::MODEL_KINDS_SCENES,
         panes::settings::APP_ICON_SCENES,
         panes::settings::LICENSES_SCENES,
         panes::settings::SAFETY_SCENES,
@@ -31,6 +34,8 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::computers::ONWARD_SCENES,
         panes::computers::HUB_SCENES,
         panes::computers::main_computer::scenes::SCENES,
+        panes::computers::hub_move::scenes::SCENES,
+        panes::computers::identity::scenes::SCENES,
         panes::computers::INTRODUCTION_SCENES,
         panes::computers::LOCAL_NETWORK_SCENES,
         panes::computers::RENAME_SCENES,
@@ -46,7 +51,9 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::quotas::scenes::SCENES,
         panes::stats::scenes::SCENES,
         dialog::presence_scenes::SCENES,
+        dialog::presence_review::scenes::SCENES,
         dialog::restart::scenes::SCENES,
+        dialog::before_closing::scenes::SCENES,
         dialog::add_phone::scenes::SCENES,
         crate::module_health::scenes::RESTARTED,
         crate::module_health::scenes::TRUST,
@@ -74,6 +81,7 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         notices_panel::scenes::SCENES,
         dialog::restore::scenes::SCENES,
         ask_photos::APPROVAL_SCENES,
+        panes::ask_dialog::file_access_scenes::SCENES,
         panes::ask_dialog::sandbox_scenes::SCENES,
         panes::ask_dialog::picks_scenes::SCENES,
         panes::ask_dialog::vault_access_scenes::SCENES,
@@ -92,6 +100,8 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::ask_dialog::closed_draft_scenes::SCENES,
         panes::ask_dialog::notes_with_answer_scenes::SCENES,
         panes::ask_dialog::keep_scenes::SCENES,
+        panes::ask_dialog::reopen_scenes::SCENES,
+        panes::ask_dialog::with_fonso_scenes::SCENES,
         panes::board::wait_scenes::SCENES,
         panes::empty_scenes::SCENES,
         panes::start::scenes::SCENES,
@@ -103,6 +113,9 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::sign_ins::scenes::THIS_COMPUTER_ONLY_SCENES,
         panes::sign_ins::scenes::COST_SCENES,
         panes::sign_ins::scenes::AFTER_SAVE_SCENES,
+        panes::sign_ins::scenes::LOSER_SCENES,
+        panes::sign_ins::scenes::AT_HOME_SCENES,
+        panes::sign_ins::scenes::MOVE_SCENES,
         panes::sign_ins::recovery::scenes::SCENES,
         panes::sign_ins::recovery::passkey_scenes::SCENES,
         panes::sign_ins::recovery::import_scenes::SCENES,
@@ -112,8 +125,12 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         ask_photos::SERIF_SCENES,
         chat::scenes::video::SCENES,
         chat::scenes::model_list::SCENES,
+        chat::scenes::model_gone::SCENES,
+        chat::scenes::held_waits::SCENES,
+        chat::scenes::restore_folder::SCENES,
         chat::scenes::speed::SCENES,
         chat::scenes::running_call::SCENES,
+        crate::ui::tables::scenes::SCENES,
         chat::scenes::say_video::SCENES,
         panes::projects::PACK_SCENES,
         panes::projects::KIND_SCENES,
@@ -129,11 +146,13 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         panes::catalog::connection_scenes::SCENES,
         panes::catalog::tools_scenes::SCENES,
         dialog::persona_editor::scenes::SCENES,
+        dialog::persona_for_fonso::scenes::SCENES,
         dialog::persona_editor::renewal_scenes::SCENES,
         panes::catalog::tools_scenes::APPROVE_SCENES,
         dialog::add_server::scenes::SCENES,
         dialog::add_server::local_scenes::SCENES,
-        panes::backup::scenes::SCENES,
+    ];
+    let after = [
         chat::scenes::TYPING_SCENES,
         crate::rail::split::scenes::SCENES,
         crate::rail_scenes::LIST_SCENES,
@@ -163,6 +182,9 @@ pub(crate) fn picture_scenes() -> &'static [Scene] {
         dialog::setup::getting_started_scenes::SCENES,
         dialog::update::scenes::SCENES,
         dialog::harness_program::scenes::SCENES,
+        dialog::speech_model::scenes::SCENES,
         crate::reference_scenes::SCENES,
-    ])
+    ];
+    let areas = area::table().scenes.iter().copied();
+    dialog::details::scenes::with_base(before.into_iter().chain(areas).chain(after))
 }

@@ -393,13 +393,15 @@ fn twenty_equal_computer_and_permission_arrivals_do_not_commit_or_build() {
             "computer inventory watch ended",
             "computer inventory watch ended",
         ),
-        (
-            "permission inventory read",
-            "same permission inventory read",
-        ),
     ] {
         twenty_equal_arrivals_do_not_commit_or_build("Computers", first, equal);
+        twenty_equal_arrivals_do_not_commit_or_build("Permissions", first, equal);
     }
+    let (first, equal) = (
+        "permission inventory read",
+        "same permission inventory read",
+    );
+    twenty_equal_arrivals_do_not_commit_or_build("Permissions", first, equal);
 }
 
 fn twenty_equal_arrivals_do_not_commit_or_build(page: &'static str, first: &str, equal: &str) {
@@ -659,9 +661,9 @@ fn needed(page: &str, case: &str) -> Vec<&'static str> {
             "Usage",
             "quota read" | "quota read refused" | "quota read recovered" | "quota list emptied",
         ) => &["Usage #1"],
-        ("Flows", "flows overview read") => &["Flows #1", "Flow #2"],
+        ("Flows", "flows overview read") => &["Automations #1", "Automation #2"],
         ("Computers", "account computers read" | "computer inventory read") => &["Computers #1"],
-        ("Computers", "permission inventory read") => &["Permissions #3"],
+        ("Permissions", "permission inventory read") => &["Permissions #2"],
         ("Computers", "device approvals read") => &["Device approvals #2"],
         ("Artifacts", "place artifact list read") => &["Artifacts #1", "Reader #2"],
         ("Artifacts", "reader content") => &["Reader #2"],
@@ -791,14 +793,55 @@ fn approval_arrival_and_withdrawal_resize_the_transcript_in_the_first_frame() {
     assert_fresh(&mut pictures, &mut rt, page, "approval withdrawal");
 }
 
-#[test]
-fn arrivals_kept_equals_fresh() {
-    inputs::matrix(&mut Fresh(Pictures::new()));
+/// Every arrival on every page, a test for each page: all pages in one test
+/// kept one processor busy for minutes after every other test had ended.
+macro_rules! on_each_page {
+    ($($name:ident: $page:expr,)*) => {
+        const TESTED: &[&str] = &[$($page),*];
+
+        mod arrivals_kept_equals_fresh {
+            use super::*;
+            $(
+                #[test]
+                fn $name() {
+                    inputs::matrix(&mut Fresh(Pictures::new()), $page);
+                }
+            )*
+        }
+
+        mod other_subject_arrivals_kept_equals_fresh {
+            use super::*;
+            $(
+                #[test]
+                fn $name() {
+                    inputs::other_matrix(&mut Fresh(Pictures::new()), $page);
+                }
+            )*
+        }
+    };
+}
+
+on_each_page! {
+    focus: "Focus",
+    transcripts: "Transcripts",
+    fleet: "Fleet",
+    eight_chats: busy_fleet::EIGHT_CHATS,
+    four_boards: busy_fleet::FOUR_BOARDS,
+    rearranged_focus: busy_fleet::REARRANGED_FOCUS,
+    rooms: "Rooms",
+    usage: "Usage",
+    flows: "Flows",
+    computers: "Computers",
+    permissions: "Permissions",
+    artifacts: "Artifacts",
+    analytics: "Analytics",
+    settings: "Settings",
+    asks: "Asks",
 }
 
 #[test]
-fn other_subject_arrivals_kept_equals_fresh() {
-    inputs::other_matrix(&mut Fresh(Pictures::new()));
+fn every_page_has_its_arrival_tests() {
+    assert_eq!(TESTED, PAGES);
 }
 
 /// Analytics draws the faces of the Fonsos it names and nothing else of them:

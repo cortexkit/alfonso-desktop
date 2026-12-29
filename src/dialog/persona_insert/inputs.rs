@@ -60,6 +60,7 @@ pub(crate) fn open(s: &mut App, window: WindowId, token: OpeningToken, back: Str
     cover(
         s,
         window,
+        token,
         Dialog::with(step, Form::Inputs(Opened { token })),
         back,
     );

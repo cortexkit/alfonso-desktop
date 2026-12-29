@@ -140,6 +140,9 @@ pub struct Tool {
 pub struct Capability {
     /// The capability's shared name, which a change names it by.
     pub tag: String,
+    /// Some capabilities only name the tools they serve. Keep the row so
+    /// a view can use those tool names instead of losing the capability.
+    #[serde(default)]
     pub title: String,
     /// What it does, in a sentence. Prefrontal leaves it out for a
     /// capability that has no shared summary yet, so the row shows none.
@@ -248,6 +251,8 @@ pub struct Flow {
 pub struct Skill {
     pub id: String,
     pub title: String,
+    /// Older replies and packages without a summary give only the title.
+    pub summary: Option<String>,
     pub need: Need,
     pub checked: bool,
     pub locked: bool,
@@ -257,6 +262,9 @@ pub struct Skill {
     /// new persona carry it.
     #[serde(default)]
     pub pin: Option<SkillPin>,
+    /// Only folder skills carry this marker; older replies leave it out.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// What a persona has to name beside a skill it adds. A GitHub skill has a
@@ -264,6 +272,9 @@ pub struct Skill {
 /// which a save takes from the Catalog's own list.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct SkillPin {
+    /// A folder skill's declared name, distinct from the row ID assigned on
+    /// this computer.
+    pub skill: Option<String>,
     /// Left out for a Catalog skill.
     #[serde(default)]
     pub commit: Option<String>,
@@ -306,10 +317,20 @@ pub struct PersonaOption {
     pub values: Vec<PersonaOptionValue>,
 }
 
+/// A configuration edits the chosen persona. While it waits, the service
+/// names the different one the runner still uses.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct InEffect {
+    pub id: String,
+    pub title: String,
+    pub version: Option<String>,
+}
+
 /// An `agent.configuration` answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
     pub persona: Persona,
+    pub persona_in_effect: Option<InEffect>,
     /// The revision a change is made against. A read for a hire, before the
     /// Alfonso exists, has none.
     pub revision: Option<u64>,
@@ -365,6 +386,8 @@ struct RawLists {
 #[derive(Deserialize)]
 struct Raw {
     persona: Persona,
+    /// Absent when the choice is in effect, before a hire and on older services.
+    persona_in_effect: Option<InEffect>,
     /// Left out of a read for a hire, before there is an Alfonso to revise.
     #[serde(default)]
     revision: Option<u64>,
@@ -451,6 +474,7 @@ fn decode_configuration(body: &[u8], target: ReadFor) -> Result<Configuration, S
     };
     Ok(Configuration {
         persona: raw.persona,
+        persona_in_effect: raw.persona_in_effect,
         revision: raw.revision,
         autonomy: if raw.revision.is_some() {
             autonomy::observe(body)

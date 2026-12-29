@@ -22,6 +22,7 @@ pub struct KeptFoot {
     workers: Option<bool>,
     notice: Option<(Tone, String)>,
     ordinary: Vec<Row>,
+    answer_note: Option<&'static str>,
     no_answer: Option<String>,
     danger: Option<(bool, Vec<Row>)>,
 }
@@ -76,6 +77,7 @@ impl KeptFoot {
                 (tone, notice.words().to_owned())
             }),
             ordinary: rows(&foot.ordinary),
+            answer_note: foot.answer_note,
             no_answer: foot.no_answer.as_deref().map(str::to_owned),
             danger: foot
                 .danger
@@ -132,6 +134,7 @@ impl KeptFoot {
             }),
             retry: None,
             ordinary: rows(&self.ordinary),
+            answer_note: self.answer_note,
             no_answer: self.no_answer.as_deref().map(Cow::Borrowed),
             danger: self.danger.as_ref().map(|(open, choices)| Danger {
                 open: *open,

@@ -179,7 +179,26 @@ fn recorded_answers_of_status_and_disconnect() {
     for (answered, standing) in [
         (
             recorded!("status-connected.json"),
-            Standing::Connected { repositories: 5 },
+            Standing::Connected {
+                repositories: 5,
+                by_other: false,
+            },
+        ),
+        // This computer shares a connection that another one made. It counts
+        // as its own; only who watches GitHub is told apart.
+        (
+            recorded!("status-shared.json"),
+            Standing::Connected {
+                repositories: 5,
+                by_other: false,
+            },
+        ),
+        (
+            recorded!("status-standing-by.json"),
+            Standing::Connected {
+                repositories: 5,
+                by_other: true,
+            },
         ),
         (
             recorded!("status-not-connected.json"),

@@ -424,6 +424,7 @@ fn list_there(s: &mut App, carrier: &str) {
         revision: 1,
         reply_deliver: Vec::new(),
         revision_deliver: None,
+        review_notice: None,
     });
     let rows = rows.collect();
     s.data.asks.apply_there(

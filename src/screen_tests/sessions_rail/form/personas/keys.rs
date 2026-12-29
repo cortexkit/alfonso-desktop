@@ -91,6 +91,12 @@ fn each_way_out_gives_the_keyboard_back_to_what_opened_it() {
         tap(&mut desk.rig.rt, RETURN);
         desk.puts(0, FORK);
         leaves_by(&mut desk, way);
+        assert!(
+            sheet(&desk.rig).is_some(),
+            "{way}: a changed draft went unasked"
+        );
+        tab_to(&mut desk.rig.rt, crate::dialog::discard::DISCARD);
+        tap(&mut desk.rig.rt, RETURN);
         assert!(sheet(&desk.rig).is_none(), "{way}");
         assert!(
             holds(&desk.rig.rt, CHANGE),

@@ -6,9 +6,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+sentences.workspace = true
 alfonso-analytics = { path = "../analytics" }
 alfonso-catalog = { path = "../catalog" }
-alfonso-chat = { path = "../chat" }
+alfonso-chat.workspace = true
 alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
 chrono.workspace = true
@@ -39,6 +40,10 @@ subc-client-rs.workspace = true
 subc-protocol.workspace = true
 subc-control.workspace = true
 tokio.workspace = true
+unicode-normalization.workspace = true
+
+[build-dependencies]
+sentences-build.workspace = true
 
 [features]
 page-samples = ["alfonso-wire/page-samples"]
@@ -57,7 +62,7 @@ alfonso-wire = { path = "../wire", features = ["test-support"] }
 base64.workspace = true
 cingulate-grant.workspace = true
 cortexkit-fleet-records.workspace = true
-cortexkit-occipital-registry = "=0.1.11"
+cortexkit-occipital-registry.workspace = true
 ecdsa = { version = "0.16.9", default-features = false, features = ["der", "verifying"] }
 image.workspace = true
 p256 = { workspace = true, features = ["ecdsa"] }

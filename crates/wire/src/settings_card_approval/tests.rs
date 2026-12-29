@@ -11,6 +11,7 @@ use crate::wire::consent;
 use crate::wire::paired_approval::{local::decode_local_status, registration::ApprovalPublicKey};
 
 mod first_allow;
+mod paired_records;
 mod parts;
 mod words;
 
@@ -125,7 +126,7 @@ fn workspace_named(id: &str) -> Option<String> {
 fn current<'a>(card: &'a Card, registration: &'a Registration) -> Current<'a> {
     Current {
         card: Some(card),
-        paired: false,
+        origin: Origin::Here,
         epoch: Some(EPOCH),
         advertised: Some(true),
         registration,
@@ -327,9 +328,8 @@ fn the_capability_is_the_sample_and_only_approvals_can_declare_it() {
     );
 }
 
-/// Each refused case of Connected Devices' samples is one this app can't
-/// even make: the statement is never a paired one, never on a paired list,
-/// and never signed by a key that isn't the registered one.
+/// A local registration cannot approve a paired request or turn a paired
+/// signature into approval of a local change.
 #[test]
 fn a_replaced_key_and_either_statement_on_the_other_route_give_no_approval() {
     let replaced = case("local_key_replaced");
@@ -348,7 +348,7 @@ fn a_replaced_key_and_either_statement_on_the_other_route_give_no_approval() {
     let elsewhere = case("local_statement_on_paired_route");
     let (card, registration) = (read(&card_of(&elsewhere)), registered(&elsewhere));
     let paired = Current {
-        paired: true,
+        origin: Origin::There(None),
         ..current(&card, &registration)
     };
     assert_eq!(standing(&paired), Standing::Phone(Refusal::NotHere));

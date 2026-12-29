@@ -71,6 +71,9 @@ pub(super) fn shown_in<'a>(
     })
 }
 
+/// The key of the review's card.
+const REVIEW: &str = "projects-kind-review";
+
 /// Opens the review of giving `project` the kind `kind` in the window the
 /// menu `tx` runs in. A kind the project already has opens nothing, and so
 /// does a pick while a change is out or a review is open elsewhere.
@@ -114,6 +117,7 @@ pub(super) fn open(s: &mut App, project: &str, kind: Option<&str>, tx: &mut Tx) 
     // The row's button gives way to the review, so the keyboard goes on
     // from the review's first button.
     crate::ui::focus_when_shown(tx, Action::KindCancel.id());
+    crate::ui::sight::show(tx, super::DETAIL, REVIEW);
     s.wake_for_poll();
 }
 
@@ -297,7 +301,7 @@ pub(super) fn card(s: &InWindow, pane: u64, review: &Review) -> El {
     question_card(
         s,
         QuestionCard {
-            key: "projects-kind-review",
+            key: REVIEW,
             title: said.title,
             says: Some(said.says),
             says_names: true,

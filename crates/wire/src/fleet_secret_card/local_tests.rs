@@ -430,14 +430,14 @@ fn only_an_offered_duration_is_allowed() {
 }
 
 /// The grant's end, worked out the same way on either route: ten minutes
-/// or a day after the issue time, with checked arithmetic. An end exactly
+/// or an hour or a day after the issue time, with checked arithmetic. An end exactly
 /// at the largest safe time is given, one a millisecond past it is not,
 /// and neither is an end from an issue time outside the safe range or a
 /// duration a fleet card never grants; none is ever clamped.
 #[test]
 fn the_grant_end_is_checked_never_clamped_for_either_route() {
     use super::grant_expires_at_ms as end;
-    for (duration, span) in [(Once, 600_000), (Session, 86_400_000)] {
+    for (duration, span) in [(Once, 600_000), (Hour, 3_600_000), (Session, 86_400_000)] {
         assert_eq!(end(1_000, duration), Some(1_000 + span));
         assert_eq!(end(MOST_SAFE - span, duration), Some(MOST_SAFE));
         assert_eq!(end(MOST_SAFE - span + 1, duration), None, "{duration:?}");
@@ -445,8 +445,81 @@ fn the_grant_end_is_checked_never_clamped_for_either_route() {
             assert_eq!(end(issued, duration), None, "{issued}");
         }
     }
-    for duration in [Hour, Duration::Version] {
+    for duration in [Duration::Permanent, Duration::Version] {
         assert_eq!(end(1_000, duration), None, "{duration:?}");
+    }
+}
+
+#[test]
+fn the_recorded_local_hours_commit_from_the_press_and_answer_with_the_choice() {
+    use super::local::replies::{Chosen, Committed, chosen};
+    use super::samples::{HOUR, recording};
+
+    let _on = allow_for_tests();
+    let home = fleet_home(F);
+    for file in ["main-agent-card.json", "worker-card.json"] {
+        let recording = recording(HOUR, file);
+        let exchange = &recording["local-desktop"];
+        let card = card(&exchange["get"]["reply"]["result"]);
+        let drawn = reviewed(&card, &facts(M, &home, Hour)).unwrap();
+        let at = soon(&card);
+        let handoff = drawn.clone().issue(at).unwrap();
+        let envelope = decoded(handoff.envelope_b64url());
+        assert_eq!(envelope["duration"], "hour");
+        assert_eq!(envelope["device_fingerprint"], F);
+        assert_eq!(envelope["issued_at_ms"], at);
+        assert_eq!(envelope["grant_expires_at_ms"], at + 3_600_000);
+
+        // A kept commit must be rebuilt from the filing, not trusted as a
+        // new source of the grant's end time.
+        let kept = handoff.entry();
+        assert!(super::local::Handoff::continued(&card, &kept).is_some());
+        for span in [3_599_999, 3_600_001] {
+            let mut changed = handoff.entry();
+            let mut request: Value = serde_json::from_str(&changed.request).unwrap();
+            let mut envelope = envelope.clone();
+            envelope["grant_expires_at_ms"] = json!(at + span);
+            request["params"]["envelope_b64url"] =
+                json!(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope).unwrap()));
+            changed.request = serde_json::to_string(&request).unwrap();
+            assert!(
+                super::local::Handoff::continued(&card, &changed).is_none(),
+                "{file} {span}"
+            );
+        }
+
+        let mut held = Attempts::default();
+        held.hand_on(1, handoff, at).unwrap();
+        let key = drawn.key();
+        assert!(held.choose(&key, &drawn, at).is_none());
+        assert!(held.committed(&key, &Committed::Granted));
+        let choice = held.choose(&key, &drawn, at).unwrap();
+        let answer = &exchange["answer"];
+        let expected = crate::wire::request(crate::wire::Op::ConsentAnswer, &answer["params"]).2;
+        assert_eq!(choice.body(), expected, "{file}");
+
+        let refused = &exchange["app_without_the_feature"];
+        let mut without = answer["params"].clone();
+        assert_eq!(
+            without["clientFeatures"]
+                .as_array_mut()
+                .unwrap()
+                .pop()
+                .unwrap(),
+            "secret-hour"
+        );
+        assert_eq!(without, refused["params"]);
+        assert_eq!(
+            refused["reply"]["error"]["code"],
+            "elicitation_invalid_choice"
+        );
+        let returned = |reply: &Value| chosen(&Ok(serde_json::to_vec(reply).unwrap()));
+        assert!(matches!(returned(&refused["reply"]), Chosen::Refused(_)));
+        assert_eq!(returned(&answer["reply"]), Chosen::Taken);
+        assert_eq!(
+            exchange["requester_get"]["reply"]["result"]["state"],
+            "answered"
+        );
     }
 }
 
@@ -739,4 +812,39 @@ fn a_card_that_offers_records_takes_its_short_durations_to_the_vault_here() {
         reviewed(&card, &facts(M, &fleet_home(F), Once)).err(),
         Some(Refusal::Home)
     );
+}
+
+#[test]
+fn the_local_short_choices_on_a_card_with_a_new_hour_match_the_recording() {
+    use crate::fleet_secret_card::{Action, decline};
+    let suite: Value = serde_json::from_str(fixture!("grant-hour-v1/key-card.json")).unwrap();
+    let others: Value =
+        serde_json::from_str(fixture!("grant-hour-v1/key-card-other-choices.json")).unwrap();
+    let record = &suite["local-desktop"]["get"]["reply"]["result"];
+    let card = card(record);
+    let home = fleet_home(F);
+    let sent = |request: &consent::AnswerRequest| {
+        let body: Value = serde_json::from_slice(request.body()).unwrap();
+        body["params"].clone()
+    };
+    let expected = &others["local-desktop"];
+    for (duration, choice) in [(Once, "once"), (Session, "session")] {
+        let drawn = reviewed(&card, &facts(M, &home, duration)).unwrap();
+        let answer = consent::AnswerRequest::fleet_choice(
+            drawn.card(),
+            0,
+            (drawn.filing(), duration),
+            Action::Allow,
+            false,
+        );
+        assert_eq!(sent(&answer), expected[choice]["answer"]["params"]);
+    }
+    assert_eq!(
+        reviewed(&card, &facts(M, &home, Hour)).err(),
+        Some(Refusal::Duration)
+    );
+    let no = decline::review(&card, decline::Feed::Local { epoch: 3 }, 1)
+        .unwrap()
+        .hand_off();
+    assert_eq!(sent(no.request()), expected["decline"]["answer"]["params"]);
 }

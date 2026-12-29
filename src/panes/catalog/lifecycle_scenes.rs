@@ -56,6 +56,17 @@ pub(crate) const SCENES: &[crate::Scene] = &[
             &["Clio", "Alma"],
         );
     }),
+    ("plugin-remove", |s| {
+        const PLUGIN: &str = "@cortexkit/plugin-linear";
+        super::connection_scenes::linear(s, "active", false);
+        plan(
+            s,
+            PLUGIN,
+            FLEET_REMOVALS,
+            "preview_detach",
+            &["Clio", "Alma"],
+        );
+    }),
     ("flow-new", |s| {
         story(s, Chip::All, Some(pick("@cortexkit/board-tidy")));
         installed(s, |rows| {

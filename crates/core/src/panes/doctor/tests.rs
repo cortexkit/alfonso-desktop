@@ -196,7 +196,7 @@ fn each_pinned_check_draws_its_words_and_rows() {
                 assert_eq!(
                     rendered.called_from.as_deref(),
                     Some(
-                        "Called from the notice that Fonso can't reach CortexKit on this computer."
+                        "Called from the notice that Alfonso can't reach CortexKit on this computer."
                     )
                 );
                 assert_eq!(cards[0].sentence, "The CortexKit service didn't answer.");
@@ -339,7 +339,7 @@ fn failed_check_forms_keep_only_what_the_check_actually_found() {
     };
     assert_eq!(
         notice.sentence,
-        "CortexKit's `ck` program isn't on this computer where Alfonso looks for it."
+        "CortexKit's ck program isn't on this computer where Alfonso looks for it."
     );
     assert_eq!(notice.paths, paths);
     let cant_start = view(
@@ -354,7 +354,7 @@ fn failed_check_forms_keep_only_what_the_check_actually_found() {
     };
     assert_eq!(
         notice.sentence,
-        "CortexKit's `ck` program is on this computer but couldn't be started."
+        "CortexKit's ck program is on this computer but couldn't be started."
     );
     assert_eq!(notice.paths, [paths[0].as_str()]);
     state.process_ended(Some(2));

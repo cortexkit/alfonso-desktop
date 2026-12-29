@@ -119,7 +119,15 @@ pub struct Owners {
     pending: HashSet<(String, String)>,
     asks: Option<mpsc::UnboundedSender<(String, String)>>,
     /// Asks for the fleet to be read again.
-    reread: Option<mpsc::UnboundedSender<()>>,
+    reread: Option<mpsc::UnboundedSender<Reread>>,
+}
+
+/// A session lookup isn't evidence a failed fleet read can succeed. A
+/// transition back to ready is: the service can start without a reconnect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reread {
+    UnlistedOwner,
+    ServiceReady,
 }
 
 impl Owners {
@@ -167,12 +175,18 @@ impl Owners {
     pub fn connect(
         &mut self,
         asks: mpsc::UnboundedSender<(String, String)>,
-        reread: mpsc::UnboundedSender<()>,
+        reread: mpsc::UnboundedSender<Reread>,
     ) {
         // The previous connection cannot answer any remaining lookups.
         self.pending.clear();
         self.asks = Some(asks);
         self.reread = Some(reread);
+    }
+
+    pub fn service_ready(&self) {
+        if let Some(reread) = &self.reread {
+            let _ = reread.send(Reread::ServiceReady);
+        }
     }
 
     /// Applies the answer to a lookup of `key`; `None` when the lookup
@@ -185,7 +199,7 @@ impl Owners {
             self.answered(key, owner, Instant::now());
         }
         if unlisted && let Some(reread) = &self.reread {
-            let _ = reread.send(());
+            let _ = reread.send(Reread::UnlistedOwner);
         }
     }
 
@@ -217,11 +231,11 @@ impl Owners {
 
 /// Reads the fleet, then follows its changes through entorhinal's identity
 /// watch, sending the full agent list to the window each time it changes, and
-/// why when a read fails. While the watch is closed, waiting to open again,
-/// each request on `reread` reads the fleet again with its token.
+/// why when a read fails. While the watch is closed, a lookup can refresh
+/// the list with its token. A service restart needs a fresh list and token.
 pub async fn follow_identity_with_status(
     consumer: Arc<SubcConsumer>,
-    reread: mpsc::UnboundedReceiver<()>,
+    reread: mpsc::UnboundedReceiver<Reread>,
     tx: mpsc::UnboundedSender<IdentityUpdate>,
 ) {
     follow(consumer, reread, |update| tx.send(update).is_ok()).await;
@@ -229,7 +243,7 @@ pub async fn follow_identity_with_status(
 
 async fn follow(
     consumer: Arc<SubcConsumer>,
-    mut reread: mpsc::UnboundedReceiver<()>,
+    mut reread: mpsc::UnboundedReceiver<Reread>,
     publish: impl Fn(IdentityUpdate) -> bool,
 ) {
     let mut held = Held::default();
@@ -253,7 +267,7 @@ async fn follow(
                         logged = Some(reason);
                     }
                     held.token = None;
-                    if !wait(super::retry_wait(failures), &mut reread).await {
+                    if !wait(&mut failures, &mut reread).await {
                         return;
                     }
                     continue;
@@ -287,8 +301,16 @@ async fn follow(
             match tokio::time::timeout_at(deadline, reread.recv()).await {
                 Err(_) => break,
                 Ok(None) => return,
-                Ok(Some(())) => {
-                    while reread.try_recv().is_ok() {}
+                Ok(Some(why)) => {
+                    let mut ready = why == Reread::ServiceReady;
+                    while let Ok(why) = reread.try_recv() {
+                        ready |= why == Reread::ServiceReady;
+                    }
+                    if ready {
+                        failures = 0;
+                        held.token = None;
+                        break;
+                    }
                     match read_fleet(&consumer, &mut held.token, &publish).await {
                         Ok(agents) => held.replace(agents),
                         Err(None) => return,
@@ -305,15 +327,20 @@ async fn follow(
     }
 }
 
-/// Waits `pause`, and says whether the app is still running. Requests to read
-/// again that arrive meanwhile are answered by the read the wait ends in.
-async fn wait(pause: Duration, reread: &mut mpsc::UnboundedReceiver<()>) -> bool {
-    let deadline = tokio::time::Instant::now() + pause;
+/// A session lookup alone must not trigger another failed read. When the
+/// service returns, keeping the old delay could leave the list of Fonsos
+/// empty for up to ten minutes.
+async fn wait(failures: &mut u32, reread: &mut mpsc::UnboundedReceiver<Reread>) -> bool {
+    let deadline = tokio::time::Instant::now() + super::retry_wait(*failures);
     loop {
         match tokio::time::timeout_at(deadline, reread.recv()).await {
             Err(_) => return true,
             Ok(None) => return false,
-            Ok(Some(())) => {}
+            Ok(Some(Reread::ServiceReady)) => {
+                *failures = 0;
+                return true;
+            }
+            Ok(Some(Reread::UnlistedOwner)) => {}
         }
     }
 }
@@ -400,13 +427,13 @@ fn watch_params(token: &str) -> serde_json::Value {
 }
 
 /// Follows entorhinal's identity watch from the held token, applying each
-/// notice and sending the new list to the window. Requests to read again are
-/// set aside while it runs, since the watch already carries every change.
+/// notice and sending the new list to the window. A working watch covers
+/// session lookups, but its token may not survive a service restart.
 async fn watch(
     consumer: &SubcConsumer,
     held: &mut Held,
     publish: &impl Fn(IdentityUpdate) -> bool,
-    reread: &mut mpsc::UnboundedReceiver<()>,
+    reread: &mut mpsc::UnboundedReceiver<Reread>,
 ) -> Watched {
     let token = held.token.clone().unwrap_or_default();
     let (target, identity, body) = request(Op::AgentFleetIdentityWatch, &watch_params(&token));
@@ -422,11 +449,11 @@ async fn watch(
     };
     loop {
         tokio::select! {
-            asked = reread.recv() => {
-                if asked.is_none() {
-                    return Watched::Closed;
-                }
-            }
+            asked = reread.recv() => match asked {
+                None => return Watched::Closed,
+                Some(Reread::ServiceReady) => return Watched::Resync,
+                Some(Reread::UnlistedOwner) => {}
+            },
             event = subscription.events().recv() => {
                 let Some(bytes) = event else {
                     return match super::ended(&mut subscription).await {
@@ -559,6 +586,32 @@ fn describe(error: CallError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_service_recovery_interrupts_a_failed_identity_read() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut owners = Owners::default();
+        owners.connect(mpsc::unbounded_channel().0, tx);
+        let mut failures = 5;
+        let pause = super::super::retry_wait(failures);
+        assert_eq!(pause, Duration::from_secs(480));
+        let begin = tokio::time::Instant::now();
+        owners.apply_answer(("runner".into(), "chat".into()), None, true);
+        assert!(wait(&mut failures, &mut rx).await);
+        assert_eq!(begin.elapsed(), pause);
+        assert_eq!(failures, 5);
+
+        let begin = tokio::time::Instant::now();
+        let (again, ()) = tokio::join!(wait(&mut failures, &mut rx), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            owners.service_ready();
+        });
+        assert!(again);
+        assert_eq!(begin.elapsed(), Duration::from_secs(1));
+        assert_eq!(failures, 0);
+        drop(owners);
+        assert!(!wait(&mut failures, &mut rx).await);
+    }
 
     #[test]
     fn identity_read_status_keeps_the_last_good_list_through_a_failure() {

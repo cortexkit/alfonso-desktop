@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Listed, Operation, PlanView, Question, Read, SafetyLevel, Said, UNDO_GONE, Why, apply_button,
-    changed_since, check, listed, plan_asks, plan_modules, plans_match, reverse_edits, status,
-    undo_button, words,
+    Listed, Operation, PlanView, Question, Read, Review, SafetyLevel, Said, UNDO_GONE, Why,
+    apply_button, changed_since, check, listed, plan_asks, plan_modules, plans_match,
+    reverse_edits, status, undo_button, words,
 };
 use crate::wire::settings::safety::Levels;
 use crate::wire::settings::{Edit, EditAction, Show};
@@ -14,6 +14,8 @@ use crate::wire::settings::{Edit, EditAction, Show};
 /// The gate kind of Apply: one press authorizes asking for the level's
 /// plans and applying each, exactly the changes listed.
 pub const APPLY_KIND: &str = "config.plan_level";
+/// A press authorizes only the ordered plan digests from the review.
+pub const APPLY_ALL_KIND: &str = "config.plan_level_all";
 /// The gate kind of Undo: one press authorizes planning the edits that put
 /// the level's settings back and applying that plan.
 pub const UNDO_KIND: &str = "config.plan";
@@ -23,6 +25,8 @@ pub const UNDO_KIND: &str = "config.plan";
 pub enum Request {
     /// `config.safety_levels` and `config.safety_question`.
     Read { serial: u64 },
+    /// `config.plan_level_all` for the review, before any Apply press.
+    Review { serial: u64, level: SafetyLevel },
     /// `config.plan_level` for the level a press applies. Sent once.
     Plan { press: u64, level: SafetyLevel },
     /// `config.apply` of one plan a press makes.
@@ -147,6 +151,14 @@ pub struct Safety {
     reading: Option<u64>,
     serial: u64,
     picked: Option<SafetyLevel>,
+    mode: ReviewMode,
+    review: Option<ReviewRead>,
+    /// The kind of review in sight when its connection went. It stays in
+    /// sight until the service says again which kind it offers.
+    shown_mode: Option<ReviewMode>,
+    /// The review in sight when its connection went, until the next one is
+    /// read. It's only drawn: Apply asks for [`Self::review`].
+    shown_review: Option<Review>,
     /// Whether "Already as … sets them" is open.
     pub same_open: bool,
     /// Whether "What never changes, at any level" is open.
@@ -154,6 +166,20 @@ pub struct Safety {
     press: Option<Press>,
     said: Option<Said>,
     undo: Option<Undo>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ReviewMode {
+    #[default]
+    Legacy,
+    Describing,
+    All,
+}
+
+#[derive(Clone, Debug)]
+enum ReviewRead {
+    Reading(u64),
+    Answered(Result<Review, String>),
 }
 
 impl Safety {
@@ -175,7 +201,95 @@ impl Safety {
 
     /// Reads the page again. Returns whether a read wasn't already due.
     pub fn recheck(&mut self) -> bool {
-        !std::mem::replace(&mut self.due, true)
+        let invalidated = self.review.take().is_some();
+        !std::mem::replace(&mut self.due, true) || invalidated
+    }
+
+    /// A description belongs only to the connection it was read on. Until
+    /// the new connection answers, neither kind of Apply can go.
+    pub fn describe(&mut self, plan_all: Option<bool>) -> bool {
+        let mode = match plan_all {
+            None => ReviewMode::Describing,
+            Some(false) => ReviewMode::Legacy,
+            Some(true) => ReviewMode::All,
+        };
+        if self.mode == mode {
+            return false;
+        }
+        if mode == ReviewMode::Describing {
+            // Before the levels were read, the page showed no review.
+            self.shown_mode = self.levels().is_some().then_some(self.mode);
+            if let Some(ReviewRead::Answered(Ok(review))) = self.review.take() {
+                self.shown_review = Some(review);
+            }
+        } else {
+            self.shown_mode = None;
+            if mode == ReviewMode::Legacy {
+                self.shown_review = None;
+            }
+        }
+        self.mode = mode;
+        self.review = None;
+        true
+    }
+
+    pub fn legacy_review(&self) -> bool {
+        self.mode == ReviewMode::Legacy
+    }
+
+    /// Whether the page draws the older kind of review: also while a new
+    /// connection hasn't said yet which kind it offers.
+    pub fn draws_legacy(&self) -> bool {
+        self.shown_mode.unwrap_or(self.mode) == ReviewMode::Legacy
+    }
+
+    /// The review the page draws. After a lost connection that's the one from
+    /// before, until the next is read; nothing can be applied from it.
+    pub fn drawn_review(&self) -> Option<Result<&Review, &str>> {
+        self.review().or_else(|| self.shown_review.as_ref().map(Ok))
+    }
+
+    pub fn review(&self) -> Option<Result<&Review, &str>> {
+        match self.review.as_ref()? {
+            ReviewRead::Reading(_) => None,
+            ReviewRead::Answered(answer) => Some(answer.as_ref().map_err(String::as_str)),
+        }
+    }
+
+    pub fn begin_review(&mut self) -> Option<Request> {
+        if self.mode != ReviewMode::All
+            || self.review.is_some()
+            || self.due
+            || self.reading.is_some()
+            || self.busy()
+        {
+            return None;
+        }
+        self.levels()?;
+        let serial = self.next();
+        self.review = Some(ReviewRead::Reading(serial));
+        Some(Request::Review {
+            serial,
+            level: self.picked(),
+        })
+    }
+
+    /// Selection or a settings change retires even an in-flight review.
+    /// Its unsent plans expire at the service; a late answer cannot be applied.
+    pub fn review_answered(&mut self, serial: u64, answer: Planned) -> bool {
+        if !matches!(self.review, Some(ReviewRead::Reading(id)) if id == serial) {
+            return false;
+        }
+        let answer = match answer {
+            Planned::Plans(plans) => Review::new(self.picked(), plans)
+                .ok_or_else(|| crate::wire::settings::lifecycle::UNREADABLE.to_owned()),
+            Planned::Changed => Err(changed_since()),
+            Planned::Failed(why) => Err(why),
+            Planned::Lost => Err(super::REVIEW_NO_REPLY.into()),
+        };
+        self.review = Some(ReviewRead::Answered(answer));
+        self.shown_review = None;
+        true
     }
 
     /// Starts the read that is due, if none is under way: the first read,
@@ -226,8 +340,13 @@ impl Safety {
     /// Shows `level` below the cards. Picking changes nothing else; what a
     /// press said about another level goes.
     pub fn pick(&mut self, level: SafetyLevel) -> bool {
-        if self.picked == Some(level) {
+        let failed = matches!(self.review(), Some(Err(_)));
+        if self.picked == Some(level) && !failed {
             return false;
+        }
+        if level != self.picked() || failed {
+            self.review = None;
+            self.shown_review = None;
         }
         self.picked = Some(level);
         self.same_open = false;
@@ -239,6 +358,8 @@ impl Safety {
 
     /// Opens the page afresh on the level the computer is at.
     pub fn enter(&mut self) {
+        self.review = None;
+        self.shown_review = None;
         self.picked = None;
         self.same_open = false;
         self.never_open = false;
@@ -277,6 +398,22 @@ impl Safety {
         }
         let levels = self.levels()?;
         let level = self.picked();
+        if !self.legacy_review() {
+            let review = self.review()?.ok()?;
+            if !review.has_writes() {
+                return None;
+            }
+            let digests: Vec<&str> = review
+                .plans
+                .iter()
+                .map(|plan| plan.digest.as_str())
+                .collect();
+            return Some(Operation {
+                kind: APPLY_ALL_KIND,
+                target: format!("{}:{}", level.id(), digests.join(";")),
+                choice: apply_button(level, review.check),
+            });
+        }
         let listed = listed(levels, level);
         if listed.is_empty() {
             return None;
@@ -289,28 +426,39 @@ impl Safety {
     }
 
     /// Records the Apply a press sent, once the gate let it through for
-    /// exactly `operation`, and gives the one plan request to send.
+    /// exactly `operation`, and gives the first request to send.
     pub fn send_apply(&mut self, operation: &Operation) -> Option<Request> {
         if self.operation().as_ref() != Some(operation) {
             return None;
         }
         let levels = self.levels()?;
         let level = self.picked();
-        let listed = listed(levels, level);
         let from = status(levels).0;
+        let (listed, plans) = if self.legacy_review() {
+            (listed(levels, level), None)
+        } else {
+            (Vec::new(), Some(self.review()?.ok()?.plans.clone()))
+        };
         let id = self.next();
+        let request = match &plans {
+            Some(plans) => Request::Apply {
+                press: id,
+                digest: plans.first()?.digest.clone(),
+            },
+            None => Request::Plan { press: id, level },
+        };
         self.press = Some(Press {
             id,
             level,
             from,
             listed,
-            plans: None,
+            plans,
             at: 0,
         });
         self.said = None;
         // A new level replaces what Undo would put back.
         self.undo = None;
-        Some(Request::Plan { press: id, level })
+        Some(request)
     }
 
     /// Takes the plans for press `id`. Plans that make exactly the listed

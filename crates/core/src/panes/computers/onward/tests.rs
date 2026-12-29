@@ -439,6 +439,7 @@ fn set_up_shows_each_state_of_the_approvals_row_in_its_place() {
         refusal: Some(Refusal {
             words: "server can\u{2019}t be reached right now. Nothing changed.".into(),
             code: None,
+            waits: false,
         }),
         ..off()
     };

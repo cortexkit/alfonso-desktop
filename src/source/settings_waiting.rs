@@ -13,9 +13,10 @@
 use std::time::Duration;
 
 use alfonso_core::panes::settings::file_change::{self as rules, Act, Answer, Read, Waiting};
-use alfonso_core::wire::settings::file_change::status_of;
+use alfonso_core::wire::consent::Approvals;
+use alfonso_core::wire::settings::file_change::{StatusCard, status_of};
 use alfonso_core::wire::settings::{
-    Modules, WatchEvent, digest, lifecycle, plan_of, said, watch_of,
+    Modules, Status, WatchEvent, digest, lifecycle, plan_of, said, watch_of,
 };
 use subc_client_rs::{CallError, SubcConsumer};
 use tokio::task::AbortHandle;
@@ -35,6 +36,61 @@ pub(crate) struct Inbox {
     rows: Option<Modules>,
 }
 
+pub(crate) fn decision(s: &App) -> Option<rules::Decision<'_>> {
+    s.data
+        .settings_waiting
+        .waiting
+        .decision(&s.data.approvals, s.model.now)
+}
+
+/// A card already has its own place in the approval feed. Only a change
+/// without that delivery needs the Settings source to supply an entry.
+pub(crate) fn file_request(s: &App) -> Option<&rules::ApprovalRow> {
+    match decision(s)? {
+        rules::Decision::Card(_) => None,
+        rules::Decision::File(row) => Some(row),
+    }
+}
+
+/// Declining in the terminal can withdraw a card but leave the same edits
+/// pending in the local settings file. The list of modules does not change
+/// in that case, so the card's withdrawal must also trigger a status read.
+pub(super) fn take_approvals(
+    inbox: &mut Shown<Inbox>,
+    approvals: &mut Shown<Approvals>,
+    take: impl FnOnce(&mut Approvals) -> bool,
+) {
+    let deliveries = |cards: &Approvals| {
+        cards
+            .cards
+            .values()
+            .filter_map(|card| {
+                let plan = card.plan.as_ref()?;
+                (cards.computer_of(&card.id).is_none() && plan.answer_note.is_none())
+                    .then(|| (card.id.clone(), card.round, plan.clone()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = deliveries(Shown::peek(approvals));
+    Shown::apply(approvals, take);
+    let after = deliveries(Shown::peek(approvals));
+    if before != after {
+        Shown::apply(inbox, |inbox| {
+            // Attaching the first delivery of the plan already on display
+            // changes neither the file nor the buttons under a held press.
+            if before.is_empty()
+                && let [(_, _, plan)] = after.as_slice()
+                && let Some(change) = inbox.waiting.change()
+                && plan.for_change(&change.plan.digest, change.plan.base_revision)
+            {
+                return false;
+            }
+            inbox.waiting.delivery_changed();
+            true
+        });
+    }
+}
+
 /// The calls this driver can make. Closing drops the watch.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Request {
@@ -46,6 +102,7 @@ pub(crate) enum Request {
         serial: u64,
         rows: Option<String>,
     },
+    Capture(u64),
     Write(rules::Request),
 }
 
@@ -141,8 +198,25 @@ impl Driver {
             }
             Request::Status { serial, rows } => {
                 live.runtime.spawn(async move {
-                    let read = read(&consumer, rows).await;
+                    let read = match status(&consumer).await {
+                        Ok(mut card) => {
+                            let files = std::mem::take(&mut card.waiting_project_files);
+                            out.change(move |data| {
+                                Shown::apply(&mut data.settings_waiting, |inbox| {
+                                    inbox.waiting.take_project_files(serial, files)
+                                });
+                            });
+                            read(&consumer, card, rows).await
+                        }
+                        Err(why) => Read::Failed(why),
+                    };
                     out.change(move |data| take_read(data, serial, read));
+                });
+            }
+            Request::Capture(list) => {
+                live.runtime.spawn(async move {
+                    let read = plan_read(consumer.config_plan(None, None).await);
+                    out.change(move |data| take_capture(data, list, read));
                 });
             }
             Request::Write(request) => {
@@ -195,6 +269,7 @@ fn row_digest(rows: &Modules) -> Option<String> {
     let mut digests = rows
         .modules
         .iter()
+        .filter(|row| row.project_id.is_none() && row.status == Status::PendingProposal)
         .filter_map(|row| row.pending_plan.as_deref());
     let first = digests.next()?;
     digests
@@ -202,22 +277,22 @@ fn row_digest(rows: &Modules) -> Option<String> {
         .then(|| first.to_owned())
 }
 
-/// `config.status`, then `config.plan_get` of the plan it names. A change
+async fn status(consumer: &SubcConsumer) -> Result<StatusCard, String> {
+    let status = consumer
+        .config_status()
+        .await
+        .map_err(|error| said(&error))?;
+    status_of(status).map_err(|error| {
+        alfonso_core::log_line!("settings: an unreadable status: {error}");
+        lifecycle::UNREADABLE.into()
+    })
+}
+
+/// `config.plan_get` of the plan `config.status` names. A change
 /// too big for the phone's card has no card: then the plan the module rows
 /// name is read, and only a plan whose view says it was made in the files
 /// shows as one.
-async fn read(consumer: &SubcConsumer, rows: Option<String>) -> Read {
-    let status = match consumer.config_status().await {
-        Ok(status) => status,
-        Err(error) => return Read::Failed(said(&error)),
-    };
-    let card = match status_of(status) {
-        Ok(card) => card,
-        Err(error) => {
-            alfonso_core::log_line!("settings: an unreadable status: {error}");
-            return Read::Failed(lifecycle::UNREADABLE.into());
-        }
-    };
+async fn read(consumer: &SubcConsumer, card: StatusCard, rows: Option<String>) -> Read {
     if card.card.is_none()
         && let Some(why) = &card.no_card
     {
@@ -229,7 +304,11 @@ async fn read(consumer: &SubcConsumer, rows: Option<String>) -> Read {
     let Ok(plan) = digest(&named) else {
         return Read::Failed(lifecycle::UNREADABLE.into());
     };
-    match consumer.config_plan_get(plan).await {
+    plan_read(consumer.config_plan_get(plan).await)
+}
+
+fn plan_read(result: Result<subc_client_rs::ConfigPlanView, CallError>) -> Read {
+    match result {
         Ok(view) => match plan_of(view) {
             Ok(plan) => Read::Plan(Box::new(plan)),
             Err(error) => {
@@ -300,6 +379,26 @@ pub(crate) fn take_read(data: &mut Data, serial: u64, read: Read) {
     });
 }
 
+pub(crate) fn take_capture(data: &mut Data, list: u64, read: Read) {
+    Shown::apply(&mut data.settings_waiting, |inbox| {
+        inbox.waiting.capture_answered(list, read)
+    });
+}
+
+/// A project row can change without moving any of the user rows the inbox watches.
+pub(super) fn project_watch(data: &mut Data, event: &WatchEvent) {
+    if matches!(
+        event,
+        WatchEvent::Resync(_)
+            | WatchEvent::Change {
+                project_id: Some(_),
+                ..
+            }
+    ) {
+        Shown::apply(&mut data.settings_waiting, |inbox| inbox.waiting.recheck());
+    }
+}
+
 pub(crate) fn take_answer(data: &mut Data, request: &rules::Request, answer: Answer) {
     Shown::apply(&mut data.settings_waiting, |inbox| {
         inbox.waiting.answered(request, answer);
@@ -340,6 +439,24 @@ pub(crate) fn recheck(s: &mut App) {
     if due {
         s.wake_for_poll();
     }
+}
+
+/// Only the press that opened or reopened a review starts its capture.
+pub(crate) fn capture(s: &mut App, tx: &rune::Tx) -> bool {
+    if !wanted(s)
+        || !s.settings_waiting.linked(s.live.as_ref())
+        || s.windows.get(tx.window_key()).gate.looks_only()
+    {
+        return false;
+    }
+    if let Some(list) = Shown::quiet(&mut s.data.settings_waiting)
+        .waiting
+        .begin_capture()
+    {
+        Shown::quiet(&mut s.settings_waiting).send(s.live.as_ref(), Request::Capture(list));
+        return true;
+    }
+    false
 }
 
 /// A press of the review's Approve or Undo the changes: sends exactly the

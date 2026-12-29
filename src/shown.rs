@@ -35,7 +35,7 @@ pub struct Shown<T> {
 }
 
 impl<T> Shown<T> {
-    pub(crate) fn new(value: T) -> Self {
+    pub fn new(value: T) -> Self {
         Self {
             tracked: Tracked::new(()),
             value,
@@ -51,7 +51,7 @@ impl<T> Shown<T> {
     /// change. The quiet borrow lets it also update private bookkeeping;
     /// every change visible to a reader still writes the cell.
     #[cfg_attr(any(feature = "tooling", test), track_caller)]
-    pub(crate) fn apply(this: &mut Self, apply: impl FnOnce(&mut T) -> bool) {
+    pub fn apply(this: &mut Self, apply: impl FnOnce(&mut T) -> bool) {
         if apply(Self::quiet(this)) {
             this.deref_mut();
         }
@@ -64,7 +64,7 @@ impl<T> Shown<T> {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn version(this: &Self) -> u64 {
+    pub fn version(this: &Self) -> u64 {
         Tracked::version(&this.tracked)
     }
 
@@ -79,7 +79,7 @@ impl<T> Shown<T> {
         (Self::id(this), Self::version(this))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub(crate) fn touch(this: &Self) {
         Tracked::touch(&this.tracked);
@@ -192,7 +192,7 @@ impl<K: Eq + Hash, T> ShownBy<K, T> {
         Shown::stamp(&this.all)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[track_caller]
     pub(crate) fn snapshot(this: &Self, touch: bool) -> &Shown<T> {
         if touch {

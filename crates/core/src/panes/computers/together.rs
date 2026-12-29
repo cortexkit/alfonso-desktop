@@ -21,7 +21,7 @@ use crate::approval_registration::{ApprovalKey, Slot};
 use crate::gate::Operation;
 use crate::panes::approval_key::System;
 use crate::wire::Op;
-use crate::wire::pairing::{Unconfirmed, WithApp};
+use crate::wire::pairing::{Allows, Unconfirmed, WithApp};
 use crate::wire::remote_pairing_batch::{Failure, Refusal};
 
 use super::one_step::{Standing, Who, refusal_words, unpaired_words};
@@ -43,6 +43,10 @@ pub struct Along {
     pub device_key: String,
     /// None when the app isn't to answer the other computer's questions yet.
     pub approval: Option<KeyAlong>,
+    /// Whether the person ticked that the other computer may add computers
+    /// here, too. None where that isn't offered beside the code
+    /// ([`super::introductions::offered`]).
+    pub computers: Option<bool>,
 }
 
 /// The approval key that goes along.
@@ -66,6 +70,8 @@ pub struct Facts<'a> {
     /// The approval key as the key store last showed it; none before it was
     /// looked at.
     pub approval: Option<&'a Slot<ApprovalKey>>,
+    /// As in [`Along::computers`].
+    pub computers: Option<bool>,
 }
 
 impl Along {
@@ -87,6 +93,7 @@ impl Along {
         Some(Self {
             device_key: facts.device_key?,
             approval,
+            computers: facts.computers,
         })
     }
 
@@ -107,11 +114,24 @@ impl Along {
             Some(KeyAlong::ToMake) => "new key".into(),
             Some(KeyAlong::Held(key)) => hex::encode(key.fingerprint()),
         };
+        let computers = if self.introductions() {
+            "; may add computers here"
+        } else {
+            ""
+        };
         Operation {
             kind: Op::CallosumPairConfirm.name(),
             target: window.to_string(),
-            choice: format!("match; app {}; approval key {key}", self.device_key),
+            choice: format!(
+                "match; app {}; approval key {key}{computers}",
+                self.device_key
+            ),
         }
+    }
+
+    /// Whether the other computer may add computers here.
+    fn introductions(&self) -> bool {
+        self.computers == Some(true)
     }
 
     fn with_app(&self) -> WithApp {
@@ -217,7 +237,7 @@ pub enum Action {
     /// Make the approval key.
     MakeKey,
     /// Send "They match", with the app or without it.
-    Confirm(Option<WithApp>),
+    Confirm(Allows),
     /// Nothing was sent, though the row waits for an answer.
     NotSent,
     /// Add the app to the computer, on the yes to the pairing.
@@ -364,7 +384,10 @@ impl Together {
 
     fn ask(&mut self) -> Action {
         self.at = At::Asking;
-        Action::Confirm(Some(self.along.with_app()))
+        Action::Confirm(Allows {
+            app: Some(self.along.with_app()),
+            introductions: self.along.introductions(),
+        })
     }
 
     fn over(&mut self, end: End) -> Option<Action> {
@@ -410,7 +433,12 @@ impl Together {
             (At::Asking, Event::Answered(Err(refused))) => match refused.code.as_deref() {
                 Some(code) if APP_REFUSED.contains(&code) => {
                     self.at = At::Over(End::Early);
-                    Some(Action::Confirm(None))
+                    // The app alone was turned down, not the rest of what
+                    // the person allowed.
+                    Some(Action::Confirm(Allows {
+                        app: None,
+                        introductions: self.along.introductions(),
+                    }))
                 }
                 Some(_) => self.over(End::Early),
                 // Lost: the pairing's own watch tells whether it arrived.

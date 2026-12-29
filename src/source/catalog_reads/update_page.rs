@@ -7,7 +7,7 @@ use alfonso_core::panes::catalog::update_schedule::Section as Service;
 use alfonso_core::panes::settings::software;
 use alfonso_core::panes::settings::updates::{PackageUpdate, Section};
 use alfonso_core::wire::cloud_catalog::browse::Package;
-use alfonso_core::wire::updates::{Reading, Report};
+use alfonso_core::wire::updates::{AfterUpdate, Reading, Report};
 
 use super::{App, Shown, discovered_updates, local, updates_allowed};
 
@@ -24,6 +24,7 @@ struct Input {
 pub(super) struct Projection {
     catalog: Option<Input>,
     software: Option<u64>,
+    after_update: AfterUpdate,
 }
 
 /// The Catalog section from the service's verdict and its typed offers.
@@ -187,18 +188,16 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
             held.packages.as_deref().unwrap_or_default(),
         )
     });
-    let software = if software_changed {
-        Some(version)
-    } else {
-        old.software
-    };
-    Shown::quiet(&mut s.data.cloud_catalog).update_page = Projection {
-        catalog: Some(input),
-        software,
-    };
+    let page = &mut Shown::quiet(&mut s.data.cloud_catalog).update_page;
+    page.catalog = Some(input);
+    if software_changed {
+        page.software = Some(version);
+    }
     let report = &Shown::peek(&s.data.software).0;
+    let obsolete = software_changed
+        && matches!(report, Report::Snapshot(status) if page.after_update.waiting(status));
     let at = checked_together(report, section);
-    let computer = software_changed.then(|| match report {
+    let computer = (software_changed && !obsolete).then(|| match report {
         Report::Snapshot(status) => software::section(status),
         _ => Section::from(reading(report)),
     });
@@ -206,6 +205,12 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
     Shown::apply(&mut s.data.updates, |source| {
         let facts = &mut source.as_mut().expect("an Updates source").facts;
         changed |= catalog.is_some_and(|next| facts.catalog.take(next));
+        // An ordinary refresh keeps the last good list. A successful install
+        // invalidates it, but does not yet prove this computer is up to date.
+        if obsolete && facts.computer != Section::Checking {
+            facts.computer = Section::Checking;
+            changed = true;
+        }
         changed |= computer.is_some_and(|next| facts.computer.take(next));
         // What stands from before a check that still runs, or that couldn't
         // be read, keeps the time it was found.
@@ -262,7 +267,7 @@ mod tests {
         );
         let listed = |name: &str, title: &str| -> Package {
             serde_json::from_value(json!({"name": name, "kind": "flow", "title": title,
-                "latest_version": "1.0.2", "summary": "A flow",
+                "latest_version": "1.0.2", "summary": "An automation",
                 "published_at": "2026-12-01T10:00:00Z", "first_party": true}))
             .unwrap()
         };

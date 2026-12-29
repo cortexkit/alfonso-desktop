@@ -82,7 +82,7 @@ impl App {
         views::shown_tree(&self.view_of(which).root, zoom.pane, zoom.group)
     }
 
-    pub(crate) fn shown_panes(&self, which: impl Which) -> Vec<(u64, Component)> {
+    pub fn shown_panes(&self, which: impl Which) -> Vec<(u64, Component)> {
         self.drawn_tree(which).0.panes()
     }
 
@@ -606,6 +606,11 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    // A pane that loses the keyboard to a field ends the mode at once. A field
+    // that took it while no pane had it ends the mode with its first key.
+    if leave_for_typing(s, tx) {
+        return false;
+    }
     // Return finishes while a pane has the keyboard. On a button, Return and
     // Space press that button.
     if (ev.key == Key::Enter || text == " ")
@@ -693,6 +698,29 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     // In this mode the window owns the pane's single-letter keys, not its contents.
+    true
+}
+
+/// Ends the mode where a text field has the keyboard: its caret shows, so the
+/// letters are meant for it, and the mode would take them, down to the one
+/// that closes the pane. A field of a dialog, such as the list the mode's own
+/// keys open, leaves the mode as it is: no key reaches the mode through a
+/// dialog. Returns whether it ended the mode.
+pub(crate) fn leave_for_typing(s: &mut App, tx: &mut Tx) -> bool {
+    let window = tx.window_key().map(str::to_owned);
+    let window = window.as_deref();
+    if !tx.text_focused()
+        || !s.windows.has(window)
+        || s.covered(window)
+        || !s.windows.get(window).layout.on
+        || s.windows.get(window).dialog.is_some()
+    {
+        return false;
+    }
+    let layout = &mut s.windows.get_mut(window).layout;
+    layout.on = false;
+    layout.join = false;
+    tx.instant();
     true
 }
 

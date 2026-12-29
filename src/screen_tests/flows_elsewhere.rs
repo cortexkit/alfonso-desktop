@@ -338,7 +338,7 @@ fn a_computer_that_stops_answering_keeps_its_rows_and_takes_no_press() {
         s.data.links.stand_in(&[(WORKSHOP, WORKSHOP_BOX)], lost);
     });
     w.until("the line under the list", |rt| {
-        drawn(rt, "didn’t answer. Its flows are from")
+        drawn(rt, "didn’t answer. Its automations are from")
     });
     let key = row(&w.rt, Some(WORKSHOP), ID);
     assert!(find(&w.rt, &key).is_some());
@@ -368,19 +368,19 @@ fn each_reason_for_missing_flows_has_its_own_line() {
     let cases = [
         (
             PairedError::Failed(PairedFailure::TimedOut),
-            "Workshop didn’t answer. Its flows aren’t in this list.",
+            "Workshop didn’t answer. Its automations aren’t in this list.",
         ),
         (
             PairedError::NotSent(PairedFailure::ReadNotShared),
-            "Workshop doesn’t share its flows with this computer.",
+            "Workshop doesn’t share its automations with this computer.",
         ),
         (
             refused(&not_permitted),
-            "Workshop doesn’t share its flows with this computer.",
+            "Workshop doesn’t share its automations with this computer.",
         ),
         (
             refused(&old),
-            "Update CortexKit on Workshop to see its flows here.",
+            "Update CortexKit on Workshop to see its automations here.",
         ),
     ];
     for (error, words) in cases {
@@ -466,7 +466,10 @@ fn a_lost_answer_is_settled_by_a_read_and_never_sent_again() {
     press_x(&mut w.rt);
     press_x(&mut w.rt);
     w.until("what became of it", |rt| {
-        drawn(rt, "Workshop didn’t answer. The flow is still installed.")
+        drawn(
+            rt,
+            "Workshop didn’t answer. The automation is still installed.",
+        )
     });
     w.idle();
     assert_eq!(writes(&workshop), [sent(PAUSE), sent(UNINSTALL)]);

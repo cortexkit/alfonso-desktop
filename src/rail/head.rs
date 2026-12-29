@@ -76,20 +76,12 @@ pub(crate) fn draw(s: &InWindow) -> El {
     }
 }
 
-/// Fonsos always has a live list. Sessions is exposed to screen readers but,
-/// in a window that doesn't offer it, is neither a keyboard stop nor
-/// pressable. Every window of a `sessions-preview` build offers it, and in
-/// an ordinary build only a window a test opens does
-/// ([`crate::source::quick_sessions::WindowChoice::offered`]); there both
-/// choices are controls, and pressing one switches the rail's list without
-/// touching the page, its history or the Fonso filter.
+/// Both choices switch the rail's list without touching the page, its history
+/// or the Fonso filter.
 fn list_switch(s: &InWindow) -> El {
     let p = &s.palette;
-    let choice = &*s.window().quick_sessions;
-    let sessions = choice.sessions;
-    // A window showing Sessions can always go back to its Fonsos.
-    let offered = choice.offered || sessions;
-    let segment = |key: &'static str, words: &'static str, selected: bool, live: bool| {
+    let sessions = s.window().quick_sessions.sessions;
+    let segment = |key: &'static str, words: &'static str, selected: bool| {
         let choice = row()
             .key(key)
             .role("radio")
@@ -102,22 +94,15 @@ fn list_switch(s: &InWindow) -> El {
                     .nowrap()
                     .a11y_hidden(),
             );
-        let choice = crate::ui::switch_segment(choice, selected, p)
+        crate::ui::switch_segment(choice, selected, p)
             .px(S2)
             .w(0.)
             .grow(1.)
-            .h(CONTROL_FILTER - S4);
-        if !live {
-            choice.disabled(true).help("Sessions aren’t available yet.")
-        } else if offered {
-            choice
-                .focusable(true)
-                .keyboard_focus_only()
-                .preserve_focus_on_press(true)
-                .on_press(move |s: &mut App, tx: &mut Tx| show_list(s, key == SESSIONS, tx))
-        } else {
-            choice
-        }
+            .h(CONTROL_FILTER - S4)
+            .focusable(true)
+            .keyboard_focus_only()
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut App, tx: &mut Tx| show_list(s, key == SESSIONS, tx))
     };
     crate::ui::switch(p)
         .key("rail-list-switch")
@@ -127,8 +112,8 @@ fn list_switch(s: &InWindow) -> El {
         .grow(1.)
         .min_w(0.)
         .fill(p.neutral_wash)
-        .child(segment(FONSOS, TITLE_WORDS, !sessions, true))
-        .child(segment(SESSIONS, "Sessions", sessions, offered))
+        .child(segment(FONSOS, TITLE_WORDS, !sessions))
+        .child(segment(SESSIONS, "Sessions", sessions))
 }
 
 /// The list switch's two choices.
@@ -136,12 +121,12 @@ pub(super) const FONSOS: &str = "rail-show-alfonsos";
 pub(super) const SESSIONS: &str = "rail-show-sessions";
 
 /// Shows the Sessions list, or the Fonsos, in the window the press came
-/// from. Sessions is chosen only in a window that offers it.
+/// from.
 fn show_list(s: &mut App, sessions: bool, tx: &mut Tx) {
     let which = tx.window_key().map(str::to_owned);
     let window = s.windows.get_mut(which.as_deref());
     let choice = Shown::peek(&window.quick_sessions);
-    if choice.sessions == sessions || (sessions && !choice.offered) {
+    if choice.sessions == sessions {
         return;
     }
     tx.instant();

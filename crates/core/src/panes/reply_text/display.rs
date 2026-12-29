@@ -207,6 +207,29 @@ pub fn display(source: &str, stamp: &RichUi) -> Option<Vec<Block>> {
     has_component(&revision.tree.blocks).then(|| blocks(&revision.tree.blocks))?
 }
 
+/// [`display`] for words that come without the version of the display tags they
+/// were written for, as a notice's do: they are read as this app's own.
+pub fn unstamped(source: &str) -> Option<Vec<Block>> {
+    blocks(&with_tags(source)?.tree.blocks)
+}
+
+/// `source` as Markdown with the words of each display tag in the tag's place,
+/// for where nothing but text can stand. None when it has no display tag.
+pub fn without_tags(source: &str) -> Option<String> {
+    Some(with_tags(source)?.readable_text.as_str().to_owned())
+}
+
+fn with_tags(source: &str) -> Option<ReplyRevision> {
+    if !source.contains('<') {
+        return None;
+    }
+    let revision = finish(
+        session(&SharedAccount::chat(), &SharedAccount::app())?,
+        source,
+    )?;
+    has_component(&revision.tree.blocks).then_some(revision)
+}
+
 /// The words of `nodes` as they stand, without any mark.
 fn plain(nodes: &[Node]) -> String {
     let words = nodes.iter().filter_map(|node| match node {
@@ -349,6 +372,22 @@ impl Markdown {
     }
 
     fn markdown(&mut self, kind: &M, children: &[Node]) -> Option<()> {
+        // The words of a list's item end without a line break when a block
+        // follows them at once.
+        if matches!(
+            kind,
+            M::Heading(_)
+                | M::Paragraph
+                | M::ThematicBreak
+                | M::CodeBlock { .. }
+                | M::List { .. }
+                | M::Quote
+                | M::Table
+        ) && !self.source.is_empty()
+            && !self.source.ends_with('\n')
+        {
+            self.source.push('\n');
+        }
         match kind {
             M::Heading(_) | M::Paragraph => {
                 if let M::Heading(n) = kind {
@@ -370,7 +409,8 @@ impl Markdown {
             }
             M::SoftBreak => self.source.push('\n'),
             M::HardBreak => self.source.push_str("  \n"),
-            M::ThematicBreak => self.source.push_str("---\n\n"),
+            // Under a line of words, dashes would make a heading of it.
+            M::ThematicBreak => self.source.push_str("***\n\n"),
             M::Code(code) => {
                 let code = code.as_str();
                 let fence = fence(code, 1);

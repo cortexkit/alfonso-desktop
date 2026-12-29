@@ -125,8 +125,6 @@ pub(crate) struct ChatBox {
     pub(crate) editor: Editor,
     pub(crate) file_over: Option<u64>,
     pub(crate) model_help: Option<crate::chat::fallback::ModelHelp>,
-    /// How high the box was last drawn, with the lines over and under it.
-    pub(crate) height: Cell<Option<f32>>,
 }
 
 impl ChatBox {
@@ -135,7 +133,6 @@ impl ChatBox {
             editor: Editor::new(shared, model),
             file_over: None,
             model_help: None,
-            height: Cell::new(None),
         }
     }
 }

@@ -17,6 +17,7 @@ use alfonso_core::panes::catalog::review::{
     picks,
 };
 use alfonso_core::panes::computer_check;
+use alfonso_core::phrases::Sentences as _;
 use alfonso_core::phrases::capitalized;
 use alfonso_core::spoken;
 use alfonso_core::wire::cloud_catalog::browse::Kind;
@@ -37,12 +38,14 @@ use crate::ui::scale::{
     PAGE, RADIUS_CARD, REVIEW_CARD_INSET, REVIEW_VALUE_COLUMN, S2, S4, S6, S8, S10, S12, S16, TEXT,
     TITLE,
 };
+use crate::ui::tick::tick_box;
 
 /// The Tab order of the review's own controls, the lists to pick from and
 /// the Sign-ins & keys rows: after the head, before the foot.
 const TAB: i32 = BODY_TAB;
 
 mod plugin;
+mod update;
 pub(super) mod update_all;
 mod used_by;
 
@@ -93,6 +96,20 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     let local = operation == Operation::ApproveHere;
     let narrow = window_width < PACKAGE_NARROW;
     let id = opened.opening_id();
+    let setup = view.point.as_ref().and_then(|point| {
+        if super::remote::fingerprint(&opened.dialog).is_some()
+            || !opened.dialog.can_resume_after_setup()
+        {
+            return None;
+        }
+        use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+        let line = crate::ui::setup_offer::cannot_ask(
+            s,
+            presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""),
+            &point.label,
+        );
+        line.button.then_some(line)
+    });
     let reviewed = opened.dialog.reviewed().filter(|_| view.review);
     let noun = reviewed.map_or_else(
         || kind_noun(s, &view.package),
@@ -110,6 +127,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
         PACKAGE_DIALOG_COMPACT
     };
     let gap = gap(narrow);
+    let update = reviewed.filter(|_| operation == Operation::Update);
+    let changes =
+        update.is_some_and(|shown| opened.details_tab.as_ref() != Some(&shown.review().review_id));
     let mut body = col()
         // The frame scrolls the whole review. If the body shrinks instead,
         // long reviews paint below the footer with no scroll range.
@@ -131,7 +151,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
             )
         }))
         .child(identity(s, opened, &view, noun, narrow));
-    if let Some(point) = &view.point {
+    if let Some(shown) = update {
+        body = body.child(update::tabs(s, shown, changes));
+    }
+    if let Some(point) = view.point.as_ref().filter(|_| setup.is_none()) {
         let act = move |s: &mut App, act, tx: &mut Tx| super::act_pressed(s, id, act, tx);
         body = body.child(point_line(s, point, ACT, act));
     }
@@ -174,10 +197,16 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
         foot.under = super::signed::under(&signing, shown);
     }
     if let Some(shown) = reviewed.filter(|_| local) {
-        for (at, block) in approval::blocks(shown, opened.computer())
-            .iter()
-            .enumerate()
-        {
+        let mut blocks = approval::blocks(shown, opened.computer());
+        present::note_open_approvals(
+            blocks.iter_mut().filter_map(|block| match block {
+                approval::Block::Plugin(plugin) => Some(plugin),
+                _ => None,
+            }),
+            super::approval_note::effective(s, opened),
+            super::approval_note::version(s, opened),
+        );
+        for (at, block) in blocks.iter().enumerate() {
             body = body.child(spaced(
                 approval_block(s, opened, shown, at, block, narrow),
                 block_is_caption(block),
@@ -185,7 +214,27 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
             ));
         }
     } else if let Some(shown) = reviewed {
-        let blocks = present::blocks(shown, operation, noun);
+        let mut blocks = if changes {
+            present::update::changes(shown, noun)
+        } else {
+            present::blocks(shown, operation, noun)
+        };
+        present::note_open_approvals(
+            blocks.iter_mut().filter_map(|block| match block {
+                Block::Plugin(plugin) => Some(plugin),
+                _ => None,
+            }),
+            super::approval_note::effective(s, opened),
+            super::approval_note::version(s, opened),
+        );
+        let usage = if changes {
+            present::update::use_line(&blocks)
+        } else {
+            None
+        };
+        if usage.is_some() {
+            blocks.truncate(blocks.len() - 2);
+        }
         let connected = connected_on_cards(s, shown, &blocks);
         // A caption stands over the block after it, the group spacing
         // apart, and the two stand the review's gap from what comes before.
@@ -230,6 +279,21 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
             });
         }
         body = body.children(caption);
+        if changes {
+            body = body.child(update::notes(s, shown));
+            if let Some((line, users)) = usage {
+                body = body.child(used_by::strip(s, &line, &users, narrow));
+            }
+        }
+    }
+    if let Some(line) = setup {
+        foot.note = None;
+        foot.over = Some(crate::ui::setup_offer::element(
+            s,
+            "catalog-review-setup-operator-prompt",
+            &line,
+            |note| words(s, note, BODY, p.page_warning),
+        ));
     }
     let mut head = Head::new(s, view.heading.clone());
     if local {
@@ -479,21 +543,13 @@ pub(crate) fn allow_key(package: &str) -> String {
 /// the tick that allows it. A press anywhere on it ticks.
 fn new_access(s: &InWindow, id: u64, access: &NewAccess, allowed: bool) -> El {
     let p = &s.palette;
-    let mark = row().size(S16, S16).center().radius(S4);
-    let mark = if allowed {
-        mark.fill(p.picked_mark)
-            .child(icon(&icons::CHECK, S12, p.sheet))
-    } else {
-        mark.border(1.5, p.control_rule).border_layout()
-    };
     let title = format!("Allow more access for {}", access.title);
     let spoken = access.lines.iter().flat_map(|line| {
         let exact = line.exact.as_deref();
         [Some(line.words.as_str()), exact].into_iter().flatten()
     });
     let spoken = std::iter::once(title.as_str()).chain(spoken);
-    let spoken = spoken.map(|words| words.trim_end_matches('.'));
-    let spoken = spoken.collect::<Vec<_>>().join(". ");
+    let spoken = spoken.collect::<Vec<_>>().sentences();
     let package = access.package.clone();
     let line = row()
         .key(allow_key(&access.package))
@@ -511,7 +567,7 @@ fn new_access(s: &InWindow, id: u64, access: &NewAccess, allowed: bool) -> El {
         .py(S10)
         .radius(RADIUS_CARD)
         .fill(p.ask_wash)
-        .child(col().pt(1.).child(mark).a11y_hidden())
+        .child(col().pt(1.).child(tick_box(p, allowed, true)))
         .child(
             col()
                 .min_w(0.)
@@ -757,13 +813,6 @@ fn fonso_list(
         let agent = s.model.agent(opt.id);
         let key = section.key.to_owned();
         let option = opt.id.to_owned();
-        let mark = row().size(S16, S16).center().radius(S4);
-        let mark = if opt.picked {
-            mark.fill(p.picked_mark)
-                .child(icon(&icons::CHECK, S12, p.sheet))
-        } else {
-            mark.border(1.5, p.control_rule).border_layout()
-        };
         let line = row()
             .w_full()
             .min_w(0.)
@@ -780,7 +829,7 @@ fn fonso_list(
             .keyboard_focus_only()
             .cursor(Cursor::Pointer)
             .tab_index(TAB)
-            .child(mark.a11y_hidden())
+            .child(tick_box(p, opt.picked, true))
             .children(agent.map(|a| crate::ui::avatar(s, a, 24.).a11y_hidden()))
             .child(
                 text(opt.label.to_owned())
@@ -886,6 +935,7 @@ fn block(
         Block::Caption(words) => sheet::caption(s, words),
         Block::Package(row) => package_row(s, opened, shown, at, row, narrow),
         Block::Flow(view) => flow_card(s, opened, shown, view, None, narrow),
+        Block::SharedPluginWarning(warning) => free_line(s, warning, p.page_warning),
         Block::Plugin(view) => plugin::card(s, opened, shown, view, narrow, connected),
         Block::Report(report) => sheet::panel(p)
             .key(format!("catalog-review-report-{at}"))
@@ -1301,7 +1351,10 @@ fn flow_card(
     // Every flow of the review has these, so each says whose they are.
     let named = |words: &str, open: bool| {
         let state = if open { "open" } else { "folded" };
-        format!("{}, {state}", spoken::about(words, &card.title))
+        format!(
+            "{}, {state}",
+            spoken::about(words, &card.title, sentences::Language::English)
+        )
     };
     let mut tools = vec![
         sections::disclosure(
@@ -1497,6 +1550,14 @@ fn info(s: &InWindow, line: &str, retry: Option<(u64, Disclosure)>) -> El {
 fn files(s: &App, compared: &Compared) -> El {
     let p = &s.palette;
     let mut list = col().w_full().min_w(0.).gap(S8).px(S12).py(S10);
+    if compared.files.is_empty() {
+        list = list.child(words(
+            s,
+            "The Catalog listed no file changes.",
+            BODY,
+            p.ink_2,
+        ));
+    }
     for file in &compared.files {
         list = list.child(
             col()

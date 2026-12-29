@@ -149,7 +149,7 @@ impl<'de> Visitor<'de> for CheckedValueVisitor {
 }
 
 /// Which computers the read asks the local module about.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Computers {
     All,
     This,
@@ -213,6 +213,9 @@ impl<D> Entry<D> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Coverage<D> {
     entries: Vec<Entry<D>>,
+    // Like the roster, warnings apply to the entire result, not a row.
+    // Replacing coverage on a fresh page must not add its warnings again.
+    warnings: Option<Vec<super::credit_history::Warning>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -231,6 +234,15 @@ pub fn valid_computer_id(computer: &str) -> bool {
 }
 
 impl<D> Coverage<D> {
+    pub fn credit_warnings(&self) -> Option<&[super::credit_history::Warning]> {
+        self.warnings.as_deref()
+    }
+
+    pub(crate) fn read_credits(&mut self, value: Option<Value>) -> Result<(), &'static str> {
+        self.warnings = super::credit_history::read(value)?;
+        Ok(())
+    }
+
     /// The included responder, then the peers in ascending computer ID order.
     pub fn entries(&self) -> &[Entry<D>] {
         &self.entries
@@ -313,11 +325,23 @@ impl<D> Coverage<D> {
         {
             return Err(CoverageError::OutOfOrder);
         }
-        Ok(Some(Self { entries }))
+        Ok(Some(Self {
+            entries,
+            warnings: None,
+        }))
     }
 }
 
 impl Coverage<()> {
+    pub(super) fn decode_first_recorded(
+        computers: Computers,
+        member: Option<Value>,
+    ) -> Result<Option<Self>, CoverageError> {
+        Self::decode(computers, member, IncludedFields::FirstRecorded, |_| {
+            Some(())
+        })
+    }
+
     pub fn decode_quota(
         computers: Computers,
         member: Option<Value>,
@@ -342,6 +366,7 @@ impl Coverage<()> {
 
 #[derive(Clone, Copy)]
 enum IncludedFields {
+    FirstRecorded,
     Report,
     Quota,
     RunsList,
@@ -354,7 +379,7 @@ impl IncludedFields {
             Self::Report => &["totals", "ingest_freshness", "data_through_ms"],
             Self::Quota => &["data_through_ms"],
             Self::RunsList => &["revision"],
-            Self::RunsDetail => &[],
+            Self::FirstRecorded | Self::RunsDetail => &[],
         }
     }
 }

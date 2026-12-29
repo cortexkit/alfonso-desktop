@@ -19,8 +19,8 @@ use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::pressable;
 
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 /// The page on a computer that already has CortexKit.
 pub(crate) const ALREADY: &str = "setup-program-already";
@@ -50,7 +50,8 @@ fn opening(s: &App) -> bool {
     *s.data.open_installed == Page::Opening
 }
 
-/// CortexKit is set up here. The page says what is left to do.
+/// File checks tell us what is installed. Only the Setup page in Settings
+/// asks the installed program which steps are still missing.
 fn already(s: &InWindow) -> El {
     let p = &s.palette;
     let opening = opening(s);
@@ -66,7 +67,7 @@ fn already(s: &InWindow) -> El {
         } => (words::TITLE, sentence.as_str()),
         page => {
             trouble = page.sentence().map(|line| welcome::trouble(s, line));
-            (rules::ALREADY, rules::NOTHING_MORE)
+            (rules::ALREADY, rules::REVIEW_SETUP)
         }
     };
     let close =

@@ -36,7 +36,7 @@ unicode-normalization.workspace = true
 # `example.com`), so its icon is looked for no higher than that, and a
 # redirect may not leave it.
 psl = "2.1"
-cortexkit-occipital-registry = "=0.1.11"
+cortexkit-occipital-registry.workspace = true
 
 [features]
 # Sample data built from the test vectors, for the tests of the crates above.

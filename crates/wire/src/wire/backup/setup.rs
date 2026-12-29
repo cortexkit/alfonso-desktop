@@ -29,6 +29,10 @@ pub struct Setup {
     /// whether it has backups already. It says so for a moment after a start;
     /// an engram from before it did leaves it out.
     pub checking: bool,
+    /// Whether the account may start a first backup. engram leaves it out for
+    /// an account that has backups, and an engram from before it did never
+    /// says it.
+    pub invitation: Invitation,
     pub reason: Option<Reason>,
     /// The key of the attempt that runs, or of the last one.
     pub request_key: Option<String>,
@@ -55,7 +59,30 @@ pub struct Setup {
     /// The other computer the person is asked on, as an empty name when
     /// engram can't name it.
     pub waiting_for: Option<String>,
+    /// Backups that were made on this computer and never uploaded, beside
+    /// [`State::Removed`], [`State::KeysLost`] and [`State::Copied`]. Absent
+    /// when none wait, and from an engram older than this member.
+    pub waiting_backups: Option<WaitingBackups>,
     pub offer: Option<Offer>,
+}
+
+/// What the account service said about cloud backup for the account. Anything
+/// but a clear yes offers no first backup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Invitation {
+    Invited,
+    NotInvited,
+    #[default]
+    Unknown,
+}
+
+/// Backups that can't be uploaded any more, because the computer isn't in the
+/// account's backup as it was. A new one takes their place once it's back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingBackups {
+    pub count: u64,
+    pub newest_at_ms: Option<i64>,
 }
 
 /// What starts turning on backup: a first backup with a storage limit,
@@ -122,6 +149,15 @@ impl State {
     pub fn returns(self) -> bool {
         matches!(self, Self::Removed | Self::KeysLost)
     }
+
+    /// Whether the account has no backup yet, and this is what stands before
+    /// its first one.
+    pub fn before_the_first(self) -> bool {
+        matches!(
+            self,
+            Self::Off | Self::NeedsAccount | Self::NeedsCredit | Self::NeedsRecoveryKey
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +174,9 @@ pub enum Reason {
     ComputersDisagree,
     UpdateRequired,
     AccountNotActive,
+    /// The account service turned the first backup down: the account isn't
+    /// invited. Another try answers the same.
+    NotInvited,
     VaultUnavailable,
     CloudUnavailable,
     /// The proxy set on the computer that turns on backup stands between it
@@ -170,14 +209,16 @@ pub struct Offer {
 
 /// Reads one `setup` object. A state or a reason this app doesn't know is
 /// kept as unknown beside the rest, a row of `computers` it can't read is
-/// logged and left out, and so are prices it can't read; anything else
-/// malformed fails the whole object.
+/// logged and left out, and so are prices and waiting backups it can't
+/// read; anything else malformed fails the whole object.
 pub fn setup(value: Value) -> Result<Setup, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Raw {
         state: String,
         checking: Option<bool>,
+        // Absent for an account that has backups, and from an older engram.
+        invitation: Option<Value>,
         reason: Option<String>,
         request_key: Option<String>,
         quota_bytes: Option<u64>,
@@ -190,6 +231,7 @@ pub fn setup(value: Value) -> Result<Setup, String> {
         alone: Option<bool>,
         only_here: Option<bool>,
         waiting_for: Option<RawWaitingFor>,
+        waiting_backups: Option<Value>,
         offer: Option<Value>,
     }
     #[derive(Deserialize)]
@@ -206,6 +248,11 @@ pub fn setup(value: Value) -> Result<Setup, String> {
     Ok(Setup {
         state: state(&raw.state),
         checking: raw.checking == Some(true),
+        invitation: match raw.invitation.as_ref().and_then(Value::as_str) {
+            Some("invited") => Invitation::Invited,
+            Some("not_invited") => Invitation::NotInvited,
+            _ => Invitation::Unknown,
+        },
         reason: raw.reason.as_deref().map(reason),
         request_key: raw.request_key,
         quota_bytes: raw.quota_bytes,
@@ -226,6 +273,7 @@ pub fn setup(value: Value) -> Result<Setup, String> {
         waiting_for: raw
             .waiting_for
             .map(|waiting| waiting.name.unwrap_or_default()),
+        waiting_backups: raw.waiting_backups.and_then(waiting_backups),
         offer: raw.offer.and_then(offer),
     })
 }
@@ -263,6 +311,7 @@ fn reason(word: &str) -> Reason {
         "computers_disagree" => Reason::ComputersDisagree,
         "update_required" => Reason::UpdateRequired,
         "account_not_active" => Reason::AccountNotActive,
+        "not_invited" => Reason::NotInvited,
         "vault_unavailable" => Reason::VaultUnavailable,
         "cloud_unavailable" => Reason::CloudUnavailable,
         "cloud_proxy_unreachable" => Reason::CloudProxyUnreachable,
@@ -311,6 +360,15 @@ fn paired_computer(row: Value) -> Option<PairedComputer> {
             None
         }
     }
+}
+
+/// The backups that wait, or nothing when that can't be read.
+fn waiting_backups(value: Value) -> Option<WaitingBackups> {
+    let read = serde_json::from_value(value.clone()).ok();
+    if read.is_none() {
+        log_line!("backup: left out waiting backups this app cannot read: {value}");
+    }
+    read
 }
 
 /// The prices, or nothing when they can't be read: the setup goes on without

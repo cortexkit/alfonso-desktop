@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::panes::ask_dialog::composer::MentionField;
+use crate::panes::ask_dialog::unsent::SavedQuestion;
 use crate::panes::room::quote_box::{Quoted, with_quotes};
 use crate::saved_copies::write_private;
 use crate::wire::outbox::{SavedFile, SavedMessage};
@@ -89,16 +91,23 @@ pub fn keep_notes(held: &mut HashMap<String, Notes>, key: &str, notes: Notes) {
     }
 }
 
-/// An unsent message or an ask field's text, without any staged files.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// An unsent message or an ask field's text. The files added to a message
+/// stand beside it ([`Drafts::files`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     /// What's written after the last quote, or all of it with no quote.
     pub text: String,
     /// Each quoted passage keeps the text written just before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<Quoted>,
 }
 
 impl Draft {
+    /// Whether nothing is written and nothing quoted, not even a space.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.quotes.is_empty()
+    }
+
     /// The message the draft sends: each quote with the words written
     /// before it, then the words after the last one.
     pub fn message(&self) -> String {
@@ -138,8 +147,6 @@ impl Draft {
 /// question, their answer, then the form's own fields. None for a field
 /// that holds something else, such as the form's picks.
 fn field_rank(field: &str) -> Option<u8> {
-    use crate::panes::ask_dialog::composer::MentionField;
-
     match MentionField::from_draft_key(field) {
         Some(MentionField::Question) => Some(0),
         Some(MentionField::OwnWords) => Some(1),
@@ -217,6 +224,11 @@ impl Shared {
         self.revision
     }
 
+    /// The revision of the words alone, unchanged by adding or removing files.
+    pub fn words_revision(&self) -> u64 {
+        self.words_at
+    }
+
     /// Takes `draft` as what is written now. Returns whether that changed
     /// anything; only a change moves the revision.
     pub fn set(&mut self, draft: Draft) -> bool {
@@ -288,12 +300,22 @@ impl std::ops::Deref for Shared {
 pub enum Saved {
     /// A message box's or an ask field's text, with no quote.
     Text(String),
-    /// A message box's text after its last quote, and its quotes.
+    /// A message box's text after its last quote, its quotes, and the files
+    /// added to it.
     Quoting {
         /// What is written after the last quote.
         text: String,
         /// The quoted passages, each with what is written before it.
         quotes: Vec<Quoted>,
+        /// In the entry of an ask's question box: the question sent from that
+        /// box that wasn't taken yet. Its words are in `text` and `quotes` as
+        /// well, since a version from before this member reads those alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<Box<SavedQuestion>>,
+        /// The files that aren't sent yet. A version of the app from before
+        /// they were kept reads the entry without them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SavedFile>,
     },
     /// The posts a room's message box sent that the module hasn't taken
     /// yet, in the order sent, under [`posts_key`]. It comes before
@@ -327,6 +349,8 @@ impl Saved {
             Some(Self::Quoting {
                 text: text.to_string(),
                 quotes: quotes.to_vec(),
+                asked: None,
+                files: Vec::new(),
             })
         }
     }
@@ -339,7 +363,7 @@ impl Saved {
                 text,
                 ..Draft::default()
             }),
-            Self::Quoting { text, quotes } => Some(Draft { text, quotes }),
+            Self::Quoting { text, quotes, .. } => Some(Draft { text, quotes }),
             Self::Notes(_) | Self::Posts { .. } | Self::Sent { .. } => None,
         }
     }
@@ -351,12 +375,18 @@ impl Saved {
 pub struct Drafts {
     /// Message boxes' and ask fields' drafts, by their key.
     pub messages: HashMap<String, Draft>,
+    /// The files added to a message that isn't sent, by the message's key,
+    /// also while it has no words.
+    pub files: HashMap<String, Vec<SavedFile>>,
     /// Each document's draft notes, by [`notes_key`].
     pub notes: HashMap<String, Notes>,
     /// Each room's posts that the module hasn't taken yet, by room id.
     pub posts: HashMap<String, Vec<SavedPost>>,
     /// Each Alfonso's messages that Occipital hasn't taken yet, by its id.
     pub sent: HashMap<String, Vec<SavedMessage>>,
+    /// The question about each ask that Agent Coordination hasn't taken yet,
+    /// by ask id. `messages` holds its words, too.
+    pub questions: HashMap<String, SavedQuestion>,
 }
 
 impl Drafts {
@@ -398,8 +428,6 @@ impl Drafts {
     /// [`Self::ask_writing`] gives it: all but their question to the Fonso,
     /// which has a box of its own.
     pub fn ask_answers(&self, ask: &str) -> Option<String> {
-        use crate::panes::ask_dialog::composer::MentionField;
-
         let question = MentionField::Question.draft_key();
         self.ask_fields(ask, |field| field != question)
     }
@@ -412,11 +440,15 @@ impl Drafts {
 
     /// The asks that hold something the person wrote, once for each field.
     pub fn asks_with_writing(&self) -> impl Iterator<Item = &str> {
-        self.messages.iter().filter_map(|(key, draft)| {
+        let written = self.messages.iter().filter_map(|(key, draft)| {
             let (ask, field) = key.split_once('/')?;
             field_rank(field)?;
             (!is_empty(&draft.text, &draft.quotes)).then_some(ask)
-        })
+        });
+        written.chain(self.files.keys().filter_map(|key| {
+            let (ask, field) = key.split_once('/')?;
+            (field_rank(field).is_some() && !self.messages.contains_key(key)).then_some(ask)
+        }))
     }
 
     fn ask_fields(&self, ask: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
@@ -441,10 +473,26 @@ impl Drafts {
         Some(blocks.join("\n\n"))
     }
 
-    /// The files of every message on its way.
-    fn sent_files_mut(&mut self) -> impl Iterator<Item = &mut SavedFile> {
+    /// The files of every message and question, on its way or not sent yet.
+    fn files_mut(&mut self) -> impl Iterator<Item = &mut SavedFile> {
         let sent = self.sent.values_mut().flatten();
+        let asked = self.questions.values_mut();
         sent.flat_map(|message| message.files_mut())
+            .chain(asked.flat_map(SavedQuestion::files_mut))
+            .chain(self.files.values_mut().flatten())
+    }
+
+    /// Keeps the files added to the unsent message under `key`, or forgets
+    /// that it had any. Reports whether to save.
+    pub fn set_files(&mut self, key: &str, files: Vec<SavedFile>) -> bool {
+        if files.is_empty() {
+            self.files.remove(key).is_some()
+        } else if self.files.get(key) == Some(&files) {
+            false
+        } else {
+            self.files.insert(key.to_string(), files);
+            true
+        }
     }
 
     /// Reads a whole file's text. A message's files are missing from it
@@ -477,9 +525,22 @@ impl Drafts {
                         drafts.sent.insert(agent.to_string(), sent);
                     }
                 }
-                other => drafts
-                    .messages
-                    .extend(other.draft().map(|draft| (key, draft))),
+                mut other => {
+                    if let Saved::Quoting { asked, files, .. } = &mut other {
+                        if let Some(asked) = asked.take()
+                            && let Some((ask, field)) = key.split_once('/')
+                            && field == MentionField::Question.draft_key()
+                        {
+                            drafts.questions.insert(ask.to_string(), *asked);
+                        }
+                        if !files.is_empty() {
+                            drafts.files.insert(key.clone(), std::mem::take(files));
+                        }
+                    }
+                    let draft = other.draft();
+                    let draft = draft.filter(|draft| !is_empty(&draft.text, &draft.quotes));
+                    drafts.messages.extend(draft.map(|draft| (key, draft)));
+                }
             }
         }
         Ok(drafts)
@@ -511,6 +572,19 @@ impl Drafts {
         }
     }
 
+    /// Keeps the question about ask `ask` that wasn't taken yet, or forgets
+    /// it. Reports whether to save.
+    pub fn set_question(&mut self, ask: &str, question: Option<SavedQuestion>) -> bool {
+        match question {
+            None => self.questions.remove(ask).is_some(),
+            Some(question) if self.questions.get(ask) == Some(&question) => false,
+            Some(question) => {
+                self.questions.insert(ask.to_string(), question);
+                true
+            }
+        }
+    }
+
     /// Keep the draft, or forget it when empty. Reports whether to save.
     pub fn set(&mut self, key: &str, draft: Draft) -> bool {
         let empty = is_empty(&draft.text, &draft.quotes);
@@ -531,17 +605,35 @@ impl Drafts {
         self.set(key, draft)
     }
 
-    /// Writes every draft, every document's notes, and every room's posts
-    /// and Alfonso's messages on their way to `file`, whole or not at all.
+    /// What the file keeps of the unsent message or field under `key`.
+    fn saved(&self, key: &str) -> Option<Saved> {
+        let (text, quotes) =
+            (self.messages.get(key)).map_or(("", &[][..]), |draft| (&*draft.text, &*draft.quotes));
+        match self.files.get(key).filter(|files| !files.is_empty()) {
+            None => Saved::message(text, quotes),
+            Some(files) => Some(Saved::Quoting {
+                text: text.to_string(),
+                quotes: quotes.to_vec(),
+                asked: None,
+                files: files.clone(),
+            }),
+        }
+    }
+
+    /// Writes every draft, every document's notes, and every room's posts,
+    /// Alfonso's messages and ask's question on their way to `file`, whole or
+    /// not at all.
     pub fn write(&self, file: &Path) -> Result<(), String> {
         write(
             file,
-            self.messages.iter().filter_map(|(key, draft)| {
-                Some((key.as_str(), Saved::message(&draft.text, &draft.quotes)?))
-            }),
+            self.messages
+                .keys()
+                .chain(self.files.keys())
+                .filter_map(|key| Some((key.as_str(), self.saved(key)?))),
             &self.notes,
             &self.posts,
             &self.sent,
+            &self.questions,
         )
     }
 }
@@ -571,7 +663,12 @@ pub fn write<'a>(
     notes: &HashMap<String, Notes>,
     posts: &HashMap<String, Vec<SavedPost>>,
     sent: &HashMap<String, Vec<SavedMessage>>,
+    questions: &HashMap<String, SavedQuestion>,
 ) -> Result<(), String> {
+    let question_keys: Vec<_> = questions
+        .iter()
+        .map(|(ask, held)| (ask_key(ask, MentionField::Question.draft_key()), held))
+        .collect();
     let post_keys: Vec<_> = posts
         .iter()
         .map(|(room, held)| (posts_key(room), held))
@@ -597,6 +694,24 @@ pub fn write<'a>(
             key.as_str(),
             Saved::Sent {
                 sent: (*held).clone(),
+            },
+        );
+    }
+    for (key, held) in &question_keys {
+        let Draft { text, quotes } = held.words();
+        // The pending question owns its photos. Files in the box belong to
+        // the next draft and must never join a retry of the previous one.
+        let files = match kept.remove(key.as_str()) {
+            Some(Saved::Quoting { files, .. }) => files,
+            _ => Vec::new(),
+        };
+        kept.insert(
+            key.as_str(),
+            Saved::Quoting {
+                text,
+                quotes,
+                asked: Some(Box::new((*held).clone())),
+                files,
             },
         );
     }

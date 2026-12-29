@@ -12,7 +12,7 @@ use alfonso_core::analytics::runs::groups::{self, GroupLine};
 use alfonso_core::analytics::runs::live::{self, Group, Window};
 use alfonso_core::analytics::runs::{list as table, words};
 use alfonso_core::analytics::{self as rules, Frame, Shortcut, coverage, spend};
-use alfonso_core::wire::runs::v2::{Execution, ExecutionKey, Filter, Listing, Totals};
+use alfonso_core::wire::runs::v2::{Execution, ExecutionKey, Filter, Listing, RunnerKind, Totals};
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, Side, Span, TextStyle, Tx, col, el,
     rich, row, text,
@@ -30,13 +30,15 @@ use crate::ui::scale::{
 };
 use crate::views::Component;
 
-/// A row's least height: a large control's height with room above and
-/// below. A row with more to say grows.
+/// A row's height: a large control's height with room above and below,
+/// which holds two lines in every column. Only a cost in several currencies
+/// that is also incomplete has a third line, and its row grows for it.
 const ROW_MIN: f32 = CONTROL_LARGE + 2. * S10;
 
 /// Below this width the table folds the runner under the model, and drops
-/// the pictures and the cache bars.
-const COMPACT_BELOW: f32 = 888.;
+/// the pictures and the cache bars. At it, every column still holds its
+/// usual words.
+const COMPACT_BELOW: f32 = 940.;
 
 /// The width of the popover that explains the figures.
 const ABOUT_WIDTH: f32 = 326.;
@@ -48,69 +50,105 @@ const CACHE_BAR: f32 = 32.;
 /// creatures are drawn at.
 const PICTURE: f32 = 24.;
 
-/// A column's width: fixed, or at least so much and a share of the room
-/// left.
+/// A column's width: so many points, which never give way, or a share of the
+/// room those columns leave.
 #[derive(Clone, Copy)]
 enum Width {
     Fixed(f32),
-    Grow(f32, f32),
+    Share(f32),
+}
+
+/// How wide `words` stand in `style`, rounded up to whole points.
+fn width_of(words: &str, style: TextStyle) -> f32 {
+    rune::text::measure(words, &[], style, None).0.ceil()
+}
+
+fn widest(lines: impl IntoIterator<Item = f32>) -> f32 {
+    lines.into_iter().fold(0., f32::max)
 }
 
 /// The table's columns at a width: where it is narrow, the model and the
 /// runner share one column, and nothing is pictured.
+///
+/// The columns of the start, the runner, the cost and the deduced cost are
+/// as wide as the longest words they usually hold, in the type of this
+/// computer, so none of them wraps or is cut. The room comes from the
+/// Alfonso, work and model columns, whose names can be cut short.
 #[derive(Clone, Copy)]
 struct Layout {
     compact: bool,
+    start: f32,
+    runner: f32,
+    cost: f32,
+    deduced: f32,
 }
 
 impl Layout {
     fn of(width: f32) -> Self {
         Layout {
             compact: width < COMPACT_BELOW,
+            start: widest(
+                words::widest_starts()
+                    .map(|words| width_of(&words, META))
+                    .chain([width_of(table::STARTED, CAPTION)]),
+            ),
+            runner: widest(
+                [
+                    words::runner_name(RunnerKind::Thalamus),
+                    words::UNKNOWN_RUNNER,
+                ]
+                .map(|name| width_of(name, META)),
+            ),
+            cost: widest(
+                [Cost::NoCallsInRange, Cost::PartlyCovered]
+                    .iter()
+                    .flat_map(Cost::lines)
+                    .map(|line| width_of(&line.words, BODY)),
+            ),
+            deduced: widest([
+                width_of(table::DEDUCED, CAPTION),
+                width_of(&cost::pending(28), META),
+            ]),
         }
     }
 
     /// The columns before the cache share, in order.
-    fn leading(self) -> &'static [Width] {
+    fn leading(self) -> Vec<Width> {
         if self.compact {
-            &[
-                Width::Fixed(69.),
-                Width::Grow(96., 1.),
-                Width::Fixed(90.),
-                Width::Grow(118., 1.),
+            vec![
+                Width::Fixed(self.start),
+                Width::Share(0.95),
+                Width::Share(0.85),
+                Width::Share(1.15),
             ]
         } else {
-            &[
-                Width::Fixed(85.),
-                Width::Grow(149., 1.3),
-                Width::Grow(96., 0.85),
-                Width::Grow(125., 1.),
-                Width::Fixed(98.),
+            vec![
+                Width::Fixed(self.start),
+                Width::Share(1.3),
+                Width::Share(0.85),
+                Width::Share(1.),
+                Width::Fixed(self.runner),
             ]
         }
     }
 
     /// The cache share, cost and deduced cost columns.
     fn figures(self) -> [Width; 3] {
-        if self.compact {
-            [Width::Fixed(55.), Width::Fixed(69.), Width::Fixed(84.)]
-        } else {
-            [Width::Fixed(78.), Width::Fixed(72.), Width::Fixed(95.)]
-        }
+        let cache = if self.compact { 55. } else { 78. };
+        [cache, self.cost, self.deduced].map(Width::Fixed)
     }
 
     /// The room the columns before the cache share take together, for a
-    /// line that spans them.
+    /// line that spans them: all that the figures leave.
     fn span(self) -> Width {
-        let (fixed, grow) =
-            self.leading()
-                .iter()
-                .fold((0., 0.), |(fixed, grow), width| match width {
-                    Width::Fixed(w) => (fixed + w, grow),
-                    Width::Grow(w, share) => (fixed + w, grow + share),
-                });
-        let gaps = (self.leading().len() - 1) as f32 * self.gap();
-        Width::Grow(fixed + gaps, grow)
+        Width::Share(1.)
+    }
+
+    /// The room between the two lines of a cell. Where a small picture stands
+    /// before an Alfonso's name, it keeps clear of the line under it, and the
+    /// other cells keep the same room, so that the lines of a row line up.
+    fn between(self) -> f32 {
+        if self.compact { S8 } else { 0. }
     }
 
     fn gap(self) -> f32 {
@@ -132,12 +170,11 @@ impl Layout {
     }
 }
 
-/// A cell `width` wide, which narrows rather than push what follows out of
-/// sight.
+/// A cell in a column of `width`.
 fn cell(width: Width, child: El) -> El {
     let cell = match width {
-        Width::Fixed(w) => el().w(w).shrink(),
-        Width::Grow(w, share) => el().w(w).grow(share).shrink(),
+        Width::Fixed(w) => el().w(w).shrink_by(0.),
+        Width::Share(share) => el().grow(share).shrink(),
     };
     cell.min_w(0.).child(child)
 }
@@ -156,8 +193,8 @@ fn two_lines(first: String, second: Option<String>, style: TextStyle, p: &Palett
         .children(second.map(|second| words_in(second, META, p.ink_3).truncate().min_w(0.)))
 }
 
-/// Lines set at the cell's end, as figures are. A figure or the words in
-/// its place wrap onto another line rather than lose their end.
+/// Lines set at the cell's end, as figures are. The column holds the usual
+/// ones whole; a larger figure than those wraps rather than lose its end.
 fn figure_lines(lines: impl IntoIterator<Item = (String, TextStyle, Color)>) -> El {
     col()
         .w_full()
@@ -385,6 +422,12 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
         .children(update_failed)
         .children(note)
         .child(table_card(s, window, pane, listing, totals, lay))
+        .children(
+            listing
+                .coverage()
+                .and_then(coverage::credit_line)
+                .map(|line| super::overview::computers(line, p)),
+        )
 }
 
 /// The button below a blocked Explore entry or an empty filtered list.
@@ -652,7 +695,7 @@ fn execution_row(
         .line()
         .key(format!("{}-row", run_key(pane, &execution.key)))
         .min_h(ROW_MIN)
-        .py(S4)
+        .py(S2)
         .role("row")
         .label(shown.spoken.clone())
         .focus_selected(selected)
@@ -668,18 +711,26 @@ fn execution_row(
         line = line.fill(p.picked_wash);
     }
     let leading = lay.leading();
-    // The date under the time says whether the start is only the first
-    // call's, so it wraps rather than lose that.
     let started = col()
         .w_full()
         .min_w(0.)
+        .gap(lay.between())
         .child(words_in(shown.start.time, BODY, p.ink).truncate().min_w(0.))
         .children(
             shown
                 .start
                 .date
-                .map(|date| words_in(date, META, p.ink_3).wrap().min_w(0.)),
+                .map(|date| words_in(date, META, p.ink_3).truncate().min_w(0.)),
         );
+    // The computer that ran it stands after the status, so that a list of
+    // several computers has rows as high as one of a single computer.
+    let computer = owner.map(|name| {
+        words_in(name, META, p.ink_2)
+            .truncate()
+            .min_w(0.)
+            .shrink()
+            .help(name)
+    });
     let status = row()
         .min_w(0.)
         .center_y()
@@ -689,8 +740,15 @@ fn execution_row(
             words_in(shown.status, META, p.in_words(tone(shown.tone, p)))
                 .truncate()
                 .min_w(0.),
-        );
-    let name = words_in(shown.alfonso, TITLE, p.ink)
+        )
+        .children(
+            computer
+                .is_some()
+                .then(|| words_in("\u{b7}", META, p.ink_3)),
+        )
+        .children(computer);
+    // On a line as high as the first line of the other columns.
+    let name = words_in(shown.alfonso, TITLE.lh(BODY.line_px()), p.ink)
         .truncate()
         .min_w(0.)
         .shrink();
@@ -710,16 +768,12 @@ fn execution_row(
             None => el().size(PICTURE, PICTURE),
         })
     };
-    // A picture in the first line is taller than its words, and would touch
-    // the line under it.
-    let beneath_picture = lay.compact && picture.is_some();
     let alfonso = |first: El| {
         col()
             .w_full()
             .min_w(0.)
-            .gap(if beneath_picture { S6 } else { 0. })
+            .gap(lay.between())
             .child(first)
-            .children(owner.map(|name| words_in(name, META, p.ink_2).min_w(0.).wrap()))
             .child(status)
     };
     let who = if lay.compact {
@@ -742,20 +796,24 @@ fn execution_row(
             .children(picture)
             .child(alfonso(name).shrink())
     };
-    let work = two_lines(shown.work.0, shown.work.1, BODY, p);
+    let two_lines = |first, second| two_lines(first, second, BODY, p).gap(lay.between());
+    let work = two_lines(shown.work.0, shown.work.1);
     let mut cells = vec![started, who, work];
+    // A model stands by its name, and its tip says its exact id.
+    let model = |cell: El| match shown.models.tip() {
+        Some(ids) => cell.help(ids),
+        None => cell,
+    };
     if lay.compact {
-        cells.push(two_lines(
+        cells.push(model(two_lines(
             shown.models.inline(),
             Some(shown.runners.compact()),
-            BODY,
-            p,
-        ));
+        )));
     } else {
-        let (model, more) = shown.models.cell();
-        cells.push(two_lines(model, more, BODY, p));
+        let (name, more) = shown.models.cell();
+        cells.push(model(two_lines(name, more)));
         let (runner, beneath) = shown.runners.cell();
-        cells.push(two_lines(runner, beneath, BODY, p));
+        cells.push(two_lines(runner, beneath));
     }
     let [cache_w, cost_w, deduced_w] = lay.figures();
     line.children(
@@ -768,8 +826,11 @@ fn execution_row(
         cache_w,
         cache_cell(shown.cache, &shown.cache_words, lay, p),
     ))
-    .child(cell(cost_w, cost_cell(&shown.cost, p)))
-    .child(cell(deduced_w, deduced_cell(&shown.deduced, BODY, p)))
+    .child(cell(cost_w, cost_cell(&shown.cost, p).gap(lay.between())))
+    .child(cell(
+        deduced_w,
+        deduced_cell(&shown.deduced, BODY, p).gap(lay.between()),
+    ))
 }
 
 /// The cache share at the cell's end, with a bar beside it where the table
@@ -843,7 +904,7 @@ impl RowWords {
             Some(status.to_owned()),
             Some(work.0.clone()),
             work.1.clone(),
-            Some(models.0.join(", ")).filter(|models| !models.is_empty()),
+            Some(models.names.join(", ")).filter(|models| !models.is_empty()),
             Some(runners.all().join(", ")),
             Some(format!("{} {cache_words}", table::CACHE)),
             Some(format!("{} {}", table::COST, cost.spoken())),
@@ -984,7 +1045,7 @@ fn group_line(s: &App, line: &GroupLine, lay: Layout, indented: bool) -> El {
     let [cache_w, cost_w, deduced_w] = lay.figures();
     lay.line()
         .min_h(ROW_MIN)
-        .py(S8)
+        .py(S2)
         .role("row")
         .label(spoken)
         .border_sides([0., 0., 1., 0.], p.rule)
@@ -1264,5 +1325,5 @@ pub(crate) fn about_open(s: &App, which: impl crate::state::Which) -> bool {
         .is_some_and(|about| about.window == window)
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics: mod tests; }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::super::{Generation, OwnerKey, RowKey, Sessions};
 use crate::wire::head_model::Selection;
-use crate::wire::quick_sessions::{self as wire, ModelFailure, Request};
+use crate::wire::quick_sessions::{self as wire, ModelFailure, RefusalCode, Request};
 use subc_client_rs::CallError;
 
 /// The attribution of a change to its row, the link it went over and the
@@ -44,6 +44,10 @@ pub enum ModelState {
     Changed,
     /// The service refused, with its sentence for the person if it gave one.
     Refused(Option<String>),
+    /// The computer itself doesn't know yet whether the change arrived. It
+    /// goes on asking for a while, so a later read of the row can still end
+    /// this as [`Self::Changed`]. Until then its sentence stands.
+    Unconfirmed(Option<String>),
     /// The request never left.
     NotSent,
     /// The row, read once more, has another model than the one asked for.
@@ -64,8 +68,8 @@ struct Change {
     number: u64,
     to: Selection,
     state: ModelState,
-    /// After an unclear answer, when it came. Only what the service says to
-    /// a request made after that tells how the change ended.
+    /// After an unclear or unconfirmed answer, when it came. Only what the
+    /// service says to a request made after that tells how the change ended.
     unclear: u64,
 }
 
@@ -111,6 +115,15 @@ impl Sessions {
         row: &RowKey,
         to: &Selection,
     ) -> Result<(ModelTicket, Request), ModelBlock> {
+        self.press_model_at(row, to, &crate::wire::model_change::Moment::Unspecified)
+    }
+
+    pub fn press_model_at(
+        &mut self,
+        row: &RowKey,
+        to: &Selection,
+        moment: &crate::wire::model_change::Moment,
+    ) -> Result<(ModelTicket, Request), ModelBlock> {
         let generation = self
             .usable_generation(&row.owner)
             .ok_or(ModelBlock::LinkUnavailable)?;
@@ -137,7 +150,7 @@ impl Sessions {
                 generation,
                 number,
             },
-            wire::set_model(&row.id, to),
+            wire::set_model_at(&row.id, to, moment),
         ))
     }
 
@@ -163,6 +176,13 @@ impl Sessions {
                     self.read_once_more(row)
                 }
             }
+            Err(ModelFailure::Refused {
+                code: RefusalCode::ChangeUnconfirmed,
+                said,
+            }) => {
+                self.note_unclear(row);
+                ModelState::Unconfirmed(said)
+            }
             Err(ModelFailure::Refused { said, .. }) => ModelState::Refused(said),
             Err(ModelFailure::NotSent) => ModelState::NotSent,
             Err(ModelFailure::Unclear) => self.read_once_more(row),
@@ -173,11 +193,15 @@ impl Sessions {
         true
     }
 
-    fn read_once_more(&mut self, row: &RowKey) -> ModelState {
+    fn note_unclear(&mut self, row: &RowKey) {
         let now = self.issue();
         if let Some(change) = self.writes.models.0.get_mut(row) {
             change.unclear = now;
         }
+    }
+
+    fn read_once_more(&mut self, row: &RowKey) -> ModelState {
+        self.note_unclear(row);
         if self.refresh_rows(&row.owner) {
             ModelState::Reading
         } else {
@@ -187,13 +211,21 @@ impl Sessions {
 
     /// After a page of `owner`'s list: ends each change whose row was to be
     /// read once more, by what the row says now, or once no more pages come.
+    /// A change the computer couldn't confirm ends only by the model arriving:
+    /// a row that still has the old one tells nothing yet.
     pub(in super::super) fn settle_models(&mut self, owner: &OwnerKey) {
         let reading: Vec<RowKey> = self
             .writes
             .models
             .0
             .iter()
-            .filter(|(row, change)| &row.owner == owner && change.state == ModelState::Reading)
+            .filter(|(row, change)| {
+                &row.owner == owner
+                    && matches!(
+                        change.state,
+                        ModelState::Reading | ModelState::Unconfirmed(_)
+                    )
+            })
             .map(|(row, _)| row.clone())
             .collect();
         for row in reading {
@@ -206,10 +238,12 @@ impl Sessions {
                     .is_some_and(|now| now.model.same_as(&change.to));
                 if has {
                     ModelState::Changed
-                } else {
+                } else if change.state == ModelState::Reading {
                     ModelState::StillOld
+                } else {
+                    continue;
                 }
-            } else if self.reads_rows(owner) {
+            } else if change.state != ModelState::Reading || self.reads_rows(owner) {
                 continue;
             } else {
                 ModelState::Unread

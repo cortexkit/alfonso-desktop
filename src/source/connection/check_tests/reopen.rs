@@ -584,12 +584,12 @@ fn a_refusal_a_lost_answer_and_no_connection_are_final() {
 }
 
 #[test]
-fn the_last_step_waits_five_seconds_for_a_connection_and_ten_for_the_answer() {
+fn the_last_step_waits_five_seconds_for_a_connection_and_five_minutes_for_confirmation() {
     assert_eq!(
         Limits::AFTER_THE_QUIT,
         Limits {
             connection: Duration::from_secs(5),
-            answer: Duration::from_secs(10),
+            answer: Duration::from_secs(300),
         }
     );
 }

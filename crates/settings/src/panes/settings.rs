@@ -11,6 +11,7 @@ use crate::wire::settings::{
     Status, displayed,
 };
 
+pub mod about;
 /// The color behind Alfonso in the app's icon, and the systems Settings
 /// offers it on.
 pub mod app_icon;
@@ -28,6 +29,7 @@ pub mod browser;
 pub mod dependencies;
 /// Which settings a page shows for the person's technical level.
 pub mod depth;
+pub mod documentation;
 /// Controls and words for changes that have not been approved.
 pub mod editing;
 /// A change made in a module's settings file outside this app, which waits
@@ -68,6 +70,7 @@ pub mod routing_page;
 /// What one setting's row says, and the groups of a module's page.
 pub mod rows;
 pub mod safety;
+pub mod saved_page;
 pub mod scenes;
 /// A schedule setting's picker: off, every day, every week or its own
 /// cron text.
@@ -79,7 +82,10 @@ pub mod search;
 /// Feature switches and vault key rows.
 pub mod setup;
 pub mod shared;
+/// The names of shared settings that are signed once more.
+pub mod signed_names;
 pub mod software;
+pub mod speech_choice;
 pub mod state;
 /// A number setting kept in a unit of time, size or percent: how its box
 /// shows the value and reads what is typed.
@@ -199,10 +205,91 @@ fn nav_entry(page: Page, label: String, heading: Option<&'static str>) -> NavPag
 }
 
 /// A module as the list down the left and its page name it.
-pub struct ModuleEntry<'a> {
-    pub row: &'a ModuleRow,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleEntry {
+    pub module_id: String,
     /// The name the person reads, by [`module_title`].
     pub title: String,
+    pub gated: bool,
+}
+
+impl ModuleEntry {
+    fn new(row: &ModuleRow, names: &ModuleNames) -> Self {
+        Self {
+            module_id: row.module_id.clone(),
+            title: module_title(row, names),
+            gated: row.gated,
+        }
+    }
+
+    pub fn command(&self) -> String {
+        command_for(&self.title)
+    }
+}
+
+/// What navigation and the open page remember when a module stops answering.
+/// No generations, plans or other evidence used to approve a write are kept here.
+#[derive(Default)]
+pub struct ModuleEntries(Vec<ModuleEntry>);
+
+/// Keep an earlier entry until a known daemon roster no longer has it.
+pub fn remember_modules(
+    state: &mut SettingsState,
+    names: &ModuleNames,
+    still_known: impl Fn(&str) -> bool,
+) -> bool {
+    let mut entries = displayed_modules(state, names);
+    entries.retain(|entry| {
+        module_row(state, &entry.module_id).is_some() || still_known(&entry.module_id)
+    });
+    if entries == state.module_entries.0 {
+        return false;
+    }
+    state.module_entries.0 = entries;
+    true
+}
+
+/// The entry an open page draws, not proof the module can accept a change.
+pub fn displayed_module(
+    state: &SettingsState,
+    names: &ModuleNames,
+    id: &str,
+) -> Option<ModuleEntry> {
+    module_row(state, id)
+        .map(|row| ModuleEntry::new(row, names))
+        .or_else(|| {
+            state
+                .module_entries
+                .0
+                .iter()
+                .find(|entry| entry.module_id == id)
+                .cloned()
+        })
+}
+
+fn displayed_modules(state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEntry> {
+    let remembered = &state.module_entries.0;
+    // Start in the previous order so two equal titles don't swap places
+    // just because one module drops out of the newest settings list.
+    let mut modules: Vec<_> = remembered
+        .iter()
+        .map(|entry| {
+            module_row(state, &entry.module_id)
+                .map_or_else(|| entry.clone(), |row| ModuleEntry::new(row, names))
+        })
+        .collect();
+    modules.extend(
+        listed(Some(state))
+            .iter()
+            .filter(|row| {
+                !remembered
+                    .iter()
+                    .any(|entry| entry.module_id == row.module_id)
+            })
+            .map(|row| ModuleEntry::new(row, names)),
+    );
+    modules.sort_by_cached_key(|module| module.title.to_lowercase());
+    modules
 }
 
 /// Whether a module belongs in the list down the left: it has settings, or
@@ -217,24 +304,17 @@ pub fn has_settings(state: &SettingsState, module: &str) -> bool {
 
 /// The modules Subconscious lists that have settings, in readable-name
 /// order, as the list down the left shows them.
-pub fn ordered_modules<'a>(state: &'a SettingsState, names: &ModuleNames) -> Vec<ModuleEntry<'a>> {
+pub fn ordered_modules(state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEntry> {
     ordered_modules_where(state, names, |id| has_settings(state, id))
 }
 
-fn ordered_modules_where<'a>(
-    state: &'a SettingsState,
+fn ordered_modules_where(
+    state: &SettingsState,
     names: &ModuleNames,
     has_page: impl Fn(&str) -> bool,
-) -> Vec<ModuleEntry<'a>> {
-    let mut modules: Vec<_> = listed(Some(state))
-        .iter()
-        .filter(|row| has_page(&row.module_id))
-        .map(|row| ModuleEntry {
-            row,
-            title: module_title(row, names),
-        })
-        .collect();
-    modules.sort_by_cached_key(|module| module.title.to_lowercase());
+) -> Vec<ModuleEntry> {
+    let mut modules = displayed_modules(state, names);
+    modules.retain(|module| has_page(&module.module_id));
     modules
 }
 
@@ -268,7 +348,7 @@ pub fn form_navigation_with(
     navigation_from(ordered_modules(state, names), appearance, own)
 }
 
-fn navigation_from(modules: Vec<ModuleEntry<'_>>, appearance: bool, own: Listed) -> Vec<NavPage> {
+fn navigation_from(modules: Vec<ModuleEntry>, appearance: bool, own: Listed) -> Vec<NavPage> {
     let mut pages = Vec::new();
     if appearance {
         pages.push(nav_entry(Page::Appearance, APPEARANCE_TITLE.into(), None));
@@ -295,14 +375,14 @@ fn navigation_from(modules: Vec<ModuleEntry<'_>>, appearance: bool, own: Listed)
     }
     pages.extend(modules.into_iter().enumerate().map(|(i, module)| {
         nav_entry(
-            Page::Module(module.row.module_id.clone()),
+            Page::Module(module.module_id),
             module.title,
             (i == 0).then_some(MODULES_HEADING),
         )
     }));
     // Last, after the modules, and listed whether or not its file is there.
     if appearance {
-        pages.push(nav_entry(Page::Licenses, licenses::TITLE.into(), None));
+        pages.push(nav_entry(Page::Licenses, about::TITLE.into(), None));
     }
     pages
 }
@@ -408,10 +488,22 @@ pub const UNFINISHED: &str = "Not finished yet";
 /// The list's button, which runs setup again for what it can take up.
 pub const FINISH_SETUP: &str = "Finish setup…";
 
-/// Whether another run of setup takes up any of `rows`. The person does the
-/// others elsewhere, as their own words say.
-pub fn setup_finishes(rows: &[crate::stack::Unfinished]) -> bool {
-    rows.iter().any(|row| row.in_setup)
+/// Several rows can describe one missing check. Tasks like creating a recovery
+/// key are finished elsewhere and don't require running the installer again.
+pub fn finish_entry(
+    rows: &[crate::stack::Unfinished],
+    can_set_up_check: bool,
+) -> Option<crate::setup::inputs::Entry> {
+    use crate::setup::inputs::Entry;
+    let mut pending = rows.iter().filter(|row| row.in_setup).peekable();
+    pending.peek()?;
+    Some(
+        if can_set_up_check && pending.all(|row| row.component == Entry::OperatorPrompt.name()) {
+            Entry::OperatorPrompt
+        } else {
+            Entry::RunAgain
+        },
+    )
 }
 
 /// Which setup each of [`SETUP_ROWS`] starts.
@@ -471,13 +563,13 @@ mod appearance_tests {
         assert_eq!(pages[3].page, Page::Setup);
         assert_eq!(pages[3].label, "Setup");
         assert_eq!(pages[4].page, Page::Licenses);
-        assert_eq!(pages[4].label, "Licenses");
+        assert_eq!(pages[4].label, "About");
         assert_eq!(pages.len(), 5, "the others are listed only when asked for");
         let own = |computer_permissions, updates| {
             listed(Listed {
                 computer_permissions,
                 updates,
-                approval: false,
+                ..Listed::default()
             })
         };
         fn listed(own: Listed) -> Vec<NavPage> {
@@ -553,7 +645,11 @@ mod appearance_tests {
 
 /// The command-list title for opening this module's Settings page.
 pub fn module_command(row: &ModuleRow, names: &ModuleNames) -> String {
-    format!("Settings: {}", module_title(row, names))
+    command_for(&module_title(row, names))
+}
+
+fn command_for(title: &str) -> String {
+    format!("Settings: {title}")
 }
 
 /// Settings' own pages with a row of their own in the command list, in the
@@ -578,7 +674,7 @@ pub fn command_aliases(page: &Page) -> Option<&'static str> {
         Page::Updates => Some("new version, upgrade"),
         Page::Safety => Some("open, balanced, careful, locked"),
         Page::Approval => Some("protect settings, lock, approve changes, settings approval"),
-        Page::Licenses => Some("open source"),
+        Page::Licenses => Some(about::SEARCH_WORDS),
         _ => None,
     }
 }
@@ -653,8 +749,30 @@ pub fn module_row<'a>(state: &'a SettingsState, module: &str) -> Option<&'a Modu
 }
 
 /// The warning about an unreadable file, if the watch or the page read names one.
-pub fn file_warning(row: &ModuleRow, show: &Show) -> Option<String> {
-    row.file_error.as_ref().or(show.file_error.as_ref()).map(|error| format!("Its settings file can\u{2019}t be read: {}. The settings last approved stay in effect until the file is fixed.", error.message))
+pub fn file_warning(row: &ModuleRow, show: Option<&Show>) -> Option<String> {
+    if let Some((file, pointer)) = row.unknown_user_setting() {
+        let key = pointer
+            .strip_prefix('/')
+            .filter(|key| !key.contains(['/', '~']))
+            .unwrap_or(pointer);
+        return Some(format!(
+            "This version doesn’t recognize the setting “{key}”.\nSettings file: {file}"
+        ));
+    }
+    let error = row
+        .file_error
+        .as_ref()
+        .or_else(|| show?.file_error.as_ref())?;
+    if show.is_none() {
+        return Some(format!(
+            "CortexKit couldn’t read the settings file: {}",
+            error.message
+        ));
+    }
+    Some(format!(
+        "Its settings file can\u{2019}t be read: {}. The settings last approved stay in effect until the file is fixed.",
+        error.message
+    ))
 }
 
 /// One section of settings, in the order its page draws them.
@@ -673,6 +791,50 @@ pub struct Section<'a> {
     pub group: Option<&'a Field>,
     /// The fields listed under this heading.
     pub fields: Vec<&'a Field>,
+}
+
+impl Section<'_> {
+    /// The row that stands for the whole section where `only` is all that a page
+    /// shows of it, so that no heading has to say the same above it: the group's
+    /// own switch, under the group's name, or a setting whose name says the
+    /// section's already. None when the heading tells something that the row
+    /// doesn't.
+    pub fn lone_row(&self, only: &Field) -> Option<Field> {
+        let label = label_of(only);
+        let mut row = only.clone();
+        if self.group.is_some() && only.pointer == format!("{}/enabled", self.key) {
+            let own = (only.description.as_deref()).filter(|words| !repeats(words, &label));
+            row.description = own
+                .or(self.help)
+                .filter(|words| !repeats(words, &self.title))
+                .map(str::to_owned);
+            row.title = Some(self.title.clone());
+            return Some(row);
+        }
+        says_all(&label, &self.title).then_some(row)
+    }
+}
+
+/// Whether `words` say no more than `title` ("Context management." under
+/// "Context management").
+pub fn repeats(words: &str, title: &str) -> bool {
+    let words = words.trim().trim_end_matches('.');
+    let words = words.strip_prefix("The ").unwrap_or(words);
+    words.eq_ignore_ascii_case(title.trim())
+}
+
+/// Whether every word of `title` stands in `label`, in the singular or the
+/// plural: "Voice message model" says all of "Voice messages".
+fn says_all(label: &str, title: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(|word| word.to_lowercase().trim_end_matches('s').to_owned())
+            .collect()
+    };
+    let label = words(label);
+    let title = words(title);
+    !title.is_empty() && title.iter().all(|word| label.contains(word))
 }
 
 /// What starts the key of a section its settings name with `x-ck-section`.

@@ -20,7 +20,7 @@ use subc_client_rs::CallError;
 
 use super::{ComputerId, WriteOwner, WriteTicket};
 use crate::wire::persona_authoring::private::{
-    Recorded, request_status_params, request_status_reply,
+    Confirmed, Recorded, request_status_params, request_status_reply,
 };
 
 /// The ticket of one read that checks what became of a computer's
@@ -136,27 +136,37 @@ impl WriteOwner {
         ticket: &CheckTicket,
         reply: Option<Result<&[u8], &CallError>>,
     ) -> Checked {
+        self.check_landed_with_receipt(ticket, reply).0
+    }
+
+    /// Also returns the confirmed receipt so a save can offer actions for
+    /// the exact persona version it made, even when its first answer was lost.
+    pub fn check_landed_with_receipt(
+        &mut self,
+        ticket: &CheckTicket,
+        reply: Option<Result<&[u8], &CallError>>,
+    ) -> (Checked, Option<Confirmed>) {
         let computer = ticket.computer();
         let Some(sent) = self
             .writes
             .get_mut(computer)
             .filter(|sent| sent.unresolved && sent.number == ticket.write.number)
         else {
-            return Checked::Stale;
+            return (Checked::Stale, None);
         };
         let Some(lookup) = sent
             .check
             .as_mut()
             .filter(|lookup| lookup.out && lookup.number == ticket.number)
         else {
-            return Checked::Stale;
+            return (Checked::Stale, None);
         };
         lookup.out = false;
         let newer = lookup.generation > sent.generation;
         let checked = match reply.map(|reply| request_status_reply(&sent.write, reply)) {
-            Some(Ok(Recorded::Made(_))) => Checked::Made,
-            Some(Ok(Recorded::Nothing)) if newer => Checked::NotMade,
-            Some(Ok(Recorded::Nothing) | Err(_)) | None => return Checked::Unknown,
+            Some(Ok(Recorded::Made(receipt))) => (Checked::Made, Some(receipt)),
+            Some(Ok(Recorded::Nothing)) if newer => (Checked::NotMade, None),
+            Some(Ok(Recorded::Nothing) | Err(_)) | None => return (Checked::Unknown, None),
         };
         self.writes.remove(computer);
         self.write_settled(computer);

@@ -40,7 +40,7 @@ fn words(rt: &Runtime<App>, end: &str) -> bool {
 }
 
 /// The end of the sentence that Install signs.
-const SIGNED: &str = " may use Linear \u{b7} on studio and laptop \u{b7} Until you revoke it";
+const SIGNED: &str = " may use Linear";
 
 /// The words of the sign that this computer checks it's the person.
 fn check(rt: &Runtime<App>) -> Option<ElementInfo> {

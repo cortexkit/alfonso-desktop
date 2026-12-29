@@ -125,6 +125,7 @@ fn escape_and_back_keep_the_draft_and_the_cross_closes_the_sheet() {
         assert_eq!(hints(&desk.rig), strip(&[("Esc", "Cancel")]), "{way}");
         assert!(takes(&desk.rig.rt, SAVE), "{way}");
         press(&mut desk.rig.rt, Key::Escape);
+        crate::dialog::discard::let_go(&mut desk.rig.rt);
         assert!(sheet(&desk.rig).is_none(), "{way}: Escape cancels there");
     }
     for way in ["outside", CLOSE_BUTTON] {
@@ -293,7 +294,7 @@ fn a_sheet_for_another_computer_never_opens_this_computers_editor() {
     }
     assert_eq!(
         desk.says(NOTE).as_deref(),
-        Some("To fork or create a persona, open Catalog in Alfonso on Studio.")
+        Some("To copy or create a persona, open Catalog in Alfonso on Studio.")
     );
     assert_eq!(desk.says(NOTE), Some(elsewhere_words(STUDIO)));
 

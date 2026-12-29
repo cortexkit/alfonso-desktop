@@ -1,4 +1,4 @@
-"""Check the five public core archives without installing or running them."""
+"""Check the public core archives without installing or running them."""
 
 import hashlib
 import io
@@ -12,6 +12,7 @@ import zipfile
 
 
 NOTICES = 'THIRD-PARTY-NOTICES.md'
+REQUIRED_TARGETS = {'darwin-arm64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64'}
 
 
 def regular_file(archive, name, limit, target):
@@ -50,7 +51,7 @@ def download(artifact, path):
 
 def main(executable, response):
     manifest = json.loads(subprocess.check_output([executable, response]))
-    if len(manifest) != 5:
+    if not REQUIRED_TARGETS <= manifest.keys() <= REQUIRED_TARGETS | {'darwin-x64'}:
         raise ValueError('incomplete target list')
     with tempfile.TemporaryDirectory() as tmp:
         for target, artifact in manifest.items():

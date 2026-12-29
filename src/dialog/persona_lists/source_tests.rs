@@ -203,7 +203,7 @@ fn an_edit_shows_served_names_and_offers_the_others() {
 fn a_new_persona_is_offered_what_it_may_list_with_and_without_a_base() {
     let mut rt = scene("persona-editor-update", SIZE);
     let served = case("catalog_persona_checked_served")["reply"].clone();
-    open(&mut rt, Start::New, Tab::Overview);
+    open(&mut rt, Start::New, Tab::Persona);
     let asked = serving(
         &mut rt,
         vec![Ok(served.clone()), Ok(served), Err(not_found())],
@@ -289,7 +289,7 @@ fn the_options_tab_shows_what_the_base_gives() {
         run.expect("a recorded read")["reply"].clone()
     };
     let mut rt = scene("persona-editor-update", SIZE);
-    open(&mut rt, Start::New, Tab::Options);
+    open(&mut rt, Start::New, Tab::Advanced);
     serving(
         &mut rt,
         vec![
@@ -304,6 +304,7 @@ fn the_options_tab_shows_what_the_base_gives() {
     for (base, given) in [(Some(alfonso_base()), true), (None, false)] {
         rt.update(move |s, _| {
             let editor = held_mut(s, window, token).expect("the editor is open");
+            editor.open_options();
             assert!(editor.draft.set_builds_on(base));
         });
         settle(&mut rt, 4);

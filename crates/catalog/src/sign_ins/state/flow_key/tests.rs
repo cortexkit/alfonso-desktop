@@ -183,7 +183,9 @@ impl Window {
                 }
                 Effect::WatchSession(watch) => self.watches.push(watch),
                 Effect::WatchInventory(watch) => self.inventory.push(watch),
-                Effect::OpenPage(_) | Effect::CopyText(_) => panic!("the form opens no page"),
+                Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+                    panic!("the form opens no page")
+                }
             }
         }
     }

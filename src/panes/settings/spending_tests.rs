@@ -914,16 +914,12 @@ fn budgets_punctuation_and_misgrouped_amounts_are_refused_not_guessed() {
 
 /// Budgets lists every section, the crossings the Spending Tracker filed
 /// under Limits reached with their words, and the link to Usage. The
-/// overall day crossed its limit with money left, so its row says it is at
-/// its limit, as the Spending Tracker said; the rules' two choices are in
-/// Budget rules.
+/// day still has room after an earlier refusal. Only the history shows it.
 #[test]
 fn budgets_lists_every_section_its_crossings_and_points_to_the_usage_page() {
     use alfonso_core::panes::spending as rules;
     let mut rt = ready(SpendingPicture::Set);
-    // The crossings in the test data came before the day's reset: at that
-    // time the day's total is still current, so its row can say it is at
-    // its limit.
+    // Keep the day current, so a reset cannot clear the mark in this test.
     rt.update(|s, _| s.model.now = 1_767_270_000_000);
     settle(&mut rt, 3);
     let pane = budgets_pane(&rt);
@@ -934,11 +930,11 @@ fn budgets_lists_every_section_its_crossings_and_points_to_the_usage_page() {
         rules::SUBSCRIPTIONS_SEE[0],
         rules::SUBSCRIPTIONS_SEE[1],
         rules::LIMITS_REACHED,
-        "All paid usage reached the daily limit of $10.00.",
-        rules::AT_ITS_LIMIT,
+        "A request would have exceeded the daily limit of $10.00 for all paid usage.",
     ] {
         assert!(shows(&rt, words), "missing {words}");
     }
+    assert!(!shows(&rt, rules::AT_ITS_LIMIT));
     enter(&mut rt, &budget_draw::rules_key(pane));
     let refuse = review_dialog::choice_key(limits::AT_LIMIT, "refuse");
     wait_for(&mut rt, |rt| rect_of(rt, &refuse).is_some());
@@ -976,7 +972,7 @@ fn budgets_opens_a_crossings_approval_card_only_while_it_is_open() {
     let mut rt = ready(SpendingPicture::Card);
     assert!(shows(
         &rt,
-        "All paid usage reached the daily limit of $10.00."
+        "A request would have exceeded the daily limit of $10.00 for all paid usage."
     ));
     assert!(
         open_card(&rt).is_none(),

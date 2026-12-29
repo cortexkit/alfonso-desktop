@@ -75,7 +75,7 @@ case "$os-$arch" in
         fi
         files+=("$source/$notices")
         ;;
-    darwin-arm64)
+    darwin-arm64|darwin-x64)
         if [[ -n "$setup_ck" ]]; then
             app="$source/Alfonso Setup.app"
             helper="$app/Contents/Helpers/ck"
@@ -107,6 +107,7 @@ case "$os-$arch" in
             echo "The bundle does not carry the license texts of its ck: $app/Contents/Resources/ck-$notices" >&2
             exit 1
         fi
+        python3 "$(dirname "$0")/check-macos-binary.py" "$archive" "$app" "${ALFONSO_RELEASE_VERSION:-}"
         ;;
     *)
         echo "Unsupported release target: $os-$arch" >&2

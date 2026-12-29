@@ -375,6 +375,7 @@ fn shown(opened: Option<&Opened>) -> String {
         Some(View::Write { stage, .. }) => format!("a write at {stage:?}"),
         Some(View::Confirm { problem, .. }) => format!("the confirmation, problem: {problem:?}"),
         Some(View::InUse(_)) => "what still uses the copy".into(),
+        Some(View::Saved(_)) => "a confirmed save".into(),
     }
 }
 
@@ -431,8 +432,7 @@ fn private_copy() -> Runtime<App> {
             origin: Origin::Catalog,
         };
         let window = s.windows.first_id();
-        let opened = opened_over(s, window, entry, Some(COMPUTER.into()), String::new())
-            .typed(Field::Name, "reviewer-copy");
+        let opened = opened_over(s, window, entry, Some(COMPUTER.into()), String::new());
         let token = opened.token();
         s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
         land_scene_reads(s, window, token);
@@ -440,9 +440,16 @@ fn private_copy() -> Runtime<App> {
     rt
 }
 
-/// A new persona filled in as Reviewer.
+/// A new persona whose display name is not already on the Catalog’s list.
 fn new_persona() -> Runtime<App> {
-    scene("persona-editor-created", SIZE)
+    let mut rt = scene("persona-editor-created", SIZE);
+    let (window, token) = (window(&rt), editor_token(&rt));
+    rt.update(move |s, _| {
+        let editor = held_mut(s, window, token).unwrap();
+        assert!(editor.draft.set_text(Field::Title, "Project reviewer"));
+        editor.show_draft();
+    });
+    rt
 }
 
 /// A new persona without a base does not need a list or an installed
@@ -461,8 +468,7 @@ fn a_new_persona_for_an_unavailable_peer_does_not_save_here() {
                 origin: Origin::Caller,
             };
             let opened = opened_over(s, window, entry, Some(COMPUTER.into()), String::new())
-                .typed(Field::Title, "Reviewer")
-                .typed(Field::Name, "persona-reviewer")
+                .typed(Field::Title, "Project reviewer")
                 .typed(Field::Summary, "Checks changes against project guidelines.");
             s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
         });
@@ -483,8 +489,8 @@ fn a_new_persona_for_an_unavailable_peer_does_not_save_here() {
             assert!(here_free(&rt));
             assert!(crate::gate::take_authorized().is_empty());
             assert_eq!(
-                editor_in(&rt, window).unwrap().draft().text(Field::Name),
-                Some("persona-reviewer")
+                editor_in(&rt, window).unwrap().draft().text(Field::Title),
+                Some("Project reviewer")
             );
         }
     }
@@ -519,11 +525,17 @@ fn receipt_closes_only_what_was_sent(open: fn() -> Runtime<App>, slug: &str, fie
         assert_eq!(body["slug"], slug);
         assert!(!body.to_string().contains(LATER), "{body}");
         assert!(
-            step(&rt).is_none() && here_free(&rt),
+            step(&rt).is_none_or(|step| matches!(step.view, View::Saved(_))) && here_free(&rt),
             "the receipt settled the write: {}",
             shown(step(&rt))
         );
         assert_eq!(editor_open(&rt), late.is_some(), "late change: {late:?}");
+        if late.is_none() {
+            assert!(matches!(
+                step(&rt).map(|step| &step.view),
+                Some(View::Saved(_))
+            ));
+        }
         if let Some(field) = late {
             assert_eq!(
                 editor_in(&rt, window).unwrap().draft().text(field),
@@ -544,17 +556,13 @@ fn receipt_closes_only_what_was_sent(open: fn() -> Runtime<App>, slug: &str, fie
 /// title themselves tell whether the receipt may close it.
 #[test]
 fn a_copy_receipt_closes_only_the_draft_that_was_sent() {
-    receipt_closes_only_what_was_sent(
-        catalog_copy,
-        "persona-reviewer",
-        &[Field::Title, Field::Name],
-    );
+    receipt_closes_only_what_was_sent(catalog_copy, "code-copy", &[Field::Title]);
 }
 
 /// The same for a copy of a kept private version.
 #[test]
 fn a_private_copy_receipt_closes_only_the_draft_that_was_sent() {
-    receipt_closes_only_what_was_sent(private_copy, "reviewer-copy", &[Field::Title, Field::Name]);
+    receipt_closes_only_what_was_sent(private_copy, "reviewer-copy", &[Field::Title]);
 }
 
 /// A new persona sends every part of it, all known to the editor.
@@ -562,8 +570,8 @@ fn a_private_copy_receipt_closes_only_the_draft_that_was_sent() {
 fn a_new_persona_receipt_closes_only_the_draft_that_was_sent() {
     receipt_closes_only_what_was_sent(
         new_persona,
-        "persona-reviewer",
-        &[Field::Title, Field::Name, Field::Summary],
+        "project-reviewer",
+        &[Field::Title, Field::Summary],
     );
 }
 
@@ -826,8 +834,8 @@ fn a_transport_replaced_with_no_drop_reported_retires_the_open_review() {
 }
 
 /// A save that went out before the connection was replaced keeps its
-/// receipt: the write is settled, its step and editor close, and nothing
-/// is sent again.
+/// receipt: the write is settled, the editor gives way to the saved page,
+/// and nothing is sent again.
 #[test]
 fn a_receipt_for_a_save_sent_before_a_reconnection_is_kept() {
     let mut rt = scene("persona-editor-changes", SIZE);
@@ -845,7 +853,7 @@ fn a_receipt_for_a_save_sent_before_a_reconnection_is_kept() {
     assert_eq!(writes(&sent), [Op::CorePersonaSave]);
     assert!(here_free(&rt), "the receipt settled the save");
     assert!(
-        step(&rt).is_none() && !editor_open(&rt),
+        matches!(step(&rt).map(|step| &step.view), Some(View::Saved(_))) && !editor_open(&rt),
         "{}",
         shown(step(&rt))
     );
@@ -881,7 +889,10 @@ fn a_save_from_one_editor_retires_another_editors_open_review() {
     press(&mut rt, &pressed);
     assert_eq!(writes(&sent), [Op::CorePersonaSave]);
     assert_eq!(crate::gate::take_authorized().len(), 1);
-    assert!(step(&rt).is_none(), "the first editor's save was made");
+    assert!(
+        matches!(step(&rt).map(|step| &step.view), Some(View::Saved(_))),
+        "the first editor's save was made"
+    );
     assert_eq!(reads(&sent), LIST_AND_READ, "the second editor read again");
 
     rt.set_window_key(Some(B));
@@ -1011,8 +1022,14 @@ fn another_editor_can_review_again_once_a_save_closed_while_pending_is_refused()
         shown(step_in(&rt, second))
     );
 
-    settle(&mut rt, 4);
+    for _ in 0..40 {
+        if here_free(&rt) && holds_reads(&rt, second) {
+            break;
+        }
+        settle(&mut rt, 1);
+    }
     assert!(here_free(&rt), "the refusal settled the save");
+    assert!(holds_reads(&rt, second), "the second editor read again");
     assert_eq!(writes(&sent), [Op::CorePersonaSave]);
     assert_eq!(
         reads(&sent),
@@ -1020,7 +1037,10 @@ fn another_editor_can_review_again_once_a_save_closed_while_pending_is_refused()
         "both editors read again"
     );
     assert!(instructions_in(&rt, second).ends_with(SECOND_SENTENCE));
+    // The second window takes the answers to its editor's reads in its own
+    // poll.
     rt.set_window_key(Some(B));
+    settle(&mut rt, 2);
     rt.update(move |s, tx| {
         s.close_dialog(second);
         main_pressed_as_drawn(s, second, token, tx);

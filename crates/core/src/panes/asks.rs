@@ -3,7 +3,9 @@
 //! The open and closed lists, their cards, and what their keys select.
 
 use crate::model::{Agent, Ask, AskKind, ClosedAsk, Model, Source, Thread, ago, left_phrase};
+use crate::panes::ask_dialog::file_news::FileNews;
 use crate::panes::empty::{Empty, Quiet};
+use crate::phrases::Sentences as _;
 use crate::phrases::capitalized;
 
 pub const CAPTION: &str = "Asks";
@@ -246,9 +248,13 @@ pub fn closed_meta(q: &ClosedAsk, now: i64) -> ClosedCard {
         _ => Outcome::Other,
     };
     let when = format!("{} · {}", closed_outcome(&q.outcome), ago(now, q.closed_at));
+    let question = super::notices_panel::preview_words(&q.question);
     let label = match &q.answer {
-        Some(answer) => format!("{} Answer: {answer}. {when}", q.question),
-        None => format!("{} {when}", q.question),
+        Some(answer) => {
+            let answered = format!("{question} Answer: {answer}");
+            [answered.as_str(), &when].sentences()
+        }
+        None => format!("{question} {when}"),
     };
     ClosedCard {
         outcome,
@@ -302,7 +308,7 @@ pub fn kept_note(note: &str) -> String {
 pub fn ask_card<'a>(
     q: &'a Ask,
     asker: Option<&'a Agent>,
-    thread: &Thread,
+    (thread, news): (&Thread, FileNews<'_>),
     who: bool,
     detail: bool,
     now: i64,
@@ -321,16 +327,25 @@ pub fn ask_card<'a>(
             Some(text.split_whitespace().collect::<Vec<_>>().join(" ")),
         ),
     };
+    // A reply in the thread is said first. Notes or a document that the Fonso
+    // turned to since are newer than a question it hasn't answered.
+    let mark = match mark {
+        Some(ThreadMark::Replied(_)) => mark,
+        mark => news.on_card(name).map(ThreadMark::Replied).or(mark),
+    };
+    let question = super::notices_panel::preview_words(&q.q);
     let mut label = match &mark {
-        Some(ThreadMark::Waiting(text) | ThreadMark::Replied(text)) => format!("{}. {text}", q.q),
-        None => q.q.clone(),
+        Some(ThreadMark::Waiting(text) | ThreadMark::Replied(text)) => {
+            [question.as_str(), text].sentences()
+        }
+        None => question,
     };
     let note = q.kept.as_ref().and_then(|kept| kept.note.as_deref());
     if q.kept.is_some() {
-        label = format!("{label}. {KEPT_FOR_LATER}");
+        label = [label.as_str(), KEPT_FOR_LATER].sentences();
     }
     if let Some(note) = note {
-        label = format!("{label}. {}", kept_note(note));
+        label = [label, kept_note(note)].sentences();
     }
     let fits_detail = detail;
     let detail = detail
@@ -420,16 +435,23 @@ mod tests {
             delivered_ms: None,
         }];
         assert_eq!(
-            ask_card(&ask, None, &Thread::Quiet, false, true, 0)
-                .detail
-                .as_deref(),
+            ask_card(
+                &ask,
+                None,
+                (&Thread::Quiet, FileNews::default()),
+                false,
+                true,
+                0
+            )
+            .detail
+            .as_deref(),
             Some("Allow Git · Fetch the changes")
         );
         assert!(
             ask_card(
                 &ask,
                 None,
-                &ask.thread_state(Some(i64::MAX)),
+                (&ask.thread_state(Some(i64::MAX)), FileNews::default()),
                 false,
                 true,
                 0
@@ -442,7 +464,7 @@ mod tests {
         let waiting = ask_card(
             &ask,
             None,
-            &ask.thread_state(Some(i64::MAX)),
+            (&ask.thread_state(Some(i64::MAX)), FileNews::default()),
             false,
             true,
             0,
@@ -453,7 +475,15 @@ mod tests {
         ask.label = None;
         ask.will = None;
         assert_eq!(
-            ask_card(&ask, None, &Thread::Quiet, false, true, 0).detail,
+            ask_card(
+                &ask,
+                None,
+                (&Thread::Quiet, FileNews::default()),
+                false,
+                true,
+                0
+            )
+            .detail,
             None
         );
     }
@@ -478,6 +508,7 @@ mod tests {
             outcome: "answered".into(),
             answer: Some("Use the smaller design".into()),
             closed_at: 0,
+            ..ClosedAsk::default()
         };
         assert_eq!(closed_meta(&ask, 0).outcome, Outcome::Answered);
         assert_eq!(
@@ -532,6 +563,7 @@ mod tests {
             outcome: "expired".into(),
             answer: None,
             closed_at: 0,
+            ..ClosedAsk::default()
         };
         model
             .closed_asks
@@ -570,13 +602,27 @@ mod tests {
         ask.kind = AskKind::Approval;
         let agent = &model.agents[0];
         let thread = Thread::Replied("It\n is   ready.".into());
-        let full = ask_card(&ask, Some(agent), &thread, true, true, 0);
-        assert_eq!(full.label, format!("Approve?. {} replied", agent.name));
+        let full = ask_card(
+            &ask,
+            Some(agent),
+            (&thread, FileNews::default()),
+            true,
+            true,
+            0,
+        );
+        assert_eq!(full.label, format!("Approve? {} replied", agent.name));
         assert_eq!(full.detail.as_deref(), Some("It is ready."));
         assert_eq!(full.approval, Some("Approval"));
         assert_eq!(full.asker_name, Some(agent.name.as_str()));
         assert_eq!(full.asker.map(|agent| &agent.id), Some(&agent.id));
-        let short = ask_card(&ask, Some(agent), &thread, false, false, 0);
+        let short = ask_card(
+            &ask,
+            Some(agent),
+            (&thread, FileNews::default()),
+            false,
+            false,
+            0,
+        );
         assert!(short.detail.is_none() && short.asker_name.is_none() && short.asker.is_none());
         assert!(
             matches!(short.thread, Some(ThreadMark::Replied(text)) if text == format!("{} replied", agent.name))
@@ -616,7 +662,14 @@ mod tests {
             .collect();
         assert_eq!(kept, order, "keeping a question moved it in the list");
         let ask = model.asks[at].clone();
-        let card = ask_card(&ask, None, &Thread::Quiet, false, true, 0);
+        let card = ask_card(
+            &ask,
+            None,
+            (&Thread::Quiet, FileNews::default()),
+            false,
+            true,
+            0,
+        );
         assert_eq!(card.kept, Some(KEPT_FOR_LATER));
         assert_eq!(
             card.note.as_deref(),
@@ -625,23 +678,79 @@ mod tests {
         assert_eq!(
             card.label,
             format!(
-                "{}. Parked for later. Your note: waits on the birthday cake design",
+                "{} Parked for later. Your note: waits on the birthday cake design",
                 ask.q
             )
         );
-        let short = ask_card(&ask, None, &Thread::Quiet, false, false, 0);
+        let short = ask_card(
+            &ask,
+            None,
+            (&Thread::Quiet, FileNews::default()),
+            false,
+            false,
+            0,
+        );
         assert_eq!((short.kept, short.note), (Some(KEPT_FOR_LATER), None));
-        let replied = ask_card(&ask, None, &Thread::Replied("Done".into()), false, true, 0);
+        let replied = ask_card(
+            &ask,
+            None,
+            (&Thread::Replied("Done".into()), FileNews::default()),
+            false,
+            true,
+            0,
+        );
         assert_eq!(
             (replied.detail.as_deref(), replied.note),
             (Some("Done"), None)
         );
         let mut plain = ask.clone();
         plain.kept = None;
-        let card = ask_card(&plain, None, &Thread::Quiet, false, true, 0);
+        let card = ask_card(
+            &plain,
+            None,
+            (&Thread::Quiet, FileNews::default()),
+            false,
+            true,
+            0,
+        );
         assert_eq!(
             (card.kept, card.note, card.label),
             (None, None, plain.q.clone())
+        );
+    }
+
+    /// An answered review marks the card as a reply in the thread does. A reply
+    /// in the thread comes first, and news of the files before a question that
+    /// still waits.
+    #[test]
+    fn a_card_says_that_notes_were_answered_or_the_document_changed() {
+        let ask = Model::sample(0).asks.remove(0);
+        let name = ask.agent.clone();
+        let answered = FileNews {
+            answered: true,
+            on: Some("plan"),
+            changed: false,
+        };
+        let mark = |thread: &Thread, news| {
+            let card = ask_card(&ask, None, (thread, news), false, true, 0);
+            match card.thread {
+                Some(ThreadMark::Replied(words)) => {
+                    assert!(card.label.ends_with(&words), "{}", card.label);
+                    Some(words)
+                }
+                Some(ThreadMark::Waiting(words)) => Some(format!("~{words}")),
+                None => None,
+            }
+        };
+        let quiet = FileNews::default();
+        assert_eq!(mark(&Thread::Quiet, quiet), None);
+        let words = format!("{name} answered your notes");
+        assert_eq!(mark(&Thread::Quiet, answered).as_ref(), Some(&words));
+        assert_eq!(mark(&Thread::Waiting, answered).as_ref(), Some(&words));
+        assert!(mark(&Thread::Waiting, quiet).unwrap().starts_with('~'));
+        assert_eq!(
+            mark(&Thread::Replied("Yes".into()), answered),
+            Some(format!("{name} replied"))
         );
     }
 }

@@ -55,6 +55,22 @@ pub fn provider_request(provider_id: &str) -> Request {
     )
 }
 
+/// Asks for `vendor`'s models as a key for a company's AI gateway reaches
+/// them. The catalog refuses with [`no_coverage`] while no model of the vendor
+/// can be used through a gateway: such a key is then saved for nothing. That
+/// refusal is all the reader looks at, so of the models an answer lists only
+/// their names are asked for.
+pub fn gateway_request(vendor: &str) -> Request {
+    request(
+        Op::FusiformCatalogGet,
+        &serde_json::json!({
+            "provider_id": vendor,
+            "auth_method": "gateway",
+            "fact_prefixes": ["model.name"],
+        }),
+    )
+}
+
 /// A catalog entry's key, and the words Fusiform supplies for finding it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelEntry {
@@ -391,6 +407,32 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("Synthetic first provider")
+        );
+    }
+
+    #[test]
+    fn the_gateway_request_names_the_vendor_and_the_catalogs_own_word_for_a_gateway() {
+        let (target, _, body) = gateway_request("openai");
+        assert_eq!(
+            target,
+            RouteTarget::ToolProvider {
+                module_id: "fusiform".into()
+            }
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            serde_json::json!({"name":"catalog.get", "arguments":{
+                "provider_id":"openai", "auth_method":"gateway", "fact_prefixes":["model.name"]
+            }})
+        );
+        // The catalog refuses a word for the key's kind that it doesn't know,
+        // so the word is held to the one in its recorded read.
+        let fixtures: Value =
+            serde_json::from_slice(fixture_bytes!("fusiform-catalog/served-payloads.json"))
+                .unwrap();
+        assert_eq!(
+            fixtures["apikey-vs-gateway anthropic"]["request"]["arguments"]["auth_method"],
+            "gateway"
         );
     }
 

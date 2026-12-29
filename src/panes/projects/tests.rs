@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::*;
-use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, is_new_id, rect_of, settle, top_of, window_of};
 
 mod cards;
 mod changes;
@@ -81,14 +81,15 @@ impl Calls {
         reply: impl FnMut(Op, Value) -> Option<Result<Vec<u8>, CallError>> + Send + 'static,
     ) {
         let held = self.clone();
-        let reply = Mutex::new(reply);
+        let reply = Mutex::new((reply, crate::screen_tests::new_ids::NewIds::default()));
         s.data.projects.calls = Some(Arc::new(move |request| {
             let body = request.body();
             let op = request.op();
             let value: Value = serde_json::from_slice(&body).unwrap();
             held.0.lock().unwrap().push((op, body));
-            if let Some(answer) = reply.lock().unwrap()(op, value["params"].clone()) {
-                return answer;
+            let (reply, new_ids) = &mut *reply.lock().unwrap();
+            if let Some(answer) = reply(op, value["params"].clone()) {
+                return answer.map(|answer| new_ids.answer(&value["params"], &answer));
             }
             match op {
                 Op::ProjectsEnumerate => bytes(&pin(SAMPLE, "list")),
@@ -116,6 +117,8 @@ impl Calls {
                         | Op::WorkspaceRemove
                         | Op::ProjectAssignWorkspace
                         | Op::ProjectApproveRoot
+                        | Op::ProjectRebindRoot
+                        | Op::ProjectRelocateRoot
                         | Op::ProjectSetWorkspaceRoot
                         | Op::ProjectSetDomain
                 )
@@ -224,6 +227,11 @@ fn projects_cancelled_approval_sends_one_gated_write_and_never_refreshes() {
     });
     crate::gate::take_authorized();
     press(&mut rt, "projects-project:pj-notes");
+    let before = calls
+        .ops()
+        .iter()
+        .filter(|op| **op == Op::ProjectsEnumerate)
+        .count();
     press(&mut rt, "projects-button-approve:/fixture/notes");
     settle(&mut rt, 4);
     let words = Failure::Refusal("operator_declined".into()).words();
@@ -233,7 +241,7 @@ fn projects_cancelled_approval_sends_one_gated_write_and_never_refreshes() {
             .iter()
             .filter(|op| **op == Op::ProjectsEnumerate)
             .count(),
-        1,
+        before,
         "a cancelled prompt must not be handled as a success"
     );
     until(&mut rt, |rt| top_of(rt, words).is_some());
@@ -416,6 +424,8 @@ fn projects_registry_is_read_once_and_never_while_hidden() {
     until(&mut rt, |rt| {
         rect_of(rt, "projects-project:pj-atlas").is_some()
     });
+    // The place is open, but no project page has been opened and the
+    // window hasn't been reactivated: this visit needs only its first read.
     settle(&mut rt, 15);
     assert_eq!(
         calls.ops(),
@@ -555,6 +565,57 @@ fn workspace_form(rt: &mut Runtime<App>, folder: bool) {
     choose(rt, "projects-button-choose", "/fixture/planner", false);
 }
 
+/// A Fonso that was hired under a head which has retired since doesn't report to
+/// the next one, so it stands beside that head and not under it.
+#[test]
+fn only_a_fonso_that_reports_to_the_head_stands_under_it() {
+    let mut rt = window_of((1400., 1000.));
+    rt.update(|s, _| scenes::scene(s, "project"));
+    settle(&mut rt, 3);
+    let project = |s: &App| {
+        let list = s.data.projects.registry.as_ref().unwrap();
+        let mut projects = list.projects.as_ref().unwrap().iter();
+        let tree = projects.find_map(|project| {
+            let tree = rules::tree(&s.data.fleet, project)?;
+            (tree.head.is_some() && tree.hired.len() == 2).then(|| {
+                let hired = tree.hired.iter().map(|one| one.agent_id.clone());
+                (project.id().unwrap().to_owned(), hired.collect::<Vec<_>>())
+            })
+        });
+        tree.expect("a project with a head and two hires")
+    };
+    let (project, hired) = project(&rt.state);
+    let at = |rt: &Runtime<App>, id: &str| {
+        let key = Action::Agent(id.to_owned()).id();
+        let mut elements = rt.elements().into_iter();
+        let row = elements
+            .find(|one| one.key.as_deref() == Some(&key))
+            .unwrap();
+        let mut elements = rt.elements().into_iter();
+        let words = elements.find(|one| one.path.starts_with(&row.path) && one.text.is_some());
+        let words = words.expect("its name");
+        [words.rect[0], words.rect[1]]
+    };
+    rt.update(move |s, _| {
+        s.windows.first_mut().panes.projects.cursor = Some(Pick::Project(project));
+    });
+    settle(&mut rt, 3);
+    let [first, second] = [at(&rt, &hired[0]), at(&rt, &hired[1])];
+    assert_eq!(first[0], second[0], "both report to the head");
+    assert!(first[1] < second[1], "by their names");
+
+    let left = hired[0].clone();
+    rt.update(move |s, _| {
+        let mut agents = s.model.agents.iter_mut();
+        let agent = agents.find(|agent| agent.id == left).unwrap();
+        agent.project_supervisor = None;
+    });
+    settle(&mut rt, 3);
+    let [first, second] = [at(&rt, &hired[0]), at(&rt, &hired[1])];
+    assert!(first[0] < second[0], "it stands beside the head");
+    assert!(first[1] > second[1], "after those under the head");
+}
+
 #[test]
 fn projects_workspace_press_uses_fresh_ids_and_freezes_the_call_order() {
     for folder in [true, false] {
@@ -598,17 +659,18 @@ fn projects_workspace_press_uses_fresh_ids_and_freezes_the_call_order() {
         assert_eq!(calls.ops()[before..], expected);
         let writes = calls.writes();
         let params = &writes[0].1["params"];
-        assert_eq!(
-            params["projectId"], "pj-planner-2",
-            "the new id must not identify a listed project"
+        assert!(
+            is_new_id(&params["projectId"], "pj-planner"),
+            "the new id must not identify a listed project: {params}"
         );
         assert!(params["workspaceId"].is_null());
-        assert_eq!(writes[1].1["params"]["workspaceId"], "wk-garden-2");
+        let workspace = &writes[1].1["params"]["workspaceId"];
+        assert!(is_new_id(workspace, "wk-garden"));
         assert_eq!(writes[1].1["params"]["workspaceName"], "Garden");
-        assert_eq!(writes[1].1["params"]["projectId"], "pj-planner-2");
+        assert_eq!(writes[1].1["params"]["projectId"], params["projectId"]);
         if folder {
             assert_eq!(writes[2].1["params"]["root"], "/fixture/garden");
-            assert_eq!(writes[2].1["params"]["workspaceId"], "wk-garden-2");
+            assert_eq!(writes[2].1["params"]["workspaceId"], *workspace);
         }
         let passed = crate::gate::take_authorized();
         assert_eq!(passed.len(), 1);

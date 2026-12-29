@@ -14,7 +14,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("notices-body-fits", |s| body(s, false)),
     ("notices-body-cut", |s| body(s, true)),
     ("notices-resolved", resolved),
-    ("notices-said", said),
+    ("notices-said", |s| said(s, SAID, false)),
+    ("notices-said-card", |s| said(s, SAID_CARD, true)),
     ("notices-said-long", said_long),
 ];
 
@@ -45,6 +46,9 @@ fn body(s: &mut App, cut: bool) {
 /// The words of a notice said in a chat with `say`, as Markdown: bold and
 /// code marks that must draw as bold and code, never as `**` or backticks.
 pub(super) const SAID: &str = "**Maps 2.14.0 is published.**\n\nUpdate with `npm i -g @ada-example/maps` and restart the `maps` service on each computer. The release notes list every change since 2.13, and the old `maps-mac` package is retired.";
+
+/// Words with display tags, which the chat draws as cards.
+pub(super) const SAID_CARD: &str = "**Maps 2.14.0 is published.** It runs on all five systems.\n\n<LinkCard href=\"https://example.com/maps/releases/2.14.0\" title=\"Maps 2.14.0 on the web\" />\n\n<Callout tone=\"warning\" title=\"Restart needed\">\nThe `maps` service on each computer keeps the old version until then.\n</Callout>";
 
 fn show(s: &mut App, notices: Vec<Value>, panel: Panel) {
     let reply = json!({"result": {"notices": notices}});
@@ -138,8 +142,8 @@ fn resolved(s: &mut App) {
 }
 
 /// A notice an Alfonso said in its chat, reached so its actions show, with
-/// Open in chat first among them.
-fn said(s: &mut App) {
+/// Open in chat first among them, and `open` when all of it shows.
+fn said(s: &mut App, words: &str, open: bool) {
     let agent = s.model.agents.first().map(|agent| agent.id.clone());
     let notice = json!({
         "id": 1,
@@ -147,7 +151,7 @@ fn said(s: &mut App) {
         "senderName": "Scout",
         "senderKind": "agent",
         "title": "Maps 2.14.0 is published.",
-        "body": SAID,
+        "body": words,
         "severity": "attention",
         "state": "unread",
         "createdAt": s.model.now,
@@ -177,6 +181,7 @@ fn said(s: &mut App) {
         vec![notice, plain],
         Panel {
             cursor: Some(1),
+            open: open.then_some(1).into_iter().collect(),
             ..Panel::default()
         },
     );

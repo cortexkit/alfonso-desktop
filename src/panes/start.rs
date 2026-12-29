@@ -324,7 +324,8 @@ fn press_later(s: &mut App, link: Later, tx: &mut Tx) {
         Later::Phone => s.open_view_keyed(crate::views::COMPUTERS_PLACE, tx),
         Later::Backup => s.open_view_keyed(alfonso_core::panes::backup::TITLE, tx),
         Later::Account => {
-            s.open_view_keyed(crate::views::COMPUTERS_PLACE, tx);
+            // The numbered sign-in actions belong to the Computers pane.
+            super::computers::open_list(s, tx);
             // The ways to sign in stand open there; nothing is asked of the
             // account service before one of them is pressed.
             if matches!(
@@ -613,7 +614,7 @@ fn logo(s: &App, plan: &Plan) -> El {
     };
     let face = kind.and_then(|kind| match kind {
         // A provider whose mark the app doesn't carry has its initial.
-        Tile::Logo(logo) => crate::provider_marks::mark(logo)
+        Tile::Logo(logo) => crate::service_marks::mark(logo)
             .map(|mark| icon(mark, LOGO, p.ink))
             .or_else(|| initial(plan.name.chars().next())),
         Tile::Initial(letter) => initial(letter),

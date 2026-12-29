@@ -19,7 +19,7 @@ use crate::state::App;
 
 /// The paired computers whose permissions the page lists, each with its
 /// name.
-pub(crate) struct Others<'a>(Vec<(Held<'a>, String)>);
+pub(crate) struct Others<'a>(Vec<(Held<'a>, String)>, Option<&'a str>);
 
 /// What the page calls the paired computer `held`. The one place on this
 /// page that names another computer.
@@ -30,12 +30,8 @@ fn name(s: &App, held: &Held<'_>) -> String {
 }
 
 impl<'a> Others<'a> {
-    /// None of them while the page shows this computer's permissions alone.
     pub(crate) fn of(s: &'a App) -> Self {
         let held = s.data.permissions_elsewhere();
-        if held.is_empty() {
-            return Self(Vec::new());
-        }
         Self(
             held.into_iter()
                 .map(|held| {
@@ -43,6 +39,7 @@ impl<'a> Others<'a> {
                     (held, name)
                 })
                 .collect(),
+            s.data.this_label(),
         )
     }
 
@@ -68,21 +65,45 @@ pub(crate) fn with<T>(
     machine: &str,
     run: impl FnOnce(&There<'_>) -> Option<T>,
 ) -> Option<T> {
-    let others = Others::of(s);
+    with_source(s, machine, false, run)
+}
+
+pub(crate) fn with_source<T>(
+    s: &App,
+    machine: &str,
+    in_details: bool,
+    run: impl FnOnce(&There<'_>) -> Option<T>,
+) -> Option<T> {
+    let others = if in_details {
+        let held = s.data.permission_computer(machine)?;
+        let name = name(s, &held);
+        Others(vec![(held, name)], s.data.this_label())
+    } else {
+        Others::of(s)
+    };
     let there = others.there();
     run(there.iter().find(|one| one.machine == machine)?)
 }
 
 /// The question about `grant`, a permission of `machine` alone, as the page
 /// would ask it now; none while it can't be revoked.
-pub(crate) fn question(s: &App, machine: &str, grant: &Grant) -> Option<rules::Question> {
-    reads::ready(&s.data, machine).then(|| asked(s, machine, grant))?
+pub(super) fn question_from(
+    s: &App,
+    machine: &str,
+    grant: &Grant,
+    in_details: bool,
+) -> Option<rules::Question> {
+    reads::ready(&s.data, machine).then(|| asked_from(s, machine, grant, in_details))?
 }
 
 /// The words of that question, whether or not it can be revoked.
 pub(super) fn asked(s: &App, machine: &str, grant: &Grant) -> Option<rules::Question> {
+    asked_from(s, machine, grant, false)
+}
+
+fn asked_from(s: &App, machine: &str, grant: &Grant, in_details: bool) -> Option<rules::Question> {
     let labels = super::super::projects::computer_labels(s);
-    with(s, machine, |one| {
+    with_source(s, machine, in_details, |one| {
         let shown = Shown {
             alfonso: None,
             names: &s.data.module_names,
@@ -184,7 +205,16 @@ impl<'a> Order<'a> {
         pane: u64,
     ) -> Self {
         let there = others.there();
-        let listed = rules::listed(held, &there, alfonso, state.workers);
+        let mut listed = rules::listed(held, &there, alfonso, state.workers);
+        if let Some(query) = state.filter(pane) {
+            alfonso_core::panes::permissions::filter(&mut listed, query, |source| {
+                if source == 0 {
+                    others.1.unwrap_or("This computer").to_owned()
+                } else {
+                    there[source - 1].name.to_owned()
+                }
+            });
+        }
         let on = state.there.get(&pane);
         let own = state.cursor(held, alfonso, pane);
         let at = listed.iter().position(|row| match (on, row.source) {
@@ -197,6 +227,21 @@ impl<'a> Order<'a> {
 
     pub(super) fn row(&self, at: usize) -> Option<Row> {
         self.listed.get(at).map(|row| Row::of(row, &self.there))
+    }
+
+    /// Visual filtering and keyboard selection use the same source indices.
+    /// Never renumber a filtered row: its index is checked again on Revoke.
+    pub(super) fn visible(&self) -> std::collections::BTreeSet<(Option<String>, usize)> {
+        self.listed
+            .iter()
+            .map(|one| {
+                let machine = one
+                    .source
+                    .checked_sub(1)
+                    .map(|i| self.there[i].machine.to_owned());
+                (machine, one.index)
+            })
+            .collect()
     }
 
     pub(super) fn step(&self, by: isize) -> Option<usize> {
@@ -244,9 +289,6 @@ pub(super) struct Reached {
 /// window has to be drawn again.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let changed = reads::settle(s);
-    if !rules::offered() {
-        return false;
-    }
     let window = s.windows.id_of(tx.window_key());
     let left: Vec<u64> = s
         .windows

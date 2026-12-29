@@ -19,31 +19,81 @@ pub(crate) const GITHUB_CONNECTION_SCENES: &[crate::Scene] = &[
     ("projects-github-choose", |s| {
         github_connection(
             s,
-            Connection::Connected { repositories: 12 },
+            Connection::Connected {
+                repositories: 12,
+                by_other: false,
+            },
             Reason::NotReadable,
+        )
+    }),
+    ("projects-github-watch", |s| {
+        github(
+            s,
+            Connection::Connected {
+                repositories: 12,
+                by_other: false,
+            },
+            Coverage::Covered.into(),
         )
     }),
     ("projects-github-several", |s| {
         let both = vec!["bakery-orders".into(), "shop-signs".into()];
         github_connection(
             s,
-            Connection::Connected { repositories: 12 },
+            Connection::Connected {
+                repositories: 12,
+                by_other: false,
+            },
             Reason::SeveralProjects(both),
         )
+    }),
+    ("projects-github-shared", |s| {
+        covered(s, &["bakery-orders", "shop-signs"], None)
+    }),
+    ("projects-github-renamed", |s| {
+        covered(s, &[], Some("ada-example/bread-orders"))
+    }),
+    // Everything at once, with names as long as GitHub takes them.
+    ("projects-github-renamed-long", |s| {
+        let now = format!(
+            "{}/{}",
+            "a-bakery-with-a-long-name-on-github-2026",
+            "orders-for-bread-and-cakes-".repeat(3)
+        );
+        let all = ["bakery-orders", "shop-signs", "trail-maps", "home-energy"];
+        covered(s, &all, Some(&now))
     }),
 ];
 
 use alfonso_core::sign_ins::connect_github::State as Connection;
-use alfonso_core::wire::connections::coverage::{Coverage, Reason};
+use alfonso_core::wire::connections::coverage::{Coverage, Known, Reason};
 
 fn github_connection(s: &mut App, state: Connection, reason: Reason) {
+    github(s, state, Coverage::NotCovered(reason).into());
+}
+
+/// The page of a project whose repository the connection brings: the Fonsos of
+/// `projects` hear about it, and it's called `now` on GitHub.
+fn covered(s: &mut App, projects: &[&str], now: Option<&str>) {
+    let connected = Connection::Connected {
+        repositories: 12,
+        by_other: false,
+    };
+    let known = Known {
+        coverage: Coverage::Covered,
+        projects: projects.iter().map(|&id| id.into()).collect(),
+        current_name: now.map(str::to_owned),
+    };
+    github(s, connected, known);
+}
+
+fn github(s: &mut App, state: Connection, known: Known) {
     s.windows.scene_mut().gate.look_only();
     scene(s, "cards");
-    s.data.github_connection.state = state;
-    s.data.github_connection.coverage.insert(
-        "ada-example/bakery-orders".into(),
-        Coverage::NotCovered(reason),
-    );
+    let held = &mut s.data.github_connection;
+    held.state = state;
+    held.coverage
+        .insert("ada-example/bakery-orders".into(), known);
 }
 
 pub(crate) fn scene(s: &mut App, scene: &str) {
@@ -55,9 +105,26 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
     // "many" gives the workspace as many projects as a real one has, so a
     // picture shows how its list runs on past the first screen.
     let extra = if scene == "many" { 30 } else { 0 };
-    let listing = listing(long, scene == "refused", extra);
+    let mut listing = listing(long, scene == "refused", extra);
+    if matches!(scene, "missing-folder" | "missing-list" | "replaced-folder") {
+        let projects = listing.projects.as_mut().expect("sample projects");
+        projects.retain(|project| matches!(project.id(), Some(MC | NOTES)));
+        let notes = projects
+            .iter_mut()
+            .find(|row| row.id() == Some(NOTES))
+            .expect("sample Field Notes");
+        notes.workspace_id = Some(CK.into());
+        let record = &mut notes.root_records.as_mut().expect("sample roots")[0];
+        record.identity = Some(if scene == "replaced-folder" {
+            record.registration_epoch = Some("sample-epoch".into());
+            wire_projects::RootIdentity::Replaced
+        } else {
+            wire_projects::RootIdentity::Unverifiable
+        });
+    }
     let fleet = identities(s, long);
     repositories(s, &fleet, &listing);
+    report_to_heads(s, &fleet);
     s.data.fleet.replace(fleet);
     for (id, domain, name, state) in [
         (
@@ -112,8 +179,10 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
     own.cursor = match scene {
         "workspace" | "many" | "adding" | "folder-menu" => Some(Pick::Workspace(CK.into())),
         "none" => Some(Pick::Unplaced),
-        "unapproved" | "refused" => Some(Pick::Project(NOTES.into())),
-        "adding-workspace" | "narrow" => None,
+        "unapproved" | "refused" | "missing-folder" | "replaced-folder" => {
+            Some(Pick::Project(NOTES.into()))
+        }
+        "adding-workspace" | "narrow" | "missing-list" => None,
         _ => Some(Pick::Project(MC.into())),
     };
     own.opened = own.cursor.is_some();
@@ -152,7 +221,36 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
             s.panes.projects.feedback.insert(
                 Target::Move(MC.into()),
                 Feedback {
+                    detail_agent: None,
                     words,
+                    retry: None,
+                    cannot_ask_first: None,
+                },
+            );
+        }
+        "supervisor-refused" => {
+            let id = |name| {
+                s.data
+                    .fleet
+                    .agents
+                    .values()
+                    .find(|row| row.display_name == name)
+                    .expect("the sample fleet includes the head")
+                    .agent_id
+                    .clone()
+            };
+            let (head, lead) = (id("Mae"), id("Alma"));
+            if let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.id == head) {
+                agent.project_supervisor = Some(lead);
+            }
+            let failure = Failure::SupervisorLinks(vec![head]);
+            let words = super::changes::move_refused(s, &failure);
+            let detail_agent = super::changes::first_move_head(s, &failure);
+            s.panes.projects.feedback.insert(
+                Target::Move(MC.into()),
+                Feedback {
+                    words,
+                    detail_agent,
                     retry: None,
                     cannot_ask_first: None,
                 },
@@ -215,6 +313,7 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
                 state.feedback.insert(
                     Target::Approval(path.into()),
                     Feedback {
+                        detail_agent: None,
                         words: Failure::Refusal(code.into()).words().into(),
                         retry: None,
                         cannot_ask_first: None,
@@ -626,6 +725,7 @@ fn cards(s: &mut App, query: Option<&str>) {
     {
         agent.reference_project = None;
     }
+    report_to_heads(s, &fleet);
     s.data.fleet.replace(fleet);
     let picked = "bakery-orders";
     let facts = &mut s.data.projects.facts;
@@ -737,6 +837,23 @@ fn listing(long: bool, two_unapproved: bool, extra: usize) -> Listing {
         ],
         "projects":projects,
     })).expect("storyboard registry")
+}
+
+/// Every hired Fonso reports to the head of its project.
+fn report_to_heads(s: &mut App, fleet: &[cortexkit_agent_identity::FleetAgentIdentity]) {
+    use cortexkit_agent_identity::FleetAgentRole::{Head, Hiree};
+    let project = |row: &cortexkit_agent_identity::FleetAgentIdentity| match &row.project {
+        Presence::Present(project) => Some(project.id.clone()),
+        _ => None,
+    };
+    for hire in fleet.iter().filter(|row| row.role == Hiree) {
+        let mut heads = fleet.iter().filter(|row| row.role == Head);
+        let head = heads.find(|head| project(head) == project(hire));
+        let mut agents = s.model.agents.iter_mut();
+        if let Some(agent) = agents.find(|agent| agent.id == hire.agent_id) {
+            agent.project_supervisor = head.map(|head| head.agent_id.clone());
+        }
+    }
 }
 
 fn identities(s: &App, long: bool) -> Vec<cortexkit_agent_identity::FleetAgentIdentity> {

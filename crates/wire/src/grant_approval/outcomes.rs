@@ -18,6 +18,9 @@ pub(super) enum Fold {
     NotSent,
     Refused,
     Unknown,
+    /// The timestamp was refused and the request is still open. Read its
+    /// clock again, but don't keep the refused signature for another press.
+    RecheckTime,
     Settled(AnswerOutcome),
     /// The vault refused, for the reason in these words, so nothing went to
     /// Approvals.
@@ -33,7 +36,7 @@ impl Fold {
         match self {
             Self::NotSent => AnswerOutcome::NotSent,
             Self::Refused => AnswerOutcome::Refused,
-            Self::Unknown => AnswerOutcome::Unknown,
+            Self::Unknown | Self::RecheckTime => AnswerOutcome::Unknown,
             Self::Settled(outcome) => *outcome,
             Self::VaultRefused(why) => AnswerOutcome::VaultRefused(why),
             Self::VaultHeld => AnswerOutcome::VaultHeld,
@@ -219,10 +222,35 @@ fn decode_result(
     let result_raw: BTreeMap<String, &RawValue> =
         serde_json::from_str(raw.get("result")?.get()).ok()?;
     let card = read_record(result_raw.get("elicitation")?).ok()?;
-    if card.id != id || !card.has_positive_grant_identity() || card.state != "answered" {
+    if card.id != id || !card.has_positive_grant_identity() {
         return None;
     }
     if !carrier.proves_equal(card.grant_carrier()?) {
+        return None;
+    }
+
+    if card.state == "pending"
+        && choice.0 == Decision::Allow
+        && carrier.issues_hour(choice.1)
+        && result.get("ok") == Some(&Value::Bool(false))
+        && matches!(
+            result.get("code")?.as_str()?,
+            "hour_over" | "signed_before_card" | "signed_ahead"
+        )
+        && result.get("alreadyAnswered").is_none()
+        && !contains_member(
+            elicitation,
+            &[
+                "answeredChoiceId",
+                "answeredAtMs",
+                "answeredDevice",
+                "answeredSurface",
+            ],
+        )
+    {
+        return Some(Fold::RecheckTime.into());
+    }
+    if card.state != "answered" {
         return None;
     }
 

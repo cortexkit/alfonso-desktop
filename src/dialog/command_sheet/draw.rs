@@ -46,18 +46,10 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
         opened.earlier_run,
         s.fleet_model().now,
         s.zone(),
-        *s.data.sample_context_commands,
     );
     let no_model = progress
         .is_none()
-        .then(|| {
-            summarizing::no_model(
-                read?,
-                s.fleet_model().now,
-                s.zone(),
-                *s.data.sample_context_commands,
-            )
-        })
+        .then(|| summarizing::no_model(read?, s.fleet_model().now, s.zone()))
         .flatten();
     let already = state.is_none()
         && no_model.is_none()
@@ -242,10 +234,10 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
                 Some(progress) => progress_box(p, progress),
                 None => {
                     let ink = colour(result.tone, p);
-                    let glyph = if result.tone == Tone::Success {
-                        &icons::CIRCLE_CHECK
-                    } else {
-                        &icons::TRIANGLE_ALERT
+                    let glyph = match result.tone {
+                        Tone::Success => &icons::CIRCLE_CHECK,
+                        Tone::Info => &icons::INFO,
+                        _ => &icons::TRIANGLE_ALERT,
                     };
                     boxed(
                         "command-callout",
@@ -682,7 +674,12 @@ fn footer(
     let which = s.windows.id_of(which);
     let p = &s.palette;
     let button = |key: &'static str, label: &str, enabled: bool| {
-        foot_action(s, key, label, Weight::Primary).bind(|el| el.disabled(!enabled))
+        let weight = if enabled {
+            Weight::Primary
+        } else {
+            Weight::Preparing
+        };
+        foot_action(s, key, label, weight).bind(|el| el.disabled(!enabled))
     };
     let hint: Option<Hint> = match control {
         RunControl::Retry(_) => Some((&["Return", "Space"], rules::RETRY_HINT)),

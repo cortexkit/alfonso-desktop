@@ -1,6 +1,7 @@
 mod admission;
 mod barrier;
 mod reconcile;
+mod shared;
 
 use super::*;
 use crate::wire::catalog::charge_units::decode_reply;

@@ -39,15 +39,15 @@ use crate::shared_clock::Now;
 use crate::state::{App, Which};
 use crate::views::Component;
 
-#[cfg(all(test, tests_in = "source"))]
-mod attempt_tests;
+#[cfg(test)]
+tests_in! { source: mod attempt_tests; }
 mod extra;
 pub(crate) use extra::override_persona;
-#[cfg(all(test, tests_in = "source"))]
-mod freshness_tests;
+#[cfg(test)]
+tests_in! { source: mod freshness_tests; }
 mod link;
-#[cfg(all(test, tests_in = "source"))]
-mod made_of_tests;
+#[cfg(test)]
+tests_in! { source: mod made_of_tests; }
 #[cfg(test)]
 mod replay;
 mod there;
@@ -58,16 +58,14 @@ pub(crate) use there::{Homes, Roster, Stores, scene_there};
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Demand {
     /// Every overview a pane or page in sight draws from: the Flows place's
-    /// scope, for its list or the Flow details beside it, the Alfonso of
-    /// each group a Flows pane shows, and the Alfonso of each Made of page
-    /// on its Flows tab.
+    /// scope, for its list or the Flow details beside it, and the Fonso
+    /// shown in each group’s Flows pane, Automations page, or retirement review.
     overviews: BTreeSet<Scope>,
     detail: Option<String>,
     templates: bool,
-    /// The Alfonsos whose persona's flow list a pane or page in sight
-    /// reads: the owner of the flow whose details are shown, and the
-    /// Alfonso of each Made of page on its Flows tab. One read serves every
-    /// window that wants the same Alfonso's list.
+    /// The Fonsos whose persona’s flow list is read: the owner of
+    /// the flow whose details are shown, and those shown in an Automations
+    /// page or retirement review. One read serves every window that needs it.
     personas: BTreeSet<String>,
     /// The Alfonsos a page in sight keeps a flow turned on for whose copy
     /// has yet to show in its persona's list: a change in such an
@@ -133,6 +131,13 @@ impl Demand {
             if crate::dialog::persona_config::marked_agent(s, which).as_deref() == Some(agent) {
                 demand.marked.insert(agent.to_owned());
             }
+        }
+        if let Some(agent) = crate::dialog::details::retirement_preview(s, which)
+            && s.data.binding_number(agent).is_some()
+            && !s.data.elsewhere(agent)
+        {
+            demand.overviews.insert(Some(agent.to_owned()));
+            demand.personas.insert(agent.to_owned());
         }
         // A Fonso of a paired computer: its flows are that computer's.
         if let Some((computer, agent)) = made_of_flows_there(s, which) {
@@ -221,7 +226,7 @@ impl Demand {
     /// Adds the overviews a list or details read for `scope` draws from, on
     /// each computer they are read from. Says whether this one is among them.
     fn add_overviews(&mut self, s: &App, scope: &Scope) -> bool {
-        let computers = match s.data.flow_homes(s.sample(), scope) {
+        let computers = match s.data.flow_homes(scope) {
             Homes::Here => {
                 self.overviews.insert(scope.clone());
                 return true;
@@ -304,7 +309,7 @@ fn made_of_flows(s: &App, which: impl Which) -> Option<&str> {
 fn made_of_flows_there(s: &App, which: impl Which) -> Option<(String, &str)> {
     let agent = crate::dialog::persona_config::flows_shown(s, which)?;
     s.agent(agent)?;
-    match s.data.flow_homes(s.sample(), &Some(agent.to_owned())) {
+    match s.data.flow_homes(&Some(agent.to_owned())) {
         Homes::There(computer) => Some((computer, agent)),
         Homes::Here | Homes::All => None,
     }
@@ -356,6 +361,22 @@ fn a_picked_flow_pane_starts_a_read_and_closing_it_withdraws_demand() {
     );
     layout_mode::letter(&mut rt, "x");
     assert!(Demand::visible(&rt.state, crate::state::FIRST) == Demand::default());
+}
+
+#[cfg(test)]
+#[test]
+fn the_retirement_review_asks_for_its_fonsos_automations() {
+    let mut rt = crate::screen_tests::window_of((1440., 900.));
+    let id = rt.state.model.agents[0].id.clone();
+    rt.update(|s, tx| {
+        s.model.source = Source::Live;
+        s.data.decide_for_test(&id);
+        crate::dialog::details::open_agent_retirement(s, &id, tx);
+    });
+    let demand = Demand::visible(&rt.state, crate::state::FIRST);
+    assert!(demand.overviews.contains(&Some(id.clone())));
+    assert!(demand.personas.contains(&id));
+    assert!(!demand.templates, "retirement does not offer templates");
 }
 
 #[derive(Default)]
@@ -412,6 +433,7 @@ impl Live {
     }
 
     pub(crate) fn read_flows(&mut self, data: &mut Data, shown: Demand, now: Now, tx: &mut Tx) {
+        use super::first_reads::Place::Automations;
         self.set_flow_demand(&shown);
         self.follow_list_scopes(data, &shown);
         let consumer = self.consumer.get().cloned();
@@ -419,16 +441,20 @@ impl Live {
             return;
         };
         follow_link(data, &call);
-        if shown.overviews.is_empty() {
+        let first = data.first_reads.needs_call(Automations);
+        if shown.overviews.is_empty() && !first {
             return;
         }
         for scope in &shown.overviews {
-            self.follow_overview(data, scope, &call);
+            self.follow_overview(data, scope, &call, true);
+        }
+        if first && !shown.overviews.contains(&None) {
+            self.follow_overview(data, &None, &call, false);
         }
         let driver = &mut self.flow_reads;
         let now = now.seconds();
         let renew = driver.renew_at.is_none_or(|at| at <= now);
-        if renew {
+        if renew && !shown.overviews.is_empty() {
             driver.renew_at = Some(now + REREAD.as_secs_f64());
             // A timed poll can renew a quiet watch without drawing a frame.
             // If the pane is gone when it comes due, the poll asks for no more.
@@ -436,11 +462,24 @@ impl Live {
         }
         // Nothing is asked while the connection is down. A read then could
         // only fail or land over the next connection, and count for nothing.
-        while data.sign_ins_transport_epoch != Some(0)
-            && let Some(scope) = shown.begin_overview(crate::shown::Shown::quiet(&mut data.flows))
-        {
-            tx.wake_after(REREAD);
-            let arrival = data.flows.watches[&scope].sender();
+        let held = crate::shown::Shown::quiet(&mut data.flows);
+        let mut first =
+            first && data.sign_ins_transport_epoch != Some(0) && held.begin_first_list(&None);
+        while data.sign_ins_transport_epoch != Some(0) {
+            let scope = if std::mem::take(&mut first) {
+                None
+            } else if let Some(scope) = shown.begin_overview(held) {
+                scope
+            } else {
+                break;
+            };
+            if scope.is_none() {
+                data.first_reads.asked(Automations);
+            }
+            if shown.overviews.contains(&scope) {
+                tx.wake_after(REREAD);
+            }
+            let arrival = held.watches[&scope].sender();
             let call = call.clone();
             self.runtime.spawn(async move {
                 let result = call.overview(&scope).await;
@@ -512,7 +551,7 @@ impl Live {
 
     /// Opens the watch on the overview read for `scope` unless it is open,
     /// and keeps it wanted for as long as this is called each poll.
-    fn follow_overview(&mut self, data: &mut Data, scope: &Scope, call: &link::Link) {
+    fn follow_overview(&mut self, data: &mut Data, scope: &Scope, call: &link::Link, shown: bool) {
         let driver = &mut self.flow_reads;
         // The watch's own state (when it was last wanted, its receiver and
         // lease) is bookkeeping in the flows' cell that no draw reads: flow
@@ -556,12 +595,21 @@ impl Live {
                         {
                             return;
                         }
+                        let read = matches!(event, SnapshotEvent::Read(_));
                         let held = if data.flows.snapshot_changes(&scope, &event) {
                             &mut *data.flows
                         } else {
                             crate::shown::Shown::quiet(&mut data.flows)
                         };
-                        if let Some(digest) = held.apply_event(scope.clone(), event) {
+                        let follow = held.apply_event(scope.clone(), event);
+                        if scope.is_none() {
+                            let good = held.lists.get(&scope).is_some_and(Result::is_ok);
+                            if read || good {
+                                data.first_reads
+                                    .answered(super::first_reads::Place::Automations, good);
+                            }
+                        }
+                        if let Some(digest) = follow {
                             let tx = data.flows.watches[&scope].sender();
                             runtime.spawn(async move {
                                 let result = call.overview(&scope).await;
@@ -577,6 +625,9 @@ impl Live {
                     }
                 }
             });
+        }
+        if !shown {
+            return;
         }
         watch.want();
         if let Some(token) = watch.start() {

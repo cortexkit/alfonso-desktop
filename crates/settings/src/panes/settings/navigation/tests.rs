@@ -327,3 +327,62 @@ fn a_marked_map_that_does_not_qualify_is_no_parent_either() {
         );
     }
 }
+
+/// A module whose one setting has a page of its own opens on that page, which
+/// has no parents, and the pages inside it have the module as their first.
+#[test]
+fn a_modules_only_page_stands_for_the_module() {
+    let schema = |fields: serde_json::Value| {
+        decode_schema(
+            &serde_json::to_vec(&json!({
+                "module_id": MODULE, "schema_digest": "only",
+                "schema": {"type": "object", "properties": fields}
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let servers = json!({"type": "object", "title": "Servers",
+    "additionalProperties": {"type": "object", "properties": {
+        "args": {"type": "array", "title": "Arguments", "items": {"type": "string"}}
+    }}});
+    let only = schema(json!({"servers": servers}));
+    let everywhere = Level::User;
+    assert_eq!(only_page(&only), Some("/servers"));
+    assert_eq!(
+        opens_on(&only, &everywhere, Depth::Expert),
+        Some("/servers")
+    );
+    assert!(trail(Some(&only), "MCP Servers", &values("/servers")).is_empty());
+    let inside: Vec<_> = trail(
+        Some(&only),
+        "MCP Servers",
+        &values("/servers/notes-index/args"),
+    )
+    .into_iter()
+    .map(|crumb| crumb.title)
+    .collect();
+    assert_eq!(inside, ["MCP Servers", "notes-index"]);
+
+    // With another setting beside it, the module's page lists both.
+    let two = schema(json!({"servers": servers, "timeout": {"type": "integer"}}));
+    assert_eq!(only_page(&two), None);
+    assert_eq!(
+        trail(Some(&two), "MCP Servers", &values("/servers")).len(),
+        1
+    );
+    // One setting whose value shows on its row needs the module's page.
+    let row = schema(json!({"timeout": {"type": "integer"}}));
+    assert_eq!(only_page(&row), None);
+    // At a scope or a depth that doesn't show the setting, the module's page
+    // says so.
+    let mut personal = servers.clone();
+    personal["x-ck-layers"] = json!(["user"]);
+    let personal = schema(json!({"servers": personal}));
+    let workspace = Level::Workspace("w1".into());
+    assert_eq!(opens_on(&personal, &workspace, Depth::Expert), None);
+    let mut expert = servers;
+    expert["x-ck-level"] = json!("expert");
+    let expert = schema(json!({"servers": expert}));
+    assert_eq!(opens_on(&expert, &everywhere, Depth::Simple), None);
+}

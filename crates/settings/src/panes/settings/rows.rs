@@ -19,6 +19,7 @@ use super::{levels, project_rows, words};
 
 mod placement;
 pub mod source;
+pub mod voice_privacy;
 
 pub use placement::{
     outside_project, project_only, single_control, single_control_help, trimmed_rows,
@@ -1009,6 +1010,9 @@ pub fn drawn_on(schema: &Schema, page: Option<&str>, path: &str) -> bool {
     if page == around || own.is_some_and(|own| page == Some(own)) {
         return true;
     }
+    if page.is_none() && voice_privacy::is_shortcut(schema, path) {
+        return true;
+    }
     let Some(page) = page else {
         return false;
     };
@@ -1268,6 +1272,9 @@ pub fn shown_now(
         return false;
     }
     let Some(page) = page else {
+        if voice_privacy::is_shortcut(schema, path) {
+            return voice_privacy::shown(schema, level, path, folded, sight);
+        }
         return row_shown(schema, level, path, folded, sight);
     };
     let Some(field) = super::editing::known_field(schema, page) else {

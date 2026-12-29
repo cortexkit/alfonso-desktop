@@ -3,7 +3,9 @@
 use crate::clock::Zone;
 use crate::model::{clock, day};
 use crate::panes::empty::Empty;
-use crate::wire::device_approvals::{Answer, Card, Decision, DeviceApprovals, Kind, typed_code};
+use crate::wire::device_approvals::{
+    Answer, Card, Decision, DeviceApprovals, Kind, UNCONFIRMED, typed_code,
+};
 
 pub mod dialog;
 
@@ -158,6 +160,7 @@ fn ended_words(card: &Card, answer: &Answer) -> String {
         (_, Answer::Unknown(_)) => {
             "It is no longer waiting, so your answer most likely reached your account.".into()
         }
+        (_, Answer::Unconfirmed) => UNCONFIRMED.into(),
         (_, Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_)) => String::new(),
     }
 }
@@ -238,10 +241,7 @@ pub fn key(key: &str) -> Option<Key> {
 }
 
 fn pending(held: &DeviceApprovals) -> &[Card] {
-    match &held.read {
-        Some(Ok(cards)) => cards,
-        _ => &[],
-    }
+    held.pending_cards()
 }
 
 /// Whether an answer can be offered for this card. If an earlier answer
@@ -249,7 +249,10 @@ fn pending(held: &DeviceApprovals) -> &[Card] {
 pub fn answerable(card: &Card, held: &DeviceApprovals) -> bool {
     !matches!(
         held.answers.get(&card.id),
-        Some((_, Answer::Sending | Answer::Unknown(_)))
+        Some((
+            _,
+            Answer::Sending | Answer::Unknown(_) | Answer::Unconfirmed
+        ))
     )
 }
 
@@ -283,6 +286,8 @@ pub struct List {
     /// The header counts only waiting cards, not answers that ended here.
     pub count: String,
     pub cards: Vec<CardView>,
+    /// Waiting requests that require a newer reader.
+    pub unreadable: Option<String>,
     /// What the list says when the read found no devices waiting for
     /// approval.
     pub empty: Option<Empty>,
@@ -368,10 +373,18 @@ pub fn view(
     zone: Zone,
     own: Option<&OwnRequest>,
 ) -> View {
-    let cards = match &held.read {
+    let list = match &held.read {
         None => return View::Reading,
         Some(Err(reason)) => return View::Failed(reason.clone()),
-        Some(Ok(cards)) => cards,
+        Some(Ok(list)) => list,
+    };
+    let cards = &list.cards;
+    let unreadable = match list.unreadable {
+        None | Some(0) => None,
+        Some(1) => Some("1 more request needs a newer Alfonso to be shown.".into()),
+        Some(n) => Some(format!(
+            "{n} more requests need a newer Alfonso to be shown."
+        )),
     };
     let ended = held.ended();
     View::List(List {
@@ -390,13 +403,14 @@ pub fn view(
                 card_view(card, shown, answer, now, zone)
             })
             .collect(),
-        empty: cards.is_empty().then(|| {
+        empty: (cards.is_empty() && unreadable.is_none()).then(|| {
             Empty::new(
                 "Nothing waits for approval",
                 "A device that asks to join your account shows here.",
                 "No devices are waiting for approval.",
             )
         }),
+        unreadable,
         ended: (!ended.is_empty()).then(|| Ended {
             heading: "Answered here",
             lines: ended
@@ -460,6 +474,10 @@ fn card_view(card: &Card, shown: Shown, answer: Option<&Answer>, now: i64, zone:
         Some(Answer::Sending) => Actions::Sending("Sending…"),
         Some(Answer::Unknown(reason)) => Actions::CheckAgain {
             reason: reason.clone(),
+            label: "Check again",
+        },
+        Some(Answer::Unconfirmed) => Actions::CheckAgain {
+            reason: UNCONFIRMED.into(),
             label: "Check again",
         },
         _ => {
@@ -544,7 +562,7 @@ mod tests {
     fn a_card_whose_answer_may_have_landed_is_not_offered_again_before_a_read() {
         let cards = sample_cards();
         let mut held = DeviceApprovals::default();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         held.answers.insert(
             cards[0].id.clone(),
             (cards[0].clone(), Answer::Unknown("lost".into())),
@@ -560,7 +578,7 @@ mod tests {
             !answerable(&cards[0], &held),
             "checking again waits for a read to show it still waiting"
         );
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         assert!(answerable(&cards[0], &held));
     }
 
@@ -571,7 +589,7 @@ mod tests {
         // must still leave it out: approval needs the other device's screen.
         cards[0].code = Some("111122223333".into());
         let mut held = DeviceApprovals::default();
-        held.landed(Ok((cards, vec![])));
+        held.landed(Ok((cards.into(), vec![])));
         let View::List(list) = view(&held, None, 0, crate::clock::Zone::Local, None) else {
             panic!("the read should show a list");
         };
@@ -591,7 +609,7 @@ mod tests {
         assert!(
             matches!(view(&held, None, 0, crate::clock::Zone::Local, None), View::Failed(words) if words == reason)
         );
-        held.landed(Ok((vec![], vec![])));
+        held.landed(Ok((vec![].into(), vec![])));
         assert!(
             matches!(view(&held, None, 0, crate::clock::Zone::Local, None), View::List(list) if list.count == "0" && list.stale.is_none() && list.empty == Some(Empty::new(
                 "Nothing waits for approval",
@@ -600,9 +618,9 @@ mod tests {
             )))
         );
         let cards = sample_cards();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         held.answered(cards[0].clone(), Answer::Taken(Decision::Cancel));
-        held.landed(Ok((vec![cards[1].clone()], vec![])));
+        held.landed(Ok((vec![cards[1].clone()].into(), vec![])));
         held.landed(Err(reason.into()));
         let View::List(list) = view(&held, Some(0), 0, crate::clock::Zone::Local, None) else {
             panic!("the last good list should stay on screen");
@@ -693,7 +711,7 @@ mod tests {
         let cards = sample_cards();
         let request = own_request(&cards[0]);
         let mut held = DeviceApprovals::default();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
 
         let shown = list(&held, Some(&request));
         let card = &shown.cards[0];
@@ -745,7 +763,7 @@ mod tests {
         let mut cards = sample_cards();
         cards[1].fingerprint = cards[0].fingerprint.clone();
         let mut held = DeviceApprovals::default();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
 
         let shown = list(&held, None);
         let removal = &shown.cards[1];
@@ -761,7 +779,7 @@ mod tests {
         assert!(offers(&cards[0], Decision::Approve, &held));
 
         // Once the join was answered, the removal is as before.
-        held.landed(Ok((vec![cards[1].clone()], vec![])));
+        held.landed(Ok((vec![cards[1].clone()].into(), vec![])));
         let shown = list(&held, None);
         assert!(shown.cards[0].code.is_some());
         assert!(offers(&cards[1], Decision::Approve, &held));
@@ -782,7 +800,7 @@ mod tests {
             cards[0].device_name = name.into();
             assert_eq!(name_hidden(&cards[0]), hidden, "{name}");
             let mut held = DeviceApprovals::default();
-            held.landed(Ok((cards.clone(), vec![])));
+            held.landed(Ok((cards.clone().into(), vec![])));
             let shown = list(&held, None);
             let card = &shown.cards[0];
             assert_eq!(card.name.contains(name), !hidden);
@@ -802,6 +820,38 @@ mod tests {
         // able to tell which device goes.
         cards[1].device_name = "Laptop 1234 5678 9012".into();
         assert!(!name_hidden(&cards[1]));
+    }
+
+    /// Requests that this app can't show are counted, so the page never says that
+    /// nothing waits while something does.
+    #[test]
+    fn callosum_recordings_unreadable_counts_do_not_claim_no_requests_are_waiting() {
+        use crate::wire::device_approvals::Listing;
+
+        for (unreadable, expected) in [
+            (None, None),
+            (Some(0), None),
+            (
+                Some(1),
+                Some("1 more request needs a newer Alfonso to be shown."),
+            ),
+            (
+                Some(3),
+                Some("3 more requests need a newer Alfonso to be shown."),
+            ),
+        ] {
+            let mut held = DeviceApprovals::default();
+            held.landed(Ok((
+                Listing {
+                    cards: vec![],
+                    unreadable,
+                },
+                vec![],
+            )));
+            let shown = list(&held, None);
+            assert_eq!(shown.unreadable.as_deref(), expected);
+            assert_eq!(shown.empty.is_some(), expected.is_none());
+        }
     }
 
     /// A computer joining with one sign-in says it is a computer and what
@@ -839,7 +889,7 @@ mod tests {
         let request = own_request(&cards[0]);
         let mut held = DeviceApprovals::default();
         assert_eq!(standing(&held, Some(&request)), OwnStanding::Absent);
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         assert_eq!(standing(&held, None), OwnStanding::Absent);
         assert_eq!(standing(&held, Some(&request)), OwnStanding::Listed);
         // Join cards carry no fingerprint, so the id alone tells this request.
@@ -853,7 +903,7 @@ mod tests {
         assert_eq!(standing(&held, Some(&request)), OwnStanding::Listed);
         held.answered(cards[0].clone(), Answer::Taken(Decision::Approve));
         assert_eq!(standing(&held, Some(&request)), OwnStanding::Approved);
-        held.landed(Ok((vec![cards[1].clone()], vec![])));
+        held.landed(Ok((vec![cards[1].clone()].into(), vec![])));
         assert_eq!(
             standing(&held, Some(&request)),
             OwnStanding::Approved,

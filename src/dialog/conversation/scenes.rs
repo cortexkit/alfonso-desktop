@@ -49,6 +49,7 @@ pub(crate) fn show(s: &mut App, scene: Scene) {
         line: alfonso_core::panes::words::woke_line(
             OWN,
             &alfonso_core::panes::conversation::time_words(now - wake_age, s.zone()),
+            sentences::Language::English,
         ),
     };
     let at = match scene {

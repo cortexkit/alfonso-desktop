@@ -244,14 +244,17 @@ fn show_runs_compares_with_explore_until_the_dates_or_filters_change() {
         range: Some(DAY),
     });
     let mut live = Live::<u8>::default();
+    // Start with the checkbox selected. Entering from the CortexKit table
+    // changes scope, so a kept mixed total cannot answer the new visit.
+    live.window_mut(1).set_include_unmanaged(true);
     live.sync(vec![(1, shown(DAY))], LINK);
     answer_all(&mut live, &page(Vec::new()));
 
-    // The whole fleet, unmanaged usage included and every call valued: the
+    // The whole fleet, only CortexKit usage and every call valued: the
     // totals are Explore's figure, so nothing is said.
     let whole = transfer::show_runs(&[], &[]);
     live.window_mut(1).enter(whole, compared);
-    assert!(live.window(&1).unwrap().include_unmanaged());
+    assert!(!live.window(&1).unwrap().include_unmanaged());
     assert_eq!(
         live.window(&1).unwrap().note(),
         Some(DIFFER_NOTE),

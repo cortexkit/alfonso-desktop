@@ -60,6 +60,7 @@ pub(super) fn body(
         .children(model.computers.map(|line| computers(line, p)))
         .children(model.comparison_note.map(|line| computers(line, p)))
         .child(cards)
+        .children(model.shared_credit.map(|line| computers(line, p)))
         .children(
             model
                 .valuation_notes
@@ -236,6 +237,7 @@ pub(super) fn pickable(
 fn card_heading(title: &str, detail: impl Into<String>, p: &Palette) -> El {
     row()
         .min_w(0.)
+        .items_baseline()
         .justify_between()
         .gap(S8)
         .child(line(title, 13., SEMIBOLD, p.ink))

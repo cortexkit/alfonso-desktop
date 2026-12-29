@@ -9,10 +9,11 @@
 //! in the grid that can't be selected or copied, and wipes them when the
 //! dialog moves past them or closes.
 
-use alfonso_core::sign_ins::recovery::{self as rules, Intent, Step, words};
-use alfonso_core::wire::recovery as wire;
+use alfonso_core::sign_ins::recovery::{self as rules, Ids, Intent, Step, words};
+use alfonso_core::wire::recovery::{self as wire, Prepared};
 use rune::{Color, Cursor, El, Tx, col, text};
 
+use super::recovery_one_key::{self, Asked};
 use super::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::panes::sign_ins::recovery::{self as page, Call, Purpose};
 use crate::state::{App, InWindow, Which, WindowId};
@@ -42,8 +43,19 @@ pub struct Opened {
     written_at_ms: i64,
 }
 
-/// Opens the dialog over the window `which` on `step`.
+/// Opens the dialog over the window `which` on `step`. A new key is offered
+/// the one the person's other computers share first ([`recovery_one_key`]).
 pub(crate) fn open(s: &mut App, which: impl Which, step: Step) {
+    if let Step::Intro {
+        intent,
+        checking: false,
+        notice: None,
+    } = step
+        && let Some(target) = recovery_one_key::offered(s, None)
+    {
+        recovery_one_key::open(s, which, target, Asked::ForAKey(intent));
+        return;
+    }
     if matches!(
         step,
         Step::Intro {
@@ -62,6 +74,38 @@ pub(crate) fn open(s: &mut App, which: impl Which, step: Step) {
             check_line: None,
             written_at_ms: 0,
         })),
+    );
+}
+
+/// Opens the dialog over `window` with the words of the key `prepared`, which
+/// the vault made for `intent` before the person chose to make a second key.
+pub(super) fn resume(s: &mut App, window: WindowId, intent: Intent, prepared: Prepared) {
+    open(
+        s,
+        window,
+        Step::Words {
+            intent,
+            ids: Ids::of(&prepared),
+            confirming: false,
+            notice: None,
+        },
+    );
+    s.windows.get_mut(window).recovery_words = Some(prepared.words);
+}
+
+/// Opens the dialog over `window` while the vault prepares a key for
+/// `intent`, which the input gate let through.
+pub(super) fn prepare(s: &mut App, window: WindowId, intent: Intent, tx: &mut Tx) {
+    let mut step = Step::intro(intent);
+    let Some(replace) = step.continue_pressed() else {
+        return;
+    };
+    open(s, window, step);
+    page::send(
+        s,
+        Call::Vault(wire::prepare_request(replace)),
+        Purpose::Prepare(window),
+        tx,
     );
 }
 
@@ -343,14 +387,16 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 /// Moves the dialog in the window `tx` runs in to `step`, with nothing sent.
 fn go_on(s: &mut App, tx: &mut Tx, step: Step) {
     let window = s.windows.id_of(tx.window_key());
-    if matches!(
+    let first = matches!(step, Step::Intro { .. });
+    let create = matches!(
         step,
         Step::Intro {
             intent: Intent::Create,
             ..
         }
-    ) {
-        super::recovery_choice::create(s, window);
+    );
+    if create || (first && recovery_one_key::offered(s, None).is_some()) {
+        open(s, window, step);
     } else if let Some(at) = step_mut(s, window) {
         *at = step;
     }

@@ -73,8 +73,8 @@ pub fn checked_options() -> CallOptions {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Refusal {
     pub code: String,
-    // A refusal relayed from elsewhere may carry no sentence; the app words
-    // every code itself and uses this only in the log.
+    // A refusal relayed from elsewhere may carry no sentence. A restore
+    // point conflict carries wording that can be shown as it is.
     #[serde(default)]
     pub message: String,
     pub detail: Option<Value>,
@@ -366,7 +366,8 @@ pub struct Computer {
     #[serde(default)]
     pub machine: Option<String>,
     /// The computer is no member of the backup any more. Absent for every
-    /// other one, and from an engram older than this member.
+    /// other one, and from an engram older than this member. Such a row has
+    /// no `state` and no `added_at`.
     #[serde(default)]
     pub removed: bool,
     /// Its removal went through or was begun, but the backup keys haven't
@@ -374,6 +375,21 @@ pub struct Computer {
     /// [`finish_removal`]. Absent otherwise.
     #[serde(default)]
     pub key_change_owed: bool,
+    /// This row is the old entry of the computer that answers, which lost its
+    /// backup keys and has a new entry with this id. Engram takes the old one
+    /// away by itself. Only that computer says it, and only of itself.
+    #[serde(default)]
+    pub replaced_by: Option<String>,
+}
+
+impl Computer {
+    /// Whether only its restore points are left: it was removed from the
+    /// backup and no person has to finish that, or the same computer has a new
+    /// entry. It is no computer to choose, to pair with or to turn backup on
+    /// for.
+    pub fn only_points_left(&self) -> bool {
+        (self.removed || self.replaced_by.is_some()) && !self.key_change_owed
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -478,7 +494,9 @@ pub enum Roster {
 /// is incomplete before any of its rows is looked at. Unlike [`page`],
 /// which shows the rows it can, a row this app can't read fails the whole
 /// read: the row left out could be the computer a step looks for, or a
-/// second row naming the same one.
+/// second row naming the same one. Only rows of which restore points are all
+/// that is left ([`Computer::only_points_left`]) are left out, readable or
+/// not: they are no computers of the account.
 pub fn roster(result: Result<Vec<u8>, CallError>) -> Result<Roster, Failure> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -495,8 +513,12 @@ pub fn roster(result: Result<Vec<u8>, CallError>) -> Result<Roster, Failure> {
         log_line!("backup: the computer list names a further page, so it is not the whole account");
         return Ok(Roster::Incomplete);
     }
+    let left = |row: &Value| {
+        (row["removed"] == true || !row["replacedBy"].is_null()) && row["keyChangeOwed"] != true
+    };
     raw.items
         .into_iter()
+        .filter(|row| !left(row))
         .map(|row| from_value(row, "computer"))
         .collect::<Result<_, _>>()
         .map(Roster::Complete)
@@ -522,8 +544,11 @@ pub fn usage() -> Request {
     (Op::BackupUsage, json!({}))
 }
 
+/// The account's computers, and those removed from the backup for as long as
+/// a restore point of theirs exists. An engram that doesn't know the member
+/// ignores it and leaves the removed ones out, so it goes with every read.
 pub fn computers() -> Request {
-    (Op::BackupComputers, json!({}))
+    (Op::BackupComputers, json!({"includeRemoved": true}))
 }
 
 /// A page of this computer's past runs, newest first.

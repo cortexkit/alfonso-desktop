@@ -60,6 +60,51 @@ pub const FONSOS_NEED_ACCESS: &str =
 /// What an update with no other title says of a plugin with no server.
 pub const NO_CONNECTION: &str = "Adds no service connection.";
 
+const OPEN_APPROVALS_NOTE: &str =
+    "Your settings let most changes run without asking. Deleting and email still ask.";
+
+/// Older releases still ask even when the effective setting is Open.
+pub fn supports_open_approvals(version: &str) -> bool {
+    alfonso_wire::versions::numbers(version).is_some_and(|version| version >= [0, 1, 20])
+}
+
+/// Whether any side of a listed action says "Asks first".
+pub fn has_asking_actions(card: &PluginCard) -> bool {
+    card.update
+        .iter()
+        .flat_map(|update| &update.rows)
+        .any(|row| match row {
+            AccessRow::AddedAction { after, .. } => asks_first(after),
+            AccessRow::ChangedAction { before, after, .. } => {
+                asks_first(before) || asks_first(after)
+            }
+            AccessRow::RemovedAction { before, .. } => asks_first(before),
+            _ => false,
+        })
+}
+
+/// Put the computer's effective approval note beneath the first qualifying
+/// action list on the page, without changing any of the package's own rows.
+pub fn note_open_approvals<'a, 'r: 'a>(
+    plugins: impl Iterator<Item = &'a mut PluginView<'r>>,
+    effective: Option<&str>,
+    version: Option<&str>,
+) {
+    if effective != Some("allow") || !version.is_some_and(supports_open_approvals) {
+        return;
+    }
+    for plugin in plugins.filter(|plugin| has_asking_actions(plugin.card)) {
+        if let Some(group) = plugin
+            .groups
+            .iter_mut()
+            .find(|group| group.caption == ACTION_CHANGES)
+        {
+            group.note = Some(OPEN_APPROVALS_NOTE.into());
+            break;
+        }
+    }
+}
+
 impl PluginView<'_> {
     /// A service can use a familiar name, even when an outside publisher
     /// supplied it as a dependency. Name that package's own publisher here,
@@ -367,13 +412,17 @@ fn change_words(reason: ActionChange) -> &'static str {
     }
 }
 
+fn asks_first(access: &ActionAccess) -> bool {
+    !access.email_send && access.ask_first
+}
+
 /// A block is in addition to the action's risk. A mail action has its own
 /// approval rule instead of the usual Ask first choice.
 fn side_lines(lines: &mut Vec<String>, prefix: &str, access: &ActionAccess, title: Option<&str>) {
     let mut words: Vec<&str> = title.into_iter().collect();
     words.push(risk_words(access.risk));
     if !access.email_send {
-        words.push(if access.ask_first {
+        words.push(if asks_first(access) {
             "Asks first"
         } else {
             "Doesn\u{2019}t ask first"

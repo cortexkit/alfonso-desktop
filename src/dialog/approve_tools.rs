@@ -68,6 +68,12 @@ pub struct Opened {
 }
 
 impl Opened {
+    pub(super) fn holds_changes(&self) -> bool {
+        !self.over && self.review.picked()
+    }
+}
+
+impl Opened {
     fn new(review: Review, owner: &str, opener: String, pane: u64) -> Self {
         Self {
             opening: OPENINGS.fetch_add(1, Ordering::Relaxed),

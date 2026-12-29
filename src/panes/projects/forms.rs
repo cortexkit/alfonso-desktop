@@ -110,6 +110,15 @@ impl Form {
     }
 }
 
+/// Whether this computer has no workspace yet, by a list that says so.
+fn first_workspace(s: &App, form: &Form) -> bool {
+    let listed = s.data.projects.registry.as_ref();
+    form.picked().is_none()
+        && listed
+            .and_then(|listed| listed.workspaces.as_ref())
+            .is_some_and(Vec::is_empty)
+}
+
 pub(super) fn draw(s: &InWindow, pane: u64, form: &Form) -> El {
     let workspace = matches!(form.kind, FormKind::Workspace);
     // A workspace and computer with a job, or an Add whose answer never
@@ -123,7 +132,12 @@ pub(super) fn draw(s: &InWindow, pane: u64, form: &Form) -> El {
         FormKind::Workspace => heading(
             s,
             "A new workspace",
-            Some("A workspace groups projects that belong together"),
+            // "Project…" leads here too while there is no workspace.
+            Some(if first_workspace(s, form) {
+                "A project belongs to a workspace. This makes both."
+            } else {
+                "A workspace groups projects that belong together"
+            }),
             None,
         ),
         FormKind::Project { name, .. } => project_heading(s, name),
@@ -642,6 +656,7 @@ pub(super) fn controls(s: &App, form: &Form) -> Vec<(String, Option<Action>)> {
         if super::paired::shows_choice(&super::computers::Known::new(s)) {
             keys.push(entry(Action::ComputerMenu));
         }
+        keys.extend(super::paired::missing_workspace_action(s, form).map(entry));
         // The name fields, in the order they show: each project name comes
         // after its folder's Choose… and the tick under it.
         if workspace {

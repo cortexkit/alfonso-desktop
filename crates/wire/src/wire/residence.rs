@@ -166,6 +166,21 @@ pub struct Workspace {
     pub name: Option<String>,
 }
 
+/// A failure on the last finished turn of a chat.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct LastTurnFailed {
+    pub at_ms: i64,
+    pub code: String,
+    pub message: String,
+    pub in_a_row: u64,
+}
+
+pub(super) fn readable_last_turn_failed<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<LastTurnFailed>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
 /// One Alfonso's row.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +211,14 @@ pub struct Residence {
     pub activity: Activity,
     /// When `activity` last changed; absent while it is unknown.
     pub activity_at_ms: Option<i64>,
+    /// Omitted after a successful turn and by older services. An unreadable
+    /// failure is left out so the rest of the row still reads.
+    #[serde(
+        rename = "last_turn_failed",
+        default,
+        deserialize_with = "readable_last_turn_failed"
+    )]
+    pub last_turn_failed: Option<LastTurnFailed>,
     /// Its delegated work running now. Absent when Prefrontal gives no count,
     /// or one this app cannot read, which is not the same as none running.
     #[serde(default, deserialize_with = "readable_work")]
@@ -720,6 +743,7 @@ pub async fn follow(conn: Conn, reopen: Reopen, tx: mpsc::UnboundedSender<Update
 
 #[cfg(test)]
 mod tests {
+    mod last_turn;
     use super::*;
     use crate::wire::released::ReleaseReason;
     use serde_json::json;

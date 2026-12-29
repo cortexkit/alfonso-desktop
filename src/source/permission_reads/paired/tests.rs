@@ -48,6 +48,7 @@ fn list_request(list: &Value) -> Value {
         json!("email-scope-replies"),
         json!("last-read-permissions"),
         json!("incomplete-permissions"),
+        json!("permissions-went-back"),
     ]);
     asks
 }
@@ -473,7 +474,7 @@ fn a_row_cached_from_an_earlier_link_sends_nothing_until_a_fresh_list_on_the_new
     assert_eq!(lists(&again).len(), 1);
     assert_eq!(
         lists(&again)[0],
-        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}),
+        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}),
         "a new link's read asks for the whole list"
     );
     assert!(!current(&rig.rt.state, WORKSHOP_BOX));
@@ -562,7 +563,7 @@ fn two_computers_with_coincident_ids_stay_apart() {
     assert_eq!(
         lists(&again),
         [
-            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]})
+            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]})
         ]
     );
     assert!(rig.revoke(SHED_BOX, &shed_row));

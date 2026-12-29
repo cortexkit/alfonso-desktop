@@ -45,7 +45,12 @@ impl List {
     }
 
     pub fn empty_reason(&self) -> Option<EmptyReason> {
-        self.choices.empty_reason
+        self.choices.empty_reason.clone()
+    }
+
+    /// Whether it is empty because routing may not see some keys.
+    pub fn keys_withheld(&self) -> bool {
+        self.choices.withheld().is_some()
     }
 
     /// Where the model stands that a Fonso starts on before the person picks
@@ -122,6 +127,13 @@ fn list<'a>(models: &'a Models, alfonso: &Alfonso) -> Option<&'a List> {
 /// The model an Alfonso starts on: the person's pick while it is offered.
 /// Before they pick one it is the list's first ([`List::first`]).
 pub fn model(models: &Models, alfonso: &Alfonso) -> Option<Selection> {
+    let list = list(models, alfonso)?;
+    let picked = model_for_picker(models, alfonso)?;
+    Some(list.choices.with_recommended_effort(picked))
+}
+
+/// The picker edits the choice, not the recommendation the form supplies.
+pub fn model_for_picker(models: &Models, alfonso: &Alfonso) -> Option<Selection> {
     let list = list(models, alfonso)?;
     match &alfonso.model {
         Some(picked) => place(list, picked).map(|_| picked.clone()),

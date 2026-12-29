@@ -54,6 +54,7 @@ pub(super) fn words_key(pane: u64, computer: &str) -> String {
 #[derive(PartialEq)]
 struct Captured {
     button: RowPress,
+    retry: Option<RowPress>,
     cancel: Option<RowPress>,
     turn_off: Option<RowPress>,
 }
@@ -128,10 +129,28 @@ pub(super) fn section(
     name: &str,
     room: Option<f32>,
 ) -> Option<El> {
-    let shown = shown_row(s, s.id(), pane, computer, name)?;
+    let mut shown = shown_row(s, s.id(), pane, computer, name)?;
     let here = crate::dialog::presence::local_name(s);
+    let keys = &s.data.approval_keys;
+    let view = keys.row_view(computer);
+    let vault = words::vault_setup_row(&view.facts(name, &here, keys.system));
+    if vault.is_some()
+        && view.setup_failure.is_none()
+        && view.turn_off_failure.is_none()
+        && !view.typed_expired
+    {
+        shown.refusal = None;
+    }
     let caption = format!("What {here} may do on {name}");
-    draw(s, pane, computer, &caption, words::ROW_LABEL, shown, room)
+    draw(
+        s,
+        pane,
+        computer,
+        &caption,
+        words::ROW_LABEL,
+        (shown, vault),
+        room,
+    )
 }
 
 /// This computer's own row, independent of the list of paired computers.
@@ -142,14 +161,56 @@ pub(super) fn here_section(s: &InWindow, pane: u64, room: Option<f32>) -> Option
         Some(observer) => observer.row(),
         None => words::here_row(&view.here(keys.system)),
     };
-    draw(
+    let own = draw(
         s,
         pane,
         LOCAL_ROW,
         HERE_CAPTION,
         words::HERE_ROW_LABEL,
-        shown,
+        (shown, None),
         room,
+    )?;
+    Some(match settings_waiting(s, pane) {
+        Some(waiting) => col().min_w(0.).gap(S8).child(own).child(waiting),
+        None => own,
+    })
+}
+
+/// The key of Review… beside the shared settings that wait.
+pub(crate) fn review_key(pane: u64) -> String {
+    format!("computers-{pane}-shared-settings")
+}
+
+/// The quiet line under this computer's key while shared settings that a
+/// replaced key signed wait to be confirmed with this one.
+fn settings_waiting(s: &InWindow, pane: u64) -> Option<El> {
+    use alfonso_core::panes::approval_key::shared_settings::{REVIEW, row as waiting_words};
+    let waiting = s.data.approval_keys.settings_waiting();
+    if waiting == 0 {
+        return None;
+    }
+    let p = &s.palette;
+    let words = waiting_words(waiting);
+    let review = control(REVIEW, &Control::Plain, Size::Compact, p)
+        .key(review_key(pane))
+        .label(spoken::about(REVIEW, &words, sentences::Language::English))
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            crate::source::approval_key::renewal::review(s, tx);
+        });
+    Some(
+        row()
+            .min_w(0.)
+            .flex_wrap()
+            .gap(S10)
+            .center_y()
+            .child(
+                styled(words, TEXT, p.ink_3)
+                    .wrap_anywhere()
+                    .w(0.)
+                    .grow(1.)
+                    .min_w(WORDS_LEAST),
+            )
+            .child(review),
     )
 }
 
@@ -220,6 +281,7 @@ fn hold(
         .map(|(_, attempt)| (computer.to_owned(), attempt));
     let captured = Captured {
         button: RowPress::capture(s, which, computer, pane, Some(shown.action)),
+        retry: RowPress::capture_vault_retry(s, which, computer, pane),
         cancel: shown
             .cancel
             .then(|| RowPress::capture(s, which, computer, pane, None)),
@@ -294,7 +356,7 @@ fn draw(
     computer: &str,
     caption: &str,
     label: &str,
-    shown: Row,
+    (shown, vault): (Row, Option<words::VaultRow>),
     room: Option<f32>,
 ) -> Option<El> {
     let p = &s.palette;
@@ -327,7 +389,13 @@ fn draw(
     // off says what it is for. A typed confirmation's own buttons don't repeat.
     let button = match shown.action {
         RowAction::Confirm => button,
-        _ => button.map(|button| button.label(spoken::about(&shown.button, label))),
+        _ => button.map(|button| {
+            button.label(spoken::about(
+                &shown.button,
+                label,
+                sentences::Language::English,
+            ))
+        }),
     };
     let cancel = shown.cancel.then(|| {
         live(
@@ -352,7 +420,11 @@ fn draw(
             &captured,
             |captured| captured.turn_off.as_ref(),
         )
-        .label(spoken::about(words::TURN_OFF, label))
+        .label(spoken::about(
+            words::TURN_OFF,
+            label,
+            sentences::Language::English,
+        ))
     });
     let controls = (button.is_some() || cancel.is_some() || turn_off.is_some()).then(|| {
         row()
@@ -398,7 +470,11 @@ fn draw(
                     .children(controls),
             )
             .children(shown.refusal.map(|refusal| {
-                let ink = p.write_failure(&refusal.words);
+                let ink = if refusal.waits {
+                    p.page_warning
+                } else {
+                    p.write_failure(&refusal.words)
+                };
                 let selectable = !s.windows.get(s.id()).gate.looks_only();
                 crate::ui::refusal_text(&refusal.words, selectable, |words| {
                     styled(words, META, ink).wrap_anywhere()
@@ -413,7 +489,46 @@ fn draw(
                 shown
                     .note
                     .map(|note| styled(note, META, p.page_warning).wrap_anywhere()),
-            ),
+            )
+            .children(vault.map(|vault| {
+                let retry = vault.retry && captured.retry.is_some();
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .flex_wrap()
+                    .gap(S10)
+                    .center_y()
+                    .pt(S6)
+                    .child(
+                        col()
+                            .min_w(WORDS_LEAST)
+                            .w(0.)
+                            .grow(1.)
+                            .gap(S6)
+                            .child(
+                                styled(words::SAVED_SIGN_INS_AND_KEYS, TITLE, p.ink)
+                                    .wrap_anywhere(),
+                            )
+                            .child(styled(vault.status, TEXT, p.ink_2).wrap_anywhere()),
+                    )
+                    .children(retry.then(|| {
+                        live(
+                            control(words::TRY_VAULT_AGAIN, &Control::Plain, Size::Compact, p),
+                            Place {
+                                key: format!("computers-{pane}-vault-retry-{computer}"),
+                                pane,
+                                confirm: false,
+                            },
+                            &captured,
+                            |captured| captured.retry.as_ref(),
+                        )
+                        .label(spoken::about(
+                            words::TRY_VAULT_AGAIN,
+                            words::SAVED_SIGN_INS_AND_KEYS,
+                            sentences::Language::English,
+                        ))
+                    }))
+            })),
     )
 }
 
@@ -487,5 +602,5 @@ pub(crate) fn take_unshown(s: &App) -> Vec<Unshown> {
     taken
 }
 
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }

@@ -163,6 +163,7 @@ fn list(s: &mut App) {
             outcome: outcome.into(),
             answer: answer.map(str::to_owned),
             closed_at: now - hours * 3_600_000,
+            ..ClosedAsk::default()
         };
     s.model.closed_asks.insert(
         agent.clone(),

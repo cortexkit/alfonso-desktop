@@ -6,12 +6,14 @@
 //! themselves are in [`crate::wire::analytics`].
 
 pub mod coverage;
+pub mod credit;
 pub mod plans;
 pub mod range;
 pub mod runs;
 pub mod scores;
 pub mod spend;
 
+pub use crate::provider_names::provider_name;
 pub use range::Span;
 
 use std::{
@@ -21,14 +23,14 @@ use std::{
 
 use crate::clock::Zone;
 use crate::computer_labels::Machines;
-use crate::phrases::capitalized;
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::analytics::{
     Failure, Grain, History, ScopedHistory, Window,
     computers::Computers,
-    report::{self, Grouping, ScopedReport},
+    first_recorded::{self, Origin},
+    report::{Grouping, ScopedReport},
 };
 
 /// How long a read stands before it is read again while the place shows it.
@@ -162,6 +164,7 @@ const TAB_KEYS: [(Tab, &str); 6] = [
 #[derive(Clone, Copy)]
 pub enum Shortcut {
     Tab(Tab),
+    Origin,
     Metric,
     Split,
     Compare,
@@ -173,6 +176,7 @@ pub enum Shortcut {
 /// Resolves the pane's letter and digit shortcuts, independent of focus handling.
 pub fn shortcut(key: &str) -> Option<Shortcut> {
     Some(match key {
+        "u" => Shortcut::Origin,
         "m" => Shortcut::Metric,
         "s" => Shortcut::Split,
         "c" => Shortcut::Compare,
@@ -250,6 +254,9 @@ pub fn failure_words(failure: &Failure) -> String {
         .into(),
         Failure::Refused { code, .. } if code == "dimension_unavailable" => {
             concat!(crate::module_name!(ASTROCYTE), " can't split by that yet.").into()
+        }
+        Failure::Refused { code, .. } if code == "invalid_grouping" => {
+            "Spending Tracker can’t show this selection. Check for updates.".into()
         }
         Failure::Refused { code, .. } if code == "combination_unavailable" => {
             crate::wire::analytics::report::combination_reason(failure).unwrap_or_else(|| {
@@ -400,7 +407,7 @@ pub fn plan_table<'a>(
         .refused
         .contains(&(analytics.span, newest))
     {
-        return Err(Notice::Failed(PLAN_TOO_LONG));
+        return Err(Notice::Failed(PLAN_TOO_LARGE));
     }
     let state = if newest {
         &analytics.plan_range.short
@@ -758,7 +765,7 @@ impl QuotaRead {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlansRead {
     pub span: Span,
-    pub report: crate::wire::analytics::multiplier::Report,
+    pub report: crate::wire::analytics::multiplier::Table,
 }
 
 /// A read of the span shown going out.
@@ -1062,8 +1069,7 @@ pub enum FirstRecorded {
 /// A date-picker read, including the identity checked before applying its answer.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FirstRecordedAsk {
-    pub request: report::Request,
-    computers: Computers,
+    pub request: first_recorded::Request,
     ticket: ReadTicket,
 }
 
@@ -1075,7 +1081,9 @@ impl FirstRecordedAsk {
 }
 
 struct FirstRecordedKey {
+    origin: Origin,
     scope_visit: u64,
+    epoch: Option<u64>,
     computers: Computers,
     zone: String,
 }
@@ -1089,8 +1097,7 @@ enum LedgerFloor {
 #[derive(Default)]
 struct LedgerFloors {
     epoch: Option<u64>,
-    local: Option<LedgerFloor>,
-    all: Option<LedgerFloor>,
+    floors: std::collections::HashMap<(Computers, Origin), LedgerFloor>,
 }
 
 impl LedgerFloors {
@@ -1103,28 +1110,20 @@ impl LedgerFloors {
         }
     }
 
-    fn get(&self, computers: Computers) -> Option<LedgerFloor> {
-        match computers {
-            Computers::This => self.local,
-            Computers::All => self.all,
-        }
+    fn get(&self, computers: Computers, origin: Origin) -> Option<LedgerFloor> {
+        self.floors.get(&(computers, origin)).copied()
     }
 
-    fn note(&mut self, computers: Computers, first_ms: Option<i64>, partial: bool) {
-        let floor = match computers {
-            Computers::This => &mut self.local,
-            Computers::All => &mut self.all,
-        };
+    fn note(&mut self, computers: Computers, origin: Origin, first_ms: Option<i64>, partial: bool) {
+        let scope = (computers, origin);
         if partial {
             // A missing computer could be older. It cannot disprove a day
             // learned earlier from a complete report.
-            if !matches!(floor, Some(LedgerFloor::Known(_))) {
-                *floor = Some(LedgerFloor::Partial);
-            }
+            self.floors.entry(scope).or_insert(LedgerFloor::Partial);
         } else if let Some(first_ms) = first_ms {
-            *floor = Some(LedgerFloor::Known(first_ms));
-        } else if matches!(floor, Some(LedgerFloor::Partial)) {
-            *floor = None;
+            self.floors.insert(scope, LedgerFloor::Known(first_ms));
+        } else if matches!(self.floors.get(&scope), Some(LedgerFloor::Partial)) {
+            self.floors.remove(&scope);
         }
     }
 }
@@ -1142,11 +1141,15 @@ struct FirstRecordedRead {
 #[derive(Default)]
 pub struct PlanRange {
     refused: HashSet<(Span, bool)>,
+    /// A preset such as “This month” names different dates after midnight.
+    /// A reconnected service may also be able to return a smaller report.
+    context: Option<(NaiveDate, Option<u64>, String)>,
     newest: bool,
     short: SpanRead<PlansRead>,
 }
 
-pub const PLAN_TOO_LONG: &str = "This span is too long for this tab.";
+pub const PLAN_TOO_LARGE: &str =
+    "The plan comparison is too large to load at once. Choose a shorter date range.";
 pub const PLAN_SHOW_NEWEST: &str = "Show the newest 30 days";
 pub const PLAN_SHOW_WHOLE: &str = "Show the whole span";
 
@@ -1169,6 +1172,12 @@ pub struct Analytics {
     score_difficulty: scores::Difficulty,
     pub first_recorded: FirstRecorded,
     first_recorded_read: FirstRecordedRead,
+    /// Explore's selection lasts for this visit to the app. It must not
+    /// change the population of Overview, Plans or the budget editor.
+    explore_origin: Origin,
+    separates_usage: bool,
+    shared_credit_history: bool,
+    shared_credit_visit: u64,
     /// What the Overview counts and splits its chart by, and whether it
     /// draws the period before beside it.
     pub metric: spend::Metric,
@@ -1207,6 +1216,10 @@ impl Default for Analytics {
             score_difficulty: scores::Difficulty::default(),
             first_recorded: FirstRecorded::default(),
             first_recorded_read: FirstRecordedRead::default(),
+            explore_origin: Origin::CortexKit,
+            separates_usage: false,
+            shared_credit_history: false,
+            shared_credit_visit: 0,
             metric: spend::Metric::default(),
             split: None,
             compare: false,
@@ -1522,14 +1535,14 @@ impl Analytics {
         self.picked = None;
     }
 
-    /// Looks closer at what `target` names, then shows the Overview, where
-    /// a step down is drawn.
+    /// Overview counts only CortexKit work. A closer look at outside usage
+    /// must stay in Explore or the selected figures would change scope.
     pub fn open(&mut self, target: &Target) {
         let mut stepped = false;
         for (grouping, key) in &target.steps {
             stepped |= self.drill(*grouping, key);
         }
-        if stepped {
+        if stepped && !self.unmanaged() {
             self.tab = Tab::Overview;
         }
     }
@@ -1584,6 +1597,7 @@ impl Analytics {
     ) -> spend::ReportKey {
         spend::ReportKey {
             span: self.span,
+            origin: self.separates_usage.then(|| self.origin()),
             groups,
             previous,
             filters: self.filters(),
@@ -1598,6 +1612,76 @@ impl Analytics {
             spend::RowUse::Totals
         };
         self.key(vec![grouping], false, row_use)
+    }
+
+    /// Older reports can include outside usage. Neither their amounts nor
+    /// their date bounds can stand in for the new, narrower reports.
+    pub fn set_separates_usage(&mut self, offered: bool) -> bool {
+        if self.separates_usage == offered {
+            return false;
+        }
+        self.separates_usage = offered;
+        self.reports.clear();
+        self.picked = None;
+        self.reveal = false;
+        self.first_recorded_read.ledger = LedgerFloors::default();
+        self.retire_first_recorded();
+        self.first_recorded = FirstRecorded::Unknown;
+        self.first_recorded_read.replace_if_open = true;
+        true
+    }
+
+    pub fn can_switch_usage(&self) -> bool {
+        self.tab == Tab::Explore && (self.separates_usage || self.unmanaged())
+    }
+
+    fn shared_credit_history(&self) -> bool {
+        self.computers == Computers::All && self.shared_credit_history
+    }
+
+    /// Old reports may use a different credit calculation, so their figures
+    /// and warnings cannot stand in for the new read.
+    pub fn set_shared_credit_history(&mut self, supported: bool) -> bool {
+        if self.shared_credit_history == supported {
+            return false;
+        }
+        self.shared_credit_history = supported;
+        if self.computers == Computers::All {
+            self.shared_credit_visit = self
+                .shared_credit_visit
+                .checked_add(1)
+                .expect("credit history visits exhausted");
+            self.reports.clear();
+            self.picked = None;
+            self.reveal = false;
+            return true;
+        }
+        false
+    }
+
+    fn outside_unavailable(&self) -> bool {
+        self.unmanaged() && !self.separates_usage
+    }
+
+    pub fn unmanaged(&self) -> bool {
+        self.tab == Tab::Explore && self.explore_origin == Origin::Unmanaged
+    }
+
+    fn origin(&self) -> Origin {
+        if self.unmanaged() {
+            Origin::Unmanaged
+        } else {
+            Origin::CortexKit
+        }
+    }
+
+    fn explore_metric(&self) -> spend::Metric {
+        use spend::Metric;
+        match self.metric {
+            Metric::Calls | Metric::Tokens => self.metric,
+            _ if self.unmanaged() => Metric::ListValue,
+            _ => self.metric,
+        }
     }
 
     fn explore_key(&self) -> spend::ReportKey {
@@ -1628,6 +1712,7 @@ impl Analytics {
                 }
                 keys
             }
+            Tab::Explore if self.outside_unavailable() => Vec::new(),
             Tab::Explore => vec![self.explore_key()],
             // Runs reads the Spending Tracker's executions, not these reports.
             Tab::Runs | Tab::Plans | Tab::Scores | Tab::Budgets => Vec::new(),
@@ -1726,7 +1811,7 @@ impl Analytics {
                     report,
                     down,
                     across,
-                    self.metric,
+                    self.explore_metric(),
                     &currency,
                     spend::EXPLORE_SIZE,
                 );
@@ -1843,6 +1928,30 @@ impl Analytics {
                 self.first_recorded_read.replace_if_open |=
                     had_floor && self.ledger_floor().is_none();
             }
+            Shortcut::Origin => {
+                if !self.can_switch_usage() {
+                    return;
+                }
+                self.explore_origin = if self.unmanaged() {
+                    Origin::CortexKit
+                } else {
+                    Origin::Unmanaged
+                };
+                self.picked = None;
+                self.reveal = false;
+                self.reports.change_filter();
+                self.retire_first_recorded();
+                self.first_recorded = FirstRecorded::Unknown;
+                self.first_recorded_read.replace_if_open = true;
+            }
+            Shortcut::Metric if self.unmanaged() => {
+                use spend::Metric;
+                self.metric = match self.explore_metric() {
+                    Metric::ListValue => Metric::Tokens,
+                    Metric::Tokens => Metric::Calls,
+                    _ => Metric::ListValue,
+                };
+            }
             Shortcut::Metric => self.metric = self.metric.next(),
             Shortcut::Split => self.split = Some(spend::next_split(self.split())),
             Shortcut::Compare => self.compare = !self.compare,
@@ -1894,7 +2003,7 @@ impl Analytics {
                 report,
                 across,
                 down,
-                self.metric,
+                self.explore_metric(),
                 &spend::currency(report),
                 spend::EXPLORE_SIZE,
             );
@@ -2000,19 +2109,19 @@ impl Analytics {
         }
         match self.ledger_floor() {
             Some(LedgerFloor::Known(at)) => Some(at),
-            Some(LedgerFloor::Partial) => None,
-            None if self.first_recorded_matches_scope() => match self.first_recorded {
+            // A partial report cannot disprove a complete date lookup.
+            _ if self.first_recorded_matches_scope() => match self.first_recorded {
                 FirstRecorded::Known(at) => at,
                 _ => None,
             },
-            None => None,
+            _ => None,
         }
     }
 
     fn ledger_floor(&self) -> Option<LedgerFloor> {
         self.first_recorded_read
             .ledger
-            .get(self.first_recorded_computers())
+            .get(self.first_recorded_computers(), self.origin())
     }
 
     fn note_report_floor(
@@ -2023,9 +2132,10 @@ impl Analytics {
     ) -> bool {
         let before = self.first_recorded_ms();
         let was_held = matches!(self.ledger_floor(), Some(LedgerFloor::Partial));
+        let origin = self.origin();
         self.first_recorded_read
             .ledger
-            .note(computers, first_ms, partial);
+            .note(computers, origin, first_ms, partial);
         if computers == self.first_recorded_computers() {
             if self.ledger_floor().is_some() {
                 self.first_recorded_read.replace_if_open = false;
@@ -2050,9 +2160,10 @@ impl Analytics {
 
     fn first_recorded_matches_scope(&self) -> bool {
         self.first_recorded_read.key.as_ref().map_or_else(
-            || self.first_recorded_computers() == Computers::This,
+            || self.first_recorded_computers() == Computers::This && !self.unmanaged(),
             |key| {
                 key.scope_visit == self.scope_visit
+                    && key.origin == self.origin()
                     && (!self.tab.has_span() || key.computers == self.first_recorded_computers())
             },
         )
@@ -2085,7 +2196,7 @@ impl Analytics {
                 .first_recorded_read
                 .key
                 .as_ref()
-                .is_none_or(|key| key.zone == zone);
+                .is_none_or(|key| key.zone == zone && key.epoch == epoch);
         if !matches_key
             || self
                 .first_recorded_read
@@ -2108,6 +2219,7 @@ impl Analytics {
 
         let ask = matches!(self.first_recorded, FirstRecorded::Requested).then(|| {
             let computers = self.first_recorded_computers();
+            let origin = self.origin();
             let scope_visit = self.scope_visit;
             let read = &mut self.first_recorded_read;
             read.issue = read
@@ -2119,7 +2231,9 @@ impl Analytics {
                 issue: read.issue,
             };
             read.key = Some(FirstRecordedKey {
+                origin,
                 scope_visit,
+                epoch,
                 computers,
                 zone: zone.into(),
             });
@@ -2127,35 +2241,18 @@ impl Analytics {
             read.replace_if_open = false;
             self.first_recorded = FirstRecorded::Reading;
             FirstRecordedAsk {
-                request: report::Request::new(report::Grain::Range, zone).computers(computers),
-                computers,
+                request: first_recorded::Request { computers, origin },
                 ticket,
             }
         });
         (ask, cleared)
     }
 
-    /// Supplies a local recording without a connection. A live answer must
-    /// come through [`Self::apply_first_recorded_on`] with its own ticket.
-    pub fn apply_first_recorded(&mut self, report: Result<report::Report, Failure>) {
-        if !self
-            .first_recorded_read
-            .pending
-            .ticket()
-            .is_some_and(|ticket| ticket.session.epoch.is_none())
-            || self.first_recorded_computers() != Computers::This
-            || !self.first_recorded_matches_scope()
-        {
-            return;
-        }
-        self.finish_first_recorded(report.as_ref().map(Some));
-    }
-
     /// Takes only the exact pending issue from the current connection and zone.
     pub fn apply_first_recorded_on(
         &mut self,
         ask: &FirstRecordedAsk,
-        result: Result<ScopedReport, Failure>,
+        result: Result<first_recorded::Date, Failure>,
         epoch: u64,
         zone: &str,
     ) -> bool {
@@ -2164,7 +2261,7 @@ impl Analytics {
             || !self.first_recorded_matches_scope()
             || result
                 .as_ref()
-                .is_ok_and(|report| report.computers() != ask.computers)
+                .is_ok_and(|date| date.request != ask.request)
         {
             return false;
         }
@@ -2176,36 +2273,20 @@ impl Analytics {
             self.first_recorded_read.pending = PendingRead::Discarded;
             return false;
         }
-        if let Ok(report) = &result
-            && !report.coverage().is_some_and(|coverage| coverage.partial())
-            && let Some(at) = report.report().first_recorded_ms
-        {
-            self.first_recorded_read.pending = PendingRead::Idle;
-            self.first_recorded = FirstRecorded::Unknown;
-            self.note_report_floor(ask.computers, Some(at), false);
-            return true;
-        }
-        self.finish_first_recorded(result.as_ref().map(|report| {
-            // An excluded computer may have records older than the returned rows.
-            (!report.coverage().is_some_and(|coverage| coverage.partial())).then(|| report.report())
-        }));
-        true
-    }
-
-    fn finish_first_recorded(&mut self, report: Result<Option<&report::Report>, &Failure>) {
         self.first_recorded_read.pending = PendingRead::Idle;
-        self.first_recorded = match report {
-            Ok(Some(report)) => FirstRecorded::Known(
-                report
-                    .first_recorded_ms
-                    .or_else(|| report.rows.iter().map(|row| row.bucket_start_ms).min()),
-            ),
-            Ok(None) => FirstRecorded::Unknown,
+        self.first_recorded = match result {
+            // An excluded computer might have an earlier date. Do not lock
+            // the person out of those days or widen the read to all history.
+            Ok(date) if date.coverage.as_ref().is_some_and(|c| c.partial()) => {
+                FirstRecorded::Unknown
+            }
+            Ok(date) => FirstRecorded::Known(date.at_ms),
             Err(error) => {
-                log_line!("analytics: first recorded day: {}", failure_words(error));
+                log_line!("analytics: first recorded day: {}", failure_words(&error));
                 FirstRecorded::Unknown
             }
         };
+        true
     }
 
     /// Starts a read of the span shown, ending at `now`, for `read` when one
@@ -2289,7 +2370,7 @@ impl Analytics {
         // Budgets reads the Spending Tracker's status, not this history: it
         // asks for no report, quota, plan or score, and the earliest-day
         // fact the date picker asked for waits for a tab with a date.
-        if self.tab == Tab::Budgets {
+        if self.tab == Tab::Budgets || self.outside_unavailable() {
             self.scores.hide();
             return Reads::default();
         }
@@ -2311,6 +2392,7 @@ impl Analytics {
         }
         self.scores.hide();
         if self.tab == Tab::Plans {
+            self.refresh_plan_range(now.date_naive(), epoch, zone);
             let (mut quota, mut quota_scoped, mut quota_cleared) = (None, None, false);
             if let Some(epoch) = epoch {
                 (quota_scoped, quota_cleared) =
@@ -2328,6 +2410,7 @@ impl Analytics {
                 ..Reads::default()
             };
         }
+        let shared_credit_history = self.shared_credit_history();
         let reports = wanted
             .iter()
             .filter_map(|key| {
@@ -2343,7 +2426,12 @@ impl Analytics {
                     },
                 );
                 reports_cleared |= cleared;
-                ask
+                ask.map(|mut ask| {
+                    ask.request = ask
+                        .request
+                        .with_shared_credit_history(shared_credit_history);
+                    ask
+                })
             })
             .collect();
         Reads {
@@ -2411,7 +2499,7 @@ impl Analytics {
     /// Wait until a read of the selected tab is due. An in-flight read will
     /// wake the app when its answer arrives; no poll is needed for it yet.
     pub fn read_wait(&self, clock: Instant) -> Option<Duration> {
-        if self.tab == Tab::Budgets {
+        if self.tab == Tab::Budgets || self.outside_unavailable() {
             return None;
         }
         if matches!(self.first_recorded, FirstRecorded::Requested)
@@ -2641,6 +2729,36 @@ impl Analytics {
         }
     }
 
+    fn refresh_plan_range(&mut self, today: NaiveDate, epoch: Option<u64>, zone: &str) {
+        let range = &mut self.plan_range;
+        // Let either outstanding reply arrive before clearing the refusals.
+        // Otherwise an old reply could block the new date range as it arrives.
+        if self.plans.reading
+            || range.short.reading
+            || range
+                .context
+                .as_ref()
+                .is_some_and(|(day, link, place)| (*day, *link) == (today, epoch) && place == zone)
+        {
+            return;
+        }
+        range.context = Some((today, epoch, zone.to_owned()));
+        if !range.refused.is_empty() {
+            for (read, newest) in [(&mut self.plans, false), (&mut range.short, true)] {
+                if read
+                    .asked
+                    .is_some_and(|(span, _)| range.refused.contains(&(span, newest)))
+                {
+                    read.asked = None;
+                }
+            }
+            range.refused.clear();
+            if self.span.days(today) <= 30 {
+                range.newest = false;
+            }
+        }
+    }
+
     fn plan_wait(&self, clock: Instant) -> Option<Duration> {
         let newest = self.plan_range.newest;
         if self.plan_range.refused.contains(&(self.span, newest)) {
@@ -2675,7 +2793,7 @@ impl Analytics {
     pub fn apply_plan_response(
         &mut self,
         ask: SpanAsk,
-        result: Result<crate::wire::analytics::multiplier::Report, Failure>,
+        result: Result<crate::wire::analytics::multiplier::Table, Failure>,
     ) {
         if matches!(&result, Err(failure) if crate::wire::analytics::report::reply_too_large(failure).is_some())
         {
@@ -2703,7 +2821,7 @@ impl Analytics {
     pub fn apply_plans(
         &mut self,
         ask: SpanAsk,
-        result: Result<crate::wire::analytics::multiplier::Report, String>,
+        result: Result<crate::wire::analytics::multiplier::Table, String>,
     ) {
         let result = result.map(|report| PlansRead {
             span: ask.span,
@@ -2804,36 +2922,6 @@ fn quota_window_charts<'a>(
     }
     charts
 }
-
-/// A provider's name as the person reads it: "claude-console" is "Claude
-/// Console", as `ck quota` and the Usage place name it. A word its owner
-/// writes another way keeps the owner's spelling: "openai" is "OpenAI",
-/// never "Openai".
-pub fn provider_name(provider: &str) -> String {
-    provider
-        .split('-')
-        .map(|word| {
-            if let Some((_, owners)) = OWNERS_SPELLING.iter().find(|(id, _)| *id == word) {
-                return (*owners).to_string();
-            }
-            capitalized(word)
-        })
-        .collect::<Vec<String>>()
-        .join(" ")
-}
-
-/// Words of a provider id that a capital first letter would misspell. Only
-/// names whose spelling is not in doubt belong here; any other word is
-/// capitalised.
-const OWNERS_SPELLING: &[(&str, &str)] = &[
-    ("ai", "AI"),
-    ("deepseek", "DeepSeek"),
-    ("elevenlabs", "ElevenLabs"),
-    ("github", "GitHub"),
-    ("openai", "OpenAI"),
-    ("openrouter", "OpenRouter"),
-    ("xai", "xAI"),
-];
 
 /// "Claude · weekly", or with a named pool, "Claude · Fable · weekly".
 /// Astrocyte names a provider's extra pools `extra:<n>:<name>`; the plain

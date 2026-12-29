@@ -16,9 +16,11 @@ use crate::state::App;
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{LABEL, RADIUS_CARD, RADIUS_PANEL, S4, S8, S12, TEXT, TITLE};
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_uncounted_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_uncounted_tests.rs"]
+    mod tests;
+}
 
 /// What one draw of the block shows.
 pub(super) struct Shown {

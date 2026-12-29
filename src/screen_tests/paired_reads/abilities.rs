@@ -35,6 +35,8 @@ const CONTACTS: &str = "@cortexkit/ability-contacts";
 /// The first calendar the pinned choices offer, which the pinned grant
 /// picks.
 const WORK_1: &str = "s77c223629b2459a5a2808aca";
+/// What Calendar's row says it reads, by that grant.
+const READS_WORK: &str = "Only the calendar \u{201c}Work\u{201d}";
 /// What the Abilities tab needs a paired computer to share.
 const ABILITIES: [Op; 4] = [
     Op::AbilityAccessList,
@@ -333,7 +335,7 @@ fn the_workshops_abilities_and_the_choices_of_one_on_are_read_there() {
     w.until("the workshop's abilities", |rt| {
         drawn(rt, "Abilities on Workshop") && changeable(rt)
     });
-    w.until("what Calendar reads there", |rt| drawn(rt, "Work \u{b7} 1"));
+    w.until("what Calendar reads there", |rt| drawn(rt, READS_WORK));
     w.idle();
     assert_eq!(
         reads(&workshop, LIST),
@@ -411,7 +413,7 @@ fn without_the_changes_shared_the_list_stays_in_sight_and_changes_nothing() {
     assert_eq!(saves_authorized(), 0);
 
     workshop.offer(&[Op::AbilityAccessList, Op::AbilityAccessChoices]);
-    w.until("what Calendar reads", |rt| drawn(rt, "Work \u{b7} 1"));
+    w.until("what Calendar reads", |rt| drawn(rt, READS_WORK));
     assert!(!changeable(&w.rt));
     key_on(&mut w, CALENDAR, "reads", Key::Enter);
     assert!(shows(&w.rt, CALENDAR, "opened"));

@@ -478,5 +478,5 @@ pub(crate) mod offline {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

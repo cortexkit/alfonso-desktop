@@ -64,6 +64,24 @@ fn the_section_waits_for_its_read() {
     );
 }
 
+#[test]
+fn a_local_count_is_not_covered_by_repeated_names_or_dependency_uses() {
+    let plugin = "@example/plugin";
+    let mut dependency = one(UserKind::Agent, "a2", "plexus");
+    dependency.package = Some("@example/other".into());
+    let uses = [
+        one(UserKind::Agent, "a1", "plexus"),
+        one(UserKind::Agent, "a1", "prefrontal"),
+        one(UserKind::Computer, "a2", "other"),
+        dependency,
+    ];
+    assert_eq!(unreported(plugin, &uses, Some(2)), Some(2));
+    assert_eq!(unreported(plugin, &uses, Some(1)), None);
+    assert_eq!(unreported(plugin, &[], Some(1)), Some(1));
+    assert_eq!(unreported(plugin, &[], Some(0)), None);
+    assert_eq!(unreported(plugin, &[], None), None);
+}
+
 /// A plugin's section uses the rows' words: its Fonsos are "Enabled for",
 /// and none is "No Fonso enabled".
 #[test]

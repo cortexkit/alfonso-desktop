@@ -1101,6 +1101,19 @@ fn settings_plan(kind: &str) -> Card {
     }))
 }
 
+/// Its sentence was written for the computer that filed it, and a paired one
+/// shows the same card.
+#[test]
+fn a_settings_card_never_calls_another_computer_this_one() {
+    let card = settings_plan("config_plan");
+    let said = "Review these settings changes.";
+    assert_eq!(super::super::heading(&card, None).question, said);
+    assert_eq!(super::super::headline(&card, |_| 1).headline, said);
+    let mut reworded = card.clone();
+    reworded.prompt = "Review two changes.".into();
+    assert_eq!(super::super::prompt(&reworded), "Review two changes.");
+}
+
 #[test]
 fn model_runner_private_content_uses_the_title_and_only_the_filed_choices() {
     use sha2::{Digest, Sha256};
@@ -1212,13 +1225,34 @@ fn a_settings_plan_shows_its_changes_and_offers_only_decline_saying_where_to_ans
         )
     );
     let labels: Vec<&str> = sheet.foot.ordinary.iter().map(|c| &*c.label).collect();
-    assert_eq!(labels, ["Decline"], "no Approve that would fail here");
+    assert_eq!(
+        labels,
+        ["Don’t use the new settings"],
+        "no Approve that would fail here"
+    );
     assert!(matches!(
         sheet.foot.notice,
         Some(Notice::Guidance(super::super::ON_YOUR_PHONE))
     ));
     assert_eq!(sheet.foot.no_answer, None);
-    assert_eq!(asker(Some(&card), None, None), "Connected Devices asks");
+    assert_eq!(sheet.asker, "This computer's settings");
+    assert!(sheet.question.target.is_none());
+    assert_eq!(
+        asker(Some(&card), None, Some("Studio")),
+        "Settings on Studio"
+    );
+    let mut distinct = card.clone();
+    distinct.target = Some("Project permissions".into());
+    let folds = Folds::default();
+    let other = view(&distinct, &ask, &folds);
+    assert_eq!(
+        other
+            .question
+            .target
+            .as_ref()
+            .map(|(label, _)| label.as_ref()),
+        Some("Project permissions")
+    );
 
     // A recovery passkey card, as Cingulate serves it to this computer,
     // offers only its Decline too: the phone makes the recovery file an
@@ -1309,7 +1343,10 @@ fn a_settings_plan_approved_here_offers_both_answers_and_no_phone_line() {
         .iter()
         .map(|choice| (&*choice.label, matches!(choice.effect, Effect::Grant)))
         .collect();
-    assert_eq!(shown, [("Approve", true), ("Decline", false)]);
+    assert_eq!(
+        shown,
+        [("Approve", true), ("Don’t use the new settings", false)]
+    );
     assert!(sheet.foot.notice.is_none());
 }
 
@@ -1343,4 +1380,24 @@ fn a_kept_foot_shows_the_same_answers_with_none_to_press() {
         ));
         assert!(KeptFoot::of(&off) == kept, "kept again, it is the same");
     }
+}
+
+/// What the line under a vault card says of the secret follows from what is
+/// used: a key goes into requests, a login signs in.
+#[test]
+fn a_vault_card_says_how_its_kind_of_secret_is_used_unseen() {
+    let key = || SecretUse::ApiKey {
+        rules: Vec::new(),
+        location: "header".into(),
+        methods: Vec::new(),
+    };
+    let login = || SecretUse::Login {
+        origins: vec!["https://example.com".into()],
+    };
+    let other = || SecretUse::Other(Value::Null);
+    let says = |uses: &[SecretUse]| unseen(uses);
+    assert_eq!(says(&[key(), key()]), Some(KEY_UNSEEN));
+    assert_eq!(says(&[login()]), Some(LOGIN_UNSEEN));
+    assert_eq!(says(&[key(), login()]), Some(SECRETS_UNSEEN));
+    assert_eq!(says(&[other()]), Some(SECRETS_UNSEEN));
 }

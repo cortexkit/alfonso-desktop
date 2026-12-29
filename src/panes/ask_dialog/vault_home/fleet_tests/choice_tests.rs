@@ -98,6 +98,51 @@ fn a_short_duration_goes_to_the_vault_once_and_unsigned() {
     }
 }
 
+#[test]
+fn the_hour_in_approval_dialog_counts_from_the_press_on_allow() {
+    use fleet_secret_card::samples::{HOUR, recording};
+    use std::time::{Duration, Instant};
+
+    let _on = fleet_secret_card::allow_for_tests();
+    for file in ["main-agent-card.json", "worker-card.json"] {
+        let recording = recording(HOUR, file);
+        let exchange = &recording["local-desktop"];
+        let card = card_of(&exchange["get"]["reply"]["result"]);
+        let mut w = Fleet::open(&card, Some(fleet_home(F)), trusted);
+        assert!(w.drawn("vault-duration-For an hour"), "{file}");
+        w.press("t");
+        assert!(w.sent().is_empty() && w.called.borrow().is_empty());
+        w.press("1");
+        let request = {
+            let called = w.called.borrow();
+            assert_eq!(called.len(), 1, "{file}");
+            assert_eq!(called[0].op, alfonso_core::wire::Op::VaultSecretApprove);
+            let envelope = called[0].body["params"]["envelope_b64url"]
+                .as_str()
+                .unwrap();
+            let envelope = alfonso_core::wire::vault_approval::test_envelope(envelope);
+            let pressed = card.created_at + 60_000;
+            assert_eq!(envelope["duration"], "hour");
+            assert_eq!(envelope["issued_at_ms"], pressed);
+            assert_eq!(envelope["grant_expires_at_ms"], pressed + 3_600_000);
+            envelope["items"][0]["request_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(w.choices().is_empty(), "the choice waits for the vault");
+        w.answer(Ok(commit_tests::granted(&request)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while w.choices().is_empty() && Instant::now() < deadline {
+            settle(&mut w.rt, 1);
+        }
+        let choices = w.choices();
+        assert_eq!(choices.len(), 1, "{file}");
+        assert_eq!(choices[0]["params"], exchange["answer"]["params"]);
+        assert!(w.sent().is_empty(), "no ordinary answer or Decline");
+    }
+}
+
 /// Approvals tells its list's watch of the answer before it replies. The card
 /// gone from the list is then this window's own answer: nothing is said of
 /// it, and the reply closes the window.

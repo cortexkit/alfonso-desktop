@@ -605,6 +605,7 @@ pub(super) fn send(s: &mut App, pane: u64, drawn: u64, tx: &mut Tx) {
         state.feedback.insert(
             target,
             Feedback {
+                detail_agent: None,
                 words: said::folder_changed(&label),
                 retry: None,
                 cannot_ask_first: None,
@@ -674,6 +675,7 @@ pub(super) fn written(s: &mut App, out: &Out, pending: &Pending, result: &Result
     state.feedback.insert(
         out.target.clone(),
         Feedback {
+            detail_agent: None,
             words: said,
             retry: None,
             cannot_ask_first: None,

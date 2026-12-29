@@ -759,12 +759,14 @@ fn attachment_menu_quotes_the_selected_words_only_while_the_ask_can_take_them() 
         opened.closed = Some(Closed {
             agent: opened.taken.agent.clone(),
             read: Read::Asked(None),
+            last: None,
             row: ClosedAsk {
                 id: opened.id.clone(),
                 question: opened.taken.q.clone(),
                 outcome: "answered".into(),
                 answer: None,
                 closed_at: s.model.now,
+                ..ClosedAsk::default()
             },
         });
         let closed = opened.closed.as_ref().unwrap();
@@ -994,12 +996,14 @@ fn ask_menus_quote_selected_words_or_whole_messages_only_on_open_asks() {
         opened.closed = Some(Closed {
             agent: opened.taken.agent.clone(),
             read: Read::Asked(None),
+            last: None,
             row: ClosedAsk {
                 id: opened.id.clone(),
                 question: opened.taken.q.clone(),
                 outcome: "answered".into(),
                 answer: None,
                 closed_at: s.model.now,
+                ..ClosedAsk::default()
             },
         });
         let closed = opened.closed.as_ref().unwrap();

@@ -100,7 +100,7 @@ pub(super) fn card(card: &Card, cx: &mut Cx<App>, palette: &crate::palette::Pale
     let colours = Colours::colours(palette);
     cx.focus_ring(RING, RING, colours.accent);
     let handoff = &card.handoff;
-    let title = rules::title(handoff.feature);
+    let title = card.guide.heading(handoff.feature);
     let question = |words, base| line(words, LINE, SEMIBOLD, LEFT, base).color(colours.accent);
     let answer = |words: &str, base| {
         line(words, LINE, REGULAR, ANSWERS_LEFT, base)
@@ -180,14 +180,33 @@ fn tile(card: &Card, colours: &Colours) -> El {
             col().size(ICON, ICON).center().child(mark)
         }
     };
-    let name = line(
-        handoff.name(),
-        NAME,
-        MEDIUM,
-        NAME_LEFT - TILE_AT.0,
-        NAME_BASE - TILE_AT.1,
-    )
-    .max_w(DOTS_AT.0 - BEFORE_DOTS - NAME_LEFT)
+    let draggable = card.guide.draggable(handoff.permission);
+    let name = if draggable {
+        line(
+            handoff.name(),
+            NAME,
+            MEDIUM,
+            NAME_LEFT - TILE_AT.0,
+            NAME_BASE - TILE_AT.1,
+        )
+        .max_w(DOTS_AT.0 - BEFORE_DOTS - NAME_LEFT)
+    } else {
+        // The person has to match this name in System Settings. Without a
+        // drag grip there is room for the whole reader name on two lines.
+        let label = text(handoff.name().to_owned())
+            .font(TextStyle::new(NAME, MEDIUM).lh(SENTENCE_LINE))
+            .color(colours.ink)
+            .w_full()
+            .wrap();
+        at(
+            row()
+                .center_y()
+                .w(TILE_SIZE.0 - (NAME_LEFT - TILE_AT.0) - BEFORE_DOTS)
+                .h(TILE_SIZE.1 - 2. * EDGE)
+                .child(label),
+            (NAME_LEFT - TILE_AT.0, EDGE),
+        )
+    }
     .color(colours.ink)
     .a11y_hidden();
     let tile = el()
@@ -209,7 +228,7 @@ fn tile(card: &Card, colours: &Colours) -> El {
         .on_press(show_in_finder)
         .child(at(picture.a11y_hidden(), within(ICON_AT)))
         .child(name);
-    let tile = if card.guide.draggable(handoff.permission) {
+    let tile = if draggable {
         let dots = (0..2).flat_map(|x| (0..3).map(move |y| (x as f32, y as f32)));
         tile.drag_out(offer)
             .drag_threshold(DRAG_STARTS)

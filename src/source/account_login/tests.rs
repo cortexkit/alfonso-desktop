@@ -121,7 +121,7 @@ fn played(
         7,
         program.to_str().unwrap().into(),
         args,
-        first_line,
+        first_line.map(|line| Arc::new(Mutex::new(Some(line)))),
     ));
     let mut events = Vec::new();
     runtime.block_on(async {

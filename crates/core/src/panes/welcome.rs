@@ -20,8 +20,30 @@ pub const SET_UP: &str = setup::TITLE;
 /// Under the button when setup can run.
 pub const PLAN_FIRST: &str = "It shows its plan, with sizes, before it changes anything.";
 /// Under the disabled button when this computer has no `ck` to run setup
-/// with. The app can't install `ck` itself yet.
+/// with, and no Alfonso Setup exists for its kind of system.
 pub const CANT_SET_UP: &str = "This copy of Alfonso can’t set up CortexKit yet. Install CortexKit first, then open Alfonso again.";
+/// The button in its place where there is one. Only the update was
+/// downloaded then, which brings no CortexKit.
+pub const DOWNLOAD: &str = "Download Alfonso Setup";
+pub const UPDATE_ONLY: &str =
+    "This download only updates Alfonso. Alfonso Setup installs it together with CortexKit.";
+
+/// The newest public Alfonso Setup for the system this app was built for.
+pub fn setup_download() -> Option<String> {
+    let system = match std::env::consts::OS {
+        "macos" => "darwin",
+        system @ ("linux" | "windows") => system,
+        _ => return None,
+    };
+    let kind = match (system, std::env::consts::ARCH) {
+        (_, "aarch64") => "arm64",
+        ("linux" | "windows", "x86_64") => "x64",
+        _ => return None,
+    };
+    Some(format!(
+        "https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-{system}-{kind}.zip"
+    ))
+}
 
 /// What the welcome offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,8 +52,8 @@ pub enum Welcome {
     /// setup.
     SetUp,
     /// No `ck` at the fixed places setup installs it, so nothing can run
-    /// setup: Set up CortexKit is shown, disabled, with [`CANT_SET_UP`]
-    /// under it.
+    /// setup. The app offers Alfonso Setup's download ([`DOWNLOAD`]), or Set
+    /// up CortexKit, disabled, with [`CANT_SET_UP`] under it.
     CantSetUp,
 }
 

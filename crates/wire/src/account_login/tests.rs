@@ -29,6 +29,82 @@ fn done() -> Line {
 }
 
 #[test]
+fn the_email_login_recordings_keep_their_events_in_order() {
+    let url = "https://account.example.test/v1/machine/enroll?flow_id=01Q9GD6E00SV5N5P5DH0XAH14C&open_token=HR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0";
+    let link = Line::Event(Event::Link {
+        url: Secret::new(url),
+        phrase: Secret::new("0123-4567-89ab"),
+    });
+    let code = Line::Event(Event::Code(Secret::new("6240-0849-9931")));
+    let sign_in = waits(Wait::SignIn);
+    let approval = waits(Wait::Approval);
+    assert_eq!(
+        events(fixture!("login-email-json-v1/approved.jsonl")),
+        [
+            link.clone(),
+            sign_in.clone(),
+            code.clone(),
+            approval.clone(),
+            Line::Event(Event::Done {
+                account: "01K00000000000000000000F02".into(),
+            }),
+        ]
+    );
+    assert_eq!(
+        events(fixture!("login-email-json-v1/declined.jsonl")),
+        [
+            link.clone(),
+            sign_in.clone(),
+            code.clone(),
+            approval.clone(),
+            Line::Event(Event::Refused(Refusal {
+                code: "enrollment_cancelled".into(),
+                message: "This computer was declined, on another device or through the warning email. It can ask again in 24 hours.".into(),
+                retry_after: false,
+                cooldown_s: None,
+            })),
+        ]
+    );
+    assert_eq!(
+        events(fixture!("login-email-json-v1/resume.jsonl")),
+        [Line::Event(Event::Resumed), code, approval]
+    );
+    assert_eq!(
+        events(fixture!("login-email-json-v1/cooldown.jsonl")),
+        [
+            link,
+            sign_in,
+            Line::Event(Event::Refused(Refusal {
+                code: "service_refused".into(),
+                message: "An earlier request to join this computer was cancelled or declined. The account accepts a new one in 5 hours. Run the same command again then.".into(),
+                retry_after: true,
+                cooldown_s: Some(18_000),
+            })),
+        ]
+    );
+}
+
+#[test]
+fn only_a_successful_probe_listing_email_for_a_computer_offers_it() {
+    let recording = fixture!("login-email-json-v1/methods.jsonl").as_bytes();
+    assert_eq!(email_offered(Some(0), recording), Some(true));
+    assert_eq!(email_offered(Some(UNKNOWN_ARGUMENTS), recording), None);
+    assert_eq!(email_offered(None, b""), None);
+    assert_eq!(email_offered(Some(0), b"not JSON"), None);
+    assert_eq!(
+        email_offered(Some(0), br#"{"v":2,"computer":["email"]}"#),
+        None
+    );
+    assert_eq!(
+        email_offered(
+            Some(0),
+            br#"{"v":1,"computer":["github"],"confirm":["email"]}"#
+        ),
+        Some(false)
+    );
+}
+
+#[test]
 fn every_way_a_login_ends_is_read_line_by_line() {
     assert_eq!(
         events(fixture!("ck-account-login-made-up/done.jsonl")),
@@ -101,8 +177,38 @@ fn every_way_a_login_ends_is_read_line_by_line() {
             Some(&Line::Event(Event::Refused(Refusal {
                 code: code.into(),
                 message: message.into(),
+                retry_after: false,
+                cooldown_s: None,
             })))
         );
+    }
+}
+
+#[test]
+fn only_named_temporary_refusals_without_a_delay_can_reuse_a_sign_in() {
+    for (code, expected) in [
+        ("connected_devices_unavailable", Some(Retry::Devices)),
+        ("vault_error", Some(Retry::Vault)),
+        ("enrollment_busy", Some(Retry::Connection)),
+        ("transport_error", Some(Retry::Connection)),
+        ("pair_reply_lost", Some(Retry::Connection)),
+        ("pair_reply_unconfirmed", Some(Retry::Connection)),
+        ("account_mismatch", None),
+        ("temporarily_unavailable", None),
+    ] {
+        for delay in [None, Some(90)] {
+            let mut value = serde_json::json!({"event": "refused", "code": code, "message": "No."});
+            if let Some(delay) = delay {
+                value["retry_after_s"] = delay.into();
+            }
+            let Line::Event(Event::Refused(refusal)) = line(value.to_string().as_bytes()) else {
+                panic!("expected a refusal for {code}");
+            };
+            assert_eq!(
+                refusal.retry(),
+                if delay.is_none() { expected } else { None }
+            );
+        }
     }
 }
 
@@ -278,12 +384,112 @@ fn a_status_that_failed_or_cannot_be_read_is_unknown() {
 }
 
 #[test]
+fn only_a_confirmed_revocation_allows_replacing_a_key() {
+    let removed = serde_json::json!({"signed_in":true,"reachable":true,"account_id":ACCOUNT,
+        "computer":{"revoked":true},"error":{"code":"machine_revoked"}});
+    let read = |exit, v: &serde_json::Value| status(Some(exit), &serde_json::to_vec(v).unwrap());
+    assert_eq!(read(1, &removed), Some(Standing::Removed(ACCOUNT.into())));
+    assert_eq!(read(0, &removed), None);
+    for (field, wrong) in [
+        ("/computer/revoked", serde_json::json!(false)),
+        ("/reachable", serde_json::json!(false)),
+        ("/signed_in", serde_json::json!(false)),
+        ("/error/code", serde_json::json!("machine_not_found")),
+        ("/account_id", serde_json::json!("")),
+    ] {
+        let mut reply = removed.clone();
+        *reply.pointer_mut(field).unwrap() = wrong;
+        assert_eq!(read(1, &reply), None, "{field}");
+    }
+}
+
+#[test]
+fn connected_devices_reports_deletion_only_for_the_account_that_was_checked() {
+    let rows: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/account-read-v1-pretag/cases.json"
+    ))
+    .unwrap();
+    let rows = rows["cases"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let id = rows[0]["reply"]["account_id"].as_str().unwrap();
+    for row in rows {
+        let case = row["name"].as_str().unwrap();
+        let reply = || match row.get("error") {
+            Some(error) => Err(subc_client_rs::CallError::Module(
+                serde_json::from_value(error.clone()).unwrap(),
+            )),
+            None => Ok(serde_json::to_vec(&row["reply"]).unwrap()),
+        };
+        let expected = match case {
+            "in_an_account" => Some(Standing::In(id.into())),
+            "in_no_account" => Some(Standing::NeedsPairing(id.into())),
+            "its_account_was_deleted" => Some(Standing::AccountDeleted),
+            "the_sign_in_cannot_be_read" => None,
+            _ => panic!("unknown case: {case}"),
+        };
+        assert_eq!(connected(id.into(), reply()), expected, "{case}");
+        if case == "its_account_was_deleted" {
+            assert_eq!(
+                connected(ACCOUNT.into(), reply()),
+                Some(Standing::DifferentAccounts)
+            );
+        }
+    }
+    let missing = subc_protocol::ErrorBody::new("account_deleted", "test");
+    assert_eq!(
+        connected(id.into(), Err(subc_client_rs::CallError::Module(missing))),
+        None
+    );
+}
+
+#[test]
+fn a_missing_pairing_is_not_a_failed_status_check() {
+    let read = |code| {
+        connected(
+            ACCOUNT.into(),
+            Err(subc_client_rs::CallError::Module(
+                subc_protocol::ErrorBody::new(code, "test"),
+            )),
+        )
+    };
+    assert_eq!(
+        read("not_enrolled"),
+        Some(Standing::NeedsPairing(ACCOUNT.into()))
+    );
+    for code in [
+        "fed_not_ready",
+        "credential_invalid",
+        "module_unavailable",
+        "unknown",
+    ] {
+        assert_eq!(read(code), None);
+    }
+    assert_eq!(
+        connected(ACCOUNT.into(), Ok(br#"{"account_id":"other"}"#.to_vec())),
+        Some(Standing::DifferentAccounts)
+    );
+    assert_eq!(
+        connected(ACCOUNT.into(), Ok(br#"{"account_id":""}"#.to_vec())),
+        None
+    );
+}
+
+#[test]
 fn the_arguments_are_the_ones_the_help_names() {
     assert_eq!(
         login_args(Method::Passkey, ACCOUNT).join(" "),
         "account login --pair --json --method passkey --account acct-example-0001"
     );
     assert_eq!(status_args().join(" "), "account status --json");
+    assert_eq!(methods_args(), ["account", "login", "--methods"]);
+    assert_eq!(
+        login_args(Method::Email, ACCOUNT).join(" "),
+        "account login --pair --json --method email --account acct-example-0001"
+    );
+    assert_eq!(
+        signed_in_args(Some(Method::Email)).join(" "),
+        "account login --pair --json --signed-in --method email"
+    );
     assert_eq!(
         resume_args(ACCOUNT).join(" "),
         "account login --pair --json --resume --account acct-example-0001"

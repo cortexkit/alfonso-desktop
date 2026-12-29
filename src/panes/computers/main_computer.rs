@@ -51,7 +51,8 @@ pub(super) enum Place<'a> {
 /// press counts only for exactly that, and only once it has been on the
 /// screen long enough to be read.
 pub(super) struct Offered {
-    operations: Vec<(Action, Option<Operation>)>,
+    /// Each control by its name.
+    operations: Vec<(String, Option<Operation>)>,
     since: Instant,
     /// Counts the changes. It is part of the buttons' keys, and Rune gives a
     /// click's release only to the control it began on.
@@ -116,6 +117,55 @@ fn top(s: &InWindow, pane: u64, card: &Card) -> El {
     sight::step(s, s.id(), pane, step, el)
 }
 
+pub(super) fn reveal_resume(s: &mut App, window: WindowId, shown: &[u64], tx: &mut Tx) {
+    let generation = s.data.computer_pairing.generation();
+    if generation != s.panes.computers.resume_pairing_seen
+        && let Some(session) = s.data.computer_pairing.session.as_ref()
+        && matches!(
+            session.step,
+            alfonso_core::wire::pairing::Step::Paired { .. }
+        )
+    {
+        s.panes.computers.resume_pairing_seen = generation;
+        s.panes
+            .computers
+            .resume_sight
+            .paired(session.fingerprint.clone());
+    }
+    let Some(target) = s.panes.computers.resume_sight.target() else {
+        return;
+    };
+    if shown.is_empty() {
+        if !super::desktop::computers_shown(s) {
+            crate::shown::Shown::quiet(&mut s.panes.computers)
+                .resume_sight
+                .visit(false, false, false);
+        }
+        return;
+    }
+    let Some((pane, key)) = shown.iter().find_map(|&pane| {
+        cards_of(s, window, pane)
+            .iter()
+            .find(|card| {
+                card.hub == target
+                    && card
+                        .buttons()
+                        .iter()
+                        .any(|button| button.action == rules::Action::GoOn)
+            })
+            .map(|card| (pane, format!("computers-{pane}-main-{}", card.hub)))
+    }) else {
+        return;
+    };
+    let busy = sight::interacting(s, window, pane, tx);
+    if crate::shown::Shown::quiet(&mut s.panes.computers)
+        .resume_sight
+        .visit(true, true, busy)
+    {
+        crate::ui::sight::show(tx, format!("computers-{pane}"), key);
+    }
+}
+
 /// Names the step a card is at, whichever of its lines change.
 fn step_name(card: &Card) -> String {
     let body = match &card.body {
@@ -132,7 +182,7 @@ fn step_name(card: &Card) -> String {
     }
 }
 
-fn words(words: impl Into<String>, style: TextStyle, ink: rune::Color) -> El {
+pub(super) fn words(words: impl Into<String>, style: TextStyle, ink: rune::Color) -> El {
     text(words.into())
         .font(style)
         .color(ink)
@@ -297,7 +347,7 @@ pub(super) fn body(s: &InWindow, pane: u64, card: &Card, place: Place<'_>) -> (E
     (el, main)
 }
 
-fn boxed(p: &Palette) -> El {
+pub(super) fn boxed(p: &Palette) -> El {
     col()
         .min_w(0.)
         .gap(S8)
@@ -305,6 +355,17 @@ fn boxed(p: &Palette) -> El {
         .py(S10)
         .radius(PLAN_RADIUS)
         .fill(p.paper)
+}
+
+/// The mark beside this computer's name.
+pub(super) fn this_computer(p: &Palette) -> El {
+    text(rules::THIS_COMPUTER)
+        .font(FLOW_CHIP)
+        .color(p.ink_2)
+        .px(FLOW_CHIP_PAD_X)
+        .radius(FLOW_CHIP_RADIUS)
+        .fill(p.sheet_2)
+        .nowrap()
 }
 
 /// The two to choose from, side by side, or one below the other when the
@@ -337,13 +398,6 @@ fn boxes(
     } else {
         command
     };
-    let badge = text(rules::THIS_COMPUTER)
-        .font(FLOW_CHIP)
-        .color(p.ink_2)
-        .px(FLOW_CHIP_PAD_X)
-        .radius(FLOW_CHIP_RADIUS)
-        .fill(p.sheet_2)
-        .nowrap();
     let here = boxed(p)
         .child(
             row()
@@ -358,7 +412,7 @@ fn boxes(
                         .shrink()
                         .truncate(),
                 )
-                .child(badge),
+                .child(this_computer(p)),
         )
         .child(words(here.words.clone(), QUESTION, p.ink_2))
         .child(words(here.no_screen.clone(), TEXT, p.ink_3))
@@ -549,15 +603,26 @@ fn offered(s: &InWindow, pane: u64, card: &Card) -> u64 {
         .filter(|button| button.enabled)
         .map(|button| {
             let operation = held.operation(&card.hub, button.action, link);
-            (button.action, operation)
+            (button.action.name().to_owned(), operation)
         })
         .collect();
+    note(s, pane, &card.hub, operations)
+}
+
+/// Notes what the controls of the card `card` in pane `pane` stand for in
+/// this draw, and returns how often that has changed.
+pub(super) fn note(
+    s: &InWindow,
+    pane: u64,
+    card: &str,
+    operations: Vec<(String, Option<Operation>)>,
+) -> u64 {
     let Some(pick) = s.window().panes.computers.panes.get(&pane) else {
         return 0;
     };
     let mut cards = pick.main.borrow_mut();
     let now = crate::gate::now(s);
-    let shown = cards.entry(card.hub.clone()).or_insert_with(|| Offered {
+    let shown = cards.entry(card.to_owned()).or_insert_with(|| Offered {
         operations: Vec::new(),
         since: now,
         revision: 0,
@@ -568,6 +633,29 @@ fn offered(s: &InWindow, pane: u64, card: &Card) -> u64 {
         shown.revision += 1;
     }
     shown.revision
+}
+
+/// Whether the control `control` of the card `card` was drawn for
+/// `operation`, long enough ago to be read.
+pub(super) fn stands(
+    s: &App,
+    which: impl Which,
+    pane: u64,
+    card: &str,
+    control: &str,
+    operation: Option<&Operation>,
+) -> bool {
+    let now = crate::gate::now(s);
+    let own = &s.windows.get(which).panes.computers;
+    own.panes.get(&pane).is_some_and(|pick| {
+        pick.main.borrow().get(card).is_some_and(|offered| {
+            now.saturating_duration_since(offered.since) >= DWELL
+                && offered
+                    .operations
+                    .iter()
+                    .any(|(name, held)| name == control && held.as_ref() == operation)
+        })
+    })
 }
 
 /// A press of `action` on the card about `hub`, by pointer or key. It does
@@ -589,14 +677,8 @@ pub(super) fn press(
     }
     let link = s.data.sign_ins_transport_epoch;
     let operation = s.data.main_computer.operation(hub, action, link);
-    let now = crate::gate::now(s);
-    let own = &s.windows.get(tx.window_key()).panes.computers;
-    let stands = own.panes.get(&pane).is_some_and(|pick| {
-        pick.main.borrow().get(hub).is_some_and(|offered| {
-            now.saturating_duration_since(offered.since) >= DWELL
-                && offered.operations.contains(&(action, operation.clone()))
-        })
-    });
+    let which = tx.window_key();
+    let stands = stands(s, which, pane, hub, action.name(), operation.as_ref());
     let control = control_key(pane, hub, action.name(), place);
     if !stands {
         alfonso_core::log_line!(
@@ -623,6 +705,7 @@ pub(super) fn press(
         .into_iter()
         .find(|card| card.hub == hub)
         .and_then(|card| card.name);
+    let now = crate::gate::now(s);
     let now = s.main_computer_run.seconds(now);
     let next = s
         .data

@@ -513,3 +513,17 @@ fn a_saved_target_and_kind_comes_back_only_as_the_saved_rule_until_its_removal_i
     assert_eq!(held.as_array().unwrap().len(), 6);
     assert!(fits(&pair, &schema, &set(held), Some(&fresh)));
 }
+
+/// A list that all computers share counts until this computer has its own,
+/// which then counts alone.
+#[test]
+fn a_shared_list_bars_a_first_rule_here_and_not_a_list_of_this_computers_own() {
+    let with_shared = |own: Option<Value>| {
+        let mut pair = pair_with(own);
+        pair.above.effective = test_data::with_media(Some(sample()));
+        pair
+    };
+    let schema = test_data::tagged_schema();
+    assert_eq!(editable(&with_shared(None), &schema), Err(Bar::Shared));
+    assert!(editable(&with_shared(Some(json!([]))), &schema).is_ok());
+}

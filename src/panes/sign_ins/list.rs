@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use alfonso_core::panes::connection_rules::WITHOUT_SIGN_IN;
+use alfonso_core::panes::connections::Shown as Health;
 use alfonso_core::sign_ins::connect_github as github_rules;
 use alfonso_core::sign_ins::names::{self, Picture};
 use alfonso_core::sign_ins::uses::{self, Listing};
@@ -9,7 +10,7 @@ use alfonso_core::sign_ins::{
     self, Tile, gateway, plans, rows, search as search_rules, this_computer_only, words,
 };
 use alfonso_core::vault_view::Names;
-use alfonso_core::wire::connectors::{Connector, State as Status};
+use alfonso_core::wire::connectors::{Connector, LostLogin, State as Status};
 use rune::{Color, Cursor, El, GrowthSpec, IntoPressHandler, Key, Mods, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -21,7 +22,10 @@ use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use crate::panes::flows::{line, viewport};
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{CONTROL_CHIP, GROUP_ABOVE, GROUP_BELOW, S4, S6, S8, S10, S12};
+use crate::ui::scale::{
+    CONTROL_CHIP, GROUP_ABOVE, GROUP_BELOW, S2, S4, S6, S8, S10, S12, SIGN_IN_ROW_FACTS,
+    SIGN_IN_ROW_TITLE,
+};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 pub(super) const ADD: &str = "Add a sign-in or a key…";
@@ -34,9 +38,10 @@ pub(super) const DISCLOSURE_SIZE: f32 = 13.;
 /// screen's density.
 const TILE: f32 = 27.;
 const TILE_CORNER: f32 = 6.;
-/// The row title starts after the chevron and tile; some opened details
-/// use the same inset.
+/// The row title and its opened details start after the chevron and tile.
 pub(super) const TITLE_INSET: f32 = S12 + DISCLOSURE_SIZE + S8 + TILE + S8;
+/// The room between a row's title and the facts beside it.
+pub(super) const FACTS_GAP: f32 = 9.;
 
 enum Entry {
     Group(&'static str),
@@ -65,6 +70,11 @@ enum Entry {
     /// A service that needs no sign-in.
     Service {
         service: Service,
+        first: bool,
+        last: bool,
+    },
+    Lost {
+        login: LostLogin,
         first: bool,
         last: bool,
     },
@@ -131,6 +141,7 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
         .children(match vault.rows() {
             Some([])
                 if !github
+                    && vault.lost_logins().is_empty()
                     && super::outside::bots(s).is_empty()
                     && services::without_sign_in(s).is_empty() =>
             {
@@ -144,7 +155,7 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
         })
         .children((github && vault.rows().is_none()).then(|| inventory(s, pane, &[], narrow)))
         .children(super::outside::unread(s).map(|words| note(s, words)));
-    viewport(pane, viewport_key(pane))
+    crate::ui::sight::scroller(viewport(pane, viewport_key(pane)))
         .items_center()
         .child(root)
         .on_mount(move |s: &mut App, tx| {
@@ -252,8 +263,8 @@ fn inventory(s: &InWindow, pane: u64, rows: &[Connector], narrow: bool) -> El {
         }
     }
     let free = super::search::services(s);
-    // A bot or service picked before the search hid it no longer holds the
-    // keyboard, so the vault's picked row shows that it does.
+    // A bot, service or lost login picked before the search hid it no longer
+    // holds the keyboard, so the vault's picked row shows that it does.
     let below = super::outside::picked_below(s);
     if !free.is_empty() {
         entries.push(Entry::Group(WITHOUT_SIGN_IN));
@@ -266,6 +277,19 @@ fn inventory(s: &InWindow, pane: u64, rows: &[Connector], narrow: bool) -> El {
             });
         }
     }
+    let lost = super::other_computers::matching_lost(s);
+    if !lost.is_empty() {
+        entries.push(Entry::Group(alfonso_core::sign_ins::other_computers::LOST));
+        let count = lost.len();
+        for (i, login) in lost.into_iter().enumerate() {
+            entries.push(Entry::Lost {
+                login: login.clone(),
+                first: i == 0,
+                last: i + 1 == count,
+            });
+        }
+        let _ = (s.fleet_model().now, s.zone());
+    }
     if entries.is_empty()
         && let Some(typed) = super::search::typed(s)
     {
@@ -277,6 +301,7 @@ fn inventory(s: &InWindow, pane: u64, rows: &[Connector], narrow: bool) -> El {
     // The rows' pictures, which come later than the rows.
     let _ = (&*s.data.cloud_catalog, &*s.data.site_icons);
     super::outside::register(s);
+    super::moving::register(s);
     let _ = crate::source::routing_page::paid::question(s);
     let opened = s.panes.sign_ins.vault.opened_row();
     if rows.iter().any(|row| {
@@ -303,6 +328,7 @@ fn inventory(s: &InWindow, pane: u64, rows: &[Connector], narrow: bool) -> El {
                 Entry::Row { listing, .. } => row_key(pane, listing).into(),
                 Entry::Bot { agent, .. } => super::outside::bot_key(pane, agent).into(),
                 Entry::Service { service, .. } => services::free_key(pane, &service.id).into(),
+                Entry::Lost { login, .. } => super::other_computers::lost_key(pane, login).into(),
             },
             move |s: &App, i| {
                 // Rune builds the rows in sight later, handing each the app.
@@ -376,6 +402,15 @@ fn inventory(s: &InWindow, pane: u64, rows: &[Connector], narrow: bool) -> El {
                         narrow,
                         matches!(&below, Some(Below::Service(id)) if *id == service.id),
                     ),
+                    Entry::Lost { login, first, last } => super::other_computers::lost_row(
+                        s,
+                        pane,
+                        login,
+                        *first,
+                        *last,
+                        narrow,
+                        below.as_ref() == Some(&Below::lost(login)),
+                    ),
                 }
             },
         )
@@ -408,15 +443,18 @@ impl<'a> Words<'a> {
     fn of(s: &'a App, connector: &'a Connector) -> Self {
         let vault = &s.panes.sign_ins.vault;
         let names = vault.names();
+        let mut copy = connector
+            .home_computer
+            .as_ref()
+            .and_then(|_| rows::copy_facts(connector, &ComputerNames(s)));
+        let gateway = gateway::row_line(connector, vault.gateway_choices());
+        if let (Some(copy), Some(models)) = (&mut copy, &gateway) {
+            copy.line = format!("{} · {models}", copy.line).into();
+        }
         Self {
             name: names.name(connector),
-            copy: connector
-                .home_computer
-                .as_ref()
-                .and_then(|_| rows::copy_facts(connector, &ComputerNames(s))),
-            // A gateway's row says whose models it serves, after a chip
-            // naming it a gateway, where a key's row says it is an API key.
-            gateway: gateway::row_line(connector, vault.gateway_choices()),
+            copy,
+            gateway,
             who: names.who(connector),
             label: names.label(connector),
             added: connector
@@ -428,9 +466,10 @@ impl<'a> Words<'a> {
 
     /// Whose it is, or what kind of row it is.
     fn who(&self) -> Option<&str> {
-        self.gateway
-            .as_deref()
-            .or(self.copy.as_ref().map(|facts| facts.line.as_ref()))
+        self.copy
+            .as_ref()
+            .map(|facts| facts.line.as_ref())
+            .or(self.gateway.as_deref())
             .or(self.who)
     }
 
@@ -488,6 +527,9 @@ fn card(
     let p = &s.palette;
     let view = &s.panes.sign_ins;
     let vault = &view.vault;
+    // A copy whose login's own computer said more than this one knows yet.
+    let held = vault.shown(connector);
+    let connector = held.as_ref();
     let id = connector.id.as_str();
     // Only this listing opens, though the row is open under every section.
     let opened = actions::opened(view).as_ref() == Some(at);
@@ -519,17 +561,37 @@ fn card(
     // Service Connections' word on the connections that use this key, where
     // the vault's own status says nothing, and a search key's searches this
     // month, at the end of its closed listing under Search.
-    let outside = status
-        .line
-        .is_none()
-        .then(|| super::outside::row_health(s, connector))
+    let on_its_way = super::moving::line(s, connector).filter(|_| status.line.is_none());
+    let health = (status.line.is_none() && on_its_way.is_none())
+        .then(|| super::outside::health(s, connector))
         .flatten();
     let searches = (summary && !opened && status.line.is_none() && plan.is_none())
         .then(|| super::outside::row_searches(s, connector))
         .flatten();
-    let summary_plan = plan.filter(|_| status.line.is_none());
+    let summary_plan = plan.filter(|_| status.line.is_none() && (!opened || copy.is_none()));
+    let details = opened.then(|| {
+        detail::draw(
+            s,
+            pane,
+            detail::Detail {
+                connector,
+                listing: at,
+                plan,
+                provider_name: name,
+                status: &status,
+                copy: words.copy.clone(),
+                narrow,
+            },
+        )
+    });
+    let outside = health
+        .filter(|health| {
+            !(*health == Health::NotWorking && details.as_ref().is_some_and(|(_, said)| *said))
+        })
+        .and_then(|health| health.row_words().map(|words| (words, health.warns())));
     let under = under(connector, at);
     let marked = connector.this_computer_only;
+    let hidden = super::other_computers::hidden_words(vault, connector);
     let spoken = [
         Some(shown_name),
         connector.gateway.as_ref().map(|_| gateway::ROW_CHIP),
@@ -539,21 +601,28 @@ fn card(
         added,
         host,
         status.line.as_deref(),
+        on_its_way.as_ref().map(|line| line.spoken.as_str()),
         outside.map(|(words, _)| words),
         summary_plan,
         searches.as_deref(),
         under.as_deref(),
+        hidden.as_ref().map(|words| words.shown(opened)),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
     .join(", ");
-    let mark = match outside {
-        Some((_, true)) => p.warn,
-        _ => mark(connector, status.line.is_some(), p),
+    let mark = if health.is_some_and(Health::warns) {
+        p.warn
+    } else {
+        mark(connector, status.line.is_some(), p)
     };
     // The row's muted words. Each use says how they give way in a narrow row.
-    let muted_words = |words: &str| line(words, 12.5, REGULAR, p.ink_3).min_w(0.).shrink();
+    let muted_words = |words: &str| {
+        line(words, SIGN_IN_ROW_FACTS, REGULAR, p.ink_3)
+            .min_w(0.)
+            .shrink()
+    };
     let secondary = |words: &str| muted_words(words).truncate();
     let who = who.filter(|&caption| {
         !(opened
@@ -580,6 +649,9 @@ fn card(
                 .key(format!("{}-muted", row_key(pane, at)))
                 .wrap_anywhere(),
         )
+    } else if opened && copy.is_some() {
+        // Keep the full name of the computer these buttons act on.
+        who.map(|name| muted_words(name).wrap_anywhere())
     } else {
         who.map(secondary)
     };
@@ -609,7 +681,7 @@ fn card(
     // the name and identity and wraps there, leaving the name whole and room
     // for the row's controls at its end.
     let suspension = rows::shows_suspension(connector);
-    let title = line(shown_name, 14., SEMIBOLD, p.ink)
+    let title = line(shown_name, SIGN_IN_ROW_TITLE, SEMIBOLD, p.ink)
         .key(format!("{}-name", row_key(pane, at)))
         .min_w(0.)
         .shrink()
@@ -633,6 +705,9 @@ fn card(
             };
             (message, ink)
         })
+        .or(on_its_way
+            .as_ref()
+            .map(|line| (line.shown.as_str(), p.ink_3)))
         // Service Connections' word, only where the vault's own says nothing.
         .or(outside.map(|(words, warns)| (words, if warns { p.page_warning } else { p.ink_3 })))
         .map(|(message, ink)| {
@@ -652,7 +727,7 @@ fn card(
     let side_by_side = || {
         row()
             .center_y()
-            .gap(if conflict.is_some() { S6 } else { 9. })
+            .gap(if conflict.is_some() { S6 } else { FACTS_GAP })
     };
     let title_and_facts = if narrow {
         stacked()
@@ -678,7 +753,38 @@ fn card(
             .children(muted)
             .children(status_line)
     };
-    let disclose = row()
+    // The open row says in full, in the same place, what the closed row says
+    // in one line. The full words may wrap: they start at the top of the row
+    // and grow downwards, and what stands beside them keeps to the height of
+    // a closed row, so opening the row moves none of it.
+    let grows_down = hidden.is_some();
+    let title_and_facts = if let Some(hidden) = &hidden {
+        stacked()
+            .pt(S2)
+            .child(title_and_facts.min_w(0.).shrink())
+            .child(if opened {
+                muted_words(hidden.shown(true)).wrap_anywhere()
+            } else {
+                secondary(hidden.shown(false))
+            })
+    } else {
+        title_and_facts
+    };
+    let beside = |part: El| {
+        if grows_down {
+            row().h(ROW - 1.).center_y().child(part)
+        } else {
+            part
+        }
+    };
+    let level = |parts: El| {
+        if grows_down {
+            parts.items_start()
+        } else {
+            parts.center_y()
+        }
+    };
+    let disclose = level(row())
         .key(disclosure_key)
         .role("button")
         .label(spoken.clone())
@@ -690,8 +796,7 @@ fn card(
         .grow(1.)
         .shrink()
         .gap(S8)
-        .center_y()
-        .child(
+        .child(beside(
             icon(
                 if opened {
                     &CHEVRON_DOWN
@@ -702,8 +807,8 @@ fn card(
                 p.ink_3,
             )
             .a11y_hidden(),
-        )
-        .child(row_tile(s, connector, mark))
+        ))
+        .child(beside(row_tile(s, connector, mark)))
         .child(title_and_facts.min_w(0.).shrink())
         .on_press({
             let at = at.clone();
@@ -741,21 +846,24 @@ fn card(
     });
     let usage = |words: &str, kind: &str| {
         // Leave room for the row's disclosure arrow and sign-in name.
-        secondary(words)
-            .max_w(if narrow { 104. } else { 216. })
-            .key(format!("{}-{kind}", row_key(pane, at)))
+        beside(
+            secondary(words)
+                .max_w(if narrow { 104. } else { 216. })
+                .key(format!("{}-{kind}", row_key(pane, at))),
+        )
+        .min_w(0.)
+        .shrink()
     };
     let head = if narrow && !opened && status.line.is_some() && versions.is_none() {
         col().gap(S4).child(disclose).child(controls)
     } else {
         // Choose version replaces the other actions. Don't reserve a gap
         // for an empty group of buttons beside the usage count.
-        let actions = versions.is_none().then_some(controls);
-        row()
+        let actions = versions.is_none().then(|| beside(controls));
+        level(row())
             .gap(if versions.is_some() { S6 } else { S10 })
-            .center_y()
             .child(disclose)
-            .children(versions)
+            .children(versions.map(beside))
             .children(summary_plan.map(|plan| usage(plan, "plan-summary")))
             .children(searches.as_deref().map(|words| usage(words, "searches")))
             .children(actions)
@@ -783,6 +891,10 @@ fn card(
                 .py(if narrow { S6 } else { 0. }),
         )
         .children(
+            (opened && grows_down)
+                .then(|| super::other_computers::under_words(s, pane, at, connector, narrow)),
+        )
+        .children(
             provider
                 .and_then(|id| vault.catalog_failure(id))
                 .map(|message| note(s, message).px(S12)),
@@ -790,7 +902,17 @@ fn card(
         .children(
             vault
                 .row_notice(id)
-                .map(|message| note(s, message).px(S12).pb(S6)),
+                .map(str::to_owned)
+                .or_else(|| {
+                    // An open copy says it under its buttons.
+                    connector.home_computer.as_ref().filter(|_| !opened)?;
+                    vault.home_notice(id, true, home_name(s, connector).as_deref())
+                })
+                .map(|message| note(s, &message).px(S12).pb(S6)),
+        )
+        .children(
+            super::moving::notice(s, connector)
+                .map(|message| note(s, &message).px(S12).pb(S6).role("status")),
         )
         .children(super::needs_program::under_row(s, pane, connector, at))
         // Under the one listing that shows how the key is paid.
@@ -799,21 +921,7 @@ fn card(
                 .then(|| super::after_save::undecided(s, pane, at, connector))
                 .flatten(),
         )
-        .children(opened.then(|| {
-            detail::draw(
-                s,
-                pane,
-                detail::Detail {
-                    connector,
-                    listing: at,
-                    plan,
-                    provider_name: name,
-                    status,
-                    copy: words.copy.clone(),
-                    narrow,
-                },
-            )
-        }))
+        .children(details.map(|(drawn, _)| drawn))
 }
 
 /// The list of rows in pane `pane`, whose width a row with several values
@@ -926,8 +1034,8 @@ pub(crate) fn key_face(s: &InWindow, id: &str, provider: Option<&str>, name: &st
 pub(super) fn tile(s: &App, tile: Tile, mark: Option<Color>) -> El {
     let p = &s.palette;
     let face = match tile {
-        // The compiled marks are the bundled SVGs in one tint, also used in chat.
-        Tile::Logo(id) => crate::provider_marks::mark(id)
+        // The logos are drawn in the one ink of the page, as in a chat.
+        Tile::Logo(id) => crate::service_marks::mark(id)
             .map(|glyph| icon(glyph, 18., p.ink).key(format!("sign-ins-logo-{id}"))),
         Tile::Initial(initial) => initial.map(|letter| {
             line(

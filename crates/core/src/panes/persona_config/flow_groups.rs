@@ -21,10 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Context, Draft, FlowGroup, Item, Mode, Note, Row, Tag, Tone, flow_check, flow_group, missing,
-    needs_modules,
+    Batch, Context, Draft, FlowGroup, Item, Mode, Note, Row, Tag, Tone, flow_check, flow_group,
+    missing, needs_modules,
 };
-use crate::wire::agent_configuration::{Configuration, Flow, Need, Runs, State};
+use crate::wire::agent_configuration::{Configuration, Flow, Kind, Need, Runs, State};
 use crate::wire::flows::Template;
 
 /// The heading over the Catalog flows Prefrontal says the Alfonso can add
@@ -68,10 +68,28 @@ pub(super) fn ends_in_persona(title: &str) -> bool {
         && title[title.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
-/// The line under On demand: the Alfonso named `name` may start such a flow
-/// as often as it needs it.
-pub fn reusable(name: &str) -> String {
-    format!("{name} can use the same flow more than once.")
+/// Checking a kind of flow permits setup, which can happen more than once.
+pub fn on_demand(name: &str) -> String {
+    format!(
+        "These run only after {name} sets one up. Ask {name} for it. {name} can use the same automation more than once."
+    )
+}
+
+/// The titles of on-demand kinds that this batch enables, as named when the
+/// person pressed Save. Already checked kinds and unchecked changes don't count.
+pub fn enabled_on_demand(draft: &Draft, batch: &Batch, templates: &[Template]) -> Vec<String> {
+    batch
+        .changes
+        .iter()
+        .filter(|change| change.kind == Kind::Flow && change.checked == Some(true))
+        .filter_map(|change| {
+            let flow = draft
+                .edited()
+                .flows()
+                .find(|flow| flow.package == change.id)?;
+            (flow.runs == Some(Runs::OnDemand)).then(|| kind_title(flow, template(flow, templates)))
+        })
+        .collect()
 }
 
 /// Whether a flow's package tells it apart from every other flow the

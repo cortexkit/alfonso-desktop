@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::replies::{Committed, committed};
 use super::{Facts, Serving, review};
-use crate::fleet_secret_card::allow_for_tests;
-use crate::fleet_secret_card::samples::{card, record};
+use crate::fleet_secret_card::samples::{DAY, card, day_record, record, recording, statement};
+use crate::fleet_secret_card::{Refusal, allow_for_tests};
 use crate::wire::vault_approval::Duration;
 use crate::wire::vault_cards::home;
 use crate::wire::vault_cards::{ConfirmationRefusal, secret_approve_request};
@@ -17,7 +17,7 @@ const MACHINE: &str = "0000000000000000000000000000000b";
 
 fn cases() -> Vec<Value> {
     let data: Value =
-        serde_json::from_str(fixture!("desktop-fleet-local-v1.1/cases.json")).unwrap();
+        serde_json::from_str(fixture!("desktop-fleet-local-v1.1-pretag/cases.json")).unwrap();
     let cases = data["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 9);
     cases.clone()
@@ -38,7 +38,7 @@ fn decoded(encoded: &str) -> Value {
 /// serve it: the vault's recorded filing, its items byte for byte, in the
 /// operator card of the served v1.9 local recording. The vault member
 /// comes from the filing; the machine hosting it comes from the test rig.
-fn served_worker_card(worker: &Value) -> Value {
+fn served_worker_card(worker: &Value, filed: i64) -> Value {
     let filing = &worker["card"]["filing"];
     assert_eq!(filing["method"], "consent.request");
     let items = filing["params"]["secret_use"]["items"].clone();
@@ -55,7 +55,7 @@ fn served_worker_card(worker: &Value) -> Value {
     record["kind"] = filing["params"]["kind"].clone();
     record["requesterLabel"] = filing["caller"].clone();
     record["expiresAtMs"] = statement["request_expires_at_ms"].clone();
-    record["createdAtMs"] = json!(statement["request_expires_at_ms"].as_i64().unwrap() - 600_000);
+    record["createdAtMs"] = json!(filed);
     record["subject"]["agentId"] = statement["agent_id"].clone();
     record["subject"]["headAgentId"] = statement["agent_id"].clone();
     record["secretUse"]["items"] = items;
@@ -82,7 +82,8 @@ fn the_vault_recording_of_a_worker_card_replays_as_one_local_commit() {
     let issued = envelope["issued_at_ms"].as_i64().unwrap();
     let fingerprint = envelope["device_fingerprint"].as_str().unwrap();
     assert_ne!(fingerprint, MACHINE);
-    let card = card(&served_worker_card(worker));
+    let card = card(&served_worker_card(worker, issued));
+    assert_eq!(card.expires_at, Some(issued + 86_400_000));
     let home = home::decode(
         format!(r#"{{"result":{{"mode":"fleet","home":true,"home_member_id":null,"desktop_approval":{{"mode":"confirm","device_fingerprint":"{fingerprint}"}}}}}}"#)
             .as_bytes(),
@@ -157,4 +158,106 @@ fn the_vault_recording_of_head_commits_reads_as_each_outcome() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn the_recorded_day_card_issues_the_local_grant_from_the_press() {
+    let _on = allow_for_tests();
+    let cases = recording(DAY, "cases.json");
+    for sample in cases["cases"].as_array().unwrap() {
+        let record = day_record(sample);
+        let card = card(&record);
+        let member = record["secretUse"]["computer"]["member_id"]
+            .as_str()
+            .unwrap();
+        let fingerprint = member.strip_prefix("fed-computer:").unwrap();
+        let home = home::decode(
+            &serde_json::to_vec(&json!({"result": {
+                "mode": "fleet", "home": true, "home_member_id": null,
+                "desktop_approval": {"mode": "confirm", "device_fingerprint": fingerprint}
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let yes = sample["answer"]["at_ms"].as_i64().unwrap();
+        let duration = Duration::parse(sample["answer"]["envelope"]["duration"].as_str().unwrap());
+        let facts = Facts {
+            machine: record["secretUse"]["computer"]["machine_id"].as_str(),
+            collides: false,
+            home: Some(&home),
+            duration,
+            serving: Serving {
+                epoch: 1,
+                list: 1,
+                home: 1,
+            },
+        };
+        let drawn = review(&card, &facts, sample["filing"]["at_ms"].as_i64().unwrap()).unwrap();
+        let handoff = drawn.clone().issue(yes).unwrap();
+        let envelope = decoded(handoff.envelope_b64url());
+        assert_eq!(envelope["issued_at_ms"], yes);
+        assert_eq!(
+            envelope["grant_expires_at_ms"],
+            sample["permission_expires_at_ms"]
+        );
+        assert_eq!(envelope["items"], sample["answer"]["envelope"]["items"]);
+        let end = sample["statement"]["request_expires_at_ms"]
+            .as_i64()
+            .unwrap();
+        assert!(drawn.clone().issue(end - 1).is_ok());
+        assert!(matches!(drawn.issue(end), Err(Refusal::Deadline)));
+    }
+}
+
+#[test]
+fn recorded_ssh_sudo_deletion_and_signed_record_cards_keep_their_own_short_deadlines() {
+    for name in ["local-v2-ssh-get.json", "local-v2-get.json"] {
+        let record = record(name);
+        let card = card(&record);
+        let end = statement(&record)["request_expires_at_ms"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(card.expires_at, Some(end), "{name}");
+        assert_eq!(end - card.created_at, 600_000, "{name}");
+    }
+
+    let cases = cases();
+    let grant = case(&cases, "session-granted");
+    let filing = &grant["card"]["filing"]["params"];
+    assert_eq!(filing["kind"], "grant");
+    let statement = decoded(filing["grant"]["local_statement_b64url"].as_str().unwrap());
+    let envelope = decoded(
+        grant["approval"]["request"]["params"]["envelope_b64url"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(
+        statement["request_expires_at_ms"].as_i64().unwrap()
+            - envelope["issued_at_ms"].as_i64().unwrap(),
+        600_000
+    );
+
+    let removals = recording("secret-fleet-readers-v1", "removals.json");
+    let calls = removals[0]["calls"].as_array().unwrap();
+    let delete = calls
+        .iter()
+        .find(|call| call["call"] == "phone-delete")
+        .unwrap();
+    let reply = &delete["steps"][0]["reply"];
+    let statement = crate::wire::vault_approval::Statement {
+        request_id: reply["request_id"].as_str().unwrap().into(),
+        statement_b64url: reply["statement_b64url"].as_str().unwrap().into(),
+    };
+    let end = reply["expires_at_ms"].as_i64().unwrap();
+    assert_eq!(
+        crate::wire::vault_approval::delete_expires_at_ms(&[statement]),
+        Some(end)
+    );
+    let answer = decoded(
+        delete["steps"][1]["params"]["envelope_b64url"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(answer["grant_expires_at_ms"], end);
+    assert_eq!(end - answer["issued_at_ms"].as_i64().unwrap(), 599_999);
 }

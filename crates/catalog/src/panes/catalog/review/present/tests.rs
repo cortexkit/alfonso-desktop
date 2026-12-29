@@ -37,6 +37,7 @@ fn shape(block: &Block<'_>) -> String {
             )
         }
         Block::Caption(words) => format!("caption: {words}"),
+        Block::SharedPluginWarning(words) => format!("warning: {words}"),
         Block::Flow(view) => format!(
             "flow: {} {} [{}]{}",
             view.card.title,
@@ -92,7 +93,7 @@ fn a_persona_shows_its_flows_from_itself_and_its_own_report() {
             "lead: A chief technology officer",
             "callout: Not published by CortexKit / The publisher is @example. This computer \
              asks you to verify it\u{2019}s you.",
-            "caption: 2 flows from this persona",
+            "caption: 2 automations from this persona",
             "flow: Flow board-tidy Every weekday at 9 a.m. [Can read: Project board; Can \
              change: Nothing]",
             "flow: Flow remind-at Every weekday at 9 a.m. [Can read: Project board; Can \
@@ -129,6 +130,81 @@ fn a_skill_alone_says_so_and_a_dependency_from_elsewhere_names_its_publisher() {
     assert_eq!(
         shown[2],
         "package: Skill @example/hello-skill 1.0.0 Will install"
+    );
+}
+
+#[test]
+fn a_skill_install_says_shared_plugin_warnings_and_publishers_once() {
+    const FILE: &str = "plugin-picks-packages.json";
+    const CASE: &str = "phone-three-new-prepare";
+    const WARNING: &str = "Some tools are treated as read-only, so they run without asking you: Get issue, Search issues.";
+    let shown = reviewed(FILE, CASE);
+    let ordinary = blocks(&shown, Operation::Add, Noun::Skill);
+    let warning = format!("In every plugin below: {WARNING}");
+    let shared: Vec<_> = ordinary
+        .iter()
+        .enumerate()
+        .filter_map(|(i, block)| match block {
+            Block::SharedPluginWarning(words) => Some((i, words.as_str())),
+            _ => None,
+        })
+        .collect();
+    let first = ordinary
+        .iter()
+        .position(|block| matches!(block, Block::Plugin(_)))
+        .unwrap();
+    assert_eq!(shared, [(first - 1, warning.as_str())]);
+    let plugin = |block| match block {
+        Block::Plugin(view) => Some(view),
+        _ => None,
+    };
+    let cards: Vec<_> = ordinary.into_iter().filter_map(plugin).collect();
+    assert_eq!(cards.len(), 3);
+    assert!(
+        cards
+            .iter()
+            .all(|card| !card.show_publisher && card.warnings.is_empty())
+    );
+
+    let mut reply = answer(FILE, CASE);
+    let result = &mut reply["result"];
+    let beta = result["packages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|package| package["name"] == "@example/plugin-beta")
+        .unwrap();
+    beta["publisher"]["scope"] = json!("@elsewhere");
+    let beta = result["sections"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find_map(|section| {
+            section["facts"]
+                .as_array_mut()?
+                .iter_mut()
+                .find(|fact| fact["package"] == "@example/plugin-beta")
+        })
+        .unwrap();
+    const OTHER_WARNING: &str =
+        "Some tools are treated as read-only, so they run without asking you: Find an issue.";
+    beta["warnings"] = json!([OTHER_WARNING]);
+    let shown = Reviewed::new(opened(FILE, CASE), &here(), decoded(&reply));
+    let mixed = blocks(&shown, Operation::Add, Noun::Skill);
+    assert!(
+        !mixed
+            .iter()
+            .any(|block| matches!(block, Block::SharedPluginWarning(_)))
+    );
+    let cards: Vec<_> = mixed.into_iter().filter_map(plugin).collect();
+    for (card, expected) in cards.iter().zip([WARNING, OTHER_WARNING, WARNING]) {
+        assert_eq!(card.warnings, [expected]);
+        assert_eq!(card.show_publisher, card.title == "Beta");
+    }
+    assert_eq!(cards.len(), 3);
+    assert_eq!(
+        cards[1].publisher(),
+        "Publisher: @elsewhere (not CortexKit)"
     );
 }
 

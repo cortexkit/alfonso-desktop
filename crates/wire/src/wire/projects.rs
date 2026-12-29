@@ -9,11 +9,13 @@ pub mod github;
 pub mod installed_watch;
 mod kind_preview;
 pub mod kinds;
+pub mod locate;
 mod preview;
 pub mod publishers;
 pub mod register_many;
 pub mod release;
 pub mod removal;
+pub mod removed;
 mod resolve;
 pub mod review;
 pub mod update_check;
@@ -99,6 +101,8 @@ fn is_write(op: Op) -> bool {
     matches!(
         op,
         Op::ProjectAddRoot
+            | Op::ProjectRebindRoot
+            | Op::ProjectRelocateRoot
             | Op::ProjectRemoveRoot
             | Op::ProjectRemove
             | Op::WorkspaceRemove
@@ -252,11 +256,58 @@ impl Project {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RootRecord {
     pub root: String,
+    /// Omitted for a folder with no recorded moves, and by earlier services.
+    #[serde(rename = "replacedRoots")]
+    pub replaced_roots: Option<Vec<String>>,
     #[serde(rename = "registrationEpoch")]
     pub registration_epoch: Option<String>,
+    /// Only a new enough enumeration identifies the registration even
+    /// while the directory is absent and has no observable binding.
+    #[serde(rename = "registrationRevision")]
+    pub registration_revision: Option<String>,
+    #[serde(default, deserialize_with = "root_identity")]
+    pub identity: Option<RootIdentity>,
     pub approval: Option<Approval>,
     pub reason: Option<String>,
     pub remotes: Option<Vec<Remote>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootIdentity {
+    Bound,
+    Unbound,
+    Replaced,
+    Retired,
+    Unverifiable,
+}
+
+fn root_identity<'de, D: Deserializer<'de>>(de: D) -> Result<Option<RootIdentity>, D::Error> {
+    // A newer service can add an identity without making its root unreadable.
+    Ok(serde_json::from_value(Value::deserialize(de)?).ok())
+}
+
+impl RootRecord {
+    pub fn needs_binding(&self) -> bool {
+        matches!(
+            self.identity,
+            Some(RootIdentity::Replaced | RootIdentity::Unbound)
+        )
+    }
+
+    pub fn missing(&self) -> bool {
+        self.identity == Some(RootIdentity::Unverifiable)
+            && !self
+                .approval
+                .as_ref()
+                .is_some_and(|approval| approval.state == ApprovalState::Approved)
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        self.reason
+            .as_deref()
+            .or_else(|| self.approval.as_ref()?.reason.as_deref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

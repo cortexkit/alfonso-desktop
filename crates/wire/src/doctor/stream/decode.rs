@@ -42,6 +42,7 @@ pub(crate) fn envelope<E>(
             seq,
             event,
             unreadable_fields,
+            can_stop: None,
         })
     })();
     decoded.map_err(|error: serde_json::Error| UnreadableLine {

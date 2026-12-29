@@ -78,6 +78,8 @@ pub struct EventLine<E = Event> {
     pub seq: u64,
     pub event: E,
     pub unreadable_fields: Vec<&'static str>,
+    /// An upgrade can announce a change in stop permission on any event.
+    pub(crate) can_stop: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

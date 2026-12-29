@@ -64,7 +64,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                 personas: Some(vec!["Alfonso".into()]),
                 persona_titles: None,
             }),
-            Some("Every Fonso may make one"),
+            Some("Every Fonso"),
         ),
         (
             Some(TemplateMakers {
@@ -72,7 +72,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                 personas: Some(vec!["Alfonso".into()]),
                 persona_titles: None,
             }),
-            Some("Every Fonso with the Alfonso persona may make one"),
+            Some("Every Fonso with the Alfonso persona"),
         ),
         (
             Some(TemplateMakers {
@@ -80,7 +80,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                 personas: Some(vec!["Alfonso".into(), "Docs".into()]),
                 persona_titles: None,
             }),
-            Some("Every Fonso with the Alfonso or Docs persona may make one"),
+            Some("Every Fonso with the Alfonso or Docs persona"),
         ),
         (
             Some(TemplateMakers {
@@ -88,7 +88,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                 personas: None,
                 persona_titles: None,
             }),
-            Some("No Fonso may make one"),
+            Some("No Fonso"),
         ),
         // Two personas with one title are named once.
         (
@@ -100,7 +100,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                     ("alfonso-say".into(), "Alfonso".into()),
                 ])),
             }),
-            Some("Every Fonso with the Alfonso persona may make one"),
+            Some("Every Fonso with the Alfonso persona"),
         ),
         (
             Some(TemplateMakers {
@@ -111,7 +111,7 @@ fn flows_template_access_distinguishes_everyone_named_personas_no_one_and_absent
                     ("alfonso-say".into(), " Alfonso ".into()),
                 ])),
             }),
-            Some("Every Fonso with the Alfonso or docs persona may make one"),
+            Some("Every Fonso with the Alfonso or docs persona"),
         ),
         (None, None),
     ] {
@@ -176,11 +176,15 @@ fn flows_groups_keep_basals_order_and_use_the_catalog_without_naming_copies() {
     assert_eq!(groups.len(), 2);
     // A persona's package and a template are each one group by package. In
     // this sample a module keeps the persona package's copy, so that group
-    // names the module, by words made from its id while the catalog names
+    // names the module, by the name this app knows while the catalog names
     // no modules; the template's copies are the Alfonso's own.
     assert_eq!(
         (&*groups[0].title, &*groups[0].count, &*groups[0].chip.label),
-        ("phone-persona", "1", "Magic context")
+        (
+            "phone-persona",
+            "1 automation",
+            "Context and Memory Manager"
+        )
     );
     assert_eq!(groups[1].chip.label, "Template");
     assert!(groups[0].small_title && groups[0].icon.is_none());
@@ -190,7 +194,7 @@ fn flows_groups_keep_basals_order_and_use_the_catalog_without_naming_copies() {
             &*groups[1].count,
             groups[1].icon.as_deref()
         ),
-        ("phone-template", "2", Some("bell"))
+        ("phone-template", "2 automations", Some("bell"))
     );
     assert_eq!(groups[1].purpose.as_deref(), Some("A test flow."));
     assert!(flow_rows(&rest).is_empty());
@@ -219,6 +223,25 @@ fn flows_groups_keep_basals_order_and_use_the_catalog_without_naming_copies() {
         flow_title(&held, &copy, AT),
         (Cow::Borrowed("From Basal"), false)
     );
+}
+
+/// What the group's heading says of all its flows stands there alone; only
+/// a flow that says something of its own keeps its line.
+#[test]
+fn flows_in_a_group_dont_repeat_what_its_heading_says() {
+    let mut held = pinned_place();
+    held.opened.insert(GroupKey("phone-template".into()));
+    let flows = &mut held.lists.get_mut(&None).unwrap().as_mut().unwrap().flows;
+    let mut says = ["A test flow.", "Wakes Owner at night."].into_iter();
+    for flow in flows.iter_mut() {
+        if flow.id.starts_with("phone-template") {
+            flow.purpose = says.next().unwrap().to_owned();
+        }
+    }
+    let shown = list(&held, &Model::sample(0), &ModuleNames::default(), "", AT).unwrap();
+    let rows = flow_rows(&shown);
+    let purposes: Vec<_> = rows.iter().map(|row| row.purpose.as_deref()).collect();
+    assert_eq!(purposes, [None, Some("Wakes Owner at night.")]);
 }
 
 /// The catalog's name for Magic Context, as the daemon declares it.
@@ -254,7 +277,7 @@ fn flows_persona_title_names_the_flow_and_templates_while_its_keeper_names_the_g
     );
     assert_eq!(
         (group.chip.label.as_str(), group.count.as_str()),
-        ("Magic Context", "1")
+        ("Magic Context", "1 automation")
     );
     // The group is still found by its persona's title.
     assert!(
@@ -292,7 +315,7 @@ fn flows_persona_title_names_the_flow_and_templates_while_its_keeper_names_the_g
     assert_eq!(came_from.value, "The Docs Helper persona");
     assert_eq!(
         template_access(template(&picked, "phone-persona").unwrap()).as_deref(),
-        Some("Every Fonso with the Docs Helper persona may make one")
+        Some("Every Fonso with the Docs Helper persona")
     );
     // Without the catalog's name the module reads from its id, in the
     // group's chip and on a row outside the group alike.
@@ -310,13 +333,13 @@ fn flows_persona_title_names_the_flow_and_templates_while_its_keeper_names_the_g
         (group.title.as_str(), group.small_title),
         ("phone-persona", true)
     );
-    assert_eq!(group.chip.label, "Magic context");
+    assert_eq!(group.chip.label, "Context and Memory Manager");
     let flow = &plain.lists[&None].as_ref().unwrap().flows[0];
     assert_eq!(
         origin(flow, &model, &ModuleNames::default(), false).unwrap(),
         Chip {
             kind: OriginKind::Installed,
-            label: "Magic context".into()
+            label: "Context and Memory Manager".into()
         }
     );
     let flow = &picked.lists[&None].as_ref().unwrap().flows[0];
@@ -326,7 +349,7 @@ fn flows_persona_title_names_the_flow_and_templates_while_its_keeper_names_the_g
     );
     assert_eq!(
         template_access(template(&plain, "phone-persona").unwrap()).as_deref(),
-        Some("Every Fonso with the docs persona may make one")
+        Some("Every Fonso with the docs persona")
     );
     // A blank title, or a title map without the listed id, leaves the id.
     let mut blank = pinned_titles();
@@ -341,7 +364,7 @@ fn flows_persona_title_names_the_flow_and_templates_while_its_keeper_names_the_g
             .persona_titles = titles;
         assert_eq!(
             template_access(template(&blank, "phone-persona").unwrap()).as_deref(),
-            Some("Every Fonso with the docs persona may make one")
+            Some("Every Fonso with the docs persona")
         );
     }
 }
@@ -378,14 +401,10 @@ fn flows_search_keeps_only_matching_copies_and_intersects_with_state() {
     )
     .unwrap();
     assert_eq!(flow_rows(&by_name).len(), 2);
-    let by_alfonso = list(
-        &held,
-        &model,
-        &ModuleNames::default(),
-        "agent_phone_owner",
-        AT,
-    )
-    .unwrap();
+    let mut known = Model::sample(0);
+    known.agents[0].id = "agent_phone_owner".into();
+    let name = known.agents[0].name.clone();
+    let by_alfonso = list(&held, &known, &ModuleNames::default(), &name, AT).unwrap();
     assert_eq!(flow_rows(&by_alfonso).len(), 3);
     held.filter = StateFilter::Paused;
     assert!(
@@ -408,6 +427,44 @@ fn flows_search_keeps_only_matching_copies_and_intersects_with_state() {
     let failed = list(&held, &model, &ModuleNames::default(), "", AT).unwrap();
     assert!(
         matches!(flow_rows(&failed).as_slice(), [row] if row.id == "f" && row.tone == Tone::Failed)
+    );
+}
+
+#[test]
+fn ended_automation_is_muted_and_neither_running_nor_paused() {
+    let mut model = Model::sample(0);
+    let mut held = Flows::default();
+    let end = 60_000;
+    held.apply_list(
+        None,
+        flows::overview(&json!({"flows": [{
+            "flow_id":"daily", "title":"Daily check-in", "state":"enabled", "expires_at_ms":end,
+            "owner":model.agents[0].id, "when":{"repeats":true,"schedule":{"cron":"0 9 * * *"}},
+            "last_run":{"at_ms":0,"outcome":"succeeded"},
+        }]})),
+    );
+    held.filter = StateFilter::Running;
+    let shown = list(&held, &model, &ModuleNames::default(), "", AT).unwrap();
+    assert_eq!(flow_rows(&shown)[0].tone, Tone::Running);
+    model.now = end;
+    let shown = list(&held, &model, &ModuleNames::default(), "", AT).unwrap();
+    assert!(flow_rows(&shown).is_empty());
+    model.agents[0].place = Some(
+        serde_json::from_value(json!({
+            "agent_id": model.agents[0].id, "status": "archived", "stale": false,
+        }))
+        .unwrap(),
+    );
+    held.filter = StateFilter::Paused;
+    let shown = list(&held, &model, &ModuleNames::default(), "", AT).unwrap();
+    assert!(flow_rows(&shown).is_empty());
+    held.filter = StateFilter::All;
+    let shown = list(&held, &model, &ModuleNames::default(), "", AT).unwrap();
+    let rows = flow_rows(&shown);
+    assert_eq!(rows[0].tone, Tone::Muted);
+    assert_eq!(
+        display_state(&held.lists[&None].as_ref().unwrap().flows[0], &model),
+        "Ended"
     );
 }
 
@@ -443,13 +500,13 @@ fn flows_chips_and_explicit_pick_are_separate_from_standalone_fallback() {
         "Installed by you"
     );
     // A module is named as Settings names it: the catalog's name, else
-    // words made from its id.
+    // the one this app knows.
     row.display.made_by = Some(Maker::Module {
         module: "magic-context".into(),
     });
     assert_eq!(
         origin(&row, &model, &names, false).unwrap().label,
-        "Installed by Magic context"
+        "Installed by Context and Memory Manager"
     );
     assert_eq!(
         origin(&row, &model, &magic_context(), false).unwrap().label,
@@ -599,7 +656,7 @@ fn flows_one_package_is_one_group_whichever_persona_gave_or_approved_it() {
         groups_of(&shown),
         [
             ("board-tidy", "2 Fonsos", "Alfonso persona"),
-            ("remind-at", "3", "Template")
+            ("remind-at", "3 reminders", "Template")
         ]
     );
     assert_eq!(
@@ -626,7 +683,7 @@ fn flows_one_package_is_one_group_whichever_persona_gave_or_approved_it() {
         groups_of(&searched),
         [
             ("board-tidy", "1 Fonso", "Alfonso persona"),
-            ("remind-at", "2", "Template")
+            ("remind-at", "2 reminders", "Template")
         ]
     );
     assert_eq!(flow_rows(&searched).len(), 3);
@@ -639,8 +696,8 @@ fn flows_one_package_is_one_group_whichever_persona_gave_or_approved_it() {
     assert_eq!(
         groups_of(&list(&held, &model, &names, "", AT).unwrap()),
         [
-            ("remind-at", "3", "Template"),
-            ("board-tidy", "2", "Template")
+            ("remind-at", "3 reminders", "Template"),
+            ("board-tidy", "2 automations", "Template")
         ]
     );
 }
@@ -747,13 +804,13 @@ fn flows_basals_samples_offer_uninstall_only_where_nothing_keeps_the_copy() {
             "Installed by Magic Context",
             None,
             false,
-            Some("Magic Context keeps this flow in place, so it can’t be uninstalled here."),
+            Some("Magic Context keeps this automation in place, so it can’t be uninstalled here."),
         ),
         // An Alfonso's own copy of a version a persona approves.
         (
             fixture_bytes!("flows-phone-v1/overview-own-remind-at.json").as_slice(),
             "Template",
-            Some("1"),
+            Some("1 reminder"),
             true,
             None,
         ),
@@ -761,7 +818,7 @@ fn flows_basals_samples_offer_uninstall_only_where_nothing_keeps_the_copy() {
         (
             fixture_bytes!("flows-phone-v1/overview-own-docs-proposals.json").as_slice(),
             "Template",
-            Some("1"),
+            Some("1 automation"),
             true,
             None,
         ),
@@ -891,5 +948,34 @@ fn flows_a_copy_a_persona_keeps_is_turned_off_rather_than_uninstalled() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(controls, ["Turn off for agent_phone_owner"]);
+    assert_eq!(controls, ["Turn off for a Fonso"]);
+}
+
+/// How many a group holds always comes with the word for them, from what its
+/// package is called.
+#[test]
+fn a_groups_count_has_its_word() {
+    for (package, one, two) in [
+        ("remind-at", "1 reminder", "2 reminders"),
+        ("@cortexkit/flow-remind-at", "1 reminder", "2 reminders"),
+        ("cortexkit--flow-watch-github", "1 watch", "2 watches"),
+        ("watch-file", "1 watch", "2 watches"),
+        ("watchmaker", "1 automation", "2 automations"),
+        ("inbox-tidy", "1 automation", "2 automations"),
+    ] {
+        for (count, words) in [(1, one), (2, two)] {
+            let rows: Vec<_> = (0..count)
+                .map(|i| {
+                    json!({"flow_id": format!("f{i}"), "title": "T", "state": "enabled",
+                        "owner": "Mae", "template": package})
+                })
+                .collect();
+            let (answer, unreadable) = flows::overview(&json!({"flows": rows})).unwrap();
+            assert!(unreadable.is_empty());
+            let mut held = Flows::default();
+            held.apply_list(None, Ok((answer, unreadable)));
+            let shown = list(&held, &Model::sample(0), &ModuleNames::default(), "", AT).unwrap();
+            assert_eq!(groups_of(&shown)[0].1, words, "{package}");
+        }
+    }
 }

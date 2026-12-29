@@ -99,6 +99,12 @@ pub fn preview_reply(result: Result<Vec<u8>, CallError>) -> PlanAnswer {
             Some(in_use) => PlanAnswer::Blocked(in_use.users),
             None => PlanAnswer::Refused(refusal(op, CallError::Module(refused))),
         },
+        Err(CallError::Module(refused)) if refused.code == "hub_unavailable" => {
+            super::super::log_write_refusal("entorhinal", op.name(), &refused);
+            PlanAnswer::Refused(
+                "The main computer can’t be reached. Check that it’s online, then open Remove again.",
+            )
+        }
         Err(error) => PlanAnswer::Refused(refusal(op, error)),
     }
 }
@@ -110,6 +116,10 @@ pub enum RemoveAnswer {
     /// Something changed since the preview the person confirmed. Nothing
     /// was removed.
     Stale,
+    CannotAsk(&'static str),
+    /// The main computer may have removed it. A new review must not use
+    /// the old list of affected Fonsos.
+    Unconfirmed,
     /// Any other refusal, or no answer, in Entorhinal's words for it.
     Refused(&'static str),
 }
@@ -127,9 +137,25 @@ pub fn remove_reply(result: Result<Vec<u8>, CallError>) -> RemoveAnswer {
                 RemoveAnswer::Refused(Failure::Unanswered.words())
             }
         },
+        // A retry keeps the original removal’s request key. Even if this
+        // attempt cannot connect, the first one may already have succeeded.
+        Err(CallError::Module(refused))
+            if matches!(
+                refused.code.as_str(),
+                "hub_unavailable" | "hub_write_unsettled"
+            ) =>
+        {
+            super::super::log_write_refusal("entorhinal", op.name(), &refused);
+            RemoveAnswer::Unconfirmed
+        }
         Err(CallError::Module(refused)) if refused.code == "operator_approval_stale" => {
             log_line!("catalog: {}: the plan changed", op.name());
             RemoveAnswer::Stale
+        }
+        Err(CallError::Module(refused))
+            if super::cannot_ask(&refused.code, refused.detail.as_ref()) =>
+        {
+            RemoveAnswer::CannotAsk(refusal(op, CallError::Module(refused)))
         }
         Err(error) => RemoveAnswer::Refused(refusal(op, error)),
     }

@@ -16,6 +16,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("delete-code", |s| show(s, Scene::Code)),
     ("delete-email", |s| show(s, Scene::Email)),
     ("delete-sign-in-failed", |s| show(s, Scene::SignInFailed)),
+    ("delete-address-has-account", |s| {
+        s.pick_theme(alfonso_core::appearance::Theme::Light);
+        show(s, Scene::AddressHasAccount);
+    }),
     ("delete-expired", |s| show(s, Scene::Expired)),
     ("delete-hold", |s| show(s, Scene::Hold)),
     ("delete-holding", |s| show(s, Scene::Holding)),
@@ -45,6 +49,7 @@ enum Scene {
     Code,
     Email,
     SignInFailed,
+    AddressHasAccount,
     Expired,
     Hold,
     Holding,
@@ -105,6 +110,7 @@ fn show(s: &mut App, scene: Scene) {
                 code: "WDJB-MJHT".into(),
                 opened: false,
                 notice: None,
+                silent: false,
             }),
         ),
         Scene::Email => (
@@ -119,6 +125,13 @@ fn show(s: &mut App, scene: Scene) {
             Some(Joining::Failed(
                 "The sign-in provider had a problem. Try again, or choose another way.".into(),
             )),
+        ),
+        Scene::AddressHasAccount => (
+            Step::SignIn { expired: false },
+            Some(Joining::HasAccount {
+                ways: vec![Way::GitHub, Way::Passkey],
+                tried: Way::Email,
+            }),
         ),
         Scene::Expired => (Step::SignIn { expired: true }, None),
         Scene::Hold | Scene::Holding | Scene::Ready => (Step::Hold { retry: None }, None),

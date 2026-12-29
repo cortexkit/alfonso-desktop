@@ -17,9 +17,9 @@
 //!   one that is left out reads as null: absent, never zero. Where null says
 //!   something of its own, such as "no model takes this job", a reply that
 //!   leaves the member out is refused instead.
-//! - A member this app doesn't know is ignored. Two that the contract has
-//!   and this version doesn't use are left to that rule: `quick_setup` on
-//!   the page and `account_order` on a plan.
+//! - A member this app doesn't know is ignored. One that the contract has
+//!   and this version doesn't use is left to that rule: `quick_setup` on the
+//!   page.
 //! - A code this app doesn't know is kept, and logged once by its name.
 //! - Anything else that doesn't fit fails the whole read, so the page never
 //!   shows half a reply.
@@ -43,13 +43,13 @@ pub use changes::{
 };
 pub use codes::{
     AccountState, AccountTrouble, BelowBar, Billing, CatalogState, CellState, ChoiceKind,
-    EntryState, InvalidReason, Locked, NoPick, NoticeCode, PaidKey, QuotaReason, SeatMissing,
-    SourceKind, Speed, Strategy, Unavailable, UnknownReason, Why,
+    EntryState, InvalidReason, LeftOutReason, Locked, NoPick, NoticeCode, PaidKey, QuotaReason,
+    SeatMissing, SourceKind, Speed, Strategy, Unavailable, UnknownReason, Why,
 };
 pub use page::{
-    Account, Base, Catalog, Cell, Demand, Edits, Entry, Jobs, Mark, Model, Notice, NoticeAccount,
-    Order, Page, PaidChoice, Panel, Plan, QualityScale, Range, Reach, Refused, Scores, Seat,
-    Setting, Share, Source, Suggestion, Task, UndecidedPlan,
+    Account, AccountOrder, Base, Catalog, Cell, Demand, Edits, Entry, Exception, Jobs, Mark, Model,
+    Notice, NoticeAccount, OnlyFor, Order, Page, PaidChoice, Panel, Plan, QualityScale, Range,
+    Reach, Refused, Scores, Seat, Setting, Share, Source, Suggestion, Task, UndecidedPlan,
 };
 pub use simulation::{
     Applies, Candidate, Check, Map, Next, Pick, PickAccount, Quota, Refusal, RunsOut, Simulation,

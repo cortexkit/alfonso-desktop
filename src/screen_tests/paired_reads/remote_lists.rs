@@ -16,8 +16,26 @@ mod history;
 mod notes;
 mod receipts;
 mod relinked;
+mod reopen;
 mod routing;
 mod windows;
+
+/// The window starts watching each computer’s catalog as soon as it opens.
+/// A test computer created without a catalog cannot add that watch afterwards.
+fn hiring_computer() -> Arc<Recorder> {
+    let shed = computer(&[]);
+    shed.offer(&[
+        Op::CoreChatHosts,
+        Op::CoreAgentHire,
+        Op::ProjectsEnumerate,
+        Op::CoreAgentPersonaChoices,
+    ]);
+    let hosts = json_of(include_str!(
+        "../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+    ));
+    shed.reply(Op::CoreChatHosts.name(), bytes(&json!({"result":hosts})));
+    shed
+}
 
 /// The ids of the asks in a list reply, as Prefrontal names them.
 fn ids(reply: &Value) -> Vec<String> {
@@ -74,8 +92,15 @@ fn two_computers(
     workshop_asks: &Value,
     shed_asks: &Value,
 ) -> (Paired, Arc<Recorder>, Arc<Recorder>) {
+    with_shed(workshop_asks, shed_asks, computer(&[]))
+}
+
+fn with_shed(
+    workshop_asks: &Value,
+    shed_asks: &Value,
+    shed: Arc<Recorder>,
+) -> (Paired, Arc<Recorder>, Arc<Recorder>) {
     let workshop = computer(&[&focus_agent()]);
-    let shed = computer(&[]);
     for recorder in [&workshop, &shed] {
         takes_writes(recorder);
     }
@@ -323,8 +348,8 @@ fn an_answer_a_dismissal_and_a_keep_go_to_the_computer_that_listed_the_ask() {
                 asks::checked_dismiss_params(&dismiss, 1, 1),
             ),
         ));
-        assert!(!s.keep_for_later(answer.clone(), Keep::Stop));
-        assert!(s.keep_for_later(keep, Keep::Stop));
+        assert!(!s.keep_for_later(answer.clone(), Keep::Stop, None));
+        assert!(s.keep_for_later(keep, Keep::Stop, None));
     });
     w.until("the three writes", |_| {
         writes(&shed).len() + writes(&workshop).len() >= 3

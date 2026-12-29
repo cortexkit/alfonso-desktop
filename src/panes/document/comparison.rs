@@ -101,10 +101,10 @@ impl View {
                     let Body::Formatted(items) = state.body() else {
                         unreachable!("formatted list")
                     };
-                    let md = |markdown, source: &str| {
-                        let text = (source, folder.as_deref());
+                    let md = |source: &str, markdown| {
+                        let from = folder.as_deref();
                         let folder = folder.clone();
-                        draw::markdown_with(s, markdown, text, move |s, href, tx| {
+                        draw::markdown_with(s, (source, from), markdown, move |s, href, tx| {
                             let origin = shown_origin(s, tx);
                             open_link(s, href, origin, folder.as_deref(), tx);
                         })
@@ -115,7 +115,7 @@ impl View {
                             .min_w(0.)
                             .px(17.)
                             .pb(S10)
-                            .child(md(Markdown::new(source), source)),
+                            .child(md(source, Markdown::new(source))),
                         Formatted::Change(change, current) => {
                             let Item::Rows(rows) = &items[at] else {
                                 unreachable!("changed row")
@@ -288,7 +288,7 @@ fn details<'a>(
 }
 
 fn compared(side: &ReadSide) -> Option<Option<&str>> {
-    match side.reply.as_ref()? {
+    match side.reply.as_ref()?.preview() {
         Reply::Stored(_, content) => rules::held_text(Some(content)),
         _ => Some(None),
     }
@@ -398,7 +398,7 @@ fn changed(
     at: usize,
     change: &Change,
     current: bool,
-    md: impl Fn(Markdown, &str) -> El,
+    md: impl Fn(&str, Markdown) -> El,
 ) -> El {
     let p = &s.palette;
     let (ink, fill) = match change.kind {
@@ -434,7 +434,7 @@ fn changed(
                     .pr(S8)
                     .py(S2)
                     .children(change.pieces.iter().enumerate().map(|(part, piece)| {
-                        md(markdown_piece(s, at, part, piece), &piece.source)
+                        md(&piece.source, markdown_piece(s, at, part, piece))
                             .key(format!("change-piece-{part}"))
                     })),
             )

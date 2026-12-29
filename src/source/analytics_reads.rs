@@ -175,14 +175,7 @@ impl Live {
         if let Some(ask) = reads.plans {
             let (out, consumer) = (self.out.clone(), consumer.clone());
             self.runtime.spawn(async move {
-                let params = plan_params(ask);
-                let result = read(
-                    &consumer,
-                    Op::SpendMultiplierReport,
-                    params,
-                    ledger::multiplier::report,
-                )
-                .await;
+                let result = ledger::multiplier::read_table(&consumer, plan_request(ask)).await;
                 out.change(move |data| data.analytics.apply_plan_response(ask, result));
             });
         }
@@ -198,7 +191,13 @@ impl Live {
         if let Some(ask) = reads.first_recorded {
             let (out, consumer) = (self.out.clone(), consumer.clone());
             self.runtime.spawn(async move {
-                let result = ledger::report::read_scoped(&consumer, &ask.request).await;
+                let result = read(
+                    &consumer,
+                    Op::SpendFirstRecorded,
+                    ask.request.params(),
+                    |bytes| ask.request.decode(bytes),
+                )
+                .await;
                 out.change(move |data| {
                     take_first_recorded(
                         &mut data.analytics,
@@ -220,7 +219,7 @@ impl Live {
 fn take_first_recorded(
     held: &mut Shown<Analytics>,
     ask: &FirstRecordedAsk,
-    result: Result<ledger::report::ScopedReport, ledger::Failure>,
+    result: Result<ledger::first_recorded::Date, ledger::Failure>,
     epoch: u64,
     zone: &str,
 ) {
@@ -242,8 +241,8 @@ fn take_quota<Tz: TimeZone>(
     });
 }
 
-fn plan_params(ask: SpanAsk) -> serde_json::Value {
-    ledger::multiplier::Request::new(ask.from_ms, ask.to_ms).params()
+fn plan_request(ask: SpanAsk) -> ledger::multiplier::Request {
+    ledger::multiplier::Request::new(ask.from_ms, ask.to_ms)
 }
 
 #[cfg(test)]
@@ -287,16 +286,16 @@ async fn read<T>(
     decode(&bytes)
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod scores_tests;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod scores_tests; }
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
-#[cfg(all(test, tests_in = "source"))]
-mod long_reports;
+#[cfg(test)]
+tests_in! { source: mod long_reports; }
 
-#[cfg(all(test, tests_in = "source"))]
-mod picker_report_floors;
+#[cfg(test)]
+tests_in! { source: mod picker_report_floors; }
 
 #[cfg(test)]
 mod quota_ticket_tests {
@@ -409,11 +408,14 @@ mod quota_ticket_tests {
             assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
 
             let plans = reads.plans.unwrap();
-            let (target, _, body) = wire::request(Op::SpendMultiplierReport, &plan_params(plans));
+            let (target, _, body) = wire::request(
+                Op::SpendMultiplierReport,
+                &plan_request(plans).table_params(),
+            );
             assert_eq!(target, local_target);
             assert_eq!(
                 serde_json::from_slice::<Value>(&body).unwrap()["params"],
-                json!({"from_ms": 0, "to_ms": 3_600_000})
+                json!({"from_ms": 0, "to_ms": 3_600_000, "view": "table"})
             );
 
             take_quota(&mut held, ask, Ok(served(scope)), EPOCH, at(), ZONE);
@@ -539,8 +541,8 @@ mod quota_ticket_tests {
             let full = first.quota_scoped.unwrap();
             let plan_ask = first.plans.unwrap();
             assert_eq!(
-                plan_params(plan_ask),
-                json!({"from_ms": full.bounds.from_ms, "to_ms": full.bounds.to_ms})
+                plan_request(plan_ask).table_params(),
+                json!({"from_ms": full.bounds.from_ms, "to_ms": full.bounds.to_ms, "view": "table"})
             );
             take_quota(&mut held, full, Ok(served(scope)), EPOCH, at, ZONE);
             held.apply_plan_response(plan_ask, Err(refusal("reply_too_large")));
@@ -555,11 +557,11 @@ mod quota_ticket_tests {
                 .unwrap()
                 .timestamp_millis();
             assert_eq!(
-                plan_params(newest),
-                json!({"from_ms": start, "to_ms": at.timestamp_millis()})
+                plan_request(newest).table_params(),
+                json!({"from_ms": start, "to_ms": at.timestamp_millis(), "view": "table"})
             );
             assert_eq!(narrowed.quota_scoped.unwrap().bounds, full.bounds);
-            let recorded = ledger::multiplier::report(include_bytes!(
+            let recorded = ledger::multiplier::full_table(include_bytes!(
                 "../../fixtures/spend-multiplier-report-v3/pool-heads.json"
             ))
             .unwrap();
@@ -879,12 +881,12 @@ mod quota_ticket_tests {
 
 #[cfg(test)]
 mod picker_tests {
-    use super::report_ticket_tests::{refusal, scoped_case};
+    use super::report_ticket_tests::refusal;
     use super::*;
     use alfonso_core::analytics::{FirstRecorded, Shortcut};
     use chrono::{NaiveDate, Utc};
     use ledger::computers::Computers;
-    use ledger::report::ScopedReport;
+    use ledger::first_recorded::{Date, Origin, Request};
     use serde_json::json;
 
     const ZONE: &str = "UTC";
@@ -926,14 +928,20 @@ mod picker_tests {
         poll(held, clock, EPOCH, ZONE, true).first_recorded.unwrap()
     }
 
-    fn complete(computers: Computers) -> ScopedReport {
-        scoped_case(
-            match computers {
-                Computers::This => "this-is-the-local-reply",
-                Computers::All => "shared-vault-different-start-times",
-            },
+    pub(super) fn complete(computers: Computers) -> Date {
+        let mut reply = json!({"result":{"first_recorded_ms":0}});
+        if computers == Computers::All {
+            reply["result"]["computers"] = json!([
+                {"computer":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":null,"included":true},
+                {"computer":"00000000000000000000000000000001","name":null,"included":true}
+            ]);
+        }
+        Request {
             computers,
-        )
+            origin: Origin::CortexKit,
+        }
+        .decode(&serde_json::to_vec(&reply).unwrap())
+        .unwrap()
     }
 
     fn other(computers: Computers) -> Computers {
@@ -968,7 +976,7 @@ mod picker_tests {
                 }
                 held.request_first_recorded();
                 let reads = poll(&mut held, clock, EPOCH, zone, true);
-                let mut expected = json!({"grouping": [], "grain": "range", "timezone": zone});
+                let mut expected = json!({});
                 if computers == Computers::All && tab != Tab::Scores {
                     expected["computers"] = json!("fleet");
                 }
@@ -1110,7 +1118,7 @@ mod picker_tests {
                     .first_recorded
                     .unwrap();
                 assert_ne!(new, old);
-                assert_eq!(new.request.params()["timezone"], new_zone);
+                assert_eq!(new.request, old.request, "the date request has no timezone");
                 take_first_recorded(&mut held, &new, Ok(complete(computers)), EPOCH, new_zone);
                 assert_eq!(held.first_recorded_day(&Utc), first_day());
             }
@@ -1233,30 +1241,9 @@ mod picker_tests {
 
     #[test]
     fn switching_between_scores_and_spending_replaces_the_actual_calendar_limit() {
-        // The two recorded reports start on the same day. Give this computer
-        // a later first record so using either answer twice cannot pass.
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../../fixtures/analytics-fleet-v1/cases.json"))
-                .unwrap();
-        let mut reply = cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["name"] == "this-is-the-local-reply")
-            .unwrap()["exchanges"][0]["reply"]
-            .clone();
-        let report = if reply.get("result").is_some() {
-            &mut reply["result"]
-        } else {
-            &mut reply
-        };
-        let rows = report["rows"].as_array_mut().unwrap();
-        assert_eq!(rows.len(), 1);
-        rows[0]["bucket_start_ms"] = json!(86_400_000);
-        rows[0]["bucket_end_ms"] = json!(172_800_000);
-        let local =
-            ledger::report::report_scoped(&serde_json::to_vec(&reply).unwrap(), Computers::This)
-                .unwrap();
+        // A later first record here makes a reused fleet answer visible.
+        let mut local = complete(Computers::This);
+        local.at_ms = Some(86_400_000);
         let clock = Instant::now();
         let mut held = held(Tab::Scores, Computers::All);
         let scores = initial_read(&mut held, clock);
@@ -1334,8 +1321,17 @@ mod picker_tests {
     #[test]
     fn partial_refused_and_oversized_picker_replies_leave_earlier_days_available_until_reopen() {
         let clock = Instant::now();
-        let partial = scoped_case("peer-offline", Computers::All);
-        assert!(partial.coverage().unwrap().partial() && !partial.report().rows.is_empty());
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../fixtures/first-recorded-v1-pretag/cases.json"
+        ))
+        .unwrap();
+        let partial = Request {
+            computers: Computers::All,
+            origin: Origin::CortexKit,
+        }
+        .decode(&serde_json::to_vec(&cases["fleet_negative"]["reply"]).unwrap())
+        .unwrap();
+        assert!(partial.coverage.as_ref().unwrap().partial() && partial.at_ms.is_some());
         let rejected = || {
             [
                 Err(refusal("dimension_unavailable")),
@@ -1457,6 +1453,207 @@ mod report_ticket_tests {
             code: code.into(),
             message: "Report refused".into(),
             detail: None,
+        }
+    }
+
+    #[test]
+    fn shared_credit_capability_replaces_every_current_usage_report() {
+        use alfonso_core::wire::health::ModuleNames;
+
+        let names = |module_id: &str, supported: bool| {
+            let provides = if supported {
+                vec!["shared-credit-history/v1"]
+            } else {
+                vec![]
+            };
+            ModuleNames::from_catalog(&serde_json::from_value(json!({
+                "generation": 1,
+                "modules": [{
+                    "module_id": module_id, "nonce_verified": true, "ready": true,
+                    "roles": [], "control_ops": [],
+                    "capabilities": {"provides": provides, "requires": [], "must_never_reach": []}
+                }]
+            })).unwrap())
+        };
+        let at = noon();
+        let clock = Instant::now();
+        let tracker = Op::SpendReport.module();
+        for tab in [Tab::Overview, Tab::Explore] {
+            let mut data = Data::new(wire::Link::Connecting);
+            data.analytics.tab = tab;
+            data.analytics.set_computers(Computers::All);
+            data.restored_catalog(EPOCH, names("another-module", true), false);
+            let legacy = plan(&mut data.analytics, at, clock, EPOCH);
+            assert!(!legacy.reports.is_empty());
+            assert!(
+                legacy.reports.iter().all(|ask| ask
+                    .request
+                    .params()
+                    .get("credit_history")
+                    .is_none())
+            );
+
+            data.restored_catalog(EPOCH, names(tracker, true), false);
+            let shared = plan(&mut data.analytics, at, clock, EPOCH);
+            assert_eq!(shared.reports.len(), legacy.reports.len());
+            for ask in &shared.reports {
+                assert_eq!(ask.request.params()["credit_history"], "shared");
+            }
+            assert!(!data.analytics.apply_report_at(
+                &legacy.reports[0],
+                Ok(served(Computers::All)),
+                EPOCH,
+                at,
+                ZONE
+            ));
+
+            data.restored_catalog(EPOCH, names(tracker, false), false);
+            let restored = plan(&mut data.analytics, at, clock, EPOCH);
+            assert_eq!(restored.reports.len(), legacy.reports.len());
+            assert!(
+                restored.reports.iter().all(|ask| ask
+                    .request
+                    .params()
+                    .get("credit_history")
+                    .is_none())
+            );
+
+            data.analytics.set_computers(Computers::This);
+            data.restored_catalog(EPOCH, names(tracker, true), false);
+            let local = plan(&mut data.analytics, at, clock, EPOCH);
+            assert!(!local.reports.is_empty());
+            assert!(
+                local.reports.iter().all(|ask| ask
+                    .request
+                    .params()
+                    .get("credit_history")
+                    .is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn overview_refreshes_once_when_the_local_tracker_returns() {
+        use alfonso_core::wire::health::ModuleNames;
+
+        let names = |spawn: u64, ready: bool, separates: bool| {
+            let provides = if separates {
+                vec!["analytics-origin/v1", "shared-credit-history/v1"]
+            } else {
+                vec![]
+            };
+            let catalog = serde_json::from_value(json!({
+                "generation":spawn, "modules":[{
+                    "module_id":Op::SpendReport.module(), "spawn":spawn, "incarnation":"daemon",
+                    "nonce_verified":true, "state":"running", "ready":ready, "roles":[], "control_ops":[],
+                    "capabilities":{"provides":provides, "requires":[], "must_never_reach":[]}
+                }]
+            })).unwrap();
+            ModuleNames::from_catalog(&catalog)
+        };
+        let at = noon();
+        let clock = Instant::now();
+        // A restart may keep the same report format, upgrade it or undo the
+        // upgrade. The watch can also skip the stopped process entirely.
+        for (stopped, spawn, before, separates) in [
+            (true, 1, false, false),
+            (false, 2, false, false),
+            (true, 2, false, true),
+            (false, 2, true, false),
+            (false, 2, true, true),
+            // Its entry says nothing while it restarts: the figures stay.
+            (true, 2, true, true),
+        ] {
+            let mut data = Data::new(wire::Link::Connecting);
+            data.analytics.set_computers(Computers::All);
+            data.analytics.set_span(Span::Week);
+            data.restored_catalog(EPOCH, names(1, true, before), false);
+            let first = plan(&mut data.analytics, at, clock, EPOCH);
+            let old = chart(&first);
+            assert_eq!(old.key.origin.is_some(), before);
+            take_report_received(
+                &mut data.analytics,
+                old,
+                Ok(scoped_case("peer-older-build", Computers::All)),
+                EPOCH,
+                (at, clock),
+                ZONE,
+            );
+            assert!(data.analytics.reports.coverage(&old.key).unwrap().partial());
+            let next = clock + Duration::from_secs(63);
+            let later = at + TimeDelta::seconds(63);
+            data.restored_catalog(EPOCH + 1, names(2, true, !before), false);
+            Shown::apply(&mut data.module_names, ModuleNames::forget_providers);
+            assert!(
+                plan(&mut data.analytics, later, next, EPOCH)
+                    .reports
+                    .is_empty()
+            );
+            data.restored_catalog(EPOCH, names(1, true, before), false);
+            if stopped {
+                data.restored_catalog(EPOCH, names(1, false, false), false);
+            }
+            assert!(
+                plan(&mut data.analytics, later, next, EPOCH)
+                    .reports
+                    .is_empty()
+            );
+            data.restored_catalog(EPOCH, names(spawn, true, separates), false);
+            let fresh = plan(&mut data.analytics, later, next, EPOCH);
+            assert_eq!(
+                fresh.reports.len(),
+                first.reports.len(),
+                "the previous report is still on its five-minute timer"
+            );
+            let current = chart(&fresh);
+            assert_eq!(current.request.scope(), Computers::All);
+            assert_eq!(
+                current.request.params()["where"]["origin"],
+                if separates {
+                    json!(["cortexkit"])
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(
+                data.analytics.reports.coverage(&old.key).is_some(),
+                before == separates
+            );
+            let late = first.reports.iter().find(|ask| ask.key.previous).unwrap();
+            take_report(
+                &mut data.analytics,
+                late,
+                Ok(served(Computers::All)),
+                EPOCH,
+                later,
+                ZONE,
+            );
+            assert!(data.analytics.reports.get(&late.key).is_none());
+            take_report(
+                &mut data.analytics,
+                current,
+                Ok(scoped_case(
+                    "shared-vault-different-start-times",
+                    Computers::All,
+                )),
+                EPOCH,
+                later,
+                ZONE,
+            );
+            assert!(
+                !data
+                    .analytics
+                    .reports
+                    .coverage(&current.key)
+                    .unwrap()
+                    .partial()
+            );
+            data.restored_catalog(EPOCH, names(spawn, true, separates), false);
+            assert!(
+                plan(&mut data.analytics, later, next, EPOCH)
+                    .reports
+                    .is_empty()
+            );
         }
     }
 
@@ -1826,13 +2023,14 @@ mod report_ticket_tests {
         let clock = Instant::now();
         for computers in [Computers::This, Computers::All] {
             let mut held = report_state(computers);
+            held.set_separates_usage(true);
             assert!(held.drill(Grouping::Provider, &spend::Key::Unknown));
             let first = plan(&mut held, at, clock, EPOCH);
             let hourly = chart(&first);
             let (target, _, bytes) = wire::request(Op::SpendReport, &hourly.request.params());
             let mut expected = json!({
                 "from_ms": 259_200_000, "to_ms": 302_400_000, "timezone": "UTC",
-                "grouping": ["model"], "grain": "hour", "where": {"provider": [null]}
+                "grouping": ["model"], "grain": "hour", "where": {"provider": [null], "origin": ["cortexkit"]}
             });
             if computers == Computers::All {
                 expected["computers"] = json!("fleet");

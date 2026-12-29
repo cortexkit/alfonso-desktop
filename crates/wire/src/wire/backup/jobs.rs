@@ -63,19 +63,30 @@ pub fn job_watch(job: &str) -> Request {
 /// `export.start`: this computer's restore point `generation` copied into
 /// `dir`, a folder that must not exist yet; engram makes the folders above
 /// it. Only this computer's own restore points can be exported.
-pub fn export_start(request_key: &str, generation: u64, dir: &str) -> Request {
-    (
-        Op::BackupExportStart,
-        json!({"requestKey": request_key, "generationSeq": generation, "dir": dir}),
-    )
+pub fn export_start(
+    request_key: &str,
+    generation: u64,
+    manifest_id: Option<&str>,
+    dir: &str,
+) -> Request {
+    let mut params = json!({"requestKey": request_key, "generationSeq": generation, "dir": dir});
+    if let Some(id) = manifest_id {
+        params["manifestId"] = json!(id);
+    }
+    (Op::BackupExportStart, params)
 }
 
 /// What a press on the export box's Export authorises: this restore point
 /// of this computer, into this new folder.
-pub fn export_operation(computer: &str, generation: u64, dir: &str) -> Operation {
+pub fn export_operation(
+    computer: &str,
+    generation: u64,
+    manifest_id: Option<&str>,
+    dir: &str,
+) -> Operation {
     Operation {
         kind: Op::BackupExportStart.name(),
-        target: format!("{computer}/{generation}"),
+        target: json!([computer, generation, manifest_id]).to_string(),
         choice: dir.into(),
     }
 }

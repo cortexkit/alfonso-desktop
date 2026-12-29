@@ -43,6 +43,7 @@ fn one_details_destination_per_operation_purpose_and_source() {
                 CoreAgentSwitchStatusWatch,
                 CoreAgentSwitchTargets,
                 CoreRunnerHeadSetModel,
+                CoreRunnerHeadModelChangeCosts,
                 RoutingHeadChoices,
                 CoreAgentPersonaChoices,
                 CoreAgentSetPurpose,

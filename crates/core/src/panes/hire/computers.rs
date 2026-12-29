@@ -14,7 +14,7 @@
 //! Nothing here reads or sends. The app says what it holds of each computer
 //! ([`Paired`]).
 
-use super::start::{Folders, NONE_HERE, READING, UNREAD, listed_folders};
+use super::start::{Folders, NONE_HERE, READING, ThereFolders, UNREAD, listed_folders};
 use crate::panes::details_dialog::remote_actions::Offer;
 use crate::wire::Op;
 use crate::wire::projects::Listing;
@@ -119,6 +119,7 @@ pub struct Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Why {
     Away,
+    Missing(&'static str),
     NotApproved { approvable: bool },
     TooOld,
 }
@@ -176,7 +177,7 @@ impl Computers {
         let here = match here {
             Folders::Private => return None,
             Folders::Reading | Folders::Unread => None,
-            Folders::Listed(folders) => Some(!folders.is_empty()),
+            Folders::Listed(_) | Folders::WithMissing { .. } => Some(!here.listed().is_empty()),
         };
         let mut computers = Self {
             here,
@@ -204,6 +205,17 @@ impl Computers {
                         at: At::There(one.fingerprint.to_owned()),
                         name: one.name.clone(),
                     }),
+                    (
+                        Some(ThereFolders {
+                            missing: Some(words),
+                            ..
+                        }),
+                        _,
+                    ) => {
+                        computers
+                            .left_out
+                            .push((Why::Missing(words), one.name.clone()));
+                    }
                     (Some(_), _) if holds => computers.left_out.push((
                         Why::NotApproved {
                             approvable: one.approvable,
@@ -300,6 +312,7 @@ impl Computers {
             .map(|(why, name)| {
                 let rest = match why {
                     Why::Away => return format!("{name} has a folder of this project too, but isn't connected right now."),
+                    Why::Missing(words) => return format!("{name}: {words}"),
                     Why::NotApproved { .. } => "has a folder of this project too, but it isn't approved there yet.",
                     Why::TooOld => return too_old(name),
                 };
@@ -330,6 +343,7 @@ impl Computers {
         };
         let rest = match why {
             Why::Away => ", which isn't connected right now.",
+            Why::Missing(words) => return (format!("{name}: {words}"), true),
             Why::NotApproved { .. } => ", but it isn't approved there yet.",
             Why::TooOld => ", which needs a CortexKit update before Fonsos can be hired there.",
         };
@@ -349,7 +363,7 @@ impl Computers {
 fn rank(why: Why) -> u8 {
     match why {
         Why::Away => 0,
-        Why::NotApproved { .. } => 1,
+        Why::Missing(_) | Why::NotApproved { .. } => 1,
         Why::TooOld => 2,
     }
 }

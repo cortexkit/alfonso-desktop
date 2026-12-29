@@ -91,10 +91,10 @@ pub(crate) struct State {
     /// even while the one before it is still closing.
     opened: u64,
     /// What a test answers for the system.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     system: Option<Arc<dyn System>>,
     /// What the tile's drags carried, for a test to read.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     offered: std::cell::RefCell<Vec<DragItem>>,
 }
 
@@ -127,41 +127,41 @@ pub(crate) struct Card {
 }
 
 impl State {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn system(&self) -> Option<Arc<dyn System>> {
         self.system.clone()
     }
 
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
     fn system(&self) -> Option<Arc<dyn System>> {
         Some(Arc::new(mac::Mac))
     }
 
-    #[cfg(not(any(target_os = "macos", test)))]
+    #[cfg(not(any(target_os = "macos", test, feature = "test-support")))]
     fn system(&self) -> Option<Arc<dyn System>> {
         None
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static OPENED: std::cell::RefCell<Vec<Handoff>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What [`open`] was called for on this thread since the last call.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_opened() -> Vec<Handoff> {
     OPENED.with_borrow_mut(std::mem::take)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static ALONE: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The addresses [`open_without_card`] opened on this thread since the last
 /// call.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_opened_alone() -> Vec<&'static str> {
     ALONE.with_borrow_mut(std::mem::take)
 }
@@ -176,7 +176,7 @@ pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
     if looks_only(s) {
         return;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     OPENED.with_borrow_mut(|opened| opened.push(handoff.clone()));
     let Some(system) = Shown::peek(&s.permission_card).system() else {
         return;
@@ -188,7 +188,8 @@ pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
     let home = Shown::peek(&s.window_place)
         .window_handle(number)
         .and_then(|window| window.display());
-    if !system.open_list(rules::list_address(handoff.permission)) {
+    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.feature, handoff.permission);
+    if !system.open_list(guide.address(handoff.permission)) {
         // The card still helps a person who opens System Settings by hand.
         alfonso_core::log_line!("permission card: System Settings didn't open");
     }
@@ -226,7 +227,7 @@ pub(crate) fn open_without_card(address: &'static str, s: &mut App) {
     if looks_only(s) {
         return;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     ALONE.with_borrow_mut(|opened| opened.push(address));
     let Some(system) = Shown::peek(&s.permission_card).system() else {
         return;
@@ -306,7 +307,7 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
         .or_else(|| displays.iter().position(|display| display.primary))
         .unwrap_or(0);
     let screens: Vec<Screen> = displays.iter().map(screen).collect();
-    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.permission);
+    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.feature, handoff.permission);
     let at = rules::place(settings, &screens, home, guide);
     let state = Shown::quiet(&mut s.permission_card);
     let system = state.system();
@@ -428,8 +429,13 @@ fn key_pressed(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+pub(crate) fn owner(s: &App) -> Option<crate::state::WindowId> {
+    open_for(s)?;
+    Shown::peek(&s.permission_card).owner
+}
+
 pub(crate) fn escape_in_settings(s: &mut App, window: crate::state::WindowId) -> bool {
-    if Shown::peek(&s.permission_card).owner != Some(window) || open_for(s).is_none() {
+    if owner(s) != Some(window) {
         return false;
     }
     close(s);
@@ -470,7 +476,7 @@ fn offer(s: &App) -> Option<DragItem> {
         Some(icon) => item.image(icon.clone()),
         None => item,
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Shown::peek(&s.permission_card)
         .offered
         .borrow_mut()

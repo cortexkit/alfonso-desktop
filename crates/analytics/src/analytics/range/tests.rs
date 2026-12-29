@@ -393,34 +393,86 @@ fn first_recorded_day_is_only_read_on_open_and_after_failure() {
     let clock = Instant::now();
     let read = |state: &mut Analytics| {
         state
-            .begin_reads(now(), "Europe/Paris", clock)
+            .begin_reads_on(now(), "Europe/Paris", clock, 1)
             .first_recorded
     };
     assert_eq!(read(&mut state), None);
     state.request_first_recorded();
-    assert_eq!(
-        read(&mut state).unwrap().params(),
-        json!({"grouping": [], "grain": "range", "timezone": "Europe/Paris"})
-    );
+    let first = read(&mut state).unwrap();
+    assert_eq!(first.params(), json!({}));
     state.request_first_recorded();
     assert_eq!(read(&mut state), None);
-    state.apply_first_recorded(Err(Failure::Transport("unavailable".into())));
+    assert!(state.apply_first_recorded_on(
+        &first,
+        Err(Failure::Transport("unavailable".into())),
+        1,
+        "Europe/Paris"
+    ));
     assert_eq!(read(&mut state), None);
     state.request_first_recorded();
-    assert!(read(&mut state).is_some());
-    let mut report = crate::wire::analytics::report::report(fixture_bytes!(
-        "analytics-reads-v4/one-grouping.json"
-    ))
+    let retry = read(&mut state).unwrap();
+    let bytes = serde_json::to_vec(
+        &json!({"result":{"first_recorded_ms": ms("2026-02-06T00:00:00+01:00")}}),
+    )
     .unwrap();
-    report.rows.truncate(1);
-    report.rows[0].bucket_start_ms = ms("2026-02-06T00:00:00+01:00");
-    state.apply_first_recorded(Ok(report));
+    let date = retry.request.decode(&bytes).unwrap();
+    assert!(state.apply_first_recorded_on(&retry, Ok(date), 1, "Europe/Paris"));
     assert_eq!(
         state.first_recorded_day(&now().timezone()),
         Some(day(2026, 2, 6))
     );
     state.request_first_recorded();
     assert_eq!(read(&mut state), None);
+}
+
+#[test]
+fn a_large_plan_reply_does_not_rule_out_this_month_on_a_new_day_or_connection() {
+    let at = DateTime::parse_from_rfc3339("2026-12-26T15:46:00+01:00").unwrap();
+    for (later, epoch) in [(at + chrono::Duration::days(6), 1), (at, 2)] {
+        let mut state = Analytics {
+            span: Span::ThisMonth,
+            tab: Tab::Plans,
+            ..Analytics::this_computer()
+        };
+        let clock = Instant::now();
+        let ask = state
+            .begin_reads_on(at, "Europe/Madrid", clock, 1)
+            .plans
+            .unwrap();
+        assert_eq!(ask.from_ms, ms("2026-12-01T00:00:00+01:00"));
+        state.apply_plan_response(
+            ask,
+            Err(Failure::Refused {
+                code: "reply_too_large".into(),
+                message: "oversized".into(),
+                detail: None,
+            }),
+        );
+        assert!(matches!(
+            crate::analytics::plan_table(&state, false, &Default::default()),
+            Err(crate::analytics::Notice::Failed(
+                crate::analytics::PLAN_TOO_LARGE
+            ))
+        ));
+        assert!(!state.can_show_newest(at.date_naive()));
+        assert!(
+            state
+                .begin_reads_on(at, "Europe/Madrid", clock + crate::analytics::REREAD, 1)
+                .plans
+                .is_none()
+        );
+        let next = state
+            .begin_reads_on(
+                later,
+                "Europe/Madrid",
+                clock + crate::analytics::REREAD,
+                epoch,
+            )
+            .plans
+            .unwrap();
+        assert_eq!((next.from_ms, next.to_ms), Span::ThisMonth.bounds(later));
+        assert!(!next.newest);
+    }
 }
 
 #[test]

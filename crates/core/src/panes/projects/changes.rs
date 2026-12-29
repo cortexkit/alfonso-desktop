@@ -100,12 +100,67 @@ pub fn move_refused(
     }
 }
 
+/// A move can name its first two blocked reporting links. The registry only
+/// supplies head ids; names come from the fleet, never from those ids.
+pub struct ReportingNames<'a> {
+    pub head: &'a str,
+    pub lead: Option<&'a str>,
+    pub workspace: Option<&'a str>,
+}
+
+pub fn supervisor_move_refused<'a>(
+    heads: &[String],
+    names: impl Fn(&str) -> Option<ReportingNames<'a>>,
+) -> String {
+    let mut lines = heads.iter().take(2).map(|id| match names(id) {
+        Some(ReportingNames { head, lead, workspace }) => {
+            let link = match (lead, workspace) {
+                (Some(lead), Some(workspace)) => format!("{head} reports to {lead} in {workspace}."),
+                (Some(lead), None) => format!("{head} reports to {lead} outside the destination workspace."),
+                (None, _) => format!("{head} reports to a Fonso outside this workspace."),
+            };
+            format!("{link} Change that first, at Place in {head}’s details.")
+        }
+        None => "A project head’s reporting link would cross workspaces. Change who that head reports to first.".into(),
+    }).collect::<Vec<_>>();
+    match heads.len().saturating_sub(2) {
+        0 => {}
+        1 => lines.push("1 more Fonso has a reporting link to change.".into()),
+        count => lines.push(format!(
+            "{count} more Fonsos have reporting links to change."
+        )),
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::wire::projects::NameClash;
+
+    #[test]
+    fn projects_supervisor_link_guidance_uses_names_and_caps_the_list() {
+        let heads = ["head-1", "head-2", "head-3", "head-4"].map(str::to_owned);
+        let words = supervisor_move_refused(&heads, |id| match id {
+            "head-1" => Some(ReportingNames {
+                head: "Mae",
+                lead: Some("Alma"),
+                workspace: Some("Bakehouse"),
+            }),
+            "head-2" => Some(ReportingNames {
+                head: "Clio",
+                lead: None,
+                workspace: None,
+            }),
+            _ => panic!("details after the second head should not be needed"),
+        });
+        assert_eq!(
+            words,
+            "Mae reports to Alma in Bakehouse. Change that first, at Place in Mae’s details.\nClio reports to a Fonso outside this workspace. Change that first, at Place in Clio’s details.\n2 more Fonsos have reporting links to change."
+        );
+    }
 
     fn listing() -> Listing {
         serde_json::from_value(json!({

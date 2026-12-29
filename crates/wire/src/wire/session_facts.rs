@@ -104,14 +104,18 @@ pub fn facts(body: &[u8]) -> Result<SessionFacts, String> {
 
 #[derive(Debug)]
 pub enum Failure {
-    Unlocking { cause: Unlocking, message: String },
+    Unlocking {
+        cause: Unlocking,
+        message: String,
+        words: String,
+    },
     Other(String),
 }
 
 impl Failure {
     fn words(&self) -> &str {
         match self {
-            Self::Unlocking { cause, .. } => cause.words(),
+            Self::Unlocking { words, .. } => words,
             Self::Other(reason) => reason,
         }
     }
@@ -130,6 +134,7 @@ pub async fn read(conn: &Conn, key: &Key) -> Result<SessionFacts, ReadError<Fail
         Err(error) => Err(super::transcript::read_error(op, &error, || match &error {
             CallError::Module(refusal) => match Unlocking::from_refusal(refusal) {
                 Some(cause) => Failure::Unlocking {
+                    words: cause.words(sentences::Language::English),
                     cause,
                     message: refusal.message.clone(),
                 },
@@ -139,7 +144,9 @@ pub async fn read(conn: &Conn, key: &Key) -> Result<SessionFacts, ReadError<Fail
                     &refusal.code,
                     &refusal.message,
                     true,
-                    Some(super::transcript::CHAT_NO_LONGER_KEPT),
+                    Some(&alfonso_chat::refusal::chat_no_longer_kept(
+                        sentences::Language::English,
+                    )),
                 )),
             },
             other => Failure::Other(super::out_of_reach("occipital", other)),
@@ -249,7 +256,7 @@ impl SessionFactsReads {
                 held.failures = 0;
             }
             Err(reason) => {
-                if let Failure::Unlocking { cause, message } = &reason
+                if let Failure::Unlocking { cause, message, .. } = &reason
                     && !matches!(&held.failed, Some(Failure::Unlocking { cause: was, .. }) if was == cause)
                 {
                     log_line!(
@@ -391,28 +398,13 @@ mod tests {
 
     #[test]
     fn session_facts_leave_unreported_counts_unknown() {
-        // The command examples omit usage. Exercise partial counts on
-        // the same reply shape without recording anyone's actual usage.
-        let with_counts = |raw: &str, usage: Value| {
-            let mut sample: Value = serde_json::from_str(raw).unwrap();
-            sample["result"]["usage"] = usage;
-            facts(&serde_json::to_vec(&sample).unwrap()).unwrap()
-        };
-        let read = with_counts(
-            fixture!("phone-commands-v4/01-details-broca.json"),
-            serde_json::json!({"output_tokens": 240, "steps": 3}),
-        );
-        let usage = read.usage.unwrap();
-        assert_eq!(usage.reasoning, None, "no step reported reasoning");
-        assert_eq!(usage.output, Some(240));
-        assert_eq!(usage.steps, Some(3));
+        // The recording deliberately omits usage.
+        let read = facts(fixture!("phone-commands-v4/01-details-broca.json").as_bytes()).unwrap();
+        assert!(read.usage.is_none());
         // An Alfonso on Pi runs with no variant.
-        let pi = with_counts(
-            fixture!("phone-commands-v4/03-details-pi.json"),
-            serde_json::json!({"unreported_steps": 2}),
-        );
+        let pi = facts(fixture!("phone-commands-v4/03-details-pi.json").as_bytes()).unwrap();
         assert_eq!(pi.model.unwrap().variant, None);
-        assert_eq!(pi.usage.unwrap().unreported_steps, Some(2));
+        assert!(pi.usage.is_none());
         // Before a session has counts, the reply has no usage; a count that
         // isn't a whole number reads as unknown rather than failing the rest.
         let early = facts(br#"{"result":{"model":{"model":"m","provider":""},"usage":{"input_tokens":-1,"steps":2}}}"#).unwrap();

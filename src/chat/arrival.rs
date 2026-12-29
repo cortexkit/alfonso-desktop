@@ -1,6 +1,7 @@
 //! Opens a chat card's reading using the ids from its wake record and the
 //! text the chat kept.
 
+use alfonso_core::phrases::Sentences as _;
 use std::sync::Arc;
 
 use alfonso_core::{
@@ -55,8 +56,11 @@ pub(super) fn card(
     .flatten()
     .filter(|words| !words.is_empty())
     .collect();
-    let opens = arrival.reading.opens.spoken_label(peer, room);
-    let mut label = spoken::about_text(&opens, &words.join(". "));
+    let opens = arrival
+        .reading
+        .opens
+        .spoken_label(peer, room, sentences::Language::English);
+    let mut label = spoken::about_text(&opens, &words.sentences(), sentences::Language::English);
     // How it ended and how it stands now: one approval has a card when it was
     // asked for and another when it was closed.
     for note in [&arrival.ended, &arrival.status].into_iter().flatten() {
@@ -99,7 +103,7 @@ pub(super) fn press(
     }
 }
 
-pub(super) fn page(arrival: &Arrival, reason: Option<&'static str>, origin: LinkOrigin) -> Page {
+pub(super) fn page(arrival: &Arrival, reason: Option<String>, origin: LinkOrigin) -> Page {
     let (mark, title) = match (&arrival.from, &arrival.to) {
         (
             Party::Alfonso { name: from, .. },
@@ -109,12 +113,14 @@ pub(super) fn page(arrival: &Arrival, reason: Option<&'static str>, origin: Link
             (Mark::Message, name.clone())
         }
         (Party::Mark(mark, label), _) => {
-            let kind = label.as_deref().unwrap_or_else(|| mark.name());
+            let kind = label
+                .clone()
+                .unwrap_or_else(|| mark.name(sentences::Language::English));
             let subject = arrival.subject.as_deref();
             let title = match (mark, subject) {
                 (Mark::Rooms, Some(room)) => room.to_owned(),
                 (_, Some(subject)) => format!("{kind} · {subject}"),
-                _ => kind.to_owned(),
+                _ => kind,
             };
             (*mark, title)
         }
@@ -169,7 +175,7 @@ pub(crate) fn open(
                 );
                 return;
             } else {
-                Some(lookup::NOT_FOUND)
+                Some(lookup::NOT_FOUND.into())
             }
         }
         Opens::Sidekick { id } => {
@@ -194,7 +200,7 @@ pub(crate) fn open(
             {
                 return;
             }
-            Some(words::APPROVAL_CLOSED)
+            Some(words::approval_closed(sentences::Language::English))
         }
         Opens::Ask { id } => {
             if let Some(agent) = agent {
@@ -217,13 +223,17 @@ pub(crate) fn open(
                         s,
                         landed.window(),
                         &opens.ask,
-                        Arc::new(page(arrival, Some(words::ASK_UNAVAILABLE), origin)),
+                        Arc::new(page(
+                            arrival,
+                            Some(words::ask_unavailable(sentences::Language::English)),
+                            origin,
+                        )),
                         focus,
                     );
                 }
                 return;
             }
-            Some(words::ASK_UNAVAILABLE)
+            Some(words::ask_unavailable(sentences::Language::English))
         }
         // The two Alfonsos' conversation at this message. The dialog shows
         // the card's own text itself when the read is refused or the message
@@ -268,7 +278,9 @@ pub(crate) fn open(
                 Some(Party::Alfonso { id: Some(id), .. }) if !id.is_empty() => {
                     agents.iter().find(|listed| listed.id == *id)
                 }
-                _ => agents.iter().find(|listed| listed.name == *to),
+                _ => to
+                    .as_ref()
+                    .and_then(|name| agents.iter().find(|listed| listed.name == *name)),
             }
             .map(|listed| listed.id.clone());
             if let (Some(own), Some(other)) = (agent, other) {

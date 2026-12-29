@@ -57,10 +57,17 @@ pub struct StatusRead {
 /// The features the read declares: the card's own, and the computer's time.
 /// A permission card's are every permission card's.
 fn features(answer: &'static [&'static str]) -> Vec<&'static str> {
+    use crate::wire::consent::HOUR_FEATURE;
+    let time = crate::wire::consent::served_time::FEATURE;
+    if answer.contains(&crate::wire::consent::GRANT_HOUR_FEATURE) {
+        return answer.to_vec();
+    }
+    if answer.contains(&HOUR_FEATURE) {
+        return answer.iter().copied().chain([time]).collect();
+    }
     if answer.contains(&crate::wire::consent::GRANT_FEATURES[0]) {
         return FEATURES.to_vec();
     }
-    let time = crate::wire::consent::served_time::FEATURE;
     answer.iter().copied().chain([time]).collect()
 }
 
@@ -107,6 +114,7 @@ pub struct StatusResult {
     read: StatusRead,
     body: Option<Vec<u8>>,
     sent: std::time::Instant,
+    tick: Option<crate::wire::consent::observation::Tick>,
 }
 
 impl StatusResult {
@@ -119,6 +127,7 @@ impl StatusResult {
 impl StatusRead {
     pub async fn run(self) -> StatusResult {
         let sent = std::time::Instant::now();
+        let tick = crate::wire::consent::observation::Tick::now();
         let body = self
             .write
             .read(
@@ -135,6 +144,7 @@ impl StatusRead {
             read: self,
             body,
             sent,
+            tick,
         }
     }
 }
@@ -330,7 +340,7 @@ impl Rules {
             return None;
         }
         let route = basis.live_route(live)?;
-        let parsed = start.parse_get(result.body.as_deref())?;
+        let parsed = start.parse_get_at(result.body.as_deref(), result.tick)?;
         let matched = parsed.grant_get().and_then(|card| {
             let answered = match card.state.as_str() {
                 "answered" => true,

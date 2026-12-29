@@ -308,12 +308,12 @@ fn a_new_project_with_no_folder_is_registered_with_no_roots() {
         folder: None,
     };
     let ids = new_ids(&listing(), &garden(), &spot, "x").unwrap();
-    assert_eq!(ids.project, "pj-personal");
+    assert_eq!(ids.project, "pj-personal-x");
     let pending = place_writes(&garden(), &spot, &ids, keys()).unwrap();
     let choice = pending.operation().unwrap().choice;
     let register: serde_json::Value = serde_json::from_str(choice.lines().next().unwrap()).unwrap();
     assert_eq!(register["method"], "register");
-    assert_eq!(register["params"]["projectId"], "pj-personal");
+    assert_eq!(register["params"]["projectId"], "pj-personal-x");
     assert_eq!(register["params"]["roots"], serde_json::json!([]));
     let ids = new_ids(&listing(), &studio(), &spot, "x").unwrap();
     let listed = place_writes(&studio(), &spot, &ids, keys())
@@ -507,11 +507,11 @@ fn new_ids_are_free_in_the_registry_and_none_for_a_place_already_made() {
     assert_eq!(
         ids,
         NewIds {
-            project: "pj-planting".into(),
-            workspace: Some("wk-garden".into()),
+            project: "pj-planting-x".into(),
+            workspace: Some("wk-garden-x".into()),
         }
     );
-    // A project named as one already listed gets the next free id.
+    // A project named as one already listed gets an id of its own, too.
     let atlas = Spot::NewProject {
         name: "Atlas".into(),
         folder: Some("/elsewhere/atlas".into()),
@@ -519,7 +519,7 @@ fn new_ids_are_free_in_the_registry_and_none_for_a_place_already_made() {
     assert_eq!(
         new_ids(&listing(), &studio(), &atlas, "x").unwrap(),
         NewIds {
-            project: "pj-atlas-2".into(),
+            project: "pj-atlas-x".into(),
             workspace: None,
         }
     );
@@ -617,7 +617,11 @@ async fn send(place: &mut Pending, replies: &[&str]) -> Result<(), Failure> {
 
 #[tokio::test]
 async fn a_failed_place_write_says_what_was_made_and_that_nobody_was_hired() {
-    let ids = new_ids(&listing(), &garden(), &new_project(), "x").unwrap();
+    // The ids that the recorded answers are for.
+    let ids = NewIds {
+        project: "pj-planting".into(),
+        workspace: Some("wk-garden".into()),
+    };
     let mut place = place_writes(&garden(), &new_project(), &ids, keys()).unwrap();
     let failure = send(&mut place, &["register-root-conflict"])
         .await
@@ -687,7 +691,6 @@ fn asking() -> Flow {
 /// only once the registry listed the workspaces there are.
 #[test]
 fn a_hire_asks_for_a_workspace_only_for_a_listed_project_in_none() {
-    assert!(asks_for_workspace(), "the question is on in tests");
     let mut list = listing();
     assert_eq!(unplaced(&list, "pj-notes"), Some("Field Notes"));
     assert_eq!(unplaced(&list, "pj-atlas"), None);
@@ -820,11 +823,11 @@ fn one_press_authorises_the_move_then_the_hire() {
     );
 
     let ids = new_ids(&listing(), &garden(), &spot, "x").unwrap();
-    assert_eq!(ids.workspace.as_deref(), Some("wk-garden"));
+    assert_eq!(ids.workspace.as_deref(), Some("wk-garden-x"));
     let place = place_writes(&garden(), &spot, &ids, keys()).unwrap();
     assert_eq!(place.ops(), [Op::ProjectAssignWorkspace]);
     let made = place.params_of(Op::ProjectAssignWorkspace).unwrap();
-    assert_eq!(made["workspaceId"], "wk-garden");
+    assert_eq!(made["workspaceId"], "wk-garden-x");
     assert_eq!(made["workspaceName"], "Garden");
     assert_eq!(made["requestKey"], "workspace-key");
     assert_eq!(place_steps(&garden(), &spot), ["Make workspace Garden"]);
@@ -859,5 +862,49 @@ fn a_failed_move_says_so_and_that_nobody_was_hired() {
         said(&garden(), &Failure::Unanswered),
         "No answer came about making workspace Garden. The change may not have been made. Check \
          the list. No Fonso was hired."
+    );
+}
+fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick>>> {
+    super::rows(step, choices, typed, &[])
+}
+
+#[test]
+fn another_computer_matches_each_name_without_interrupting_project_matches() {
+    let step = Step::Project(Space::Listed {
+        id: "studio".into(),
+        name: "Studio".into(),
+    });
+    let choices = Choices::Projects {
+        projects: ["Harbor", "Harbor notes"]
+            .into_iter()
+            .map(|name| ListedProject {
+                id: name.into(),
+                name: name.into(),
+                head: None,
+            })
+            .collect(),
+        head_of: false,
+    };
+    let computers = ["Harbor".into(), "Shed".into()];
+    for query in ["harbor", "SHED", "computer", "server"] {
+        let rows: Vec<_> = super::rows(&step, &choices, query, &computers)
+            .into_iter()
+            .flat_map(|section| section.entries)
+            .collect();
+        assert_eq!(rows.last().unwrap().action, Pick::AnotherComputer);
+        if query == "harbor" {
+            assert_eq!(rows.len(), 3);
+            assert!(
+                rows[..2]
+                    .iter()
+                    .all(|row| matches!(row.action, Pick::Project { .. }))
+            );
+        }
+    }
+    assert!(
+        super::rows(&step, &choices, "unrelated", &computers)
+            .iter()
+            .flat_map(|section| &section.entries)
+            .all(|row| row.action != Pick::AnotherComputer)
     );
 }

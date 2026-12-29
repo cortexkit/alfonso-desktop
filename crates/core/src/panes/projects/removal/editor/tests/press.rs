@@ -27,6 +27,43 @@ fn preview_read(editor: &mut Editor) -> Read {
     read
 }
 
+#[test]
+fn provider_unavailable_retries_the_combined_preview_before_allowing_removal() {
+    let mut editor = pair();
+    let reads = editor.reads();
+    answer_all(&mut editor, reads, RETRY_START);
+    let first = preview_read(&mut editor);
+    let unavailable =
+        refused(json!({"code": "provider_unavailable", "message": "ask again shortly"}));
+    assert_eq!(
+        editor.answer(first.ticket, Err(unavailable), RETRY_START),
+        Answered::Accepted
+    );
+    assert!(matches!(
+        editor.draw(RETRY_START).shown,
+        Shown::Review {
+            confirmation: Confirmation::Checking(_),
+            ..
+        }
+    ));
+    assert!(editor.reads().is_empty());
+    editor.tick(RETRY_START + 2_000);
+    let again = preview_read(&mut editor);
+    assert_eq!(again.request.params(), first.request.params());
+    let reply = previewed(&again.request);
+    assert_eq!(
+        editor.answer(again.ticket, bytes(&reply), RETRY_START + 2_000),
+        Answered::Accepted
+    );
+    assert!(matches!(
+        editor.draw(RETRY_START + 2_000).shown,
+        Shown::Review {
+            confirmation: Confirmation::Ready { .. },
+            ..
+        }
+    ));
+}
+
 /// The registry's reply to a combined preview. This is a synthetic reply
 /// in the shape of the recorded reviewed preview
 /// (`fixtures/project-removal-v1/served.json`, case
@@ -649,7 +686,8 @@ fn an_answer_after_the_send_is_final_or_unknown_and_writes_nothing_more() {
     assert_eq!(
         editor.draw(NOW).shown,
         Shown::Refused {
-            text: "Removal cancelled. Nothing was removed.".into()
+            text: "Removal cancelled. Nothing was removed.".into(),
+            cannot_ask: false,
         }
     );
     let press = confirm(&editor);

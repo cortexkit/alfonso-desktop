@@ -143,7 +143,10 @@ fn a_pointers_hold_asks_nothing_and_a_programs_key_asks_first() {
             assert!(writes(&a).is_empty(), "nothing goes before the answer");
             played::answer(&mut rig.rt, true);
             assert!(played::says_to_press_again(&rig.rt));
+            let line = "Confirmed. Press it again.";
+            assert!(drawn_text(&rig.rt, line), "said to a screen reader alone");
             held(&mut rig);
+            assert!(!drawn_text(&rig.rt, line), "still asks for the press");
         } else {
             hold(&mut rig, 2.);
             assert_eq!(played::questions(&rig.rt), [""; 0]);
@@ -258,8 +261,10 @@ fn no_stop_without_the_details_grant() {
             chats::details::Details {
                 sender: Some(alfonso_core::wire::transcript::Sender {
                     interrupt: false,
+                    stop_all: None,
                     modes: vec!["idle_start".into()],
                     promote: false,
+                    take_back: false,
                 }),
                 attachments: None,
             },

@@ -24,8 +24,8 @@ use crate::ui::scale::{S2, S8, S12, S16};
 mod answer;
 mod inputs;
 mod map;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 mod why;
 
 /// How hard the job is that the tab starts with.

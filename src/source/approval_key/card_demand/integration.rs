@@ -219,11 +219,20 @@ pub(super) fn list_calls(link: &Recorder) -> usize {
 }
 
 pub(super) fn assert_read_only_transcript(link: &Recorder, listed: usize) {
-    assert_paired_transcript(link, &vec![list_params(None); listed]);
+    assert_paired_transcript(link, &vec![paired_params(None); listed]);
+}
+
+fn paired_params(continuation: Option<Value>) -> Value {
+    let mut params = list_params(continuation);
+    params["clientFeatures"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("config-plan"), json!("config-plan-files")]);
+    params
 }
 
 /// What a list page asks for, written out for each setting of the app's
-/// answers to fleet cards: their feature is last, and only while it is on.
+/// answers to fleet cards: their features come last, only while it is on.
 /// The app reads these lists on threads of its own, which see only that
 /// setting, never what a test set for its own thread.
 fn list_params(continuation: Option<Value>) -> Value {
@@ -248,7 +257,10 @@ fn list_params(continuation: Option<Value>) -> Value {
             "served-time",
             "secret-rule-port",
             "secret-use-envelope",
-            "grant-card-alternatives"
+            "grant-card-alternatives",
+            "secret-hour",
+            "grant-hour",
+            "secret-sign-in"
         ])
     } else {
         json!([
@@ -281,7 +293,7 @@ fn list_params(continuation: Option<Value>) -> Value {
 
 fn assert_paired_transcript(link: &Recorder, expected_lists: &[Value]) {
     let asked = link.asked();
-    let features = list_params(None)["clientFeatures"].clone();
+    let features = paired_params(None)["clientFeatures"].clone();
     assert!(
         asked.iter().all(|call| {
             !call.write

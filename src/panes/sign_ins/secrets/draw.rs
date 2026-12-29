@@ -4,7 +4,7 @@ use alfonso_core::sign_ins::secrets::{self as rules, HomeState, Kind};
 use alfonso_core::wire::secrets::{Entry, SecretState};
 use rune::{Color, El, GrowthSpec, Image, Key, Mods, Tx, col, el, row};
 
-use super::{Page, Question, cancel, driver, form, select};
+use super::{Page, Question, cancel, driver, form, select, there};
 use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, GLOBE, INFO, KEY_ROUND, TERMINAL};
 use crate::panes::flows::{line, viewport};
 use crate::panes::sign_ins::{
@@ -18,9 +18,12 @@ use crate::ui::action::{Size, Weight};
 use crate::ui::kit::{Choice, choice};
 use crate::ui::scale::{GROUP_ABOVE, GROUP_BELOW, QUESTION, RADIUS_CONTROL, S2, S4, S8, S10, S12};
 use crate::ui::{REGULAR, SEMIBOLD, hand_if, icon};
+use crate::views::Component;
 
 pub(super) const ADD_KEY: &str = "secrets-add";
 pub(super) const CONFIRM: &str = "secrets-confirm";
+/// The question open on the page: whether to store, take away or delete.
+pub(super) const QUESTION_KEY: &str = "secrets-question";
 pub(super) const TAB_KEY: &str = "sign-ins-tabs";
 const SEARCH: &str = "secrets-search";
 const ROW: f32 = 48.;
@@ -72,7 +75,7 @@ fn elsewhere<'a>(s: &'a App, member: Option<&str>) -> &'a str {
         .unwrap_or("another computer")
 }
 
-pub(in super::super) fn draw(s: &App, pane: u64) -> El {
+pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
     let page = &s.panes.sign_ins.secrets;
     let p = &s.palette;
     let computer = computer(s);
@@ -80,7 +83,7 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
         add_button(
             s,
             rules::ADD,
-            !(page.add.is_some() || page.busy || page.driver.reading),
+            !(page.add.is_some() || page.busy || page.waits()),
             form::start,
         )
         .key(ADD_KEY)
@@ -125,7 +128,10 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
         }
         HomeState::Local(_) => {
             if page.add.is_none()
-                && !matches!(page.question, Some(Question::Delete { .. }))
+                && !matches!(
+                    page.question,
+                    Some(Question::Delete { .. } | Question::DeleteThere { .. })
+                )
                 && page.preview != Some(super::scenes::Preview::Delete)
             {
                 // A synced secret is not kept on this computer alone.
@@ -141,7 +147,7 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
                     } else {
                         rules::intro(
                             page.book.fleet().is_some(),
-                            s.panes.sign_ins.sync.value(),
+                            s.panes.sign_ins.sync.known(),
                             computer,
                         )
                     },
@@ -163,12 +169,12 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
                 };
                 body = body.child(note(s, &words)).child(retry(s));
             }
-            let away = page.book.elsewhere("");
+            let elsewhere = page.book.lists_there() || !page.book.elsewhere("").is_empty();
             if page
                 .book
                 .rows
                 .as_ref()
-                .is_some_and(|rows| !rows.is_empty() || !away.is_empty())
+                .is_some_and(|rows| !rows.is_empty() || elsewhere)
             {
                 body = body.child(search(s));
             }
@@ -176,7 +182,7 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
                 body = body.child(form::draw(s, add, computer));
             }
             body = body.child(match page.book.rows.as_deref() {
-                Some([]) if away.is_empty() => note(s, rules::EMPTY),
+                Some([]) if !elsewhere => note(s, rules::EMPTY),
                 // Only other computers hold secrets: say so, then list them.
                 Some([]) => col()
                     .w_full()
@@ -192,9 +198,28 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
             });
         }
     }
-    viewport(pane, format!("secrets-{pane}"))
+    crate::ui::sight::scroller(viewport(pane, viewport_key(pane)))
         .items_center()
         .child(body)
+}
+
+pub(super) fn viewport_key(pane: u64) -> String {
+    format!("secrets-{pane}")
+}
+
+/// Brings the question that just opened into sight, in the window `tx` runs
+/// in, and gives its first button the keyboard.
+pub(super) fn show_question(s: &App, tx: &mut Tx) {
+    let control = match &s.panes.sign_ins.secrets.question {
+        Some(Question::DeleteThere { review, .. }) => review.control(),
+        _ => CONFIRM.to_owned(),
+    };
+    crate::ui::focus(tx, &control);
+    for (pane, component) in s.shown_panes(tx.window_key()) {
+        if component == Component::SignIns {
+            crate::ui::sight::show(tx, viewport_key(pane), QUESTION_KEY);
+        }
+    }
 }
 
 fn retry(s: &App) -> El {
@@ -203,7 +228,7 @@ fn retry(s: &App) -> El {
         "Try again",
         Weight::Plain,
         Size::Compact,
-        !s.panes.sign_ins.secrets.driver.reading,
+        !s.panes.sign_ins.secrets.driver.is_reading(),
         driver::refresh,
     )
     .key("secrets-retry")
@@ -238,6 +263,18 @@ enum Row {
         first: bool,
         last: bool,
     },
+    /// The heading over the sudo passwords of the computer `computer`.
+    Owner {
+        computer: String,
+        heading: String,
+    },
+    There {
+        computer: String,
+        name: String,
+        owner: Rc<rules::there::Owner>,
+        first: bool,
+        last: bool,
+    },
     /// The heading over the secrets only other computers hold.
     Elsewhere,
     Away {
@@ -247,11 +284,15 @@ enum Row {
     },
 }
 
-fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
+fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
+    let window = s.id();
     let page = &s.panes.sign_ins.secrets;
     let groups = rules::groups(entries, &page.search.text);
     let away = page.book.elsewhere(&page.search.text);
-    if groups.is_empty() && away.is_empty() {
+    let there = page
+        .book
+        .there(&page.search.text, &|computer| there::owner(s, computer));
+    if groups.is_empty() && there.is_empty() && away.is_empty() {
         return note(
             s,
             &format!("No secrets match “{}”", page.search.text.trim()),
@@ -262,6 +303,8 @@ fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
         s.fleet_model().now,
         &*s.data.this_computer,
         &*s.data.computers,
+        &*s.data.local_vault,
+        &*s.data.module_names,
     );
     let away_rows = {
         let len = away.len();
@@ -278,6 +321,24 @@ fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
                     }),
             )
     };
+    let there_rows = there.into_iter().flat_map(|group| {
+        let len = group.passwords.len();
+        let computer = group.computer.to_owned();
+        let heading = Row::Owner {
+            computer: computer.clone(),
+            heading: group.owner.heading(),
+        };
+        let owner = Rc::new(group.owner);
+        std::iter::once(heading).chain(group.passwords.into_iter().enumerate().map(
+            move |(i, password)| Row::There {
+                computer: computer.clone(),
+                name: password.name.clone(),
+                owner: Rc::clone(&owner),
+                first: i == 0,
+                last: i + 1 == len,
+            },
+        ))
+    });
     let rows = Rc::new(
         groups
             .into_iter()
@@ -291,6 +352,7 @@ fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
                     },
                 ))
             })
+            .chain(there_rows)
             .chain(away_rows)
             .collect::<Vec<_>>(),
     );
@@ -308,11 +370,23 @@ fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
             move |_: &App, i| match &keys[i] {
                 Row::Group(kind) => format!("secrets-{pane}-group-{kind:?}").into(),
                 Row::Item { name, .. } => format!("secrets-{pane}-row-{name}").into(),
+                Row::Owner { computer, .. } => format!("secrets-{pane}-group-{computer}").into(),
+                Row::There { computer, name, .. } => {
+                    format!("secrets-{pane}-there-{}", there::id(computer, name)).into()
+                }
                 Row::Elsewhere => format!("secrets-{pane}-group-elsewhere").into(),
                 Row::Away { name, .. } => format!("secrets-{pane}-away-{name}").into(),
             },
             move |s: &App, i| match &rows[i] {
                 Row::Group(kind) => group_heading(s, rules::group(*kind), i),
+                Row::Owner { heading, .. } => group_heading(s, heading, i).wrap_anywhere(),
+                Row::There {
+                    computer,
+                    name,
+                    owner,
+                    first,
+                    last,
+                } => there::card(s, window, pane, (computer, name), owner, [*first, *last]),
                 Row::Elsewhere => group_heading(s, rules::fleet::ONLY_ELSEWHERE, i),
                 Row::Away { name, first, last } => away_card(s, pane, name, *first, *last),
                 Row::Item { name, first, last } => s
@@ -353,7 +427,7 @@ fn away_card(s: &App, pane: u64, name: &str, first: bool, last: bool) -> El {
 /// A secret's card in the list, first and last of its group or not, with
 /// the rule above it that parts it from the card before. `spoken` is its name for
 /// a screen reader.
-fn list_item(s: &App, spoken: &str, first: bool, last: bool) -> El {
+pub(super) fn list_item(s: &App, spoken: &str, first: bool, last: bool) -> El {
     let p = &s.palette;
     let corner = |yes| if yes { 10. } else { 0. };
     col()
@@ -368,7 +442,7 @@ fn list_item(s: &App, spoken: &str, first: bool, last: bool) -> El {
 
 /// The button that opens or closes the secret `name`'s card, with its
 /// arrow; the caller adds its words and its press.
-fn disclose_row(s: &App, pane: u64, name: &str, label: String, opened: bool) -> El {
+pub(super) fn disclose_row(s: &App, pane: u64, name: &str, label: String, opened: bool) -> El {
     let enabled = can_disclose(&s.panes.sign_ins.secrets);
     row()
         .key(format!("secrets-{pane}-disclose-{name}"))
@@ -390,7 +464,7 @@ fn disclose_row(s: &App, pane: u64, name: &str, label: String, opened: bool) -> 
 }
 
 /// A secret's name on its card.
-fn title(s: &App, name: &str) -> El {
+pub(super) fn title(s: &App, name: &str) -> El {
     line(name, 14., SEMIBOLD, s.palette.ink)
         .min_w(0.)
         .truncate()
@@ -410,7 +484,7 @@ fn chevron(s: &App, opened: bool) -> El {
 }
 
 /// A secret row's press: it opens the row, or closes it when open.
-fn toggle(name: &str) -> impl Fn(&mut App, &mut Tx) + 'static {
+pub(super) fn toggle(name: &str) -> impl Fn(&mut App, &mut Tx) + 'static {
     let name = name.to_owned();
     move |s: &mut App, _: &mut Tx| {
         let page = &mut s.panes.sign_ins.secrets;
@@ -478,13 +552,15 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
     let page = &s.panes.sign_ins.secrets;
     let opened = page.opened.as_deref() == Some(&name);
     let destination = rules::destinations(entry);
-    let who = page
-        .book
-        .summary(entry, s.fleet_model().now, super::fleet::paired(s));
+    let who = page.book.summary(entry, s.fleet_model().now);
+    let no_access = who
+        .as_deref()
+        .filter(|words| matches!(*words, rules::NONE_LISTED | rules::NONE_LISTED_HERE));
+    let show_destination = !(opened && destination.starts_with("Used on "));
     let corrupt = entry.state == SecretState::Corrupt;
     // A narrow row stacks its words, so none of them gives way in height.
     let narrow = super::fleet::narrow(s, pane);
-    let summary = who.as_deref().map(|who| {
+    let summary = who.as_deref().filter(|_| no_access.is_none()).map(|who| {
         let summary = line(who, 12.5, REGULAR, if corrupt { p.danger } else { p.ink_3 }).min_w(0.);
         let summary = if narrow { summary } else { summary.shrink() };
         if corrupt {
@@ -528,15 +604,22 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
     } else {
         (summary, None)
     };
-    let label = match &who {
-        Some(who) => format!("{name}, {destination}, {who}"),
-        None => format!("{name}, {destination}"),
-    };
+    let label = [
+        Some(name.as_str()),
+        show_destination.then_some(destination.as_str()),
+        who.as_deref().filter(|_| !opened || no_access.is_none()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
     let label = match &state {
         Some(state) => format!("{label}, {}", state.words),
         None => label,
     };
-    let label = if entry.this_computer_only {
+    // A password that only another computer can use isn't kept here by choice.
+    let kept = entry.this_computer_only && rules::may_share(entry);
+    let label = if kept {
         format!(
             "{label}, {}",
             alfonso_core::sign_ins::this_computer_only::MARK
@@ -545,13 +628,16 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
         label
     };
     // A secret kept on this computer alone says so before who may use it.
-    let kept = entry
-        .this_computer_only
-        .then(|| crate::panes::sign_ins::this_computer_only::mark(s));
+    let kept = kept.then(|| crate::panes::sign_ins::this_computer_only::mark(s));
     let title = title(s, &name);
-    let destination = line(destination, 12.5, REGULAR, p.ink_3)
-        .min_w(0.)
-        .truncate();
+    let detail = opened.then(|| super::detail::draw(s, pane, entry, &destination, no_access));
+    let destination = show_destination.then(|| {
+        line(&destination, 12.5, REGULAR, p.ink_3)
+            .min_w(0.)
+            .truncate()
+    });
+    let wide_destination =
+        |destination: Option<El>| destination.unwrap_or_else(row).grow(1.).shrink();
     // The website's own icon, once saved; asking for it names the website
     // for the poll to read or download.
     let site =
@@ -582,7 +668,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
                 .shrink()
                 .gap(S2)
                 .child(title)
-                .child(destination)
+                .children(destination)
                 .children(kept)
                 .children(summary)
                 .children(state),
@@ -601,7 +687,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
                         .gap(BESIDE)
                         .center_y()
                         .child(title.shrink())
-                        .child(destination.grow(1.).shrink())
+                        .child(wide_destination(destination))
                         .children(kept)
                         .children(summary),
                 )
@@ -610,7 +696,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
     } else {
         disclose
             .child(title.shrink())
-            .child(destination.grow(1.).shrink())
+            .child(wide_destination(destination))
             .children(kept)
             .children(summary)
     }
@@ -648,7 +734,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
                         .key(format!("secrets-{pane}-refused-{name}"))
                 }),
         )
-        .children(opened.then(|| super::detail::draw(s, pane, entry)))
+        .children(detail)
 }
 
 /// The button that opens the choice of the secret `name`'s values.
@@ -664,13 +750,18 @@ pub(super) fn confirm_panel(
     destructive: bool,
     complete: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
-    let p = &s.palette;
     let control = if destructive {
         command(s, label, Weight::Danger, Size::Form, true, complete).key(CONFIRM)
     } else {
         action(s, label, CONFIRM, ENDS, Some("Return"), false, complete)
     };
+    question_panel(s, title, detail, control)
+}
+
+pub(super) fn question_panel(s: &App, title: &str, detail: Option<&str>, control: El) -> El {
+    let p = &s.palette;
     col()
+        .key(QUESTION_KEY)
         .min_w(0.)
         .w_full()
         .gap(S8)

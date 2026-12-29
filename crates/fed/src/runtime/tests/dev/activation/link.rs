@@ -22,7 +22,7 @@ use super::{
     super::peer::{FOLLOW, Inbound, MODULE, Peer, READ, Session},
     *,
 };
-use crate::{ChangeOrder, Link, LinkError, LinkWatch, PairedComputer};
+use crate::{ChangeOrder, Link, LinkError, LinkWatch, PairedComputer, PairingLoss};
 
 mod catalog;
 mod older_copy;
@@ -76,6 +76,55 @@ fn pin(fixture: &Fixture, key: PublicKey) {
             Ok(())
         })
         .unwrap();
+}
+
+fn unpin(fixture: &Fixture, key: PublicKey) {
+    fixture
+        .store
+        .write(|tx| {
+            tx.execute("DELETE FROM pins WHERE peer = ?1", [key.to_hex()])
+                .map_err(crate::store::backend)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn grant(store: &crate::FedStore, target: PublicKey) {
+    use cortexkit_fed_client::remote_pairing::{
+        PairingReceipt, PairingRecord, PairingStart, RemotePairingStore,
+    };
+    use fed_core::remote_pair::{Attempt, Class, Window};
+
+    let start = PairingStart {
+        id: [1; 32],
+        target,
+        class: Class::App,
+    };
+    let receipt = PairingReceipt {
+        start,
+        attempt: Attempt {
+            window: Window {
+                id: [3; 16],
+                generation: std::num::NonZeroU64::MIN,
+            },
+            transcript_hash: [5; 32],
+        },
+        matched_at: std::time::SystemTime::now(),
+    };
+    store.begin_pairing(start).unwrap();
+    assert!(
+        store
+            .replace_pairing(
+                &PairingRecord::Pending(start),
+                Some(PairingRecord::Matched(receipt))
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .commit_pairing_grant_with_machine_id(&receipt, Some(&[7; 16]))
+            .unwrap()
+    );
 }
 
 /// A joined desktop whose device list holds itself and one paired computer,
@@ -198,6 +247,107 @@ async fn first_use_makes_one_link_with_one_session_and_each_read_reaches_it_once
     let calls = log.calls();
     assert_eq!(calls.len(), 3);
     assert!(calls.iter().all(|call| call.body == read_body()));
+}
+
+#[tokio::test]
+async fn computers_a_restored_local_pin_uses_a_new_link_and_never_sends_the_queued_read() {
+    let mut world = World::new().await;
+    world.peer.stop(&world.address);
+    let old = world.link().await;
+    let mut queued = pin!(read(&old, LONG));
+    assert!(
+        queued.as_mut().now_or_never().is_none(),
+        "the read waits for a session"
+    );
+
+    let peer = world.peer.key();
+    unpin(&world.fixture, peer);
+    assert!(matches!(
+        world.runtime.link(&peer.fingerprint()).await,
+        Err(RuntimeError::NotPaired)
+    ));
+    assert_eq!(old.no_longer_paired(), PairingLoss::LeftLocalList);
+    pin(&world.fixture, peer);
+    let address = world.peer.listen().await;
+    world.update(world.row(&[&address])).await;
+    let fresh = world.link().await;
+    assert!(!fresh.same(&old));
+    assert_eq!(within(queued).await, Err(LinkError::CannotBeReached));
+    let mut far = world.peer.session().await;
+    answered(&fresh, &mut far, b"fresh read").await;
+    assert_eq!(world.peer.log().calls().len(), 1);
+}
+
+#[tokio::test]
+async fn computers_a_proved_ended_pairing_stops_old_and_new_requests() {
+    use cortexkit_fed_client::{AwayReason, LinkStatus};
+
+    let mut world = World::new().await;
+    let link = world.link().await;
+    let mut far = world.peer.session().await;
+    link.inner
+        .report_test_status(LinkStatus::Away(AwayReason::ClosedWithoutAnswer))
+        .await;
+    answered(&link, &mut far, b"still connected").await;
+    within(
+        link.inner
+            .report_test_status(LinkStatus::Away(AwayReason::RemovedByComputer)),
+    )
+    .await;
+    assert_eq!(
+        *link.pairing_ended().borrow(),
+        Some(PairingLoss::RemovedByComputer)
+    );
+    let row = world.row(&[&world.address]);
+    world.update(row).await;
+    let again = world.link().await;
+    assert!(again.same(&link));
+    assert!(!again.routed());
+    assert_eq!(
+        within(read(&link, LONG)).await,
+        Err(LinkError::CannotBeReached)
+    );
+    assert_eq!(
+        within(read(&again, LONG)).await,
+        Err(LinkError::CannotBeReached)
+    );
+    assert!(within(follow(&again, LONG)).await.is_err());
+    assert_eq!(world.peer.log().calls().len(), 1);
+}
+
+#[tokio::test]
+async fn computers_only_a_committed_grant_replaces_the_link_the_peer_ended() {
+    use cortexkit_fed_client::{AwayReason, LinkStatus};
+
+    let mut world = World::new().await;
+    let old = world.link().await;
+    let _old_session = world.peer.session().await;
+    within(
+        old.inner
+            .report_test_status(LinkStatus::Away(AwayReason::RemovedByComputer)),
+    )
+    .await;
+    let peer = world.peer.key();
+    unpin(&world.fixture, peer);
+    assert_eq!(old.no_longer_paired(), PairingLoss::RemovedByComputer);
+    pin(&world.fixture, peer);
+    world.runtime.check_connections();
+    assert!(world.link().await.same(&old));
+
+    let changed = world.fixture.store.paired_computers_changed();
+    grant(&world.fixture.store, peer);
+    assert!(
+        changed.has_changed().unwrap(),
+        "a committed grant wakes the inventory reader"
+    );
+    let fresh = world.link().await;
+    assert!(!fresh.same(&old));
+    assert_eq!(
+        within(read(&old, LONG)).await,
+        Err(LinkError::CannotBeReached)
+    );
+    let mut far = world.peer.session().await;
+    answered(&fresh, &mut far, b"read after pairing").await;
 }
 
 #[tokio::test]
@@ -1055,4 +1205,37 @@ async fn paired_computers_lists_each_pinned_computer_with_no_box_id() {
         .collect();
     expected.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
     assert_eq!(listed, expected);
+}
+
+#[tokio::test]
+async fn first_hello_fills_the_machine_id_in_the_running_account() {
+    const MACHINE: &str = "00112233445566778899aabbccddeeff";
+    let mut world = World::new().await;
+    let fingerprint = world.peer.key().fingerprint();
+    assert_eq!(
+        world.runtime.paired_computers().unwrap(),
+        [PairedComputer {
+            fingerprint: fingerprint.clone(),
+            box_id: None,
+        }]
+    );
+
+    let mut ids = world.fixture.store.paired_computers_changed();
+    let mut runtime = world.runtime.watch();
+    drop(runtime.borrow_and_update());
+    world.peer.announce_machine_id(MACHINE);
+    let _link = world.link().await;
+    let _session = world.peer.session().await;
+    within(ids.changed()).await.unwrap();
+    assert!(
+        !runtime.has_changed().unwrap(),
+        "this isn't a device-list change"
+    );
+    assert_eq!(
+        world.runtime.paired_computers().unwrap(),
+        [PairedComputer {
+            fingerprint,
+            box_id: Some(MACHINE.into()),
+        }]
+    );
 }

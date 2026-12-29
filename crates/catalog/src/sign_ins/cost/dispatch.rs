@@ -5,7 +5,9 @@ use std::sync::Arc;
 use super::{BalanceWork, ConnectionGeneration, Coordinator, EditRefusal, InventorySequence};
 use super::{OpeningToken, ReadTicket};
 use crate::wire::Request;
-use crate::wire::connectors::cost::{Failure, Refusal, Setting, decode_edit_reply};
+use crate::wire::connectors::cost::{
+    Failure, Refusal, Setting, decode_edit_reply, refusal_sentence,
+};
 
 /// Permission to send the exact prepared request once.
 #[must_use]
@@ -50,6 +52,8 @@ pub enum DispatchOutcome {
 pub struct DispatchEffects {
     pub credential_key: String,
     pub outcome: DispatchOutcome,
+    /// The vault's own sentence, for the one refusal it words itself.
+    pub sentence: Option<String>,
     pub openings_ended: Vec<OpeningToken>,
     /// An inventory issued at or before this sequence cannot clear the barrier.
     pub barrier: Option<InventorySequence>,
@@ -66,6 +70,10 @@ pub(super) struct Dispatches {
 
 struct Flight {
     stamp: Arc<()>,
+    /// The serial of the opening whose press sent the edit.
+    opening: u64,
+    /// Whether the edit named a synced key's versions.
+    synced: bool,
     submitted: Setting,
 }
 
@@ -80,6 +88,7 @@ impl Dispatches {
     pub(super) fn begin(
         &mut self,
         key: String,
+        (opening, synced): (u64, bool),
         submitted: Setting,
         request: Request,
     ) -> Result<DispatchTicket, EditRefusal> {
@@ -93,6 +102,8 @@ impl Dispatches {
         let stamp = Arc::new(());
         slot.insert(Flight {
             stamp: stamp.clone(),
+            opening,
+            synced,
             submitted,
         });
         Ok(DispatchTicket {
@@ -121,17 +132,39 @@ impl Coordinator {
         if !Arc::ptr_eq(&flight.stamp, &ticket.stamp) {
             return None;
         }
+        let mut sentence = None;
         let outcome = match delivery {
             EditDelivery::Delivered(body) => match decode_edit_reply(body) {
                 Ok(setting) if setting == flight.submitted => DispatchOutcome::Acknowledged,
                 Ok(_) | Err(Failure::Unreadable) => DispatchOutcome::MalformedOrMismatched,
                 Err(Failure::Refused(Refusal::NotFound)) => DispatchOutcome::StaleName,
-                Err(Failure::Refused(refusal)) => DispatchOutcome::Refused(refusal),
+                Err(Failure::Refused(refusal)) => {
+                    if refusal == Refusal::SyncUpdateNeeded {
+                        sentence = refusal_sentence(body);
+                    }
+                    DispatchOutcome::Refused(refusal)
+                }
             },
             EditDelivery::NotDelivered => DispatchOutcome::UnknownOutcome,
         };
+        // The vault knows another state of the key than the person saw, and
+        // changed nothing. The opening that sent the edit stays, and the next
+        // list says what the key is now.
+        let moved_on = match outcome {
+            DispatchOutcome::StaleName => flight.synced,
+            DispatchOutcome::Refused(Refusal::StatementOutdated) => true,
+            _ => false,
+        };
+        let sender = flight.opening;
         self.dispatches.flights.remove(key);
-        let mut effects = self.reconcile(key.to_owned(), outcome, highest_issued_sequence);
+        self.editor.answered(sender, moved_on);
+        let mut effects = self.reconcile(
+            key.to_owned(),
+            outcome,
+            highest_issued_sequence,
+            moved_on.then_some(sender),
+        );
+        effects.sentence = sentence;
         if effects.balance_invalidated
             && let BalanceWork::Read(ticket) = self.balances.work(now)
         {
@@ -161,6 +194,7 @@ impl Coordinator {
                     key,
                     DispatchOutcome::UnknownOutcome,
                     highest_issued_sequence,
+                    None,
                 )
             })
             .collect();
@@ -174,6 +208,7 @@ impl Coordinator {
         key: String,
         outcome: DispatchOutcome,
         highest_issued_sequence: InventorySequence,
+        waits: Option<u64>,
     ) -> DispatchEffects {
         let reread_required = !matches!(
             outcome,
@@ -182,6 +217,7 @@ impl Coordinator {
         let mut effects = DispatchEffects {
             credential_key: key,
             outcome,
+            sentence: None,
             openings_ended: Vec::new(),
             barrier: None,
             balance_invalidated: false,
@@ -194,7 +230,7 @@ impl Coordinator {
                 .barriers
                 .insert(key.clone(), highest_issued_sequence);
             effects.barrier = Some(highest_issued_sequence);
-            effects.openings_ended = self.editor.end_openings(key);
+            effects.openings_ended = self.editor.end_openings(key, waits);
             effects.balance_invalidated = self.balances.invalidate_key(key);
         }
         effects

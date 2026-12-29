@@ -1,5 +1,5 @@
 //! The overview with local servers, pinned by
-//! `fixtures/connections-local-mcp-v1.4`: a local program the person added
+//! `fixtures/connections-local-mcp-v1.6`: a local program the person added
 //! (`kind: "local"`, `origin: "added"`), and a program in the settings of the
 //! adapter that runs local servers which no connection uses yet
 //! (`origin: "adapter"`, `state: "not_added"`). That second row has no
@@ -12,7 +12,7 @@ use crate::wire::connections::{
     Connection, Origin, Overview, ServerKind, ToolTargets, decode_overview, overview_and_targets,
 };
 
-const OVERVIEW: &[u8] = fixture_bytes!("connections-local-mcp-v1.4/overview.json");
+const OVERVIEW: &[u8] = fixture_bytes!("connections-local-mcp-v1.6/overview.json");
 const FILES: &str = "@local/plugin-acme-files";
 
 fn sample() -> Value {
@@ -75,13 +75,38 @@ fn the_added_local_row_reads_exactly_as_it_does_without_the_not_added_row() {
     assert_eq!(files.origin, Some(Origin::Added));
     assert_eq!(files.credential, None);
     assert_eq!(files.url, None, "a local program has no address");
-    // The not-added row is left out of the connections, never quietly.
+    assert_eq!(overview.not_added.len(), 1);
     assert!(
-        lines
+        !lines
             .iter()
-            .any(|line| line.contains("connections.overview: unreadable connections row 1")),
+            .any(|line| line.contains("connections.overview: unreadable")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn malformed_rows_keep_their_kind_and_position_after_a_program() {
+    let mut body = sample();
+    let rows = body["connections"].as_array_mut().unwrap();
+    let mut program = rows[1].clone();
+    program.as_object_mut().unwrap().remove("command");
+    rows.push(program);
+    let mut connection = rows[0].clone();
+    connection.as_object_mut().unwrap().remove("connection_id");
+    rows.push(connection);
+    let lines = crate::log::capture(|| {
+        let overview = decode_overview(&bytes(&body)).unwrap();
+        assert_eq!(overview.connections.len(), 1);
+        assert_eq!(overview.not_added.len(), 1);
+        assert!(!overview.connections_complete);
+    });
+    let warnings: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("connections.overview: unreadable"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{lines:?}");
+    assert!(warnings[0].contains("unreadable local program on connections row 2"));
+    assert!(warnings[1].contains("unreadable connections row 3: missing field `connection_id`"));
 }
 
 /// A not-added row names no plugin and no connection, so it can't be the

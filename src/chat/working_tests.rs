@@ -12,7 +12,7 @@ use alfonso_core::wire::transcript::Key;
 
 use rune::Runtime;
 
-use crate::chat::fold::lasted;
+use crate::screen_tests::top_of;
 use crate::state::App;
 
 const RECORDED: &[u8] =
@@ -24,11 +24,11 @@ const SENT: i64 = 30_000;
 const B_STARTED: i64 = SENT + 5_000;
 const NOW: i64 = SENT + 10_000;
 
-/// How long the line at the chat's end says it has worked.
-fn elapsed(rt: &mut Runtime<App>, chat: &Key) -> String {
+/// Since when the line at the chat's end says that it works.
+fn since(rt: &mut Runtime<App>, chat: &Key) -> Option<i64> {
     crate::screen_tests::settle(rt, 3);
     let beside = rt.state.chats_beside.of(&Reading::own(chat));
-    beside.expect("the chat is on a screen").elapsed.clone()
+    beside.expect("the chat is on a screen").since()
 }
 
 #[test]
@@ -63,15 +63,17 @@ fn the_working_line_counts_from_the_send_then_the_new_turn_never_the_ended_one()
         s.data.chat_works(&key, true);
     });
     assert_eq!(
-        elapsed(&mut rt, &key),
-        lasted(NOW - SENT),
+        since(&mut rt, &key),
+        Some(SENT),
         "before the runner reports the new turn, the line counts from the send"
     );
+    assert!(top_of(&rt, "10 s").is_some(), "from the send to now");
     // The runner reports the new turn.
     rt.update(|s, _| fleet(s, B_STARTED));
     assert_eq!(
-        elapsed(&mut rt, &key),
-        lasted(NOW - B_STARTED),
+        since(&mut rt, &key),
+        Some(B_STARTED),
         "the line counts from the new turn's start"
     );
+    assert!(top_of(&rt, "5 s").is_some(), "from that start to now");
 }

@@ -4,7 +4,7 @@
 //! for it are here, for the list, the details and the page that shows what
 //! a Fonso is made of.
 
-use crate::wire::flows::{Decline, FirstAttempt, KeyNeeded, KeyTarget, Update};
+use crate::wire::flows::{Decline, FirstAttempt, KeyNeeded, KeyTarget, ResumeWait, Update};
 
 use super::*;
 
@@ -32,6 +32,28 @@ pub fn first_attempt_words(attempt: FirstAttempt) -> &'static str {
             "Not installed. The time to get key access ran out."
         }
         FirstAttempt::NoVersion | FirstAttempt::Unclear => NEEDS_ATTENTION,
+    }
+}
+
+/// What became of Resume after a restore, as the details say it beside
+/// "Resume".
+pub(super) fn resume_words(wait: ResumeWait) -> &'static str {
+    match wait {
+        ResumeWait::ForApproval => "Waits for your approval",
+        ResumeWait::ForKey => "Waits for access to a saved key",
+        ResumeWait::Declined => "Not approved. Resume asks again.",
+        ResumeWait::Expired => "Not answered in time. Resume asks again.",
+        ResumeWait::KeyNotGranted => "No access to its saved key. Resume asks again.",
+    }
+}
+
+/// How an automation that waits for its Resume stands, in place of Paused.
+/// One that waits for nothing any more is only paused.
+pub(super) fn resume_state(wait: ResumeWait) -> Option<&'static str> {
+    match wait {
+        ResumeWait::ForApproval => Some(WAITING_FOR_APPROVAL),
+        ResumeWait::ForKey => Some(WAITING_FOR_KEYS),
+        ResumeWait::Declined | ResumeWait::Expired | ResumeWait::KeyNotGranted => None,
     }
 }
 

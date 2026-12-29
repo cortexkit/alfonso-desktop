@@ -8,6 +8,8 @@ use crate::clock::Zone;
 use crate::model::Work;
 use crate::panes::empty::{Empty, Quiet};
 use crate::phrases::capitalized;
+use crate::wire::model_names::{self, Names};
+pub use alfonso_wire::work_phase::Phase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
@@ -113,71 +115,20 @@ impl Kind {
     }
 }
 
-/// What a piece of work's state means, drawn as a small icon in its row in
-/// place of Prefrontal's word, which its tooltip and its screen-reader name
-/// keep. Only what runs and what failed take a colour, so they stand out among
-/// the finished work around them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Running,
-    Done,
-    /// Delivered and waiting for its owner's review.
-    Delivered,
-    /// Queued or not started yet.
-    Waiting,
-    /// Waiting on its owner, the Alfonso, to decide or answer.
-    OnOwner,
-    /// An open worker with no model run live, rather than a queued launch.
-    WorkerWaiting,
-    Paused,
-    Failed,
-    /// Cancelled, discarded, rejected or replaced.
-    Stopped,
-    /// A state this app doesn't know.
-    Other,
-}
-
-impl Phase {
-    /// The phase of Prefrontal's state word `state`. Prefrontal's states
-    /// differ by kind and are open; the words here are those its
-    /// contract names.
-    pub fn of(state: &str) -> Phase {
-        match state {
-            "running" => Phase::Running,
-            "waiting" => Phase::WorkerWaiting,
-            "answered" | "done" | "settled" | "completed" | "merged" => Phase::Done,
-            "delivered" => Phase::Delivered,
-            "pending" | "open" | "queued" | "starting" => Phase::Waiting,
-            "parked" | "awaiting_owner" | "approval" | "clarify" | "mint_pending"
-            | "awaiting_rulings" | "awaiting_approval" | "awaiting_decisions" | "ready" => {
-                Phase::OnOwner
-            }
-            "paused" => Phase::Paused,
-            "failed" => Phase::Failed,
-            "cancelled" | "discarded" | "rejected" | "superseded" => Phase::Stopped,
-            _ => Phase::Other,
-        }
-    }
-
-    /// Running and failed work stand out among the finished work around them.
-    pub fn tone(self) -> Tone {
-        match self {
-            Phase::Running => Tone::Warning,
-            Phase::Failed => Tone::Danger,
-            Phase::Delivered | Phase::OnOwner => Tone::Secondary,
-            _ => Tone::Muted,
-        }
+/// Running and failed work stand out among the finished work around them.
+pub fn tone(phase: Phase) -> Tone {
+    match phase {
+        Phase::Running => Tone::Warning,
+        Phase::Failed => Tone::Danger,
+        Phase::Delivered | Phase::OnOwner => Tone::Secondary,
+        _ => Tone::Muted,
     }
 }
 
 /// Whether `item` can still come to look different: it hasn't ended, as far
 /// as its row says.
 pub fn may_change(item: &Work) -> bool {
-    let over = matches!(
-        Phase::of(item.shown_state()),
-        Phase::Done | Phase::Failed | Phase::Stopped
-    );
-    item.ended_at.is_none() && !over
+    item.ended_at.is_none() && !Phase::of(item.shown_state()).over()
 }
 
 /// How strongly a state or age should draw, independent of the theme.
@@ -192,7 +143,13 @@ pub enum Tone {
 /// Prefrontal's state word as a person reads it: "awaiting_owner" as "Awaiting
 /// owner".
 pub fn state_words(state: &str) -> String {
-    capitalized(&state.replace('_', " "))
+    match state {
+        "detached_running" | "completing" => "Running".into(),
+        "detached_pending" => "Pending".into(),
+        "error" => "Failed".into(),
+        "cancelled" | "interrupt" | "interrupted" => "Stopped".into(),
+        other => capitalized(&other.replace('_', " ")),
+    }
 }
 
 /// Which work the pane lists: all of it, or one kind.
@@ -316,7 +273,12 @@ pub fn shown(items: &[Work], filter: Filter) -> Vec<Shown<'_>> {
 fn active(items: &[Work], kind: Option<Kind>) -> usize {
     items
         .iter()
-        .filter(|work| matches!(work.shown_state(), "running" | "waiting"))
+        .filter(|work| {
+            matches!(
+                Phase::of(work.shown_state()),
+                Phase::Running | Phase::WorkerWaiting
+            )
+        })
         .filter(|work| kind.is_none_or(|kind| Kind::of(work) == Some(kind)))
         .count()
 }
@@ -354,7 +316,7 @@ pub fn chips(items: &[Work]) -> impl Iterator<Item = Chip> {
 fn running(items: &[Work]) -> usize {
     items
         .iter()
-        .filter(|i| i.shown_state() == "running")
+        .filter(|i| Phase::of(i.shown_state()) == Phase::Running)
         .count()
 }
 
@@ -389,9 +351,14 @@ pub fn step(cursor: Option<usize>, by: isize, count: usize) -> Option<usize> {
 /// owner paused it, and the pause reason when known. A worker the runner
 /// paused at a spending limit says so, in the words the phone uses.
 pub fn state_of(work: &Work, now: i64, zone: Zone) -> String {
+    if Phase::of(work.shown_state()).over() {
+        return state_words(work.shown_state());
+    }
     match &work.paused {
         Some(paused) => paused.words(now, zone),
-        None if at_spend_limit(work) => crate::panes::spending::pause::WORKER_STATE.into(),
+        None if at_spend_limit(work) => {
+            crate::panes::spending::pause::worker_state(sentences::Language::English)
+        }
         None => work
             .run_state
             .as_ref()
@@ -404,7 +371,9 @@ pub fn state_of(work: &Work, now: i64, zone: Zone) -> String {
 /// leaves it open, unlike its owner's pause.
 pub fn at_spend_limit(work: &Work) -> bool {
     work.run_state.as_ref().is_some_and(|state| {
-        state.state == "paused" && state.waiting_on.as_deref() == Some("spend_limit")
+        Phase::of(work.shown_state()) == Phase::Paused
+            && Phase::of(&state.state) == Phase::Paused
+            && state.waiting_on.as_deref() == Some("spend_limit")
     })
 }
 
@@ -412,7 +381,7 @@ pub fn at_spend_limit(work: &Work) -> bool {
 pub fn age(work: &Work, now: i64) -> String {
     work.at
         .map(|at| {
-            let paused = if matches!(work.state.as_str(), "running" | "paused") {
+            let paused = if matches!(Phase::of(&work.state), Phase::Running | Phase::Paused) {
                 work.paused_total_ms.unwrap_or(0).max(0)
             } else {
                 0
@@ -452,10 +421,13 @@ pub struct Detail {
 
 /// The wide table reserves a column even for an empty detail; the full list
 /// only adds a second line if it has words to show there.
-fn detail(work: &Work, form: Form) -> Detail {
-    let detail = || match (work.model.as_deref(), work.note.as_deref()) {
+/// A model stands there by its name.
+fn detail(work: &Work, form: Form, names: &Names) -> Detail {
+    let model = |model: &str| model_names::shown(model, None, names);
+    let detail = || match (work.model.as_deref().map(model), work.note.as_deref()) {
         (Some(model), Some(note)) => format!("{model} · {note}"),
-        (Some(words), None) | (None, Some(words)) => words.to_string(),
+        (Some(model), None) => model,
+        (None, Some(note)) => note.to_owned(),
         (None, None) => String::new(),
     };
     Detail {
@@ -468,7 +440,7 @@ fn detail(work: &Work, form: Form) -> Detail {
 
 /// Whether the row has a second line, for its detail.
 pub fn has_second_line(work: &Work, form: Form) -> bool {
-    detail(work, form).below.is_some()
+    form == Form::Full && (work.model.is_some() || work.note.is_some())
 }
 
 /// What a row shows in addition to its indentation. Only work with a run
@@ -484,16 +456,23 @@ pub struct Line<'a> {
     pub open_label: Option<String>,
 }
 
-pub fn line(work: &Work, depth: usize, form: Form, now: i64, zone: Zone) -> Line<'_> {
+pub fn line<'a>(
+    work: &'a Work,
+    depth: usize,
+    form: Form,
+    names: &Names,
+    now: i64,
+    zone: Zone,
+) -> Line<'a> {
     let state = state_of(work, now, zone);
     let opens = work.run.is_some() || !work.tasks().is_empty();
     Line {
         title: &work.title,
         kind: Kind::of(work).map_or(KindCell::Words(&work.kind), KindCell::Icon),
-        detail: detail(work, form),
+        detail: detail(work, form, names),
         phase: Phase::of(work.shown_state()),
         age: age(work, now),
-        age_tone: if work.state == "running" {
+        age_tone: if Phase::of(&work.state) == Phase::Running {
             Tone::Secondary
         } else {
             Tone::Muted
@@ -517,6 +496,7 @@ mod tests {
             at: None,
             model: None,
             note: None,
+            failure: None,
             run: None,
             session: None,
             executions: Vec::new(),
@@ -567,16 +547,16 @@ mod tests {
             let worker = crate::panes::work_side::Worker::from_work(&work).unwrap();
             let now = 1_900_000_300_000 - 150_000;
             let goes_on = if card {
-                "It goes on when you approve the card, or when the limit resets in 2 min."
+                "It resumes when you approve the card or there’s room under the limit. The limit resets in 2 min."
             } else {
-                "It goes on when the limit resets in 2 min."
+                "It resumes when there’s room under the limit. The limit resets in 2 min."
             };
             assert_eq!(
                 worker
                     .spend_limit_words(now, crate::clock::Zone::Utc)
                     .unwrap(),
                 format!(
-                    "Paused: the project reached its $0.20 daily spending limit. $0.19 spent today. {goes_on}"
+                    "Paused: the next step could cost more than the project\u{2019}s $0.20 daily spending limit has left. $0.19 is spent or held back today. {goes_on}"
                 )
             );
         }
@@ -597,7 +577,7 @@ mod tests {
         );
         assert_eq!(state_of(row, 180_600, crate::clock::Zone::Local), words);
         assert_eq!(Phase::of(row.shown_state()), Phase::WorkerWaiting);
-        assert_eq!(Phase::WorkerWaiting.tone(), Phase::Paused.tone());
+        assert_eq!(tone(Phase::WorkerWaiting), tone(Phase::Paused));
         assert_eq!(
             label(row, false, &words),
             format!("Mason: Fix retry handling, {words}")
@@ -778,7 +758,7 @@ mod tests {
     /// An unfamiliar state stays neutral and keeps its own words.
     #[test]
     fn a_state_draws_as_the_icon_of_what_it_means() {
-        for (state, phase, tone) in [
+        for (state, phase, expected_tone) in [
             ("running", Phase::Running, Tone::Warning),
             ("answered", Phase::Done, Tone::Muted),
             ("settled", Phase::Done, Tone::Muted),
@@ -793,7 +773,7 @@ mod tests {
             ("classify", Phase::Other, Tone::Muted),
         ] {
             assert_eq!(Phase::of(state), phase);
-            assert_eq!(phase.tone(), tone);
+            assert_eq!(tone(phase), expected_tone);
         }
         assert_eq!(state_words("awaiting_owner"), "Awaiting owner");
         assert_eq!(state_words(""), "");
@@ -824,6 +804,39 @@ mod tests {
             )
             .ends_with(&format!("{since}: Review the routing switch"))
         );
+    }
+
+    #[test]
+    fn worker_lifecycle_words_and_phases() {
+        for (state, phase, words, over) in [
+            ("pending", Phase::Waiting, "Pending", false),
+            ("starting", Phase::Waiting, "Starting", false),
+            ("running", Phase::Running, "Running", false),
+            ("detached_pending", Phase::Waiting, "Pending", false),
+            ("detached_running", Phase::Running, "Running", false),
+            ("completing", Phase::Running, "Running", false),
+            ("completed", Phase::Done, "Completed", true),
+            ("error", Phase::Failed, "Failed", true),
+            ("cancelled", Phase::Stopped, "Stopped", true),
+            ("interrupt", Phase::Stopped, "Stopped", true),
+            ("a_new_state", Phase::Other, "A new state", false),
+        ] {
+            let item = work("Mason", state);
+            let line = line(&item, 0, Form::Full, &Names::new(), 0, Zone::Utc);
+            assert_eq!(
+                (line.phase, line.state.as_str(), may_change(&item)),
+                (phase, words, !over),
+                "{state}"
+            );
+        }
+        assert_eq!(tone(Phase::Other), Tone::Muted);
+        let rows = [
+            work("Mason", "detached_running"),
+            work("Mason", "completing"),
+            work("Mason", "error"),
+        ];
+        assert_eq!(header(&rows), "2 running");
+        assert_eq!(active(&rows, Some(Kind::Mason)), 2);
     }
 
     /// Pressing `f` cycles through the same filters the chips offer.
@@ -978,21 +991,25 @@ mod tests {
     fn work_detail_reserves_a_column_but_does_not_add_an_empty_line() {
         let mut work = work("Mason", "running");
         let columns = |row: &Work, form| {
-            let Detail { inline, below } = line(row, 0, form, 0, crate::clock::Zone::Local).detail;
+            let Detail { inline, below } =
+                line(row, 0, form, &Names::new(), 0, crate::clock::Zone::Local).detail;
             (inline, below)
         };
         assert_eq!(columns(&work, Form::Wide), (Some(String::new()), None));
         assert_eq!(columns(&work, Form::Full), (None, None));
-        work.model = Some("sonnet".into());
-        assert_eq!(columns(&work, Form::Full), (None, Some("sonnet".into())));
+        work.model = Some("anthropic/claude-sonnet-4-5".into());
+        assert_eq!(
+            columns(&work, Form::Full),
+            (None, Some("Claude Sonnet 4.5".into()))
+        );
         work.note = Some("Reading five files".into());
         assert_eq!(
             columns(&work, Form::Wide),
-            (Some("sonnet · Reading five files".into()), None)
+            (Some("Claude Sonnet 4.5 · Reading five files".into()), None)
         );
         assert_eq!(
             columns(&work, Form::Full),
-            (None, Some("sonnet · Reading five files".into()))
+            (None, Some("Claude Sonnet 4.5 · Reading five files".into()))
         );
         assert_eq!(columns(&work, Form::Card), (None, None));
         assert_eq!(columns(&work, Form::Strip), (None, None));
@@ -1007,7 +1024,14 @@ mod tests {
     fn work_rows_only_offer_to_open_a_chart_or_readable_session() {
         let mut row = launched("Unfamiliar", "child", Some(("Spec", "parent")));
         row.at = Some(0);
-        let plain = line(&row, 1, Form::Full, 60_000, crate::clock::Zone::Local);
+        let plain = line(
+            &row,
+            1,
+            Form::Full,
+            &Names::new(),
+            60_000,
+            crate::clock::Zone::Local,
+        );
         assert_eq!(plain.title, "Unfamiliar work");
         assert_eq!(plain.kind, KindCell::Words("Unfamiliar"));
         assert_eq!(
@@ -1021,9 +1045,16 @@ mod tests {
         assert_eq!(plain.open_label, None);
         row.run = Some("chart".into());
         assert_eq!(
-            line(&row, 1, Form::Full, 0, crate::clock::Zone::Local)
-                .open_label
-                .as_deref(),
+            line(
+                &row,
+                1,
+                Form::Full,
+                &Names::new(),
+                0,
+                crate::clock::Zone::Local
+            )
+            .open_label
+            .as_deref(),
             Some("Unfamiliar: Unfamiliar work, under parent's title, Running")
         );
         row.run = None;
@@ -1034,7 +1065,14 @@ mod tests {
         });
         row.kind = "Mason".into();
         row.state = "done".into();
-        let session = line(&row, 0, Form::Full, 0, crate::clock::Zone::Local);
+        let session = line(
+            &row,
+            0,
+            Form::Full,
+            &Names::new(),
+            0,
+            crate::clock::Zone::Local,
+        );
         assert_eq!(session.kind, KindCell::Icon(Kind::Mason));
         assert_eq!(
             session.open_label.as_deref(),

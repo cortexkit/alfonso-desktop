@@ -269,6 +269,120 @@ fn a_numbered_read_keeps_the_tool_cut_out_of_the_source() {
 }
 
 #[test]
+fn a_long_files_footer_goes_below_its_numbered_lines() {
+    for (path, footer, note, some) in [
+        (
+            "src/station.rs",
+            "(File is large; use startLine/endLine or offset/limit to read a section.)",
+            "This is a long file. The tool may have shown only part of it.",
+            false,
+        ),
+        (
+            "docs/station.md",
+            "(File is large; use startLine/endLine or offset/limit to read a section.)",
+            "This is a long file. The tool may have shown only part of it.",
+            false,
+        ),
+        (
+            "docs/station.md",
+            "(Showing lines 1-2 of 90. Use startLine/endLine or offset/limit to read other sections.)",
+            "The tool showed lines 1 to 2 of 90.",
+            true,
+        ),
+    ] {
+        let answer = format!("1: # Station\n2: \n\n{footer}");
+        let view = built(&call(
+            "read",
+            json!({"path":path}),
+            Some(&answer),
+            "completed",
+        ));
+        let [
+            Part::Lines {
+                lines,
+                some_of_file,
+                more,
+                ..
+            },
+        ] = view.parts.as_slice()
+        else {
+            panic!("{path}: {:?}", view.parts);
+        };
+        assert_eq!(lines, &["# Station", ""], "{path}");
+        assert_eq!(
+            (more.as_deref(), *some_of_file),
+            (Some(note), some),
+            "{path}"
+        );
+        assert!(!view.copy_text().unwrap().contains("startLine"), "{path}");
+    }
+}
+
+#[test]
+fn a_read_says_every_fact_of_its_range_once() {
+    let answer = "8: High water.\n9: Low water.\n";
+    for (range, table) in [
+        (json!({"startLine":8,"endLine":9}), None),
+        // The file ended before the last line that was asked for.
+        (
+            json!({"startLine":8,"endLine":40}),
+            Some(("Last line", "40")),
+        ),
+        (json!({"offset":8}), Some(("Start at", "8"))),
+    ] {
+        let mut input = range.clone();
+        input["path"] = json!("docs/tides.md");
+        let view = built(&call("read", input, Some(answer), "completed"));
+        let Some(part @ Part::Lines { .. }) = view.parts.last() else {
+            panic!("{range}: {:?}", view.parts);
+        };
+        assert_eq!(
+            super::super::ReadMarkdown::of(part).unwrap().about,
+            "Lines 8 to 9",
+            "{range}"
+        );
+        let rows = super::super::tests::readable::rows(&view)
+            .map(|row| (row.name.as_str(), row.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, Vec::from_iter(table), "{range}");
+    }
+}
+
+#[test]
+fn a_read_without_its_middle_keeps_the_number_of_every_line() {
+    for path in ["src/station.rs", "docs/station.md"] {
+        let answer = "1: first\n2: second\n\n… 86 lines not shown\n\n89: next\n90: last\n";
+        let view = built(&call(
+            "read",
+            json!({"path":path}),
+            Some(answer),
+            "completed",
+        ));
+        let [part] = view.parts.as_slice() else {
+            panic!("{path}: {:?}", view.parts);
+        };
+        assert!(
+            matches!(part, Part::LinesAt { label, rows, more: None, .. }
+                if label == "Lines 1 to 2 and 89 to 90"
+                    && rows.iter().map(|(number, _)| *number).eq([1, 2, 89, 90])),
+            "{path}: {part:?}"
+        );
+        assert!(
+            super::super::ReadMarkdown::of(part).is_none(),
+            "lines on both sides of a gap can't be formatted as one text"
+        );
+    }
+    // The call asked for fewer lines than the answer spans.
+    let view = built(&call(
+        "read",
+        json!({"path":"station.rs","limit":50}),
+        Some("1: first\n… 86 lines not shown\n88: last"),
+        "completed",
+    ));
+    assert!(output(&view).is_some());
+}
+
+#[test]
 fn read_keeps_a_known_cut_and_distinguishes_folder_picture_and_file() {
     let part = call(
         "read",
@@ -685,7 +799,7 @@ fn wait_ended_and_command_ended_are_distinct() {
             .running
     );
     assert_eq!(output(&view), Some("Weather read finished.\n"));
-    assert!(view.copy_text().unwrap().contains("15s"));
+    assert!(view.copy_text().unwrap().contains("Command ran for: 15 s"));
 }
 
 #[test]

@@ -8,7 +8,7 @@
 //! through the app's own reader. The computers have no link, so nothing is
 //! read, asked of the input gate or sent.
 
-use alfonso_core::panes::permissions::elsewhere::{self as rules, Reach};
+use alfonso_core::panes::permissions::elsewhere::Reach;
 use alfonso_core::wire::computers;
 use alfonso_core::wire::permissions::{self, Permissions};
 use alfonso_core::wire::projects::computers::Locations;
@@ -83,7 +83,7 @@ const ON_STUDIO: [Row<'static>; 2] = [
         "Cedar",
         "Notion",
         "read and change pages",
-        26 * MINUTE,
+        20 * HOUR,
     ),
     (
         BROWSER,
@@ -133,8 +133,13 @@ fn reply(rows: &[Row<'_>], shared: Option<Value>, agent: &dyn Fn(&str) -> String
             .iter()
             .filter(|row| row.0 == module)
             .map(|(module, id, holder, subject, scope, age)| {
+                let kind = match *subject {
+                    "TextEdit" => "app",
+                    "Open websites" => "site",
+                    _ => "action_rule",
+                };
                 json!({
-                    "id": id, "module": module, "scope": "action_rule",
+                    "id": id, "module": module, "scope": kind,
                     "subject_label": subject, "scope_label": scope,
                     "granted_at_ms": NOW - age,
                     "holder": {"kind": "agent", "agent_id": agent(holder)},
@@ -186,7 +191,6 @@ fn show(s: &mut App, here: &[Row<'_>], there: &[There<'_>]) {
     if !s.sample() {
         return;
     }
-    rules::offer_for_picture();
     s.pin_sample_time(NOW);
     let names = ["Cedar", "Marble", "Maple"];
     for (agent, name) in s.model.agents.iter_mut().zip(names) {

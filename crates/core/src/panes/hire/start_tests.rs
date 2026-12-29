@@ -66,6 +66,39 @@ fn hire_into(folders: Folders) -> Form {
 
 const PURPOSE: &str = "Triage new GitHub issues for this project.";
 
+#[test]
+fn unverifiable_folders_are_not_hire_choices() {
+    use crate::panes::projects::FOLDER_MISSING;
+    let registry_folders = |another| {
+        let mut roots = vec!["/work/reef"];
+        let mut records = vec![json!({"root":"/work/reef", "identity":"unverifiable",
+            "approval":{"state":"unapproved"}})];
+        if another {
+            roots.push("/work/other");
+            records.push(json!({"root":"/work/other", "approval":{"state":"approved"}}));
+        }
+        Folders::of(
+            &serde_json::from_value(json!({"name":"reef", "roots":roots,
+            "rootRecords":records}))
+            .unwrap(),
+        )
+    };
+    let mut form = hire_into(listed(&["/work/reef"]));
+    form.set_folders(registry_folders(true));
+    assert_eq!(
+        form.starts_in().unwrap().note(),
+        (FOLDER_MISSING.into(), true)
+    );
+    assert_eq!(sends(&form), Err(FOLDER_MISSING));
+    assert_eq!(
+        form.folder_choices()
+            .iter()
+            .map(|one| one.path)
+            .collect::<Vec<_>>(),
+        ["/work/other"]
+    );
+}
+
 /// The `start_folder` one press would send, or why it can't press.
 fn sends(form: &Form) -> Result<Option<String>, &'static str> {
     match form.request(PURPOSE, "hiree", || "hiree".into()) {

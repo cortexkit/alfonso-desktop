@@ -18,6 +18,17 @@ impl App {
         // gate, so its window isn't one a script drives.
         crate::panes::room_posts::waiting::keep(self);
         crate::shown::Shown::quiet(&mut self.drafts).flush_pending(false);
+        self.room_goes(id, op, params);
+    }
+
+    /// Sends kept room post or agreement `id`, or lets it wait behind an
+    /// earlier post of its room that hasn't gone yet.
+    fn room_goes(&mut self, id: String, op: Op, params: serde_json::Value) {
+        let room = params["roomId"].as_str().expect("room request has a room");
+        if self.data.room_writes.stand_behind(room, &id) {
+            *self.data.room_rows_version += 1;
+            return;
+        }
         self.room_dispatch(id, op, params);
     }
 
@@ -48,7 +59,7 @@ impl App {
     /// request, on the person's Try again, which passed the input gate.
     pub(crate) fn room_retry(&mut self, room: &str, id: &str) {
         if let Some((op, params)) = self.data.room_writes.retry(room, id) {
-            self.room_dispatch(id.to_string(), op, params);
+            self.room_goes(id.to_string(), op, params);
         }
     }
 

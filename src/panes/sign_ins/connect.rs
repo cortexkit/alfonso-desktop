@@ -17,10 +17,10 @@ mod after_install;
 mod draw;
 pub(super) mod rescope;
 pub(crate) mod samples;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod server_tests;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod server_tests; }
+#[cfg(test)]
+tests_in! { sign_ins: mod tests; }
 
 #[cfg(test)]
 use alfonso_core::connect::DescribeRead;

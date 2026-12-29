@@ -11,6 +11,10 @@ import sys
 
 workflow = Path(sys.argv[1]).read_text()
 steps = re.split(r'^      - ', workflow, flags=re.M)
+toolchain = next(i for i, step in enumerate(steps) if step.startswith('uses: dtolnay/rust-toolchain@'))
+intel, = [i for i, step in enumerate(steps) if 'run: rustup target add x86_64-apple-darwin' in step]
+if intel <= toolchain or "if: matrix.platform == 'darwin-x64'" not in steps[intel]:
+    sys.exit('Install the Intel standard library with the pinned Rust toolchain')
 verify, = [i for i, step in enumerate(steps) if 'python script/first-install/take-ck.py ' in step]
 msvc, = [i for i, step in enumerate(steps) if step.startswith('uses: ilammy/msvc-dev-cmd@')]
 if verify >= msvc or re.search(r'^\s*shell:', steps[verify], re.M):
@@ -19,6 +23,12 @@ if verify >= msvc or re.search(r'^\s*shell:', steps[verify], re.M):
 # can leave $PLATFORM empty, so pass the target name directly.
 if 'take-ck.py ${{ matrix.platform }} ' not in steps[verify]:
     sys.exit('Pass the platform from the matrix directly to the Setup verifier')
+# A rehearsal-only step would leave a release without a distinct Mac installer.
+link, = [step for step in steps if '--bin alfonso-setup ' in step]
+if not re.search(r"^\s*if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'$", link, re.M) or '--features mac-setup' not in link:
+    sys.exit('Link the Mac installer for release builds as well as rehearsals')
+if '--setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"' not in workflow:
+    sys.exit('Sign the Mac installer with its own executable')
 PY
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
@@ -31,6 +41,7 @@ umask 022
 # In a GitHub job this variable would make the packing scripts take the run
 # for a tag build.
 unset GITHUB_EVENT_NAME
+unset GITHUB_OUTPUT
 
 # Three of the five ELF fixtures require different glibc symbols. The embedded fake
 # requirement must not count: the floor comes from imports, not arbitrary text.
@@ -88,7 +99,7 @@ mkdir mock
 # make_ck TEXT [FORM]: the archives hold the program alone, or in another FORM,
 # its license texts or something that must be refused beside it.
 make_ck() {
-    python3 - "$1" "${2:-alone}" <<'PY'
+    python3 - "$1" "${2:-alone}" "${3:-}" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -110,7 +121,10 @@ beside = {
     'large texts': [(texts, bytes(8 * 1024**2 + 1))],
 }[sys.argv[2]]
 manifest = {}
-for target in ['darwin-arm64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']:
+targets = ['darwin-arm64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']
+if sys.argv[3] == 'intel':
+    targets.append('darwin-x64')
+for target in targets:
     name = 'ck.exe' if target.startswith('windows-') else 'ck'
     binary = f'{sys.argv[1]} for {target}\n'.encode()
     path = pathlib.Path('mock', target + '.zip')
@@ -154,6 +168,37 @@ cat "$MOCK/manifest.json"
 BASH
 chmod +x mock/curl mock/cargo
 take_ck() { PATH="$fixture/mock:$PATH" python3 "$scripts/../first-install/take-ck.py" "$@"; }
+
+# Skip the Intel installer only when the verified list names no Intel ck.
+intel_ck='setup ck/darwin-x64/ck'
+intel_record="${intel_ck%/*}/setup-availability-darwin-x64.txt"
+make_ck 'signed ck' 'with texts' intel
+GITHUB_OUTPUT="$fixture/intel-output" take_ck darwin-x64 "$intel_ck"
+grep -Fxq 'setup_available=true' intel-output
+[[ $(<"$intel_record") == true && -x "$intel_ck" ]]
+make_ck 'signed ck' 'with texts'
+: > intel-output
+GITHUB_OUTPUT="$fixture/intel-output" take_ck darwin-x64 "$intel_ck" > output
+grep -Fxq 'setup_available=false' intel-output
+[[ $(<"$intel_record") == false && ! -e "$intel_ck" && ! -e "${intel_ck%/*}/$ck_notices" ]]
+[[ $(wc -l < output) -eq 1 ]]
+touch mock/refused
+: > intel-output
+if GITHUB_OUTPUT="$fixture/intel-output" take_ck darwin-x64 "$intel_ck" 2> error; then
+    echo 'Intel ck verification failure was treated as absence' >&2
+    exit 1
+fi
+grep -Fq 'release index refused' error
+[[ ! -e "$intel_record" && ! -s intel-output ]]
+rm mock/refused
+printf '{}\n' > mock/manifest.json
+if take_ck darwin-x64 "$intel_ck" 2> error; then
+    echo 'An incomplete verifier result was treated as absence' >&2
+    exit 1
+fi
+grep -Fq 'incomplete verified ck manifest' error
+[[ ! -e "$intel_record" ]]
+echo 'Passed: verified Intel Setup decision, stale files removed, verifier failure is not absence'
 
 refuse_ck() {
     local reason=$1
@@ -354,6 +399,138 @@ fi
 grep -Fq 'Missing release executable: build output/alfonso-desktop-page-view' error
 [[ ! -e incomplete ]]
 echo 'Passed: both Linux archive tuples, layout, executable mode, digests, glibc floor, missing viewer, missing PDF reader, missing bus helper, missing launcher, missing license texts'
+
+# ditto supplies the ZIP container on a Mac. The architecture checks still
+# read actual Mach-O header fields in these synthetic bundles.
+cat > mock/ditto <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" == 5 && "$1 $2 $3" == '-c -k --keepParent' ]]
+archive="$PWD/$5"
+cd "${4%/*}"
+zip -qr "$archive" "${4##*/}"
+BASH
+chmod +x mock/ditto
+mac_package() { PATH="$fixture/mock:$PATH" bash "$scripts/package-unix-archives.sh" darwin "$@"; }
+mac='build mac'
+for arch in arm64 x64; do
+    python3 - "$mac" "$arch" <<'PY'
+import plistlib
+import struct
+import sys
+from pathlib import Path
+
+root, arch = Path(sys.argv[1]), sys.argv[2]
+program = 'MacOS/alfonso-desktop'
+reader = 'Helpers/alfonso-desktop-pdf'
+dock = 'PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile'
+cpu = {'x64': 0x01000007, 'arm64': 0x0100000c}
+for product, name, members in [('desktop', 'Alfonso', [program, reader, dock]),
+                               ('setup', 'Alfonso Setup', [program, 'Helpers/ck'])]:
+    contents = root / arch / (name + '.app') / 'Contents'
+    for member in members:
+        path = contents / member
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(struct.pack('<8I', 0xfeedfacf, cpu[arch], 0, 2, 0, 0, 0, 0))
+        path.chmod(0o755)
+    info = {'CFBundleExecutable': 'alfonso-desktop', 'CFBundleName': name,
+            'CFBundleIdentifier': 'io.cortexkit.alfonso.' + product,
+            'CFBundleShortVersionString': '1.2.3', 'CFBundleVersion': '1.2.3'}
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
+    (contents / 'Resources').mkdir()
+    (contents / 'Resources/THIRD-PARTY-NOTICES.md').write_text('fixture license texts\n')
+PY
+    ALFONSO_RELEASE_VERSION=1.2.3 mac_package "$arch" "$mac/$arch" dist
+    (cd dist && shasum -c "alfonso-desktop-darwin-$arch.zip.sha256")
+done
+
+for arch in x64 arm64; do
+    other=arm64
+    [[ "$arch" != arm64 ]] || other=x64
+    for member in MacOS/alfonso-desktop Helpers/alfonso-desktop-pdf \
+        PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile; do
+        program="$mac/$arch/Alfonso.app/Contents/$member"
+        mv "$program" aside
+        cp "$mac/$other/Alfonso.app/Contents/$member" "$program"
+        if mac_package "$arch" "$mac/$arch" incomplete 2> error; then
+            echo "Packaged a $other $member in a $arch bundle" >&2
+            exit 1
+        fi
+        grep -Fq "$member is $other, not $arch" error
+        mv aside "$program"
+    done
+done
+if ALFONSO_RELEASE_VERSION=1.2.4 mac_package x64 "$mac/x64" incomplete 2> error; then
+    echo 'Packaged a Mac bundle for a different version' >&2
+    exit 1
+fi
+grep -Fq 'missing or different version' error
+intel_setup="$mac/x64/Alfonso Setup.app/Contents"
+mkdir -p "${intel_ck%/*}"
+cp "$intel_setup/Helpers/ck" "$intel_ck"
+echo 'ck license text' > "$intel_setup/Resources/$ck_notices"
+cp "$intel_setup/Resources/$ck_notices" "${intel_ck%/*}/$ck_notices"
+printf '1.2.3\n' > "${intel_ck%/*}/ck-version.txt"
+mac_package x64 "$mac/x64" dist "$intel_ck"
+(cd dist && shasum -c alfonso-setup-darwin-x64.zip.sha256)
+python3 "$scripts/../first-install/check-setup.py" darwin-x64 "${intel_ck%/*}" dist
+[[ ! -e incomplete ]]
+echo 'Passed: both Mac archive names and checksums, Intel Setup, incorrect version and mixed Mach-O architectures refused'
+
+# Different load commands stand in for system, bundled and developer-installed
+# libraries. Give the Dock plug-in an install name that is not a dependency.
+cat > mock/otool <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+binary=${2##*/}
+case "$1" in
+    -L)
+        printf '%s:\n' "$2"
+        if [[ "$binary" == AlfonsoDockTile ]]; then
+            printf '\t@rpath/libalfonso_dock_tile.dylib (compatibility version 0.0.0, current version 0.0.0)\n'
+        fi
+        printf '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1345.100.2)\n'
+        printf '\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 2575.60.20)\n'
+        if [[ "${MOCK_LINK_FILE:-}" == "$binary" ]]; then
+            printf '\t%s (compatibility version 0.0.0, current version 0.0.0)\n' "$MOCK_LINK"
+        fi
+        ;;
+    -l)
+        if [[ "$binary" == AlfonsoDockTile ]]; then
+            printf 'Load command 1\n          cmd LC_ID_DYLIB\n      cmdsize 56\n         name @rpath/libalfonso_dock_tile.dylib (offset 24)\n'
+        fi
+        if [[ "${MOCK_LINK_FILE:-}" == "$binary" && -n "${MOCK_RPATH:-}" ]]; then
+            printf 'Load command 2\n          cmd LC_RPATH\n      cmdsize 56\n         path %s (offset 12)\n' "$MOCK_RPATH"
+        fi
+        ;;
+    *) exit 97 ;;
+esac
+BASH
+chmod +x mock/otool
+intel_app="$mac/x64/Alfonso.app"
+mkdir "$intel_app/Contents/Frameworks"
+cp "$intel_app/Contents/MacOS/alfonso-desktop" "$intel_app/Contents/Frameworks/fixture.dylib"
+mac_libraries() {
+    PATH="$fixture/mock:$PATH" python3 "$scripts/check-macos-binary.py" --libraries \
+        alfonso-desktop-darwin-x64.zip "$intel_app" 1.2.3
+}
+mac_libraries
+MOCK_LINK_FILE=alfonso-desktop MOCK_LINK='@executable_path/../Frameworks/fixture.dylib' mac_libraries
+MOCK_LINK_FILE=alfonso-desktop MOCK_LINK='@rpath/fixture.dylib' MOCK_RPATH='@loader_path/../Frameworks' mac_libraries
+refuse_library() {
+    if MOCK_LINK_FILE=$1 MOCK_LINK=$2 MOCK_RPATH=${3:-} mac_libraries 2> error; then
+        echo "Accepted a non-system library for $1: $2" >&2
+        exit 1
+    fi
+    grep -Fq "$1: library is neither from macOS nor inside the bundle: $2" error
+}
+refuse_library alfonso-desktop /usr/local/opt/zstd/lib/libzstd.dylib
+refuse_library alfonso-desktop-pdf /opt/homebrew/opt/zstd/lib/libzstd.dylib
+refuse_library AlfonsoDockTile /usr/local/lib/libzstd.dylib
+refuse_library fixture.dylib /usr/lib/../../usr/local/lib/libzstd.dylib
+refuse_library alfonso-desktop '@rpath/fixture.dylib' /usr/local/lib
+refuse_library alfonso-desktop '@executable_path/../Frameworks/missing.dylib'
+echo 'Passed: system and bundled libraries accepted, Homebrew and unresolved library dependencies refused'
 
 if ! command -v pwsh >/dev/null; then
     echo 'Skipped: Windows packaging tests require PowerShell'

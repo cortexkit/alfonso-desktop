@@ -198,7 +198,7 @@ impl<S: SecretStore> SystemCalls for LinuxStore<S> {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
         check: Check<'_>,
     ) -> Result<Signatures, KeyError> {
@@ -225,7 +225,8 @@ impl<S: SecretStore> SystemCalls for LinuxStore<S> {
                 let signature = self.0.sign_p256(&key, text)?;
                 Ok::<_, KeyError>(signature.to_der().as_bytes().to_vec())
             };
-            Ok((sign(bytes)?, also.and_then(|text| sign(text).ok())))
+            let own = sign(bytes)?;
+            Ok((own, also.iter().map(|text| sign(text).ok()).collect()))
         })
     }
 }

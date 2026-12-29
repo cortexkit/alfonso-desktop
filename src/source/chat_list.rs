@@ -57,7 +57,7 @@ mod sample;
 pub(crate) use alfonso_chat::list::sample::Sample;
 #[cfg(not(any(test, feature = "tooling")))]
 pub(crate) use no_sample::Sample;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::served;
 #[cfg(test)]
 mod tests;
@@ -76,6 +76,24 @@ const ROOM: Room = Room {
 /// that nothing new comes in. A watch that has to be opened again is there
 /// sooner than this.
 const STILL_AFTER: Millis = 10_000;
+
+/// The same for a chat of which nothing was read yet and which Chat Views says
+/// it doesn't know. A new Fonso's chat is like that until its program has made
+/// it, which takes a slow computer most of a minute.
+const UNKNOWN_AFTER: Millis = 60_000;
+
+fn still_after(follow: Option<&Follow>) -> Millis {
+    match follow.is_some_and(isnt_known) {
+        true => UNKNOWN_AFTER,
+        false => STILL_AFTER,
+    }
+}
+
+/// Whether nothing was read of the chat and Chat Views says that there is none.
+fn isnt_known(follow: &Follow) -> bool {
+    let why = follow.refused().or(follow.trouble());
+    follow.held().chat().is_none() && why.is_some_and(words::is_gone)
+}
 
 /// How many reads are out at once on one connection.
 const READS: usize = 4;
@@ -127,6 +145,9 @@ pub(crate) struct Lists {
     /// The watches that samples speak on in place of a connection.
     #[cfg(any(test, feature = "tooling"))]
     samples: HashMap<Key, AskId>,
+    /// The samples that stand for a kept copy whose watch hasn't answered yet.
+    #[cfg(test)]
+    pub(crate) kept_only: std::collections::HashSet<Key>,
     /// When what a sample says is heard, for one whose picture shows a wait.
     #[cfg(any(test, feature = "tooling"))]
     sample_at: Option<i64>,
@@ -299,6 +320,8 @@ impl Default for Lists {
             swept: false,
             #[cfg(any(test, feature = "tooling"))]
             samples: HashMap::new(),
+            #[cfg(test)]
+            kept_only: std::collections::HashSet::new(),
             #[cfg(any(test, feature = "tooling"))]
             sample_at: None,
         }
@@ -352,7 +375,8 @@ impl Lists {
             let waits = waits || on_screen && entry.and_then(words::trouble).is_some();
             record.unwatched = waits.then(|| record.unwatched.unwrap_or(now));
             let since = record.unwatched.map(|at| now.saturating_sub(at));
-            record.still = since.is_some_and(|since| since >= STILL_AFTER);
+            let after = still_after(self.chats.of(chat));
+            record.still = since.is_some_and(|since| since >= after);
         }
     }
 
@@ -521,6 +545,44 @@ impl Data {
         ShownBy::peek(&self.chat_lists).chats.of(chat)
     }
 
+    /// A cached page or an earlier connection can still show the chat but
+    /// cannot authorize a replacement or identify an older sender.
+    pub(crate) fn retry_chat(&self, chat: &Key) -> Option<&Follow> {
+        let lists = ShownBy::of(&self.chat_lists, chat);
+        let follow = lists.chats.of(chat)?;
+        if follow.refused().is_some() || follow.trouble().is_some() {
+            return None;
+        }
+        #[cfg(any(test, feature = "tooling"))]
+        if lists.samples.contains_key(chat) {
+            return Some(follow);
+        }
+        lists
+            .tasks
+            .iter()
+            .any(|((of, _), task)| task.opened && of == chat)
+            .then_some(follow)
+    }
+
+    /// Whether what is held of `chat` is what its watch says now. Before the
+    /// watch answered it is the copy from when the chat was last read, and what
+    /// it lacks is history, not news. Marks nothing.
+    pub(crate) fn chat_is_current(&self, chat: &Key) -> bool {
+        let lists = ShownBy::peek(&self.chat_lists);
+        #[cfg(test)]
+        if lists.kept_only.contains(chat) {
+            return false;
+        }
+        #[cfg(any(test, feature = "tooling"))]
+        if lists.samples.contains_key(chat) {
+            return true;
+        }
+        lists
+            .tasks
+            .iter()
+            .any(|((of, _), task)| task.opened && of == chat)
+    }
+
     /// The chats that are held, by the names their lists have. Marks nothing.
     pub(crate) fn held_chat_lists(&self) -> impl Iterator<Item = &Key> {
         ShownBy::peek(&self.chat_lists).by.keys()
@@ -590,6 +652,15 @@ impl Data {
             if !run.old && run.stretch.from.is_none() && run.stretch.before.is_none())
     }
 
+    /// Whether a message of `chat` is known.
+    pub(crate) fn chat_has_messages(&self, chat: &Key) -> bool {
+        self.chat_list(chat).is_some_and(|it| {
+            let runs = it.held().runs(View::Full);
+            runs.iter()
+                .any(|run| run.entries.iter().any(|entry| entry.message.is_some()))
+        })
+    }
+
     /// What the list has under this name: `Some(None)` when it was taken back,
     /// and none when the list doesn't know the name. Marks nothing.
     pub(crate) fn entry_kind(&self, chat: &Key, entry: &str) -> Option<Option<Kind>> {
@@ -619,7 +690,11 @@ impl Data {
         self.chat_stands_still(chat).then(|| {
             let follow = self.held_chat_list(chat);
             let entry = follow.and_then(|follow| follow.held().chat());
-            words::over_rows(entry, follow.and_then(Follow::trouble))
+            words::over_rows(
+                entry,
+                follow.and_then(Follow::trouble),
+                sentences::Language::English,
+            )
         })
     }
 
@@ -674,6 +749,15 @@ impl Data {
         Some(self.chat_failure_words(chat, failure))
     }
 
+    /// [`Self::chat_list_words`] of the chat a Fonso has now. Chat Views doesn't
+    /// know a new Fonso's chat before its program has made it, so nothing calls
+    /// the chat gone while that may still be going on.
+    pub(crate) fn fonso_chat_words(&self, chat: &Key) -> Option<String> {
+        let follow = ShownBy::of(&self.chat_lists, chat).chats.of(chat)?;
+        let may_come = isnt_known(follow) && !self.chat_stands_still(chat);
+        (!may_come).then(|| self.chat_list_words(chat)).flatten()
+    }
+
     /// Whether the way to `chat` was lost and nothing has answered since. The follower
     /// itself says nothing of it: a chat with rows shows them meanwhile.
     pub(super) fn chat_way_lost(&self, chat: &Key) -> bool {
@@ -707,6 +791,7 @@ impl Data {
                 fonso: fonso.unwrap_or("This chat"),
                 computer,
             },
+            sentences::Language::English,
         )
     }
 }
@@ -872,6 +957,55 @@ impl Live {
         self.go_to_finds(data, chat);
         self.tick_chat_lists(data);
         id
+    }
+
+    /// Only a withdrawal goes out, over the same connection which still holds
+    /// the named chat. The reply’s `stays` map says why each message could
+    /// not be withdrawn, including one that was already delivered.
+    pub(crate) fn withdraw_waiting(
+        &self,
+        data: &mut Data,
+        agent: &str,
+        chat: &Key,
+        id: &str,
+        then: impl FnOnce(alfonso_core::wire::outbox::withdrawal::Outcome) + Send + 'static,
+    ) -> bool {
+        use alfonso_core::wire::outbox::withdrawal::Outcome;
+        let write = if listed_computer(chat).is_some() {
+            let chats = &data.quick_sessions.chats;
+            let Some(route) = chats.listed(chat).and_then(|key| chats.held_route(key)) else {
+                return false;
+            };
+            if !route.current(data) {
+                return false;
+            }
+            Write::new(route.conn, Default::default())
+        } else {
+            if data.chat_of(agent).as_ref() != Some(chat) || data.chat_agent(chat) != Some(agent) {
+                return false;
+            }
+            let Some(write) = self.write_to(data, agent) else {
+                return false;
+            };
+            write
+        };
+        let params =
+            serde_json::json!({"harness": chat.0, "session": listed_session(chat), "ids": [id]});
+        let out = self.out.clone();
+        self.runtime.spawn(async move {
+            let result = write
+                .call(Op::OccipitalChatTakeBack, &params, call_options())
+                .await;
+            let outcome = match result {
+                Ok(bytes) => String::from_utf8(bytes).map_or(Outcome::Unknown, Outcome::Answered),
+                Err(error) => {
+                    log_line!("chat list: taking a message back: {error}");
+                    Outcome::Unknown
+                }
+            };
+            out.change(move |_| then(outcome));
+        });
+        true
     }
 
     /// Takes back the messages `ids` in `chat`, which were refused or may never
@@ -1347,9 +1481,9 @@ impl Live {
     /// Has the window woken when the follower next has something to do.
     fn set_chat_alarm(&self, data: &mut Data) {
         let lists = ShownBy::quiet(&mut data.chat_lists);
-        let next = lists.by.values().flat_map(|chat| {
+        let next = lists.by.iter().flat_map(|(key, chat)| {
             let still = chat.unwatched.filter(|_| !chat.still);
-            let still = still.map(|since| since + STILL_AFTER);
+            let still = still.map(|since| since + still_after(lists.chats.of(key)));
             chat.wake_at.into_iter().chain(still)
         });
         let next = next.min();

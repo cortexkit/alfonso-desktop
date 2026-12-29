@@ -253,8 +253,8 @@ fn a_private_persona_is_chosen_only_in_full_and_an_unfit_one_not_at_all() {
     assert_eq!(wrote(&desk.a), [stores([PRIVATE, WEB, CODE])]);
 }
 
-/// Escape, Cancel and the cross each close the sheet and store nothing, and
-/// the draft goes with it. The form under it stays.
+/// Escape, Cancel and the cross each close the sheet, once the person lets
+/// the changed draft go, and store nothing. The form under it stays.
 #[test]
 fn every_way_of_leaving_the_sheet_stores_nothing() {
     let mut desk = unplaced().on_studio();
@@ -272,6 +272,11 @@ fn every_way_of_leaving_the_sheet_stores_nothing() {
         } else {
             desk.clicks(way);
         }
+        assert!(
+            sheet(&desk.rig).is_some(),
+            "{way}: a changed draft went unasked"
+        );
+        crate::dialog::discard::let_go(&mut desk.rig.rt);
         assert!(sheet(&desk.rig).is_none(), "{way}");
         assert_eq!(shown(&desk.rig), Some(desk.id), "{way}: left the form");
         assert_eq!(keyboard(&desk.rig.rt).as_deref(), Some(CHANGE), "{way}");
@@ -463,9 +468,8 @@ fn the_keyboard_alone_changes_the_personas() {
     assert_eq!(keyboard(&desk.rig.rt).as_deref(), Some(CHANGE));
 }
 
-/// Without a computer ready for quick sessions, as no real link is in an
-/// ordinary build, nothing opens the sheet, and one already open saves
-/// nothing.
+/// Without a computer ready for quick sessions, nothing opens the sheet, and
+/// one already open saves nothing.
 #[test]
 fn a_computer_not_ready_has_no_personas_to_change() {
     let mut desk = unplaced();
@@ -488,6 +492,7 @@ fn a_computer_not_ready_has_no_personas_to_change() {
     desk.until_says("Studio can\u{2019}t be reached.");
     assert!(!takes(&desk.rig.rt, SAVE));
     press(&mut desk.rig.rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut desk.rig.rt);
     // The button that opened it takes no press now, so the form's own box
     // has the keyboard.
     assert_eq!(keyboard(&desk.rig.rt), Some(words_key(id)));

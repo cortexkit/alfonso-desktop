@@ -2,7 +2,10 @@ use serde_json::{Value, json};
 
 use super::plans::{PriceRead, plan_name, plan_picker};
 use super::rows::{RowAction, copy_facts, row_buttons, row_status};
-use super::{LOGOS, Tile, add_tile, groups, logo, provider_name, row_tile, sign_in_page, words};
+use super::{
+    GITHUB, GOOGLE_WORKSPACE, LOGOS, Tile, add_tile, groups, logo, provider_name, provider_tile,
+    row_tile, sign_in_page, words,
+};
 use crate::vault_view::Names;
 use crate::wire::catalog::decode_provider_name;
 use crate::wire::connectors::{
@@ -37,6 +40,7 @@ fn row(kind: Kind, state: State) -> Connector {
         gateway: None,
         sync: None,
         sync_conflict: None,
+        moving: None,
         this_computer_only: false,
         cost: crate::wire::connectors::cost::Metadata::Unknown,
     }
@@ -442,8 +446,7 @@ fn a_suspension_gives_damaged_unknown_refused_and_copied_rows_no_new_control() {
 
 #[test]
 fn a_suspended_copy_names_the_computer_that_keeps_it_and_offers_nothing_here() {
-    const OLD_NOTE: &str =
-        "This computer uses a copy. To sign in again, sign out or remove it, open this page on";
+    const OLD_NOTE: &str = "Manage this sign-in on";
     for state in ["ok", "needs_sign_in", "signed_out"] {
         let mut copy = recorded_suspension(state);
         copy.setup.push(SetupStep {
@@ -467,7 +470,7 @@ fn a_suspended_copy_names_the_computer_that_keeps_it_and_offers_nothing_here() {
                 ),
                 "{state} on {home}"
             );
-            assert_eq!(facts.home_step, "Checked with that computer");
+            assert_eq!(facts.home_step, None);
             let status = row_status(&copy, None);
             assert_eq!(
                 (status.line.as_deref(), status.opened_note.as_deref()),
@@ -480,8 +483,8 @@ fn a_suspended_copy_names_the_computer_that_keeps_it_and_offers_nothing_here() {
             }
         }
         assert_eq!(
-            copy_facts(&copy, &ComputerNames).unwrap().kept_on,
-            "Another of your computers"
+            copy_facts(&copy, &ComputerNames).unwrap().line,
+            "Kept on another computer"
         );
 
         // A copy with no suspension keeps its own note and its state's, and
@@ -656,13 +659,9 @@ fn copy_uses_a_computer_name_and_the_home_step_without_exposing_an_id() {
         remedy: None,
     });
     let named = copy_facts(&row, &ComputerNames).unwrap();
-    assert_eq!(named.line, "A copy kept on Studio Mac");
-    assert_eq!(named.kept_on, "Studio Mac");
-    assert_eq!(named.home_step, "Checked with that computer");
-    assert_eq!(
-        named.opened_note,
-        "This computer uses a copy. To sign in again, sign out or remove it, open this page on Studio Mac."
-    );
+    assert_eq!(named.line, "Kept on Studio Mac");
+    assert_eq!(named.home_step, None);
+    assert_eq!(named.opened_note, "Manage this sign-in on Studio Mac.");
     assert_eq!(
         row_status(&row, None).line.as_deref(),
         Some("Needs a new sign-in")
@@ -671,22 +670,21 @@ fn copy_uses_a_computer_name_and_the_home_step_without_exposing_an_id() {
     row.home_computer = Some("fed-computer:private".into());
     row.setup[1].state = SetupState::Needed;
     let unnamed = copy_facts(&row, &ComputerNames).unwrap();
-    assert_eq!(unnamed.line, "A copy kept on another of your computers");
-    assert_eq!(unnamed.kept_on, "Another of your computers");
-    assert_eq!(unnamed.home_step, "That computer reports a problem with it");
+    assert_eq!(unnamed.line, "Kept on another computer");
+    assert_eq!(unnamed.home_step, Some("The last check didn\u{2019}t work"));
     assert_eq!(
         unnamed.opened_note,
-        "This computer uses a copy. To sign in again, sign out or remove it, open this page on the computer that keeps it."
+        "Manage this sign-in on the computer that keeps it."
     );
     row.setup[1].state = SetupState::Unknown;
     assert_eq!(
         copy_facts(&row, &ComputerNames).unwrap().home_step,
-        "Not checked with that computer yet"
+        Some("Not checked with that computer yet")
     );
     row.setup.pop();
     assert_eq!(
         copy_facts(&row, &ComputerNames).unwrap().home_step,
-        "Not checked with that computer yet"
+        Some("Not checked with that computer yet")
     );
 }
 
@@ -741,6 +739,30 @@ fn a_provider_shows_its_logo_wherever_the_app_has_one() {
         assert_eq!(add_tile(&entry(id)), Tile::Initial(Some('A')));
     }
     assert!(LOGOS.is_sorted(), "found by a binary search");
+    // Whoever moves or shortens the list takes logos from the tiles.
+    assert_eq!(LOGOS.len(), 215);
+    for id in LOGOS {
+        assert_eq!(provider_tile(Some(id), "A name"), Tile::Logo(id));
+    }
+}
+
+/// The vault gives a provider beside a model provider's row alone. For any
+/// other service the row's id says what it is for.
+#[test]
+fn a_key_shows_the_logo_of_the_service_its_id_names() {
+    let mut row = row(Kind::Account, State::Ok);
+    let letter = Tile::Initial(Some('C'));
+    for (id, tile) in [
+        ("apikey:github", Tile::Logo(GITHUB)),
+        ("apikey:github:bakery-orders", Tile::Logo(GITHUB)),
+        ("oauth:google-workspace:ada", Tile::Logo(GOOGLE_WORKSPACE)),
+        // A server at an address, and an id of a form this app doesn't know.
+        ("oauth:mcp:github", letter),
+        ("opaque:github", letter),
+    ] {
+        row.id = id.into();
+        assert_eq!(row_tile(&row, &row.name), tile, "{id}");
+    }
 }
 
 #[test]

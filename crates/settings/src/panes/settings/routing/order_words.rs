@@ -82,7 +82,7 @@ fn holds(stored: &Stored) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strategy {
     /// `sticky`: conversations keep their account, and new ones go to the
-    /// account with the most quota left.
+    /// account whose unused quota would expire first.
     Sticky,
     /// `hybrid`: conversations keep their account, and new ones go to the
     /// account with the fewest runs in progress.
@@ -186,7 +186,8 @@ impl Selection {
     /// whichever the direction, as it pays direction no heed. An unknown
     /// strategy, or an unknown direction under a strategy that heeds it,
     /// claims nothing about how accounts are ranked.
-    pub fn about(self) -> &'static str {
+    /// Before the first Routing reply, only the order for new chats is known.
+    pub fn about(self, ordered_keeps_account: Option<bool>) -> &'static str {
         use Direction::{FallbackFirst, MainFirst};
         use Strategy::{Hybrid, Ordered, RoundRobin, Sticky};
         match (self.strategy, self.direction) {
@@ -195,8 +196,16 @@ impl Selection {
             (Some(Hybrid), Some(FallbackFirst)) => HYBRID_BOTTOM_UP,
             (Some(RoundRobin), Some(MainFirst)) => ROUND_ROBIN,
             (Some(RoundRobin), Some(FallbackFirst)) => ROUND_ROBIN_BOTTOM_UP,
-            (Some(Ordered), Some(MainFirst)) => ORDERED,
-            (Some(Ordered), Some(FallbackFirst)) => ORDERED_BOTTOM_UP,
+            (Some(Ordered), Some(MainFirst)) => match ordered_keeps_account {
+                Some(true) => KEEP_ORDERED,
+                Some(false) => ORDERED,
+                None => "New chats use the first available account in this list.",
+            },
+            (Some(Ordered), Some(FallbackFirst)) => match ordered_keeps_account {
+                Some(true) => KEEP_ORDERED_BOTTOM_UP,
+                Some(false) => ORDERED_BOTTOM_UP,
+                None => "New chats use the last available account in this list.",
+            },
             _ => UNKNOWN,
         }
     }
@@ -216,12 +225,13 @@ pub fn order_about(
     role: Role,
     schema: &Schema,
     path: &str,
+    ordered_keeps_account: Option<bool>,
     value_of: &dyn Fn(&str) -> Option<Value>,
 ) -> Option<&'static str> {
     if order_rule(role, path) != OrderRule::Picker {
         return None;
     }
-    Selection::at(schema, path, value_of).map(Selection::about)
+    Selection::at(schema, path, value_of).map(|selection| selection.about(ordered_keeps_account))
 }
 
 /// The note under the direction setting at `path` (`/accounts/ordered`,
@@ -248,14 +258,16 @@ fn account_setting(path: &str) -> Option<(&str, &str)> {
     (level == ACCOUNTS || super::provider_segment(level).is_some()).then_some((level, name))
 }
 
-pub const STICKY: &str = "For new conversations, Alfonso prefers accounts with more quota left. This list breaks ties. Changing the order won't move existing conversations.";
-pub const HYBRID: &str = "For new conversations, Alfonso prefers accounts with fewer runs in progress. This list breaks ties.";
-pub const HYBRID_BOTTOM_UP: &str = "For new conversations, Alfonso prefers accounts with fewer runs in progress. This list breaks ties. Alfonso reads this list from the bottom up.";
+pub const STICKY: &str = "For new conversations, routing prefers accounts whose unused quota would expire first. This list breaks ties. Changing the order won’t move existing conversations.";
+pub const HYBRID: &str = "For new conversations, routing prefers accounts with fewer runs in progress. This list breaks ties.";
+pub const HYBRID_BOTTOM_UP: &str = "For new conversations, routing prefers accounts with fewer runs in progress. This list breaks ties. Routing reads this list from the bottom up.";
 pub const ROUND_ROBIN: &str =
-    "For each run, Alfonso prefers accounts with fewer runs in progress. This list breaks ties.";
-pub const ROUND_ROBIN_BOTTOM_UP: &str = "For each run, Alfonso prefers accounts with fewer runs in progress. This list breaks ties. Alfonso reads this list from the bottom up.";
-pub const ORDERED: &str = "Alfonso tries available accounts in the order shown when it needs a new account. Changing the order won't move existing conversations.";
-pub const ORDERED_BOTTOM_UP: &str = "Alfonso tries available accounts from the bottom of this list up when it needs a new account. Changing the order won't move existing conversations.";
+    "For each run, routing prefers accounts with fewer runs in progress. This list breaks ties.";
+pub const ROUND_ROBIN_BOTTOM_UP: &str = "For each run, routing prefers accounts with fewer runs in progress. This list breaks ties. Routing reads this list from the bottom up.";
+pub const KEEP_ORDERED: &str = "New chats use the first available account in this list. Existing chats keep their account while it’s available, even if you change the order.";
+pub const KEEP_ORDERED_BOTTOM_UP: &str = "New chats use the last available account in this list. Existing chats keep their account while it’s available, even if you change the order.";
+pub const ORDERED: &str = "For each new turn, routing uses the first account in this list that is available. A changed order also counts in existing chats, from their next turn on.";
+pub const ORDERED_BOTTOM_UP: &str = "For each new turn, routing uses the last account in this list that is available. A changed order also counts in existing chats, from their next turn on.";
 /// What the order does while the strategy, or the direction a strategy
 /// heeds, isn't known: no claim about direction or ranking.
 pub const UNKNOWN: &str = "Account selection determines how this list is used.";

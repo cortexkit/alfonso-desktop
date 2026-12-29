@@ -250,6 +250,10 @@ const fn button(label: &'static str, act: Act) -> Button {
     Button { label, act }
 }
 
+/// The first line of a page with [`Page::cannot_ask`], as every place says it.
+pub const CANNOT_ASK: &str =
+    "This computer can’t ask you to verify it’s you, so nothing was changed.";
+
 /// A page of the dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
@@ -270,6 +274,9 @@ pub struct Page {
     pub return_presses: bool,
     /// What the page says changes by itself, so a screen reader says it.
     pub live: bool,
+    /// The first line says that this computer can't ask whether it's the
+    /// person, so the way to set that up stands under it.
+    pub cannot_ask: bool,
 }
 
 impl Page {
@@ -283,6 +290,7 @@ impl Page {
             buttons,
             return_presses: false,
             live: false,
+            cannot_ask: false,
         }
     }
 
@@ -311,6 +319,9 @@ pub fn install_page(harness: &str, programs: &Programs, opening: Opening) -> Opt
     let known = known(harness)?;
     let name = known.name;
     let row = programs.row(harness);
+    if row.is_some_and(|row| row.switched_off) {
+        return Some(off_page(name));
+    }
     if programs.sending(harness) == Some(Write::Install) {
         return Some(installs(name, None));
     }
@@ -436,18 +447,72 @@ fn asks(known: &Known, row: Option<&Program>, signed_in: bool) -> Page {
     }
 }
 
+/// A successful install can't override the person's choice to disable a program.
+fn off_page(name: &str) -> Page {
+    Page::new(
+        format!("{name} is switched off"),
+        Vec::new(),
+        vec![
+            button(CLOSE, Act::Close),
+            button(OPEN_SETTINGS, Act::Settings),
+        ],
+    )
+}
+
+/// For the person's own Pi, the service explains what prevented setup
+/// instead of giving a download failure code.
+fn pi_problem(row: &Program) -> Option<&str> {
+    (row.harness == PI
+        && row.source == Some(Source::Person)
+        && row.state == State::Failed
+        && row.reason_code.is_none())
+    .then_some(row.reason.as_deref())
+    .flatten()
+    .map(str::trim)
+    .filter(|words| !words.is_empty())
+}
+
 /// An installation that failed, by the reason the row gives.
 fn failed(name: &str, row: &Program) -> Page {
+    if let Some(why) = pi_problem(row) {
+        let mut buttons = vec![button(CLOSE, Act::Close)];
+        if row.can_install() {
+            buttons.push(button(TRY_AGAIN, Act::Install));
+        }
+        return Page {
+            live: true,
+            ..Page::new(couldnt_row(name, row), vec![why.to_owned()], buttons)
+        };
+    }
     let code = row.reason_code.unwrap_or(ReasonCode::Internal);
     let sentence = match code {
-        ReasonCode::DownloadFailed => {
-            "The download didn’t finish. Check the internet connection, then try again."
-        }
+        ReasonCode::DownloadFailed => match row.connection.as_deref() {
+            Some("proxy_unreachable") => "The proxy didn’t answer. Check its address.",
+            Some("proxy_refused") => {
+                "The proxy refused the connection to the publisher. Check with your network administrator."
+            }
+            Some("proxy_wants_sign_in") => {
+                "The proxy requires a sign-in. Check with your network administrator."
+            }
+            Some("tls_untrusted") => {
+                "This computer doesn’t trust the certificate for the download. Check with your network administrator."
+            }
+            Some("tls_expired") => {
+                "The certificate isn’t valid at this time. Check this computer’s clock."
+            }
+            Some("tls_wrong_host") => {
+                "The certificate belongs to a different address. Check whether the network needs a sign-in."
+            }
+            _ => "The download didn’t finish. Check the internet connection, then try again.",
+        },
         ReasonCode::ChecksumMismatch => {
             "What arrived isn’t the version CortexKit tested, so it wasn’t installed. Try again."
         }
         ReasonCode::DiskFull => "This computer’s disk is full. Make some room, then try again.",
         ReasonCode::DoesntStart => "It was downloaded, but it doesn’t start on this computer.",
+        ReasonCode::TookTooLong => {
+            "The program didn’t answer in time. Close other programs and try again."
+        }
         ReasonCode::UnsafePath => RECORD_DAMAGED,
         ReasonCode::Internal => WENT_WRONG,
     };
@@ -459,6 +524,9 @@ fn failed(name: &str, row: &Program) -> Page {
         quiet: row
             .reason
             .as_deref()
+            // A connection diagnostic can include the proxy address.
+            .filter(|_| code != ReasonCode::DownloadFailed || row.connection.is_none())
+            .filter(|_| code != ReasonCode::TookTooLong)
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned),
@@ -481,12 +549,14 @@ pub struct Failure {
     pub says: String,
     /// Whether trying again can help.
     pub again: bool,
+    pub cannot_ask: bool,
 }
 
 /// How installing `harness` came to nothing, with the dialog's sentences.
 pub fn failure(harness: &str, programs: &Programs) -> Failure {
     let name = name(harness).unwrap_or(harness);
     let page = match (programs.trouble(harness), programs.row(harness)) {
+        (_, Some(row)) if row.switched_off => off_page(name),
         (Some((Write::Install, trouble)), _) => stopped(name, trouble),
         (_, Some(row)) if row.settings_copy_fails() => cant_start(
             name,
@@ -499,11 +569,13 @@ pub fn failure(harness: &str, programs: &Programs) -> Failure {
             return Failure {
                 says: WENT_WRONG.into(),
                 again: true,
+                cannot_ask: false,
             };
         }
     };
     Failure {
         again: page.buttons.iter().any(|button| button.act == Act::Install),
+        cannot_ask: page.cannot_ask,
         // A refusal this app has no sentence for says only the title and the
         // service's own words.
         says: if page.lines.is_empty() {
@@ -550,6 +622,12 @@ fn cant_start(name: &str, why: Why, message: &str) -> Page {
             format!("{name} is in use right now. Try again in a moment."),
             again,
         ),
+        Why::AlreadyAsking => (
+            format!("A request to install {name} is already open. Answer it first."),
+            None,
+        ),
+        Why::TooManyQuestions => ("Answer one of the open requests first.".into(), again),
+        Why::Unanswered => ("The request closed before you answered.".into(), again),
         Why::UpdateRequired => (
             "This needs a newer CortexKit.".into(),
             Some(button(OPEN_UPDATES, Act::Updates)),
@@ -570,6 +648,7 @@ fn cant_start(name: &str, why: Why, message: &str) -> Page {
             "Verifying it’s you didn’t complete, so nothing was installed.".into(),
             again,
         ),
+        Why::CannotAsk => (CANNOT_ASK.into(), again),
         // The title says all there is to say; the service's own words stand
         // under it.
         Why::Other => (String::new(), again),
@@ -580,6 +659,7 @@ fn cant_start(name: &str, why: Why, message: &str) -> Page {
             .then(|| message.trim().to_owned())
             .filter(|message| !message.is_empty()),
         live: true,
+        cannot_ask: why == Why::CannotAsk,
         ..Page::new(
             couldnt(name),
             lines.into_iter().collect(),
@@ -610,6 +690,7 @@ pub fn remove_page(harness: &str, programs: &Programs) -> Option<Page> {
                 Why::Declined => {
                     "Verifying it’s you didn’t complete, so nothing was removed.".into()
                 }
+                Why::CannotAsk => CANNOT_ASK.into(),
                 _ => refusal.message.trim().to_owned(),
             },
             Trouble::NotSent(words) => words.clone(),
@@ -624,6 +705,8 @@ pub fn remove_page(harness: &str, programs: &Programs) -> Option<Page> {
         };
         return Some(Page {
             live: true,
+            cannot_ask: matches!(trouble,
+                Trouble::Refused(refusal) if refusal.why == Why::CannotAsk),
             ..Page::new(
                 format!("CortexKit’s {name} couldn’t be removed"),
                 vec![sentence],
@@ -676,6 +759,13 @@ fn line(
     broken: String,
 ) -> Option<Line> {
     let name = name(&row.harness)?;
+    if row.switched_off {
+        return Some(Line {
+            words: format!("{name} is switched off."),
+            button: Some((OPEN_SETTINGS.into(), Opens::Settings)),
+            runs: false,
+        });
+    }
     if row.state == State::Installing || programs.sending(&row.harness) == Some(Write::Install) {
         return Some(Line {
             words: installing(name, (row.state == State::Installing).then_some(row)),
@@ -693,7 +783,7 @@ fn line(
             (broken, Some((OPEN_SETTINGS.to_owned(), Opens::Settings)))
         }
         State::Failed => (
-            format!("{}.", couldnt_row(name, row)),
+            pi_problem(row).map_or_else(|| format!("{}.", couldnt_row(name, row)), str::to_owned),
             offers(TRY_AGAIN_MORE),
         ),
         State::NotInstalled if row.own_unused() => (unused, offers(SET_UP_MORE)),
@@ -727,7 +817,8 @@ pub fn sign_in_line(programs: &Programs, vault_id: &str) -> Option<Line> {
 pub fn asked_after_sign_in<'a>(programs: &'a Programs, vault_id: &str) -> Option<&'a str> {
     let row = programs.needed_by(vault_id)?;
     name(&row.harness)?;
-    (row.can_install() || row.state == State::Installing).then_some(row.harness.as_str())
+    (!row.switched_off && (row.can_install() || row.state == State::Installing))
+        .then_some(row.harness.as_str())
 }
 
 /// What the hire form says under the model, when the program it would run in
@@ -819,18 +910,32 @@ pub fn in_chat(
     if let At::Computer(computer) = at {
         let on = computer.unwrap_or("the other computer");
         return Some(InChat {
-            words: if needs.broken {
+            words: if needs.switched_off {
+                format!(
+                    "{name} is switched off on {on}. Turn it on there in Settings → Third-Party Harnesses."
+                )
+            } else if needs.broken {
                 format!("{name} on {on} doesn’t work with CortexKit. Look at it there in Alfonso.")
             } else {
                 format!("{name} isn’t on {on}. Install it there in Alfonso.")
             },
-            reason,
+            reason: reason.filter(|_| !needs.switched_off),
             act: None,
             calm: false,
         });
     }
     let row = programs.row(harness);
-    if checked && row.is_some_and(|row| row.state == State::Ready) {
+    if row.is_some_and(|row| row.switched_off)
+        || (needs.switched_off && (!checked || row.is_none()))
+    {
+        return Some(InChat {
+            words: format!("{name} is switched off."),
+            reason: None,
+            act: Some((OPEN_SETTINGS.into(), ChatAct::Settings)),
+            calm: false,
+        });
+    }
+    if checked && row.is_some_and(Program::ready) {
         return Some(InChat {
             words: format!("{name} is ready."),
             reason: None,
@@ -946,7 +1051,7 @@ fn settings_row(row: &Program, programs: &Programs) -> Option<Row> {
             State::NotInstalled => facts.push("Not on this computer".into()),
             State::Failed if !row.settings_copy_fails() => {
                 warns = true;
-                facts.push("Couldn’t be installed".into());
+                facts.push(pi_problem(row).unwrap_or("Couldn’t be installed").into());
             }
             State::Ready | State::NeedsUpdate | State::Failed => {
                 facts.extend(row.version.clone());
@@ -972,6 +1077,9 @@ fn settings_row(row: &Program, programs: &Programs) -> Option<Row> {
             // A state newer than this app says nothing it could word.
             State::Unknown | State::Installing => facts.push("—".into()),
         }
+    }
+    if row.switched_off {
+        facts.insert(0, "Switched off".to_owned());
     }
     let mut buttons = Vec::new();
     if !runs && sending.is_none() {

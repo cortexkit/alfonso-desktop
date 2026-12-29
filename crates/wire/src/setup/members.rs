@@ -81,8 +81,8 @@ pub enum Protection {
 }
 
 /// A state the app doesn't know reads as none.
-pub(super) fn protection<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Protection>, D::Error> {
-    Value::deserialize(d).map(|value| match value["state"].as_str() {
+pub(super) fn protection_of(value: &Value) -> Option<Protection> {
+    match value["state"].as_str() {
         Some("on") => Some(Protection::On),
         Some("off") => Some(Protection::Off(
             value["reason"]
@@ -92,7 +92,11 @@ pub(super) fn protection<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Prote
                 .map(str::to_owned),
         )),
         _ => None,
-    })
+    }
+}
+
+pub(super) fn protection<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Protection>, D::Error> {
+    Value::deserialize(d).map(|value| protection_of(&value))
 }
 
 /// Places in a list, without the entries that aren't one.

@@ -1,17 +1,18 @@
 //! A choice card: one answer to a question, drawn as a framed row the
 //! person picks with the pointer or the keyboard. A question that takes one
 //! answer marks its rows with a round mark; one that takes several, with a
-//! tick box; a row that can't change carries a lock. Setup's questions use
+//! tick box, in which a row that can't change carries a lock. Setup's questions use
 //! it, whatever the question, so a question the app doesn't know still
 //! reads as a plain choice.
 
-use rune::{Cursor, El, TextStyle, Tx, col, el, row, text};
+use alfonso_core::phrases::Sentences as _;
+use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 
-use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::state::App;
 use crate::ui::scale::{self, S2, S10};
-use crate::ui::{MEDIUM, REGULAR, icon, pressable};
+use crate::ui::tick::{Tick, level_with, round_mark, tick_box};
+use crate::ui::{MEDIUM, REGULAR, form_edge, pressable};
 
 /// The mark at a card's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,25 +50,21 @@ pub(crate) struct Card<'a> {
     pub danger: bool,
 }
 
+/// The type size of a card's name.
+const NAME: f32 = 14.;
+
+/// The height of a line of type `size` points large on a card.
+fn line_of(size: f32) -> f32 {
+    (size * LINE_HEIGHT).round()
+}
+
 fn wrapped(value: &str, size: f32, weight: f32, ink: rune::Color) -> El {
     text(value)
-        .font(TextStyle::new(size, weight).lh((size * LINE_HEIGHT).round()))
+        .font(TextStyle::new(size, weight).lh(line_of(size)))
         .color(ink)
         .w_full()
         .min_w(0.)
         .wrap()
-}
-
-/// The round mark of one answer of several, for a row that is no card too.
-pub(crate) fn radio_mark(s: &App, on: bool) -> El {
-    let p = &s.palette;
-    el().size(16., 16.)
-        .radius(8.)
-        .border(
-            if on { 5. } else { 1.5 },
-            if on { p.picked_mark } else { p.ink_4 },
-        )
-        .border_layout()
 }
 
 /// Draws `card`; `press` runs on a press or on Return while it has the
@@ -78,6 +75,21 @@ pub(crate) fn choice_card(
     press: impl Fn(&mut App, &mut Tx) + Clone + 'static,
 ) -> El {
     draw(s, card, None, false, press)
+}
+
+/// The same card among the fields of a dialog's form, whose edge it takes.
+pub(crate) fn form_choice(
+    s: &App,
+    card: Card<'_>,
+    press: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    let p = &s.palette;
+    let edge = if card.current {
+        p.picked_rule
+    } else {
+        form_edge(p)
+    };
+    choice_card(s, card, press).border(1., edge)
 }
 
 /// The same card for a choice with more to say. `lead`, the sentence that
@@ -104,19 +116,9 @@ fn draw(
     let on = card.mark.on();
     let ink = if card.danger { p.danger } else { p.ink };
     let mark = match card.mark {
-        Mark::Radio(on) => radio_mark(s, on),
-        Mark::Tick(on) => el()
-            .size(16., 16.)
-            .child(icon(
-                &icons::SQUARE,
-                16.,
-                if on { p.picked_mark } else { p.ink_4 },
-            ))
-            .children(on.then(|| icon(&icons::CHECK, 11., p.picked_mark).absolute(2.5, 2.5))),
-        Mark::Locked => el()
-            .size(16., 16.)
-            .center()
-            .child(icon(&icons::LOCK, 14., p.ink_3)),
+        Mark::Radio(on) => round_mark(p, on, true),
+        Mark::Tick(on) => tick_box(p, on, true),
+        Mark::Locked => tick_box(p, Tick::Locked, true),
     };
     let role = match card.mark {
         Mark::Radio(_) => "radio",
@@ -128,9 +130,9 @@ fn draw(
         .chain(card.aside.clone())
         .chain(card.note.clone())
         .collect::<Vec<_>>()
-        .join(". ");
+        .sentences();
     let locked = card.mark == Mark::Locked;
-    let name = wrapped(card.label, 14., MEDIUM, ink).a11y_hidden();
+    let name = wrapped(card.label, NAME, MEDIUM, ink).a11y_hidden();
     let aside = card.aside.map(|words| {
         text(words)
             .font(scale::TEXT)
@@ -142,7 +144,7 @@ fn draw(
         let line = row()
             .w_full()
             .min_w(0.)
-            .center_y()
+            .items_baseline()
             .gap(S10)
             .child(name.grow(1.).shrink())
             .children(aside.map(|words| words.shrink_by(0.)));
@@ -163,11 +165,12 @@ fn draw(
         .px(14.)
         .py(11.)
         .gap(S10)
+        .items_baseline()
         .radius(8.)
         .fill(if card.current { p.sheet_3 } else { p.sheet })
         .border(1., if card.current { p.picked_rule } else { p.rule })
         .border_layout()
-        .child(el().mt(2.).child(mark).a11y_hidden())
+        .child(level_with(mark, line_of(NAME)).self_start())
         .child(
             col()
                 .min_w(0.)

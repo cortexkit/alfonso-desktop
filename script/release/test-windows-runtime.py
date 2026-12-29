@@ -79,7 +79,7 @@ def version_bytes(version, metadata=None):
 
 
 def resource_section(icon, version, metadata, manifest):
-    """Lay out the application's resources as a real PE resource tree."""
+    """Lay out the resource tree as it appears in a Windows executable."""
     count, = struct.unpack_from("<H", icon, 4)
     group = bytearray(icon[:6])
     images = {}

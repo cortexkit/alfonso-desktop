@@ -33,7 +33,7 @@ use crate::panes::persona_editor::draft::builds_on_words;
 use crate::phrases::{and_list, capitalized};
 use crate::wire::persona_authoring::private::RequestKey;
 use crate::wire::persona_authoring::publish::{
-    PrepareFailure, PrepareRefusal, PrepareRelease, Prepared, PreparedRelease,
+    ChangeProblem, Notes, PrepareFailure, PrepareRefusal, PrepareRelease, Prepared, PreparedRelease,
 };
 use crate::wire::persona_authoring::{Digest, ExactVersion, Slug};
 use crate::wire::projects::publishers::{Publisher, Publishers};
@@ -46,6 +46,9 @@ pub const PACKAGE: &str = "Package";
 pub const VERSION: &str = "Version";
 pub const LICENSE: &str = "License";
 pub const SOURCE: &str = "Source";
+pub const CHANGES: &str = "What changed?";
+pub const CHANGES_HINT: &str =
+    "One change per line. Use plain text, up to 10 lines of 200 characters each.";
 /// The press that sends the preparation.
 pub const PREPARE_PREVIEW: &str = "Prepare preview";
 /// What the empty Version field shows: with no version typed, the service
@@ -190,6 +193,7 @@ pub struct Form {
     pub version: String,
     pub license: String,
     pub source: String,
+    pub changes: String,
 }
 
 /// Why Prepare preview sends nothing as the form stands.
@@ -203,6 +207,7 @@ pub enum Problem {
     Version,
     License,
     Source,
+    Changes(ChangeProblem),
     /// The preparation was answered with a written folder or with nothing
     /// changed, so the form it was sent from no longer stands.
     Settled,
@@ -219,6 +224,14 @@ impl Problem {
             }
             Problem::License => "Give the license the release is shared under, such as MIT.",
             Problem::Source => "Give the web address where the persona\u{2019}s source is kept.",
+            Problem::Changes(ChangeProblem::Missing) => "Describe what changed in this version.",
+            Problem::Changes(ChangeProblem::TooMany) => "Give at most 10 changes.",
+            Problem::Changes(ChangeProblem::Entry(_)) => {
+                "Use 1 to 200 characters on each line. Remove blank lines."
+            }
+            Problem::Changes(ChangeProblem::NotPlain(_)) => {
+                "Use plain text without links, images or tags."
+            }
             Problem::Settled => "What was shown has changed since. Nothing was sent.",
         }
     }
@@ -292,6 +305,15 @@ impl Stage {
 pub fn refused(refusal: &PrepareRefusal, title: &str, computer: Option<&str>) -> String {
     let at = at(computer);
     match refusal {
+        PrepareRefusal::Changes(issue) => change_message(*issue),
+        PrepareRefusal::LocalSkills { skills } => {
+            let words = "This persona uses skills from folders on this computer. Take them out to publish it.";
+            if skills.is_empty() {
+                words.into()
+            } else {
+                format!("{words} {}.", and_list(skills))
+            }
+        }
         PrepareRefusal::Invalid { field } if field == "version" => {
             Problem::Version.words().to_owned()
         }
@@ -512,6 +534,7 @@ impl Preparation {
         if source.is_empty() {
             return Err(Problem::Source);
         }
+        let notes = Notes::from_lines(&form.changes).map_err(Problem::Changes)?;
         let request = PrepareRelease::new(
             digest.clone(),
             publisher,
@@ -520,7 +543,8 @@ impl Preparation {
             source.to_owned(),
             fresh,
         )
-        .ok_or(Problem::NoPublisher)?;
+        .ok_or(Problem::NoPublisher)?
+        .with_changes(notes);
         Ok(match &self.unresolved {
             Some(lost) if same_release(lost, &request) => lost.clone(),
             _ => request,
@@ -572,6 +596,25 @@ impl Preparation {
     }
 }
 
+fn change_message(issue: ChangeProblem) -> String {
+    let words = Problem::Changes(issue).words();
+    match issue {
+        ChangeProblem::Entry(index) | ChangeProblem::NotPlain(index) => {
+            format!("Line {}: {words}", index + 1)
+        }
+        _ => words.into(),
+    }
+}
+
+impl Problem {
+    pub fn message(self) -> String {
+        match self {
+            Self::Changes(issue) => change_message(issue),
+            other => other.words().into(),
+        }
+    }
+}
+
 /// Whether two requests would send the same bytes but for their keys.
 fn same_release(a: &PrepareRelease, b: &PrepareRelease) -> bool {
     without_key(a.params()) == without_key(b.params())
@@ -620,6 +663,9 @@ pub fn manifest_lines(release: &PreparedRelease) -> Vec<Line> {
         line(LICENSE, manifest.license.clone()),
         line(SOURCE, manifest.source.clone()),
     ];
+    if let Some(notes) = release.changes() {
+        lines.push(line(CHANGES, notes.lines().join("\n")));
+    }
     if let Some(original) = &manifest.forked_from {
         lines.push(line(
             "Copied from",
@@ -680,7 +726,7 @@ fn includes(tools: usize, skills: usize, flows: usize, options: usize) -> String
     let parts = [
         count(tools, "tool group", "tool groups"),
         count(skills, "skill", "skills"),
-        count(flows, "flow", "flows"),
+        count(flows, "automation", "automations"),
         count(options, "option", "options"),
     ];
     capitalized(&and_list(&parts))

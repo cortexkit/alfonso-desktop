@@ -184,31 +184,39 @@ pub(crate) fn record_typing(s: &mut App, pane: u64, typing: bool, tx: &Tx) {
     }
 }
 
-/// Records whether words are selected in a writable chat, so the status bar
-/// can tell whether Quote has words to take while the person types. The
-/// selection is the window's own.
+/// Records whether words are selected in a writable chat ([`note_selection`]).
 pub(super) fn watch_selection(viewport: El, pane: u64) -> El {
     viewport.on_selection_change(move |s: &mut App, change, tx| {
-        let words = change
-            .selection()
-            .is_some_and(|selected| !selected.text().trim().is_empty());
-        let Some(window) = s.windows.live_mut(tx.window_key()) else {
-            return;
-        };
-        let held = *Shown::peek(&window.chat_selected);
-        let now = if words {
-            Some(pane)
-        } else if held == Some(pane) {
-            None
-        } else {
-            held
-        };
-        if now == held {
-            tx.live_only();
-        } else {
-            *window.chat_selected = now;
-        }
+        note_selection(s, pane, change.selection(), tx);
     })
+}
+
+/// Records whether `selection`, what is selected in the chat or room of pane
+/// `pane`, holds words, so the status bar can tell whether Quote has words to
+/// take. The selection is the window's own.
+pub(crate) fn note_selection(
+    s: &mut App,
+    pane: u64,
+    selection: Option<&rune::TextSelection>,
+    tx: &mut Tx,
+) {
+    let words = selection.is_some_and(|selected| !selected.text().trim().is_empty());
+    let Some(window) = s.windows.live_mut(tx.window_key()) else {
+        return;
+    };
+    let held = *Shown::peek(&window.chat_selected);
+    let now = if words {
+        Some(pane)
+    } else if held == Some(pane) {
+        None
+    } else {
+        held
+    };
+    if now == held {
+        tx.live_only();
+    } else {
+        *window.chat_selected = now;
+    }
 }
 
 /// The keys the status bar names while the person types in this chat's

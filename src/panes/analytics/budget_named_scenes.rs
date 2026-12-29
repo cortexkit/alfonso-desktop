@@ -28,9 +28,11 @@ use crate::shown::Shown;
 use crate::source::settings_reads::Driver;
 use crate::state::App;
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_named_scenes_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_named_scenes_tests.rs"]
+    mod tests;
+}
 
 /// One picture per state and one with long names.
 pub(crate) const SCENES: &[Scene] = &[

@@ -366,6 +366,40 @@ fn move_to(s: &mut App, project: &str, workspace: &str, tx: &mut Tx) {
 /// Alfonso and the workspace a name clash is about, as the place holds them.
 pub(crate) fn move_refused(s: &App, failure: &alfonso_core::wire::projects::Failure) -> String {
     use alfonso_core::wire::projects::Failure;
+    if let Failure::SupervisorLinks(heads) = failure {
+        return rules::supervisor_move_refused(heads, |id| {
+            let head = s.data.fleet.agents.get(id)?.display_name.as_str();
+            let lead = (|| {
+                let link = s
+                    .data
+                    .residences
+                    .rows
+                    .get(id)
+                    .and_then(|row| row.reporting.reports_to.as_ref());
+                let id = link
+                    .map(|link| link.agent_id.as_str())
+                    .or_else(|| s.agent(id)?.supervisor())?;
+                let lead = s.data.fleet.agents.get(id);
+                let name = lead
+                    .map(|lead| lead.display_name.as_str())
+                    .or_else(|| link.map(|link| link.name.as_str()))?;
+                let workspace = match lead.map(|lead| &lead.workspace) {
+                    Some(cortexkit_agent_identity::Presence::Present(workspace)) => {
+                        Some(workspace.name.as_str())
+                    }
+                    _ => None,
+                };
+                Some((name, workspace))
+            })();
+            let (lead, workspace) =
+                lead.map_or((None, None), |(name, workspace)| (Some(name), workspace));
+            Some(rules::ReportingNames {
+                head,
+                lead,
+                workspace,
+            })
+        });
+    }
     let (alfonso, workspace) = match failure {
         Failure::NameConflict(clash) => (
             clash
@@ -388,6 +422,32 @@ pub(crate) fn move_refused(s: &App, failure: &alfonso_core::wire::projects::Fail
         _ => (None, None),
     };
     rules::move_refused(failure, alfonso, workspace).into_owned()
+}
+
+pub(super) fn first_move_head(
+    s: &App,
+    failure: &alfonso_core::wire::projects::Failure,
+) -> Option<String> {
+    let alfonso_core::wire::projects::Failure::SupervisorLinks(heads) = failure else {
+        return None;
+    };
+    let head = heads
+        .iter()
+        .take(2)
+        .find(|id| s.data.fleet.agents.contains_key(id.as_str()))?;
+    crate::dialog::details::can_open(s, head).then(|| head.clone())
+}
+
+pub(super) fn move_details<'a>(s: &'a App, project: &str) -> Option<(&'a str, Action)> {
+    let id = s
+        .panes
+        .projects
+        .feedback
+        .get(&Target::Move(project.into()))?
+        .detail_agent
+        .as_ref()?;
+    let name = s.data.fleet.agents.get(id)?.display_name.as_str();
+    crate::dialog::details::can_open(s, id).then(|| (name, Action::MoveHeadDetails(id.clone())))
 }
 
 /// The menu of a workspace's folder: the system's folder picker, and no

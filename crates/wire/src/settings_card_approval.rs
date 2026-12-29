@@ -1,11 +1,10 @@
-//! Approving a change of this computer's settings from this computer: a
-//! `config_plan` card on its own list, signed with the approval key its own
-//! Connected Devices has registered. The rules turn one press on the card
+//! Approving a `config_plan` card with the key registered on the computer
+//! that filed it. The rules turn one press on the card
 //! as it stands into one signed answer, or into nothing. They make no call:
 //! the caller runs the signing and sends the answer.
 //!
-//! The statement signed here names no paired device, so it must never be
-//! made for a card from another computer's list ([`Current::paired`]).
+//! A local statement names a key fingerprint. A paired statement names the
+//! answering device and pairing instead. Neither can stand in for the other.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,10 +24,13 @@ use crate::{
 };
 
 mod first_allow;
+mod paired;
 mod plan;
 mod signing;
 mod words;
 pub use first_allow::{Reviewed, reviewed};
+pub use paired::Paired;
+pub(crate) use plan::FILER;
 pub use plan::{
     File, FileOperation, FileScope, Hidden, KIND, Level, LevelChange, Names, OwnChange, Parts,
     Plan, Replaced, Unreadable, hidden_sides,
@@ -99,13 +101,20 @@ pub const APPROVE: &str = "approve";
 
 const VERSION: &str = "ck-config-consent-local/v1";
 
+/// A paired card without a current check of its link and registered key
+/// must never fall back to this computer’s local approval.
+#[derive(Clone, Copy)]
+pub enum Origin<'a> {
+    Here,
+    There(Option<&'a Paired>),
+}
+
 /// Everything an approval rests on, as the app holds it at one moment.
 #[derive(Clone, Copy)]
 pub struct Current<'a> {
     /// The card, while a list still holds it.
     pub card: Option<&'a Card>,
-    /// The card is on a paired computer's list, not on this computer's own.
-    pub paired: bool,
+    pub origin: Origin<'a>,
     /// The epoch of this computer's own connection; none while there is none.
     pub epoch: Option<u64>,
     /// Whether Approvals on this computer provides [`CAPABILITY`]; none while
@@ -166,6 +175,9 @@ pub fn standing(current: &Current<'_>) -> Standing {
         }
         Err(refusal) => return Standing::Phone(refusal),
     }
+    if matches!(current.origin, Origin::There(Some(_))) {
+        return Standing::Ready;
+    }
     let registration = current.registration;
     // The vault signs no change of settings.
     if registration.vault_keeps_key() {
@@ -207,11 +219,14 @@ pub const ENDED_UNANSWERED: &str = "This request ended without an answer. The ch
 fn readable<'a>(current: &Current<'a>) -> Result<(&'a Card, Names), Refusal> {
     let card = current.card.ok_or(Refusal::NotPending)?;
     let plan = card.plan.as_ref().ok_or(Refusal::NotHere)?;
-    if current.paired || card.kind != KIND {
+    if card.kind != KIND {
         return Err(Refusal::NotHere);
     }
-    if current.advertised != Some(true) {
-        return Err(Refusal::NotOffered);
+    match current.origin {
+        Origin::Here if current.advertised != Some(true) => return Err(Refusal::NotOffered),
+        Origin::There(Some(there)) if there.holds(card) => {}
+        Origin::There(_) => return Err(Refusal::NotHere),
+        Origin::Here => {}
     }
     let names = plan
         .shown_in_full(current.project_name, current.workspace_name)
@@ -231,13 +246,28 @@ fn bound(current: &Current<'_>) -> Option<LocalBinding> {
         .filter(|binding| current.epoch == Some(binding.target().epoch))
 }
 
+#[derive(Clone, PartialEq)]
+enum Binding {
+    Here(Box<LocalBinding>),
+    There(Box<Paired>),
+}
+
+impl Binding {
+    fn approval_key(&self) -> &crate::approval_registration::ApprovalKey {
+        match self {
+            Self::Here(binding) => binding.approval_key(),
+            Self::There(there) => &there.binding.approval_key,
+        }
+    }
+}
+
 /// A card as it can be approved now. Two are equal only while the card, the
 /// names it was shown with and the registration are all the same.
 #[derive(Clone, PartialEq)]
 pub struct Review {
     card: Box<Card>,
     names: Names,
-    binding: LocalBinding,
+    binding: Binding,
 }
 
 impl Review {
@@ -246,7 +276,11 @@ impl Review {
         Ok(Self {
             card: Box::new(card.clone()),
             names,
-            binding: bound(current).ok_or(Refusal::NotReady)?,
+            binding: match current.origin {
+                Origin::Here => Binding::Here(Box::new(bound(current).ok_or(Refusal::NotReady)?)),
+                Origin::There(Some(there)) => Binding::There(Box::new(there.clone())),
+                Origin::There(None) => return Err(Refusal::NotHere),
+            },
         })
     }
 
@@ -254,8 +288,20 @@ impl Review {
         &self.card
     }
 
+    pub fn paired(&self) -> Option<&Paired> {
+        match &self.binding {
+            Binding::Here(_) => None,
+            Binding::There(there) => Some(there),
+        }
+    }
+
+    pub fn computer_name(&self) -> Option<&str> {
+        self.paired().map(|there| there.name.as_str())
+    }
+
     fn round(&self) -> Round {
         Round {
+            computer: self.paired().map(|there| there.computer().to_owned()),
             card: self.card.id.clone(),
             round: self.card.round,
             created_at: self.card.created_at,
@@ -267,18 +313,23 @@ impl Review {
         let plan = self.card.plan.as_ref().ok_or(Refusal::NotHere)?;
         let signable = plan.signable().map_err(Refusal::Unreadable)?;
         let digest = signable.digest.clone();
-        let statement = canonical::encode(&json!({
-            "v": VERSION,
-            "computer": self.binding.computer(),
-            "elicitation_id": self.card.id,
-            "round": self.card.round.to_string(),
-            "plan_digest": signable.digest,
-            "base_revision": signable.base_revision,
-            "decision": "approved",
-            "issued_at_ms": now_ms.to_string(),
-            "local_key_fingerprint": self.binding.key_fingerprint(),
-        }))
-        .expect("a statement of strings encodes");
+        let statement = match &self.binding {
+            Binding::There(there) => {
+                paired::statement(&self.card, &there.binding.facts.pairing, now_ms)?
+            }
+            Binding::Here(binding) => canonical::encode(&json!({
+                "v": VERSION,
+                "computer": binding.computer(),
+                "elicitation_id": self.card.id,
+                "round": self.card.round.to_string(),
+                "plan_digest": signable.digest,
+                "base_revision": signable.base_revision,
+                "decision": "approved",
+                "issued_at_ms": now_ms.to_string(),
+                "local_key_fingerprint": binding.key_fingerprint(),
+            }))
+            .expect("a statement of strings encodes"),
+        };
         Ok(Prepared {
             review: self,
             digest,
@@ -315,6 +366,7 @@ impl Prepared {
 /// One card at one round, apart from a later card that reuses its id.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Round {
+    computer: Option<String>,
     card: String,
     round: u64,
     created_at: i64,
@@ -465,7 +517,12 @@ impl Rules {
 
     /// What became of an approval of `card`'s round; none while it is free.
     pub fn round(&self, card: &Card) -> Option<RoundState> {
+        self.round_on(card, None)
+    }
+
+    pub fn round_on(&self, card: &Card, computer: Option<&str>) -> Option<RoundState> {
         let round = Round {
+            computer: computer.map(str::to_owned),
             card: card.id.clone(),
             round: card.round,
             created_at: card.created_at,

@@ -1,5 +1,6 @@
 //! Rendering and input for the account area of the Computers pane.
 
+use alfonso_core::account_login::Standing;
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::add_here::with_sign_in as rules_too;
 use alfonso_core::panes::computers::remote::{self, AddStep, Adding, CancelPress, Line, Tone};
@@ -7,22 +8,23 @@ use alfonso_core::panes::computers::{self as cards, actions, desktop as rules};
 use alfonso_core::panes::device_approvals::{self, OwnRequest};
 use alfonso_core::wire::computers::Candidate;
 use alfonso_core::wire::remote_pairing::{Class, Decision, State as RemoteState, Write};
+use alfonso_fed::AccountEnded;
 use rules::{Action, Asks, Button, GainAction, Joining, Look, PairKeys, PairPart, Part};
 use rune::{
-    El, Key, KeyEvent, Mods, Phase, PhysicalInput, TextEdit, TextStyle, Tx, col, el, row,
+    El, Key, KeyEvent, Mods, Phase, PhysicalInput, TextEdit, TextStyle, Tx, col, el, row, text,
     text_input,
 };
 
 use super::{
-    control, control_with_glyph, control_with_mark, gain_line, line, local_name, member_line,
-    other_names, pane_key, sheet,
+    Control, control, control_with_glyph, control_with_mark, gain_line, line, local_name,
+    member_line, other_names, pane_key, sheet,
 };
 use crate::palette::Palette;
 use crate::shared_clock;
 use crate::source::computer_actions as wire;
-use crate::state::{App, InWindow, Which};
-use crate::ui::action::Size;
-use crate::ui::scale::{CONTROL_SMALL, RADIUS_CONTROL, S2, S4, S8, S12, TEXT};
+use crate::state::{App, InWindow, Which, WindowId};
+use crate::ui::action::{self, Size, Weight};
+use crate::ui::scale::{CONTROL_SMALL, RADIUS_CONTROL, S2, S4, S8, S12, TEXT, TITLE};
 use crate::ui::{REGULAR, SEMIBOLD, key_cap, pressable};
 use crate::views::Component;
 
@@ -34,15 +36,19 @@ pub(crate) mod scenes;
 mod sign_in;
 pub(super) use add_here::large;
 pub(crate) use sign_in::GOOGLE;
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 
 #[derive(Default)]
 pub(super) struct State {
     field: TextEdit,
+    /// The address the last code was asked for, which the field has again when
+    /// the person tries once more: most often only a letter of it is wrong.
+    address: String,
     asks: Option<Asks>,
     armed: Option<f64>,
     copied_until: Option<f64>,
+    joining_again: Option<WindowId>,
     pub(super) preview: Option<scenes::Preview>,
 }
 
@@ -53,7 +59,30 @@ pub(super) fn joining(s: &App) -> Option<Joining> {
         .inventory
         .as_ref()
         .and_then(|i| i.fingerprint.as_deref());
-    s.panes.computers.account.joining(here)
+    let mut joining = s.panes.computers.account.joining(here)?;
+    if let Joining::Approving { terminal_here, .. } = &mut joining {
+        *terminal_here = same_account_here(s);
+    }
+    Some(joining)
+}
+
+fn same_account_here(s: &App) -> bool {
+    let Some(wanted) = s.panes.computers.account.pending_account_id() else {
+        return false;
+    };
+    matches!(s.panes.computers.add_here.here(), Some(Standing::In(here)) if here.as_str() == wanted)
+}
+
+fn waiting_command(s: &InWindow, pane: u64, command: &'static str) -> El {
+    let copy = control("Copy", &Control::Plain, Size::Form, &s.palette)
+        .key(format!("computers-{pane}-copy-account-devices"))
+        .label("Copy command")
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if same_account_here(s) {
+                crate::panes::document::outside::copy_text(s, command.into(), tx);
+            }
+        });
+    add_here::command_row(s, command, copy)
 }
 
 /// This app's own request to join while it waits, from a named scene's
@@ -78,6 +107,11 @@ fn own(joining: &Joining) -> Option<&OwnRequest> {
 pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     let p = &s.palette;
     let preview = s.panes.computers.desktop.preview.as_ref();
+    if preview.is_none()
+        && let Some(reason) = s.panes.computers.account.ended
+    {
+        return Some(ended_card(s, pane, reason));
+    }
     let joining = preview
         .map(|preview| preview.joining.clone())
         .or_else(|| joining(s))?;
@@ -99,16 +133,21 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     let refusal = preview
         .and_then(|preview| preview.refusal.as_deref())
         .or(account_refusal);
-    let (title, mut parts) = rules::steps(
-        &joining,
-        device_approvals::standing(&s.data.device_approvals, own(&joining)),
-        s.panes.computers.account.busy,
-        refusal,
-        s.panes.computers.account.page.is_some()
-            || (preview.is_some() && matches!(joining, Joining::Browser { .. })),
-        s.panes.computers.desktop.copied_until.is_some()
-            || preview.is_some_and(scenes::Preview::copied),
-    );
+    let (title, mut parts) = if let Some((attempt, address)) = email_challenge(s) {
+        rules::email_code_steps(address, attempt, refusal)
+    } else {
+        rules::steps(
+            &joining,
+            device_approvals::standing(&s.data.device_approvals, own(&joining)),
+            s.panes.computers.account.busy,
+            refusal,
+            s.panes.computers.account.page.is_some()
+                || (preview.is_some() && matches!(joining, Joining::Browser { .. })),
+            s.panes.computers.desktop.copied_until.is_some()
+                || preview.is_some_and(scenes::Preview::copied),
+            (s.model.now, s.zone()),
+        )
+    };
     if add_here::joins_too(s, &joining) {
         parts.push(Part::Line(rules_too::sentence()));
     }
@@ -143,31 +182,42 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     let steps = (title.is_some() || !parts.is_empty()).then(|| {
         sheet(false, p)
             .key(steps_key(pane))
-            .children(title.map(|title| line(title, 13., SEMIBOLD, p.ink).wrap_anywhere()))
+            .children(title.map(|title| text(title).font(TITLE).color(p.ink).wrap_anywhere()))
             .child(
                 col()
                     .min_w(0.)
                     .gap(S8)
                     .pt(S2)
-                    .children(parts.into_iter().map(|part| match part {
-                        Part::Line(message) => words(message, p),
-                        Part::Code(code) => big_code(code, p),
-                        Part::Field(asks) => field(s, pane, asks),
-                        Part::Buttons(buttons) => {
-                            // One button of a row is the one to press first.
-                            let first = buttons.iter().any(|b| matches!(b.look, Look::Primary));
-                            let face = if first {
-                                HoldFace::Plain
-                            } else {
-                                HoldFace::Filled
-                            };
-                            group().children(buttons.into_iter().map(|button| {
-                                if matches!(button.look, Look::Hold) {
-                                    hold_control(s, pane, button, face)
+                    .children(parts.into_iter().map(|part| {
+                        match part {
+                            Part::Line(message) => words(s, message),
+                            Part::Code(code) => big_code(code, p),
+                            Part::Command(command) => waiting_command(s, pane, command),
+                            Part::Field(asks) => field(s, pane, asks),
+                            Part::Buttons(buttons) => {
+                                // One button of a row is the one to press first.
+                                let first = buttons.iter().any(|b| matches!(b.look, Look::Primary));
+                                let face = if first {
+                                    HoldFace::Plain
                                 } else {
-                                    button_el(pane, button, None, p, true)
+                                    HoldFace::Filled
+                                };
+                                let buttons = group().children(buttons.into_iter().map(|button| {
+                                    if matches!(button.look, Look::Hold) {
+                                        hold_control(s, pane, button, face)
+                                    } else {
+                                        button_el(pane, button, None, p, true)
+                                    }
+                                }));
+                                if matches!(joining, Joining::Choosing) {
+                                    col()
+                                        .min_w(0.)
+                                        .child(buttons)
+                                        .child(sign_in::legal(s, pane, "account"))
+                                } else {
+                                    buttons
                                 }
-                            }))
+                            }
                         }
                     })),
             )
@@ -205,6 +255,57 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
             }))
             .children(deletion),
     )
+}
+
+fn ended_card(s: &InWindow, pane: u64, reason: AccountEnded) -> El {
+    let p = &s.palette;
+    let rejoining = s.panes.computers.desktop.joining_again == Some(s.id());
+    let (title, why) = if rejoining {
+        (rules::JOIN_AGAIN, rules::REMOVE_BEFORE_JOIN)
+    } else {
+        let why = match reason {
+            AccountEnded::Removed => rules::ACCOUNT_REMOVED_REASON,
+            AccountEnded::SignInEnded => rules::SIGN_IN_ENDED_REASON,
+        };
+        (rules::ACCOUNT_ENDED, why)
+    };
+    let label = if rejoining {
+        "Cancel"
+    } else {
+        rules::JOIN_AGAIN
+    };
+    let next = control(label, &Control::Plain, Size::Compact, p)
+        .key(format!("computers-{pane}-account-rejoin-{rejoining}"))
+        .label(label)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let window = s.windows.id_of(tx.window_key());
+            if s.panes.computers.account.ended == Some(reason)
+                && !s.panes.computers.account.busy
+                && (s.panes.computers.desktop.joining_again == Some(window)) == rejoining
+            {
+                s.panes.computers.desktop.joining_again = (!rejoining).then_some(window);
+                crate::ui::focus(tx, pane_key(pane));
+            }
+        });
+    sheet(false, p)
+        .key(steps_key(pane))
+        .child(text(title).font(TITLE).color(p.ink).wrap_anywhere())
+        .child(line(why, 12.5, REGULAR, p.ink_2).wrap_anywhere())
+        .children(
+            s.panes
+                .computers
+                .account
+                .card_refusal()
+                .map(|why| line(why, 12.5, REGULAR, p.ink_2).wrap_anywhere()),
+        )
+        .children((!s.panes.computers.account.busy).then(|| {
+            group().child(next).child(hold_control(
+                s,
+                pane,
+                rules::REMOVE_SAVED_ACCOUNT,
+                HoldFace::Plain,
+            ))
+        }))
 }
 
 /// The step of signing in the account card shows, by name; none for what it
@@ -260,6 +361,12 @@ pub(super) fn pairable<'a>(s: &App, list: &'a [Candidate]) -> Vec<&'a Candidate>
         .filter(|c| {
             c.state == "paired"
                 && !super::onward::on_way(s, &c.fingerprint)
+                && !s
+                    .panes
+                    .computers
+                    .account
+                    .pairings_ended
+                    .contains(&c.fingerprint)
                 && cards::connected(cards::details(
                     s.data.computers.inventory.as_ref(),
                     &c.fingerprint,
@@ -293,7 +400,7 @@ fn offer_pair(s: &App, id: &str) -> bool {
         return preview.pairing(id).is_some_and(|state| !state.paired);
     }
     let account = &s.panes.computers.account;
-    account.target(id) && !account.paired(id)
+    account.target(id) && (!account.paired(id) || account.pairings_ended.contains(id))
 }
 
 fn active_pair<'a>(
@@ -340,16 +447,17 @@ pub(super) fn copy_glyph(mark: rules::Mark) -> &'static rune::Icon {
     sign_in::glyph(mark)
 }
 
-fn words(message: Line, p: &Palette) -> El {
+fn words(s: &InWindow, message: Line) -> El {
+    let p = &s.palette;
     let ink = match message.tone {
         Tone::Main => p.ink,
         Tone::Soft => p.ink_2,
         Tone::Quiet => p.ink_3,
         Tone::Danger => p.write_failure(&message.words),
     };
-    line(message.words, 12., REGULAR, ink)
-        .min_w(0.)
-        .wrap_anywhere()
+    super::pairing::quoting(s, &message.words, |words| {
+        line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
+    })
 }
 
 fn big_code(code: String, p: &Palette) -> El {
@@ -459,6 +567,10 @@ fn button_el(pane: u64, shown: Button, target: Option<&str>, p: &Palette, keys: 
         Look::Plain | Look::Quiet => cards::Control::Plain,
         Look::Primary | Look::Armed => cards::Control::Primary,
         Look::Hold => cards::Control::Hold,
+        Look::Disabled => {
+            return action::button(p, &shown.label, Weight::Primary, Size::Form, false)
+                .key(format!("computers-{pane}-{id}"));
+        }
     };
     let button = if matches!(shown.action, Action::Way(_)) {
         // A way to sign in is one choice among several, drawn with its own
@@ -497,6 +609,7 @@ pub(crate) enum Leaving {
     Joined,
     Cleanup,
     Unavailable,
+    Ended(AccountEnded),
 }
 
 pub(crate) fn leaving(s: &App) -> Option<Leaving> {
@@ -505,6 +618,9 @@ pub(crate) fn leaving(s: &App) -> Option<Leaving> {
         || deletion::replaces_account_line(s)
     {
         return None;
+    }
+    if let Some(reason) = s.panes.computers.account.ended {
+        return Some(Leaving::Ended(reason));
     }
     match joining(s)? {
         Joining::Joined { .. } => Some(Leaving::Joined),
@@ -531,6 +647,7 @@ enum HoldFace {
 
 fn hold_control(s: &InWindow, pane: u64, shown: Button, face: HoldFace) -> El {
     let p = &s.palette;
+    let drawn = leaving(s);
     let (fill, ink, done) = match face {
         HoldFace::Filled => (p.ink, p.sheet, p.sheet.alpha(0.25)),
         HoldFace::Plain => (p.sheet, p.ink, p.sheet_2),
@@ -575,7 +692,7 @@ fn hold_control(s: &InWindow, pane: u64, shown: Button, face: HoldFace) -> El {
         }))
         .child(line(label, 12., SEMIBOLD, ink).nowrap())
         .on_drag(move |s: &mut App, drag, tx| match drag.phase {
-            Phase::Down => s.begin_account_leave(
+            Phase::Down if drawn.is_some() && drawn == leaving(s) => s.begin_account_leave(
                 pane,
                 false,
                 Press::of_pointer(false, drag.clicks as usize),
@@ -584,12 +701,12 @@ fn hold_control(s: &InWindow, pane: u64, shown: Button, face: HoldFace) -> El {
             Phase::Up => {
                 s.release_account_leave(None, tx);
             }
-            Phase::Move => {}
+            Phase::Move | Phase::Down => {}
         })
         .on_press(move |s: &mut App, tx: &mut Tx| {
             // Assistive input has no down/up pair; the full timer still runs,
             // once the person has confirmed it to the computer.
-            if tx.assistive_press() {
+            if tx.assistive_press() && drawn.is_some() && drawn == leaving(s) {
                 let press = s.press_kind(rules::LEAVE_ID, tx);
                 s.begin_account_leave(pane, false, press, tx);
             }
@@ -627,12 +744,11 @@ pub(super) fn confirms_here(s: &App, id: &str) -> bool {
         .is_some_and(|pair| pair.here && pair.target == id)
 }
 
-pub(super) fn on_computer(s: &App, pane: u64, id: &str, name: &str) -> Option<El> {
+pub(super) fn on_computer(s: &InWindow, pane: u64, id: &str, name: &str) -> Option<El> {
     let p = &s.palette;
     let preview = s.panes.computers.desktop.preview.as_ref();
     let account = &s.panes.computers.account;
-    let tells_why = rules::tells_why(s.run().uses_sample_data());
-    if tells_why && let Some(line) = outside_account(s, pane, id, name) {
+    if let Some(line) = outside_account(s, pane, id, name) {
         return Some(line);
     }
     let pairing = if let Some(preview) = preview {
@@ -651,7 +767,7 @@ pub(super) fn on_computer(s: &App, pane: u64, id: &str, name: &str) -> Option<El
     }
     offer_pair(s, id).then(|| {
         group()
-            .child(row_words(rules::not_paired(name, tells_why), p))
+            .child(row_words(rules::not_paired(name), p))
             .children(
                 account
                     .pairing
@@ -703,7 +819,7 @@ fn outside_account(s: &App, pane: u64, id: &str, name: &str) -> Option<El> {
     Some(group().child(row_words(words, p)).child(button))
 }
 
-fn pairing(s: &App, pane: u64, id: &str, name: &str, pair: rules::PairState<'_>) -> El {
+fn pairing(s: &InWindow, pane: u64, id: &str, name: &str, pair: rules::PairState<'_>) -> El {
     let p = &s.palette;
     let keys = s.panes.computers.desktop.preview.is_none();
     let item = |button| button_el(pane, button, Some(id), p, keys);
@@ -713,24 +829,25 @@ fn pairing(s: &App, pane: u64, id: &str, name: &str, pair: rules::PairState<'_>)
         .key(format!("computers-{pane}-desktop-pair-panel"))
         .children(
             rules::pairing_title(name, &pair)
-                .map(|title| line(title, 13., SEMIBOLD, p.ink).wrap_anywhere()),
+                .map(|title| text(title).font(TITLE).color(p.ink).wrap_anywhere()),
         )
-        .children(joined_again.flatten().map(|message| words(message, p)))
+        .children(joined_again.flatten().map(|message| words(s, message)))
         .children(
             rules::pairing(name, pair)
                 .into_iter()
                 .map(|part| match part {
                     PairPart::Buttons(buttons) => group().children(buttons.into_iter().map(item)),
-                    part => pair_part(part, p),
+                    part => pair_part(s, part),
                 }),
         )
 }
 
 /// A line or the codes of the app's own pairing. Its buttons are drawn where
 /// they are pressed.
-pub(super) fn pair_part(part: PairPart, p: &Palette) -> El {
+pub(super) fn pair_part(s: &InWindow, part: PairPart) -> El {
+    let p = &s.palette;
     match part {
-        PairPart::Line(message) => words(message, p),
+        PairPart::Line(message) => words(s, message),
         PairPart::Buttons(_) => el(),
         PairPart::Codes(codes) => {
             row()
@@ -763,20 +880,60 @@ fn here_code(s: &App) -> Option<&str> {
     }
 }
 
-/// The keys of the controls that Tab steps through: the quiet second-account
-/// button, which has no letter key.
+fn email_challenge(s: &App) -> Option<(u64, &str)> {
+    let desktop = &s.panes.computers.desktop;
+    let address = desktop.address.trim();
+    let attempt = s.panes.computers.account.email_attempt()?;
+    (desktop.preview.is_none() && !address.is_empty()).then_some((attempt, address))
+}
+
+/// The keys Tab steps through on the account cards, for controls without
+/// letter or number shortcuts.
 pub(super) fn controls(s: &App, pane: u64) -> Vec<String> {
     let offered = deletion::signing_in(s).is_none()
         && s.panes.computers.desktop.preview.is_none()
         && matches!(joining(s), Some(Joining::HasAccount { .. }));
-    offered
+    let mut keys: Vec<_> = offered
         .then(|| format!("computers-{pane}-{}", rules::SECOND_ACCOUNT_ID))
         .into_iter()
-        .collect()
+        .collect();
+    if email_challenge(s).is_some() {
+        keys.extend(
+            [rules::CHANGE_ADDRESS, rules::SEND_AGAIN].map(|id| format!("computers-{pane}-{id}")),
+        );
+    }
+    keys.extend(add_here::legal_keys(s, pane));
+    let account = s
+        .panes
+        .computers
+        .desktop
+        .preview
+        .as_ref()
+        .map(|preview| &preview.joining);
+    if deletion::signing_in(s).is_none()
+        && account.cloned().or_else(|| joining(s)) == Some(Joining::Choosing)
+    {
+        keys.extend(sign_in::legal_keys(pane, "account"));
+    }
+    keys
 }
 
 /// The account's keys run before the other controls in the Computers pane.
 pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
+    if s.panes.computers.account.ended.is_some() {
+        let window = s.windows.id_of(tx.window_key());
+        if name == "escape" && s.panes.computers.desktop.joining_again == Some(window) {
+            s.panes.computers.desktop.joining_again = None;
+            crate::ui::focus(tx, pane_key(pane));
+            return true;
+        }
+        if Some(name) == Action::Leave.key() {
+            let press = s.key_press(tx);
+            s.begin_account_leave(pane, true, press, tx);
+            return true;
+        }
+        return false;
+    }
     // While a deletion card stands in for the account line, only its own
     // sign-in takes the account's keys.
     let deleting = deletion::signing_in(s);
@@ -848,6 +1005,7 @@ pub(super) fn act(
 ) {
     if s.windows.get(tx.window_key()).gate.looks_only()
         || s.panes.computers.desktop.preview.is_some()
+        || s.panes.computers.account.ended.is_some()
     {
         return;
     }
@@ -865,6 +1023,8 @@ pub(super) fn act(
         Action::CopyAndOpen => "desktop-copy-open",
         Action::Open => "desktop-open-again",
         Action::SecondAccount => rules::SECOND_ACCOUNT_ID,
+        Action::ChangeAddress(_) => rules::CHANGE_ADDRESS,
+        Action::SendAgain(_) => rules::SEND_AGAIN,
         _ => action.key().unwrap_or("desktop-action"),
     };
     let press = if key {
@@ -879,7 +1039,10 @@ pub(super) fn act(
         Action::Choose
             if matches!(
                 joining,
-                Joining::NotJoined { .. } | Joining::Failed(_) | Joining::HasAccount { .. }
+                Joining::NotJoined { .. }
+                    | Joining::Failed(_)
+                    | Joining::HasAccount { .. }
+                    | Joining::Browser { silent: true, .. }
             ) && !s.panes.computers.account.checking_key_store() =>
         {
             s.panes.computers.account.choose();
@@ -920,6 +1083,8 @@ pub(super) fn act(
         Action::Stop if rules::key("escape", &joining, true, None) == Some(Action::Stop) => {
             if joining == Joining::AddingComputer {
                 crate::source::account_login::cancel(s);
+            } else {
+                crate::source::account_login::retire_sign_in(s);
             }
             s.panes.computers.account.stop();
             crate::ui::focus(tx, pane_key(pane));
@@ -928,6 +1093,7 @@ pub(super) fn act(
             if let Joining::HasAccount { tried, .. } = &joining {
                 let operation = action.operation(tried.name()).unwrap();
                 if s.allows_press(tx.window_key(), control, &operation, press) {
+                    crate::source::account_login::retire_sign_in(s);
                     s.panes.computers.account.sign_in_second();
                     crate::ui::focus(tx, pane_key(pane));
                 }
@@ -945,10 +1111,33 @@ pub(super) fn act(
                 operation(action)
             };
             if s.allows_press(tx.window_key(), control, &operation.unwrap(), press) {
+                crate::source::account_login::retire_sign_in(s);
                 s.panes.computers.account.sign_in_for(too);
                 s.panes.computers.account.sign_in(way, None);
                 crate::ui::focus(tx, pane_key(pane));
             }
+        }
+        Action::ChangeAddress(drawn) | Action::SendAgain(drawn) if deleting.is_none() => {
+            let Some((current, address)) = email_challenge(s) else {
+                return;
+            };
+            if current != drawn {
+                return;
+            }
+            if matches!(action, Action::ChangeAddress(_)) {
+                s.panes.computers.account.change_address();
+            } else {
+                let address = address.to_owned();
+                let request = action.operation(&current.to_string()).unwrap();
+                if !s.allows_press(tx.window_key(), control, &request, press) {
+                    return;
+                }
+                // A fast reply can skip the frame with no field. Never leave
+                // the previous code in the box for a new challenge.
+                s.panes.computers.desktop.field = TextEdit::new("");
+                s.panes.computers.account.send_again(address);
+            }
+            crate::ui::focus(tx, pane_key(pane));
         }
         Action::Submit(asks) if joining.asks() == Some(asks) => {
             let text = s.panes.computers.desktop.field.text.clone();
@@ -957,11 +1146,13 @@ pub(super) fn act(
                 && s.allows_press(tx.window_key(), control, &operation, press)
             {
                 match asks {
-                    Asks::Address => s
-                        .panes
-                        .computers
-                        .account
-                        .sign_in(rules::Way::Email, Some(text)),
+                    Asks::Address => {
+                        s.panes.computers.desktop.address.clone_from(&text);
+                        s.panes
+                            .computers
+                            .account
+                            .sign_in(rules::Way::Email, Some(text));
+                    }
                     Asks::Code => s.panes.computers.account.verify(text),
                 }
                 crate::ui::focus(tx, pane_key(pane));
@@ -978,6 +1169,7 @@ pub(super) fn act(
                     press,
                 )
             {
+                crate::source::account_login::cancel(s);
                 s.panes.computers.account.change_account(false);
             }
         }
@@ -1101,6 +1293,18 @@ pub(super) fn act(
 }
 
 fn start_pair(s: &mut App, which: impl Which, pane: u64, id: &str, press: Press) {
+    if s.panes.computers.account.pairings_ended.contains(id)
+        && s.windows
+            .get(which)
+            .panes
+            .computers
+            .panes
+            .get(&pane)
+            .and_then(|pick| pick.pair_again.as_deref())
+            != Some(id)
+    {
+        return;
+    }
     let Some(computer) = s
         .data
         .computers
@@ -1188,6 +1392,20 @@ fn start_pair(s: &mut App, which: impl Which, pane: u64, id: &str, press: Press)
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if let Some(window) = s.panes.computers.desktop.joining_again {
+        let showing = s.windows.ids().contains(&window)
+            && s.shown_panes(window)
+                .iter()
+                .any(|(_, component)| *component == Component::Computers);
+        if !showing {
+            s.panes.computers.desktop.joining_again = None;
+        } else if s.panes.computers.account.ended.is_none()
+            && s.panes.computers.account.is_in_none()
+        {
+            s.panes.computers.desktop.joining_again = None;
+            s.panes.computers.account.choose();
+        }
+    }
     let added = add_here::poll(s, tx);
     let joining = deletion::signing_in(s).or_else(|| joining(s));
     let asks = joining.as_ref().and_then(Joining::asks);
@@ -1195,7 +1413,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.panes.computers.desktop.preview.is_none() && s.panes.computers.desktop.asks != asks {
         let state = &mut s.panes.computers.desktop;
         state.asks = asks;
-        state.field = TextEdit::new("");
+        state.field = match asks {
+            Some(Asks::Address) => TextEdit::new(&state.address),
+            _ => TextEdit::new(""),
+        };
         changed = true;
     }
     let now = shared_clock::now(s, tx).seconds();

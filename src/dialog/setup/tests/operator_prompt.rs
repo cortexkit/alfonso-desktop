@@ -1,7 +1,7 @@
 //! Window tests for the shared "Set up…" element under a refusal that this
 //! computer can't check that it's the person, and for the one-part setup
 //! sheet it opens. The streams played here are the pinned standalone
-//! recordings in `fixtures/ck-setup-stream-v1-0.25.39-pretag/` (and, for
+//! recordings in `fixtures/ck-setup-stream-v1/` (and, for
 //! `not_installed` and old-`ck` endings, lines cut as `operator_prompt_scenes`
 //! documents). `ALFONSO_TESTS=none` leaves large test areas out;
 //! these tests need none of them.
@@ -451,7 +451,7 @@ fn old_ck_exit_2_with_no_stdout_names_this_parts_command_and_offers_no_try_again
     assert!(sheet_open(&rt));
     assert!(shows(&rt, rules::SHEET_TITLE), "sheet title stays its own");
     assert!(shows(&rt, "too old to set up from Alfonso"));
-    assert!(shows(&rt, rules::TOO_OLD_NOTE));
+    assert!(shows(&rt, rules::TOO_OLD_COMMAND));
     assert!(
         rect_of(&rt, TRY_AGAIN_KEY).is_none(),
         "no Try again on TooOld"

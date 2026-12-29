@@ -23,7 +23,8 @@ fn page(app_installed: bool, system: System) -> (Runtime<App>, Receiver<OpenRequ
         s.setup_run.plays_system = Some(system);
     });
     settle(&mut rt, 3);
-    assert!(rect_of(&rt, ALREADY).is_some() && shows(&rt, setup::DONE));
+    assert!(rect_of(&rt, ALREADY).is_some() && shows(&rt, "CortexKit is installed"));
+    assert!(!shows(&rt, setup::DONE));
     (rt, requests)
 }
 
@@ -52,13 +53,34 @@ fn installed_ck() -> Start {
 }
 
 #[test]
+fn a_second_launch_never_claims_every_step_was_completed() {
+    let (mut rt, requests) = page(true, System::Linux);
+    rt.update(|s, _| *s.data.unfinished = scenes::left_undone());
+    settle(&mut rt, 3);
+    assert!(shows(&rt, "Settings → Setup"));
+    assert!(!shows(&rt, "nothing more to set up"));
+    assert!(rect_of(&rt, MAIN_BUTTON).is_some());
+    assert_eq!(rt.state.setup_run.invocation, None);
+    assert!(requests.try_recv().is_err());
+    if let Some(path) = std::env::var_os("ALFONSO_SETUP_RETURN_PICTURE") {
+        let mut renderer = crate::screen_tests::gpu::Pictures::sized(1440, 900);
+        renderer.capture(&mut rt);
+        rune::render::write_png(
+            std::path::Path::new(&path),
+            1440,
+            900,
+            &renderer.capture(&mut rt),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn an_installed_alfonso_opens_once_the_way_each_system_does_and_the_program_ends() {
     for system in [System::MacOs, System::Windows, System::Linux] {
         let (mut rt, requests) = page(true, system);
-        assert!(shows(
-            &rt,
-            "There is nothing more to set up on this computer."
-        ));
+        assert!(shows(&rt, "open Alfonso and go to Settings → Setup."));
+        assert!(!shows(&rt, "nothing more to set up"));
         assert!(!shows(&rt, "terminal") && !shows(&rt, "Install Alfonso"));
         crate::gate::take_authorized();
         press(&mut rt, Key::Enter, Mods::default());
@@ -99,10 +121,7 @@ fn an_alfonso_that_didnt_open_says_where_it_is_and_opens_on_the_next_press() {
             "Alfonso didn't open. Try again, or open it from the Start menu.",
         )
     });
-    assert!(shows(
-        &rt,
-        "There is nothing more to set up on this computer."
-    ));
+    assert!(shows(&rt, "open Alfonso and go to Settings → Setup."));
     assert!(shows(&rt, setup::TRY_AGAIN) && shows(&rt, alfonso_core::input::RETURN));
     assert_eq!(rt.take_shell_request(), None);
     press(&mut rt, Key::Enter, Mods::default());
@@ -128,6 +147,7 @@ fn a_computer_without_its_ck_is_offered_the_whole_setup() {
         },
     );
     assert!(!shows(&rt, setup::DONE), "it still calls CortexKit set up");
+    assert!(!shows(&rt, "CortexKit is installed"));
     rt.update(|s, _| {
         s.setup_recording = Some(Recording::Stream {
             stdout: scenes::PLACED,

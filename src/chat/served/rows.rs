@@ -26,7 +26,7 @@ fn part(part: &Part, at: usize) -> Value {
             "host": host_code.is_some().then_some(true),
         }),
         Part::HostNote(note) => {
-            json!({"type": "injected", "host": true, "hostCode": note.code(), "text": note.words()})
+            json!({"type": "injected", "host": true, "hostCode": note.code(), "text": note.words(sentences::Language::English)})
         }
         Part::Tool {
             tool,

@@ -5,7 +5,7 @@
 //! `source::settings_safety`.
 
 use alfonso_core::model::ago_phrase;
-use alfonso_core::panes::settings::safety::{self as rules, Read, Safety};
+use alfonso_core::panes::settings::safety::{self as rules, Read, ReviewField, Safety};
 use alfonso_core::wire::settings::safety::{Direction, Entry, Levels, SafetyLevel};
 use rune::{Color, El, col, el, row, text};
 
@@ -83,8 +83,6 @@ pub(super) fn page(s: &InWindow, _pane: u64) -> El {
         Some(Read::Levels(levels)) => levels,
     };
     let picked = page.picked();
-    let changes = rules::changes(levels, picked);
-    let same = rules::same(levels, picked);
     let mut column = top
         .child(section(rules::THIS_COMPUTER, p))
         .child(status(s, levels))
@@ -118,25 +116,45 @@ pub(super) fn page(s: &InWindow, _pane: u64) -> El {
                 .child(notice(p, rules::OPEN_GIVES_UP)),
         );
     }
-    if changes.is_empty() {
-        column = column
-            .child(section(&rules::sets_heading(picked), p))
-            .child(grouped(s, &same, |entry| same_row(p, entry, picked)));
-    } else {
-        column = column
-            .child(section(&rules::changes_heading(picked, changes.len()), p))
-            .child(grouped(s, &changes, |entry| change_row(p, entry, picked)));
-        if !same.is_empty() {
-            let open = page.same_open;
+    if page.draws_legacy() {
+        column = legacy_review(s, column, levels, picked);
+    } else if let Some(Ok(review)) = page.drawn_review() {
+        if !review.changes.is_empty() {
+            column = column
+                .child(section(
+                    &rules::changes_heading(picked, review.changes.len()),
+                    p,
+                ))
+                .child(review_groups(
+                    s,
+                    levels,
+                    &review.changes,
+                    |field| match entry_for(levels, field).filter(|entry| {
+                        field.old.as_ref() == Some(&entry.current)
+                            && field.new.as_ref() == entry.at(picked).map(|value| &value.value)
+                    }) {
+                        Some(entry) => change_row(p, entry, picked),
+                        None => change_line(
+                            p,
+                            &format!("{}: {}", field.title, field.to),
+                            &field.from,
+                            field.loosens,
+                        ),
+                    },
+                ));
+        }
+        if !review.written.is_empty() {
             column = column.child(fold(
                 p,
                 FOLD_SAME,
-                &rules::already(picked, same.len()),
-                open,
+                &rules::written_down(review.written.len()),
+                page.same_open,
                 false,
             ));
-            if open {
-                column = column.child(grouped(s, &same, |entry| same_row(p, entry, picked)));
+            if page.same_open {
+                column = column.child(review_groups(s, levels, &review.written, |field| {
+                    same_line(p, &field.title)
+                }));
             }
         }
     }
@@ -159,6 +177,35 @@ pub(super) fn page(s: &InWindow, _pane: u64) -> El {
         );
     }
     column.child(el().h(S8))
+}
+
+fn legacy_review(s: &App, mut column: El, levels: &Levels, picked: SafetyLevel) -> El {
+    let p = &s.palette;
+    let changes = rules::changes(levels, picked);
+    let same = rules::same(levels, picked);
+    if changes.is_empty() {
+        column = column
+            .child(section(&rules::sets_heading(picked), p))
+            .child(grouped(s, &same, |entry| same_row(p, entry, picked)));
+    } else {
+        column = column
+            .child(section(&rules::changes_heading(picked, changes.len()), p))
+            .child(grouped(s, &changes, |entry| change_row(p, entry, picked)));
+        if !same.is_empty() {
+            let open = state(s).same_open;
+            column = column.child(fold(
+                p,
+                FOLD_SAME,
+                &rules::already(picked, same.len()),
+                open,
+                false,
+            ));
+            if open {
+                column = column.child(grouped(s, &same, |entry| same_row(p, entry, picked)));
+            }
+        }
+    }
+    column
 }
 
 /// A line of a list card, after a small mark.
@@ -286,42 +333,78 @@ fn level_cards(s: &App, levels: &Levels, picked: SafetyLevel) -> El {
 /// `entries` under their modules' names, one white card a module, each
 /// row drawn by `draw`.
 fn grouped(s: &App, entries: &[&Entry], draw: impl Fn(&Entry) -> El) -> El {
-    let p = &s.palette;
     let cards = rules::by_module(entries).into_iter().map(|group| {
         let n = group.len();
         let first = group[0];
         let name = rules::module_name(&s.data.settings, &s.data.module_names, first);
-        let glyph = icons::module_icon(s.data.module_names.icon_name(&first.module_id));
-        let head = row()
-            .w_full()
-            .min_w(0.)
-            .gap(S8)
-            .px(S16)
-            .py(S10)
-            .center_y()
-            .child(icon(glyph, 14., p.ink_2).a11y_hidden())
-            .child(
-                text(&name)
-                    .font(TITLE)
-                    .color(p.ink)
-                    .role("heading")
-                    .label(&name)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            );
-        col()
-            .w_full()
-            .min_w(0.)
-            .child(frame(head, Edge::at(0, n + 1), p))
-            .children(
-                group
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, entry)| frame(draw(entry), Edge::at(i + 1, n + 1), p)),
-            )
+        module_card(s, &first.module_id, &name, n, group.into_iter().map(&draw))
     });
     col().w_full().min_w(0.).gap(S12).children(cards)
+}
+
+fn entry_for<'a>(levels: &'a Levels, field: &ReviewField) -> Option<&'a Entry> {
+    levels
+        .entries
+        .iter()
+        .find(|entry| entry.module_id == field.module_id && entry.path == field.path)
+}
+
+fn review_groups(
+    s: &App,
+    levels: &Levels,
+    fields: &[ReviewField],
+    draw: impl Fn(&ReviewField) -> El,
+) -> El {
+    let mut groups: Vec<Vec<&ReviewField>> = Vec::new();
+    for field in fields {
+        match groups
+            .iter_mut()
+            .find(|group| group[0].module_id == field.module_id)
+        {
+            Some(group) => group.push(field),
+            None => groups.push(vec![field]),
+        }
+    }
+    let cards = groups.into_iter().map(|group| {
+        let n = group.len();
+        let first = group[0];
+        let name = entry_for(levels, first)
+            .map(|entry| rules::module_name(&s.data.settings, &s.data.module_names, entry))
+            .unwrap_or_else(|| first.module_name.clone());
+        module_card(s, &first.module_id, &name, n, group.into_iter().map(&draw))
+    });
+    col().w_full().min_w(0.).gap(S12).children(cards)
+}
+
+fn module_card(s: &App, module: &str, name: &str, n: usize, rows: impl Iterator<Item = El>) -> El {
+    let p = &s.palette;
+    let glyph = icons::module_icon(s.data.module_names.icon_name(module));
+    let head = row()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .px(S16)
+        .py(S10)
+        .center_y()
+        .child(icon(glyph, 14., p.ink_2).a11y_hidden())
+        .child(
+            text(name)
+                .font(TITLE)
+                .color(p.ink)
+                .role("heading")
+                .label(name)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        );
+    col()
+        .w_full()
+        .min_w(0.)
+        .child(frame(head, Edge::at(0, n + 1), p))
+        .children(
+            rows.enumerate()
+                .map(|(i, el)| frame(el, Edge::at(i + 1, n + 1), p)),
+        )
 }
 
 /// A setting the picked level would change: the level's sentence, what it
@@ -329,6 +412,10 @@ fn grouped(s: &App, entries: &[&Entry], draw: impl Fn(&Entry) -> El) -> El {
 fn change_row(p: &Palette, entry: &Entry, level: SafetyLevel) -> El {
     let looser = rules::direction(entry, level) == Direction::Loosens;
     let sets = entry.at(level).map_or("", |value| value.line.as_str());
+    change_line(p, sets, &rules::now_words(entry), looser)
+}
+
+fn change_line(p: &Palette, sets: &str, now: &str, looser: bool) -> El {
     row()
         .w_full()
         .min_w(0.)
@@ -347,7 +434,7 @@ fn change_row(p: &Palette, entry: &Entry, level: SafetyLevel) -> El {
                         .min_w(0.)
                         .wrap_anywhere(),
                 )
-                .child(caption(&rules::now(&rules::now_words(entry)), p)),
+                .child(caption(&rules::now(now), p)),
         )
         .children(looser.then(|| tag(rules::LOOSER, p)))
 }
@@ -355,6 +442,10 @@ fn change_row(p: &Palette, entry: &Entry, level: SafetyLevel) -> El {
 /// A setting already as the level sets it: the level's sentence.
 fn same_row(p: &Palette, entry: &Entry, level: SafetyLevel) -> El {
     let sets = entry.at(level).map_or("", |value| value.line.as_str());
+    same_line(p, sets)
+}
+
+fn same_line(p: &Palette, sets: &str) -> El {
     row().w_full().min_w(0.).px(S16).py(SAME_PAD).child(
         line(sets, ROW_SIZE, REGULAR, p.ink_2)
             .min_w(0.)
@@ -423,12 +514,19 @@ pub(super) fn foot(s: &App, _pane: u64) -> Option<El> {
     let page = state(s);
     let levels = page.levels()?;
     let picked = page.picked();
-    let n = rules::changes(levels, picked).len();
+    let review = page.drawn_review();
+    let (n, check, has_writes) = if page.draws_legacy() {
+        let n = rules::changes(levels, picked).len();
+        (n, rules::check(levels, picked), n > 0)
+    } else if let Some(Ok(review)) = review {
+        (review.changes.len(), review.check, review.has_writes())
+    } else {
+        (0, rules::Check::MayAsk, false)
+    };
     let said = page.said();
-    if n == 0 && said.is_none() {
+    if !has_writes && said.is_none() && (page.draws_legacy() || matches!(review, Some(Ok(_)))) {
         return None;
     }
-    let check = rules::check(levels, picked);
     let name = |id: &str| {
         levels
             .entries
@@ -459,32 +557,37 @@ pub(super) fn foot(s: &App, _pane: u64) -> Option<El> {
                 .wrap_anywhere()
         }
     } else {
-        line(
-            rules::foot_words(picked, n, check),
-            ROW_SIZE,
-            REGULAR,
-            p.ink,
-        )
-        .min_w(0.)
-        .wrap_anywhere()
+        let words = if let Some(Err(why)) = review {
+            why.to_owned()
+        } else if !page.draws_legacy() && review.is_none() {
+            rules::READING_REVIEW.to_owned()
+        } else if n == 0 && has_writes {
+            rules::only_written_down(picked)
+        } else {
+            rules::foot_words(picked, n, check)
+        };
+        line(words, ROW_SIZE, REGULAR, p.ink)
+            .min_w(0.)
+            .wrap_anywhere()
     };
     let label = rules::apply_button(picked, check);
+    let drawn = (!page.legacy_review()).then(|| page.operation()).flatten();
     Some(
         bar()
             .child(dot(p))
             .child(says.grow(1.).shrink())
-            .children((n > 0).then(|| {
+            .children(has_writes.then(|| {
                 fields::activate(
                     button(
                         APPLY,
                         &label,
                         Weight::Primary,
                         Size::Form,
-                        page.busy() || program,
+                        page.operation().is_none() || program,
                         p,
                     ),
                     APPLY,
-                    |s: &mut App, tx| source::press_apply(s, APPLY, tx),
+                    move |s: &mut App, tx| source::press_apply(s, APPLY, drawn.as_ref(), tx),
                 )
             })),
     )

@@ -117,12 +117,9 @@ fn the_review_offers_check_status_as_a_form_command_when_the_answer_is_lost() {
 fn the_package_side_s_own_commands_and_the_removal_s_answers_take_the_form_height() {
     let mut rt = scene("skill-new", SIZE);
     flat(&mut rt, "-action", Weight::Primary, FORM);
-    // Sign in again is the main command while the sign-in was refused, and
-    // a plain one while the connection only answers badly.
+    // Sign in again is the main command when the connection needs a sign-in.
     let mut rt = scene("catalog-signin", SIZE);
     flat(&mut rt, "-sign-in-again", Weight::Primary, FORM);
-    let mut rt = scene("catalog-degraded", SIZE);
-    flat(&mut rt, "-sign-in-again", Weight::Plain, FORM);
     let mut rt = scene("skill-update", SIZE);
     flat(&mut rt, "-review-update", Weight::Plain, FORM);
     flat(&mut rt, "-remove", Weight::Plain, FORM);
@@ -208,21 +205,37 @@ fn a_disclosure_s_try_again_stands_beside_its_line_at_the_row_height() {
         "catalog-package-plugin-update-url",
     ] {
         let mut rt = scene(name, SIZE);
+        let details = rect_of(&rt, "catalog-update-details").expect("update review has Details");
+        click(&mut rt, details);
+        settle(&mut rt, 3);
         let mut claims = false;
         rt.update(|s, _| claims = comparison_unanswered(s));
         if !claims {
             continue;
         }
         settle(&mut rt, 3);
+        // The files stand under Details.
+        let details = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.role == "tab" && e.label.as_deref() == Some("Details"));
+        click(&mut rt, details.expect("the update has a Details tab").rect);
+        settle(&mut rt, 3);
         let line = alfonso_core::panes::catalog::review::COMPARE_FAILED;
         flat(&mut rt, "catalog-review-retry", Weight::Plain, COMPACT);
         // It stands beside the words that say why, not under them.
         let retry = command(&mut rt, "catalog-review-retry");
-        let said = rt
+        let mut lines = rt
             .elements()
             .into_iter()
-            .find(|e| !e.exiting && e.text.as_deref() == Some(line))
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(line));
+        let said = lines
+            .next()
             .unwrap_or_else(|| panic!("{name}: the comparison doesn't say it got no answer"));
+        assert!(
+            lines.next().is_none(),
+            "{name}: the comparison error appeared twice"
+        );
         let middle = |e: &ElementInfo| e.rect[1] + e.rect[3] / 2.;
         assert!(
             said.rect[0] + said.rect[2] <= retry.rect[0]

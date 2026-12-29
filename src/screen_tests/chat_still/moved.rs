@@ -4,7 +4,7 @@
 
 use alfonso_chat::list::shared::{Answer, Stretch, View};
 
-use super::listed::{Played, Plays, Seen, VIEWPORT, at_every_level, recorded};
+use super::listed::{Played, Plays, Seen, at_every_level, recorded};
 use super::*;
 
 /// How many entries the new computer sends first. So few that a pane that stands
@@ -48,12 +48,15 @@ fn moves(name: &str, level: Level, up: f32) {
     }
     played.rests();
     if up > 0. {
-        let scrolls = move |_: &mut App, tx: &mut rune::Tx| {
-            tx.scroll_by(VIEWPORT.to_owned(), 0., -up);
+        let scrolls = move |s: &mut App, tx: &mut rune::Tx| {
+            tx.scroll_by(chat_area(s, 2), 0., -up);
         };
         played.rt.update(scrolls);
         settle(&mut played.rt, 6);
-        assert_eq!(played.rt.scroll_at_bottom(VIEWPORT), Some(false));
+        assert_eq!(
+            played.rt.scroll_at_bottom(&chat_area(&played.rt.state, 2)),
+            Some(false)
+        );
     }
     let before = words(played.in_sight());
     assert!(before.len() > 2, "{before:?}");

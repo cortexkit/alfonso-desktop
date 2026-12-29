@@ -1,7 +1,7 @@
 //! Selects a setting's form from its declared schema, not its current value.
 
 use super::{editing::personal, words};
-use crate::wire::settings::{Field, FieldKind};
+use crate::wire::settings::{Field, FieldKind, Models};
 
 /// Top-level named objects may be pages; objects within a page are rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,10 +14,15 @@ pub enum Position {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar {
     Switch,
+    /// One of a closed set of values. Where they are all models, the app's
+    /// model picker shows them ([`super::models::kinds::Kind::Closed`]).
     Menu,
     Number,
+    /// Text the person types. Where it is a model's id alone, the app's
+    /// model picker offers those ([`super::models::kinds::Kind`]).
     Text,
     Union,
+    /// Any model, chosen in the app's model picker.
     Model,
     Path(PathKind),
     /// Text marked as a schedule ([`super::schedule`]): a picker of Off,
@@ -124,7 +129,7 @@ pub fn form(field: &Field, position: Position) -> Form<'_> {
             None if position == Position::TopLevel && !personal::marked(field) => Form::Group,
             Some(map) if matches!(map.entry(), Form::ReadOnly(_)) => READ_ONLY,
             Some(mut map) => {
-                map.model_keys = annotation(field, "x-ck-key-kind") == Some("model_ref");
+                map.model_keys = matches!(field.models(), Some(Models::Keys { .. }));
                 if field.children.is_empty()
                     && map.key_pattern.is_some()
                     && matches!(map.entry(), Form::Scalar(_))
@@ -152,8 +157,10 @@ pub fn form(field: &Field, position: Position) -> Form<'_> {
     }
 
     if field.kind == FieldKind::String {
+        if matches!(field.models(), Some(Models::Any { .. })) {
+            return Form::Scalar(Scalar::Model);
+        }
         match (field.ck_kind.as_deref(), annotation(field, "x-ck-path")) {
-            (Some("model_ref"), _) => return Form::Scalar(Scalar::Model),
             (Some("path"), Some("folder")) => return Form::Scalar(Scalar::Path(PathKind::Folder)),
             (Some("path"), Some("file")) => return Form::Scalar(Scalar::Path(PathKind::File)),
             (Some(super::schedule::KIND), _) => return Form::Scalar(Scalar::Schedule),
@@ -497,7 +504,7 @@ mod tests {
         let names = ModuleNames::from_catalog(&catalog);
         let pages = form_navigation(&state, &names, true);
         // Settings' own pages, Appearance, Safety level, Spending and Setup,
-        // come first, and Licenses last.
+        // come first, and About last.
         let labels: Vec<&str> = pages.iter().map(|page| page.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -509,7 +516,7 @@ mod tests {
                 "Agent Foundational Toolkit",
                 "Context and Memory Manager",
                 "Plexus",
-                "Licenses"
+                "About"
             ]
         );
         assert_eq!(
@@ -566,7 +573,7 @@ mod tests {
                 "Broca",
                 "Inspect",
                 "Zed",
-                "Licenses"
+                "About"
             ]
         );
         state
@@ -592,7 +599,7 @@ mod tests {
                 "Backup & Restore",
                 "Broca",
                 "Zed",
-                "Licenses"
+                "About"
             ],
             "a module with no settings leaves the list, and sections never join it"
         );

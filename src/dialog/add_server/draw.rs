@@ -29,6 +29,7 @@ use crate::ui::icon;
 use crate::ui::scale::{
     BODY, CODE, CONTROL_REGULAR, RADIUS_CONTROL, S6, S8, S10, S12, TEXT, TITLE,
 };
+use crate::ui::tick::tick_box;
 
 /// The words the dialog says. Pages that show the same state use the same
 /// words.
@@ -175,8 +176,6 @@ const CARD_RADIUS: f32 = 9.;
 pub(super) const CODE_RADIUS: f32 = 7.;
 /// The room between a pick's check, creature and name.
 const PICK_GAP: f32 = 9.;
-/// The corners of a pick's filled check.
-const CHECK_RADIUS: f32 = 3.;
 /// How tall one pick stands.
 const PICK_HEIGHT: f32 = 32.;
 /// From how many Alfonsos on the picks build only the rows in sight.
@@ -652,16 +651,6 @@ fn pick(
         None => candidate.name.clone(),
     };
     let agent = s.model.agents.iter().find(|agent| agent.id == candidate.id);
-    let check = if picked {
-        row()
-            .size(14., 14.)
-            .radius(CHECK_RADIUS)
-            .fill(p.ink)
-            .center()
-            .child(icon(&icons::CHECK, 12., p.sheet))
-    } else {
-        row().child(icon(&icons::SQUARE, 16., p.ink_3))
-    };
     let id = candidate.id.clone();
     let control = row()
         .key(keys::pick(&candidate.id))
@@ -678,7 +667,7 @@ fn pick(
         .radius(RADIUS_CONTROL)
         .hover(p.sheet_2)
         .cursor(Cursor::Pointer)
-        .child(check.a11y_hidden())
+        .child(tick_box(p, picked, true))
         .children(agent.map(|agent| crate::ui::avatar(s, agent, AVATAR).a11y_hidden()))
         .child(plain(s, &candidate.name).shrink().truncate())
         .children(candidate.workspace.as_deref().map(|space| {

@@ -225,7 +225,9 @@ fn persona_choices_requests_and_replies_match_the_pins() {
             assert_eq!(choice.selectable, *selectable);
             assert_eq!(choice.is_default, (at == 0).then_some(true));
             let expected = if local == Some(at) {
-                PersonaSource::Local
+                PersonaSource::Local {
+                    digest: wire["source"]["digest"].as_str().map(str::to_owned),
+                }
             } else if at == 0 {
                 PersonaSource::Builtin
             } else {
@@ -266,18 +268,205 @@ fn persona_set_requests_and_replies_match_the_pins() {
         }
         let result = set_persona_reply(response(&record));
         if let Some(code) = record["reply"]["code"].as_str() {
-            assert_eq!(result, Err(Failure::Refused(code.into())));
+            assert_eq!(
+                result,
+                Err(PersonaFailure::Other(Failure::Refused(code.into())))
+            );
         } else {
             assert_eq!(
                 result.expect("a null persona confirms the default, not an unreadable reply"),
                 PersonaChanged {
                     agent_id: who.into(),
-                    persona: to.map(str::to_owned),
+                    persona: to.map(|to| PersonaTaken::Named(to.into())),
                     plan_sent: false
                 }
             );
         }
     }
+}
+
+#[test]
+fn set_persona_reply_only_takes_a_boolean_true_as_proof_of_storage() {
+    // Handwritten refusal bodies for the newer Agent Coordination reply.
+    for (proof, expected) in [
+        (json!(true), PersonaFailure::Stored),
+        (
+            json!(false),
+            PersonaFailure::Other(Failure::Refused("runner_head_refresh_changed".into())),
+        ),
+        (
+            json!("true"),
+            PersonaFailure::Other(Failure::Refused("runner_head_refresh_changed".into())),
+        ),
+    ] {
+        let record = json!({"reply": {
+            "code": "runner_head_refresh_changed", "message": "Sending the new plan failed.",
+            "detail": {"stored": proof},
+        }});
+        assert_eq!(set_persona_reply(response(&record)), Err(expected));
+    }
+}
+
+macro_rules! private_pin {
+    ($file:literal) => {
+        sample(include_str!(concat!(
+            "../../../../../fixtures/agent-persona-v1-hire-app-v1.13/",
+            $file,
+            ".json"
+        )))
+    };
+}
+
+/// The list names a private persona's exact version, and a change to it sends
+/// that name back as it came.
+#[test]
+fn a_private_choice_is_named_by_the_selector_the_list_gave() {
+    let record = private_pin!("choices-local");
+    assert_request(persona_choices("agent_bbbbbbbb"), &record);
+    let choices = persona_choices_reply(response(&record)).unwrap().choices;
+    let served = &record["reply"]["result"]["choices"];
+    assert_eq!(choices.len(), 3);
+    for (choice, wire) in choices[..2].iter().zip(served.as_array().unwrap()) {
+        assert_eq!(choice.selector, None);
+        assert_eq!(choice.sent(), Some(wire["id"].clone()));
+        assert_eq!(choice.slot(), None);
+    }
+    let private = &choices[2];
+    let digest = served[2]["source"]["digest"].as_str().unwrap();
+    assert!(private.selectable && private.current);
+    assert_eq!(
+        private.persona.source,
+        PersonaSource::Local {
+            digest: Some(digest.into())
+        }
+    );
+    assert_eq!(private.sent().as_ref(), Some(&served[2]["selector"]));
+    assert_eq!(
+        private.slot(),
+        Some(format!("local:persona-notes@{digest}"))
+    );
+    // Only a newer service marks the newest version, and a mark that is no
+    // yes or no is none.
+    assert!(choices.iter().all(|choice| choice.latest.is_none()));
+    for (mark, read) in [
+        (json!(true), Some(true)),
+        (json!(false), Some(false)),
+        (json!("yes"), None),
+    ] {
+        let mut marked = record.clone();
+        marked["reply"]["result"]["choices"][2]["latest"] = mark;
+        let choices = persona_choices_reply(response(&marked)).unwrap().choices;
+        assert_eq!(choices[2].latest, read);
+        assert!(choices[2].selectable);
+    }
+    // A member this app doesn't know goes back with the rest.
+    let mut newer = record.clone();
+    newer["reply"]["result"]["choices"][2]["selector"]["since"] = json!(3);
+    let read = persona_choices_reply(response(&newer)).unwrap().choices;
+    assert_eq!(read[2].sent().unwrap()["since"], 3);
+}
+
+/// One private choice whose version can't be named is only not selectable;
+/// the rest of the list stands.
+#[test]
+fn a_private_choice_with_no_readable_selector_cannot_be_picked() {
+    let record = private_pin!("choices-local");
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut record = record.clone();
+        change(&mut record["reply"]["result"]["choices"][2]);
+        persona_choices_reply(response(&record)).unwrap().choices
+    };
+    let digest = "a".repeat(64);
+    let changes: [&dyn Fn(&mut Value); 7] = [
+        &|choice| drop(choice.as_object_mut().unwrap().remove("selector")),
+        &|choice| choice["selector"] = Value::Null,
+        &|choice| choice["selector"] = json!("local:persona-notes"),
+        &|choice| choice["selector"]["version"] = json!(3),
+        &|choice| choice["selector"]["version"] = json!("latest"),
+        // Another persona's name, or another version than the choice's own.
+        &|choice| choice["selector"]["package"] = json!("local:persona-other"),
+        &|choice| choice["selector"]["version"] = json!(digest),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        let choices = changed(change);
+        assert_eq!(choices.len(), 3, "{at}");
+        assert!(choices[0].selectable && choices[1].selectable, "{at}");
+        assert!(!choices[2].selectable, "{at}");
+        assert_eq!((choices[2].sent(), choices[2].slot()), (None, None), "{at}");
+    }
+    // A digest that is no text is left out; the selector still names it.
+    let choices = changed(&|choice| choice["source"]["digest"] = json!(7));
+    assert!(choices[2].selectable);
+    assert_eq!(
+        choices[2].persona.digest(),
+        choices[2].sent().unwrap()["version"].as_str()
+    );
+}
+
+/// The answer to a change to a private persona names it by an object, and
+/// confirms only the very version that was asked for.
+#[test]
+fn a_private_persona_change_replays_and_is_confirmed_by_its_version() {
+    for (record, apply) in [
+        (private_pin!("set-private-now"), Apply::Now),
+        (private_pin!("set-private-next-refresh"), Apply::NextRefresh),
+    ] {
+        let params = &record["request"]["params"];
+        let who = params["agent_id"].as_str().unwrap();
+        assert_request(set_persona(who, params["persona"].clone(), apply), &record);
+        let changed = set_persona_reply(response(&record)).unwrap();
+        let served = &record["reply"]["result"]["persona"];
+        let text = |key: &str| served[key].as_str().unwrap().to_owned();
+        let taken = changed.persona.expect("a private persona");
+        let asked = |id: String, digest: Option<String>| Persona {
+            title: id.clone(),
+            id,
+            source: PersonaSource::Local { digest },
+        };
+        assert!(taken.is(&asked(text("package"), Some(text("version")))));
+        assert!(!taken.is(&asked(text("package"), Some("b".repeat(64)))));
+        assert!(!taken.is(&asked(text("package"), None)));
+        assert!(!taken.is(&asked("local:persona-other".into(), Some(text("version")))));
+        assert!(
+            !PersonaTaken::Named(text("package"))
+                .is(&asked(text("package"), Some(text("version"))))
+        );
+    }
+    let refused = private_pin!("refused-private-digest");
+    let params = &refused["request"]["params"];
+    assert_request(
+        set_persona(
+            params["agent_id"].as_str().unwrap(),
+            params["persona"].clone(),
+            Apply::Now,
+        ),
+        &refused,
+    );
+    assert_eq!(
+        set_persona_reply(response(&refused)),
+        Err(PersonaFailure::Other(Failure::Refused(
+            "private_persona_missing".into()
+        )))
+    );
+}
+
+/// A newer service's details name the private persona a Fonso was given as
+/// its list does, with the person's own title.
+#[test]
+fn details_name_a_private_persona_with_its_version() {
+    let mut record = sample(persona_pin!("details-catalog"));
+    let digest = "c".repeat(64);
+    record["reply"]["result"]["persona"] = json!({
+        "id": "local:persona-switch-notes",
+        "source": {"kind": "local", "digest": digest},
+        "title": "Switch Notes",
+    });
+    let (details, _) =
+        crate::wire::details::details(record["reply"].to_string().as_bytes()).unwrap();
+    let persona = details.persona.unwrap();
+    assert!(persona.is_private());
+    assert_eq!(persona.title, "Switch Notes");
+    assert_eq!(persona.digest(), Some(digest.as_str()));
 }
 
 #[test]

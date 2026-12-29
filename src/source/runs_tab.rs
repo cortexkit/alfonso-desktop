@@ -619,8 +619,8 @@ pub(crate) fn notice_with_page(s: &mut App, which: WindowId, body: &[u8]) {
     });
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 #[cfg(test)]
 mod scoped_tests {
@@ -712,6 +712,92 @@ mod scoped_tests {
             ticket,
             v2::ScopedDetail::decode(body, &request),
         ));
+    }
+
+    #[test]
+    fn shared_credit_capability_changes_restart_the_runs_walk_at_page_one() {
+        use alfonso_core::wire::health::ModuleNames;
+
+        let names = |supported: bool| {
+            let provides = if supported {
+                vec!["shared-credit-history/v1"]
+            } else {
+                vec![]
+            };
+            ModuleNames::from_catalog(&serde_json::from_value(json!({
+                "generation": 1,
+                "modules": [{
+                    "module_id": "astrocyte", "nonce_verified": true, "ready": true,
+                    "roles": [], "control_ops": [],
+                    "capabilities": {"provides": provides, "requires": [], "must_never_reach": []}
+                }]
+            })).unwrap())
+        };
+        let fixture: Value = serde_json::from_slice(include_bytes!(
+            "../../fixtures/shared-credit-history-v1/disputed-runs.json"
+        ))
+        .unwrap();
+        let pages = fixture["pages"].as_array().unwrap();
+        let body =
+            |index: usize| serde_json::to_vec(&json!({"result": pages[index]["result"]})).unwrap();
+        let sight = Sight::Shown(Ok(v2::Range {
+            from_ms: pages[0]["params"]["from_ms"].as_i64().unwrap(),
+            to_ms: pages[0]["params"]["to_ms"].as_i64().unwrap(),
+        }));
+        let clock = Instant::now();
+
+        for (supported, round_trip) in [(false, false), (true, false), (true, true)] {
+            let mut s = app();
+            let window = s.windows.first_id();
+            let data = &mut *s.data;
+            let all = vec![(window, sight)];
+            data.analytics.set_computers(Computers::All);
+            data.restored_catalog(LINK.epoch, names(supported), false);
+            assert!(data.sync_runs(all.clone(), CONNECTED));
+            let held = ShownBy::quiet(&mut data.runs_tab);
+            let head = take_list(held, clock);
+            assert_eq!(
+                head.2
+                    .params()
+                    .unwrap()
+                    .get("credit_history")
+                    .and_then(Value::as_str),
+                supported.then_some("shared")
+            );
+            page(held, head, &body(0));
+            assert!(data.take_runs_arrivals(&all, || CONNECTED, clock));
+            let held = ShownBy::quiet(&mut data.runs_tab);
+            held.live.window_mut(window).in_sight(0..1);
+            let [(owner, ScopedRead::Page(ticket, continuation))]: [_; 1] =
+                held.live.scoped_reads(clock).try_into().unwrap()
+            else {
+                panic!("expected a continuation");
+            };
+            let params = continuation.params().unwrap();
+            assert_eq!(params["after"], pages[1]["params"]["after"]);
+            assert_eq!(
+                params.get("credit_history").and_then(Value::as_str),
+                supported.then_some("shared")
+            );
+            page(held, (owner, ticket, continuation), &body(1));
+
+            data.restored_catalog(LINK.epoch, names(!supported), false);
+            let current = if round_trip { supported } else { !supported };
+            if round_trip {
+                data.restored_catalog(LINK.epoch, names(supported), false);
+            }
+            assert!(!data.take_runs_arrivals(&all, || CONNECTED, clock));
+            assert!(data.sync_runs(all, CONNECTED));
+            assert!(window_listing(data, window).totals().is_none());
+            let (_, _, head) = take_list(ShownBy::quiet(&mut data.runs_tab), clock);
+            assert_eq!(
+                head.params()
+                    .unwrap()
+                    .get("credit_history")
+                    .and_then(Value::as_str),
+                current.then_some("shared")
+            );
+        }
     }
 
     #[test]

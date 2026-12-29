@@ -3,7 +3,9 @@
 //! While the page is in sight it reads `config.safety_levels` and
 //! `config.safety_question`, and again whenever a setting changes: the
 //! module rows' watch (`settings_waiting`) and Settings' own watch both say
-//! so. Apply and Undo each pass the input gate once; the calls after the
+//! so. Where the service can write down matching defaults, the review also
+//! reads the picked level's plans before a press can apply them. Apply and
+//! Undo each pass the input gate once; the calls after the
 //! first (each plan's `config.apply`; Undo's reads of the touched modules,
 //! its `config.plan` and that plan's apply) go from the answers before them,
 //! never again on their own.
@@ -20,10 +22,10 @@ use std::collections::BTreeMap;
 
 use alfonso_core::panes::catalog::add_server::stdio::save;
 use alfonso_core::panes::settings::safety::{
-    self as rules, Answer, Planned, Read, Request, Safety,
+    self as rules, APPLY_ALL_KIND, Answer, Planned, Read, Request, Safety,
 };
-use alfonso_core::wire::settings::safety::{SafetyLevel, levels_of, question_of};
-use alfonso_core::wire::settings::{Edit, Show, digest, plan_of, said, show_of};
+use alfonso_core::wire::settings::safety::{SafetyLevel, level_plans_of, levels_of, question_of};
+use alfonso_core::wire::settings::{Edit, PlanView, Show, digest, plan_of, said, show_of};
 use subc_client_rs::{CallError, SubcConsumer};
 
 use super::connections::add_server::stdio as program;
@@ -159,26 +161,25 @@ impl Driver {
                     out.change(move |data| take_read(data, serial, read, question));
                 });
             }
+            Request::Review { serial, level } => {
+                live.runtime.spawn(async move {
+                    let answer = level_plans(
+                        consumer
+                            .config_plan_level_all(level.wire())
+                            .await
+                            .map(level_plans_of),
+                    );
+                    out.change(move |data| take_review(data, serial, answer));
+                });
+            }
             Request::Plan { press, level } => {
                 live.runtime.spawn(async move {
-                    let answer = match consumer.config_plan_level(level.wire()).await {
-                        Ok(views) => match views
-                            .into_iter()
-                            .map(plan_of)
-                            .collect::<Result<Vec<_>, _>>()
-                        {
-                            Ok(plans) => Planned::Plans(plans),
-                            Err(error) => {
-                                alfonso_core::log_line!(
-                                    "settings: an unreadable level plan: {error}"
-                                );
-                                Planned::Failed(
-                                    alfonso_core::wire::settings::lifecycle::UNREADABLE.into(),
-                                )
-                            }
-                        },
-                        Err(error) => planned_error(error),
-                    };
+                    let answer = level_plans(
+                        consumer
+                            .config_plan_level(level.wire())
+                            .await
+                            .map(level_plans_of),
+                    );
                     out.change(move |data| whose.planned(data, press, answer));
                 });
             }
@@ -245,6 +246,17 @@ impl Driver {
                 });
             }
         }
+    }
+}
+
+fn level_plans(result: Result<Result<Vec<PlanView>, serde_json::Error>, CallError>) -> Planned {
+    match result {
+        Ok(Ok(plans)) => Planned::Plans(plans),
+        Ok(Err(error)) => {
+            alfonso_core::log_line!("settings: an unreadable level plan: {error}");
+            Planned::Failed(alfonso_core::wire::settings::lifecycle::UNREADABLE.into())
+        }
+        Err(error) => planned_error(error),
     }
 }
 
@@ -337,6 +349,18 @@ pub(crate) fn take_planned(data: &mut Data, press: u64, answer: Planned) {
     });
 }
 
+pub(crate) fn take_review(data: &mut Data, serial: u64, answer: Planned) {
+    Shown::apply(&mut data.settings_safety, |inbox| {
+        inbox.page.review_answered(serial, answer)
+    });
+}
+
+pub(crate) fn describe(data: &mut Data, plan_all: Option<bool>) {
+    Shown::apply(&mut data.settings_safety, |inbox| {
+        inbox.page.describe(plan_all)
+    });
+}
+
 pub(crate) fn take_applied(data: &mut Data, press: u64, plan: &str, answer: Answer) {
     let landed = matches!(answer, Answer::Applied(_));
     Shown::apply(&mut data.settings_safety, |inbox| {
@@ -401,7 +425,10 @@ pub(crate) fn poll(s: &mut App) -> bool {
     let mut requests = std::mem::take(&mut Shown::quiet(&mut s.data.settings_safety).outbox);
     if wanted && linked {
         Shown::apply(&mut s.data.settings_safety, |inbox| {
-            let read = inbox.page.begin_read();
+            let read = inbox
+                .page
+                .begin_read()
+                .or_else(|| inbox.page.begin_review());
             let started = read.is_some();
             requests.extend(read);
             started
@@ -447,12 +474,20 @@ pub(crate) fn program_saves(s: &mut App, saving: bool) {
     });
 }
 
-/// A press of Apply: sends the one plan request for exactly the changes
-/// the page lists, if the input gate lets this press through.
-pub(crate) fn press_apply(s: &mut App, control: &str, tx: &rune::Tx) {
+/// A press of Apply: the reviewed digests must still be the ones the button
+/// was drawn for. On an older service the changes are checked after planning.
+pub(crate) fn press_apply(
+    s: &mut App,
+    control: &str,
+    drawn: Option<&alfonso_core::gate::Operation>,
+    tx: &rune::Tx,
+) {
     let Some(operation) = s.data.settings_safety.page.operation() else {
         return;
     };
+    if (operation.kind == APPLY_ALL_KIND || drawn.is_some()) && drawn != Some(&operation) {
+        return;
+    }
     if tx.key_repeat()
         || s.data.settings_safety.program_saving()
         || !s.settings_safety.linked(s.live.as_ref())

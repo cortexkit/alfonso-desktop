@@ -12,8 +12,8 @@
 
 pub(in crate::dialog) mod condition;
 mod editor;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use alfonso_core::panes::persona_authoring::OpeningToken;
 use alfonso_core::panes::persona_editor::Start;
@@ -21,6 +21,7 @@ use alfonso_core::panes::persona_template::condition::{Instructions as Rules, pe
 use rune::TextEdit;
 
 pub(in crate::dialog) use editor::caret_to;
+pub(in crate::dialog) use editor::plain;
 pub(crate) use editor::tab;
 
 use super::Dialog;

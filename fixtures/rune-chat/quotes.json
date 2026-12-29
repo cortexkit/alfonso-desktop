@@ -1,6 +1,6 @@
 {
  "title": "Quotes",
- "note": "A quote on the Alfonso's message is for one case: you asked several things in one message, and it answers each in a message of its own. A lone answer to the message right above it shows no quote, whatever the Alfonso attached. What you quote from the Alfonso is inside your message, over your words.",
+ "note": "A quote on the Fonso's message is for one case: you asked several things in one message, and it answers each in a message of its own. A lone answer to the message right above it shows no quote, whatever the Fonso attached. What you quote from the Fonso is inside your message, over your words.",
  "data": {
   "items": [
    {
@@ -40,7 +40,7 @@
    },
    {
     "kind": "caption",
-    "text": "You quote the Alfonso"
+    "text": "You quote the Fonso"
    },
    {
     "kind": "user",

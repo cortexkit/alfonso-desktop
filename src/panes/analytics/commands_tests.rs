@@ -363,7 +363,7 @@ fn budgets_commands_wear_the_shared_face_at_every_reference_size() {
             let line = live(&rt).into_iter().find(|e| {
                 e.text
                     .as_deref()
-                    .is_some_and(|t| t.starts_with("All paid usage reached"))
+                    .is_some_and(|t| t.starts_with("A request would have exceeded the daily limit"))
             });
             match line {
                 Some(line) if line.rect[0] + line.rect[2] > button.rect[0] + 0.5 => faults.push(

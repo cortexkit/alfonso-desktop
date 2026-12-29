@@ -115,7 +115,7 @@ fn button(
     label: &str,
     weight: Weight,
     enabled: bool,
-    action: fn(&mut App, &mut Tx),
+    action: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> FootAction {
     foot_action(s, key, label, weight)
         .bind(|el| el.disabled(!enabled).focusable(enabled).on_press(action))
@@ -128,11 +128,14 @@ fn foot(s: &App, label: &str) -> Foot {
     } else {
         rules::CLOSE
     });
-    foot.actions
-        .push(button(s, CLOSE, label, Weight::Plain, true, |s, tx| {
-            s.close_dialog(tx.window_key());
-            tx.instant();
-        }));
+    foot.actions.push(button(
+        s,
+        CLOSE,
+        label,
+        Weight::Plain,
+        true,
+        crate::dialog::close,
+    ));
     foot
 }
 
@@ -151,6 +154,39 @@ fn error_note(s: &InWindow, error: &Error, facts: &Facts<'_>) -> El {
     })
 }
 
+fn with_error_note(
+    s: &InWindow,
+    body: El,
+    foot: &mut Foot,
+    error: &Error,
+    facts: &Facts<'_>,
+) -> El {
+    use crate::ui::setup_offer;
+    use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+
+    if let Error::Refused(refusal) = error
+        && error.cannot_ask()
+    {
+        let today = rules::refusal_words_with_prompt(refusal, facts, s.data.operator_prompt());
+        let line = setup_offer::cannot_ask(
+            s,
+            presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""),
+            &today,
+        );
+        if line.button {
+            foot.note = None;
+            foot.over = Some(setup_offer::element(
+                s,
+                "restore-setup-operator-prompt",
+                &line,
+                |note| words(note, BODY.size, s.palette.danger),
+            ));
+            return body;
+        }
+    }
+    body.child(error_note(s, error, facts))
+}
+
 fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
     let label = restore.label.as_ref();
     let agent = restore
@@ -162,7 +198,7 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
         .map(|label| label.name.as_str())
         .or_else(|| agent.map(|agent| agent.name.as_str()))
         .unwrap_or(rules::FILE);
-    let computer = s.data.this_label().unwrap_or(rules::THIS_COMPUTER);
+    let computer = s.data.this_label().unwrap_or("this computer");
     // The place of a Fonso in the fleet comes with today's names; the file has
     // only the name its computer had then.
     let place = agent.and_then(|agent| agent.place.as_ref());
@@ -187,34 +223,41 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
     };
     let when = date(s, restore.file.created_at, false);
     let size = sizes::size(restore.file.size);
-    if password_needed(restore) {
-        let (body, foot) = locked(s, opened, restore, &facts, agent.is_some());
-        let title = agent.map_or_else(
-            || rules::LOCKED_TITLE.into(),
-            |_| rules::bring_back_title(name),
-        );
+    if matches!(
+        restore.start,
+        RestoreStart::Finding(_) | RestoreStart::Unread(_)
+    ) {
+        let mut foot = foot(s, rules::CLOSE);
+        let message = if matches!(restore.start, RestoreStart::Unread(_)) {
+            foot.actions.push(button(
+                s,
+                "restore-check",
+                rules::CHECK_AGAIN,
+                Weight::Plain,
+                true,
+                check_again,
+            ));
+            "Alfonso couldn’t check whether a restore is in progress."
+        } else {
+            "Checking for a restore in progress…"
+        };
         return frame(
             s,
-            title,
-            Some(rules::password_file(&when, &size)),
+            rules::bring_back_title(name),
+            None,
             agent,
-            body,
+            body().child(
+                text(message)
+                    .font(BODY)
+                    .color(s.palette.ink_2)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            ),
             foot,
         );
     }
-    if label.is_none() {
-        let refusal = rules::locked_row_words(restore.file.reason.unwrap_or(LockReason::Unknown));
-        return frame(
-            s,
-            rules::LOCKED_TITLE.into(),
-            Some(rules::file_from(&when)),
-            agent,
-            body().child(words(refusal, 13., s.palette.danger)),
-            foot(s, rules::CLOSE),
-        );
-    }
     if let RestoreStart::Tracking(track) = &restore.start {
-        let (title, body, foot) = progress(s, track, &facts);
+        let (title, body, foot) = progress(s, track, &facts, &restore.file.archive_id);
         return frame(
             s,
             title,
@@ -246,17 +289,41 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
             );
         }
     }
-    if matches!(restore.start, RestoreStart::Sending { .. }) {
-        let words = Progress::new(Kind::Restore, String::new(), String::new()).words(&facts);
-        let mut foot = foot(s, rules::CLOSE);
-        foot.note = words.close_note.map(str::to_owned);
+    if password_needed(restore) {
+        let (body, foot) = locked(s, opened, restore, &facts, agent.is_some());
+        let title = agent.map_or_else(
+            || rules::LOCKED_TITLE.into(),
+            |_| rules::bring_back_title(name),
+        );
         return frame(
             s,
-            words.title,
+            title,
+            Some(rules::password_file(&when, &size)),
+            agent,
+            body,
+            foot,
+        );
+    }
+    if label.is_none() {
+        let refusal = rules::locked_row_words(restore.file.reason.unwrap_or(LockReason::Unknown));
+        return frame(
+            s,
+            rules::LOCKED_TITLE.into(),
+            Some(rules::file_from(&when)),
+            agent,
+            body().child(words(refusal, 13., s.palette.danger)),
+            foot(s, rules::CLOSE),
+        );
+    }
+    if matches!(restore.start, RestoreStart::Sending { .. }) {
+        // Only a reply with an operation id establishes that the restore started.
+        return frame(
+            s,
+            rules::restoring_title(name),
             Some(rules::archive_age(Some(&when), origin.as_deref())),
             agent,
-            body(),
-            foot,
+            body().child(words(rules::RESTORE_REQUESTED, BODY.size, s.palette.ink).role("status")),
+            foot(s, rules::CLOSE),
         );
     }
     confirm(s, restore, &facts, agent, &when, &size)
@@ -451,17 +518,14 @@ fn confirm(
                     .as_ref()
                     .and(target_reason)
                     .map(|line| words(line, 13., p.ink_2)),
-            )
-            .children(restore.error.as_ref().map(|error| {
-                if matches!(restore.start, RestoreStart::Unanswered(_)) {
-                    words(rules::RESTORE_UNCONFIRMED, BODY.size, p.ink_2)
-                } else {
-                    error_note(s, error, facts)
-                }
-            }));
+            );
         let label = if matches!(restore.start, RestoreStart::Unanswered(_)) {
+            body = body.child(words(rules::RESTORE_UNCONFIRMED, BODY.size, p.ink_2));
             rules::TRY_AGAIN.into()
         } else {
+            if let Some(error) = &restore.error {
+                body = with_error_note(s, body, &mut footer, error, facts);
+            }
             rules::bring_back_button(facts.name)
         };
         footer.actions.push(button(
@@ -494,7 +558,7 @@ fn step(line: El, mark: &'static rune::Icon, mark_ink: Color) -> El {
         .child(line.grow(1.))
 }
 
-fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>) -> (String, El, Foot) {
+fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>, file: &str) -> (String, El, Foot) {
     let words_now = track.progress.words(facts);
     let p = &s.palette;
     let failure = matches!(track.progress.phase(), Phase::Failed { .. });
@@ -542,6 +606,8 @@ fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>) -> (String, El, Foot
         },
     );
     if track.progress.stage().is_some() && track.progress.offers_cancel() {
+        let file = file.to_owned();
+        let cut = track.progress.cut_id.clone();
         foot.actions.insert(
             0,
             button(
@@ -550,16 +616,16 @@ fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>) -> (String, El, Foot
                 rules::CANCEL,
                 Weight::Plain,
                 track.can_cancel(),
-                cancel,
+                move |s, tx| cancel(s, tx, &file, &cut),
             ),
         );
     }
+    foot.note = words_now.close_note.map(str::to_owned);
     if let crate::source::archive::Cancel::Failed(error) = &track.cancel
         && matches!(track.progress.phase(), Phase::Working | Phase::Cancelling)
     {
-        body = body.child(error_note(s, error, facts));
+        body = with_error_note(s, body, &mut foot, error, facts);
     }
-    foot.note = words_now.close_note.map(str::to_owned);
     (words_now.title, body, foot)
 }
 

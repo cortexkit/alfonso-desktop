@@ -46,6 +46,7 @@ fn pending(ask: Ask) -> Pending {
         revision: 1,
         reply_deliver: Vec::new(),
         revision_deliver: None,
+        review_notice: None,
     }
 }
 
@@ -262,7 +263,7 @@ fn notification_accepts_only_a_post_from_this_run() {
     );
     assert_eq!(
         policy.clicked(click("this-run", item.key())),
-        Some(item.clone())
+        Some((item.clone(), None))
     );
     assert_eq!(policy.clicked(click("this-run", item.key())), None);
 }
@@ -592,19 +593,38 @@ fn notification_bundles_are_signed_with_the_hardened_runtime_and_only_the_microp
     );
 }
 
-/// A click on one of the app's notifications opens what it names in the
-/// window the person used last, even when another window's frame hears the
-/// click first: that window's frames leave it alone.
+/// Focus cannot wait for the next frame. Navigation must wait for the
+/// selected window, even if another window draws first.
 #[test]
 fn a_notification_click_opens_in_the_window_used_last() {
     let (mut rt, b) = crate::screen_tests::window_draws::two_windows();
     let id = rt.state.model.asks[0].id.clone();
     let number = rt.state.windows.number(Some(b.as_str()));
     let opens = alfonso_core::notify::Opens::Ask(id.clone());
-    // The person last used B; A's frame hears the click.
     rt.update(move |s, _| {
         s.window_place.focused(number);
-        open::clicked(s, opens.into());
+        let mut policy = Policy {
+            run: "this-run".into(),
+            ..Policy::default()
+        };
+        policy.posted.insert(opens.clone());
+        let click = || Click {
+            run: "this-run".into(),
+            key: opens.key(),
+            token: Some("ticket".into()),
+        };
+        let (target, token) = policy.clicked(click()).unwrap();
+        let mut raised = false;
+        open::activate(s, target, token, |_, token| {
+            assert_eq!(token.as_deref(), Some("ticket"));
+            raised = true;
+        });
+        assert!(
+            raised,
+            "the covered window may get no frame until it is raised"
+        );
+        assert!(policy.clicked(click()).is_none());
+        assert!(s.windows.get(s.last_used_window()).dialog.is_none());
     });
     crate::screen_tests::settle(&mut rt, 2);
     assert!(

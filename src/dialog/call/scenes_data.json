@@ -802,7 +802,7 @@
     "width": 980,
     "view": {
       "kind": "changes",
-      "note": "No diff of the file was kept for this call. This compares the text the Alfonso asked to replace with its replacement.",
+      "note": "No diff of the file was kept for this call. This compares the text the Fonso asked to replace with its replacement.",
       "files": [
         {
           "name": "pickup_day.rs",
@@ -1137,7 +1137,7 @@
           "text": "Not at all"
         }
       ],
-      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Alfonso got back is under Raw."
+      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Fonso got back is under Raw."
     }
   },
   "control-refused": {
@@ -1181,7 +1181,7 @@
           "text": "Not at all"
         }
       ],
-      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Alfonso got back is under Raw."
+      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Fonso got back is under Raw."
     }
   }
 }

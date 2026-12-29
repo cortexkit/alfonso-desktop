@@ -2,7 +2,7 @@
 //! that CortexKit hasn't taken in: the Catalog's MCP servers tab, the
 //! program's row and side, Install MCP server at its review in local mode,
 //! the one install a press sends, and what each recorded refusal of
-//! `fixtures/connections-local-mcp-v1.4` leaves.
+//! `fixtures/connections-local-mcp-v1.6` leaves.
 
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::catalog::add_server::local as adopt;
@@ -17,10 +17,10 @@ const DIGEST: &str = "90f4d7a90083e5d92f805b22b3450173e39c7a0816afd34445f3b00330
 /// Another digest, as after the program's settings changed.
 const NEW_DIGEST: &str = "7b62416d792bd53e468c7c678b51c238d54a092dc9c1c047ca3944d725396b6b";
 pub(super) const LOCAL: &str =
-    include_str!("../../../../fixtures/connections-local-mcp-v1.4/overview.json");
-const ADOPTS: &str = include_str!("../../../../fixtures/connections-local-mcp-v1.4/adopt.json");
+    include_str!("../../../../fixtures/connections-local-mcp-v1.6/overview.json");
+const ADOPTS: &str = include_str!("../../../../fixtures/connections-local-mcp-v1.6/adopt.json");
 pub(super) const REFUSALS: &str =
-    include_str!("../../../../fixtures/connections-local-mcp-v1.4/adopt-refusals.json");
+    include_str!("../../../../fixtures/connections-local-mcp-v1.6/adopt-refusals.json");
 
 /// The Catalog's picture of its MCP servers tab, the recorded program not
 /// installed picked, in a window with the stand-in.

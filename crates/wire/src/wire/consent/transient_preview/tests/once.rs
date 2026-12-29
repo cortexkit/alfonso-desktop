@@ -940,7 +940,7 @@ fn a_choice_with_its_own_check_runs_it_and_declares_it() {
 /// What Approvals serves for the Gmail card that Service Connections files.
 fn served(name: &str) -> Value {
     let path = pinned_folder()
-        .with_file_name("gmail-send-card-served-v2-pretag")
+        .with_file_name("gmail-send-card-served-v2")
         .join(name);
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }

@@ -15,14 +15,17 @@ use super::scenes::{
     named, prepare, recorded_import,
 };
 use super::*;
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{click, is_new_id, rect_of, settle, window_of};
 
 mod counts;
+mod looks;
+mod lost_retry;
 mod memories;
 mod model;
 mod persona_catalog;
 mod places;
 mod programs;
+mod setup_offer;
 mod walk;
 
 type Sent = Arc<Mutex<Vec<(Op, Value)>>>;
@@ -465,8 +468,9 @@ fn a_registered_folder_stays_in_the_review_when_projects_refreshes() {
     let mut added = projects[0].clone();
     let assignments = sent_of(&sent, Op::ProjectAssignWorkspace);
     assert_eq!(assignments.len(), 1);
-    assert_eq!(assignments[0]["workspaceId"], "wk-studio");
-    added["workspaceId"] = json!("wk-studio");
+    let studio = assignments[0]["workspaceId"].clone();
+    assert!(is_new_id(&studio, "wk-studio"));
+    added["workspaceId"] = studio.clone();
     rt.update(move |s, _| {
         let registry = s.data.projects.registry.as_mut().unwrap();
         registry
@@ -476,7 +480,7 @@ fn a_registered_folder_stays_in_the_review_when_projects_refreshes() {
             .push(serde_json::from_value(added).unwrap());
         registry.workspaces.as_mut().unwrap().push(
             serde_json::from_value(json!({
-                "workspaceId": "wk-studio", "name": "Studio"
+                "workspaceId": studio, "name": "Studio"
             }))
             .unwrap(),
         );
@@ -776,6 +780,7 @@ fn a_refused_try_again_says_why_in_its_row() {
         let refusal = RetryFailure::Refused {
             code: code.into(),
             message: "backend refusal".into(),
+            cannot_ask: false,
         };
         assert_eq!(rows::retry_words(&refusal), expected);
     }
@@ -902,12 +907,10 @@ fn the_attachment_stop_is_visible_and_spoken_without_requesting_a_retry() {
                 .rect;
             assert!(text[0] >= line[0] && text[0] + text[2] <= line[0] + line[2] + 1.);
             assert!(text[1] >= line[1] && text[1] + text[3] <= line[1] + line[3] + 1.);
-            if size.0 == 980. {
-                assert!(
-                    text[3] > 20.,
-                    "the result must wrap at the minimum width: {text:?}"
-                );
-            }
+            assert!(
+                text[3] < 24.,
+                "the result has the whole width, also of the smallest window: {text:?}"
+            );
         }
         assert!(sent_of(&sent, Op::CoreImportRetry).is_empty());
         assert!(sent_of(&sent, Op::CoreImportStart).is_empty());

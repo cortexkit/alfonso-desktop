@@ -189,9 +189,8 @@ fn a_click_in_a_text_field_draws_no_ring_and_tab_back_then_does() {
     let mut rt = rooms(size);
     let mut rings = Rings::new(size);
     new_room(&mut rt);
-    // A click on the picked policy takes the keyboard from the title.
-    let policy = rect_of(&rt, "join-invited").expect("the picked policy");
-    click(&mut rt, policy);
+    // Tab takes the keyboard from the title.
+    press_key(&mut rt, Key::Tab);
     settle(&mut rt, 2);
     let title = rect_of(&rt, "room-title").expect("the title field");
     click_then_keys(&mut rt, &mut rings, title, |rt| {
@@ -219,17 +218,27 @@ fn a_budget_field_shows_its_ring_only_for_the_keyboard() {
 }
 
 #[test]
-fn a_click_on_a_radio_row_draws_no_ring_and_tab_back_then_does() {
+fn a_click_on_a_choice_leaves_the_keyboard_and_tab_there_draws_its_ring() {
     let size = (1280., 820.);
     let mut rt = rooms(size);
     let mut rings = Rings::new(size);
     new_room(&mut rt);
-    // The policy already picked, so the click changes only where focus is.
+    // The policy already picked, so the click changes nothing else.
     let policy = rect_of(&rt, "join-invited").expect("the picked policy");
-    click_then_keys(&mut rt, &mut rings, policy, |rt| {
-        press_with(rt, Key::Tab, REVERSE_TAB);
-        press_key(rt, Key::Tab);
-    });
+    rt.pointer_move(policy[0] + policy[2] / 2., policy[1] + policy[3] / 2.);
+    settle(&mut rt, 2);
+    let rest = rings.round(&mut rt, policy);
+    click(&mut rt, policy);
+    settle(&mut rt, 2);
+    assert_eq!(focused(&rt).key.as_deref(), Some("room-title"));
+    assert!(
+        rest == rings.round(&mut rt, policy),
+        "the click drew a ring"
+    );
+    press_key(&mut rt, Key::Tab);
+    settle(&mut rt, 2);
+    assert!(holds(policy, focused_rect(&rt)), "Tab goes to the choice");
+    assert!(rest != rings.round(&mut rt, policy), "Tab drew no ring");
 }
 
 #[test]

@@ -92,10 +92,10 @@ fn every_test_draws_with_the_shared_device() {
         }
     }
     let mut found = Vec::new();
-    walk(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut found,
-    );
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (_, folder) in crate::palette::fence::window_sources(repository) {
+        walk(&folder, &mut found);
+    }
     assert!(
         found.is_empty(),
         "these make a graphics device of their own; use screen_tests::gpu::Pictures: {found:?}"

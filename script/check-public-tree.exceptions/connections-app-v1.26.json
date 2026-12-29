@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/connections-app-v1.26/README.md",
+    "category": "account-id",
+    "sha256": "4705dccf63b3f3b12225d11aaeb3e6bfeb309f7c68112fca2e2113fa045f2270",
+    "reason": "Invented account names in Service Connections' samples."
+  },
+  {
+    "path": "fixtures/connections-app-v1.26/overview-tools-changed.json",
+    "category": "account-id",
+    "sha256": "60f51d0753503747bd7b73e82d858f91d971929682660c1d0553e5d891e8198c",
+    "reason": "Invented account names in Service Connections' samples."
+  },
+  {
+    "path": "fixtures/connections-app-v1.26/overview-two-addresses.json",
+    "category": "account-id",
+    "sha256": "d9ff70174f166a4150e651d6cd04715944f489909b7f449ac6adf2f6bf4af2f3",
+    "reason": "Invented account names in Service Connections' samples."
+  },
+  {
+    "path": "fixtures/connections-app-v1.26/plugin-sign-in-watch.json",
+    "category": "account-id",
+    "sha256": "32e78c72b017a58a3443bc6657f691e865ad373184d0f3271713ba9b773d40aa",
+    "reason": "Invented account names in Service Connections' samples."
+  },
+  {
+    "path": "fixtures/connections-app-v1.26/plugin-tools-listing.json",
+    "category": "account-id",
+    "sha256": "55801907cfab6b7e67ac6b6a8c9f86c8293eebf7f8dfa9dba663de2bb98b53d8",
+    "reason": "Invented account names in Service Connections' samples."
+  }
+]

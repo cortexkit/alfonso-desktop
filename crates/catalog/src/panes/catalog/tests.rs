@@ -31,6 +31,26 @@ fn names<'a>(shown: &[&'a Package]) -> Vec<&'a str> {
     shown.iter().map(|package| package.short_name()).collect()
 }
 
+/// Service Connections runs a tool at once when its server marks it as
+/// read-only, whoever reviewed the server. So the note above the list and the
+/// page of an entry say that, and no place promises a question for every
+/// action.
+#[test]
+fn every_warning_of_the_open_directory_says_that_reads_run_without_asking() {
+    let rule = "Tools that the server marks as read-only run without asking. Your settings decide whether the others ask you first.";
+    for (said, before) in [
+        (MORE_NOTE, "Services CortexKit hasn\u{2019}t reviewed."),
+        (
+            DIRECTORY_WARNING,
+            "Not reviewed by CortexKit. Its listing comes from the open MCP directory.",
+        ),
+    ] {
+        assert_eq!(said, format!("{before} {rule}"));
+    }
+    // A row leaves the rule to the note above the list, and promises nothing.
+    assert_eq!(NOT_REVIEWED, "Not reviewed.");
+}
+
 /// The release already selected is never offered as an update, even when
 /// the public list's latest is that release and the service's report names
 /// it beside each row of the package: the selected row can't move to its
@@ -320,7 +340,7 @@ fn a_row_says_what_uses_a_package_or_that_it_is_not_installed() {
     // the project pack, with no per-Alfonso pins.
     assert_eq!(
         row_line(&flow, here(&flow, Some(&read), None)),
-        "Flow \u{00b7} Used by 2 Fonsos"
+        "Automation \u{00b7} Used by 2 Fonsos"
     );
     assert_eq!(
         here_fact(here(&memory, Some(&read), None)).as_deref(),

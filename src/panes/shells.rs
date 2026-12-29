@@ -14,8 +14,8 @@ use alfonso_core::panes::shells::{self as rules, Body, Line, State as Glyph, Tab
 use alfonso_core::wire::shells::Row;
 use alfonso_core::wire::stop::StopControl;
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle,
-    Tx, col, el, row, text,
+    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, col, el,
+    row, text,
 };
 
 use super::Drawn;
@@ -188,16 +188,18 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
         }
         Ok(rows) => list(s, pane, agent, &rows, selection),
     };
-    let viewport = col()
-        .key(key)
-        .role("list")
-        .label(rules::TITLE)
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-        .child(content);
+    let viewport = crate::ui::scroll_fade(
+        col()
+            .key(key)
+            .role("list")
+            .label(rules::TITLE)
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        FADE,
+    )
+    .child(content);
     Some(Drawn {
         recessed: false,
         column: None,

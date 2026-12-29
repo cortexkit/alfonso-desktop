@@ -28,7 +28,7 @@ invented. The credential reference is a reference, never a secret.
 | `schema-setting-levels.request.json` | Read the invented module whose settings have technical levels |
 | `schema-setting-levels.reply.json` | A tagged leaf, group, tagged union, and array; one group child inherits the level and the other declares a more technical level |
 | `schema-safety-marks.request.json` | Read the built-in daemon schema |
-| `schema-safety-marks.reply.json` | The daemon's six marked settings and their level values and lines |
+| `schema-safety-marks.reply.json` | The daemon's six marked settings with their level values and lines, and `question_details`, which no level sets |
 | `schema-mcp-access.request.json` | Read the MCP stdio adapter's schema |
 | `schema-mcp-access.reply.json` | Per-server Access's ordered raising bound and the subset-only selected folder list |
 | `schema-titled-values.request.json` | Read a schema with human-readable labels for a closed string setting |
@@ -107,6 +107,23 @@ before. Regenerate with:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- samples_of_an_updates_settings_match
 ```
 
+## Approving one module's changed program
+
+Each file has a `request` and its `reply`. All programs, names and paths are
+invented.
+
+| File | Body |
+| --- | --- |
+| `plan-program.changed.json` | `config.plan_program` for a module with two programs. One was replaced by a file that isn't a release, so `program_changes` has one row, with the release that was approved in `old` |
+| `plan-program.new-file.json` | The module now starts a file in another folder: one row has no `old`, the other no `new` |
+| `plan-program.nothing-to-approve.error.json` | The files are the approved ones |
+
+Regenerate with:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match_real_handler_bytes
+```
+
 ## Safety level reads and plans
 
 | File | Body |
@@ -120,6 +137,9 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- samples_of_an_updates_settings_mat
 | `safety-asked.request.json` | Record that the safety question has been answered |
 | `safety-asked.reply.json` | The daemon now has an answer marker |
 | `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
+| `plan-level-all-stamped.json` | One Locked plan with changed values and matching defaults written down |
+| `plan-level-all-only-written.json` | A Balanced plan that writes down matching defaults without changing any values |
+| `plan-level-all-unstamped.json` | Separate Locked plans for each user file, including a file that only writes down a matching default |
 | `plan-level-unstamped.json` | Three Locked plans in entry order, each editing one user file |
 | `plan-level-empty.json` | No plans after the settings already match Locked |
 
@@ -171,6 +191,45 @@ and immutable baseline. No module process is started.
 - `plan-edit-field-directions.json`: three edits with `tightens`, `unknown` and
   `loosens` in the view's `field_directions` array. The rows mirror the identity
   and order of the changed fields without altering the digest-bound plan.
+- `plan-field-texts.json`: a plan with one changed setting of each kind, in words
+  in `field_texts`, with `field_directions` beside it. One value is a saved key,
+  one setting is an entry of a map, one belongs to a project, and two have the
+  same title. The project inherits the user's changes; the sample leaves out
+  those repeated rows. The last row has a path that no schema knows. It was put
+  into the plan for this sample, because the daemon refuses such a value.
+- `consent-request-field-texts.json`: the whole `consent/v1` request for the
+  same plan, as Connected Devices gets it for the phone card. `field_directions`
+  and `field_texts` have one row for every change, in the plan's order.
+  The other plan samples are older than `field_texts` and don't show it.
+- `presence-setting-questions.json`: the system question for a changed value,
+  with a checked part's title, with `question_details`, and without a checked part.
+- `edit-note.request.json`: `config.edit_note` from Code Tools. A worker of an agent
+  ran a command while the module's user file changed.
+  `edit-note.reply.json` is the answer for a watched file, and
+  `edit-note.not-recorded.reply.json` for another one.
+- `plan-authors.json`: `config.plan_get` for changes in three files. Two agents
+  changed the user file. The first of them changed the workspace's file after somebody
+  whom no note names, so that row has `others`. Nobody told about `daemon.jsonc`.
+- `consent-request-authors.json`: the whole `consent/v1` request for the same plan,
+  with the same `authors` and `field_authors`.
+- `plan-service-file-authors.json`: an agent changed `subc.jsonc` and a person
+  `daemon.jsonc`. The first isn't in the plan's `fields`, so its author is named by
+  `service_file_authors` alone. The request for a phone card has no names then.
+  Regenerate the samples of this and the three points before with
+  `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 plan_authors`.
+- `waiting-change-by-agent.jsonl`: three exchanges in order, one per line. The
+  app sees a change waiting in `config.status`, requests a `config.plan`, and
+  reads it again by digest with `config.plan_get`. Both plan views name the
+  author and the reason recorded by `config.edit_note`.
+- `project-settings-card.request.json`: the whole `consent/v1` request for the card of a
+  project whose own settings file an agent changed, as a surface gets it that keeps cards.
+  `answers` and `note` say in words what the two answers do. The answers are
+  `project-settings-card.approved.reply.json` and
+  `project-settings-card.declined.reply.json`. After `declined` the service writes nothing
+  into the project. `project-settings-card.withdrawal.json` is the `CANCEL` frame that
+  takes the card away: it has no body, and its `correlation` is that of the request's frame
+  (12 is an example). Regenerate them with
+  `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 project_card_samples`.
 - `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording
@@ -202,6 +261,12 @@ and immutable baseline. No module process is started.
 - `plan-refused-schedule.json`: refuse the schedule `0 3 * * 8` for `/cleanup`.
   The refusal row carries `value_invalid`, the pointer, and the plain-words
   problem: `must be a valid schedule: day-of-week must be between 0 and 7`.
+- `plan-waiting-module.json`: `config.plan` for the changed files of two modules
+  while one of them is off. The plan has only the running module's change.
+  `waiting_modules` names the other one with its files, the reason and a sentence.
+- `plan-nothing-to-approve.json`: the same when only the module that is off has a
+  changed file. `nothing_to_approve` is true, and the service keeps no plan.
+  Show the sentences and offer no approval.
 - `plan-get.json`: the identical pending view, retrieved by digest.
 - `plan-discard.json`: dropping that pending plan without applying it.
 - `plan-base-changed.json`: `config_changed_since_review` because a touched
@@ -214,7 +279,20 @@ and immutable baseline. No module process is started.
   with the corresponding `config.plan_get` view. An oversized pending change
   instead has `pending_settings_card_reason: "too many changes for the phone card"`.
   If no approving device can receive the card, the reason is
-  `"no approving device to send the card to"`. The daemon never opens an OS prompt on its own.
+  `"no approving device to send the card to"`. If only this computer may approve the
+  change, or the card is too large for the surface, it is
+  `"approve this change in Alfonso on this computer"`. The daemon never opens an OS prompt on its own.
+  The view can carry `settings_first_changed_ms` and `settings_last_changed_ms`;
+  a reader must not need them.
+- `apply-waiting.json`: `config.apply` from a process of a module while settings
+  approval is on. The change stands in the settings file and waits for the card.
+  Never show it as applied: there is no `generation`.
+- `unstamp-person-only.json`: `config.unstamp` from such a process, refused with
+  `person_only` before anything is shown to the person. `config.rollback`
+  gets the same refusal, and so does an apply of a plan that turns settings
+  approval on or off or goes back to earlier settings.
+- `unstamp-app-not-released.json`: the same request from an Alfonso that isn't a
+  released one. `detail.reason` says so, and the message says what helps.
 - `workspace-settings-card.json`: a plan view projection illustrating a single
   workspace file with separate field effects for two inheriting projects.
   `view.settings_file_change` is display-only; consent sees the digest-bound plan,
@@ -290,6 +368,9 @@ channel-0 handlers and watch/delivery workers. Most samples pair `request` and
 | `project-status-root-io.json` | `config.status` while one root job is past its deadline; idle status omits `root_io`. |
 | `project-status-file-errors.json` | On an unstamped daemon (its settings store has no approval key yet, so settings apply without approval), `config.status` reports a refused project file immediately, without waiting for confirmation on a second poll. |
 | `project-status-workspace-file-error.json` | `config.status` reports the same workspace file path for two projects when the workspace sets a user-only field. |
+| `project-get-left-out.json` | `config.get` for a project whose file has a wrong value for a limit and a setting that this version doesn't know: `left_out` names both, and the project layer's `bytes` and `digest` are the rest of the file. |
+| `project-show-left-out.json` | `config.show` for the same project: `notes` names both lines, one with `warning`, and `layers` has the file as it is. |
+| `project-status-left-out.json` | `config.status` on the same unstamped daemon: the notes are in `setting_notes`, and there is no `file_errors`. |
 
 The legacy watch test compares raw resync bodies before and after adding
 project layers. On the same layered state, legacy subscribers get no project
@@ -317,6 +398,7 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
   project_settings_watch_projects_isolate_validation_and_resync_on_drop \
   project_settings_status_reports_fresh_file_errors_without_owner_lock \
   project_settings_status_attributes_forbidden_workspace_field \
+  left_out_lines_are_named_by_show_and_status_with_a_warning_for_a_limit \
   --test-threads=1
 ```
 
@@ -324,12 +406,12 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
 
 These bodies come from the daemon's fleet settings code: the record builder
 behind `config.plan` for a `fleet` edit, the decision behind
-`config.fleet_deliver`, the replies to `config.show` and
-`config.fleet_status`, and the daemon's module-facing `config.get` and
+`config.fleet_deliver`, the replies to `config.show`, `config.fleet_status`
+and `config.fleet_renew`, and the daemon's module-facing `config.get` and
 `config.review` operations. Records are signed with fixed P-256 test keys, whose
 signatures are deterministic, at a fixed time. The planned record's id and time
-are fixed too; the daemon draws a random id and uses the current time. The
-record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
+and those of the renewed records are fixed too; the daemon draws random ids and
+uses the current time. The record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
 the modules named in the records' subjects are invented. A sample with
 `held_records` was answered while the daemon already held those records for
 the subject.
@@ -350,6 +432,7 @@ the subject.
 | `fleet-show-through-fleet.json` | `config.show` through `fleet`: an applied fleet value and defaults in a marked object, without the local settings layer |
 | `fleet-show-through-fleet-default.json` | `config.show` through `fleet`: a marked setting with no applied fleet value falls back to `default` even though the user set it locally |
 | `fleet-status.json` | The held and pending records for a subject, with state and fleet-records digests of their canonical JSON bytes (RFC 8785) |
+| `fleet-renew.json` | Two values whose key was removed, as unsigned records for a new key. `reply` has `next`, `next_reply` has the rest, and `empty_reply` answers a key that signed nothing here. A real reply holds up to 64 records; this one was cut after one |
 
 The module-facing samples replace the temporary configuration directory in
 user paths with `/home/example`. The fleet snapshot has canonical sorted-key
@@ -361,6 +444,7 @@ Regenerate these samples on Linux from the repository root:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- fleet_deliver_vectors_match_the_samples fleet_plan_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_renew_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_layer_vectors_match_real_handler_bytes
 (cd vectors/config-settings-v1 && export LC_ALL=C && sha256sum *.json > SHA256SUMS)
 ```

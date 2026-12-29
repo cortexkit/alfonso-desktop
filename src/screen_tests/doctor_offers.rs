@@ -214,7 +214,7 @@ fn doctor_offers_chat_reveals_its_choice_if_the_chat_scrolled_while_open() {
     ring_call(&mut rt, pane, &agent);
     press(&mut rt, Key::Enter);
     assert_doctor_without_children(&rt);
-    rt.update(|_, tx| tx.scroll_to_y(format!("chat-{pane}"), 0.));
+    rt.update(|s, tx| tx.scroll_to_y(chat_area(s, pane), 0.));
     settle(&mut rt, 4);
     assert!(
         !rt.state
@@ -278,7 +278,7 @@ fn doctor_offers_notice_buttons_follow_tab_order_only_after_a_failed_try() {
     assert_doctor_without_children(&rt);
     assert!(contains_words(
         &rt,
-        "Called from the notice that Fonso can't reach CortexKit on this computer."
+        "Called from the notice that Alfonso can't reach CortexKit on this computer."
     ));
     press(&mut rt, Key::Escape);
     assert_eq!(keyboard_at(&rt).as_deref(), Some(DOCTOR_BUTTON));

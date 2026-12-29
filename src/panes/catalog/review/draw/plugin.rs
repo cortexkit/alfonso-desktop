@@ -213,7 +213,7 @@ fn line(s: &App, item: &GroupRow, narrow: bool) -> El {
                 RowChange::New | RowChange::Changed => (STRONG, p.ask_ink),
                 RowChange::Removed | RowChange::Kept => (TEXT, p.ink_3),
             };
-            value_row(words(s, change.words(), style, ink).nowrap(), value, narrow)
+            value_row(words(s, change.words(), style, ink).nowrap(), value, narrow).items_baseline()
         }
         None => row()
             .test_id(CONTENT_TEST)

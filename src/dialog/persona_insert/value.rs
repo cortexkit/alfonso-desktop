@@ -95,6 +95,12 @@ pub(in crate::dialog) struct Opened {
     search: TextEdit,
 }
 
+impl Opened {
+    pub(super) fn holds_changes(&self) -> bool {
+        self.form.chosen()
+    }
+}
+
 /// The key of control `control` of opening `token`'s dialog.
 pub(super) fn key(token: OpeningToken, control: &str) -> String {
     format!("persona-value-{}-{control}", token.0)
@@ -130,6 +136,7 @@ pub(crate) fn open(s: &mut App, window: WindowId, token: OpeningToken, back: Str
     cover(
         s,
         window,
+        token,
         Dialog::with(step, Form::Value(Box::new(opened))),
         back,
     );
@@ -601,7 +608,7 @@ fn set_guard(s: &mut App, window: WindowId, token: OpeningToken, guard: Guard) {
 /// since the dialog took its selection.
 fn insert(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut Tx) {
     if insert_into(s, window, token) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
     }
 }
 

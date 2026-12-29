@@ -284,7 +284,7 @@ async fn follow<F: Future<Output = Result<Watch, CallError>>>(
             }
             Err(End::Missing(reason)) => Err(WatchFailure::Failed(reason)),
             Err(End::Call(error)) => Err(WatchFailure::of(OP.module(), &error, |error| {
-                describe_for(error, false, "the flows", true)
+                describe_for(error, false, "the automations", true)
             })),
             Ok(()) => Ok(()),
         };

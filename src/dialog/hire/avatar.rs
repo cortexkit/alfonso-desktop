@@ -139,7 +139,7 @@ fn close(s: &mut App, tx: &mut Tx, take: bool) {
         && let Some(avatar) = choosing.chosen()
         && opened.form.pick_avatar(avatar)
     {
-        opened.changed_material();
+        opened.picked();
     }
     crate::ui::focus_when_shown(tx, CHANGE);
     tx.instant();

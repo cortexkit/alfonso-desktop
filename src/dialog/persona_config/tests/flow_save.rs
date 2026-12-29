@@ -296,6 +296,58 @@ fn save_from_the_ready_row_sends_the_row_as_shown_once() {
     );
 }
 
+#[test]
+fn saving_an_on_demand_automation_announces_that_it_needs_setup() {
+    let daily = |revision, checked| {
+        let mut reply = unlisted_at(revision, checked);
+        let flow = reply["result"]["other"]["flows"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["package"] == READY)
+            .unwrap();
+        flow["title"] = json!("Daily check-in");
+        flow["runs"] = json!("on_demand");
+        reply
+    };
+    let (mut rt, id, calls, stand) =
+        save_window(daily(READ_AT, false), in_turn(&["flow_change_applied"]));
+    check_ready(&mut rt);
+    let applied = case("flow_change_applied")["reply"]["result"]["revision"]
+        .as_u64()
+        .expect("the revision confirmed by Save");
+    stand.borrow_mut().read = daily(applied, true);
+    press(&mut rt, SAVE);
+    let name = rt.state.agent(&id).unwrap().name.clone();
+    let saved = format!(
+        "Saved. {name} can set up “Daily check-in” from its next message on. Ask {name} for it."
+    );
+    wait_for(&mut rt, "the Save's setup instructions", |rt| {
+        text(rt, &saved)
+    });
+    let status = crate::dialog::details::tests::element(&rt, |e| e.text.as_deref() == Some(&saved))
+        .expect("the receipt");
+    assert_eq!(status.role, "status");
+    wait_for(&mut rt, "the checked configuration", |rt| {
+        draft_now(rt).1 == applied
+    });
+    bring(
+        &mut rt,
+        crate::dialog::persona_config::flows::group_key(Group::OnDemand),
+    );
+    let caption = format!(
+        "These run only after {name} sets one up. Ask {name} for it. {name} can use the same automation more than once."
+    );
+    assert!(text(&rt, &caption));
+    assert!(text(&rt, &saved), "the refresh doesn't remove the receipt");
+    crate::dialog::details::tests::turn_to(
+        &mut rt,
+        alfonso_core::panes::details_dialog::window::Part::About,
+    );
+    assert!(!text(&rt, &saved));
+    assert_eq!(sent(&calls, Op::CoreAgentConfigure).len(), 1);
+}
+
 /// From the keyboard: Space on the Ready row's check, which holds the
 /// keyboard, and the Save chord send the same batch as the pointer does.
 #[test]

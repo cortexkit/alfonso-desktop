@@ -43,6 +43,10 @@ pub(crate) struct QuickLook {
     pub(crate) note: Option<String>,
     /// How often the box's words or files changed.
     revision: u64,
+    /// The box's field that has the keyboard, the last one behind those over
+    /// its quotes. The drawing kept from before says that the field doesn't
+    /// have it, and Rune would take the keyboard away again.
+    field: Option<usize>,
     /// How many of the box's pictures are ready to show. The small copy each
     /// is shown by is made after the file joins the box.
     pictures: usize,
@@ -143,6 +147,7 @@ fn look(s: &App, which: impl Which) -> Option<QuickLook> {
             .and_then(note)
             .or_else(|| visit.updated.as_ref().map(updated_words)),
         revision: host.chats.revision(window, chat).revision,
+        field: draft.and_then(|draft| draft.words.focused_field()),
         pictures: draft.map_or(0, |draft| {
             let ready = |file: &&Staged| s.chat_files.picture(picture_key(file)).is_some();
             draft.files.staged.iter().filter(ready).count()
@@ -171,6 +176,7 @@ fn note(draft: &chats::QuickDraft) -> Option<String> {
     }
     Some(match &draft.outcome {
         Some(Outcome::Refused(reason)) => format!("Not sent: {reason}"),
+        Some(Outcome::TooLong(over)) => over.not_sent(),
         Some(Outcome::NotSent) => {
             "Not sent. The words are still here; Send sends them again.".to_owned()
         }

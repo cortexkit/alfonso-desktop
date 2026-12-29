@@ -47,7 +47,8 @@ fn replay_each_host_page_and_exact_read() {
             assert_eq!(calls.len(), 1, "{prefix}");
             let row = calls[0];
             assert_eq!(row.message_id, message["messageId"].as_str().unwrap());
-            let exact = exact_message(&full, &row.message_id).unwrap();
+            let exact =
+                exact_message(&full, &row.message_id, sentences::Language::English).unwrap();
             assert!(exact.unavailable.is_none());
             for (item, expanded) in [(row, false), (&exact.message, true)] {
                 assert_eq!(item.ordinal, Some(ordinal));

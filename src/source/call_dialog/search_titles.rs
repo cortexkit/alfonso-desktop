@@ -5,7 +5,7 @@
 //! ([`alfonso_core::panes::call_dialog::page::reads_stored_query`]).
 //!
 //! A search's input names no query once it is resumed, so its row and head
-//! say "Web search" ([`crate::chat::tools::WEB_SEARCH`]) until a record of
+//! say "Web search" ([`crate::chat::tools::web_search`]) until a record of
 //! it is held. The words then come from the shared chat library through
 //! [`resumed::stored_query`]: a final record from any holder stands over a
 //! start record from any, and a final record with no query says "Web
@@ -29,7 +29,7 @@ use serde_json::Value;
 use super::running::newest_view;
 use crate::chat::items::{Entry, Resumed};
 use crate::chat::pane::Titles;
-use crate::chat::tools::WEB_SEARCH;
+use crate::chat::tools::web_search;
 use crate::dialog::Dialog;
 use crate::shown::Shown;
 use crate::state::App;
@@ -226,7 +226,8 @@ pub(crate) fn dialog_heads(s: &mut App) -> bool {
                 call: call.key.clone(),
                 pin: call.pin.clone(),
             };
-            let title = stored_query(&place, cache, read).unwrap_or_else(|| WEB_SEARCH.to_owned());
+            let title = stored_query(&place, cache, read)
+                .unwrap_or_else(|| web_search(sentences::Language::English));
             let stamp = Stamp {
                 cache: cache.revision(),
                 dialogs: on_chat(all(), chat).collect(),

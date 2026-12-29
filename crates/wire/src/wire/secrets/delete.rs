@@ -9,6 +9,9 @@ use super::super::vault_cards::{
 };
 use super::{Entry, Failure, Op, Request, request, result};
 
+mod elsewhere;
+pub use elsewhere::elsewhere_preview;
+
 pub fn delete_preview(name: &str) -> Request {
     request(Op::VaultSecretDelete, &json!({"name": name}))
 }
@@ -26,7 +29,21 @@ pub struct DeleteStatement {
     items: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    status: String,
+    request_id: String,
+    expires_at_ms: i64,
+    statement_b64url: String,
+}
+
 impl DeleteStatement {
+    /// The vault's request ID for this exact deletion preview.
+    pub fn request_id(&self) -> &str {
+        &self.statement.request_id
+    }
+
     /// Whether the delete removes the secret on all the person's computers.
     pub fn all_computers(&self) -> bool {
         self.all_computers
@@ -42,15 +59,6 @@ impl DeleteStatement {
         entry: &Entry,
         home: &super::super::vault_cards::home::Home,
     ) -> Result<Self, Failure> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Preview {
-            status: String,
-            request_id: String,
-            expires_at_ms: i64,
-            statement_b64url: String,
-        }
-
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Document {

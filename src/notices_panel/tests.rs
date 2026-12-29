@@ -810,58 +810,87 @@ fn a_long_kind_gives_way_and_the_time_stays_in_its_row() {
     );
 }
 
-/// The line the row's actions take is kept while they are hidden, so a row
-/// is as tall at rest as when the pointer is over it or the keys reach it,
-/// and the rows below it stay where they were. The actions sit under the
-/// words, clear of the time at the top of the row.
+/// Everything the panel's row of notice `id` shows as words, by the words,
+/// with where they stand.
+fn words_in(rt: &Runtime<App>, id: u64) -> Vec<(String, [f32; 4])> {
+    let row = rect_of(rt, &row_key(id)).unwrap();
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| Some((e.text?, e.rect)))
+        .filter(|(_, r)| {
+            r[0] >= row[0]
+                && r[0] < row[0] + row[2]
+                && r[1] >= row[1]
+                && r[1] + r[3] <= row[1] + row[3] + 0.5
+        })
+        .collect()
+}
+
+/// A row is as high as its words, whether or not its actions show. They take
+/// the place of its date while the pointer or the keyboard is on the row, and
+/// nothing else moves.
 #[test]
-fn a_row_keeps_its_height_when_its_actions_show() {
+fn a_rows_actions_take_the_place_of_its_date() {
     let mut rt = prepared();
     open(&mut rt);
     let row = |rt: &Runtime<App>, id: u64| rect_of(rt, &row_key(id)).unwrap();
     let at_rest = [row(&rt, 3), row(&rt, 2)];
+    let words_at_rest = words_in(&rt, 3);
+    let foot = words_at_rest.iter().map(|(_, r)| r[1] + r[3]);
+    let foot = foot.fold(0., f32::max);
+    let room = at_rest[0][1] + at_rest[0][3] - foot;
+    assert!(
+        (room - S10).abs() <= 1.,
+        "{room} under the row's last words"
+    );
     assert!(
         rect_of(&rt, "notice-3-Dismiss").is_none(),
         "a row at rest shows its actions"
     );
+    let when = rect_of(&rt, "notice-3-when").expect("a row at rest shows its date");
+    // Where the first words under the date's line begin.
+    let under = words_at_rest.iter().map(|(_, r)| r[1]);
+    let under = under.filter(|top| *top > when[1] + when[3] / 2.);
+    let under = under.fold(f32::MAX, f32::min);
+
+    let acting = |rt: &Runtime<App>, how: &str| {
+        assert!(rect_of(rt, "notice-3-when").is_none(), "{how}: the date");
+        let mut right = at_rest[0][0];
+        for label in [rules::MARK_READ, rules::DISMISS, rules::MUTE] {
+            let action = rect_of(rt, &format!("notice-3-{label}")).unwrap();
+            assert!(action[0] >= right && action[2] > 0., "overlap at {label}");
+            assert_eq!(action[3], 24.);
+            assert!(
+                action[1] >= at_rest[0][1] && action[1] + action[3] <= under + 0.5,
+                "{how}: {label} at {action:?} leaves the row or covers the words at {under}"
+            );
+            right = action[0] + action[2];
+        }
+        assert!(
+            (right - when[0] - when[2]).abs() <= 0.5,
+            "{how}: they end at {right}, where the date did"
+        );
+        assert_eq!([row(rt, 3), row(rt, 2)], at_rest, "{how} moved the rows");
+        let now = words_in(rt, 3);
+        for (words, at) in words_at_rest.iter().filter(|(_, at)| *at != when) {
+            assert!(
+                now.iter()
+                    .any(|(said, r)| said == words && r[..2] == at[..2]),
+                "{how} moved {words:?}"
+            );
+        }
+    };
     let [x, y, _, _] = at_rest[0];
     rt.pointer_move(x + 40., y + 12.);
     settle(&mut rt, 2);
-    let hovered = rect_of(&rt, "notice-3-Dismiss").expect("hovering shows the actions");
-    assert_eq!(hovered[3], 24.);
-    let mut right = at_rest[0][0];
-    for label in [rules::MARK_READ, rules::DISMISS, rules::MUTE] {
-        let [left, top, width, height] = rect_of(&rt, &format!("notice-3-{label}")).unwrap();
-        assert!(left >= right && width > 0., "overlap at {label}");
-        assert_eq!([top, height], [hovered[1], 24.]);
-        right = left + width;
-    }
-    assert!(
-        right <= at_rest[0][0] + at_rest[0][2],
-        "Mute ran past the row"
-    );
-    assert_eq!(
-        [row(&rt, 3), row(&rt, 2)],
-        at_rest,
-        "hovering changed the rows"
-    );
-    let when = rect_of(&rt, "notice-3-when").unwrap();
-    assert!(
-        hovered[1] >= when[1] + when[3],
-        "the actions cover the time: {hovered:?} over {when:?}"
-    );
+    acting(&rt, "the pointer");
     rt.pointer_move(5., 600.);
     settle(&mut rt, 2);
+    assert!(rect_of(&rt, "notice-3-when").is_some());
     press(&mut rt, Key::Down);
     assert_eq!(panel(&rt).cursor, Some(3));
-    assert!(rect_of(&rt, "notice-3-Mark read").is_some());
-    assert!(rect_of(&rt, "notice-3-Dismiss").is_some());
-    assert!(rect_of(&rt, "notice-3-Mute").is_some());
-    assert_eq!(
-        [row(&rt, 3), row(&rt, 2)],
-        at_rest,
-        "reaching the row changed the rows"
-    );
+    acting(&rt, "the keyboard");
 }
 
 fn resolved_notice(id: u64, now: i64, reason: &str) -> Notice {
@@ -903,8 +932,11 @@ fn a_resolved_box_stays_in_its_column_and_is_as_tall_as_its_words() {
                 .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with(&words)))
                 .unwrap_or_else(|| panic!("{state}: no resolved box on {id}"))
                 .rect;
-            // The time ends the row's top line, at the column's right edge.
-            let when = rect_of(rt, &format!("notice-{id}-when")).unwrap();
+            // The time ends the row's top line, at the column's right edge, and
+            // so do the actions that take its place.
+            let when = rect_of(rt, &format!("notice-{id}-when"))
+                .or_else(|| rect_of(rt, &format!("{}-actions", row_key(id))))
+                .unwrap();
             assert!(
                 tag[0] + tag[2] <= when[0] + when[2] + 0.5,
                 "{state}: the box on {id} runs past its column: {tag:?}, column ends at {}",
@@ -992,6 +1024,38 @@ fn a_said_notice_draws_its_markdown_formatted_and_its_first_line_once() {
             .any(|text| text.contains("Update with npm i -g @ada-example/maps and restart")),
         "the code drew apart from its words: {shown:?}"
     );
+}
+
+/// A card that the chat draws is the same card in an open notice, and its address
+/// can be followed from there.
+#[test]
+fn an_open_said_notice_draws_a_link_as_its_card() {
+    let mut rt = prepared();
+    rt.update(|s, _| {
+        let agent = s.model.agents[1].id.clone();
+        let said = said_notice(4, s.model.now, &agent, scenes::SAID_CARD);
+        hold(s, vec![said], Vec::new(), None);
+    });
+    open(&mut rt);
+    settle(&mut rt, 4);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert!(panel(&rt).open.contains(&4));
+    settle(&mut rt, 4);
+    let elements = rt.elements();
+    let words = |text: &str| {
+        let shown = (elements.iter()).filter(|e| !e.exiting && !e.path.contains("-natural"));
+        shown
+            .filter(|e| e.text.as_deref().is_some_and(|it| it.contains(text)))
+            .count()
+    };
+    assert_eq!(words("<LinkCard"), 0, "the tag itself is drawn");
+    assert_eq!(words("Maps 2.14.0 on the web"), 1);
+    let card = (elements.iter())
+        .find(|e| e.role == "link" && e.focusable)
+        .expect("the card is a link");
+    let label = card.label.as_deref().unwrap_or_default();
+    assert!(label.contains("https://example.com/maps"), "{label}");
 }
 
 /// A long said message: paragraphs, a list and code, whose Markdown runs past
@@ -1097,23 +1161,21 @@ fn a_said_preview_that_holds_every_word_offers_no_show_all() {
     assert!(top_of(&rt, "Show less").is_some());
 }
 
-/// Show all and the row's actions share the row's last line, so a long row
-/// spends no second line on its actions.
+/// Show all stands right under the words it opens, and the row's actions on
+/// its first line.
 #[test]
-fn show_all_and_the_actions_share_one_line() {
+fn show_all_stands_under_the_words_and_the_actions_over_them() {
     let mut rt = long_said_window();
     press(&mut rt, Key::Down);
     assert_eq!(panel(&rt).cursor, Some(4));
     let more = rect_of(&rt, "notice-4-more").expect("Show all");
+    let body = rect_of(&rt, "notice-4-body").expect("the body");
     let dismiss = rect_of(&rt, "notice-4-Dismiss").expect("the reached row's actions");
-    let middle = |r: [f32; 4]| r[1] + r[3] / 2.;
+    assert!((more[0] - body[0]).abs() <= 0.5, "{more:?} under {body:?}");
+    assert!(more[1] >= body[1] + body[3]);
     assert!(
-        (middle(more) - middle(dismiss)).abs() < 1.,
-        "Show all at {more:?} and Dismiss at {dismiss:?} are on different lines"
-    );
-    assert!(
-        more[0] + more[2] < dismiss[0],
-        "Show all runs into the actions"
+        dismiss[1] + dismiss[3] <= body[1] + 0.5,
+        "{dismiss:?} {body:?}"
     );
 }
 

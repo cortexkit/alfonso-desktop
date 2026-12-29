@@ -4,14 +4,12 @@
 
 use alfonso_core::{
     magic_context::dispatch::{EARLIER_CHANGE_WAITS, SHOW_IT, TRY_AGAIN},
-    panes::{
-        notes::{self, Home, List},
-        words::COPY_HINT,
-    },
+    panes::notes::{self, Home, List},
     wire::memories::Note,
 };
 use rune::{Cursor, Key, KeyEvent, Mods, ScrollSpec, Tx, col, row};
 
+use crate::dialog::words::COPY_HINT;
 use crate::ui::scale::{S2, S16};
 use crate::{
     dialog::{
@@ -287,10 +285,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, [wide, _]: [f32; 2]) -> Frame 
     // first line shows once; a title the head must cut stays in the body.
     let rest = notes::reading(note, whole);
     // The notes are the Fonso's own, kept beside the chat it writes them in.
-    let origin = alfonso_core::panes::words::LinkOrigin {
-        chat: Some(opened.home.session.chat_key()),
-        ..Default::default()
-    };
+    let chat = opened.home.session.chat_key();
     let body = col()
         .key(BODY)
         .w_full()
@@ -302,17 +297,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, [wide, _]: [f32; 2]) -> Frame 
         .selection_enabled(!s.window().gate.looks_only())
         .scroll(ScrollSpec::default())
         .children((!rest.trim().is_empty()).then(|| {
-            col()
-                .w_full()
-                .min_w(0.)
-                .padding(S16)
-                .child(crate::panes::document::markdown(
-                    s,
-                    rest.into_owned(),
-                    move |s, href, tx| {
-                        crate::panes::document::open_link(s, href, origin.clone(), None, tx)
-                    },
-                ))
+            col().w_full().min_w(0.).padding(S16).child(super::text(
+                s,
+                rest.into_owned(),
+                Some(chat),
+            ))
         }));
     Frame {
         width: WIDTH,

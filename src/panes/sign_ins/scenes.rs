@@ -17,14 +17,18 @@ use crate::state::App;
 
 mod add;
 mod after_save;
+pub(crate) mod at_home;
 mod card_personal;
 mod cost;
 mod gateway;
 mod github;
 pub(crate) mod goes_on;
+pub(in crate::panes::sign_ins) mod losers;
 mod media;
+mod moving;
 pub(in crate::panes::sign_ins) mod names;
 pub(in crate::panes::sign_ins) mod other_account;
+mod other_computers;
 pub(crate) mod outside;
 mod personal;
 mod search;
@@ -37,7 +41,10 @@ pub(in crate::panes::sign_ins) mod withdrawn;
 pub(crate) use github::GITHUB_CONNECTION_SCENES;
 
 pub(crate) use after_save::SCENES as AFTER_SAVE_SCENES;
+pub(crate) use at_home::SCENES as AT_HOME_SCENES;
 pub(crate) use cost::SCENES as COST_SCENES;
+pub(crate) use losers::SCENES as LOSER_SCENES;
+pub(crate) use moving::SCENES as MOVE_SCENES;
 pub(crate) use this_computer_only::SCENES as THIS_COMPUTER_ONLY_SCENES;
 pub(crate) use versions::SCENES as VERSION_SCENES;
 
@@ -54,6 +61,8 @@ pub(super) enum Preview {
     Code,
     Expired,
     Key,
+    /// A new key for a row whose old one still works.
+    KeyWorks,
     KeyRefused,
     Add,
     Added,
@@ -68,6 +77,9 @@ pub(super) enum Preview {
     GatewayPick,
     GatewaySearch,
     GatewayForm,
+    /// The gateway's form with a vendor chosen that no model can use a
+    /// gateway for.
+    GatewayNoModels,
     GatewayOther,
     PlainPick,
     PlainForm,
@@ -92,7 +104,7 @@ pub(super) enum Preview {
 
 impl Preview {
     pub(super) fn focuses_key(self) -> bool {
-        matches!(self, Self::Key | Self::KeyRefused)
+        matches!(self, Self::Key | Self::KeyWorks | Self::KeyRefused)
     }
 
     /// Whether a form's key field shows a sample key, as dots, in the
@@ -101,6 +113,7 @@ impl Preview {
         matches!(
             self,
             Self::GatewayForm
+                | Self::GatewayNoModels
                 | Self::GatewayOther
                 | Self::PlainForm
                 | Self::GatewayRefused
@@ -168,6 +181,9 @@ impl Preview {
                 "Cloudflare Workers AI",
                 "Cloudflare",
             ),
+            (Self::KeyWorks, "openai") => {
+                (Mode::Key, PanelPhase::Live(Mode::Key), "OpenAI", "OpenAI")
+            }
             (Self::KeyRefused, "cf") => (
                 Mode::Key,
                 PanelPhase::Failed {
@@ -202,11 +218,11 @@ impl Preview {
                 _ => None,
             },
             submit: match self {
-                Self::Key => Some(LoginSubmission::Key),
+                Self::Key | Self::KeyWorks => Some(LoginSubmission::Key),
                 Self::Browser => Some(LoginSubmission::Callback),
                 _ => None,
             },
-            sample_key: self == Self::Key,
+            sample_key: matches!(self, Self::Key | Self::KeyWorks),
             personal: false,
             key_url: None,
             key_provider: None,
@@ -230,10 +246,23 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("sign-ins-other-account", other_account::short),
     ("sign-ins-other-account-long", other_account::long),
     ("sign-ins-other-account-unnamed", other_account::unnamed),
+    ("sign-ins-lost-logins", |s| {
+        other_computers::show(s, other_computers::Look::Lost)
+    }),
+    ("sign-ins-hidden-logins", |s| {
+        other_computers::show(s, other_computers::Look::Hidden)
+    }),
+    ("sign-ins-hidden-logins-closed", |s| {
+        other_computers::show(s, other_computers::Look::HiddenClosed)
+    }),
+    ("sign-ins-other-computers-long", |s| {
+        other_computers::show(s, other_computers::Look::Long)
+    }),
     // A sign-in that failed, and one that goes on, with the person elsewhere.
     ("sign-ins-failed-elsewhere", goes_on::failed),
     ("sign-ins-add-put-away", goes_on::added),
     ("10-key", |s| show(s, Preview::Key)),
+    ("sign-ins-key-works", |s| show(s, Preview::KeyWorks)),
     ("11-key-refused", |s| show(s, Preview::KeyRefused)),
     ("12-add", |s| show(s, Preview::Add)),
     ("13-added", |s| show(s, Preview::Added)),
@@ -260,6 +289,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("25-gateway-other", |s| {
         gateway::show(s, Preview::GatewayOther)
+    }),
+    ("sign-ins-gateway-no-models", |s| {
+        gateway::show(s, Preview::GatewayNoModels)
     }),
     ("26-plain-pick", |s| gateway::show(s, Preview::PlainPick)),
     ("27-plain-form", |s| gateway::show(s, Preview::PlainForm)),
@@ -481,6 +513,7 @@ pub(super) fn show(s: &mut App, preview: Preview) {
         Preview::Needs | Preview::Narrow => Some("chatgpt"),
         Preview::Browser | Preview::Code | Preview::Expired => Some("chatgpt"),
         Preview::Key | Preview::KeyRefused => Some("cf"),
+        Preview::KeyWorks => Some("openai"),
         Preview::Added => Some("openrouter"),
         Preview::Verify | Preview::Ineligible | Preview::Suspended => Some("antigravity"),
         Preview::Copy => Some("copy"),
@@ -568,7 +601,13 @@ pub(super) fn inventory(rows: Vec<Value>, unavailable: bool) -> Vault {
 pub(crate) fn hold_logins(s: &mut App, logins: &[(&str, &str)]) {
     let rows = logins
         .iter()
-        .map(|(id, state)| connector(id, id, "ai_models", state, Some("anthropic"), false))
+        .map(|(id, state)| {
+            // As the vault names them: by the account's own name, with the
+            // label its id ends in.
+            let mut login = connector(id, "Claude", "ai_models", state, Some("anthropic"), false);
+            login["label"] = json!(id.rsplit(':').next());
+            login
+        })
         .collect();
     s.panes.sign_ins.vault = inventory(rows, false);
 }
@@ -624,13 +663,17 @@ pub(super) fn inventory_and_watch(
 /// The inventory with `catalog` as the vault's whole `login.providers`
 /// reply.
 pub(super) fn inventory_with_catalog(rows: Vec<Value>, catalog: Value) -> (Vault, InventoryWatch) {
+    inventory_reply(json!({"result":{"rows": rows}}), catalog)
+}
+
+fn inventory_reply(body: Value, catalog: Value) -> (Vault, InventoryWatch) {
     let mut vault = Vault::default();
     assert!(vault.open().is_empty());
     let reads = vault.reconnect();
     let mut list = Vec::new();
     for read in reads.iter().filter_map(read) {
         match read.kind {
-            ReadKind::List => list = reply(&mut vault, read, json!({"result":{"rows": rows}})),
+            ReadKind::List => list = reply(&mut vault, read, body.clone()),
             ReadKind::Providers => {
                 reply(&mut vault, read, catalog.clone());
             }

@@ -13,15 +13,20 @@ pub const TITLE: &str = "Asks";
 /// earlier display name so a window that showed it still resolves, while the
 /// place itself shows [`TITLE`].
 pub const SAVED_PLACE_ID: &str = "Needs you";
-pub const EMPTY: &str = "Nothing waits on you.";
+/// A permission request can still be waiting in Approvals when Asks is empty.
+pub fn no_questions() -> Empty {
+    Empty::new(
+        "No open questions",
+        "Your Fonsos’ questions and reviews appear here. For permission requests, open Approvals.",
+        "No open questions.",
+    )
+}
 
-/// What the pane says while nothing waits on the person, with [`EMPTY`] as
-/// its one line.
-pub fn nothing_waits() -> Empty {
+fn nothing_waits() -> Empty {
     Empty::new(
         "Nothing waits on you",
         "Asks, approvals and reviews your Fonsos send you show here.",
-        EMPTY,
+        "Nothing waits on you.",
     )
 }
 pub const SETTINGS_FILE: &str = "needs.json";
@@ -598,7 +603,13 @@ fn view(
     View {
         body,
         count: (count != 0).then(|| count.to_string()),
-        empty: empty.then(nothing_waits),
+        empty: empty.then(|| {
+            if nav.include_approvals {
+                nothing_waits()
+            } else {
+                no_questions()
+            }
+        }),
         notice,
         navigation: nav,
     }
@@ -723,6 +734,7 @@ mod tests {
                 revision: 1,
                 reply_deliver: Vec::new(),
                 revision_deliver: None,
+                review_notice: None,
             }],
             at: None,
         });
@@ -735,6 +747,32 @@ mod tests {
             Some("Agent Coordination can’t be reached right now.")
         );
         assert_eq!(asks.waiting().len(), 1);
+    }
+
+    #[test]
+    fn no_open_questions_does_not_rule_out_pending_approvals() {
+        let mut model = Model::sample(0);
+        let mut approval = model.asks[0].clone();
+        approval.kind = crate::model::AskKind::Approval;
+        model.asks = vec![approval];
+        let settings = NeedsSettings::default();
+        assert_eq!(model.needs_in_order(settings.order).len(), 1);
+        let view = shown(
+            &model,
+            settings,
+            &State::default(),
+            room(800., 420.),
+            ReadState::asks(&Asks::default()),
+        );
+        assert_eq!(view.notice, None);
+        assert_eq!(
+            view.empty,
+            Some(Empty::new(
+                "No open questions",
+                "Your Fonsos’ questions and reviews appear here. For permission requests, open Approvals.",
+                "No open questions.",
+            ))
+        );
     }
 
     #[test]
@@ -776,7 +814,7 @@ mod tests {
             view(&asks, &account, 420.).notice.as_deref(),
             Some("The account didn’t answer in time.")
         );
-        account.landed(Ok((Vec::new(), Vec::new())));
+        account.landed(Ok((Vec::new().into(), Vec::new())));
         let read = view(&asks, &account, 420.);
         assert_eq!(read.notice, None);
         assert_eq!(

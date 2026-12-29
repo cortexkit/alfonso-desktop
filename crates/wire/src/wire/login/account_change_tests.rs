@@ -22,20 +22,36 @@ fn sent(request: Request) -> Value {
 
 #[test]
 fn every_recorded_frame_and_row_of_an_account_change_is_read() {
-    let samples = samples();
-    let cases = samples.as_object().unwrap();
-    assert_eq!(cases.len(), 6);
+    let old = samples();
+    let current: Value =
+        serde_json::from_str(fixture!("login-account-change-v1-pretag/cases.json")).unwrap();
+    assert_eq!(old.as_object().unwrap().len(), 6);
+    assert_eq!(current.as_object().unwrap().len(), 8);
+    check_frames(&old, false);
+    check_frames(&current, true);
+}
+
+fn check_frames(cases: &Value, names_accounts: bool) {
     let person = Some("fixture-person@example.com");
     let work = Some("fixture-work@example.com");
     // Each case: whose account the row is before and after, and whose the
     // done event names; none there means the session ends as another account.
-    for (name, before, after, done) in [
+    let mut expected = vec![
         ("other_account", person, person, None),
         ("other_account_allowed", person, work, Some(work)),
         ("same_account", person, person, Some(person)),
         ("new_account_unknown", person, person, Some(person)),
-        ("saved_account_unknown", None, work, Some(work)),
-    ] {
+    ];
+    if names_accounts {
+        expected.extend([
+            ("saved_account_unknown", None, None, None),
+            ("saved_account_unknown_allowed", None, work, Some(work)),
+            ("both_accounts_unknown", None, None, Some(None)),
+        ]);
+    } else {
+        expected.push(("saved_account_unknown", None, work, Some(work)));
+    }
+    for (name, before, after, done) in expected {
         let case = &cases[name];
         for (rows, whose) in [("connectors_before", before), ("connectors_after", after)] {
             let rows = decode_list(&bytes(&json!({"rows": case[rows]}))).unwrap();
@@ -62,6 +78,8 @@ fn every_recorded_frame_and_row_of_an_account_change_is_read() {
                 Event::Failed {
                     reason: Failure::AccountChanged,
                     missing_scopes: Vec::new(),
+                    message: names_accounts
+                        .then(|| frames[1]["body"]["message"].as_str().unwrap().to_owned()),
                 },
                 "{name}"
             ),

@@ -31,12 +31,11 @@ pub(super) fn offering(ops: &[Op]) -> Arc<Ledger> {
     link
 }
 
-/// A window that offers sessions, whose computers become ready by their
-/// catalogs. This computer hasn't read its own, so it is still being asked.
+/// A window whose computers become ready by their catalogs. This computer
+/// hasn't read its own, so it is still being asked.
 pub(super) fn window() -> Rig {
     let mut rig = connected((1280., 800.));
     rig.rt.update(|s, _| name_computers(s));
-    rig.follow_catalogs();
     rig
 }
 
@@ -106,6 +105,102 @@ fn a_paired_computer_is_ready_only_while_its_own_link_offers_every_operation() {
     // The pairing ends.
     pair_ledgers(&mut rig, &[]);
     rig.until("Studio gone", |rig| !ready(rig, A));
+}
+
+#[test]
+fn the_computers_programs_follow_the_selection_even_while_a_menu_is_open() {
+    let mut rig = window();
+    let mut ops = NEEDS.to_vec();
+    ops.push(Op::CoreChatHosts);
+    let (a, b) = (offering(&ops), offering(&ops));
+    let hosts = Op::CoreChatHosts.name();
+    let ready: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+    ))
+    .unwrap();
+    let limited: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+    ))
+    .unwrap();
+    a.reply(hosts, bytes(&json!({"result":ready})));
+    b.reply(hosts, bytes(&json!({"result":limited})));
+    pair_ledgers(
+        &mut rig,
+        &[("fa", Some(A), Some(&a)), ("fb", Some(B), Some(&b))],
+    );
+    rig.until("both computers", |rig| {
+        ready_for(&rig.rt.state, &key(A)).is_some()
+            && ready_for(&rig.rt.state, &key(B)).is_some()
+            && rig.rail(1).is_some_and(|rail| rail.ready)
+    });
+    let id = open(&mut rig);
+    let mut desk = Desk {
+        rig,
+        a: Recorder::new(),
+        id,
+    }
+    .on_studio();
+    desk.choose(PROJECT, ONE_ROOT);
+    desk.types("Hello");
+    desk.until_sends();
+    desk.clicks(RUNNER);
+    assert!(spoken(&desk.rig.rt).contains(&"Pi".to_owned()));
+    let index = spoken(&desk.rig.rt)
+        .iter()
+        .position(|name| name == "Pi")
+        .unwrap();
+    desk.rig.rt.update(|s, tx| {
+        forms::pick_computer(s, id, &key(B));
+        crate::menu::pick(s, tx, index);
+    });
+    desk.until_read();
+    assert_eq!(desk.form().picks().harness, Some("broca"));
+    desk.rig.until("second program list", |rig| {
+        let s = &rig.rt.state;
+        let picks = forms::form(s, id).unwrap().picks();
+        let at = forms::program_place(s, picks).unwrap();
+        matches!(
+            crate::source::programs::list(s, &at),
+            crate::source::programs::List::Read(_)
+        )
+    });
+    assert!(!desk.sends());
+    desk.clicks(RUNNER);
+    let labels = spoken(&desk.rig.rt);
+    assert!(
+        labels.contains(&"Pi, Not installed".to_owned()),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"Model Runner, Not responding".to_owned()));
+    press(&mut desk.rig.rt, Key::Escape);
+    desk.choose(RUNNER, "Claude Code");
+    desk.until_sends();
+    assert_eq!(desk.form().picks().harness, Some("claude-code"));
+    assert_eq!((opened(&a), opened(&b)), (0, 0));
+
+    // The very same Pi choice is valid after returning to Studio. Check
+    // the actual open, not just the value printed on the form.
+    let _hold = a.pause_reply("session.open");
+    desk.choose(COMPUTER, STUDIO);
+    desk.until_read();
+    desk.until_sends();
+    desk.choose(RUNNER, "Pi");
+    desk.until_sends();
+    desk.send();
+    desk.rig
+        .until("the open on Studio", |_| opened(&a) + opened(&b) > 0);
+    desk.rig.settle();
+    assert_eq!((opened(&a), opened(&b)), (1, 0));
+    let sent = a
+        .asked()
+        .into_iter()
+        .find(|call| call.method == "session.open")
+        .unwrap();
+    assert_eq!(
+        sent.params["host"],
+        json!({"runner":"thalamus-harness", "harness":"pi"})
+    );
+    assert_eq!(sent.params["message"]["text"], "Hello");
 }
 
 #[test]

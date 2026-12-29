@@ -31,7 +31,151 @@ mod versions;
 const CALENDAR: &str = "@cortexkit/ability-calendar";
 const WORK_1: &str = "s77c223629b2459a5a2808aca";
 const WORK_2: &str = "sb043ebca3238b859f51038f4";
+/// What Calendar's row says it reads, by the grant the pinned choices hold.
+const READS_WORK: &str = "Only the calendar \u{201c}Work\u{201d}";
 const DIGEST: &str = "sha256:c908b2c2651bcb32947090fee432bee84a4eb56845818b7fe41d2c3e5a65b52c";
+
+#[test]
+fn mail_and_messages_ask_for_the_verified_reader_then_check_once_on_return() {
+    use crate::source::permission_setup::{Answer, Call, tests as mac};
+    use alfonso_core::wire::ability_access::Reader;
+    for (reader, folders) in [
+        (Reader::Mail, false),
+        (Reader::Messages, false),
+        (Reader::Mail, true),
+        (Reader::Messages, true),
+    ] {
+        let (mut rt, _, calls, listing, choosing) = stand_in("list.none", "setup_needed", "grant");
+        let ability = reader.ability();
+        let mut list: Value = serde_json::from_str(&listing.borrow()).unwrap();
+        let first = &mut list["result"]["abilities"][0];
+        first["ability"] = json!(ability);
+        first["title"] = json!(reader.name());
+        first["namespace"] = json!(reader.name().to_ascii_lowercase());
+        *listing.borrow_mut() = list.to_string();
+        *choosing.borrow_mut() = ability_scenes::reply("setup_needed").replace(
+            "calendar.read",
+            &format!("{}.read", reader.name().to_ascii_lowercase()),
+        );
+        mac::on_mac(&mut rt);
+        if folders {
+            rt.update(|s, _| s.data.permission_setup.show_version((27, 3)));
+        }
+        open_page(&mut rt);
+        let before = mac::calls(&mut rt);
+        assert!(
+            before.iter().all(|c| matches!(c, Call::Watch(_))),
+            "{ability} before check: {before:?}"
+        );
+        space(&mut rt, ability_key(ability, "check"));
+        let expected = if folders {
+            "Files & Folders"
+        } else {
+            "Full Disk Access"
+        };
+        wait_for(&mut rt, "the permission notice", |rt| {
+            unavailable::row(rt, ability)
+                .refused
+                .as_deref()
+                .is_some_and(|s| {
+                    s.contains(expected) && (!folders || !s.contains("Full Disk Access"))
+                })
+        });
+        wait_for(&mut rt, "the permission check for the reader", |rt| {
+            rt.state
+                .data
+                .permission_setup_reads
+                .calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty())
+        });
+        let (check, n) = mac::only(&mut rt);
+        assert_eq!(check, Call::Check(n));
+        assert_eq!(
+            unavailable::row(&rt, ability).check,
+            alfonso_core::panes::persona_config::Check::Off
+        );
+        mac::answer(&mut rt, Answer::Read(n, Ok(mac::checked())));
+        let guide = ability_key(ability, "full-disk-access");
+        // The guide is available even with the row folded. Only the open
+        // row has a publisher line to compare with the description above it.
+        if !one_list::is_open(opened(&rt.state, crate::state::FIRST).unwrap(), ability) {
+            key_on(&mut rt, ability_key(ability, "more"), Key::Enter);
+        }
+        let opened_key = ability_key(ability, "opened");
+        wait_for(&mut rt, "the open reader row", |rt| {
+            element(rt, |e| e.key.as_deref() == Some(&opened_key)).is_some()
+        });
+        let row = unavailable::row(&rt, ability);
+        let visible = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>();
+        assert!(
+            visible.contains(&row.publisher_version),
+            "{ability}: {visible:?}"
+        );
+        assert!(!visible.contains(&row.line()));
+        assert!(visible.contains(&row.may), "the access must still be shown");
+        wait_for(&mut rt, "the reader setup button", |rt| {
+            unavailable::shows(rt, &guide)
+        });
+        let focus = guide.clone();
+        rt.update(move |_, tx| crate::ui::focus(tx, focus));
+        wait_for(&mut rt, "keyboard focus on the reader setup button", |rt| {
+            element(rt, |e| e.key.as_deref() == Some(&guide) && e.focused).is_some()
+        });
+        crate::screen_tests::physical_return(&mut rt);
+        let (resolve, n) = mac::only(&mut rt);
+        let Call::Resolve(_, row) = resolve else {
+            panic!("the button must resolve a file")
+        };
+        assert_eq!(row.program.as_str(), "ck-cerebellum-fda");
+        assert_eq!(row.permission.as_str(), "full-disk-access");
+        if folders {
+            use subc_client_rs::PermissionSetupFeature;
+            let expected = if reader == Reader::Mail {
+                PermissionSetupFeature::Mail
+            } else {
+                PermissionSetupFeature::Messages
+            };
+            assert_eq!(row.feature, expected);
+        }
+        mac::answer(
+            &mut rt,
+            Answer::File(n, Err(alfonso_core::wire::permission_setup::NoFile::Failed)),
+        );
+        assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), 1);
+        rt.update(|s, _| *s.windows.first_mut().window_active = false);
+        settle(&mut rt, 2);
+        let missing = choosing.borrow().replace("setup_needed", "source_missing");
+        *choosing.borrow_mut() = missing;
+        rt.update(|s, _| *s.windows.first_mut().window_active = true);
+        wait_for(&mut rt, "a second choices read", |_| {
+            sent(&calls, Op::AbilityAccessChoices).len() == 2
+        });
+        wait_for(
+            &mut rt,
+            "the latest reader refusal with the switch still off",
+            |rt| {
+                let row = unavailable::row(rt, ability);
+                row.check == alfonso_core::panes::persona_config::Check::Off
+                    && row.refused.as_deref().is_some_and(|s| {
+                        s.starts_with(if reader == Reader::Mail {
+                            "Open Apple Mail"
+                        } else {
+                            "Open Messages"
+                        })
+                    })
+            },
+        );
+        assert!(element(&rt, |e| e.key.as_deref() == Some(&guide)).is_none());
+        assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), 2);
+        assert!(sent(&calls, Op::AbilityAccessGrant).is_empty());
+    }
+}
 
 /// The details of the sample Alfonso, open, with Browser and Computer Use
 /// answering its list with the pinned `list`, each choices read with
@@ -279,9 +423,7 @@ fn a_declined_check_stays_on_the_row_and_is_never_asked_again() {
 fn an_on_abilitys_reads_line_opens_its_list_and_unticking_revokes_it() {
     let (mut rt, id, calls) = window("list.granted", "choices.granted", "revoke");
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     assert_eq!(
         sent(&calls, Op::AbilityAccessChoices),
         [json!({"ability": CALENDAR, "agent_id": id})],

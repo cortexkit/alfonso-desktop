@@ -167,8 +167,6 @@ pub struct Theme {
     pub red: Srgb,
     pub green: Srgb,
     pub light_hues: Hues,
-    pub danger: Srgb,
-    pub success: Srgb,
     /// The sheet that dims the window behind a dialog.
     pub overlay: Color,
     /// What is picked, the main button and the keyboard ring while Ink is
@@ -217,8 +215,6 @@ impl Theme {
             green: Srgb::rgb(0x4ade80),
             cyan: Srgb::rgb(0x22d3ee),
         },
-        danger: Srgb::rgb(0xef4444),
-        success: Srgb::rgb(0x22c55e),
         overlay: Color {
             r: 0.,
             g: 0.,
@@ -273,8 +269,6 @@ impl Theme {
             green: Srgb::rgb(0x9ed58e),
             cyan: Srgb::rgb(0xa9ebff),
         },
-        danger: Srgb::rgb(0xff8a8a),
-        success: Srgb::rgb(0x9ed58e),
         overlay: Color {
             r: 0.,
             g: 0.,

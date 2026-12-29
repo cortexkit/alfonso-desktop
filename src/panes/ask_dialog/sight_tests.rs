@@ -21,6 +21,7 @@ use crate::state::App;
 
 const RUN: &str = "option-1";
 const DECLINE: &str = "option-2";
+mod automations;
 /// The person's window, and the smallest one the app opens in.
 const SIZES: [(f32, f32); 2] = [(1280., 820.), (1000., 620.)];
 type Wire = Rc<RefCell<Vec<Arc<AnswerRequest>>>>;
@@ -71,6 +72,37 @@ fn press(rt: &mut Runtime<App>, key: Key) {
         mods: Mods::default(),
     });
     settle(rt, 3);
+}
+
+#[test]
+fn tab_shows_the_whole_decline_above_the_read_more_button() {
+    // In a low window the answers scroll with the card. The last active
+    // button can have focus even though its label is under the fade.
+    let (mut rt, wire) = window((1280., 520.), |now| {
+        sandbox_scenes::always_vector(now, false)
+    });
+    let decline = "option-3";
+    assert!(!ready(&rt, RUN));
+    assert!(find(&rt, MORE).is_some());
+    for _ in 0..12 {
+        press(&mut rt, Key::Tab);
+        if find(&rt, decline).is_some_and(|row| row.focused) {
+            break;
+        }
+    }
+    let focused = find(&rt, decline).unwrap();
+    assert!(focused.focused);
+    let [_, top, _, height] = rect_of(&rt, CARD).unwrap();
+    let bottom = top + height;
+    let y = focused.rect[1];
+    let cut = find(&rt, MORE).map_or(bottom, |edge| edge.rect[1]);
+    assert!(wire.borrow().is_empty());
+    assert!(
+        y >= top - 1. && y + focused.rect[3] <= cut + 1.,
+        "focused answer {:?}, clear vertical span {top}..{cut}",
+        focused.rect
+    );
+    assert!(ready(&rt, RUN) || find(&rt, MORE).is_some());
 }
 
 fn number(rt: &mut Runtime<App>, digit: &str) {

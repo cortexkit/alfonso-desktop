@@ -11,7 +11,7 @@ use crate::gate::Operation;
 use crate::model::{Model, ago_phrase, clock, day};
 use crate::wire::flows::{
     Audience, FirstAttempt, Flow, Flows, InstallHold, Keeper, KeyNeeded, Name, Overview, Run,
-    Scope, Standing,
+    Scope, Standing, Toggle,
 };
 use crate::wire::health::ModuleNames;
 
@@ -23,6 +23,7 @@ mod list;
 mod name;
 mod scope;
 mod templates;
+mod values;
 mod when;
 pub use actions::*;
 pub use attempt::*;
@@ -43,16 +44,48 @@ mod elsewhere_tests;
 mod group_tests;
 #[cfg(test)]
 mod place_tests;
+#[cfg(test)]
+mod values_tests;
 
-/// The heading over the installed flow list.
-pub const LIST_TITLE: &str = "Flows";
+/// Saved layouts, links and commands refer to the place by this stable id.
+pub const SAVED_PLACE_ID: &str = "Flows";
+/// The heading over the installed automations.
+pub const LIST_TITLE: &str = "Automations";
 /// The heading over the picked flow.
-pub const DETAILS_TITLE: &str = "Flow";
+pub const DETAILS_TITLE: &str = "Automation";
 /// How long the uninstall button waits for the person's second press.
 pub const ARMED_FOR: Duration = Duration::from_secs(5);
 /// Said under a persona flow's Turn off or Turn on when Prefrontal refused
 /// the change or its list couldn't be read again after it.
-pub const SWITCH_REFUSED: &str = "This flow can’t be turned off here.";
+pub const SWITCH_REFUSED: &str = "This automation can’t be turned off here.";
+
+/// A reminder can run once when resumed late. An empty run history does not
+/// prove that it will: a previous run can have left the history already.
+fn resume_hint(
+    flow: &Flow,
+    full: Option<&crate::wire::flows::Details>,
+    now: i64,
+) -> Option<&'static str> {
+    let at = only_time(flow)?;
+    if flow.display.when.as_ref()?.repeats != Some(false) {
+        return None;
+    }
+    if at > now {
+        return Some("This automation has one scheduled time.");
+    }
+    let reminder = matches!(
+        flow.display.template.as_deref(),
+        Some("remind-at" | "cortexkit--flow-remind-at")
+    );
+    if reminder
+        && flow.last_run.is_none()
+        && full.is_none_or(|details| details.runs.is_empty())
+        && flow.display.expires_at_ms.is_none_or(|end| end > now)
+    {
+        return Some("This reminder is due. It may run as soon as you resume it.");
+    }
+    Some("The scheduled time has passed.")
+}
 
 const MOVED_PENDING_APPROVAL: &str = "moved_pending_approval";
 
@@ -66,7 +99,7 @@ pub fn uninstall_operation(id: &str) -> Operation {
 }
 
 /// How a computer check names a flow whose title it can't say safely.
-pub const SELECTED_FLOW: &str = "the selected flow";
+pub const SELECTED_FLOW: &str = "the selected automation";
 
 /// The longest title, in Unicode scalar values after its spaces are
 /// collapsed, that a computer check says; a longer one gives way to
@@ -87,7 +120,7 @@ const CHECKED_TITLE_MAX: usize = 80;
 pub fn checked_flow(held: &Flows, flow: &Flow, at: NameClock) -> String {
     let (title, id_only) = flow_title(held, flow, at);
     match checked_title(&title, &flow.id).filter(|_| !id_only) {
-        Some(title) => format!("the flow {title}"),
+        Some(title) => format!("the automation {title}"),
         None => SELECTED_FLOW.into(),
     }
 }
@@ -301,10 +334,13 @@ fn overview<'a>(held: &'a Flows, scope: &Scope) -> Result<&'a Overview, Notice<'
     }
 }
 
+/// A Fonso's name, to stand inside a sentence. One the fleet doesn't list,
+/// because it was deleted or its computer isn't known here, is "a Fonso", as
+/// on the other pages: its id says nothing to the person.
 pub(crate) fn agent_name(model: &Model, id: &str) -> String {
     model
         .agent(id)
-        .map_or_else(|| id.to_string(), |a| a.name.clone())
+        .map_or_else(|| "a Fonso".into(), |a| a.name.clone())
 }
 
 fn purpose(flow: &Flow) -> Option<&str> {
@@ -313,7 +349,8 @@ fn purpose(flow: &Flow) -> Option<&str> {
 
 /// One line in the details, with its label and value read together.
 pub struct Fact {
-    pub label: &'static str,
+    /// The app's own word, or a name that a flow's template gives a value.
+    pub label: Cow<'static, str>,
     pub value: String,
     /// The Fonso the value names, whose avatar stands before it.
     pub agent: Option<String>,
@@ -324,7 +361,8 @@ pub struct Fact {
 }
 
 impl Fact {
-    fn new(label: &'static str, value: String) -> Self {
+    fn new(label: impl Into<Cow<'static, str>>, value: String) -> Self {
+        let label = label.into();
         let spoken = format!("{label}: {value}");
         Self {
             label,
@@ -346,7 +384,7 @@ impl Fact {
     fn owner(owner: &str, name: impl Fn(&str) -> String) -> Self {
         Self {
             agent: Some(owner.to_owned()),
-            ..Self::new("Owner", name(owner))
+            ..Self::new("Owner", capitalized(&name(owner)))
         }
     }
 }
@@ -411,6 +449,12 @@ pub enum Section<'a> {
         attribution: &'static str,
         text: &'a str,
     },
+    /// A long value the flow was set up with, shown literally under the name
+    /// that its template gives it: what a reminder says.
+    Value {
+        name: String,
+        words: String,
+    },
     Facts(Vec<Fact>),
     Notice(Notice<'a>),
     /// A caption over one sentence naming operations or destinations.
@@ -454,7 +498,6 @@ pub struct DetailView<'a> {
     pub small_title: bool,
     /// Which computer the flow runs on, "On Reef", once several are paired.
     pub on: Option<String>,
-    pub id: Option<&'a str>,
     pub purpose: Option<&'a str>,
     pub sections: Vec<Section<'a>>,
     /// The first moment a key these details ask for can no longer be added,
@@ -540,7 +583,7 @@ pub fn details_over<'a>(
         first_notice(sources, &place.scope)?;
     }
     let (source, flow) = picked_over(place, sources, model, selection)
-        .ok_or(Notice::Empty("Pick a flow to see it in full."))?;
+        .ok_or(Notice::Empty("Pick an automation to see it in full."))?;
     let held = source.held;
     let there = source.computer.is_some();
     let on = sources.named.then(|| capitalized(&source.on()));
@@ -572,7 +615,6 @@ pub fn details_over<'a>(
             title,
             small_title,
             on,
-            id: None,
             purpose: purpose_below(flow),
             sections: std::iter::once(Section::Facts(facts))
                 .chain(do_there)
@@ -581,6 +623,7 @@ pub fn details_over<'a>(
         });
     }
     let full = held.details.get(&flow.id);
+    let set = values::values(held, flow, model, selection.clock);
     let mut facts = vec![Fact::new("State", state_words_in_full(flow, model))];
     if let Some(update) = update_words(flow) {
         facts.push(Fact::new("Update", update.fact));
@@ -600,6 +643,7 @@ pub fn details_over<'a>(
     } else if let Some(chip) = origin(flow, model, modules, false) {
         facts.push(Fact::new("Came from", chip.label));
     }
+    facts.extend(set.lines);
     if let Some(hold) = &flow.hold {
         let words = held_words(hold, source.place());
         facts.push(Fact::new(
@@ -612,6 +656,14 @@ pub fn details_over<'a>(
     }
     facts.push(Fact::reaches(flow, name));
     facts.extend(runs.map(|runs| Fact::new("Runs", runs)));
+    if let Some(at) = ends_at(flow)
+        && let Some(time) = when::instant(at, NameClock { now, zone })
+    {
+        facts.push(Fact::new(
+            if at <= model.now { "Ended" } else { "Ends" },
+            time,
+        ));
+    }
     // Without an audience, the reach line already names the owner.
     if let Some(owner) = flow.owner.as_deref().filter(|_| flow.audience.is_some()) {
         facts.push(Fact::owner(owner, name));
@@ -626,6 +678,25 @@ pub fn details_over<'a>(
         facts.push(Fact::new(
             "Why",
             format!("Waits for your approval on {}", source.place()),
+        ));
+    } else if let Some((Some(by), reason)) = &flow.disabled
+        && by == "move"
+    {
+        // Nobody paused it. Automations says in a sentence of its own what the
+        // move left it waiting for.
+        facts.push(Fact::new(
+            "Why",
+            reason
+                .clone()
+                .unwrap_or_else(|| "It stopped when its Fonso moved here".into()),
+        ));
+    } else if flow.paused_on_replacement {
+        facts.push(Fact::new(
+            "Why",
+            format!(
+                "This automation paused because {} was replaced.",
+                source.place()
+            ),
         ));
     } else if let Some((by, reason)) = &flow.disabled {
         facts.push(Fact::new(
@@ -643,11 +714,19 @@ pub fn details_over<'a>(
             facts.push(Fact::new("Why", reason.to_string()));
         }
     }
+    if let Some(wait) = flow.resume {
+        facts.push(Fact::new("Resume", attempt::resume_words(wait).into()));
+    }
     if !matches!(full, Some(Ok(_))) {
         facts.push(Fact::new("Last run", last_run(flow, now)));
     }
     facts.extend(keys);
-    let mut sections = Vec::new();
+    // What sets this copy apart from the others comes before what they share.
+    let mut sections: Vec<_> = set
+        .long
+        .into_iter()
+        .map(|(name, words)| Section::Value { name, words })
+        .collect();
     if let Some(Ok(full)) = full {
         for (field, title, text) in [
             ("explanation", "What it does", &full.explanation),
@@ -657,7 +736,7 @@ pub fn details_over<'a>(
                 sections.push(Section::Author {
                     field,
                     title,
-                    attribution: "From the flow’s author",
+                    attribution: "From the automation’s author",
                     text,
                 });
             }
@@ -712,12 +791,10 @@ pub fn details_over<'a>(
                                     install.state.replace('_', " ")
                                 },
                             ];
-                            words.extend(
-                                install
-                                    .requested_by
-                                    .as_deref()
-                                    .map(|by| format!("asked by {}", name(by))),
-                            );
+                            words.extend(install.requested_by.as_deref().map(|by| match by {
+                                "operator" => "asked by you".into(),
+                                by => format!("asked by {}", name(by)),
+                            }));
                             words.extend(install.decided_at.map(|at| {
                                 format!("decided {} {}", day(at, zone), clock(at, zone))
                             }));
@@ -737,6 +814,12 @@ pub fn details_over<'a>(
     }
     if let Some(mut control) = toggle_control(held, flow) {
         control.enabled &= source.current();
+        if control.action == Toggle::Resume
+            && let Some(hint) =
+                resume_hint(flow, full.and_then(|read| read.as_ref().ok()), model.now)
+        {
+            control.hint = hint;
+        }
         sections.push(Section::Toggle(control));
     }
     if uninstallable(flow) {
@@ -766,7 +849,7 @@ pub fn details_over<'a>(
         && flow.state != "removed"
     {
         sections.push(Section::Kept(format!(
-            "{} keeps this flow in place, so it can\u{2019}t be uninstalled here.",
+            "{} keeps this automation in place, so it can\u{2019}t be uninstalled here.",
             module_name(modules, module)
         )));
     }
@@ -782,7 +865,6 @@ pub fn details_over<'a>(
         title,
         small_title,
         on,
-        id: (!small_title && group_key(flow).is_some()).then_some(&flow.id),
         purpose: full
             .and_then(|read| read.as_ref().ok())
             .and_then(|details| purpose(&details.flow))
@@ -857,12 +939,13 @@ fn calls(
         .collect()
 }
 
-/// A module's name as the daemon's catalog gives it, else the module's own
-/// name, else words made from its id, as Settings names a module the
-/// catalog doesn't.
+/// A module's name as the daemon's catalog gives it, else the name this app
+/// knows it by, else the module's own name, else words made from its id, as
+/// Settings names a module the catalog doesn't.
 pub(crate) fn module_name(names: &ModuleNames, module: &str) -> String {
     names
         .display_name(module)
+        .or_else(|| crate::module_names::plain(module))
         .or_else(|| names.own_name(module))
         .map_or_else(
             || crate::panes::settings::module_own_name(module),
@@ -875,11 +958,11 @@ pub(crate) fn module_name(names: &ModuleNames, module: &str) -> String {
 /// and `$audience`, whoever the flow is for ("Every Alfonso", or one
 /// Alfonso's name).
 fn sink_name(flow: &Flow, sink: &str, name: impl Fn(&str) -> String + Copy) -> String {
-    match (sink, flow.owner.as_deref()) {
+    capitalized(&match (sink, flow.owner.as_deref()) {
         (SELF, Some(owner)) => name(owner),
-        (SELF | AUDIENCE, _) => capitalized(&reached(flow, name).0),
+        (SELF | AUDIENCE, _) => reached(flow, name).0,
         (agent, _) => name(agent),
-    }
+    })
 }
 
 fn run_row(run: &Run, zone: Zone) -> RunRow<'_> {
@@ -947,8 +1030,14 @@ fn state_words(state: &str) -> String {
 /// How a flow stands, in words, where Prefrontal holding its version counts: a
 /// held flow keeps its state but runs nothing, so "Running" would be false.
 fn standing(flow: &Flow) -> String {
+    if flow.state == "pending_approval" && flow.move_stopped() {
+        return "Not running".into();
+    }
     if let Some(attempt) = flow.first_attempt() {
         return first_attempt_line(attempt).into();
+    }
+    if let Some(waits) = flow.resume.and_then(attempt::resume_state) {
+        return waits.into();
     }
     match (&flow.hold, flow.state.as_str()) {
         (Some(_), "enabled") => "On hold".into(),
@@ -985,12 +1074,21 @@ fn reached(flow: &Flow, name: impl Fn(&str) -> String) -> (String, bool) {
                 ..
             }),
             _,
-        ) => (format!("the {workspace} workspace"), false),
-        (Some(Audience::Workspace { id, .. }), _) => (format!("the workspace {id}"), false),
+        ) => (workspace_words(workspace), false),
+        (Some(Audience::Workspace { .. }), _) => ("a workspace".into(), false),
         (Some(Audience::Other(kind)), _) => (kind.replace('_', " "), false),
         (None, Some(owner)) => (name(owner), true),
         (None, None) => ("no one named".into(), false),
     }
+}
+
+/// "the Acme workspace", and the word once for a workspace whose own name ends
+/// with it.
+fn workspace_words(name: &str) -> String {
+    let name = name.trim();
+    let ends = name.to_lowercase();
+    let ends = ends.split_whitespace().next_back() == Some("workspace");
+    format!("the {name}{}", if ends { "" } else { " workspace" })
 }
 
 /// The one Fonso `flow` reaches, if it reaches one.
@@ -1032,10 +1130,13 @@ fn reach(flow: &Flow, name: impl Fn(&str) -> String) -> String {
 fn pauser(by: &str, owner: Option<String>) -> String {
     match by {
         "operator" => "You".into(),
-        "owner" => owner.map_or_else(|| "Its owner".into(), |name| format!("{name}, its owner")),
+        "owner" => owner.map_or_else(
+            || "Its owner".into(),
+            |name| format!("{}, its owner", capitalized(&name)),
+        ),
         "auto" => concat!(
             crate::module_name!(BASAL),
-            ", which stops a flow that runs in a loop"
+            ", which stops an automation that runs in a loop"
         )
         .into(),
         "core" => crate::module_names::PREFRONTAL.into(),
@@ -1051,13 +1152,43 @@ fn last_run(flow: &Flow, now: i64) -> String {
             run.outcome.replace('_', " "),
             ago_phrase(now, run.at)
         ),
-        None => "No runs yet".into(),
+        None => "No completed runs".into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Fonso the fleet doesn't list has no name here, and its id is never
+    /// shown for one.
+    #[test]
+    fn an_unknown_fonso_is_never_shown_by_its_id() {
+        let model = Model::sample(0);
+        let name = |id: &str| agent_name(&model, id);
+        let gone = flow(None, Some("agent_0123456789abcdef"), "enabled");
+        assert_eq!(reach_line(&gone, name), "Reaches a Fonso");
+        assert_eq!(reach(&gone, name), "A Fonso, its owner");
+        assert_eq!(Fact::owner("agent_0123456789abcdef", name).value, "A Fonso");
+        for sink in [SELF, AUDIENCE, "agent_0123456789abcdef"] {
+            assert_eq!(sink_name(&gone, sink, name), "A Fonso");
+        }
+        assert_eq!(pauser("owner", Some(name("nobody"))), "A Fonso, its owner");
+    }
+
+    /// A module goes by the name people know, also while the catalog names
+    /// none.
+    #[test]
+    fn a_module_is_never_named_by_its_code_name() {
+        assert_eq!(
+            module_name(&ModuleNames::default(), "cerebellum"),
+            "Browser and Computer Use"
+        );
+        assert_eq!(
+            module_name(&ModuleNames::default(), "hide-phones"),
+            "Hide phones"
+        );
+    }
 
     fn flow(audience: Option<Audience>, owner: Option<&str>, state: &str) -> Flow {
         Flow {
@@ -1070,6 +1201,9 @@ mod tests {
             owner: owner.map(str::to_string),
             audience,
             disabled: None,
+            disabled_code: None,
+            paused_on_replacement: false,
+            resume: None,
             last_run: None,
             hold: None,
             display: Default::default(),
@@ -1103,6 +1237,24 @@ mod tests {
             "enabled",
         );
         assert_eq!(reach(&workspace, name), "The Acme workspace");
+        for (called, words) in [
+            ("Synthetic workspace", "Reaches the Synthetic workspace"),
+            ("Shared Workspace ", "Reaches the Shared Workspace"),
+            ("Coworkspace", "Reaches the Coworkspace workspace"),
+        ] {
+            let mut named = workspace.clone();
+            named.audience = Some(Audience::Workspace {
+                id: "ws-1".into(),
+                name: Some(called.into()),
+            });
+            assert_eq!(reach_line(&named, name), words);
+        }
+        let mut unnamed = workspace.clone();
+        unnamed.audience = Some(Audience::Workspace {
+            id: "ws-1".into(),
+            name: None,
+        });
+        assert_eq!(reach_line(&unnamed, name), "Reaches a workspace");
         assert_eq!(pauser("operator", Some("Abel".into())), "You");
         assert_eq!(pauser("owner", Some("Abel".into())), "Abel, its owner");
         assert_eq!(pauser("owner", None), "Its owner");
@@ -1121,7 +1273,7 @@ mod tests {
         // A flow for every Alfonso, installed on its own, may be uninstalled
         // too: Basal accepts it, and the person sees it is for everyone.
         let fleet_wide = flow(Some(Audience::Everyone), Some("agent_owner"), "enabled");
-        assert!(uninstallable(&fleet_wide), "a flow for everyone");
+        assert!(uninstallable(&fleet_wide), "an automation for everyone");
         let mut copy = fleet_wide.clone();
         copy.display.template = Some("remind-at".into());
         assert!(
@@ -1273,12 +1425,15 @@ mod tests {
         assert_eq!(displayed.count, 0);
         assert!(
             matches!(&displayed.items[..], [ListItem::Empty(empty)] if *empty == crate::panes::empty::Empty::new(
-                "No flows installed",
-                "Flows installed on this computer show here.",
-                "No flows are installed on this computer.",
+                "No automations installed",
+                "Automations installed on this computer show here.",
+                "No automations are installed on this computer.",
             ))
         );
-        assert_eq!(absent_details(&held), "Pick a flow to see it in full.");
+        assert_eq!(
+            absent_details(&held),
+            "Pick an automation to see it in full."
+        );
     }
 
     fn titled(title: &str) -> Flow {
@@ -1310,14 +1465,18 @@ mod tests {
         let generic = SELECTED_FLOW;
         let eighty = "é".repeat(80);
         let cases: [(&str, String, &str); 14] = [
-            ("safe", "Morning digest".into(), "the flow Morning digest"),
+            (
+                "safe",
+                "Morning digest".into(),
+                "the automation Morning digest",
+            ),
             ("only white space", " \u{a0}  ".into(), generic),
             ("a tab inside", "Morning\tdigest".into(), generic),
             ("a line break inside", "Morning\ndigest".into(), generic),
             (
                 "runs of no-break and plain spaces",
                 "  Morning \u{a0} \u{a0}digest \u{a0}".into(),
-                "the flow Morning digest",
+                "the automation Morning digest",
             ),
             ("a control character", "Morning\u{7}digest".into(), generic),
             ("a bidi control", "Morning \u{202e}tsegid".into(), generic),
@@ -1336,7 +1495,7 @@ mod tests {
         for (case, title, expected) in cases {
             let said = checked_flow(&held, &titled(&title), at);
             if expected.is_empty() {
-                assert_eq!(said, format!("the flow {eighty}"), "{case}");
+                assert_eq!(said, format!("the automation {eighty}"), "{case}");
             } else {
                 assert_eq!(said, expected, "{case}");
             }
@@ -1356,7 +1515,7 @@ mod tests {
         let at = NameClock::default();
         assert_eq!(
             checked_flow(&held, &copy, at),
-            "the flow Weekly review",
+            "the automation Weekly review",
             "the template's title, not the flow's own"
         );
         let mut named = copy.clone();
@@ -1366,7 +1525,10 @@ mod tests {
                 text: "Standup notes".into(),
             }],
         });
-        assert_eq!(checked_flow(&held, &named, at), "the flow Standup notes");
+        assert_eq!(
+            checked_flow(&held, &named, at),
+            "the automation Standup notes"
+        );
         // A template this app hasn't read: the details show the id, small.
         let mut unknown = copy.clone();
         unknown.display.template = Some("not-read".into());
@@ -1409,11 +1571,11 @@ mod tests {
         };
         assert_eq!(
             checked_flow(&held, &flow, evening),
-            "the flow Remind Alma at 05:00 tomorrow"
+            "the automation Remind Alma at 05:00 tomorrow"
         );
         assert_eq!(
             checked_flow(&held, &flow, morning),
-            "the flow Remind Alma at 05:00"
+            "the automation Remind Alma at 05:00"
         );
         let mut renamed = flow.clone();
         renamed.display.name.as_mut().unwrap().parts[0] = NamePart::Text {

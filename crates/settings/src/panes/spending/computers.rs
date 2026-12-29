@@ -45,6 +45,11 @@ pub const DETAILS_NOTE: &str =
 /// A computer's report that the Spending Tracker marks as old.
 pub const OUT_OF_DATE: &str = "Out of date";
 
+/// Under a computer whose whole spending record can't be read, mostly because
+/// one of the two has an older CortexKit.
+pub const SPENDING_UNREAD: &str =
+    "Its spending can\u{2019}t be read. Update CortexKit on both computers.";
+
 /// A computer's own amount for a period that couldn't be read, on its row.
 pub const AMOUNT_UNREAD: &str = "This amount couldn\u{2019}t be read.";
 
@@ -134,9 +139,19 @@ pub struct Machine {
     pub month_only: bool,
     /// The totals are known to leave it out until it reports.
     pub excluded: bool,
+    /// Its spending record can't be read (see [`unread`]).
+    pub unread: bool,
 }
 
 impl Machine {
+    /// The time zone its day follows where that isn't this computer's.
+    pub fn time_zone(&self) -> Option<&str> {
+        self.differs.iter().find_map(|difference| match difference {
+            Difference::TimeZone(zone) => Some(zone.as_str()),
+            _ => None,
+        })
+    }
+
     /// Whether the row has a Details control: only when a period has a
     /// report to break down.
     pub fn details(&self) -> bool {
@@ -187,8 +202,11 @@ impl Machine {
     }
 
     /// The quiet sentences for what else is set differently on another
-    /// computer. The amounts are the same there, so none of them warns.
-    pub fn set_differently_words(&self) -> Vec<String> {
+    /// computer, with whether each speaks of the hour its day starts at. The
+    /// amounts are the same there, so none of them warns. `own_zone` says that
+    /// its settings are known to hold a time zone of its own, which counts
+    /// there before the one that all computers share.
+    pub fn set_differently(&self, own_zone: bool) -> Vec<(String, bool)> {
         if self.this {
             return Vec::new();
         }
@@ -196,7 +214,8 @@ impl Machine {
         self.differs
             .iter()
             .filter_map(|difference| {
-                Some(match difference {
+                let day = matches!(difference, Difference::TimeZone(_));
+                let words = match difference {
                     Difference::Limits => return None,
                     Difference::StopsAtLimit => {
                         format!("At a limit, {name} stops paid work. This computer asks you first.")
@@ -212,10 +231,15 @@ impl Machine {
                         "If spending can\u{2019}t be checked, {name} goes on. \
                          This computer stops paid work."
                     ),
+                    Difference::TimeZone(zone) if own_zone => format!(
+                        "{name} has its own time zone, {zone}, so its day starts at another \
+                         hour. Change it there, in Budgets \u{2192} This computer."
+                    ),
                     Difference::TimeZone(zone) => format!(
                         "A day on {name} starts at another hour. It uses the time zone {zone}."
                     ),
-                })
+                };
+                Some((words, day))
             })
             .collect()
     }
@@ -227,6 +251,10 @@ impl Machine {
     pub fn report_words(&self, now: i64, zone: Zone) -> Option<String> {
         if self.this {
             return None;
+        }
+        // Its time only says when the record arrived here.
+        if self.unread {
+            return Some(SPENDING_UNREAD.into());
         }
         let when = |ms| crate::times::taken_at(ms, now, zone);
         match (self.reported, self.stale) {
@@ -274,6 +302,39 @@ pub struct Computers {
     /// This computer first when it can be told apart, then the others in
     /// the reply's order. Empty when the section doesn't show.
     pub rows: Vec<Machine>,
+}
+
+impl Computers {
+    /// A computer can have a recent report and still not count for one or
+    /// both periods, for example while its day starts at another midnight.
+    /// A reported zero counts. A missing entry in a readable breakdown does not.
+    pub fn coverage(&self) -> Option<&'static str> {
+        if !self.across {
+            return None;
+        }
+        let day = self.rows.iter().any(|row| row.day == Amount::Missing);
+        let month = self.rows.iter().any(|row| row.month == Amount::Missing);
+        Some(match (day, month) {
+            (true, true) => "Not all computers are included",
+            (true, false) => "Not all computers are included today",
+            (false, true) => "Not all computers are included this month",
+            (false, false) => ACROSS_COMPUTERS,
+        })
+    }
+
+    /// The quiet line beside a total over all computers that some computer's
+    /// spending is missing from. What it spent is unknown, so the total can be
+    /// too low.
+    pub fn without_words(&self) -> Option<String> {
+        let whose = match self.rows.iter().filter(|row| row.unread).count() {
+            0 => return None,
+            1 => "1 computer".to_owned(),
+            several => format!("{several} computers"),
+        };
+        Some(format!(
+            "Without {whose} whose spending can\u{2019}t be read."
+        ))
+    }
 }
 
 /// One period's totals and breakdown, as the checks read them.
@@ -361,6 +422,23 @@ impl Column<'_> {
     }
 }
 
+/// Whether the Spending Tracker lists `entry`, another computer under `id`,
+/// without being able to read its spending record: then the entry has nothing
+/// that comes from the record, and no total counts it. `here` is this
+/// computer's entry.
+///
+/// An old report alone isn't one: its last amounts still count, and its entry
+/// has the time zone it was counted in. A Spending Tracker from before that
+/// member names no computer's zone, so one left out says nothing there.
+fn unread(entry: &Computer, id: &str, here: &Computer, periods: [&Column<'_>; 2]) -> bool {
+    here.time_zone.is_some()
+        && entry.stale == Some(true)
+        && entry.time_zone.is_none()
+        && entry.name.is_none()
+        && entry.differs.is_none()
+        && periods.into_iter().all(|period| period.without(id))
+}
+
 /// The entries of the list that share one id, or one entry whose id
 /// couldn't be read.
 struct Group<'s> {
@@ -422,6 +500,9 @@ pub(super) fn computers(
             })
     };
     let known = local.is_some();
+    let here = entries
+        .iter()
+        .find(|entry| known && entry.id.as_deref() == local);
     let second = entries.iter().any(&remote);
     if let Some(at) = groups
         .iter()
@@ -468,7 +549,7 @@ pub(super) fn computers(
                 machine(
                     group,
                     label,
-                    local,
+                    here,
                     &remote,
                     (&day, day_ok),
                     (&month, month_ok),
@@ -490,12 +571,12 @@ pub(super) fn computers(
 fn machine(
     group: &Group<'_>,
     label: Option<&str>,
-    local: Option<&str>,
+    here: Option<&Computer>,
     remote: &dyn Fn(&Computer) -> bool,
     (day, day_ok): (&Column<'_>, bool),
     (month, month_ok): (&Column<'_>, bool),
 ) -> Machine {
-    let this = group.id.is_some() && group.id == local;
+    let this = group.id.is_some() && group.id == here.and_then(|here| here.id.as_deref());
     let name = if this {
         THIS_COMPUTER
     } else {
@@ -521,6 +602,9 @@ fn machine(
             && day_ok
             && month_ok
     });
+    let unread = other
+        .zip(here)
+        .is_some_and(|((id, entry), here)| unread(entry, id, here, [day, month]));
     let month_only = other
         .is_some_and(|(id, _)| day.without(id) && day_ok && !month.waiting && month.reports(id));
     let reported = match single {
@@ -546,5 +630,6 @@ fn machine(
         gap,
         month_only,
         excluded,
+        unread,
     }
 }

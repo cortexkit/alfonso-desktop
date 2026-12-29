@@ -37,6 +37,9 @@ use crate::source::connections::{
 use crate::state::App;
 use crate::views::Component;
 
+/// A page that shows nothing of a connection's tools.
+const ELSEWHERE: &str = "Flows";
+
 const OVERVIEW: &[u8] = include_bytes!("../../../../fixtures/connections-app-v1.17/overview.json");
 const TOOLS: &[u8] = include_bytes!("../../../../fixtures/connections-app-v1.17/tools.json");
 
@@ -945,9 +948,7 @@ fn stopped_frame(recovering: bool) {
             &digest(),
         ))
     });
-    update(&mut rt, |s| {
-        s.show_view_keyed(alfonso_core::panes::backup::TITLE)
-    });
+    update(&mut rt, |s| s.show_view_keyed(ELSEWHERE));
     assert!(watch_asked_for_test(&rt.state).is_empty());
     update(&mut rt, delayed.unwrap());
     let hidden = (overview_reads(), list_reads().len());
@@ -979,7 +980,7 @@ fn a_stopped_watch_recovery_cannot_restore_the_next_tool_list() {
 fn coming_back_after_the_watch_stopped_waits_for_a_new_overview_and_list() {
     let (mut rt, _) = listed();
     update(&mut rt, |s| {
-        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+        s.show_view_keyed(ELSEWHERE);
     });
     assert!(
         watch_asked_for_test(&rt.state).is_empty(),

@@ -12,6 +12,10 @@ pub mod desktop;
 pub mod device_access;
 /// The cards at the top of the place about the hub the computers share.
 pub mod hub;
+/// Choosing a new hub once the old one was removed from the account.
+pub mod hub_move;
+/// Another computer that uses this one's identity.
+pub mod identity;
 pub mod introductions;
 /// Settling which computer the person's computers share things through.
 pub mod main_computer;
@@ -141,28 +145,26 @@ pub const COPY_ID_KEY: &str = "y";
 pub const CONNECTION: &str = "Connection";
 pub const VERSION: &str = "Version";
 
-// Keep device versions out of the shipped app until their wording and layout are approved.
-const OFFERED: bool = false;
+pub const PAIR_AGAIN: &str = "Pair again…";
 
-/// Whether a phone's or an app's row shows the version the device named.
-/// Always on in tests and in `sample` windows (pictures of sample data);
-/// off for people until [`OFFERED`] turns it on.
-pub fn versions_offered(sample: bool) -> bool {
-    OFFERED || sample || cfg!(any(test, feature = "test-support"))
+pub fn pairing_ended(name: &str) -> String {
+    format!("{name} ended the pairing with this computer.")
 }
 
-/// How a version a phone or app named for itself reads: `1.1 (553)`, or only
-/// `1.1` when `build` equals `version`. Only repeated as it was said, never
-/// compared with another version or used to decide anything.
+/// How a version a device named for itself reads: `Alfonso 1.1 (553)`, or only
+/// `Alfonso 1.1` when `build` equals `version`. It says whose version it is,
+/// because it stands beside the name of the device's system. Only repeated as
+/// it was said, never compared with another version or used to decide
+/// anything.
 pub fn version_words(version: &AppVersion) -> String {
     if version.build == version.version {
-        version.version.clone()
+        format!("Alfonso {}", version.version)
     } else {
-        format!("{} ({})", version.version, version.build)
+        format!("Alfonso {} ({})", version.version, version.build)
     }
 }
 
-/// A phone's or an app's resting summary with its version after it, behind
+/// A device's resting summary with its version after it, behind
 /// the same middle dot that separates the words already there.
 pub fn summary_with_version(summary: &str, version: Option<&str>) -> String {
     match version {
@@ -345,7 +347,8 @@ pub fn in_account(held: &Computers) -> bool {
 
 /// The commands that bring a computer into the account's list.
 pub const SETUP_COMMAND: &str = "ck setup";
-pub const LOGIN_COMMAND: &str = "ck account login";
+/// Signing in to the account alone does not add the computer to Connected Devices.
+pub const LOGIN_COMMAND: &str = "ck account login --pair";
 
 /// What to do about a computer that isn't in the list, in two lines, each
 /// around its command: the words before it, the command, the words after it.
@@ -584,6 +587,8 @@ pub struct Detail {
     /// When the computer was last heard from, shown only while it cannot
     /// be reached and only when a time was reported.
     pub heard: Option<String>,
+    /// The version the computer says it runs ([`with_version`]).
+    pub version: Option<String>,
     pub pairing_id: String,
     /// The heading over the switches, on a computer that has any.
     pub sharing_caption: Option<String>,
@@ -695,6 +700,7 @@ pub fn card(
                 _ => status,
             },
             heard,
+            version: None,
             pairing_id: grouped(&computer.fingerprint),
             sharing_caption: (!switches.is_empty() || !permissions.is_empty())
                 .then(|| format!("What {} may do on {local}", computer.name)),
@@ -842,11 +848,17 @@ pub struct DeviceRow {
     pub picked: bool,
     pub phone: bool,
     pub name: String,
+    /// What a question or a screen reader calls the device.
+    pub spoken_name: String,
+    /// A short id beside the title only when the device has no name.
+    pub short_id: Option<String>,
     /// The line under the name: what kind of device it is and which
     /// computer confirmed it, where that is known.
     pub summary: String,
-    /// The version the phone or app says it runs (`1.1 (553)`, or `1.1`
-    /// alone), when it named one and [`versions_offered`] is on. Drawn after
+    /// What precedes the connection state, when the row identifies the device.
+    pub summary_prefix: Option<String>,
+    /// The version the phone or app says it runs ([`version_words`]), when it
+    /// named one. Drawn after
     /// `summary` and, when the row is open, on a `Version` line of its own.
     pub version: Option<String>,
     /// Why this computer doesn't confirm the phone, where it doesn't.
@@ -863,23 +875,44 @@ pub struct Vault {
     pub key: Option<&'static str>,
 }
 
-/// What a phone's or an app's row calls it: the name it reported. One that
-/// reported none is named by its kind. Its fingerprint only identifies the
-/// row: a person can't read one, and the account's rule is that apps don't
-/// show it.
-fn device_name(device: &Device) -> String {
-    let unnamed = if device.class == "phone" {
-        "Unnamed phone"
+struct DeviceName {
+    title: String,
+    short_id: Option<String>,
+}
+
+impl DeviceName {
+    fn spoken(&self) -> String {
+        match &self.short_id {
+            Some(id) => format!("{} {id}", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
+/// Connected Devices can repeat the full fingerprint in place of a name.
+/// Keep other id-like names; only the device's own id is that fallback.
+fn device_name(name: Option<&str>, id: &str, class: &str) -> DeviceName {
+    if let Some(name) = crate::computer_labels::usable(name, id) {
+        DeviceName {
+            title: name.to_owned(),
+            short_id: None,
+        }
     } else {
-        "Unnamed app"
-    };
-    device
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(unnamed)
-        .to_string()
+        let title = match class {
+            "phone" => "A phone",
+            "computer" => "A computer",
+            _ => "A device",
+        };
+        DeviceName {
+            title: title.into(),
+            short_id: Some(id.chars().take(8).collect()),
+        }
+    }
+}
+
+/// What the device's row calls it, including the short identifier if unnamed.
+pub fn device_spoken_name(device: &Device) -> String {
+    device_name(device.name.as_deref(), &device.fingerprint, &device.class).spoken()
 }
 
 /// What kind of device a phone or an app is, and the system it runs, where
@@ -896,24 +929,40 @@ fn device_kind(device: &Device) -> String {
     }
 }
 
+/// Has a computer's row say the version that `device`, the same computer,
+/// named, if any: after everything else in its summary, so that a row too
+/// narrow for all of it cuts the version first.
+pub fn with_version(card: &mut Card, device: Option<&Device>) {
+    let version = device.and_then(version_of);
+    card.summary = summary_with_version(&card.summary, version.as_deref());
+    if let Some(detail) = &mut card.detail {
+        detail.version = version;
+    }
+}
+
+fn version_of(device: &Device) -> Option<String> {
+    device.app_version.as_ref().map(version_words)
+}
+
 /// The phones and apps present in the inventory, including the source of a held phone, when known.
-/// `show_version` says whether rows may show the version each device named.
-pub fn device_rows(
-    devices: &[Device],
-    names: &Names,
-    picked: Option<&str>,
-    show_version: bool,
-) -> Option<Devices> {
+pub fn device_rows(devices: &[Device], names: &Names, picked: Option<&str>) -> Option<Devices> {
     let rows: Vec<_> = listed_devices(devices)
         .map(|device| {
             let fingerprint = &device.fingerprint;
             let picked = picked == Some(fingerprint.as_str());
             let phone = device.class == "phone";
-            let name = device_name(device);
-            let summary = format!("{} · {}", device_kind(device), connection(device).0);
-            let version = show_version
-                .then(|| device.app_version.as_ref().map(version_words))
-                .flatten();
+            let name = device_name(device.name.as_deref(), fingerprint, &device.class);
+            let connection = connection(device).0;
+            let summary_prefix = if name.short_id.is_none() {
+                Some(device_kind(device))
+            } else {
+                device.platform.as_deref().map(platform)
+            };
+            let summary = summary_prefix.as_ref().map_or_else(
+                || connection.clone(),
+                |prefix| format!("{prefix} · {connection}"),
+            );
+            let version = version_of(device);
             let vault = (device.vault_held == Some(true)).then(|| {
                 let added_by = devices.iter().find(|d| {
                     d.remote_pairing
@@ -933,8 +982,11 @@ pub fn device_rows(
                 fingerprint: fingerprint.clone(),
                 picked,
                 phone,
-                name,
+                spoken_name: name.spoken(),
+                name: name.title,
+                short_id: name.short_id,
                 summary,
+                summary_prefix,
                 version,
                 unproven: add_phone::unproven(device),
                 vault,

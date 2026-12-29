@@ -8,6 +8,7 @@ use alfonso_core::{
             Destination, FIND_PROJECT, LeftRow, Sight, Tab, WORKSPACE, WORKSPACE_UNLISTED, YOU,
             empty_projects_words, name_matches, owner_words, to_review,
         },
+        removed::{Removed, fold_words},
         simulator::amount,
         tab_key,
     },
@@ -18,7 +19,7 @@ use rune::{
     el, row, text, text_input,
 };
 
-use super::{TAB_LIST, chevron, dreamer, memories, simulator, tab_control, tab_view, you};
+use super::{TAB_LIST, chevron, dreamer, memories, removed, simulator, tab_control, tab_view, you};
 use crate::{
     icons,
     shown::Shown,
@@ -26,18 +27,25 @@ use crate::{
     ui::{
         self, icon, pressable,
         scale::{
-            BODY, CAPTION, CONTROL_LARGE, CONTROL_REGULAR, PAGE, RADIUS_CONTROL, RADIUS_PANEL, S2,
-            S6, S8, S10, S12, S16, S24, TEXT, TITLE,
+            BODY, CAPTION, CONTROL_LARGE, CONTROL_REGULAR, META, PAGE, RADIUS_CONTROL,
+            RADIUS_PANEL, S2, S6, S8, S10, S12, S16, S24, TEXT, TITLE,
         },
     },
 };
 
-pub(super) const CHOOSE: &str = "mc-choose-project";
+pub(crate) const CHOOSE: &str = "mc-choose-project";
 const MENU: &str = "mc-project-menu";
 const LIST: &str = "mc-destinations";
 const FIND: &str = "mc-find-project";
 const EMPTY: &str = "mc-empty-projects";
+const REMOVED: &str = "mc-removed-projects";
 const HEADER: f32 = 61.;
+/// How many removed projects come into sight as their line is unfolded. The
+/// line itself stays there with them.
+const UNFOLDED: usize = 5;
+/// The least room of the quiet words beside a removed project's name. They
+/// say that it was removed, so a long name gives way to them.
+const REMOVED_WORDS: f32 = 120.;
 const ROW: f32 = CONTROL_LARGE + S2;
 
 #[derive(Clone)]
@@ -57,6 +65,10 @@ enum Navigation {
     /// How many projects are folded, and whether Magic Context doesn't know
     /// some of them.
     EmptyProjects(usize, bool),
+    /// How many removed projects left something here, and whether they show
+    /// under this line.
+    RemovedProjects(usize, bool),
+    Removed(Removed),
 }
 
 impl Navigation {
@@ -67,6 +79,9 @@ impl Navigation {
             Self::Workspace { id: None, .. } => "mc-unplaced".into(),
             Self::Project { id, .. } => format!("mc-project-{id}"),
             Self::EmptyProjects(..) => EMPTY.into(),
+            Self::RemovedProjects(..) => REMOVED.into(),
+            // A project that comes back has a row of the first kind again.
+            Self::Removed(project) => format!("mc-removed-{}", project.id),
         }
     }
 
@@ -75,8 +90,14 @@ impl Navigation {
             Self::You(_) => Some(Destination::You),
             Self::Project { id, .. } => Some(Destination::Project(id.clone())),
             Self::Workspace { id, .. } => id.clone().map(Destination::Workspace),
-            Self::EmptyProjects(..) => None,
+            Self::Removed(project) => Some(Destination::Project(project.id.clone())),
+            Self::EmptyProjects(..) | Self::RemovedProjects(..) => None,
         }
+    }
+
+    /// Whether it is a line that folds projects under it.
+    fn folds(&self) -> bool {
+        matches!(self, Self::EmptyProjects(..) | Self::RemovedProjects(..))
     }
 
     /// The heading over the projects in no workspace is only read; every
@@ -135,6 +156,8 @@ fn navigation(s: &App, which: impl Which) -> Vec<Navigation> {
             attention,
         },
         LeftRow::EmptyProjects { count, unknown } => Navigation::EmptyProjects(count, unknown),
+        LeftRow::RemovedProjects { count, open } => Navigation::RemovedProjects(count, open),
+        LeftRow::Removed(project) => Navigation::Removed(project.clone()),
     })
     .collect()
 }
@@ -143,7 +166,10 @@ fn highlight(s: &mut App, key: String, tx: &mut Tx) {
     let view = &mut s.windows.get_mut(tx.window_key()).magic;
     view.project_cursor = Some(key.clone());
     tx.instant();
-    if key != EMPTY || view.show_empty_projects {
+    // A closed fold stands under the list, not in it.
+    let folded =
+        (key == EMPTY && !view.show_empty_projects) || (key == REMOVED && !view.shows_removed());
+    if !folded {
         tx.scroll_into_view_in(LIST, format!("slot-{key}"));
     }
 }
@@ -152,15 +178,24 @@ fn open(s: &mut App, tx: &mut Tx) {
     let window = tx.window_key();
     let view = &mut s.windows.get_mut(window).magic;
     view.project_search = Default::default();
+    view.folded_in_search = false;
     view.left_sight = 0..0;
     let rows = navigation(s, window);
-    let destination = &s.windows.get(window).magic.destination;
+    let seen = s.magic_context(window);
+    let destination = &seen.view.destination;
+    let removed = seen.removed().is_some();
     let key = rows
         .iter()
         .find(|row| row.destination().as_ref() == Some(destination))
         .or_else(|| {
-            rows.iter()
-                .find(|row| matches!(row, Navigation::EmptyProjects(..)))
+            // It is under a fold that is closed.
+            rows.iter().find(|row| {
+                if removed {
+                    matches!(row, Navigation::RemovedProjects(..))
+                } else {
+                    matches!(row, Navigation::EmptyProjects(..))
+                }
+            })
         })
         .unwrap_or(&rows[0])
         .key();
@@ -201,8 +236,32 @@ fn choose(s: &mut App, key: &str, tx: &mut Tx) {
         return;
     };
     if let Some(destination) = entry.destination() {
-        s.change_magic(window, |view, pages| view.select(destination, pages));
+        let tab = match &entry {
+            Navigation::Removed(project) => Some(project.opening_tab()),
+            _ => None,
+        };
+        let another = s.windows.get(window).magic.destination != destination;
+        s.change_magic(window, |view, pages| {
+            view.select(destination, pages);
+            if let Some(tab) = tab.filter(|_| another) {
+                view.select_tab(tab);
+            }
+        });
         close(s, tx, true);
+    } else if matches!(entry, Navigation::RemovedProjects(..)) {
+        s.windows.get_mut(window).magic.toggle_removed();
+        highlight(s, key.into(), tx);
+        // The line was the list's last. What it unfolds begins under the
+        // edge, so the first few come into sight with it.
+        let rows = navigation(s, tx.window_key());
+        let first = rows
+            .iter()
+            .filter(|row| matches!(row, Navigation::Removed(_)))
+            .take(UNFOLDED);
+        if let Some(row) = first.last() {
+            tx.scroll_into_view_in(LIST, format!("slot-{}", row.key()));
+        }
+        s.wake_for_poll();
     } else if matches!(entry, Navigation::EmptyProjects(..)) {
         let view = &mut s.windows.get_mut(window).magic;
         view.show_empty_projects = !view.show_empty_projects;
@@ -213,6 +272,8 @@ fn choose(s: &mut App, key: &str, tx: &mut Tx) {
 
 fn typed(s: &mut App, tx: &mut Tx) {
     let window = tx.window_key();
+    // Whatever a search finds among the removed projects shows at once.
+    s.windows.get_mut(window).magic.folded_in_search = false;
     let query = s.windows.get(window).magic.project_search.text.clone();
     let querying = !query.trim().is_empty();
     let rows = navigation(s, window);
@@ -221,6 +282,8 @@ fn typed(s: &mut App, tx: &mut Tx) {
         // must then open that project, not the workspace above it.
         Navigation::Workspace { id, name, .. } => id.is_some() && name_matches(name, &query),
         Navigation::You(_) => !querying,
+        // What it found stands right under it.
+        Navigation::RemovedProjects(_, open) => !open,
         _ => true,
     });
     // No match must not make Return change a project to You.
@@ -341,6 +404,13 @@ fn menu_row(s: &App, window: WindowId, entry: &Navigation) -> El {
             String::new(),
             false,
         ),
+        Navigation::RemovedProjects(count, _) => (fold_words(*count), None, String::new(), false),
+        Navigation::Removed(project) => (
+            project.title().to_owned(),
+            Some(&icons::FOLDER),
+            project.row_words(),
+            false,
+        ),
         Navigation::You(count) => (
             YOU.to_owned(),
             Some(&icons::USER),
@@ -361,10 +431,14 @@ fn menu_row(s: &App, window: WindowId, entry: &Navigation) -> El {
     };
     let personal = matches!(entry, Navigation::You(_));
     let workspace = matches!(entry, Navigation::Workspace { .. });
+    let (spoken, short_id) = match entry {
+        Navigation::Removed(project) => (project.spoken(), project.short_id()),
+        _ => (name.clone(), None),
+    };
     let mut option = row()
         .key(key.clone())
         .role("option")
-        .label(name.clone())
+        .label(spoken)
         .checked(selected)
         .focus_selected(current)
         .focusable(true)
@@ -402,27 +476,40 @@ fn menu_row(s: &App, window: WindowId, entry: &Navigation) -> El {
         option =
             option.children(selected.then(|| icon(&icons::CHECK, 15., p.link_ink).a11y_hidden()));
     } else {
-        option = option
-            .expanded(view.show_empty_projects)
-            .child(chevron(s, view.show_empty_projects));
+        let open = match entry {
+            Navigation::RemovedProjects(_, open) => *open,
+            _ => view.show_empty_projects,
+        };
+        option = option.expanded(open).child(chevron(s, open));
     }
-    option = option.child(
-        text(if workspace { name.to_uppercase() } else { name })
-            .font(if workspace {
-                CAPTION
-            } else if selected {
-                TITLE
-            } else if image.is_none() {
-                TEXT
-            } else {
-                BODY
-            })
-            .color(if image.is_none() { p.ink_3 } else { p.ink })
-            .grow(1.)
-            .min_w(0.)
-            .shrink()
-            .truncate(),
-    );
+    let words = text(if workspace { name.to_uppercase() } else { name })
+        .font(if workspace {
+            CAPTION
+        } else if selected {
+            TITLE
+        } else if image.is_none() {
+            TEXT
+        } else {
+            BODY
+        })
+        .color(if image.is_none() { p.ink_3 } else { p.ink })
+        .min_w(0.)
+        .shrink()
+        .truncate();
+    option = match short_id {
+        None => option.child(words.grow(1.)),
+        // Several projects without a name are told apart by their ids.
+        Some(id) => option.child(
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .items_center()
+                .gap(S8)
+                .child(words)
+                .child(text(id).font(META).color(p.ink_3)),
+        ),
+    };
     if attention {
         option = option.child(
             icon(&icons::TRIANGLE_ALERT, 14., p.warn)
@@ -461,13 +548,14 @@ pub(crate) fn draw_projects(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut
         return;
     }
     let rows = navigation(s, window);
-    // Keep the folded group in sight below a long list. When expanded it
+    // Keep the folded groups in sight below a long list. One that is expanded
     // scrolls with the projects it introduces, in the same keyboard order.
-    let footer = rows
-        .last()
-        .filter(|row| matches!(row, Navigation::EmptyProjects(..)));
-    let visible = rows.len() - usize::from(footer.is_some());
-    let footer = footer.map(|row| menu_row(s, window, row));
+    let folded = rows.iter().rev().take_while(|row| row.folds()).count();
+    let visible = rows.len() - folded;
+    let footer: Vec<_> = rows[visible..]
+        .iter()
+        .map(|row| menu_row(s, window, row))
+        .collect();
     let rows = Rc::new(rows);
     let ids = rows.clone();
     let no_matches = rows.len() == 1
@@ -479,11 +567,7 @@ pub(crate) fn draw_projects(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut
             .text
             .trim()
             .is_empty();
-    let available = if footer.is_some() {
-        352. - CONTROL_LARGE
-    } else {
-        352.
-    };
+    let available = 352. - CONTROL_LARGE * folded as f32;
     let height = rows[..visible]
         .iter()
         .map(Navigation::height)
@@ -556,7 +640,11 @@ pub(crate) fn draw_projects(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut
                 .role("listbox")
                 .label("Projects and workspaces")
                 .child(list)
-                .children(footer.map(|option| row().w_full().px(S8).child(option))),
+                .children(
+                    footer
+                        .into_iter()
+                        .map(|option| row().w_full().px(S8).child(option)),
+                ),
         )
         .children(no_matches.then(|| {
             text("No matching projects")
@@ -577,8 +665,13 @@ fn heading(s: &InWindow) -> El {
     let held = s.magic();
     let p = &s.palette;
     let listing = s.data.projects.registry.as_ref();
-    let (name, sub, image) = match &held.view.destination {
-        Destination::Project(id) => {
+    let (name, sub, image) = match (&held.view.destination, held.removed()) {
+        (_, Some(project)) => (
+            project.title(),
+            project.head_words(held.stats(), s.model.now, s.zone()),
+            &icons::FOLDER,
+        ),
+        (Destination::Project(id), None) => {
             let project = listing
                 .and_then(|list| list.projects.as_ref())
                 .and_then(|projects| projects.iter().find(|p| p.id() == Some(id.as_str())));
@@ -597,14 +690,14 @@ fn heading(s: &InWindow) -> El {
                 &icons::FOLDER,
             )
         }
-        Destination::Workspace(id) => (
+        (Destination::Workspace(id), None) => (
             listing
                 .and_then(|list| list.workspace(id))
                 .map_or(Tab::Memories.words(), |workspace| workspace.name.as_str()),
             owner_words(Some(WORKSPACE), held.stats()),
             &icons::LAYOUT_GRID,
         ),
-        Destination::You => (
+        (Destination::You, None) => (
             YOU,
             held.stats()
                 .map(|stats| {
@@ -667,13 +760,17 @@ fn heading(s: &InWindow) -> El {
             text(sub)
                 .font(TEXT)
                 .color(p.ink_3)
-                .min_w(0.)
+                .min_w(if held.removed().is_some() {
+                    REMOVED_WORDS
+                } else {
+                    0.
+                })
                 .grow(1.)
                 .shrink()
                 .truncate(),
         );
     if held.project().is_some() {
-        let tabs = held.view.destination.tabs().iter().map(|&tab| {
+        let tabs = held.tabs().iter().map(|&tab| {
             let on = tab == held.view.tab;
             let control = row()
                 .key(tab_key(tab))
@@ -699,7 +796,9 @@ fn heading(s: &InWindow) -> El {
                 }
             })
         });
-        heading = heading.child(row().role("tablist").label("Project pages").children(tabs));
+        heading = heading
+            .child(row().role("tablist").label("Project pages").children(tabs))
+            .children(removed::deletes_all(s).then(|| removed::delete_all(s)));
     } else if held.view.destination == Destination::You {
         heading = heading.child(
             text(ABOUT_YOU)
@@ -715,6 +814,9 @@ fn heading(s: &InWindow) -> El {
 
 fn split(s: &InWindow) -> El {
     let held = s.magic();
+    if held.view.tab == Tab::Notes {
+        return columns(s, removed::list(s), removed::detail(s));
+    }
     let list = if held.view.destination == Destination::You {
         you::draw(s)
     } else {
@@ -729,6 +831,11 @@ fn split(s: &InWindow) -> El {
                 .color(s.palette.ink_3),
         )
     };
+    columns(s, list, detail)
+}
+
+/// The list at the left and what is opened from it beside it.
+fn columns(s: &InWindow, list: El, detail: El) -> El {
     row()
         .w_full()
         .grow(1.)
@@ -759,7 +866,7 @@ pub(super) fn draw(s: &InWindow) -> El {
                 .px(S24)
                 .wrap(),
         ),
-        Tab::Memories => split(s),
+        Tab::Memories | Tab::Notes => split(s),
         Tab::Simulator => simulator::draw(s),
         Tab::Dreamer => tab_view(s),
     };
@@ -771,6 +878,7 @@ pub(super) fn draw(s: &InWindow) -> El {
         .grow(1.)
         .fill(s.palette.sheet)
         .child(heading(s))
+        .children(removed::delete_notice(s))
         .child(el().w_full().h(1.).fill(s.palette.rule))
         .child(body)
         .children(
@@ -795,14 +903,10 @@ pub(super) fn next_control(s: &App, reverse: bool, tx: &mut Tx) {
     let s = &InWindow::new(s, tx.window_key());
     let held = s.magic();
     let mut controls = vec![(CHOOSE.into(), None)];
-    controls.extend(
-        held.view
-            .destination
-            .tabs()
-            .iter()
-            .copied()
-            .map(|tab| (tab_key(tab), None)),
-    );
+    controls.extend(held.tabs().iter().copied().map(|tab| (tab_key(tab), None)));
+    if removed::deletes_all(s) {
+        controls.push((removed::DELETE_EVERYTHING.into(), None));
+    }
     if held.view.destination == Destination::You {
         you::controls(s, &mut controls);
     }
@@ -811,6 +915,7 @@ pub(super) fn next_control(s: &App, reverse: bool, tx: &mut Tx) {
         Tab::Memories => memories::controls(s, &mut controls),
         Tab::Simulator => simulator::controls(s, &mut controls),
         Tab::Dreamer => dreamer::controls(s, &mut controls),
+        Tab::Notes => removed::controls(s, &mut controls),
     }
     let at = controls.iter().position(|(id, _)| {
         tx.focused() == Some(id.as_str())
@@ -825,6 +930,7 @@ pub(super) fn next_control(s: &App, reverse: bool, tx: &mut Tx) {
         } else if let Some(viewport) = viewport {
             let scroll_key = match *viewport {
                 simulator::LIST => format!("slot-{key}"),
+                removed::LIST => removed::slot_key(key),
                 dreamer::TASK_LIST => dreamer::task_slot(key),
                 you::LIST => key
                     .rsplit_once('-')

@@ -505,7 +505,7 @@ fn a_return_held_while_the_question_closes_sends_nothing_to_the_chat() {
 }
 
 #[test]
-fn return_does_what_the_person_set_it_to_in_a_chat() {
+fn multiline_closed_question_sends_both_lines_to_chat_and_shows_the_keys() {
     let (mut rt, _, id) = asking();
     rt.update(|s, _| s.input.plain = KeyChoice::NewLine);
     write(&mut rt, ASKED, WORDS);
@@ -519,6 +519,22 @@ fn return_does_what_the_person_set_it_to_in_a_chat() {
     assert_eq!(
         rt.state.panes.ask_dialog.written(&id, ASKED),
         format!("{WORDS}\n")
+    );
+    assert!(top_of(&rt, "New line").is_some());
+    press(&mut rt, Key::Text("The one by the gate?".into()));
+    crate::screen_tests::physical_return_with(
+        &mut rt,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    settle(&mut rt, 2);
+    let went = messages(&rt);
+    assert_eq!(went.len(), 1);
+    assert_eq!(
+        went[0].text,
+        format!("> Deploy the release now?\n\n{WORDS}\nThe one by the gate?")
     );
 }
 
@@ -576,6 +592,7 @@ fn reopen(rt: &mut Runtime<App>, ask: &Ask) {
             outcome: "dismissed".into(),
             answer: None,
             closed_at: s.model.now,
+            ..ClosedAsk::default()
         };
         open_closed(s, By::Itself(s.windows.first_id()), &ask.agent, &row).unwrap();
     });

@@ -517,17 +517,16 @@ pub(super) fn draw(
         let standing = (!gone)
             .then(|| paired_line(s, s.id(), record, notice.is_some()))
             .flatten();
-        let vault_note = s.data.approval_keys.vault_notes.contains_key(&record.id);
         let notice = match standing {
-            Some((line, true)) if vault_note => {
-                // A held vault's line quotes its clear command in backticks;
-                // style and offer it for copying as the Computers row does.
+            Some((line, true)) => {
+                // What lets this computer in can be a command to run on the
+                // other one, quoted in backticks: style it and offer it for
+                // copying as the Computers row does.
                 let selectable = !s.windows.get(s.id()).gate.looks_only();
                 Some(crate::ui::refusal_text(&line, selectable, |plain| {
                     words(s, plain, SMALL, p.danger)
                 }))
             }
-            Some((line, true)) => Some(words(s, &line, SMALL, p.danger)),
             Some((line, false)) if notice.is_none() || paired_summary(s, s.id(), record) => {
                 Some(words(s, &line, SMALL, p.ink_2))
             }

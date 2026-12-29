@@ -34,11 +34,29 @@ fn error(value: Value) -> CallError {
 
 /// Connected Devices as it answers here: `turns_down` is its code for a
 /// pairing that names the app, `misses` how often the other computer isn't
-/// connected yet when the app is to be added.
+/// connected yet when the app is to be added, and `both` that one answer to
+/// the code may take the app along and allow introductions.
 #[derive(Clone, Copy, Default)]
 struct Answers {
     turns_down: Option<&'static str>,
     misses: usize,
+    both: bool,
+}
+
+/// Callosum's recorded answer to opening a window whose one answer takes both,
+/// for the window of these tests.
+fn opened_for_both() -> Vec<u8> {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../../../../fixtures/computer-pairing-ops-v14-pretag/cases.json"
+    ))
+    .unwrap();
+    let cases = cases["cases"].as_array().unwrap();
+    let opened = cases
+        .iter()
+        .find(|case| case["id"] == "computer_open_success");
+    let mut reply = opened.unwrap()["reply"].clone();
+    reply["window_id"] = WINDOW.into();
+    serde_json::to_vec(&reply).unwrap()
 }
 
 fn local_reply(request: &Value) -> Vec<u8> {
@@ -65,6 +83,7 @@ fn answers(seen: &CallsSeen, how: Answers) -> Calls {
         let request: Value = serde_json::from_slice(&body).unwrap();
         seen.0.borrow_mut().push((op, body, deadline));
         match op {
+            Op::CallosumPairOpen if how.both => Some(Ok(opened_for_both())),
             Op::CallosumPairConfirm => Some(match how.turns_down {
                 Some(code) if request["params"].get("app").is_some() => {
                     Err(error(json!({"code": code, "message": "no"})))
@@ -88,16 +107,197 @@ fn answers(seen: &CallsSeen, how: Answers) -> Calls {
 /// A window whose row shows the code, in an app that can go along. `made`
 /// when this computer has an approval key already.
 fn at_code(seen: &CallsSeen, how: Answers, made: bool) -> Runtime<App> {
+    let mut rt = before_code(seen, how, made);
+    notice(&mut rt, code());
+    rt
+}
+
+fn before_code(seen: &CallsSeen, how: Answers, made: bool) -> Runtime<App> {
     let mut rt = unpaired(seen);
     watch(&mut rt, seen, Vec::new(), false);
     rt.update(|s, _| {
         s.computer_call = Some(answers(seen, how));
         s.data.approval_keys.test_store(made);
         s.panes.computers.account.batch.device_key = Some(device_key());
+        s.data.computers.introduction_epoch = how.both.then_some(2);
     });
     key(&mut rt, "p");
-    notice(&mut rt, code());
     rt
+}
+
+const BOX: &str = "Test workshop may also add computers to Test station";
+
+/// Whether the box under the code is drawn ticked; none while there is no box.
+fn ticked(rt: &Runtime<App>) -> Option<bool> {
+    let elements = rt.elements();
+    let line = elements
+        .iter()
+        .find(|e| !e.exiting && e.role == "checkbox" && e.label.as_deref() == Some(BOX))?;
+    let inside = format!("{}/", line.path);
+    let filled = rt.state.palette.picked_mark;
+    let marks = |e: &rune::ElementInfo| e.path.starts_with(&inside) && e.fill == filled;
+    Some(elements.iter().any(marks))
+}
+
+const BOTH: Answers = Answers {
+    turns_down: None,
+    misses: 0,
+    both: true,
+};
+
+/// The box and "They match", by pointer or key: ticked, one request allows
+/// both, so the computer asks once; left alone, the request is the one that
+/// names the app and nothing else.
+#[test]
+fn together_a_ticked_box_goes_with_they_match() {
+    for by_key in [false, true] {
+        for ticks in [false, true] {
+            let seen = CallsSeen::default();
+            let mut rt = at_code(&seen, BOTH, true);
+            assert!(shows(&rt, LINE));
+            assert_eq!(ticked(&rt), Some(false), "ticked beforehand");
+            crate::gate::take_authorized();
+            let mut go = |label: &str, letter: &str| {
+                rt.frame(0.6);
+                if by_key {
+                    key(&mut rt, letter);
+                } else {
+                    hit(&mut rt, label);
+                }
+                settle(&mut rt, 2);
+            };
+            // On, off and, where it is to stay on, on again.
+            go(BOX, "b");
+            go(BOX, "b");
+            if ticks {
+                go(BOX, "b");
+            }
+            assert_eq!(ticked(&rt), Some(ticks), "key: {by_key}");
+            assert!(confirms(&seen).is_empty());
+            rt.frame(0.6);
+            if by_key {
+                key(&mut rt, "m");
+            } else {
+                hit(&mut rt, "They match");
+            }
+            settle(&mut rt, 2);
+            let sent = confirms(&seen);
+            assert_eq!(sent.len(), 1, "key: {by_key}");
+            assert!(sent[0]["app"]["device_key"].is_string());
+            let allows = sent[0].get("allow_introductions");
+            assert_eq!(allows, ticks.then_some(&Value::Bool(true)));
+            assert_eq!(sent[0].get("allow_remote_pairing"), None);
+            let passed = crate::gate::take_authorized();
+            assert_eq!(passed.len(), 1);
+            assert_eq!(
+                passed[0].choice.ends_with("; may add computers here"),
+                ticks
+            );
+            assert_eq!(ticked(&rt), None, "the answer has gone");
+        }
+    }
+}
+
+/// What goes is what the box showed when "They match" was pressed: a tick
+/// that comes or goes before the button is let go sends nothing.
+#[test]
+fn together_a_tick_that_changes_under_they_match_sends_nothing() {
+    for before in [false, true] {
+        let seen = CallsSeen::default();
+        let mut rt = at_code(&seen, BOTH, true);
+        if before {
+            key(&mut rt, "b");
+        }
+        assert_eq!(ticked(&rt), Some(before));
+        rt.frame(0.6);
+        let [x, y, w, h] = labelled(&rt, "They match").unwrap();
+        rt.pointer_move(x + w / 2., y + h / 2.);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.frame(0.);
+        key(&mut rt, "b");
+        assert_eq!(ticked(&rt), Some(!before));
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(&mut rt, 2);
+        assert!(confirms(&seen).is_empty(), "ticked before: {before}");
+        rt.frame(0.6);
+        hit(&mut rt, "They match");
+        assert_eq!(confirms(&seen).len(), 1);
+    }
+}
+
+/// The box stands only while the service says that one answer takes both and
+/// the app goes along. Once either is gone, so is the box, and its key and
+/// its tick do nothing.
+#[test]
+fn together_the_box_goes_with_what_it_needs() {
+    let seen = CallsSeen::default();
+    let mut rt = at_code(&seen, Answers::default(), true);
+    assert_eq!(ticked(&rt), None, "the service doesn't say it takes both");
+    key(&mut rt, "b");
+    assert_eq!(ticked(&rt), None);
+
+    for app_goes in [false, true] {
+        let seen = CallsSeen::default();
+        let mut rt = at_code(&seen, BOTH, true);
+        key(&mut rt, "b");
+        assert_eq!(ticked(&rt), Some(true));
+        rt.update(|s, _| {
+            if app_goes {
+                s.panes.computers.account.batch.device_key = None;
+            } else {
+                let generation = s.data.computer_pairing.generation();
+                s.data.computer_pairing.change(generation, |session| {
+                    session.app_may_allow_introductions = false;
+                });
+            }
+        });
+        settle(&mut rt, 2);
+        assert_eq!(ticked(&rt), None);
+        rt.frame(0.6);
+        key(&mut rt, "b");
+        key(&mut rt, "m");
+        settle(&mut rt, 2);
+        let sent = confirms(&seen);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].get("allow_introductions"), None);
+        assert_eq!(sent[0].get("app").is_some(), !app_goes);
+    }
+}
+
+/// The tick is for one pairing: the next one's box stands empty.
+#[test]
+fn together_the_next_pairing_begins_without_the_tick() {
+    let seen = CallsSeen::default();
+    let mut rt = at_code(&seen, BOTH, true);
+    key(&mut rt, "b");
+    assert_eq!(ticked(&rt), Some(true));
+    notice(&mut rt, wire::Step::Expired { here: false });
+    rt.frame(0.6);
+    key(&mut rt, "p");
+    notice(&mut rt, code());
+    assert_eq!(ticked(&rt), Some(false));
+}
+
+/// The app is turned down: what the person ticked still goes with the answer
+/// for the two computers, and nothing that they didn't.
+#[test]
+fn together_a_refusal_of_the_app_keeps_the_tick() {
+    let seen = CallsSeen::default();
+    let how = Answers {
+        turns_down: Some("fed_not_authorized"),
+        ..BOTH
+    };
+    let mut rt = at_code(&seen, how, true);
+    key(&mut rt, "b");
+    rt.frame(0.6);
+    key(&mut rt, "m");
+    settle(&mut rt, 2);
+    let sent = confirms(&seen);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1],
+        json!({"allow_introductions": true, "match": true, "window_id": WINDOW})
+    );
 }
 
 fn params(seen: &CallsSeen, op: Op) -> Vec<Value> {
@@ -177,6 +377,50 @@ fn key_confirmation(rt: &mut Runtime<App>) -> (Ticket, Value) {
     };
     let sent = plan.for_test_connection(None).unwrap().1.clone();
     (ticket, sent)
+}
+
+/// Once this computer accepts the answer, a later deadline for the same
+/// code gives the other computer time, not a second chance to answer here.
+#[test]
+fn a_local_match_waits_for_the_peer_without_a_second_answer() {
+    let seen = CallsSeen::default();
+    let mut rt = before_code(&seen, Answers::default(), true);
+    let ours = |confirm_by| wire::Step::Code {
+        code: "082 917".into(),
+        confirm_by,
+        peer_confirmed: false,
+    };
+    notice(&mut rt, ours(4_000_000_120_000));
+    assert!(shows(&rt, LINE));
+    key(&mut rt, "m");
+    settle(&mut rt, 3);
+    assert_eq!(confirms(&seen).len(), 1);
+    assert!(confirms(&seen)[0]["app"]["device_key"].is_string());
+    notice(&mut rt, ours(4_000_000_128_000));
+    let offered = drawn(&rt, "They match");
+    read_it(&mut rt);
+    key(&mut rt, "m");
+    key(&mut rt, "n");
+    assert_eq!(
+        confirms(&seen).len(),
+        1,
+        "a repeated code offered {offered:?}"
+    );
+    assert_eq!(offered, None);
+    assert!(shows(&rt, "Now answer on Test workshop"));
+    assert!(batches(&seen).is_empty());
+    notice(
+        &mut rt,
+        wire::Step::Code {
+            code: "082 917".into(),
+            confirm_by: 4_000_000_128_000,
+            peer_confirmed: true,
+        },
+    );
+    assert!(shows(&rt, "Both computers say they match."));
+    assert!(batches(&seen).is_empty());
+    computers_paired(&mut rt);
+    assert_eq!(batches(&seen).len(), 1);
 }
 
 /// From the code to "ready" with one press. Four requests change something,

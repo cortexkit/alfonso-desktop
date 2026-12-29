@@ -138,6 +138,8 @@ struct Shared {
     this_computer: Option<String>,
     /// How many directory reads it answered.
     directory_reads: usize,
+    /// An older daemon has no quick-session operations.
+    without_sessions: bool,
     /// Every request received, in order, including those it refuses, so a
     /// test can see everything the app asked of this computer.
     received: Vec<Received>,
@@ -182,8 +184,7 @@ impl Service {
         let script = Arc::new(Script::default());
         let shared = Arc::new(Mutex::new(Shared {
             this_computer: Some(this_computer.to_owned()),
-            directory_reads: 0,
-            received: Vec::new(),
+            ..Shared::default()
         }));
         let (commands, inbox) = mpsc::unbounded_channel();
         let worker = runtime.spawn(serve(bound, script.clone(), shared.clone(), inbox));
@@ -202,6 +203,13 @@ impl Service {
             shared,
             commands,
         }
+    }
+
+    /// Lists no quick-session operations and refuses both calls and watches
+    /// for them. The directory still names this computer.
+    pub(crate) fn without_sessions(&self) {
+        self.shared.lock().unwrap().without_sessions = true;
+        self.script.always("catalog.list", super::routing_catalog());
     }
 
     /// How many directory reads the service answered.
@@ -320,11 +328,15 @@ async fn serve(
             }
             let body: Value = serde_json::from_slice(&frame.body).unwrap_or_default();
             let op = operation(&body).to_owned();
-            shared.lock().unwrap().received.push(Received {
-                op: op.clone(),
-                body: body.clone(),
-                subscription: frame.header.flags.is_subscription(),
-            });
+            let without_sessions = {
+                let mut shared = shared.lock().unwrap();
+                shared.received.push(Received {
+                    op: op.clone(),
+                    body: body.clone(),
+                    subscription: frame.header.flags.is_subscription(),
+                });
+                shared.without_sessions
+            };
             match op.as_str() {
                 "route.open" => {
                     channels += 1;
@@ -351,6 +363,11 @@ async fn serve(
                 "callosum.computers_read" => {
                     let reply = json!({"result": {"computers": []}});
                     answer(&mut writer, &frame, FrameType::Response, reply).await;
+                }
+                op if without_sessions && op.starts_with("session.") => {
+                    let refusal = ErrorBody::new("unknown_method", "unknown session operation");
+                    let refusal = serde_json::to_value(refusal).unwrap();
+                    answer(&mut writer, &frame, FrameType::Error, refusal).await;
                 }
                 _ if frame.header.flags.is_subscription() => {
                     // A watch without a script is held open and silent.

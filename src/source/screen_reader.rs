@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use alfonso_core::gate::{DWELL, EXPIRY, Operation, Press};
 use alfonso_core::gate_words;
 use alfonso_core::model::Model;
-use rune::{LiveRegion, Tx, WakeKey, Waker};
+use rune::{Tx, WakeKey, Waker};
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio::task::AbortHandle;
@@ -56,12 +56,14 @@ use crate::{
 use crate::panes::ask_dialog::sight;
 use crate::source::approval_key::owner::GrantControl;
 
+pub(crate) mod feedback;
 #[cfg(test)]
 pub(crate) mod played;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 const UNAVAILABLE: &str = "This computer can’t confirm the action right now. Nothing was sent.";
+const NOT_SENT: &str = "Message not sent. The computer didn’t confirm the request.";
 const CANCELLED: &str = "Action cancelled.";
 const CONFIRMED: &str = "Confirmed. Press it again.";
 const ALREADY_OPEN: &str = alfonso_core::panes::computer_check::ALREADY_OPEN;
@@ -72,7 +74,8 @@ const REUSE: bool = false;
 /// Whether a key press with no physical code counts as the person's own in a
 /// window that plays no computer check. Rune's tests press keys that way.
 /// Never outside this crate's own tests: a build with the `tooling` or
-/// `test-support` feature is one that people run.
+/// `test-support` feature is one that people can run. There only a window
+/// of a test's own has it ([`Checks::codeless_test_window`]).
 const CODELESS_KEYS_COUNT: bool = cfg!(test);
 #[cfg(not(test))]
 const _: () = assert!(!CODELESS_KEYS_COUNT);
@@ -87,6 +90,7 @@ const CONTROLS: &[&str] = &[
     "flow-persona-switch",
     "permission-revoke",
     "permission-shared-revoke",
+    "permissions-dismiss",
     "history-delete-confirm",
     "change-model",
     "plan-apply",
@@ -111,12 +115,15 @@ const CONTROLS: &[&str] = &[
     "room-retry-agreement",
     "keep-for-later-send",
     "stop-keeping",
+    "ask-open-again",
     "chat-send",
     "chat-retry",
     "chat-words-again",
     "chat-promote",
     "chat-take-back",
+    "worker-control",
     "ask-answer",
+    DECLINE,
     "ask-clarify",
     "ask-dismiss",
     "ask-form",
@@ -145,15 +152,16 @@ fn dwell_key(serial: u64) -> WakeKey {
 /// The app's one outstanding computer check.
 #[derive(Default)]
 pub(crate) struct Checks {
+    feedback: feedback::Feedback,
     pending: Option<Box<Pending>>,
     /// What a confirmation that waits for its second press depends on.
     confirmed: Option<Confirmed>,
     /// The refused press of this window came from a row of a menu, which has
     /// closed since ([`picked_from_menu`]).
     from_menu: Option<WindowId>,
-    /// A check that ran out of time owes its window this line, said by
-    /// that window's next poll.
-    owed: Option<(WindowId, &'static str)>,
+    /// Only the notice waits for the window to come back, never permission
+    /// to send. A password prompt can still have focus when the check ends.
+    owed: Option<(WindowId, Missed)>,
     /// How many checks have opened, which numbers each one's timers.
     opened: u64,
     #[cfg(test)]
@@ -162,6 +170,14 @@ pub(crate) struct Checks {
     /// assistive press does after that.
     #[cfg(test)]
     pub(crate) agrees: bool,
+    /// This is a test's own window, whose keys carry no code: Rune plays a
+    /// key into a window with no screen without one. Only
+    /// [`crate::test_support`] sets it, on the windows it makes with no
+    /// screen, and script/source-checks refuses any other place that does. So
+    /// even a program built with `test-support` takes no such key for the
+    /// person's.
+    #[cfg(all(feature = "test-support", not(test)))]
+    pub(crate) codeless_test_window: bool,
 }
 
 /// A confirmation held by the gate of `window`, and what that window showed
@@ -233,6 +249,7 @@ impl Target {
 }
 
 type Commit = Box<dyn FnOnce(&mut App, &mut Tx)>;
+type PickModelCommit = Box<dyn FnOnce(&mut App, &mut Tx, alfonso_core::gate::ModelPickToken)>;
 
 /// What a checked press does once it is admitted. Permission answers and
 /// registration controls continue through the owners that use their gate
@@ -245,6 +262,8 @@ enum Continuation {
         from_menu: bool,
     },
     Commit(Commit),
+    Decline(Commit),
+    ModelPick(alfonso_core::gate::ModelPick, PickModelCommit),
     Grant(GrantPress),
     GrantSetup(Box<GrantControl>),
 }
@@ -426,6 +445,8 @@ pub(crate) fn persons_own(_s: &App, tx: &Tx) -> bool {
     let key = tx.physical_key().is_some();
     #[cfg(test)]
     let key = key || (CODELESS_KEYS_COUNT && _s.screen_reader.recorded.is_none());
+    #[cfg(all(feature = "test-support", not(test)))]
+    let key = key || _s.screen_reader.codeless_test_window;
     hardware(Press::Direct, assistive, tx.press_point().is_some(), key)
 }
 
@@ -437,6 +458,21 @@ pub(crate) fn settle(s: &mut App, which: impl Which) {
     let connected = s.data.link.is_connected();
     s.windows.get_mut(window).gate.set_connected(connected);
     drop_stale_confirmation(s, window);
+    crate::pages::take_notice_down(s, window, CONFIRMED);
+}
+
+/// A reset that can only refresh the limits must not leave an earlier
+/// assistive confirmation able to grant another activation after the read.
+pub(super) fn drop_reset_confirmation(s: &mut App, operation: &Operation) {
+    if s.screen_reader.pending.as_ref().is_some_and(|pending| {
+        matches!(&pending.commit, Continuation::Again { operations, .. }
+            if operations.as_slice() == std::slice::from_ref(operation))
+    }) {
+        s.screen_reader.pending = None;
+    }
+    for window in s.windows.iter_mut() {
+        window.gate.drop_single_confirmation(operation);
+    }
 }
 
 /// Ends the confirmation that `window`'s gate holds once the window shows
@@ -534,15 +570,33 @@ fn ask(
     })
 }
 
-/// Says `words` politely in the window `tx` runs in.
-fn speak(_s: &mut App, tx: &mut Tx, words: &'static str) {
+/// Says `words` in the window `tx` runs in, on its line that goes by itself
+/// and to a screen reader. Not everyone who presses this way has one: the
+/// keys of a remote desktop or an on-screen keyboard come without a physical
+/// code as well, and that person would wait for what a second press does.
+fn speak(s: &mut App, tx: &mut Tx, words: &'static str) {
     #[cfg(test)]
-    if let Some(recorder) = &mut _s.screen_reader.recorded {
+    if let Some(recorder) = &mut s.screen_reader.recorded {
         recorder
             .spoken
-            .push((_s.windows.id_of(tx.window_key()), words));
+            .push((s.windows.id_of(tx.window_key()), words));
     }
-    tx.announce(words, LiveRegion::Polite);
+    if words == CONFIRMED {
+        // As long as the press it asks for counts.
+        crate::pages::notify_for(s, words.into(), EXPIRY.as_secs_f64(), tx);
+    } else {
+        crate::pages::notify(s, words.into(), tx);
+    }
+}
+
+/// A live-region line that does not change anything on screen.
+pub(crate) fn announce(s: &mut App, tx: &mut Tx, words: &str) {
+    #[cfg(test)]
+    if let Some(recorder) = &mut s.screen_reader.recorded {
+        recorder.announced.push(words.to_owned());
+    }
+    let _ = s;
+    tx.announce(words, rune::LiveRegion::Polite);
 }
 
 enum Validity {
@@ -583,10 +637,16 @@ fn sweep(s: &mut App, now: Instant) {
     };
     match verdict {
         Validity::Holds => {}
-        Validity::Stale => s.screen_reader.pending = None,
+        Validity::Stale => {
+            if let Some(pending) = s.screen_reader.pending.take()
+                && matches!(pending.commit, Continuation::Decline(_))
+            {
+                s.screen_reader.owed = Some((pending.window, Missed::DeclineChanged));
+            }
+        }
         Validity::Expired => {
             if let Some(pending) = s.screen_reader.pending.take() {
-                s.screen_reader.owed = Some((pending.window, UNAVAILABLE));
+                s.screen_reader.owed = Some((pending.window, Missed::for_check(&pending)));
             }
         }
     }
@@ -615,6 +675,58 @@ pub(crate) fn perform(
         press,
         target,
         Continuation::Commit(Box::new(commit)),
+    );
+}
+
+const DECLINE: &str = "ask-decline";
+
+/// The second activation on Decline. The confirmation stands for this
+/// exact decision, which the answer handler must still check before sending.
+pub(crate) fn decline(
+    s: &mut App,
+    tx: &mut Tx,
+    target: Target,
+    answer: impl FnOnce(&mut App, &mut Tx) + 'static,
+) {
+    checked(
+        s,
+        tx,
+        DECLINE,
+        "Decline the request".into(),
+        Press::Assistive,
+        target,
+        Continuation::Decline(Box::new(answer)),
+    );
+}
+
+/// Names the Fonso and selection without describing the internal destination.
+pub(crate) fn fonso_model_summary(
+    s: &App,
+    agent: &str,
+    model: &alfonso_core::wire::head_model::Selection,
+) -> String {
+    gate_words::fonso_model(agent, model, &super::gate_names::Names(s))
+}
+
+/// A checked Fonso picker press can hold its selection while the costs are read.
+pub(crate) fn pick_model(
+    s: &mut App,
+    tx: &mut Tx,
+    control: &'static str,
+    summary: String,
+    target: Target,
+    pick: alfonso_core::gate::ModelPick,
+    commit: impl FnOnce(&mut App, &mut Tx, alfonso_core::gate::ModelPickToken) + 'static,
+) {
+    let press = s.press_kind(control, tx);
+    checked(
+        s,
+        tx,
+        control,
+        summary,
+        press,
+        target,
+        Continuation::ModelPick(pick, Box::new(commit)),
     );
 }
 
@@ -649,6 +761,9 @@ fn checked(
         // The person's own press ends any check still waiting, so a later
         // answer to it can neither pass the gate nor send.
         s.screen_reader.pending = None;
+        if control == "chat-send" && s.screen_reader.owed == Some((window, Missed::Send)) {
+            s.screen_reader.owed = None;
+        }
         admit_and_continue(s, tx, window, control, &operation, press, commit);
         return;
     }
@@ -697,7 +812,11 @@ fn open(
             grant::check_opened(s, grant, serial);
             Some(WakeOnEnd(s.poll_waker()))
         }
-        Continuation::Again { .. } | Continuation::Commit(_) | Continuation::GrantSetup(_) => None,
+        Continuation::Again { .. }
+        | Continuation::Commit(_)
+        | Continuation::Decline(_)
+        | Continuation::ModelPick(..)
+        | Continuation::GrantSetup(_) => None,
     };
     let pressed = s.windows.get(window);
     let pending = Pending {
@@ -756,6 +875,16 @@ fn admit_and_continue(
         Continuation::Commit(commit) => {
             if admit(s, window, control, operation, press) {
                 commit(s, tx);
+            }
+        }
+        Continuation::Decline(answer) => answer(s, tx),
+        Continuation::ModelPick(pick, commit) => {
+            if let Some(token) = s.authorizes_model_pick_press(window, pick, press) {
+                #[cfg(test)]
+                if let Some(recorder) = &mut s.screen_reader.recorded {
+                    recorder.admitted.push(press);
+                }
+                commit(s, tx, token);
             }
         }
         Continuation::Grant(grant) => admit_grant(s, window, operation, press, grant),
@@ -970,12 +1099,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         drop_stale_confirmation(s, window);
         spoke = ask_about_refused(s, tx, window);
     }
-    if let Some((owner, words)) = s.screen_reader.owed {
+    if let Some((owner, missed)) = s.screen_reader.owed {
         if !s.windows.has(owner) {
             s.screen_reader.owed = None;
-        } else if here == Some(owner) {
+        } else if here == Some(owner) && missed.can_speak(s, owner) {
             s.screen_reader.owed = None;
-            speak(s, tx, words);
+            missed.speak(s, tx);
             spoke = true;
         }
     }
@@ -1017,13 +1146,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             Some(Answer {
                 outcome: Outcome::Declined { .. },
                 ..
-            }) => return finish(s, tx, &pending, CANCELLED),
-            _ => return finish(s, tx, &pending, UNAVAILABLE),
+            }) => return finish(s, tx, &pending, Missed::Cancelled),
+            _ => return finish(s, tx, &pending, Missed::for_check(&pending)),
         }
     }
     let return_by = pending.return_by.unwrap_or(pending.until);
     if now >= return_by {
-        return finish(s, tx, &pending, UNAVAILABLE);
+        return finish(s, tx, &pending, Missed::for_check(&pending));
     }
     // The computer check may have taken the window's focus. The write waits
     // until the window has been active and unmoved for the gate's dwell.
@@ -1094,10 +1223,50 @@ fn stop_timers(tx: &mut Tx, serial: u64) {
     tx.cancel_wake(dwell_key(serial));
 }
 
-/// Ends the check in its own window without writing, saying `words`.
-fn finish(s: &mut App, tx: &mut Tx, pending: &Pending, words: &'static str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missed {
+    Cancelled,
+    Unavailable,
+    Send,
+    DeclineChanged,
+}
+
+impl Missed {
+    fn for_check(pending: &Pending) -> Self {
+        if pending.control == "chat-send" {
+            Self::Send
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    fn can_speak(self, s: &App, owner: WindowId) -> bool {
+        !matches!(self, Self::Send | Self::DeclineChanged) || *s.windows.get(owner).window_active
+    }
+
+    fn speak(self, s: &mut App, tx: &mut Tx) {
+        if self == Self::DeclineChanged {
+            return announce(s, tx, "The request changed. Nothing was sent.");
+        }
+        let words = match self {
+            Self::Send => NOT_SENT,
+            Self::Cancelled => CANCELLED,
+            Self::Unavailable => UNAVAILABLE,
+            Self::DeclineChanged => unreachable!(),
+        };
+        speak(s, tx, words);
+    }
+}
+
+/// A request that didn't get confirmed ends immediately. The screen reader
+/// can miss an announcement made while the password prompt still has focus.
+fn finish(s: &mut App, tx: &mut Tx, pending: &Pending, missed: Missed) -> bool {
     stop_timers(tx, pending.serial);
-    speak(s, tx, words);
+    if missed.can_speak(s, pending.window) {
+        missed.speak(s, tx);
+    } else {
+        s.screen_reader.owed = Some((pending.window, missed));
+    }
     true
 }
 
@@ -1109,6 +1278,7 @@ pub(crate) struct Recorder {
     pub(crate) epoch: u64,
     pub(crate) asks: Vec<Asked>,
     pub(crate) spoken: Vec<(WindowId, &'static str)>,
+    pub(crate) announced: Vec<String>,
     pub(crate) dwell_wakes: usize,
     pub(crate) admitted: Vec<Press>,
 }
@@ -1120,6 +1290,7 @@ impl Recorder {
             epoch,
             asks: Vec::new(),
             spoken: Vec::new(),
+            announced: Vec::new(),
             dwell_wakes: 0,
             admitted: Vec::new(),
         }

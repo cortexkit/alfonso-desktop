@@ -10,7 +10,7 @@ use alfonso_core::panes::computers::{
 use rune::{El, Tx, col, row};
 
 use super::pairing::{command_line, open_from_card};
-use super::{control, cursor, line, main_computer, narrow, sheet};
+use super::{control, cursor, hub_move, identity, line, main_computer, narrow, sheet};
 use crate::ui::action::Size;
 use crate::ui::scale::{S6, S8, S10, S12, S16};
 use crate::{
@@ -38,15 +38,23 @@ pub(super) fn stop(s: &App) -> Option<&'static str> {
 
 /// The cursor's stops on all the cards above the list, in their order.
 pub(super) fn stops(s: &App, which: impl Which, pane: u64) -> Vec<String> {
-    let pair = stop(s).map(str::to_owned);
-    pair.into_iter()
+    let identity = identity::stop(s);
+    let pair = stop(s);
+    identity
+        .into_iter()
+        .chain(pair)
+        .map(str::to_owned)
+        .chain(hub_move::stops(s))
         .chain(main_computer::stops(s, which, pane))
         .collect()
 }
 
-/// The cards above the list of computers: the pairing card first, then one
-/// for each hub that paired computers use in place of this computer's. Where
-/// the app settles that itself, those are [`main_computer`]'s.
+/// The cards above the list of computers: the one about a doubled identity
+/// first, since nothing else works well while the two push each other off;
+/// then the pairing card, or the one for a new main computer where the old
+/// one is gone for good; then one for each hub that paired computers use in
+/// place of this computer's. Where the app settles that itself, those are
+/// [`main_computer`]'s.
 pub(super) fn cards(s: &InWindow, pane: u64) -> Vec<El> {
     let conflicts = if main_computer::on(s) {
         main_computer::cards(s, pane)
@@ -56,9 +64,10 @@ pub(super) fn cards(s: &InWindow, pane: u64) -> Vec<El> {
             .map(|card| conflict(s, pane, card))
             .collect()
     };
-    unpaired_card(s)
-        .map(|card| unpaired(s, pane, card))
+    identity::draw(s, pane)
         .into_iter()
+        .chain(unpaired_card(s).map(|card| unpaired(s, pane, card)))
+        .chain(hub_move::draw(s, pane))
         .chain(conflicts)
         .collect()
 }
@@ -119,7 +128,7 @@ fn unpaired(s: &InWindow, pane: u64, card: rules::Unpaired) -> El {
     };
     frame(ringed, p)
         .key(format!("computers-{pane}-hub-unpaired"))
-        .child(title(rules::UNPAIRED_TITLE, p))
+        .child(title(card.title, p))
         .child(words(card.words, p))
         .child(action.min_w(0.).child(quiet(card.note, p).shrink()))
 }

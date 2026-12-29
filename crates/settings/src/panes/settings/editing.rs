@@ -17,7 +17,7 @@ use super::{autonomy, forms, schedule, words};
 use crate::panes::autonomy_level;
 use crate::panes::spending::media::{self, record::Record as MediaRecord};
 use crate::panes::spending::{named_maps, settings as budgets};
-use crate::typed_number::{pointed, ungrouped, without_box_commas, write_with_point};
+use crate::typed_number::normalize;
 
 /// Schema ownership of settings keyed by project in the user's file.
 pub mod personal;
@@ -71,7 +71,7 @@ pub struct Draft {
 }
 
 impl Draft {
-    fn new(base_generation: u64) -> Self {
+    pub(super) fn new(base_generation: u64) -> Self {
         Self {
             base_generation,
             changes: Vec::new(),
@@ -716,9 +716,7 @@ impl Draft {
             return false;
         }
         if autonomy::eligible(&key.module_id, field) {
-            // Only a plain decimal from 0 to 1 sets the number, exactly as
-            // typed; digit groups, signs and exponents don't. An emptied box
-            // stages nothing, never taking the value out.
+            // An emptied box stages nothing, never taking the value out.
             match autonomy_level::Level::parse_text(text) {
                 Some(level) => {
                     let value = autonomy::value(pair, path, level);
@@ -1348,11 +1346,6 @@ impl DraftForms<'_> {
         {
             return false;
         }
-        let plain = allowed_field(self.schema, &self.key.level, path).and_then(|field| {
-            let typed = self.draft.typed_text(path);
-            without_commas_shown(field, typed, self.preview(path).as_ref(), text)
-        });
-        let text = plain.as_deref().unwrap_or(text);
         let typed = self
             .draft
             .type_at(self.schema, self.key, self.pair, path, text);
@@ -1362,10 +1355,8 @@ impl DraftForms<'_> {
         typed
     }
 
-    /// The box of the number at `path`, which the module keeps in a unit,
-    /// let go of the keyboard. What was typed there gives way to the value
-    /// as the box writes it ("90000 ms" typed reads "90 s"), where the
-    /// setting takes it; words it doesn't take stay for the person to fix.
+    /// What was typed in the number box at `path` gives way to the value as
+    /// the box writes it when editing ends; invalid text stays to be fixed.
     /// False when nothing changed.
     pub fn settle_typing(&mut self, path: &str) -> bool {
         let Some(field) = allowed_field(self.schema, &self.key.level, path) else {
@@ -1374,8 +1365,12 @@ impl DraftForms<'_> {
         let Some(text) = self.draft.text.get(path) else {
             return false;
         };
-        let takes = field.unit.is_some()
-            && typed_value(field, text).is_ok_and(|value| validate(field, &value, path).is_none());
+        let takes = if autonomy::eligible(&self.key.module_id, field) {
+            autonomy_level::Level::parse_text(text).is_some()
+        } else {
+            typed_value(field, text)
+                .is_ok_and(|value| value.is_number() && validate(field, &value, path).is_none())
+        };
         if !takes {
             return false;
         }
@@ -1485,8 +1480,6 @@ impl DraftForms<'_> {
             ListEdit::Type(i, text) if i < list.len() => {
                 let at = join(path, &i.to_string());
                 blank[i] = false;
-                let plain = without_commas_shown(item, typing[i].as_deref(), Some(&list[i]), text);
-                let text = plain.as_deref().unwrap_or(text);
                 typing[i] = match typed_value(item, text) {
                     Ok(value) => {
                         let keep = validate(item, &value, &at).is_some()
@@ -1839,26 +1832,7 @@ fn above_value(schema: &Schema, pair: &ShowPair, path: &str) -> Option<Value> {
 /// in the middle of a number. Digit groups don't count, so a whole number
 /// still takes its groups as it is typed.
 fn keeps_typing(value: &Value, text: &str) -> bool {
-    ungrouped(text).is_none_or(|plain| plain != super::text_of(value))
-}
-
-/// `text` as typed into the box of a number, without the commas that the box
-/// itself had written between the digits. Before this edit the box showed
-/// `typed`, or else `value`. None where there are none, or where the person
-/// typed a comma.
-fn without_commas_shown(
-    field: &Field,
-    typed: Option<&str>,
-    value: Option<&Value>,
-    text: &str,
-) -> Option<String> {
-    if !matches!(field.kind, FieldKind::Integer | FieldKind::Number) {
-        return None;
-    }
-    let shown = typed
-        .map(str::to_owned)
-        .or_else(|| Some(super::rows::field_text(field, value?)))?;
-    without_box_commas(&shown, text)
+    text != super::text_of(value)
 }
 
 /// Whether emptying a setting's box takes its value out instead of setting
@@ -2148,29 +2122,13 @@ fn typed_value(field: &Field, text: &str) -> Result<Value, String> {
     }
 }
 
-/// What was typed into a number setting. The field shows "500,000" as the
-/// app's other numbers read, and the person may keep typing in that form, so
-/// commas that group digits in threes are taken out. With any other comma the
-/// text is no number: "0,35" must not become 35. Where the setting would take
-/// it with a point instead, the reason says so.
 fn typed_number(field: &Field, text: &str) -> Result<Value, String> {
-    let read = |text: &str| match field.unit {
-        Some(unit) => super::units::read(unit, field.kind == FieldKind::Integer, text),
-        None => read_typed(&field.kind, text, None, None).map_err(|_| {
-            if field.kind == FieldKind::Integer {
-                words::INTEGER.to_owned()
-            } else {
-                words::NUMBER.to_owned()
-            }
-        }),
-    };
-    if let Some(plain) = ungrouped(text) {
-        return read(&plain);
+    if let Some(unit) = field.unit {
+        let plain =
+            normalize(text).ok_or_else(|| super::units::unreadable_reason(unit).to_owned())?;
+        return super::units::read(unit, field.kind == FieldKind::Integer, &plain);
     }
-    match pointed(text).filter(|pointed| read(pointed).is_ok()) {
-        Some(pointed) => Err(write_with_point(&pointed)),
-        None => read(text),
-    }
+    read_typed(&field.kind, text, None, None)
 }
 
 fn checked_json(field: &Field, path: &str, text: &str) -> Result<Value, String> {
@@ -2221,18 +2179,20 @@ pub fn read_typed(
     };
     match kind {
         FieldKind::Integer => {
-            let n: i64 = typed
-                .parse()
-                .map_err(|_| "Use a whole number.".to_string())?;
+            let n: i64 = normalize(typed)
+                .and_then(|plain| plain.parse().ok())
+                .ok_or_else(|| words::INTEGER.to_owned())?;
             number(n as f64)?;
             Ok(Value::from(n))
         }
         FieldKind::Number => {
-            let n: f64 = typed.parse().map_err(|_| "Use a number.".to_string())?;
+            let n: f64 = normalize(typed)
+                .and_then(|plain| plain.parse().ok())
+                .ok_or_else(|| words::NUMBER.to_owned())?;
             number(n)?;
             serde_json::Number::from_f64(n)
                 .map(Value::Number)
-                .ok_or_else(|| "Use a number.".to_string())
+                .ok_or_else(|| words::NUMBER.to_owned())
         }
         // A value of any of several scalar types keeps a number a number:
         // true and false read as a boolean, digits as a number, and the rest
@@ -2244,14 +2204,15 @@ pub fn read_typed(
             {
                 return Ok(Value::Bool(flag));
             }
+            let plain = normalize(typed);
             if (takes("integer") || takes("number"))
-                && let Ok(n) = typed.parse::<i64>()
+                && let Some(n) = plain.as_deref().and_then(|text| text.parse::<i64>().ok())
             {
                 number(n as f64)?;
                 return Ok(Value::from(n));
             }
             if takes("number")
-                && let Ok(n) = typed.parse::<f64>()
+                && let Some(n) = plain.as_deref().and_then(|text| text.parse::<f64>().ok())
                 && let Some(n) = serde_json::Number::from_f64(n)
             {
                 number(n.as_f64().unwrap_or_default())?;
@@ -3027,10 +2988,8 @@ mod draft_tests {
         assert_eq!(typed_value(field("/words"), "a,b"), Ok(json!("a,b")));
     }
 
-    /// Much of the world writes 0.35 as "0,35". Dropping that comma would
-    /// save 35, so the number is refused and the reason says how to write it.
     #[test]
-    fn a_decimal_comma_is_refused_and_never_dropped() {
+    fn a_decimal_comma_changes_the_value_not_just_the_display() {
         let schema = schema(
             "decimal-comma",
             json!({
@@ -3039,22 +2998,59 @@ mod draft_tests {
                 "wait": {"type":"integer", "x-ck-kind":"duration", "x-ck-unit":"ms"},
             }),
         );
-        let refused = |pointer: &str, text: &str| {
+        let read = |pointer: &str, text: &str| {
             let field = schema.fields.iter().find(|field| field.pointer == pointer);
-            typed_value(field.unwrap(), text).unwrap_err()
+            typed_value(field.unwrap(), text)
         };
         assert!(schema.fields.iter().any(|field| field.unit.is_some()));
-        for (pointer, text, words) in [
-            ("/share", "0,35", "Write it with a point: 0.35"),
-            ("/share", "0,350", "Write it with a point: 0.350"),
-            ("/share", "2,5", "Write it with a point: 2.5"),
-            ("/share", "12,50", "Write it with a point: 12.50"),
-            ("/wait", "1,5 h", "Write it with a point: 1.5 h"),
-            ("/share", "1.234,5", words::NUMBER),
-            ("/whole", "2,5", words::INTEGER),
+        for (pointer, comma, point, expected) in [
+            ("/share", "0,35", "0.35", json!(0.35)),
+            ("/share", "0,350", "0.350", json!(0.35)),
+            ("/share", "2,5", "2.5", json!(2.5)),
+            ("/share", "1.234,5", "1,234.5", json!(1234.5)),
+            ("/share", "-0,5", "-0.5", json!(-0.5)),
+            ("/wait", "1,5 min", "1.5 min", json!(90000)),
+            ("/wait", " 0,5 min ", " 0.5 min ", json!(30000)),
+            ("/wait", "-0,5 min", "-0.5 min", json!(-30000)),
         ] {
-            assert_eq!(refused(pointer, text), words, "{pointer} {text}");
+            for text in [comma, point] {
+                assert_eq!(
+                    read(pointer, text),
+                    Ok(expected.clone()),
+                    "{pointer} {text}"
+                );
+            }
         }
+        for text in ["1,2,3", "1,23,456", "1,5.2", "2,"] {
+            assert_eq!(read("/share", text), Err(words::NUMBER.into()));
+        }
+        assert_eq!(read("/whole", "2,5"), read("/whole", "2.5"));
+        assert_eq!(read("/whole", "2,5"), Err(words::INTEGER.into()));
+    }
+
+    #[test]
+    fn a_decimal_comma_at_a_list_items_limit_is_kept_until_settled() {
+        let (mut state, key) = state(
+            json!({"shares":{"type":"array","items":{"type":"number","maximum":0.35}}}),
+            json!({}),
+            json!({}),
+            json!({"shares":[0.2]}),
+        );
+        let mut form = state.draft_forms(&key).unwrap();
+        for text in ["0,36", "0,"] {
+            assert!(form.list_edit("/shares", ListEdit::Type(0, text)));
+            assert_eq!(form.draft().typed_text("/shares/0"), Some(text));
+            assert!(form.draft().held().is_empty());
+            assert!(!form.settle_typing("/shares/0"));
+        }
+        assert!(form.list_edit("/shares", ListEdit::Type(0, "0,35")));
+        assert_eq!(form.draft().typed_text("/shares/0"), Some("0,35"));
+        assert!(form.settle_typing("/shares/0"));
+        assert_eq!(form.draft().typed_text("/shares/0"), None);
+        assert_eq!(
+            form.draft().held()[0].action,
+            EditAction::Set(json!([0.35]))
+        );
     }
 
     /// The project is the key of a personal setting. It does not get to
@@ -3258,6 +3254,8 @@ mod draft_tests {
         assert!(form.type_value("/plain", "10 min"));
         assert_eq!(form.draft().issues()["/plain"].reason, words::INTEGER);
         assert!(form.type_value("/plain", "600,000"));
+        assert_eq!(form.draft().typed_text("/plain"), Some("600,000"));
+        assert!(form.settle_typing("/plain"));
         assert_eq!(form.draft().typed_text("/plain"), None);
         assert!(!form.settle_typing("/plain"));
     }

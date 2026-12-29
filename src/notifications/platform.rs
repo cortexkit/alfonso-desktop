@@ -27,21 +27,28 @@ pub(crate) fn identify() {
 }
 
 /// Brings the app forward for a click on one of its notifications, with
-/// `_window`, the window the person used last, in front. On macOS and
-/// Windows the system brings the app forward with its own front window,
-/// which is that one; on Linux the app asks for that window by its handle, with
-/// `_token`, the permission the desktop sent along with the click. Wayland
-/// brings no window forward without one and at most marks it.
-pub(super) fn focus(_window: Option<&rune::WindowHandle>, _token: Option<String>) {
-    #[cfg(any(target_os = "macos", windows))]
+/// `window`, the window that shows what was clicked, in front. That window is
+/// always asked for by its handle: while another app is in front, macOS names no
+/// main window, and `rune_notify::bring_to_front` then raises the window that
+/// was opened first. On Linux `_token` is the permission the desktop sent along
+/// with the click. Wayland brings no window forward without one and at most
+/// marks it.
+pub(super) fn focus(window: Option<&rune::WindowHandle>, _token: Option<String>) {
+    // Windows lets a process choose the window in front only once it holds the
+    // foreground, which this call takes.
+    #[cfg(windows)]
     rune_notify::bring_to_front();
+    let Some(window) = window else {
+        #[cfg(target_os = "macos")]
+        rune_notify::bring_to_front();
+        return;
+    };
     #[cfg(target_os = "linux")]
-    if let Some(window) = _window {
-        match _token {
-            Some(token) => window.activate(token),
-            None => window.focus(),
-        }
+    if let Some(token) = _token {
+        window.activate(token);
+        return;
     }
+    window.focus();
 }
 
 pub(super) struct System {

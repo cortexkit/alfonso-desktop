@@ -35,7 +35,7 @@ fn removing_the_flow_connection_leaves_the_fonsos_permission_alone() {
         let flow = page
             .given
             .iter()
-            .find(|group| group.name == "The flow daily-fetch, version 7")
+            .find(|group| group.name == "The automation daily-fetch, version 7")
             .unwrap();
         let [row] = flow.rows.as_slice() else {
             panic!("expected just the connection")

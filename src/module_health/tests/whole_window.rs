@@ -10,7 +10,7 @@ use subc_client_rs::ConnectionState;
 use super::*;
 use crate::module_health::no_link::{NO_LINK as PAGE, TRY_NOW};
 use crate::module_health::{copy_refused, recovery::restarted};
-use crate::screen_tests::{keyboard_at, window_starting};
+use crate::screen_tests::{keyboard_at, quiet_motion, window_starting};
 use crate::state::FIRST;
 
 const SIZE: (f32, f32) = (1440., 900.);
@@ -317,8 +317,44 @@ fn after_a_longer_break_every_list_stands_where_it_was_scrolled() {
     }
 }
 
-/// Nothing says at first why a connection stays away. `ck` is asked once, when
-/// the page comes, and a page always offers a way out in the end.
+/// The service can stop after `ck` was asked, or `ck` can have seen it running
+/// for a moment longer. It is asked again while the page stands, so the button
+/// that starts the service comes without a press.
+#[test]
+fn ck_is_asked_again_every_ten_seconds_while_the_page_stands() {
+    let mut rt = workspace("Focus");
+    quiet_motion(&mut rt);
+    let asked = |rt: &Runtime<App>| rt.state.service.status_reads;
+    let before = asked(&rt);
+    page_comes(&mut rt);
+    rt.update(|s, _| crate::source::stack::status_answered(&mut s.data, Here::Running));
+    settle(&mut rt, 2);
+    assert!(says(&rt, "Connecting to CortexKit"));
+    assert_eq!(asked(&rt), before + 1);
+    // The window wakes by itself for each question.
+    for more in 2..5 {
+        let began = rt.state.gate_clock;
+        while asked(&rt) < before + more {
+            let due = rt.wake_deadline().expect("a wake");
+            rt.frame((due - rt.state.gate_clock).max(0.01));
+        }
+        let waited = rt.state.gate_clock - began;
+        assert!((9.8..10.2).contains(&waited), "{waited}");
+    }
+    rt.update(|s, _| crate::source::stack::status_answered(&mut s.data, Here::NotRunning));
+    settle(&mut rt, 3);
+    assert!(says(&rt, "CortexKit isn't running"));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(START_BUTTON));
+
+    returns(&mut rt);
+    let asked_then = asked(&rt);
+    rt.frame(30.);
+    settle(&mut rt, 2);
+    assert_eq!(asked(&rt), asked_then, "nobody asks while there is a link");
+}
+
+/// Nothing says at first why a connection stays away. `ck` is asked when the
+/// page comes, and a page always offers a way out in the end.
 #[test]
 fn a_page_after_a_break_leads_on_by_what_ck_says_or_after_fifteen_seconds() {
     let mut rt = workspace("Focus");
@@ -336,7 +372,7 @@ fn a_page_after_a_break_leads_on_by_what_ck_says_or_after_fifteen_seconds() {
     assert_eq!(
         rt.state.service.hint_checks,
         checks + 1,
-        "asked once for each break"
+        "the files are looked at once for each break"
     );
     returns(&mut rt);
     assert!(rect_of(&rt, "rail").is_some());

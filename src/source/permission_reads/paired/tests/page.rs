@@ -3,7 +3,7 @@
 //! row and no other's, what a late or lost answer changes, and that nothing
 //! moves or is built again for nothing.
 
-use alfonso_core::panes::permissions::elsewhere::{Reach, offer_for_tests};
+use alfonso_core::panes::permissions::elsewhere::Reach;
 use alfonso_core::wire::conn::{PairedError, PairedFailure};
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
 
@@ -99,7 +99,6 @@ impl Rig {
 /// list then takes the row away.
 #[test]
 fn a_click_asks_and_the_answer_goes_to_that_computer_once() {
-    let _on = offer_for_tests(true);
     let shared_id = row("7", "Cedar", "Notion");
     let workshop = computer(std::slice::from_ref(&shared_id));
     let shed = computer(std::slice::from_ref(&shared_id));
@@ -141,7 +140,6 @@ fn a_click_asks_and_the_answer_goes_to_that_computer_once() {
 /// others, the key acts on the one reached.
 #[test]
 fn the_keyboard_revokes_the_row_it_reached_among_three_with_one_id() {
-    let _on = offer_for_tests(true);
     let same = row("7", "Cedar", "Notion");
     let workshop = computer(std::slice::from_ref(&same));
     let shed = computer(std::slice::from_ref(&same));
@@ -180,7 +178,6 @@ fn the_keyboard_revokes_the_row_it_reached_among_three_with_one_id() {
 /// about the earlier one sends nothing.
 #[test]
 fn an_answer_from_before_a_computer_was_paired_anew_counts_for_nothing() {
-    let _on = offer_for_tests(true);
     let rows_there = [row("7", "Cedar", "Notion"), row("8", "Cedar", "Gmail")];
     let workshop = computer(&rows_there);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
@@ -223,7 +220,6 @@ fn an_answer_from_before_a_computer_was_paired_anew_counts_for_nothing() {
 /// it: the row it still has can be revoked once more by a press of its own.
 #[test]
 fn a_lost_answer_is_settled_by_a_fresh_list() {
-    let _on = offer_for_tests(true);
     let workshop = computer(&[row("7", "Cedar", "Notion")]);
     workshop.replace_answer(
         REVOKE,
@@ -261,7 +257,6 @@ fn a_lost_answer_is_settled_by_a_fresh_list() {
 /// row again.
 #[test]
 fn a_read_that_brings_the_same_builds_nothing() {
-    let _on = offer_for_tests(true);
     let workshop = computer(&[row("7", "Cedar", "Notion")]);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
     rig.page(&[row("1", "Cedar", "Gmail")]);
@@ -289,7 +284,6 @@ fn a_read_that_brings_the_same_builds_nothing() {
 /// stays under the pointer, though the list was too short to scroll.
 #[test]
 fn the_row_under_the_pointer_stays_when_another_computer_answers() {
-    let _on = offer_for_tests(true);
     let workshop = computer(&[row("7", "Cedar", "Notion")]);
     let list = workshop.pause_reply(LIST);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
@@ -319,7 +313,6 @@ fn the_row_under_the_pointer_stays_when_another_computer_answers() {
 /// and take no press.
 #[test]
 fn the_rows_of_a_computer_that_went_stay_and_take_no_press() {
-    let _on = offer_for_tests(true);
     let workshop = computer(&[row("7", "Cedar", "Notion")]);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
     rig.page(&[row("1", "Cedar", "Gmail")]);
@@ -350,15 +343,70 @@ fn the_rows_of_a_computer_that_went_stay_and_take_no_press() {
     assert!(writes(&workshop, REVOKE).is_empty());
 }
 
-/// Switched off, the page neither reads another computer nor shows it.
 #[test]
-fn switched_off_the_page_reads_no_other_computer() {
+fn the_page_reads_only_while_in_sight() {
     let workshop = computer(&[row("7", "Cedar", "Notion")]);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
-    rig.page(&[row("1", "Cedar", "Gmail")]);
     rig.idle();
     assert!(lists(&workshop).is_empty());
-    assert!(!rig.says("\u{b7} only on this computer"));
+
+    rig.page(&[row("1", "Cedar", "Gmail")]);
+    rig.ready(&[WORKSHOP_BOX]);
+    assert_eq!(lists(&workshop).len(), 1);
+
+    let shed = computer(&[row("8", "Cedar", "Calendar")]);
+    rig.rt
+        .update(|s, _| crate::pane_outside(s, Component::Quotas));
+    rig.pair(&[(WORKSHOP, WORKSHOP_BOX, &workshop), (SHED, SHED_BOX, &shed)]);
+    rig.idle();
+    assert!(lists(&shed).is_empty());
+
+    rig.page(&[row("1", "Cedar", "Gmail")]);
+    rig.ready(&[SHED_BOX]);
+    assert_eq!(lists(&shed).len(), 1);
+}
+
+#[test]
+fn a_computer_that_never_answers_does_not_hold_up_the_others() {
+    let workshop = computer(&[row("7", "Cedar", "Notion")]);
+    let _unanswered = workshop.pause_reply(LIST);
+    let shed = computer(&[row("8", "Cedar", "Calendar")]);
+    shed.offer(&[Op::PermissionsList]);
+    let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop), (SHED, SHED_BOX, &shed)]);
+    rig.page(&[row("1", "Cedar", "Gmail")]);
+
+    rig.until(
+        "one peer's reply while the other is still on its way",
+        |s| lists(&workshop).len() == 1 && current(s, SHED_BOX),
+    );
+    rig.idle();
+    assert!(rig.says("Gmail"));
+    assert!(rig.says("Calendar"));
+    assert!(!rig.says("Notion"));
+    assert!(
+        rig.rt
+            .state
+            .data
+            .permissions_elsewhere()
+            .iter()
+            .any(|one| { one.machine == SHED_BOX && one.reach == Reach::ReadOnly })
+    );
+    let grant = rig.row(SHED_BOX, "8");
+    assert!(rect_of(&rig.rt, &revoke_key(PANE, SHED_BOX, &grant)).is_none());
+    assert_eq!(lists(&workshop).len(), 1);
+    assert_eq!(lists(&shed).len(), 1);
+    for read in [&workshop, &shed].into_iter().flat_map(|peer| lists(peer)) {
+        assert_eq!(
+            read["clientFeatures"],
+            json!([
+                "email-scope",
+                "email-scope-replies",
+                "last-read-permissions",
+                "incomplete-permissions",
+                "permissions-went-back",
+            ])
+        );
+    }
 }
 
 /// A permission for several computers that only another computer lists opens
@@ -366,7 +414,6 @@ fn switched_off_the_page_reads_no_other_computer() {
 /// removal goes there once, in the form that names the whole row.
 #[test]
 fn a_permission_of_several_computers_is_removed_on_the_computer_that_lists_it() {
-    let _on = offer_for_tests(true);
     let entry = |machine: &str, here: bool| {
         json!({
             "machine_id": machine, "name": machine, "name_source": "paired", "reason": null,

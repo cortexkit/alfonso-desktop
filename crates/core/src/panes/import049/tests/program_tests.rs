@@ -43,6 +43,21 @@ fn none() -> Missing {
 }
 
 #[test]
+fn a_ready_program_thats_switched_off_keeps_only_its_own_chats_out() {
+    let mut rows = missing();
+    let row = rows.iter_mut().find(|row| row.harness == OPENCODE).unwrap();
+    row.state = State::Ready;
+    row.switched_off = true;
+    let off = with_pi(rows.clone());
+    assert_eq!(kept_out(&scan(), &off, &none()), [OPENCODE]);
+    rows.iter_mut()
+        .find(|row| row.harness == OPENCODE)
+        .unwrap()
+        .switched_off = false;
+    assert!(kept_out(&scan(), &with_pi(rows), &none()).is_empty());
+}
+
+#[test]
 fn only_chats_of_thalamus_need_a_program() {
     assert_eq!(program_of(OPENCODE2), Some(OPENCODE));
     assert_eq!(program_of(PI), Some(PI_PROGRAM));
@@ -177,6 +192,23 @@ fn review_names_what_import_installs_first() {
         off_words(&Setup::default(), &ready, &none()),
         Some(chats::NONE_PICKED)
     );
+}
+
+#[test]
+fn disabling_a_program_during_setup_stops_the_import_even_when_it_installs() {
+    let setup = set_up(&scan(), &known());
+    let mut held = with_pi(missing());
+    let mut installs = Installs::for_import(&setup, &held, &none()).unwrap();
+    assert_eq!(installs.next(&held), Next::Send(OPENCODE));
+    assert!(held.begin(Write::Install, OPENCODE));
+    let mut row = held.row(OPENCODE).unwrap().clone();
+    row.state = State::Ready;
+    row.switched_off = true;
+    held.answered(OPENCODE, Answer::Row(row));
+    assert_eq!(installs.next(&held), Next::Stopped);
+    let step = &installs.steps(&held)[0];
+    assert!(step.says.contains("switched off"));
+    assert!(step.button.is_none());
 }
 
 /// Two programs go one after the other, each asked for once, and the import

@@ -39,6 +39,14 @@ fn automation_reviews_name_the_allowed_methods_without_inventing_any_for_site_lo
         let review = GrantReview::decode(outer).unwrap();
         let view = project(Some(&review), &Utc).unwrap();
         assert_eq!(view.rows.len(), 1);
+        assert_eq!(
+            view.title,
+            if name == "flow-site-login" {
+                "Sign in to accounts.example.com with the saved login \u{201c}site-password\u{201d}?"
+            } else {
+                "Allow this access?"
+            }
+        );
         let row = &view.rows[0];
         let flow = &outer["grant"]["card"]["rows"][0]["holder"]["flow"];
         assert_eq!(row.automation[0].label, "Version");

@@ -489,11 +489,8 @@ fn the_keyboard_alone_confirms() {
     );
 }
 
-/// While it is switched off the page asks for nothing new and offers none of
-/// it, whatever a list says.
 #[test]
-fn switched_off_the_page_is_as_before() {
-    let exchange = one();
+fn the_page_shows_shared_status_without_signing_controls_or_features() {
     let asks_for_it = || {
         let read = crate::source::permission_reads::ListCall {
             since: None,
@@ -506,16 +503,32 @@ fn switched_off_the_page_is_as_before() {
     let on = offer_for_tests(true);
     assert!(asks_for_it());
     drop(on);
-    let _off = offer_for_tests(false);
     assert!(!asks_for_it());
+
+    let waiting = list_for(&four());
+    let refused = list_for(&lift_alone("no-1"));
+    let waiting = waiting["modules"][0]["grants"].as_array().unwrap();
+    let refused = refused["modules"][0]["grants"].as_array().unwrap();
+    let rows = [waiting[0].clone(), waiting[1].clone(), refused[0].clone()];
+    let list = list_of(&rows);
     let mut rt = window_of((1280., 1000.));
     rt.update(move |s, _| {
         s.model.source = alfonso_core::model::Source::Live;
-        s.data
-            .apply_permission_inventory(inventory(&list_for(&exchange)));
+        s.model.now = NOW;
+        s.test_clock = Some(Rc::new(Cell::new(NOW)));
+        s.data.apply_permission_inventory(inventory(&list));
         crate::pane_outside(s, Component::Permissions);
+        s.computer_calls = Some(Calls::default());
     });
     settle(&mut rt, 3);
     assert!(top_of(&rt, everywhere::CONFIRM_ROW).is_none());
-    assert!(top_of(&rt, "Needs your confirmation on this computer").is_none());
+    assert!(top_of(&rt, "Confirm all\u{2026}").is_none());
+    assert!(top_of(&rt, everywhere::ALLOW_AGAIN_ROW).is_none());
+    assert!(top_of(&rt, "Needs your confirmation on this computer").is_some());
+    assert!(top_of(&rt, everywhere::NOT_ALLOWED_LOCKED).is_some());
+    assert!(
+        requests(&rt)
+            .iter()
+            .all(|(op, _)| { !matches!(op, Op::PermissionsPrepare | Op::FleetRecordPublish) })
+    );
 }

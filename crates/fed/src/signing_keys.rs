@@ -4,7 +4,8 @@
 //!
 //! The CortexKit service on this computer keeps the list and hands it out as it
 //! was signed. This app never fetches it from the internet, and it checks the
-//! signature itself, with the root key that is built into it.
+//! signature itself, with the root key that is built into it. The first signed
+//! list ships with the app so an older or offline service need not supply it.
 
 use std::{
     future::Future,
@@ -22,28 +23,19 @@ use futures_util::future::BoxFuture;
 /// is the signed text exactly as it came, or for the log why there is none.
 pub type KeyListCall = Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
 
-// Off until the account service's owner says that every answer that brings an
-// account's key carries its certificate: with a list at hand, an answer
-// without one is refused, and nobody could join.
-const OFFERED: bool = false;
-
-/// Whether joining checks the account's key against the list. Tests see the
-/// same as a shipped app; one that needs the check makes its own
-/// [`SigningKeys`].
-fn offered() -> bool {
-    OFFERED
-}
-
 const ROOT_KEY_ID: &str = "fleet-root-1";
-/// The public half of CortexKit's root key. It isn't published yet, and
-/// without it no list can be checked. Never the key of a recorded sample:
-/// anybody can sign with that one.
-const ROOT_PUBLIC_KEY: Option<[u8; 32]> = None;
+const FIRST_LIST: &[u8] = include_bytes!("../../../fixtures/cortexkit-keys-1/list.json");
+/// The public half of CortexKit's root key. Never the key of a recorded
+/// sample: anybody can sign with that one.
+const ROOT_PUBLIC_KEY: [u8; 32] = [
+    0xb5, 0x5b, 0xb5, 0x10, 0xe0, 0xe1, 0xb5, 0x1d, 0xd5, 0xd2, 0x8d, 0x1e, 0x0d, 0x9b, 0x27, 0x70,
+    0xd5, 0x9b, 0x35, 0xda, 0xea, 0x64, 0x1f, 0xb5, 0x2e, 0x3c, 0xd9, 0x0c, 0xb3, 0x97, 0x42, 0xdb,
+];
 
 fn root() -> Option<TrustRoot> {
     Some(TrustRoot {
         key_id: ROOT_KEY_ID.into(),
-        public_key: VerifyingKey::from_bytes(&ROOT_PUBLIC_KEY?).ok()?,
+        public_key: VerifyingKey::from_bytes(&ROOT_PUBLIC_KEY).ok()?,
     })
 }
 
@@ -57,9 +49,19 @@ pub(crate) struct SigningKeys {
 }
 
 impl SigningKeys {
-    /// `None` while joining doesn't check the key.
-    pub(crate) fn shipped(ask: KeyListCall) -> Option<Arc<Self>> {
-        offered().then(|| Self::new(ask, root()))
+    /// With the root key that is built into the app.
+    pub(crate) fn shipped(ask: KeyListCall) -> Arc<Self> {
+        Self::with_first_list(ask, root(), FIRST_LIST)
+    }
+
+    fn with_first_list(ask: KeyListCall, root: Option<TrustRoot>, first: &[u8]) -> Arc<Self> {
+        let keys = Self::new(ask, root);
+        if let Err(why) = keys.accept(first) {
+            // The service can still supply a verified list. Without either
+            // source the enrollment client will refuse an account key.
+            tracing::warn!("unusable built-in list of CortexKit's signing keys: {why}");
+        }
+        keys
     }
 
     pub(crate) fn new(ask: KeyListCall, root: Option<TrustRoot>) -> Arc<Self> {
@@ -82,7 +84,7 @@ impl SigningKeys {
             if held {
                 tracing::warn!("no newer list of CortexKit's signing keys, using the last: {why}");
             } else {
-                tracing::warn!("the account's signing key isn't checked while joining: {why}");
+                tracing::warn!("no verified list to check the account's signing key: {why}");
             }
             *said = Some(why);
         }
@@ -90,13 +92,17 @@ impl SigningKeys {
     }
 
     async fn newest(&self) -> Result<(), String> {
+        let signed = (self.ask)().await?;
+        self.accept(signed.as_bytes())
+    }
+
+    fn accept(&self, signed: &[u8]) -> Result<(), String> {
         let root = self
             .root
             .as_ref()
             .ok_or("this build has no root key for CortexKit's list of signing keys")?;
-        let signed = (self.ask)().await?;
-        let list = verify(signed.as_bytes(), root)
-            .map_err(|error| format!("the service's list doesn't verify ({error})"))?;
+        let list =
+            verify(signed, root).map_err(|error| format!("the list doesn't verify ({error})"))?;
         let mut held = self.held.lock().expect("signing key list lock");
         // The service could give an older list, which still names a key that was
         // withdrawn since.

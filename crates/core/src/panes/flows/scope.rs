@@ -68,8 +68,8 @@ pub fn scope_label<'a>(scope: &Scope, model: &'a Model) -> &'a str {
 /// the current pick.
 pub fn scope_spoken(scope: &Scope, model: &Model) -> String {
     match scope {
-        Some(_) => format!("Flows for {}", scope_label(scope, model)),
-        None => "Flows for every Fonso".into(),
+        Some(_) => format!("Automations for {}", scope_label(scope, model)),
+        None => "Automations for every Fonso".into(),
     }
 }
 
@@ -117,10 +117,10 @@ mod tests {
         assert_eq!(scope_choices(&order, &gone, &model).len(), order.len() + 1);
         assert_eq!(scope_label(&gone, &model), "—");
         assert_eq!(scope_label(&None, &model), "Every Fonso");
-        assert_eq!(scope_spoken(&None, &model), "Flows for every Fonso");
+        assert_eq!(scope_spoken(&None, &model), "Automations for every Fonso");
         assert_eq!(
             scope_spoken(&Some(left_out.clone()), &model),
-            format!("Flows for {}", model.agent(&left_out).unwrap().name)
+            format!("Automations for {}", model.agent(&left_out).unwrap().name)
         );
     }
 }

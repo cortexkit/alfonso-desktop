@@ -309,6 +309,7 @@ fn item_of(v: &Value, at: usize) -> Result<Option<Item>, String> {
         "message" => Item::Message(arrival(v)?),
         "ask" => Item::Ask(AskCard {
             wake_words: None,
+            recipient: None,
             id: id(v)?,
             // The sample's cards name asks the sample doesn't hold, so each
             // opens read only, as an answered ask whose row isn't listed.
@@ -370,6 +371,7 @@ fn item_of(v: &Value, at: usize) -> Result<Option<Item>, String> {
                 .collect(),
         },
         "line" => Item::Line(Line {
+            cancelled: v["cancelled"].as_bool().unwrap_or(false),
             id: id(v)?,
             tone: match v["tone"].as_str() {
                 Some("failed") => LineTone::Failed,
@@ -482,6 +484,7 @@ fn entry(v: &Value) -> Result<Entry, String> {
 }
 
 fn call(v: &Value) -> Result<Call, String> {
+    use super::tools::Did;
     let trailing = &v["trailing"];
     let preview = &v["preview"];
     let sum = &v["sum"];
@@ -557,10 +560,16 @@ fn call(v: &Value) -> Result<Call, String> {
         end: v["end"].as_i64().unwrap_or(0),
         sum: sum["key"].as_str().map(|key| Sum {
             key: key.to_string(),
-            verb: text(&sum["verb"]),
-            noun: sum["one"]
-                .as_str()
-                .map(|one| (one.to_string(), text(&sum["many"]))),
+            did: match key {
+                "bash" => Did::RunCommands,
+                "edit" => Did::EditFiles,
+                "read" => Did::ReadFiles,
+                "search" => Did::Search,
+                "stamp" => Did::OutputsStamp,
+                "board" => Did::BoardUpdate,
+                "worker-answer" => Did::WorkOther,
+                other => Did::Unknown(other.to_owned()),
+            },
             once: sum["once"].as_bool().unwrap_or(false),
             thing: optional(&sum["thing"]),
         }),

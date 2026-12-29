@@ -47,6 +47,12 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
     ("settings-approval-on", |s| {
         page(s, since(sample!("status-stamped.json"), true))
     }),
+    ("settings-approval-no-card", |s| {
+        let mut reply = body(sample!("status-stamped.json"));
+        reply["status"]["pending_settings_card_reason"] =
+            json!("no approving device to send the card to");
+        page(s, decode_approval(reply.to_string().as_bytes()).unwrap());
+    }),
     ("settings-approval-offer", |s| {
         page(s, status(sample!("status-unstamped.json")));
         offer(s);
@@ -55,6 +61,14 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
     ("settings-approval-on-waiting", |s| {
         page(s, two_wait());
         file_change::install_fonsos_change(s);
+    }),
+    ("settings-project-waits-everywhere", |s| {
+        file_change::project_waits(s, false)
+    }),
+    ("settings-project-file-review", file_change::project_review),
+    ("settings-approval-project-files", |s| {
+        page(s, since(sample!("status-stamped.json"), true));
+        file_change::project_files(s, true);
     }),
     ("settings-approval-not-known", |s| {
         page(s, status(sample!("status-stamped.json")));
@@ -69,6 +83,16 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
         );
     }),
     ("settings-approval-turn-on", |s| turn_on(s, &settings())),
+    (
+        "settings-approval-turn-on-not-standard",
+        turn_on_not_standard,
+    ),
+    ("settings-approval-turn-on-standard", |s| {
+        page(s, status(sample!("status-unstamped.json")));
+        let reply = body(sample!("stamp-plan.standard.json"));
+        let plan = decode_plan(reply.to_string().as_bytes()).unwrap();
+        review(s, Planned::Plan(Box::new(plan)));
+    }),
     ("settings-approval-turn-on-checking", |s| {
         turn_on(s, &settings());
         press(s, None, None);
@@ -291,6 +315,27 @@ fn press(s: &mut App, answer: Option<Answer>, again: Option<Planned>) {
 fn turn_on(s: &mut App, fields: &[Value]) {
     page(s, status(sample!("status-unstamped.json")));
     review(s, Planned::Plan(Box::new(stamp(fields))));
+}
+
+fn turn_on_not_standard(s: &mut App) {
+    page(s, status(sample!("status-unstamped.json")));
+    let mut reply = body(sample!("stamp-plan.not-standard.json"));
+    let differences = reply["view"]["not_standard"].as_array_mut().unwrap();
+    // The sample lists /settings_changes below the differences, but not /proxy.
+    differences.extend([
+        json!({
+            "code": "setting_changed", "module_id": "daemon", "setting": "/settings_changes",
+            "message": "CortexKit has another value for /settings_changes than Setup writes.",
+            "file": "/home/example/cortexkit/daemon.jsonc"
+        }),
+        json!({
+            "code": "setting_changed", "module_id": "daemon", "setting": "/proxy",
+            "message": "CortexKit is set to use a proxy. Setup cannot tell whether it wrote that setting or whether another program wrote it later.",
+            "file": "/home/example/cortexkit/settings-for-this-computer/working-configuration/network/daemon.jsonc"
+        }),
+    ]);
+    let plan = decode_plan(reply.to_string().as_bytes()).unwrap();
+    review(s, Planned::Plan(Box::new(plan)));
 }
 
 fn row(module: &str, path: &str, old: Value, new: Value) -> Value {

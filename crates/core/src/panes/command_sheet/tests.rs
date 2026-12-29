@@ -49,13 +49,36 @@ fn only_a_slash_word_at_the_start_offers_commands() {
 fn filtering_keeps_module_order_and_the_reached_command_wraps() {
     let (all, chat, _) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    assert!(offered(listed, "", true).into_iter().eq(listed.iter()));
-    assert_eq!(
-        offered(listed, "FL", true)[0].command.title,
-        "Flush context"
-    );
+    assert!(offered(listed, "").into_iter().eq(listed.iter()));
+    assert_eq!(offered(listed, "FL")[0].command.title, "Flush context");
     assert_eq!(step(0, 4, -1), 3);
     assert_eq!(step(3, 4, 1), 0);
+}
+
+#[test]
+fn only_the_coordination_stop_command_is_replaced_by_the_hold_dialog() {
+    let (all, chat, _) = recorded();
+    let (_, commands) = chat_commands(&all, &chat, Readable::Ready).unwrap();
+    let mut list = vec![commands[0].clone(); 3];
+    for (entry, (module, id)) in list.iter_mut().zip([
+        ("prefrontal", "stop_everything"),
+        ("prefrontal", "do_not_disturb"),
+        ("other", "stop_everything"),
+    ]) {
+        entry.module = module.into();
+        entry.command.id = id.into();
+    }
+    let rows = slash("/").unwrap().rows(&list, false);
+    assert!(
+        matches!(rows.as_slice(), [SlashItem::Command(a),SlashItem::Command(b)] if a.command.id=="do_not_disturb" && b.module=="other")
+    );
+    assert_eq!(palette_entries(&chat, &list).entries.len(), 2);
+    assert!(
+        slash("/stop_everything now")
+            .unwrap()
+            .rows(&list[..1], false)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -67,11 +90,11 @@ fn slash_aliases_find_commands_and_only_an_exact_id_accepts_an_argument() {
     .commands;
     for query in ["/wr", "/ctx-wr", "/CTX_WR"] {
         assert!(
-            matches!(slash(query, false).unwrap().rows(&listed, false).as_slice(),
+            matches!(slash(query).unwrap().rows(&listed, false).as_slice(),
             [SlashItem::Command(command)] if command.command.id == "wrapup")
         );
     }
-    let input = slash("/ctx-wrapup 2", false).unwrap();
+    let input = slash("/ctx-wrapup 2").unwrap();
     let rows = input.rows(&listed, false);
     let [SlashItem::Command(command)] = rows.as_slice() else {
         panic!("expected one command")
@@ -87,20 +110,10 @@ fn slash_aliases_find_commands_and_only_an_exact_id_accepts_an_argument() {
             [Given::Typed("20".into())]
         );
     }
-    assert!(
-        slash("/wr 2", false)
-            .unwrap()
-            .rows(&listed, false)
-            .is_empty()
-    );
-    assert!(
-        slash("/unknown 2", false)
-            .unwrap()
-            .rows(&listed, false)
-            .is_empty()
-    );
-    assert!(slash("hello /ctx-wrapup 2", false).is_none());
-    assert!(slash("/ctx-wrapup 2\nextra", false).is_none());
+    assert!(slash("/wr 2").unwrap().rows(&listed, false).is_empty());
+    assert!(slash("/unknown 2").unwrap().rows(&listed, false).is_empty());
+    assert!(slash("hello /ctx-wrapup 2").is_none());
+    assert!(slash("/ctx-wrapup 2\nextra").is_none());
 }
 
 #[test]
@@ -126,10 +139,10 @@ fn slash_context_links_and_unknown_words_are_app_rows() {
         ("/ctx-dream", LocalSlash::Dreamer),
     ] {
         assert!(
-            matches!(slash(query, false).unwrap().rows(&[], true).as_slice(), [SlashItem::Local(link)] if *link == expected)
+            matches!(slash(query).unwrap().rows(&[], true).as_slice(), [SlashItem::Local(link)] if *link == expected)
         );
     }
-    let partial = slash("/ctx-s", false).unwrap();
+    let partial = slash("/ctx-s").unwrap();
     assert!(matches!(
         partial.rows(&[], false).as_slice(),
         [SlashItem::Local(LocalSlash::Context)]
@@ -140,7 +153,7 @@ fn slash_context_links_and_unknown_words_are_app_rows() {
     ));
     for (query, finished) in [("/ctx-recomp ", false), ("/ctx-recomp", true)] {
         assert!(matches!(
-            slash(query, false).unwrap().rows(&[], finished).as_slice(),
+            slash(query).unwrap().rows(&[], finished).as_slice(),
             [SlashItem::Local(LocalSlash::Unknown)]
         ));
     }
@@ -178,7 +191,7 @@ fn the_palette_keeps_the_summary_for_search_and_names_the_sheet() {
 fn a_row_shows_its_summary_then_the_first_fact_and_figure() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let listed = offered(listed, "fl", true)[0].clone();
+    let listed = offered(listed, "fl")[0].clone();
     let params = params(&subject, &listed.module, &listed.command).unwrap();
     assert!(params.args.is_empty());
     assert_eq!(
@@ -282,7 +295,7 @@ fn contract_facts_keep_the_words_and_tone() {
 fn a_hold_names_the_exact_operation_without_an_attempt_id() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let listed = offered(listed, "fl", true)[0];
+    let listed = offered(listed, "fl")[0];
     let params = params(&subject, &listed.module, &listed.command).unwrap();
     let now = Instant::now();
     let read = all.preview_request(&params, now).unwrap();
@@ -308,7 +321,7 @@ fn a_hold_names_the_exact_operation_without_an_attempt_id() {
 fn the_preview_keeps_the_last_figures_faded_until_the_changed_settings_settle() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let command = offered(listed, "fl", true)[0];
+    let command = offered(listed, "fl")[0];
     let base = params(&subject, &command.module, &command.command).unwrap();
     let now = Instant::now();
     let read = all.preview_request(&base, now).unwrap();
@@ -377,7 +390,7 @@ fn needed_and_invalid_settings_keep_their_words_and_do_not_give_preview_args() {
 fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
     let (all, chat, _) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let status = &offered(listed, "context status", true)[0].command;
+    let status = &offered(listed, "context status")[0].command;
     assert!(matches!(
         footer(status, "Mae", None, None, false).control,
         RunControl::None
@@ -392,7 +405,7 @@ fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
         && row.cells[0].text == "Ready"
         && row.cells[0].tone == Tone::Success));
 
-    let mut command = offered(listed, "fl", true)[0].command.clone();
+    let mut command = offered(listed, "fl")[0].command.clone();
     command.effects = vec!["reversible".into()];
     let disabled = footer(&command, "Mae", None, None, false);
     assert!(matches!(
@@ -527,11 +540,43 @@ fn a_started_run_is_done_and_an_unknown_outcome_is_only_information() {
 }
 
 #[test]
+fn an_empty_summary_or_flush_reads_the_same_before_and_after_a_run() {
+    for (code, words) in [
+        ("no_safe_boundary", "Nothing to summarize yet."),
+        ("within_keep", "Nothing to summarize yet."),
+        ("nothing_to_summarize", "Nothing to summarize yet."),
+        ("nothing_to_land", "Nothing is waiting to land."),
+        (
+            "queued_in_recent_tail",
+            "What's queued is all recent work, which a flush keeps for now.",
+        ),
+    ] {
+        let body = format!(r#"{{"result":{{"outcome":"{code}"}}}}"#);
+        let result = commands::decode(body.as_bytes()).unwrap();
+        let shown = callout(Some(&AttemptState::Answered(result))).unwrap();
+        assert_eq!((shown.tone, shown.words), (Tone::Info, words), "{code}");
+        assert!(shown.facts.is_empty());
+        assert_eq!(commands::reason_words(code), words);
+        assert!(!commands::outcome_done(code));
+    }
+    for code in [
+        "not_ready",
+        "summarizer_disabled",
+        "waiting_for_numbers_summary",
+    ] {
+        let words = commands::outcome_words(code);
+        assert_ne!(words, commands::UNKNOWN_OUTCOME);
+        assert_eq!(commands::reason_words(code), words);
+        assert!(commands::nothing_to_do(code).is_none());
+    }
+}
+
+#[test]
 fn magic_context_delete_approval_outcomes_are_warnings_and_have_no_facts() {
     for (outcome, words, memory, note) in [
         (
             "approval_busy",
-            "Another approval is waiting. Nothing ran. Try again later.",
+            "Another approval is waiting, or one was just declined. Nothing ran. Try again in a minute.",
             mc_sample!("memory-delete-approval_busy.json"),
             mc_sample!("note-delete-approval_busy.json"),
         ),
@@ -549,7 +594,7 @@ fn magic_context_delete_approval_outcomes_are_warnings_and_have_no_facts() {
         ),
         (
             "approval_unavailable",
-            "The approval couldn't be shown. Nothing ran.",
+            "The computer couldn't ask, or nobody answered. Nothing ran.",
             mc_sample!("memory-delete-approval_unavailable.json"),
             mc_sample!("note-delete-approval_unavailable.json"),
         ),

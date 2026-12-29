@@ -64,6 +64,7 @@ pub mod observation;
 mod replaced;
 pub mod sandbox_escape;
 pub mod served_time;
+mod settings_answer;
 pub mod sign_in;
 pub mod transient_preview;
 #[cfg(test)]
@@ -147,6 +148,40 @@ pub(crate) const CHOICE_FEATURES: [&str; 4] = [
     CHOICES_FEATURE,
 ];
 
+/// A saved-secret card with an hour from the yes needs this feature for
+/// every choice other than Decline, even when the person picks Once.
+pub(crate) const HOUR_FEATURE: &str = "secret-hour";
+
+/// A separate record issued when the person approves, not a local envelope.
+pub(crate) const GRANT_HOUR_FEATURE: &str = "grant-hour";
+
+pub(crate) fn issued_hour_features(sign_in: bool) -> &'static [&'static str] {
+    const FEATURES: [&str; 9] = [
+        CHOICE_FEATURES[0],
+        CHOICE_FEATURES[1],
+        CHOICE_FEATURES[2],
+        CHOICE_FEATURES[3],
+        FLEET_FEATURES[0],
+        FLEET_FEATURES[1],
+        served_time::FEATURE,
+        GRANT_HOUR_FEATURE,
+        crate::saved_login_sign_in::FEATURE,
+    ];
+    if sign_in { &FEATURES } else { &FEATURES[..8] }
+}
+
+/// An answer to either form of that card declares the full saved-secret
+/// feature set: the permission choices and the signed secret-use envelope.
+pub(crate) const HOUR_FEATURES: [&str; 7] = [
+    CHOICE_FEATURES[0],
+    CHOICE_FEATURES[1],
+    CHOICE_FEATURES[2],
+    CHOICE_FEATURES[3],
+    FLEET_FEATURES[0],
+    FLEET_FEATURES[1],
+    HOUR_FEATURE,
+];
+
 /// The features the answer to the permission card `outer` declares: what the
 /// card needs, by the same rules Approvals uses. A card that lists its records
 /// takes them all, and one that offers a choice of them its own. One record needs the secrets feature when a row is about a
@@ -155,8 +190,86 @@ pub(crate) const CHOICE_FEATURES: [&str; 4] = [
 /// even for a record that can't be read and can only be declined.
 fn grant_answer_features(outer: &Value) -> &'static [&'static str] {
     let carrier = &outer["grant"];
+    if carrier.get("hour").is_some() && list_features().contains(&GRANT_HOUR_FEATURE) {
+        return issued_hour_features(grants_sign_in(carrier));
+    }
+    let features = permission_features(carrier);
+    if grants_sign_in(carrier) {
+        with_sign_in(features)
+    } else {
+        features
+    }
+}
+
+/// Whether one of the records in `carrier` also covers pressing a website's
+/// sign-in button, as the rendering served with it says.
+pub(crate) fn grants_sign_in(carrier: &Value) -> bool {
+    use crate::grant_review::{ALTERNATIVES, RECORDS, SIGN_IN};
+    let listed = |member: &str| carrier.get(member).and_then(Value::as_array);
+    let entries = listed(ALTERNATIVES).or(listed(RECORDS));
+    let entries = entries.map_or(std::slice::from_ref(carrier), Vec::as_slice);
+    let rows = entries
+        .iter()
+        .filter_map(|entry| entry["card"]["expert"]["rows"].as_array());
+    rows.flatten()
+        .filter_map(|row| row["actions"].as_array())
+        .flatten()
+        .any(|action| action["id"] == SIGN_IN)
+}
+
+/// `features`, those that an answer to a card declares, with the one for a yes
+/// that also covers signing in, once this app shows and signs such a yes.
+/// Approvals takes only a Decline without it.
+pub(crate) fn with_sign_in(features: &'static [&'static str]) -> &'static [&'static str] {
+    use crate::saved_login_sign_in::FEATURE;
+    const EXTENDED: [&[&str]; 6] = [
+        &[
+            HOUR_FEATURES[0],
+            HOUR_FEATURES[1],
+            HOUR_FEATURES[2],
+            HOUR_FEATURES[3],
+            HOUR_FEATURES[4],
+            HOUR_FEATURES[5],
+            HOUR_FEATURES[6],
+            FEATURE,
+        ],
+        &[FLEET_FEATURES[0], FLEET_FEATURES[1], FEATURE],
+        &[
+            GRANT_FEATURES[0],
+            GRANT_FEATURES[1],
+            GRANT_FEATURES[2],
+            CHOICES_FEATURE,
+            FEATURE,
+        ],
+        &[
+            GRANT_FEATURES[0],
+            GRANT_FEATURES[1],
+            GRANT_FEATURES[2],
+            GRANT_FEATURES[3],
+            FEATURE,
+        ],
+        &[
+            GRANT_FEATURES[0],
+            GRANT_FEATURES[1],
+            GRANT_FEATURES[2],
+            FEATURE,
+        ],
+        &[GRANT_FEATURES[0], GRANT_FEATURES[2], FEATURE],
+    ];
+    EXTENDED
+        .into_iter()
+        .find(|one| one.strip_suffix(&[FEATURE]) == Some(features))
+        .unwrap_or(features)
+}
+
+/// What the permission in `carrier` needs declared, whatever it allows.
+fn permission_features(carrier: &Value) -> &'static [&'static str] {
     if carrier.get(crate::grant_review::ALTERNATIVES).is_some() {
-        return &CHOICE_FEATURES;
+        return if crate::grant_review::offers_hour(carrier) {
+            &HOUR_FEATURES
+        } else {
+            &CHOICE_FEATURES
+        };
     }
     if carrier.get(crate::grant_review::RECORDS).is_some() {
         return &GRANT_FEATURES;
@@ -213,11 +326,10 @@ pub const NO_CHOICE: &str = "This approval takes no answer from here.";
 pub const ON_YOUR_PHONE: &str = "Answer this on your phone.";
 
 /// Every feature a read of a list of pending cards can declare: Cingulate
-/// only returns these cards to clients that know how to draw them. The two
-/// for a secret whose permissions count on all computers are last, and a read
-/// declares them only while this app answers such cards, so a read takes its
-/// features from [`list_features`].
-pub(crate) const LIST_FEATURES: [&str; 20] = [
+/// only returns these cards to clients that know how to draw them. The
+/// features for saved secrets come last, so [`list_features`] can omit them
+/// together when the app cannot answer those cards.
+pub(crate) const LIST_FEATURES: [&str; 23] = [
     "option-group",
     "secret-use-approval",
     sandbox_escape::FEATURE,
@@ -238,15 +350,26 @@ pub(crate) const LIST_FEATURES: [&str; 20] = [
     super::secret_rule::FEATURE,
     crate::fleet_secret_card::readback::ENVELOPE_FEATURE,
     CHOICES_FEATURE,
+    HOUR_FEATURE,
+    GRANT_HOUR_FEATURE,
+    crate::saved_login_sign_in::FEATURE,
 ];
 
 /// The features every read of a list of pending cards declares now, on
 /// this computer or a paired one: the list, its watch, the read after an
-/// answer, and a command card read again before its answer. Fleet cards are
+/// answer, and the features a specific card read can narrow. Fleet cards are
 /// asked for exactly while the app can answer one
-/// ([`crate::fleet_secret_card::allow_enabled`]).
+/// ([`crate::fleet_secret_card::allow_enabled`]). A yes that also covers
+/// signing in is only ever on such a card.
 pub fn list_features() -> &'static [&'static str] {
-    let [ordinary @ .., _envelope, _choices] = &LIST_FEATURES;
+    let [
+        ordinary @ ..,
+        _envelope,
+        _choices,
+        _hour,
+        _grant_hour,
+        _sign_in,
+    ] = &LIST_FEATURES;
     if crate::fleet_secret_card::allow_enabled() {
         &LIST_FEATURES
     } else {
@@ -265,11 +388,15 @@ fn signing_features() -> &'static [&'static str] {
     }
 }
 
-/// [`list_features`] for one list: with `settings`, settings cards are asked
-/// for too. Only this computer's own list ever asks, and only while its
-/// Approvals takes an approval signed here, since a settings card on any
-/// other list could only be answered on the phone.
-fn features_on(settings: bool) -> Vec<&'static str> {
+/// A paired desktop uses the same Settings review as a phone. The local
+/// capability tells us only whether we can sign for this computer itself.
+pub fn include_settings(paired: bool, local: bool) -> bool {
+    paired || local
+}
+
+/// Approvals remembers the most recent list or watch declaration for the app.
+/// A read to check one answer must therefore declare as much as the watch.
+pub(crate) fn features_on(settings: bool) -> Vec<&'static str> {
     let settings = settings.then(crate::settings_card_approval::features);
     list_features()
         .iter()
@@ -594,7 +721,10 @@ impl Card {
 
 fn grant_text(review: Option<&GrantReview>) -> (&str, Option<&'static str>) {
     if let Some(review) = review {
-        (review.title(), crate::module_names::plain(review.issuer()))
+        (
+            review.question(),
+            crate::module_names::plain(review.issuer()),
+        )
     } else {
         ("This permission can’t be verified", None)
     }
@@ -917,16 +1047,24 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
         // A permission card carries no title of its own.
         title: text(value, "title").unwrap_or_else(|| "Allow this?".to_string()),
         prompt: text(value, "prompt").unwrap_or_default(),
-        // Keep the module's name consistent with the rest of the app,
-        // even on a card that omits its name or uses an internal one.
-        requester: text(value, "requesterLabel")
-            .as_deref()
-            .and_then(|label| label.strip_prefix("reserved:"))
-            .and_then(crate::module_names::plain)
-            .map(str::to_owned)
-            .or_else(|| text(value, "requesterName"))
-            .or_else(|| text(value, "requesterLabel").map(|label| requester_name(&label)))
-            .unwrap_or_default(),
+        // Connected Devices files settings cards on behalf of the computer.
+        // Its principal still identifies the filer for the approval check.
+        requester: if kind == crate::settings_card_approval::KIND
+            && value["requesterLabel"] == crate::settings_card_approval::FILER
+        {
+            text(value, "requesterName")
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Settings".into())
+        } else {
+            text(value, "requesterLabel")
+                .as_deref()
+                .and_then(|label| label.strip_prefix("reserved:"))
+                .and_then(crate::module_names::plain)
+                .map(str::to_owned)
+                .or_else(|| text(value, "requesterName"))
+                .or_else(|| text(value, "requesterLabel").map(|label| requester_name(&label)))
+                .unwrap_or_default()
+        },
         agent: text(&subject, "headAgentId").or_else(|| text(&subject, "agentId")),
         author_agent: flow_author_agent(value),
         subject: text(&subject, "label"),
@@ -1628,7 +1766,7 @@ pub struct Approvals {
     /// longer paired ([`Self::keep_computers`]).
     elsewhere: BTreeMap<String, Listed>,
     grant_observations: observation::GrantObservations,
-    /// For each fleet card, the list that served it as something an answer
+    /// For each fleet or Settings card, the list that served it as something an answer
     /// may act on (none for this computer's) and that list's generation
     /// then: the epoch of the connection to this computer's daemon, or the
     /// paired computer's link binding. Only a watch delivery over the
@@ -1726,8 +1864,25 @@ impl Approvals {
     /// served it still holds it: none for a card no watch delivery served
     /// so, or one its watch lost since ([`Self::apply_watch_delivery_at`]).
     pub fn fleet_served(&self, id: &str) -> Option<u64> {
+        self.cards.get(id)?.fleet.as_ref()?;
         let (feed, generation, _) = self.fleet_served.get(id)?;
         self.held_on(id, feed.as_deref()).then_some(*generation)
+    }
+
+    /// A retained card on screen is not proof that the current link served
+    /// it. A lost watch, a duplicate id or a replaced link ends that proof.
+    pub(crate) fn settings_served(
+        &self,
+        id: &str,
+        route: &crate::approval_registration::LiveRoute,
+    ) -> Option<u64> {
+        let (feed, _, standing) = self.fleet_served.get(id)?;
+        let computer = route.computer();
+        self.cards.get(id)?.plan.as_ref()?;
+        (feed.as_deref() == Some(computer)
+            && self.held_on(id, Some(computer))
+            && self.fleet_paired_links.get(computer)? == &route.identity())
+            .then_some(*standing)
     }
 
     /// What the paired computer's watch delivery that serves fleet card
@@ -2025,15 +2180,15 @@ impl Approvals {
 
 /// Reads the pending list of the computer `conn` reaches only as far as the
 /// card being checked. Absence proves the card is no longer pending only if
-/// every page was readable. `settings` is whether that computer's list is
-/// being read with its settings cards ([`watch_here`]).
+/// every page was readable. `local_settings` follows [`watch_here`].
 ///
 /// Beside the card it gives what the pages told of that computer's clock.
 pub async fn recheck_answer(
     conn: &Conn,
     id: &str,
-    settings: bool,
+    local_settings: bool,
 ) -> Result<(Option<Card>, Option<Reading>), String> {
+    let settings = include_settings(conn.paired_fingerprint().is_some(), local_settings);
     let mut list = ListEvidence::default();
     let mut continuation: Option<Value> = None;
     let mut skipped = false;
@@ -2123,6 +2278,7 @@ fn describe_for(error: &CallError, answering: bool, retries: bool) -> String {
 
 /// Reads every pending card on the computer `conn` reaches, page by page.
 async fn read_all(conn: &Conn, label: &str, settings: bool) -> Result<ListEvidence, String> {
+    let settings = include_settings(conn.paired_fingerprint().is_some(), settings);
     let mut list = ListEvidence::default();
     let mut continuation = None;
     loop {
@@ -2189,11 +2345,12 @@ impl Received {
 /// returns false once the receiver is gone, marked in the order `received`
 /// keeps when what it reports arrived. Reopens with the last cursor.
 pub async fn watch_on(conn: Conn, received: Received, deliver: impl FnMut(WatchDelivery) -> bool) {
+    let settings = include_settings(conn.paired_fingerprint().is_some(), false);
     watch_inner(
         conn,
         received,
         deliver,
-        false,
+        settings,
         #[cfg(test)]
         None,
     )
@@ -2415,7 +2572,9 @@ async fn watch_inner(
 /// Keeps `marked`, the fleet and permission cards a watch last showed
 /// pending, up to date with what it delivers.
 fn note_marked(marked: &mut BTreeSet<String>, event: &WatchEvent) {
-    let waits = |card: &Card| card.state == "pending" && (card.fleet.is_some() || card.is_framed());
+    let waits = |card: &Card| {
+        card.state == "pending" && (card.fleet.is_some() || card.is_framed() || card.plan.is_some())
+    };
     match event {
         WatchEvent::All(list) => {
             *marked = list
@@ -2512,9 +2671,8 @@ pub struct AnswerRequest {
     /// What was reviewed on a card with a temporary preview. Absent on a
     /// card without one.
     preview_card: Option<Box<ReviewedPreview>>,
-    /// On a signed approval of a settings card, the one press it came from.
-    /// Such an answer goes once and is never kept to go again.
-    settings: Option<Arc<()>>,
+    /// Both answers belong to one settings card. Only approval carries a signature.
+    settings: Option<settings_answer::Decision>,
     /// It signs the permissions of its card, or gives ticks that need none.
     /// Such an answer goes once and is never kept to go again.
     lasting: bool,
@@ -2788,7 +2946,7 @@ impl AnswerRequest {
             include_worktrees: None,
             preview_challenge,
             preview_card: ReviewedPreview::for_choice(card, option),
-            settings: None,
+            settings: settings.then_some(settings_answer::Decision::Decline),
             lasting: false,
         };
         Ok((drafted, params))
@@ -2929,52 +3087,11 @@ impl AnswerRequest {
         &self.body
     }
 
-    /// The approval of settings card `card` with its signed statement, both
-    /// in the base64url form Approvals takes. Only the settings approval
-    /// rules build one, for the press `attempt`.
-    pub(crate) fn signed_settings(
-        card: &Card,
-        statement: &str,
-        signature: &str,
-        attempt: Arc<()>,
-    ) -> Self {
-        let choice = crate::settings_card_approval::APPROVE;
-        let mut params = settings_answer_params(card, choice);
-        params["statement"] = statement.into();
-        params["signature_b64url"] = signature.into();
-        let (_, _, body) = request(Op::ConsentAnswer, &params);
-        Self {
-            id: card.id.clone(),
-            round: card.round,
-            choice: choice.to_owned(),
-            body,
-            reviewed_command: None,
-            picks: None,
-            presence: false,
-            include_worktrees: None,
-            preview_challenge: None,
-            preview_card: None,
-            settings: Some(attempt),
-            lasting: false,
-        }
-    }
-
-    /// The press a signed settings approval came from; none on every other
-    /// answer.
-    pub(crate) fn settings_attempt(&self) -> Option<&Arc<()>> {
-        self.settings.as_ref()
-    }
-
     /// Where the answer goes, who the app says it is, and its body, for a
     /// caller that opens the one route it may leave on.
     pub fn route_parts(&self) -> super::Request {
         let (target, identity, _) = request(Op::ConsentAnswer, &Value::Null);
         (target, identity, self.body.clone())
-    }
-
-    /// Whether this is a signed approval of a settings card.
-    pub fn is_signed_settings(&self) -> bool {
-        self.settings.is_some()
     }
 
     /// Whether this answers a card for the permissions it carries.
@@ -3216,12 +3333,10 @@ fn valid_sealed(input: &SealedInput, max_bytes: u16) -> bool {
             .is_ok_and(|bytes| (17..=usize::from(max_bytes) + 16).contains(&bytes.len()))
 }
 
-/// Whether a kept answer may stand for `card`: never on a fleet card, not
-/// even a kept Decline, since an answer kept for an earlier filing under
-/// the same id and round must never answer it, and its own Decline is
-/// always built afresh.
+/// A fleet or settings card can replace an older one with the same id and
+/// round. Even its Decline must come from a fresh press on this card.
 fn kept_for(card: &Card) -> bool {
-    card.fleet.is_none()
+    card.fleet.is_none() && card.plan.is_none()
 }
 
 /// Why an answer to a card that needs the computer's check wasn't taken.
@@ -3777,7 +3892,10 @@ pub mod tests {
                     "served-time",
                     "secret-rule-port",
                     "secret-use-envelope",
-                    "grant-card-alternatives"
+                    "grant-card-alternatives",
+                    "secret-hour",
+                    "grant-hour",
+                    "secret-sign-in"
                 ]),
             ),
         ] {
@@ -4566,6 +4684,30 @@ pub mod tests {
                     "host-flow stopped because Service Connections refused one of its permissions at ",
                     "2026-05-01 00:00 UTC. Check now tries the permission again. Keep disabled stops checking."
                 ),
+                Some(
+                    "If you don't answer, Automations keeps checking in the background and changes nothing.",
+                ),
+            ),
+            (
+                fixture!("flow-decision-phone-v1.5/decision-reconcile-request.json"),
+                "host-flow sent a call to Mock Service (post) at 2026-05-01 02:00 CEST, and then the connection closed before a reply came. Automations can't tell whether it took effect.",
+                Some(
+                    "If nobody decides within a day, this run ends and the automation goes on. Its next run may do the same step again.",
+                ),
+            ),
+            (
+                fixture!("flow-decision-phone-v1.5/decision-reconcile-once-request.json"),
+                "host-flow sent a call to Mock Service (post) at 2026-05-01 02:00 CEST, and then the connection closed before a reply came. Automations can't tell whether it took effect.",
+                Some("If nobody decides within a day, this run ends."),
+            ),
+            (
+                fixture!("flow-decision-phone-v1.5/decision-reenable-request.json"),
+                "Automations stopped host-flow at 2026-05-01 02:00 CEST because it reached its limit of 1 call per minute.",
+                None,
+            ),
+            (
+                fixture!("flow-decision-phone-v1.5/decision-grant-lost-request.json"),
+                "host-flow stopped because Service Connections refused one of its permissions at 2026-05-01 02:00 CEST. Check now tries the permission again. Keep disabled stops checking.",
                 Some(
                     "If you don't answer, Automations keeps checking in the background and changes nothing.",
                 ),

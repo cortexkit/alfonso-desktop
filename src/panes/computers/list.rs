@@ -16,7 +16,7 @@ use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, COPY};
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
 use crate::ui::computer_name;
-use crate::ui::scale::{CONTROL_CHIP, RADIUS_CONTROL, S4, S6, S8, S10, S12};
+use crate::ui::scale::{CONTROL_CHIP, RADIUS_CONTROL, S4, S6, S8, S10, S12, TEXT};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, key_cap, pressable};
 
 const HEAD: f32 = 38.;
@@ -213,17 +213,32 @@ impl Head<'_> {
         } else {
             p.ink
         };
+        self.control(s, format!("{full}, {summary}"), mark)
+            .h(HEAD)
+            .child(
+                computer_name(s, name, |words| super::line(words, 13., SEMIBOLD, ink)).help(full),
+            )
+            .child(
+                super::line(summary, 12., REGULAR, p.ink_3)
+                    .min_w(self.status_space)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            )
+    }
+
+    fn control(&self, s: &App, label: String, mark: Option<Mark>) -> El {
+        let p = &s.palette;
         let id = self.id.to_owned();
         let pane = self.pane;
         row()
             .key(format!("computers-{pane}-computer-{id}"))
             .role("button")
-            .label(format!("{full}, {summary}"))
+            .label(label)
             .expanded(self.open)
             .focusable(false)
             .focus_selected(self.selected)
             .cursor(Cursor::Pointer)
-            .h(HEAD)
             .px(INSET)
             .gap(S8)
             .w_full()
@@ -247,16 +262,6 @@ impl Head<'_> {
                 .a11y_hidden(),
             )
             .child(status_mark(mark, p).a11y_hidden())
-            .child(
-                computer_name(s, name, |words| super::line(words, 13., SEMIBOLD, ink)).help(full),
-            )
-            .child(
-                super::line(summary, 12., REGULAR, p.ink_3)
-                    .min_w(self.status_space)
-                    .grow(1.)
-                    .shrink()
-                    .truncate(),
-            )
             .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                 if cursor(s, tx.window_key(), pane) != Some(id.as_str()) {
                     let own = &mut s.windows.get_mut(tx.window_key()).panes.computers;
@@ -407,6 +412,46 @@ fn account_row(
     let (name, whole) = called.map_or((rules::UNNAMED, rules::UNNAMED), |called| {
         (called.label(), called.whole())
     });
+    let ended = s.panes.computers.account.pairings_ended.contains(head.id);
+    let steps = ended
+        && head.open
+        && s.window()
+            .panes
+            .computers
+            .panes
+            .get(&head.pane)
+            .and_then(|pick| pick.pair_again.as_deref())
+            == Some(head.id);
+    if ended && !steps {
+        let ended = rules::pairing_ended(whole);
+        let id = head.id.to_owned();
+        let button = crate::ui::action::compact(s, rules::PAIR_AGAIN, None, true, move |s, tx| {
+            super::open_pair_again(s, &id, tx);
+        })
+        .key(format!("computers-{}-pair-again-{}", head.pane, head.id));
+        let line = head
+            .control(s, ended.clone(), Some(Mark::Unpaired))
+            .min_h(HEAD)
+            .py(S6)
+            .grow(1.)
+            .shrink()
+            .child(
+                text(ended)
+                    .font(TEXT)
+                    .color(s.palette.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .wrap_anywhere(),
+            );
+        return row()
+            .w_full()
+            .min_w(0.)
+            .center_y()
+            .gap(S8)
+            .pr(INSET)
+            .child(line)
+            .child(button);
+    }
     let named = Candidate {
         name: name.into(),
         ..computer.clone()
@@ -420,23 +465,24 @@ fn account_row(
         s.fleet_model().now,
         s.zone(),
     );
+    rules::with_version(&mut card, device);
     let off = super::removal::on_way(s, head.id);
     if super::removal::offered(s) {
         let state = super::removal::state(s, head.id);
         rules::removal::into_row(&mut card, &s.data.computers, head.id, state);
     }
-    let summary = if pairing_rules::under_way(&s.data.computer_pairing, head.id) {
+    let summary = if steps {
+        String::new()
+    } else if pairing_rules::under_way(&s.data.computer_pairing, head.id) {
         pairing_rules::summary(computer)
     } else {
         card.summary
     };
     let header = head.draw(s, &card.name, whole, &summary, Some(card.mark));
     col().child(header).children(card.detail.map(|detail| {
-        let body = || {
-            detail_column().children(
-                (name != whole).then(|| fact("Name", whole.to_owned(), false, &s.palette)),
-            )
-        };
+        let whole_name =
+            || (name != whole).then(|| fact("Name", whole.to_owned(), false, &s.palette));
+        let body = || detail_column().children(whole_name());
         if let Some(note) = pairing_rules::offline_note(
             computer,
             &s.data.computer_pairing,
@@ -475,27 +521,27 @@ fn account_row(
                 .child(strip)
                 .children(super::removal::row_button_alone(s, head.pane, head.id));
         }
-        let body = {
-            let panel = remote::panel(s, head.pane, head.id);
-            let panel = panel.filter(|_| !super::desktop::confirms_here(s, head.id));
-            body()
-                .child(computer_detail(
-                    s,
-                    head.pane,
-                    head.id,
-                    &card.name,
-                    detail,
-                    narrow,
-                    approval_room,
-                ))
-                .children(super::introductions::still_paired(s, computer))
-                .children(panel)
-        };
-        body.children(
-            (!off)
-                .then(|| super::desktop::on_computer(s, head.pane, head.id, &card.name))
-                .flatten(),
-        )
+        // What this app still needs to show anything of that computer comes
+        // first: whoever came here for that finds it without reading the rest.
+        let needs = (!off)
+            .then(|| super::desktop::on_computer(s, head.pane, head.id, &card.name))
+            .flatten();
+        let panel = remote::panel(s, head.pane, head.id);
+        let panel = panel.filter(|_| !super::desktop::confirms_here(s, head.id));
+        detail_column()
+            .children(needs)
+            .children(whole_name())
+            .child(computer_detail(
+                s,
+                head.pane,
+                head.id,
+                &card.name,
+                detail,
+                narrow,
+                approval_room,
+            ))
+            .children(super::introductions::still_paired(s, computer))
+            .children(panel)
     }))
 }
 

@@ -240,11 +240,11 @@ pub(crate) fn done(s: &mut App, ticket: Ticket, tx: &mut Tx) {
             let staged = choices
                 .as_ref()
                 .and_then(|choices| staged_id(budget_media::record(s).as_ref(), choices));
-            crate::dialog::close(s, tx);
+            crate::dialog::close_now(s, tx);
             open_review(s, window, pane, staged, tx);
         }
         Ok(Done::NoChange) | Err(Refusal::Stale) => {
-            crate::dialog::close(s, tx);
+            crate::dialog::close_now(s, tx);
             crate::ui::focus_when_shown(tx, back_to);
         }
         Err(Refusal::Blocked(why)) => refuse(s, window, ticket, why),
@@ -287,10 +287,10 @@ pub(crate) fn remove(s: &mut App, ticket: Ticket, tx: &mut Tx) {
             if changed {
                 draft_changed(s);
             }
-            crate::dialog::close(s, tx);
+            crate::dialog::close_now(s, tx);
             open_review(s, window, pane, None, tx);
         }
-        Err(Refusal::Stale) => crate::dialog::close(s, tx),
+        Err(Refusal::Stale) => crate::dialog::close_now(s, tx),
         Err(Refusal::Blocked(why)) => refuse(s, window, ticket, why),
     }
 }

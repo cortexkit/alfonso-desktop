@@ -73,13 +73,14 @@ pub const EVERYWHERE: &str = "Counts on all your computers.";
 /// Where the person has other computers and the rule doesn't reach them.
 pub const HERE_ONLY: &str = "Counts on this computer only.";
 
-/// [`HERE_ONLY`], and from when it can count on all of them where that is
-/// still to come (`from`, in milliseconds).
+/// [`HERE_ONLY`], and from when the person can sign a new rule for all of them
+/// where that is still to come (`from`, in milliseconds). This one doesn't
+/// spread by itself then.
 pub fn here_only(from: Option<i64>, now: i64, zone: Zone) -> String {
     match from.filter(|from| *from > now) {
         Some(from) => {
             let from = clock::from_minute(from, now, zone);
-            format!("{HERE_ONLY} On all your computers from {from}.")
+            format!("{HERE_ONLY} From {from} you can allow it on all your computers.")
         }
         None => HERE_ONLY.to_owned(),
     }
@@ -112,8 +113,8 @@ pub enum Block {
     Empty,
     /// The sentences a press on Add signs.
     Everywhere(Vec<String>),
-    /// The rule counts on this computer only, perhaps until the moment given
-    /// ([`here_only`]).
+    /// The rule counts on this computer only, perhaps with the moment from
+    /// which one for all of them can be signed ([`here_only`]).
     HereOnly(Option<i64>),
 }
 
@@ -284,7 +285,9 @@ impl AllComputers {
         };
         let changed = held != Held::Nothing || refusal.is_some();
         self.held = Some(held);
-        self.revision += 1;
+        // Without anything new to say the button stays what it was, also for a
+        // press that is held on it just now.
+        self.revision += u64::from(changed);
         Landed { changed, refusal }
     }
 
@@ -349,8 +352,8 @@ impl AllComputers {
         }
     }
 
-    /// A number that is another one for each answer, so that a button drawn
-    /// for one never takes the end of a press on another.
+    /// A number that is another one for each answer that says something, so that
+    /// a button drawn for one never takes the end of a press on another.
     pub fn revision(&self) -> u64 {
         self.revision
     }

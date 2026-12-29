@@ -148,7 +148,10 @@ fn shows(rt: &Runtime<App>, key: &str) -> bool {
 /// Gives the window the move as the watch would.
 fn notice(rt: &mut Runtime<App>, id: &str, record: Value) {
     let id = id.to_owned();
-    rt.update(move |s, _| switch::apply(&mut s.data, &id, Some(decoded(record))));
+    rt.update(move |s, _| {
+        let at_ms = s.app_clock_ms();
+        switch::apply(&mut s.data, &id, Some(decoded(record)), at_ms);
+    });
     settle(rt, 3);
 }
 
@@ -158,6 +161,66 @@ fn open_row(rt: &mut Runtime<App>, id: &str) {
     assert!(text(rt, "Claude Opus 5.5"), "and its model");
     press(rt, row::MOVE);
     settle(rt, 3);
+}
+
+/// Model Runner has no model while the vault keeps a group of keys from
+/// routing. Its button asks for that group once, and once routing may see the
+/// keys the list is read again.
+#[test]
+fn withheld_keys_are_asked_for_where_the_list_is_empty() {
+    use crate::source::vault_access;
+    use alfonso_core::wire::access_request::{Answer, Permission};
+
+    const ALLOW: &str = "details-harness-keys-withheld";
+    const SENTENCE: &str = "AI Model Routing isn’t allowed to see your company gateway keys, so it can’t offer their models.";
+    let (mut rt, id, calls) = moving_window(Answers::default());
+    let allowed = Rc::new(std::cell::Cell::new(false));
+    let (may_see, asked) = (allowed.clone(), calls.clone());
+    rt.update(|s, _| {
+        vault_access::sample(&mut s.data);
+        s.data.vault_access.sent = Some(Vec::new());
+        let mut others = s.data.agent_dialogs.calls.take().unwrap();
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if may_see.get() || op != Op::RoutingHeadChoices || params["harness"] != "broca" {
+                return others(op, params);
+            }
+            asked.borrow_mut().push((op, params));
+            let empty = json!({"reason": "keys_withheld", "categories": ["llm-gateway"]});
+            Ok(
+                json!({"result": {"catalog_version": "41", "runner_module": "broca",
+                "models": [], "empty": empty}})
+                .to_string()
+                .into_bytes(),
+            )
+        }));
+    });
+    let reads = |calls: &Calls| {
+        let lists = sent(calls, Op::RoutingHeadChoices);
+        lists.iter().filter(|on| on["harness"] == "broca").count()
+    };
+    open_row(&mut rt, &id);
+    press(&mut rt, &row::tile_key(2));
+    assert!(text(&rt, SENTENCE));
+    assert_eq!(reads(&calls), 1);
+
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    press(&mut rt, ALLOW);
+    let gateway = Permission::offered("striatum", "llm-gateway").unwrap();
+    let asked = rt.state.data.vault_access.sent.as_ref().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, gateway);
+    assert_eq!(reads(&calls), 1, "nothing was allowed yet");
+
+    allowed.set(true);
+    rt.update(move |s, _| {
+        let now = crate::gate::now(s);
+        vault_access::answered(&mut s.data, gateway, Answer::Given, now);
+        s.wake_for_poll();
+    });
+    settle(&mut rt, 4);
+    assert_eq!(reads(&calls), 2);
+    assert!(text(&rt, "GPT-6.2 Sol") && !text(&rt, SENTENCE));
+    assert!(!shows(&rt, ALLOW));
 }
 
 #[test]
@@ -213,6 +276,73 @@ fn the_destination_models_show_in_the_first_frame_of_each_pick() {
         ],
         "picking tiles or reopening the chooser queues no more reads"
     );
+}
+
+#[test]
+fn arriving_harness_models_take_the_keyboard_only_from_the_empty_list_button() {
+    for (on_button, active, keeps_model) in [
+        (true, true, true),
+        (true, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        let (mut rt, id, _) = moving_window(Answers::default());
+        let ready = Rc::new(std::cell::Cell::new(false));
+        let released = ready.clone();
+        rt.update(|s, _| {
+            let mut other = s.data.agent_dialogs.calls.take().unwrap();
+            s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                if op != Op::RoutingHeadChoices || params["harness"] != "claude-code" {
+                    return other(op, params);
+                }
+                let mut reply = models("claude-code");
+                if !released.get() {
+                    reply["result"]["models"] = json!([]);
+                    reply["result"]["empty"] = json!({"reason": "no_login_fits"});
+                } else if !keeps_model {
+                    reply["result"]["models"].as_array_mut().unwrap().remove(1);
+                }
+                Ok(serde_json::to_vec(&reply).unwrap())
+            }));
+        });
+        open_row(&mut rt, &id);
+        assert!(shows(&rt, row::MODELS_OPEN));
+        let tile = row::tile_key(0);
+        let field = if on_button { row::MODELS_OPEN } else { &tile };
+        rt.update(|_, tx| tx.focus(field, true));
+        settle(&mut rt, 2);
+        assert_eq!(focused(&rt).as_deref(), Some(field));
+
+        ready.set(true);
+        rt.update(|s, tx| {
+            *s.windows.first_mut().window_active = active;
+            let now = crate::gate::now(s);
+            opened_mut(s, tx.window_key())
+                .unwrap()
+                .destinations
+                .retry_pending("claude-code", Some(now));
+            s.wake_for_poll();
+        });
+        for _ in 0..12 {
+            if shows(&rt, &row::model_key(0)) {
+                break;
+            }
+            rt.frame(0.);
+        }
+        assert!(shows(&rt, &row::model_key(0)));
+        let picked = usize::from(keeps_model);
+        let target = row::model_key(picked);
+        if !on_button {
+            assert_eq!(focused(&rt).as_deref(), Some(field));
+        } else if active {
+            assert_eq!(focused(&rt).as_deref(), Some(target.as_str()));
+            key(&mut rt, Key::Down);
+            assert_eq!(focused(&rt), Some(row::model_key(picked + 1)));
+            assert_eq!(chooser(&rt).model().unwrap().model, "claude-sonnet-4-5");
+        } else {
+            assert_ne!(focused(&rt).as_deref(), Some(target.as_str()));
+        }
+    }
 }
 
 #[test]
@@ -369,6 +499,35 @@ fn a_start_cannot_leave_without_the_gate() {
 }
 
 #[test]
+fn program_change_setup_offer_keeps_the_destination_and_model_without_restarting() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    for reason in ["setup_required", "timeout"] {
+        let (mut rt, id, calls) = moving_window(Answers {
+            start: json!({"code": "operator_presence_unavailable", "message": "Verification unavailable",
+                "detail": {"reason": reason}}),
+            ..Answers::default()
+        });
+        rt.update(|s, _| setup::service_setup_required(s));
+        open_row(&mut rt, &id);
+        key(&mut rt, Key::Down);
+        let picked = chooser(&rt).model().unwrap().clone();
+        press(&mut rt, row::START);
+        setup::wait_for(&mut rt, |rt| shows(rt, "details-harness-notice"));
+        if reason == "timeout" {
+            assert!(!shows(&rt, row::SET_UP_PROMPT));
+        } else {
+            setup::visit_sheet(&mut rt, row::SET_UP_PROMPT);
+            rt.update(|s, _| setup::service_ready(s));
+            setup::wait_for(&mut rt, |rt| !shows(rt, "details-harness-notice"));
+            assert_eq!(chooser(&rt).tile().unwrap().harness, "claude-code");
+            assert_eq!(chooser(&rt).model(), Some(&picked));
+            assert!(chooser(&rt).can_start());
+        }
+        assert_eq!(sent(&calls, Op::CoreAgentSwitchHarness).len(), 1);
+    }
+}
+
+#[test]
 fn a_refusal_keeps_the_choice_and_both_buttons() {
     let sample = sample("start-move-unavailable.json");
     let refused = &sample["replies"][0];
@@ -446,6 +605,32 @@ fn a_stuck_move_says_so_and_try_again_sends_the_same_move_once() {
         [json!({"agentId": id, "harness": "claude-code",
             "model": {"provider": "anthropic", "model": "claude"}})]
     );
+}
+
+/// The page was closed while the move stopped. Opened the same evening, it
+/// still says so, and the Fonso can be sent again.
+#[test]
+fn a_move_that_stopped_with_the_page_closed_says_so_when_it_opens() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/harness-switch-app-v2/status-aborted-step-refused.json"
+    ))
+    .unwrap();
+    let stopped = recorded["replies"][0]["switch"].clone();
+    let ended = stopped["endedAtMs"].as_i64().unwrap();
+    for (hours, says) in [(3, true), (30, false)] {
+        let (mut rt, id, _) = moving_window(Answers {
+            watch: json!({"kind": "resync", "switch": stopped}),
+            ..Answers::default()
+        });
+        let clock = Rc::new(std::cell::Cell::new(ended + hours * 60 * 60 * 1000));
+        rt.update(|s, _| s.test_clock = Some(clock));
+        show(&mut rt, &id);
+        assert_eq!(
+            text(&rt, stopped["stopped"]["message"].as_str().unwrap()),
+            says,
+            "{hours} h"
+        );
+    }
 }
 
 #[test]
@@ -650,6 +835,8 @@ fn a_dimmed_target_cannot_be_chosen_by_pointer_or_keyboard() {
             e.key.as_deref() == Some(row::tile_key(at).as_str())
         })
         .unwrap_or_else(|| panic!("the dimmed tile {at} is drawn"));
+        let expected = tile_words(&rt)[at].replacen(": ", ", ", 1);
+        assert_eq!(dimmed.label.as_deref(), Some(expected.as_str()));
         assert!(dimmed.disabled, "the dimmed tile {at} reads as unavailable");
         assert!(!dimmed.focusable, "the dimmed tile {at} takes no focus");
     }
@@ -681,6 +868,35 @@ fn a_dimmed_target_cannot_be_chosen_by_pointer_or_keyboard() {
     key(&mut rt, Key::Tab);
     assert!(!on_dimmed(&rt), "Tab passes over the dimmed tiles");
     assert!(sent(&calls, Op::CoreAgentSwitchHarness).is_empty());
+}
+
+#[test]
+fn a_common_refusal_stands_above_the_disabled_harness_choices() {
+    let rt = crate::screen_tests::buttons::scene("harness-move-targets-moving", (1440., 900.));
+    let elements = rt.elements();
+    let mut reasons = elements
+        .iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(rules::NOT_NOW));
+    let reason = reasons.next().expect("the common refusal is drawn");
+    assert!(reasons.next().is_none());
+    let tiles: Vec<_> = (0..)
+        .map(row::tile_key)
+        .map_while(|key| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+        })
+        .collect();
+    assert!(tiles.len() > 1);
+    for tile in tiles {
+        assert!(tile.disabled && !tile.focusable);
+        assert!(tile.rect[1] >= reason.rect[1] + reason.rect[3]);
+        assert!(
+            tile.label
+                .as_deref()
+                .is_some_and(|label| !label.contains(rules::NOT_NOW))
+        );
+    }
 }
 
 fn dimmed_rect(rt: &Runtime<App>, at: usize) -> [f32; 4] {

@@ -35,6 +35,11 @@ use super::{Op, call_options, conn::Conn};
 
 mod moves;
 pub use alfonso_chat::context::*;
+
+/// Keep errors from the shared reader in the same language as the desktop pages.
+pub fn result_of(body: &[u8]) -> Result<Vec<u8>, String> {
+    alfonso_chat::context::result_of(body, sentences::Language::English)
+}
 pub use moves::{SessionMoves, WindowMoves};
 
 /* ------------------------------------------------------ token breakdown */
@@ -901,7 +906,7 @@ fn describe_for(error: &CallError, retries: bool) -> String {
         CallError::Module(refusal) => match refusal.code.as_str() {
             "app_op_unavailable" => "Magic Context doesn\u{2019}t offer this yet.".into(),
             "session_moved" => moves::FAILED.into(),
-            "session_not_found" => "Magic Context doesn\u{2019}t know this session.".into(),
+            "session_not_found" => "No context data for this session.".into(),
             // An imported or moved chat that hasn't gone on yet: Magic Context
             // takes it over with its next message, whoever writes it, and a
             // `context.watch` notice names the session then.
@@ -1114,6 +1119,15 @@ impl Overlay {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_session_has_no_context_figures_but_may_still_have_a_chat() {
+        let refusal = subc_protocol::ErrorBody::new("session_not_found", "x");
+        assert_eq!(
+            describe(&CallError::Module(refusal)),
+            "No context data for this session."
+        );
+    }
+
     #[test]
     fn each_known_refusal_fits_the_context_strip() {
         for code in [

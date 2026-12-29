@@ -21,8 +21,11 @@ use crate::wire::paired_approval::{
 use crate::wire::vault_approval::Duration;
 
 mod choices;
+mod day;
+mod hour;
 mod ready;
 mod receipts;
+mod sign_in;
 mod vectors;
 
 const F: &str = "11111111111111111111111111111111";

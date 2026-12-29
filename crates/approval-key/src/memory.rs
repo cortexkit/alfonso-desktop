@@ -231,7 +231,7 @@ impl SystemCalls for MemoryCalls {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
-        also: Option<&[u8]>,
+        also: &[&[u8]],
         reason: &str,
         check: Check<'_>,
     ) -> Result<Signatures, KeyError> {
@@ -253,12 +253,15 @@ impl SystemCalls for MemoryCalls {
         }
         if wrong_key {
             let wrong = Private::make_approval(public.form())?;
-            return Ok((wrong.sign_bytes(bytes)?, None));
+            return Ok((wrong.sign_bytes(bytes)?, vec![None; also.len()]));
         }
         // As the system it stands for: Windows Hello asks for each one.
-        let also = also.filter(|_| *guard != GuardKind::WindowsHello);
-        let second = also.and_then(|text| private.sign_bytes(text).ok());
-        Ok((private.sign_bytes(bytes)?, second))
+        let covers = *guard != GuardKind::WindowsHello;
+        let others = also
+            .iter()
+            .map(|text| covers.then(|| private.sign_bytes(text).ok()).flatten())
+            .collect();
+        Ok((private.sign_bytes(bytes)?, others))
     }
 }
 

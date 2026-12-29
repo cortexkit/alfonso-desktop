@@ -13,7 +13,7 @@ use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, Tx, col, el,
 
 use crate::source::reach::WritePlace;
 use crate::state::{InWindow, Which};
-use crate::ui::scale::S8;
+use crate::ui::scale::{META, S2, S8};
 use crate::{
     panes::Drawn,
     shown::Shown,
@@ -266,25 +266,16 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
     drawn
 }
 
-fn note_row(
-    s: &InWindow,
-    pane: u64,
-    home: &Home,
-    note: &Note,
-    selection: Selection,
-    now: i64,
-) -> El {
+/// A note's line in a list, without what a press on it does: its title, the
+/// quiet words of `about` under that, and at its end how long ago it changed.
+pub(super) fn row_face(s: &App, key: String, note: &Note, about: Option<String>, now: i64) -> El {
     let p = &s.palette;
-    let id = note.id;
-    let title = notes::title(note);
-    let title = if title.is_empty() {
-        "Note".into()
-    } else {
-        title
+    let title = match notes::title(note) {
+        title if title.is_empty() => "Note".into(),
+        title => title,
     };
-    let source = home.clone();
-    let head = row()
-        .key(head_key(pane, id))
+    let control = row()
+        .key(key)
         .role("button")
         .label(title.clone())
         .focusable(true)
@@ -296,16 +287,57 @@ fn note_row(
         .px(SIDE)
         .min_h(ROW - 1.)
         .py(7.)
-        .center_y()
-        .hover_fill(p.sheet_2)
-        .child(
-            label(title, 12.5, REGULAR, p.ink)
+        .center_y();
+    let control = match &about {
+        Some(about) => control.description(about),
+        None => control,
+    };
+    let title = label(title, 12.5, REGULAR, p.ink).min_w(0.).truncate();
+    control
+        .child(match about {
+            None => title.grow(1.).shrink(),
+            Some(about) => col()
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
-                .truncate(),
-        )
-        .child(label(notes::age(now, note), 11., REGULAR, p.ink_3));
+                .gap(S2)
+                .child(title.w_full())
+                .child(
+                    rune::text(about)
+                        .font(META)
+                        .color(p.ink_3)
+                        .w_full()
+                        .min_w(0.)
+                        .truncate(),
+                ),
+        })
+        .child(label(notes::age(now, note), 11., REGULAR, p.ink_3))
+}
+
+/// A note's own text, drawn from its Markdown. Its links are looked up from
+/// the chat it was written in, where that is known.
+pub(super) fn text(s: &InWindow, words: String, chat: Option<(String, String)>) -> El {
+    let origin = alfonso_core::panes::words::LinkOrigin {
+        chat,
+        ..Default::default()
+    };
+    crate::panes::document::markdown(s, words, move |s, href, tx| {
+        crate::panes::document::open_link(s, href, origin.clone(), None, tx)
+    })
+}
+
+fn note_row(
+    s: &InWindow,
+    pane: u64,
+    home: &Home,
+    note: &Note,
+    selection: Selection,
+    now: i64,
+) -> El {
+    let p = &s.palette;
+    let id = note.id;
+    let source = home.clone();
+    let head = row_face(s, head_key(pane, id), note, None, now).hover_fill(p.sheet_2);
     let head = pressable(preview::watch(head, pane, id), move |s, tx| {
         dialog::open(s, pane, &source, id, tx);
     });

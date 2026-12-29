@@ -12,6 +12,9 @@ use super::super::sample;
 use crate::state::App;
 
 pub(crate) const LICENSES_SCENES: &[crate::Scene] = &[
+    ("settings-about", |s| {
+        scene(s, Page::Licenses, Some(small()));
+    }),
     ("settings-licenses", |s| {
         scene(s, Page::Licenses, Some(small()));
     }),

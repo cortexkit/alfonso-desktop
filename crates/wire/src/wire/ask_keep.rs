@@ -52,14 +52,31 @@ pub fn params(id: &str, keep: &Keep) -> Value {
     }
 }
 
+pub fn params_at(id: &str, keep: &Keep, revision: Option<u64>) -> Value {
+    let mut params = params(id, keep);
+    if let Some(revision) = revision {
+        params["revision"] = revision.into();
+    }
+    params
+}
+
 /// Sends `keep` about question `id` and reads the reply: the mark as
 /// Prefrontal now holds it, or why it didn't take it. Never sent again here.
 /// `write` goes to the computer that listed the question.
-pub async fn send(write: &Write, id: &str, keep: &Keep) -> Result<Option<KeptForLater>, Refused> {
+pub async fn send(
+    write: &Write,
+    id: &str,
+    keep: &Keep,
+    revision: Option<u64>,
+) -> Result<Option<KeptForLater>, Refused> {
     let result = outcome(
         keep,
         write
-            .call(Op::CoreAskKeepForLater, &params(id, keep), call_options())
+            .call(
+                Op::CoreAskKeepForLater,
+                &params_at(id, keep, revision),
+                call_options(),
+            )
             .await,
     );
     if let Err(refused) = &result {
@@ -152,6 +169,10 @@ pub fn refusal(keep: &Keep, code: &str, detail: Option<&Value>) -> Refused {
             })
         },
         "ask_not_user_ask" => Refused::new(NOT_USER),
+        "ask_revised" => Refused {
+            revised: true,
+            ..Refused::new("This question has changed. Look at it again.")
+        },
         _ => Refused {
             move_refusal: super::change_move::Refusal::from_code(code, detail).map(Box::new),
             ..Refused::new(super::refusal_words(detail, "This computer refused it."))

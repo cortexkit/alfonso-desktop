@@ -67,10 +67,7 @@ pub(super) fn panel(s: &InWindow, pane: u64, id: &str) -> Option<El> {
                                     .min_w(0.)
                                     .shrink()
                                     .grow(1.)
-                                    .child(
-                                        line(choice.device.name.clone(), 12.5, SEMIBOLD, p.ink)
-                                            .truncate(),
-                                    )
+                                    .child(line(choice.name, 12.5, SEMIBOLD, p.ink).truncate())
                                     .child(line(choice.summary, 11., REGULAR, p.ink_3).wrap()),
                             )
                             .on_press(move |s: &mut App, tx: &mut rune::Tx| {
@@ -79,7 +76,7 @@ pub(super) fn panel(s: &InWindow, pane: u64, id: &str) -> Option<El> {
                             })
                     }))
                     .child(line(rules::CHOOSER_KEYS, 11.5, REGULAR, p.ink_3).wrap()),
-                Choices::Message(message) => frame.child(status(message, p)),
+                Choices::Message(message) => frame.child(status(s, message)),
             };
             frame.child(row().child(button(Action::Cancel.button(), false, pane, p)))
         }
@@ -95,7 +92,7 @@ pub(super) fn panel(s: &InWindow, pane: u64, id: &str) -> Option<El> {
                 )
                 .into_iter()
                 .map(|part| match part {
-                    Part::Line(message) => status(message, p),
+                    Part::Line(message) => status(s, message),
                     Part::Code(code) => line(code, 30., SEMIBOLD, p.ink),
                     Part::Buttons(buttons) => row().gap(S8).min_w(0.).shrink().center_y().children(
                         buttons
@@ -108,14 +105,17 @@ pub(super) fn panel(s: &InWindow, pane: u64, id: &str) -> Option<El> {
     })
 }
 
-fn status(message: Line, p: &Palette) -> El {
+fn status(s: &InWindow, message: Line) -> El {
+    let p = &s.palette;
     let colour = match message.tone {
         Tone::Main => p.ink,
         Tone::Soft => p.ink_2,
         Tone::Quiet => p.ink_3,
         Tone::Danger => p.write_failure(&message.words),
     };
-    line(message.words, 11.5, REGULAR, colour).min_w(0.).wrap()
+    super::pairing::quoting(s, &message.words, |words| {
+        line(words, 11.5, REGULAR, colour).min_w(0.).wrap()
+    })
 }
 
 fn button(shown: Button, armed: bool, pane: u64, p: &Palette) -> El {

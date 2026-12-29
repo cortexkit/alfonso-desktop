@@ -16,7 +16,7 @@ use crate::dialog::model::{COLUMNS, FIELD, LIST, PAID, PROVIDERS, choice_key};
 use crate::dialog::{FOOT, SURFACE};
 use crate::panes::settings::models::page::{DEFAULT, OVERRIDES};
 use crate::panes::settings::models::{self as choice, CANCEL, PARTIAL, RETRY, ROW, SUBMIT};
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{assert_put_back, click, look, rect_of, settle, window_of};
 
 /// The window sizes the pictures come in.
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
@@ -33,6 +33,11 @@ const PATIENCE: usize = 120;
 /// draws it, with a recorder for every request the Settings reads send.
 fn drawn(name: &str, size: (f32, f32)) -> Runtime<App> {
     let mut rt = window_of(size);
+    draw_in(&mut rt, name);
+    rt
+}
+
+fn draw_in(rt: &mut Runtime<App>, name: &str) {
     rt.update(|s, _| s.settings_reads.calls = Some(Vec::new()));
     let scene = format!("settings-model-{name}");
     let draw = crate::scene_table::picture_scenes()
@@ -41,8 +46,21 @@ fn drawn(name: &str, size: (f32, f32)) -> Runtime<App> {
         .unwrap_or_else(|| panic!("{scene} is registered"))
         .1;
     rt.update(|s, _| draw(s));
-    settle(&mut rt, 8);
-    rt
+    settle(rt, 8);
+}
+
+/// Draws the scene `name` once more in a window that a check has used, and
+/// sees that nothing the check did is left in it: the window shows what it
+/// showed when the scene was new, `before`.
+fn draw_again(rt: &mut Runtime<App>, name: &str, at: &str, before: &[String]) {
+    // What was picked there may go.
+    rt.update(crate::dialog::close_now);
+    settle(rt, 2);
+    assert!(!dialog_open(rt), "{at}: the dialog closes");
+    // Away from every control, as in a new window.
+    rt.pointer_move(-1., -1.);
+    draw_in(rt, name);
+    assert_put_back(rt, before, at);
 }
 
 fn shown(rt: &Runtime<App>) -> Vec<ElementInfo> {
@@ -93,6 +111,21 @@ fn says(rt: &Runtime<App>, words: &str) -> bool {
     shown(rt).iter().any(|e| e.text.as_deref() == Some(words))
 }
 
+#[test]
+fn page_fault_unavailable_model_keeps_the_same_title_inset_as_other_models() {
+    let mut rt = drawn("unavailable", SIZES[1]);
+    let raw = "openai/gpt-5.6-sol";
+    wait_for(&mut rt, raw, |rt| says(rt, raw));
+    let all = shown(&rt);
+    let x = |name| {
+        all.iter()
+            .find(|e| e.text.as_deref() == Some(name))
+            .unwrap()
+            .rect[0]
+    };
+    assert!((x(raw) - x("GPT-5.6 Luna")).abs() <= 1.);
+}
+
 fn dialog_open(rt: &Runtime<App>) -> bool {
     matches!(
         rt.state.windows.first().dialog.as_ref(),
@@ -131,14 +164,47 @@ fn focused_key(rt: &Runtime<App>) -> Option<String> {
         .and_then(|e| e.key)
 }
 
-/// Every check runs on every scene at every size, and names both on
-/// failure.
-fn each(check: impl Fn(&str, Map, State, (f32, f32))) {
-    for (name, map, state) in NAMED {
-        for size in SIZES {
-            check(name, *map, *state, size);
+/// Every check on every scene in windows `size` large, naming both on
+/// failure. A scene is drawn in one window for all of its checks: those that
+/// only look come first, and after each of the others the scene is drawn
+/// again and must look as it did. The controls and the order Tab goes to them
+/// in are the same at every size, so the keyboard works them at the smallest.
+fn check_every_scene_at(size: (f32, f32)) {
+    for &(name, map, state) in NAMED {
+        let at = format!("{name} at {size:?}");
+        let mut rt = drawn(name, size);
+        let before = look(&rt);
+        keeps_every_part_in_sight(&rt, map, state, size, &at);
+        labels_every_control(&rt, state, &at);
+        if size == SIZES[0] {
+            says_its_words(&rt, map, state, &at);
+            sends_nothing(&mut rt, &at);
         }
+        if state.listed() && state != State::NoMatch {
+            reaches_the_last_row_with_the_search_and_foot_fixed(&mut rt, &at);
+            draw_again(&mut rt, name, &at, &before);
+        }
+        if size == SIZES[0] && state.dialog() {
+            works_by_keyboard(&mut rt, map, state, &at);
+            draw_again(&mut rt, name, &at, &before);
+        }
+        works_by_pointer(&mut rt, map, state, &at);
     }
+}
+
+#[test]
+fn model_choice_scenes_hold_at_980_by_640() {
+    check_every_scene_at(SIZES[0]);
+}
+
+#[test]
+fn model_choice_scenes_hold_at_1280_by_800() {
+    check_every_scene_at(SIZES[1]);
+}
+
+#[test]
+fn model_choice_scenes_hold_at_1728_by_1080() {
+    check_every_scene_at(SIZES[2]);
 }
 
 #[test]
@@ -157,96 +223,93 @@ fn every_model_choice_scene_is_registered_once() {
 /// A scene is given Routing's answers and the models' names; drawing it,
 /// the pay-per-token switch and a value given by the scene included,
 /// sends nothing at all.
-#[test]
-fn model_choice_scenes_send_nothing() {
-    for (name, _, _) in NAMED {
-        let mut rt = drawn(name, SIZES[0]);
-        settle(&mut rt, 8);
-        let calls = rt.state.settings_reads.calls.as_deref().unwrap_or_default();
-        assert!(calls.is_empty(), "{name} sent {calls:?}");
-    }
+fn sends_nothing(rt: &mut Runtime<App>, at: &str) {
+    settle(rt, 8);
+    let calls = rt.state.settings_reads.calls.as_deref().unwrap_or_default();
+    assert!(calls.is_empty(), "{at}: sent {calls:?}");
 }
 
 /// The dialog is 720 points wide and stays inside the window; its search,
 /// switch, list, values and foot are each wholly in sight; and nothing in
 /// it is cut short unless it truncates on purpose, overflows the dialog or
 /// lies over anything else.
-#[test]
-fn model_choice_scenes_keep_every_part_in_sight() {
-    each(|name, map, state, size| {
-        let rt = drawn(name, size);
-        let all = shown(&rt);
-        let at = format!("{name} at {size:?}");
-        if !state.dialog() {
-            return page_geometry(&rt, &all, &at);
-        }
-        let window = [0., 0., size.0, size.1];
-        let dialog = keyed(&all, SURFACE).unwrap_or_else(|| panic!("{at}: the dialog"));
+fn keeps_every_part_in_sight(
+    rt: &Runtime<App>,
+    map: Map,
+    state: State,
+    size: (f32, f32),
+    at: &str,
+) {
+    let all = shown(rt);
+    if !state.dialog() {
+        return page_geometry(rt, &all, at);
+    }
+    let window = [0., 0., size.0, size.1];
+    let dialog = keyed(&all, SURFACE).unwrap_or_else(|| panic!("{at}: the dialog"));
+    assert!(
+        (dialog.rect[2] - WIDTH).abs() <= 0.5,
+        "{at}: dialog {:?}",
+        dialog.rect
+    );
+    assert!(
+        inside(window, dialog.rect),
+        "{at}: the dialog leaves the window"
+    );
+    let fixed = [FIELD, PAID, LIST, PROVIDERS, FOOT, CANCEL, SUBMIT];
+    for key in fixed {
+        let part = keyed(&all, key).unwrap_or_else(|| panic!("{at}: {key} is drawn"));
         assert!(
-            (dialog.rect[2] - WIDTH).abs() <= 0.5,
-            "{at}: dialog {:?}",
-            dialog.rect
+            inside(dialog.rect, part.rect),
+            "{at}: {key} leaves the dialog"
         );
+        assert!(whole(part), "{at}: {key} is partly hidden");
+    }
+    let field = keyed(&all, FIELD).unwrap().rect;
+    let columns = keyed(&all, COLUMNS).unwrap().rect;
+    let foot = keyed(&all, FOOT).unwrap().rect;
+    assert!(
+        columns[3] <= COLUMNS_MOST + 0.5,
+        "{at}: columns {columns:?}"
+    );
+    assert!(
+        field[1] + field[3] <= columns[1] + 0.5,
+        "{at}: search over the list"
+    );
+    let partial = keyed(&all, PARTIAL);
+    assert_eq!(
+        partial.is_some(),
+        state == State::Partial,
+        "{at}: the notice that some models couldn't be checked"
+    );
+    if let Some(partial) = partial {
+        let [_, y, _, h] = partial.rect;
+        assert!((h - PARTIAL_HEIGHT).abs() <= 0.5, "{at}: notice {h} high");
         assert!(
-            inside(window, dialog.rect),
-            "{at}: the dialog leaves the window"
+            y >= field[1] + field[3] - 0.5 && y + h <= columns[1] + 0.5,
+            "{at}: the notice stands between the search and the columns"
         );
-        let fixed = [FIELD, PAID, LIST, PROVIDERS, FOOT, CANCEL, SUBMIT];
-        for key in fixed {
-            let part = keyed(&all, key).unwrap_or_else(|| panic!("{at}: {key} is drawn"));
-            assert!(
-                inside(dialog.rect, part.rect),
-                "{at}: {key} leaves the dialog"
-            );
-            assert!(whole(part), "{at}: {key} is partly hidden");
+    }
+    // The value rows stand between the columns and the foot, 54 points
+    // high each, and only when the dialog lists models.
+    let mut below = columns[1] + columns[3];
+    for path in map.columns() {
+        let row = keyed(&all, &format!("settings-model-row-{path}"));
+        if !state.listed() {
+            assert!(row.is_none(), "{at}: no value rows without a list");
+            continue;
         }
-        let field = keyed(&all, FIELD).unwrap().rect;
-        let columns = keyed(&all, COLUMNS).unwrap().rect;
-        let foot = keyed(&all, FOOT).unwrap().rect;
-        assert!(
-            columns[3] <= COLUMNS_MOST + 0.5,
-            "{at}: columns {columns:?}"
-        );
-        assert!(
-            field[1] + field[3] <= columns[1] + 0.5,
-            "{at}: search over the list"
-        );
-        let partial = keyed(&all, PARTIAL);
-        assert_eq!(
-            partial.is_some(),
-            state == State::Partial,
-            "{at}: the notice that some models couldn't be checked"
-        );
-        if let Some(partial) = partial {
-            let [_, y, _, h] = partial.rect;
-            assert!((h - PARTIAL_HEIGHT).abs() <= 0.5, "{at}: notice {h} high");
-            assert!(
-                y >= field[1] + field[3] - 0.5 && y + h <= columns[1] + 0.5,
-                "{at}: the notice stands between the search and the columns"
-            );
-        }
-        // The value rows stand between the columns and the foot, 54 points
-        // high each, and only when the dialog lists models.
-        let mut below = columns[1] + columns[3];
-        for path in map.columns() {
-            let row = keyed(&all, &format!("settings-model-row-{path}"));
-            if !state.listed() {
-                assert!(row.is_none(), "{at}: no value rows without a list");
-                continue;
-            }
-            let row = row.unwrap_or_else(|| panic!("{at}: the row of {path}"));
-            assert!((row.rect[3] - ROW).abs() <= 0.5, "{at}: {path} row height");
-            assert!(row.rect[1] >= below - 0.5, "{at}: {path} row order");
-            assert!(whole(row), "{at}: {path} row hidden");
-            below = row.rect[1] + row.rect[3];
-        }
-        assert!(below <= foot[1] + 0.5, "{at}: values reach into the foot");
-        let surface = all
-            .iter()
-            .position(|e| e.key.as_deref() == Some(SURFACE))
-            .unwrap();
-        clean(&all, surface, &at);
-    });
+        let row = row.unwrap_or_else(|| panic!("{at}: the row of {path}"));
+        assert!((row.rect[3] - ROW).abs() <= 0.5, "{at}: {path} row height");
+        assert!(row.rect[1] >= below - 0.5, "{at}: {path} row order");
+        assert!(whole(row), "{at}: {path} row hidden");
+        below = row.rect[1] + row.rect[3];
+    }
+    assert!(below <= foot[1] + 0.5, "{at}: values reach into the foot");
+    let surface = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some(SURFACE))
+        .unwrap();
+    clean(&all, surface, at);
 }
 
 /// The words of every element inside `root`: none is cut short unless it
@@ -365,134 +428,119 @@ fn page_geometry(rt: &Runtime<App>, all: &[ElementInfo], at: &str) {
 
 /// Scrolled to its end, the list shows its last line whole inside it, and
 /// the search, the switch and the foot haven't moved.
-#[test]
-fn model_choice_scenes_reach_the_last_row_with_the_search_and_foot_fixed() {
-    each(|name, _, state, size| {
-        if !state.listed() || state == State::NoMatch {
-            return;
+fn reaches_the_last_row_with_the_search_and_foot_fixed(rt: &mut Runtime<App>, at: &str) {
+    let fixed = |rt: &Runtime<App>| [FIELD, PAID, FOOT].map(|key| rect_of(rt, key));
+    let before = fixed(rt);
+    let list = rect_of(rt, LIST).unwrap_or_else(|| panic!("{at}: the list"));
+    let middle = (list[0] + list[2] / 2., list[1] + list[3] / 2.);
+    // The wheel's turn that scrolls down, whichever sign it takes.
+    let mut turn = -120.;
+    for _ in 0..PATIENCE {
+        if rt.scroll_at_bottom(LIST) != Some(false) {
+            break;
         }
-        let mut rt = drawn(name, size);
-        let at = format!("{name} at {size:?}");
-        let fixed = |rt: &Runtime<App>| [FIELD, PAID, FOOT].map(|key| rect_of(rt, key));
-        let before = fixed(&rt);
-        let list = rect_of(&rt, LIST).unwrap_or_else(|| panic!("{at}: the list"));
-        let middle = (list[0] + list[2] / 2., list[1] + list[3] / 2.);
-        // The wheel's turn that scrolls down, whichever sign it takes.
-        let mut turn = -120.;
-        for _ in 0..PATIENCE {
-            if rt.scroll_at_bottom(LIST) != Some(false) {
-                break;
-            }
-            let from = rt.scroll_offset_f64(LIST).map_or(0., |(_, y)| y);
-            rt.wheel(middle.0, middle.1, turn);
-            settle(&mut rt, 2);
-            if rt.scroll_offset_f64(LIST).map_or(0., |(_, y)| y) <= from {
-                turn = -turn;
-            }
+        let from = rt.scroll_offset_f64(LIST).map_or(0., |(_, y)| y);
+        rt.wheel(middle.0, middle.1, turn);
+        settle(rt, 2);
+        if rt.scroll_offset_f64(LIST).map_or(0., |(_, y)| y) <= from {
+            turn = -turn;
         }
-        assert_eq!(rt.scroll_at_bottom(LIST), Some(true), "{at}: the list ends");
-        let all = shown(&rt);
-        let viewport = keyed(&all, LIST).unwrap();
-        let lines: Vec<&ElementInfo> = all
-            .iter()
-            .filter(|e| {
-                e.key
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("model-choice-"))
-                    && area(e.visible) > 1.
-            })
-            .collect();
-        let last = lines
-            .iter()
-            .max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
-            .unwrap_or_else(|| panic!("{at}: a line in sight"));
-        assert!(whole(last), "{at}: the last line {:?} is cut", last.key);
-        assert!(
-            inside(viewport.rect, last.rect),
-            "{at}: the last line leaves the list"
-        );
-        assert_eq!(fixed(&rt), before, "{at}: the search and the foot moved");
-    });
+    }
+    assert_eq!(rt.scroll_at_bottom(LIST), Some(true), "{at}: the list ends");
+    let all = shown(rt);
+    let viewport = keyed(&all, LIST).unwrap();
+    let lines: Vec<&ElementInfo> = all
+        .iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("model-choice-"))
+                && area(e.visible) > 1.
+        })
+        .collect();
+    let last = lines
+        .iter()
+        .max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+        .unwrap_or_else(|| panic!("{at}: a line in sight"));
+    assert!(whole(last), "{at}: the last line {:?} is cut", last.key);
+    assert!(
+        inside(viewport.rect, last.rect),
+        "{at}: the last line leaves the list"
+    );
+    assert_eq!(fixed(rt), before, "{at}: the search and the foot moved");
 }
 
 /// From the search, the arrows move the pick among the models the map can
 /// take, Tab reaches every control in turn, and Escape closes the dialog
 /// with nothing added. With no list, Tab reaches Try again, which starts
 /// over with the list's place saying the models are being read.
-#[test]
-fn model_choice_scenes_work_by_keyboard() {
-    each(|name, map, state, size| {
-        if !state.dialog() {
-            return;
+fn works_by_keyboard(rt: &mut Runtime<App>, map: Map, state: State, at: &str) {
+    let field = rect_of(rt, FIELD).unwrap();
+    click(rt, field);
+    settle(rt, 2);
+    let mut reached = Vec::new();
+    for _ in 0..24 {
+        push(rt, Key::Tab);
+        let Some(key) = focused_key(rt) else {
+            continue;
+        };
+        if reached.contains(&key) {
+            break;
         }
-        let mut rt = drawn(name, size);
-        let at = format!("{name} at {size:?}");
-        let field = rect_of(&rt, FIELD).unwrap();
-        click(&mut rt, field);
-        settle(&mut rt, 2);
-        let mut reached = Vec::new();
-        for _ in 0..24 {
-            push(&mut rt, Key::Tab);
-            let Some(key) = focused_key(&rt) else {
-                continue;
-            };
-            if reached.contains(&key) {
-                break;
-            }
-            reached.push(key);
-        }
-        let mut wanted = vec![PAID.to_owned(), CANCEL.to_owned()];
-        if state.listed() {
-            wanted.push(LIST.to_owned());
-            for path in map.columns() {
-                let available = !(map == Map::TableWorkspace && *path == LIMITS);
-                if available {
-                    wanted.push(choice::value_key(path));
-                }
+        reached.push(key);
+    }
+    let mut wanted = vec![PAID.to_owned(), CANCEL.to_owned()];
+    if state.listed() {
+        wanted.push(LIST.to_owned());
+        for path in map.columns() {
+            let available = !(map == Map::TableWorkspace && *path == LIMITS);
+            if available {
+                wanted.push(choice::value_key(path));
             }
         }
-        if matches!(
-            state,
-            State::Error | State::Refused | State::Empty | State::Partial
-        ) {
-            wanted.push(RETRY.to_owned());
-        }
-        for key in &wanted {
-            assert!(
-                reached.contains(key),
-                "{at}: Tab never reaches {key}: {reached:?}"
-            );
-        }
-        if state.listed() && state != State::NoMatch {
-            let list = rect_of(&rt, LIST).unwrap();
-            rt.update(|_, tx| crate::ui::focus(tx, LIST));
-            settle(&mut rt, 2);
-            // From the scene's pick, or from none, Up reaches a model the
-            // map can take, at the list's end or above the pick.
-            push(&mut rt, Key::Up);
-            push(&mut rt, Key::Down);
-            assert!(picked(&rt).is_some(), "{at}: the arrows pick a model");
-            let line = picked(&rt).and_then(|value| {
-                let (provider, model) = value.split_once('/')?;
-                rect_of(&rt, &choice_key(provider, model))
-            });
-            assert!(
-                line.is_some_and(|line| inside(list, line)),
-                "{at}: the pick is brought into view"
-            );
-        }
-        if matches!(state, State::Error | State::Refused | State::Empty) {
-            rt.update(|_, tx| crate::ui::focus(tx, RETRY));
-            settle(&mut rt, 2);
-            push(&mut rt, Key::Enter);
-            wait_for(&mut rt, &format!("{at}: loading after Try again"), |rt| {
-                says(rt, LOADING)
-            });
-        }
-        push(&mut rt, Key::Escape);
-        assert!(!dialog_open(&rt), "{at}: Escape closes the dialog");
-        assert!(nothing_added(&rt), "{at}: nothing added");
-    });
+    }
+    if matches!(
+        state,
+        State::Error | State::Refused | State::Empty | State::Partial
+    ) {
+        wanted.push(RETRY.to_owned());
+    }
+    for key in &wanted {
+        assert!(
+            reached.contains(key),
+            "{at}: Tab never reaches {key}: {reached:?}"
+        );
+    }
+    if state.listed() && state != State::NoMatch {
+        let list = rect_of(rt, LIST).unwrap();
+        rt.update(|_, tx| crate::ui::focus(tx, LIST));
+        settle(rt, 2);
+        // From the scene's pick, or from none, Up reaches a model the
+        // map can take, at the list's end or above the pick.
+        push(rt, Key::Up);
+        push(rt, Key::Down);
+        assert!(picked(rt).is_some(), "{at}: the arrows pick a model");
+        let line = picked(rt).and_then(|value| {
+            let (provider, model) = value.split_once('/')?;
+            rect_of(rt, &choice_key(provider, model))
+        });
+        assert!(
+            line.is_some_and(|line| inside(list, line)),
+            "{at}: the pick is brought into view"
+        );
+    }
+    if matches!(state, State::Error | State::Refused | State::Empty) {
+        rt.update(|_, tx| crate::ui::focus(tx, RETRY));
+        settle(rt, 2);
+        push(rt, Key::Enter);
+        wait_for(rt, &format!("{at}: loading after Try again"), |rt| {
+            says(rt, LOADING)
+        });
+    }
+    push(rt, Key::Escape);
+    crate::dialog::discard::let_go_if_asked(rt);
+    assert!(!dialog_open(rt), "{at}: Escape closes the dialog");
+    assert!(nothing_added(rt), "{at}: nothing added");
 }
 
 /// Whether the drafts hold no edit at all.
@@ -508,255 +556,235 @@ fn nothing_added(rt: &Runtime<App>) -> bool {
 /// A press on a model the map can take picks it; one on a model the map
 /// refuses picks nothing; Try again starts over; Cancel closes the dialog
 /// with nothing added. On the page, Add a model… opens the dialog.
-#[test]
-fn model_choice_scenes_work_by_pointer() {
-    each(|name, map, state, size| {
-        let mut rt = drawn(name, size);
-        let at = format!("{name} at {size:?}");
-        if !state.dialog() {
-            let add = shown(&rt)
-                .into_iter()
-                .find(|e| e.focusable && e.label.as_deref() == Some(words::ADD_A_MODEL))
-                .map(|e| e.rect)
-                .unwrap_or_else(|| panic!("{at}: Add a model…"));
-            click(&mut rt, add);
-            wait_for(&mut rt, &format!("{at}: the dialog"), dialog_open);
-            assert!(
-                says(&rt, LOADING),
-                "{at}: a scene reads nothing, so it waits"
-            );
-            return;
+fn works_by_pointer(rt: &mut Runtime<App>, map: Map, state: State, at: &str) {
+    if !state.dialog() {
+        let add = shown(rt)
+            .into_iter()
+            .find(|e| e.focusable && e.label.as_deref() == Some(words::ADD_A_MODEL))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("{at}: Add a model…"));
+        click(rt, add);
+        wait_for(rt, &format!("{at}: the dialog"), dialog_open);
+        assert!(
+            says(rt, LOADING),
+            "{at}: a scene reads nothing, so it waits"
+        );
+        return;
+    }
+    if state.listed() && state != State::NoMatch {
+        let offered = choice::offered(&rt.state, rt.state.windows.first_id()).unwrap();
+        let list = rect_of(rt, LIST).unwrap();
+        let lines: Vec<(String, [f32; 4], bool)> = shown(rt)
+            .into_iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("model-choice-"))
+                    && whole(e)
+                    && inside(list, e.rect)
+            })
+            .filter_map(|e| Some((e.key?, e.rect, e.disabled)))
+            .collect();
+        let key_of = |value: &String| {
+            let (provider, model) = value.split_once('/').unwrap();
+            choice_key(provider, model)
+        };
+        let before = picked(rt);
+        let target = offered
+            .iter()
+            .find(|value| {
+                Some(*value) != before.as_ref()
+                    && lines
+                        .iter()
+                        .any(|(key, _, refused)| *key == key_of(value) && !refused)
+            })
+            .unwrap_or_else(|| panic!("{at}: a model to press"));
+        let rect = lines
+            .iter()
+            .find(|(key, ..)| *key == key_of(target))
+            .unwrap()
+            .1;
+        click(rt, rect);
+        settle(rt, 2);
+        assert_eq!(picked(rt).as_ref(), Some(target), "{at}: a press picks");
+        let now = picked(rt);
+        let refused = lines.iter().find(|(_, _, refused)| *refused);
+        assert_eq!(
+            refused.is_some(),
+            state != State::NarrowProvider,
+            "{at}: a model the map refuses is in sight"
+        );
+        if let Some((_, rect, _)) = refused {
+            click(rt, *rect);
+            settle(rt, 2);
+            assert_eq!(picked(rt), now, "{at}: a refused model takes no press");
         }
-        if state.listed() && state != State::NoMatch {
-            let offered = choice::offered(&rt.state, rt.state.windows.first_id()).unwrap();
-            let list = rect_of(&rt, LIST).unwrap();
-            let lines: Vec<(String, [f32; 4], bool)> = shown(&rt)
-                .into_iter()
-                .filter(|e| {
-                    e.key
-                        .as_deref()
-                        .is_some_and(|key| key.starts_with("model-choice-"))
-                        && whole(e)
-                        && inside(list, e.rect)
-                })
-                .filter_map(|e| Some((e.key?, e.rect, e.disabled)))
-                .collect();
-            let key_of = |value: &String| {
-                let (provider, model) = value.split_once('/').unwrap();
-                choice_key(provider, model)
-            };
-            let before = picked(&rt);
-            let target = offered
-                .iter()
-                .find(|value| {
-                    Some(*value) != before.as_ref()
-                        && lines
-                            .iter()
-                            .any(|(key, _, refused)| *key == key_of(value) && !refused)
-                })
-                .unwrap_or_else(|| panic!("{at}: a model to press"));
-            let rect = lines
-                .iter()
-                .find(|(key, ..)| *key == key_of(target))
-                .unwrap()
-                .1;
-            click(&mut rt, rect);
-            settle(&mut rt, 2);
-            assert_eq!(picked(&rt).as_ref(), Some(target), "{at}: a press picks");
-            let now = picked(&rt);
-            let refused = lines.iter().find(|(_, _, refused)| *refused);
-            assert_eq!(
-                refused.is_some(),
-                state != State::NarrowProvider,
-                "{at}: a model the map refuses is in sight"
-            );
-            if let Some((_, rect, _)) = refused {
-                click(&mut rt, *rect);
-                settle(&mut rt, 2);
-                assert_eq!(picked(&rt), now, "{at}: a refused model takes no press");
-            }
-        }
-        if let Some(retry) = rect_of(&rt, RETRY) {
-            click(&mut rt, retry);
-            wait_for(&mut rt, &format!("{at}: loading after Try again"), |rt| {
-                says(rt, LOADING)
-            });
-            assert!(picked(&rt).is_none(), "{at}: Try again drops the pick");
-            assert!(
-                rect_of(&rt, &format!("settings-model-row-{}", map.path())).is_none(),
-                "{at}: no values while loading"
-            );
-        }
-        let cancel = rect_of(&rt, CANCEL).unwrap();
-        click(&mut rt, cancel);
-        settle(&mut rt, 2);
-        assert!(!dialog_open(&rt), "{at}: Cancel closes the dialog");
-        assert!(nothing_added(&rt), "{at}: nothing added");
-    });
+    }
+    if let Some(retry) = rect_of(rt, RETRY) {
+        click(rt, retry);
+        wait_for(rt, &format!("{at}: loading after Try again"), |rt| {
+            says(rt, LOADING)
+        });
+        assert!(picked(rt).is_none(), "{at}: Try again drops the pick");
+        assert!(
+            rect_of(rt, &format!("settings-model-row-{}", map.path())).is_none(),
+            "{at}: no values while loading"
+        );
+    }
+    let cancel = rect_of(rt, CANCEL).unwrap();
+    click(rt, cancel);
+    crate::dialog::discard::let_go_if_asked(rt);
+    assert!(!dialog_open(rt), "{at}: Cancel closes the dialog");
+    assert!(nothing_added(rt), "{at}: nothing added");
 }
 
 /// Every control in the dialog, or on the page, has a role and words a
 /// screen reader says; each model's line says its name and provider.
-#[test]
-fn model_choice_scenes_label_every_control() {
-    each(|name, _, state, size| {
-        let rt = drawn(name, size);
-        let at = format!("{name} at {size:?}");
-        let all = shown(&rt);
-        let root = if state.dialog() {
-            all.iter()
-                .position(|e| e.key.as_deref() == Some(SURFACE))
-                .unwrap()
-        } else {
-            0
-        };
-        for (i, e) in all.iter().enumerate() {
-            if !e.focusable || !within(&all, i, root) || area(e.visible) <= 1. {
-                continue;
-            }
-            assert!(!e.role.is_empty(), "{at}: {:?} has no role", e.key);
-            assert!(
-                e.label
-                    .as_deref()
-                    .is_some_and(|label| !label.trim().is_empty()),
-                "{at}: {:?} ({}) has no spoken label",
-                e.key,
-                e.role
-            );
+fn labels_every_control(rt: &Runtime<App>, state: State, at: &str) {
+    let all = shown(rt);
+    let root = if state.dialog() {
+        all.iter()
+            .position(|e| e.key.as_deref() == Some(SURFACE))
+            .unwrap()
+    } else {
+        0
+    };
+    for (i, e) in all.iter().enumerate() {
+        if !e.focusable || !within(&all, i, root) || area(e.visible) <= 1. {
+            continue;
         }
-        if let Some(value) = picked(&rt) {
-            let (provider, model) = value.split_once('/').unwrap();
-            let line = keyed(&all, &choice_key(provider, model))
-                .unwrap_or_else(|| panic!("{at}: the pick's line"));
-            let label = line.label.clone().unwrap_or_default();
-            assert!(
-                label.contains(&alfonso_core::analytics::provider_name(provider)),
-                "{at}: the pick's line says {label:?}"
-            );
-        }
-    });
+        assert!(!e.role.is_empty(), "{at}: {:?} has no role", e.key);
+        assert!(
+            e.label
+                .as_deref()
+                .is_some_and(|label| !label.trim().is_empty()),
+            "{at}: {:?} ({}) has no spoken label",
+            e.key,
+            e.role
+        );
+    }
+    if let Some(value) = picked(rt) {
+        let (provider, model) = value.split_once('/').unwrap();
+        let line = keyed(&all, &choice_key(provider, model))
+            .unwrap_or_else(|| panic!("{at}: the pick's line"));
+        let label = line.label.clone().unwrap_or_default();
+        assert!(
+            label.contains(&alfonso_core::analytics::provider_name(provider)),
+            "{at}: the pick's line says {label:?}"
+        );
+    }
 }
 
 /// The words each scene shows, exactly, and none of the words a service
 /// gave its failure in.
-#[test]
-fn model_choice_scenes_say_their_words() {
+fn says_its_words(rt: &Runtime<App>, map: Map, state: State, at: &str) {
     use alfonso_core::panes::settings::models::{NO_MODELS, SOME_UNCHECKED, UNUSABLE};
     const TIMED_OUT: &str = "AI Model Routing didn\u{2019}t answer in time.";
     const COULD_NOT_LOAD: &str = "Couldn\u{2019}t load available models";
     let subtitle = |page: &str| format!("{page} \u{b7} Models available on this computer");
-    for (name, map, state) in NAMED {
-        let rt = drawn(name, SIZES[0]);
-        let at = *name;
-        let mut copy: Vec<String> = Vec::new();
-        if state.dialog() {
-            copy.push("Add a model".into());
-            copy.push(subtitle(match map {
-                Map::Threshold => "Execute threshold",
-                Map::Preset => "Model prompt presets",
-                Map::Tokens => "Reasoning tokens",
-                Map::Table | Map::TableWorkspace => "Output limit",
-                Map::Long => "The longest output a single answer may run to before it is cut off",
-            }));
-            copy.push(words::ADD_MODEL.into());
-            copy.push("Cancel".into());
+    let mut copy: Vec<String> = Vec::new();
+    if state.dialog() {
+        copy.push("Add a model".into());
+        copy.push(subtitle(match map {
+            Map::Threshold => "Execute threshold",
+            Map::Preset => "Model prompt presets",
+            Map::Tokens => "Reasoning tokens",
+            Map::Table | Map::TableWorkspace => "Output limit",
+            Map::Long => "The longest output a single answer may run to before it is cut off",
+        }));
+        copy.push(words::ADD_MODEL.into());
+        copy.push("Cancel".into());
+    }
+    match state {
+        State::Page => {
+            copy.extend(
+                [OVERRIDES, DEFAULT, "For models without their own threshold"].map(String::from),
+            );
+            copy.extend(["Claude Opus 5.5", "GPT-6 Astra"].map(String::from));
         }
-        match state {
-            State::Page => {
-                copy.extend(
-                    [OVERRIDES, DEFAULT, "For models without their own threshold"]
-                        .map(String::from),
-                );
-                copy.extend(["Claude Opus 5.5", "GPT-6 Astra"].map(String::from));
+        State::Unavailable => copy.extend(
+            [
+                "openai/gpt-5.5-fast",
+                "openai/gpt-5.6-sol",
+                "openai/gpt-5.6-sol-max",
+                "Claude Opus 4.1",
+            ]
+            .map(String::from),
+        ),
+        State::Error => copy.extend([COULD_NOT_LOAD, TIMED_OUT, "Try again"].map(String::from)),
+        State::Refused => copy.extend([COULD_NOT_LOAD, UNUSABLE, "Try again"].map(String::from)),
+        State::Loading => copy.push(LOADING.into()),
+        State::Empty => copy.extend([NO_MODELS, "Try again"].map(String::from)),
+        State::Partial => copy.extend([SOME_UNCHECKED, "Try again"].map(String::from)),
+        State::NoMatch => copy.push("No models match".into()),
+        _ => {}
+    }
+    if state.listed() && state != State::NoMatch {
+        match map {
+            Map::Threshold => {
+                copy.extend(["Model execute threshold", "20% to 90%"].map(String::from));
+                if state == State::All || state == State::Partial {
+                    copy.push("Already set \u{b7} 80%".into());
+                }
             }
-            State::Unavailable => copy.extend(
+            Map::Preset => copy.extend(["Model prompt preset", "Already set"].map(String::from)),
+            Map::Tokens => {
+                copy.extend(["Reasoning tokens", "0 to 1,000,000", "Already set"].map(String::from))
+            }
+            Map::Table => copy.extend(
                 [
-                    "openai/gpt-5.5-fast",
-                    "openai/gpt-5.6-sol",
-                    "openai/gpt-5.6-sol-max",
-                    "Claude Opus 4.1",
+                    "Output limit",
+                    "Maximum output tokens.",
+                    "Streaming",
+                    "Show output as it arrives.",
+                    "Already set",
                 ]
                 .map(String::from),
             ),
-            State::Error => copy.extend([COULD_NOT_LOAD, TIMED_OUT, "Try again"].map(String::from)),
-            State::Refused => {
-                copy.extend([COULD_NOT_LOAD, UNUSABLE, "Try again"].map(String::from))
-            }
-            State::Loading => copy.push(LOADING.into()),
-            State::Empty => copy.extend([NO_MODELS, "Try again"].map(String::from)),
-            State::Partial => copy.extend([SOME_UNCHECKED, "Try again"].map(String::from)),
-            State::NoMatch => copy.push("No models match".into()),
-            _ => {}
-        }
-        if state.listed() && *state != State::NoMatch {
-            match map {
-                Map::Threshold => {
-                    copy.extend(["Model execute threshold", "20% to 90%"].map(String::from));
-                    if *state == State::All || *state == State::Partial {
-                        copy.push("Already set \u{b7} 80%".into());
-                    }
-                }
-                Map::Preset => {
-                    copy.extend(["Model prompt preset", "Already set"].map(String::from))
-                }
-                Map::Tokens => copy.extend(
-                    ["Reasoning tokens", "0 to 1,000,000", "Already set"].map(String::from),
-                ),
-                Map::Table => copy.extend(
-                    [
-                        "Output limit",
-                        "Maximum output tokens.",
-                        "Streaming",
-                        "Show output as it arrives.",
-                        "Already set",
-                    ]
-                    .map(String::from),
-                ),
-                Map::TableWorkspace => copy.extend(
-                    [
-                        "Output limit",
-                        "Unavailable for this workspace",
-                        "Streaming",
-                        "Already set",
-                    ]
-                    .map(String::from),
-                ),
-                Map::Long => {
-                    copy.push(
-                        "How much wording the prompt gives this model about its own surroundings"
-                            .into(),
-                    );
-                    copy.push("The full wording, with every tool explained at length".into());
-                    // The model the catalog has no name for reads by its
-                    // exact id wherever its provider is in sight.
-                    if *state != State::NarrowProvider {
-                        copy.push(LONG_UNNAMED.into());
-                    }
-                }
-            }
-        }
-        for want in &copy {
-            assert!(says(&rt, want), "{at}: {want:?} isn't shown");
-        }
-        let all = shown(&rt);
-        for e in &all {
-            for said in [&e.text, &e.label, &e.help, &e.description]
-                .into_iter()
-                .flatten()
-            {
-                assert!(
-                    !said.contains("deadline passed"),
-                    "{at}: a service's words reach the page: {said:?}"
+            Map::TableWorkspace => copy.extend(
+                [
+                    "Output limit",
+                    "Unavailable for this workspace",
+                    "Streaming",
+                    "Already set",
+                ]
+                .map(String::from),
+            ),
+            Map::Long => {
+                copy.push(
+                    "How much wording the prompt gives this model about its own surroundings"
+                        .into(),
                 );
+                copy.push("The full wording, with every tool explained at length".into());
+                // The model the catalog has no name for reads by its
+                // exact id wherever its provider is in sight.
+                if state != State::NarrowProvider {
+                    copy.push(LONG_UNNAMED.into());
+                }
             }
         }
-        if !state.listed() && state.dialog() {
+    }
+    for want in &copy {
+        assert!(says(rt, want), "{at}: {want:?} isn't shown");
+    }
+    let all = shown(rt);
+    for e in &all {
+        for said in [&e.text, &e.label, &e.help, &e.description]
+            .into_iter()
+            .flatten()
+        {
             assert!(
-                all.iter()
-                    .any(|e| e.key.as_deref() == Some(SUBMIT) && e.disabled),
-                "{at}: Add model is disabled"
+                !said.contains("deadline passed"),
+                "{at}: a service's words reach the page: {said:?}"
             );
         }
+    }
+    if !state.listed() && state.dialog() {
+        assert!(
+            all.iter()
+                .any(|e| e.key.as_deref() == Some(SUBMIT) && e.disabled),
+            "{at}: Add model is disabled"
+        );
     }
 }
 

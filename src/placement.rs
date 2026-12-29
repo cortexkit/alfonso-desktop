@@ -12,16 +12,22 @@ use std::{
 };
 
 use alfonso_core::panes::rail::RailList;
+use alfonso_core::panes::settings::Page;
+use alfonso_core::panes::settings::navigation::Tab;
 use alfonso_core::placement::{
-    self, Saved, SavedBounds, WindowRecord, WindowRecords, WindowRegistry,
+    self, DEFAULT_SIZE, KeyboardLeft, MIN_SIZE, Saved, SavedBounds, WaylandSize, WindowRecord,
+    WindowRecords, WindowRegistry,
 };
+use alfonso_core::saved_copies::WindowsLeft;
 use alfonso_core::views::WindowChoices;
 use rune::{
     Display, NativeDisplayId, SharedWindowSpec, WindowHandle, WindowOptions, WindowPlacement,
     WindowSpec,
 };
 
+use crate::dialog::before_closing;
 use crate::module_health::recovery::reopen;
+use crate::shown::Shown;
 use crate::snapshot_writer::AT_QUIT;
 use crate::state::App;
 use crate::state::window::{MAIN, shared_key};
@@ -87,6 +93,7 @@ fn physical_bounds(((x, y), (width, height)): PhysicalRect) -> SavedBounds {
 /// Where and how one window opens.
 pub(crate) struct Opening {
     options: WindowOptions,
+    logical_size: Option<(f32, f32)>,
     maximized: bool,
     /// The display the window opens on, and its scale, when the app places
     /// the window itself.
@@ -98,6 +105,7 @@ impl Opening {
     pub(crate) fn anywhere() -> Self {
         Self {
             options: WindowOptions::default(),
+            logical_size: None,
             maximized: false,
             display: None,
         }
@@ -112,6 +120,19 @@ impl Opening {
         let options = self.options;
         let (position, size) = (options.position, options.physical_size);
         let spec = spec.options(options.macos(|mac| mac.accepts_first_mouse(false)));
+        if let Some(size) = self.logical_size {
+            let spec = spec.size(size);
+            return if self.maximized {
+                // With no bounds, Rune applies only the maximized flag on
+                // Wayland; the spec's logical size is the size to restore to.
+                spec.window_placement(WindowPlacement {
+                    maximized: true,
+                    ..Default::default()
+                })
+            } else {
+                spec
+            };
+        }
         match (self.maximized, self.display, position, size) {
             (true, Some((display, scale)), Some(position), Some(size)) => {
                 spec.window_placement(WindowPlacement {
@@ -178,6 +199,7 @@ fn beside(opener: Option<WindowPlacement>, on: Option<(&Display, PhysicalRect)>)
         options: WindowOptions::default()
             .position(position)
             .physical_size(size),
+        logical_size: None,
         maximized: false,
         display: Some(((display.position, display.size), display.scale)),
     }
@@ -187,6 +209,26 @@ fn beside(opener: Option<WindowPlacement>, on: Option<(&Display, PhysicalRect)>)
 /// `record` has one that still fits, else centred on the primary display at
 /// the default size. On Wayland the compositor places it.
 fn opening(record: Option<&WindowRecord>, displays: &[Display], view_only: bool) -> Opening {
+    if view_only {
+        let mut opening = Opening::anywhere();
+        if let Some(size) = record.and_then(|record| record.wayland_size) {
+            let largest = displays
+                .iter()
+                .filter(|display| display.scale.is_finite() && display.scale > 0.)
+                .map(|display| {
+                    let points = |pixels| (f64::from(pixels) / display.scale) as f32;
+                    (points(display.size.0), points(display.size.1))
+                })
+                .filter(|&(w, h)| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+                .max_by(|&(w, h), &(other_w, other_h)| (w * h).total_cmp(&(other_w * other_h)));
+            let (width, height) = size.points();
+            opening.logical_size = Some(largest.map_or((width, height), |(w, h)| {
+                (width.min(w.max(MIN_SIZE.0)), height.min(h.max(MIN_SIZE.1)))
+            }));
+            opening.maximized = size.maximized;
+        }
+        return opening;
+    }
     let displays_in_points: Vec<_> = displays
         .iter()
         .map(|display| {
@@ -201,9 +243,7 @@ fn opening(record: Option<&WindowRecord>, displays: &[Display], view_only: bool)
         })
         .collect();
     let primary = displays.iter().position(|display| display.primary);
-    let mut place = record
-        .and_then(|record| record.place.clone())
-        .filter(|_| !view_only);
+    let mut place = record.and_then(|record| record.place.clone());
     if let Some(place) = place.as_mut()
         && let Some(at) = displays_in_points
             .iter()
@@ -222,9 +262,7 @@ fn opening(record: Option<&WindowRecord>, displays: &[Display], view_only: bool)
     );
     let mut options = WindowOptions::default();
     let mut display = None;
-    // Wayland places the window itself; the app's logical default lets it size
-    // the content at the scale of whichever output the compositor chooses.
-    if !view_only && let Some(at) = opening.display.or(primary) {
+    if let Some(at) = opening.display.or(primary) {
         let (position, size) = DisplayUnits::new(&displays[at]).pixels(opening.bounds);
         options.position = Some(position);
         options.physical_size = Some(size);
@@ -235,6 +273,7 @@ fn opening(record: Option<&WindowRecord>, displays: &[Display], view_only: bool)
     }
     Opening {
         options,
+        logical_size: None,
         maximized: opening.maximized,
         display,
     }
@@ -255,6 +294,61 @@ fn here(window: WindowPlacement) -> Option<Saved> {
         )),
         maximized: window.maximized,
     })
+}
+
+/// What a Wayland window last drew, including the size it had before it
+/// filled the screen. Rune cannot sample a placement without a position.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct WaylandView {
+    windowed: Option<WaylandSize>,
+    maximized: Option<bool>,
+}
+
+impl WaylandView {
+    pub(crate) fn draw(
+        cell: &std::cell::Cell<Self>,
+        size: (f32, f32),
+        maximized: bool,
+        full_screen: bool,
+    ) {
+        let held = cell.get();
+        let next = if full_screen {
+            Self {
+                maximized: None,
+                ..held
+            }
+        } else if maximized && size.0 > 0. && size.1 > 0. {
+            Self {
+                maximized: Some(true),
+                ..held
+            }
+        } else if let Some(windowed) = WaylandSize::new(size, false) {
+            Self {
+                windowed: Some(windowed),
+                maximized: Some(false),
+            }
+        } else {
+            Self {
+                maximized: None,
+                ..held
+            }
+        };
+        if next != held {
+            cell.set(next);
+        }
+    }
+
+    fn saved(self, held: Option<WaylandSize>) -> Option<WaylandSize> {
+        let Some(maximized) = self.maximized else {
+            return held;
+        };
+        let mut size = self
+            .windowed
+            .or(held)
+            .or_else(|| WaylandSize::new(DEFAULT_SIZE, false))?;
+        size.maximized = maximized;
+        Some(size)
+    }
 }
 
 /// The points at which the open windows' records are saved while the app
@@ -281,10 +375,18 @@ pub(crate) struct Showing<'a> {
     pub(crate) rail_place_rows: Option<u32>,
     /// What its rail lists, and in what order.
     pub(crate) rail_list: &'a RailList,
+    /// Where its keyboard is, once Alfonso closes to be opened again.
+    pub(crate) keyboard: Option<KeyboardLeft>,
+    /// The Settings page it shows, when it shows the Settings place.
+    pub(crate) settings_page: Option<Page>,
+    /// The tab of AI Model Routing's own page, when that page is shown.
+    pub(crate) settings_tab: Option<Tab>,
+    pub(crate) wayland: WaylandView,
 }
 
 impl Showing<'_> {
-    /// Whether `record` already holds this, leaving its place aside.
+    /// Whether `record` already holds this, leaving its place and its keyboard
+    /// aside.
     fn held_by(&self, record: &WindowRecord) -> bool {
         record.page == self.page
             && record.choices == *self.choices
@@ -292,6 +394,8 @@ impl Showing<'_> {
             && record.rail_open == Some(self.rail_open)
             && record.rail_place_rows == Some(self.rail_place_rows)
             && record.rail_list.as_ref() == Some(self.rail_list)
+            && record.settings_page == self.settings_page
+            && record.settings_tab == self.settings_tab
     }
 
     /// A record of this, at `place`. Every value is written out, so the
@@ -300,12 +404,16 @@ impl Showing<'_> {
         WindowRecord {
             page: self.page.to_owned(),
             place,
+            wayland_size: None,
             choices: self.choices.clone(),
             focus: Some(self.focus.to_owned()),
             rail_open: Some(self.rail_open),
             scope: None,
             rail_list: Some(self.rail_list.clone()),
             rail_place_rows: Some(self.rail_place_rows),
+            keyboard: self.keyboard.clone(),
+            settings_page: self.settings_page.clone(),
+            settings_tab: self.settings_tab,
         }
     }
 }
@@ -392,6 +500,11 @@ pub(crate) struct WindowFile {
     pub(crate) restarted: crate::module_health::recovery::restarted::Clock,
     /// What the app does once it has quit.
     pub(crate) last_step: last_step::LastStep,
+    /// How the copy before left its windows, where it closed by itself and this
+    /// one opens in its place. None once this copy's windows are registered.
+    left: Option<WindowsLeft>,
+    /// The windows that open minimized, as they were, until they are.
+    minimizes: Vec<u64>,
 }
 
 impl WindowFile {
@@ -505,7 +618,7 @@ impl WindowFile {
 
     /// A file that opens `records`, every one, and writes to `config` when
     /// it is given: a test's start once the file has been chosen.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn chosen(config: Option<&Path>, records: Vec<WindowRecord>) -> Self {
         Self {
             dir: config.map(Path::to_path_buf),
@@ -519,6 +632,74 @@ impl WindowFile {
     /// construction to register.
     pub(crate) fn take_opening(&mut self) -> Vec<WindowRecord> {
         std::mem::take(&mut self.opening)
+    }
+
+    /// For each window the start opens, the first one first, whether it leaves
+    /// the keyboard where it is. Where the person was in another program as
+    /// the copy before closed by itself, all do. Otherwise the first takes it,
+    /// and after a restart the one the person was in.
+    fn leave_the_keyboard(&self) -> Vec<bool> {
+        let behind = self.left.as_ref().is_some_and(|left| !left.active);
+        (0..self.opening.len().max(1))
+            .map(|at| {
+                let record = self.opening.get(at);
+                let used = record
+                    .and_then(|record| record.keyboard.as_ref())
+                    .is_some_and(|left| left.active);
+                behind || (at > 0 && !used)
+            })
+            .collect()
+    }
+
+    /// Which of the windows the start opens were minimized, by their place
+    /// among them. Only where all of them open behind another program: the
+    /// person's own window comes in front as it always did.
+    pub(crate) fn take_minimized(&mut self) -> Vec<usize> {
+        let left = self.left.take().filter(|left| !left.active);
+        left.map(|left| left.minimized).unwrap_or_default()
+    }
+
+    /// Has window `number` minimized once it is on the screen: Rune opens no
+    /// window that way.
+    pub(crate) fn minimize(&mut self, number: u64) {
+        self.minimizes.push(number);
+    }
+
+    pub(crate) fn is_to_minimize(&self, number: u64) -> bool {
+        self.minimizes.contains(&number)
+    }
+
+    /// Window `number` was asked to minimize, which happens once.
+    pub(crate) fn minimized(&mut self, number: u64) {
+        self.minimizes.retain(|one| *one != number);
+    }
+
+    /// Which open windows are minimized now, by their place among the records.
+    /// A Wayland system tells no program.
+    fn minimized_now(
+        &self,
+        measure: impl Fn(&RefCell<Option<WindowHandle>>) -> Option<WindowPlacement>,
+    ) -> Vec<usize> {
+        if self.view_only {
+            return Vec::new();
+        }
+        (self.natives.iter().enumerate())
+            .filter(|(_, native)| measure(&native.handle).is_some_and(|now| now.minimized))
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// The copy before left its windows as `left` says, for a test's start.
+    #[cfg(test)]
+    pub(crate) fn follows(mut self, left: Option<WindowsLeft>) -> Self {
+        self.left = left;
+        self
+    }
+
+    /// This window file stands in for one on Wayland, for a test.
+    #[cfg(test)]
+    pub(crate) fn stand_in_for_wayland(&mut self) {
+        self.view_only = true;
     }
 
     /// The handles of the windows the start opens, the first window's
@@ -625,7 +806,7 @@ impl WindowFile {
         windows: impl IntoIterator<Item = (u64, Showing<'a>)>,
         event: Save,
         measure: impl Fn(&RefCell<Option<WindowHandle>>) -> Option<WindowPlacement>,
-        write: impl FnOnce(&Path, &WindowRecords) -> std::io::Result<()> + Send + 'static,
+        mut write: impl FnMut(&Path, &WindowRecords) -> std::io::Result<()> + Send + 'static,
     ) {
         if !self.writes {
             return;
@@ -640,7 +821,9 @@ impl WindowFile {
         if stored && let Some(next) = self.snapshot() {
             let Some(dir) = self.dir.clone() else { return };
             let held = next.clone();
-            match self.writer.queue(move || publish(&dir, &held, write)) {
+            let file = dir.join(placement::FILE_NAME);
+            let write = move || write(&dir, &held).map_err(|error| error.to_string());
+            match self.writer.keep(&file, write) {
                 Ok(()) => self.saved = Some(next),
                 Err(error) => {
                     self.saved = None;
@@ -676,8 +859,8 @@ impl WindowFile {
         let Some(held) = self.registry.record(number) else {
             return;
         };
-        let place = if self.view_only {
-            None
+        let (place, wayland_size) = if self.view_only {
+            (held.place.clone(), showing.wayland.saved(held.wayland_size))
         } else {
             let now = now.map(|now| {
                 if by_content {
@@ -686,13 +869,17 @@ impl WindowFile {
                     now
                 }
             });
-            now.and_then(here).or_else(|| {
+            let place = now.and_then(here).or_else(|| {
                 // The window could not be measured just now. That is not a
                 // move, so the place this window saved before stays.
                 held.place.clone()
-            })
+            });
+            (place, held.wayland_size)
         };
-        let record = showing.record(place);
+        let record = WindowRecord {
+            wayland_size,
+            ..showing.record(place)
+        };
         self.registry.update(number, record);
     }
 
@@ -830,20 +1017,15 @@ fn write(dir: &Path, records: &WindowRecords) -> std::io::Result<()> {
 }
 
 /// A real window gets a native handle even when it must ignore saved placement.
-pub(crate) fn run(
-    app: rune::App<App>,
-    config: Option<&Path>,
-    real_window: bool,
-    looks_only: bool,
-    probe: bool,
-) {
+pub(crate) fn run(config: Option<&Path>, real_window: bool, looks_only: bool, probe: bool) {
     let pictures = crate::instance::Run::current().draws_pictures();
     let mut file = WindowFile::open(config, looks_only, pictures, |line| {
         alfonso_core::log_line!("{line}")
     });
     file.last_step = last_step::LastStep::of_process();
+    file.left = crate::state::saved_files::kept().and_then(|kept| kept.windows_left());
     if !real_window {
-        app.init(move || App::opening(file)).run();
+        crate::app().init(move || App::opening(file)).run();
         return;
     }
     let windows = move |displays: &[rune::Display]| {
@@ -852,7 +1034,9 @@ pub(crate) fn run(
             .any(|d| matches!(d.native_id(), Some(NativeDisplayId::Wayland(_))));
         [WindowSpec::from_app(
             MAIN,
-            start(app, file, displays, probe),
+            start_with(file, displays, probe, |size| {
+                crate::app_with_size(size.unwrap_or(DEFAULT_SIZE), MIN_SIZE)
+            }),
         )]
     };
     // A Linux system can lack a library that windows need. Rune would only
@@ -870,16 +1054,17 @@ pub(crate) fn run(
 /// as a window sharing the app's state, in record order; the app's
 /// construction registers them in that order. Those after the first open
 /// without taking the keyboard, so the first keeps it, and no window is
-/// raised.
+/// raised. Only where this copy opens in place of another, the window the
+/// person was in takes it, and none does where they were in another program.
 ///
 /// The main window is kept when it closes (`keep_running`): Rune would
 /// otherwise end the app with it, though other windows are open. It hides,
 /// and the app quits itself when the last open window closes.
-pub(crate) fn start(
-    app: rune::App<App>,
+fn start_with(
     mut file: WindowFile,
     displays: &[Display],
     probe: bool,
+    app: impl FnOnce(Option<(f32, f32)>) -> rune::App<App>,
 ) -> rune::App<App> {
     #[cfg(not(feature = "tooling"))]
     let _ = probe;
@@ -895,15 +1080,18 @@ pub(crate) fn start(
     let first = openings
         .next()
         .unwrap_or_else(|| opening(None, displays, view_only));
+    let inactive = file.leave_the_keyboard();
     file.asked = std::iter::once(&first)
         .chain(openings.as_slice())
         .map(|opening| opening.options.position)
         .collect();
     let first_slot = slots[0].clone();
+    let app = app(first.logical_size);
+    let delivery = app.handle();
     let mut app = app
         .init(move || {
-            #[cfg_attr(not(feature = "tooling"), allow(unused_mut))]
             let mut s = App::opening(file);
+            s.notice_delivery = Some(delivery);
             #[cfg(feature = "tooling")]
             if probe {
                 // A start option belongs to the first window, which asked for it.
@@ -917,14 +1105,29 @@ pub(crate) fn start(
         .on_close_request(close_requested)
         .on_close(close_or_quit)
         .on_quit(quit)
+        .on_quit_request_with_reason(quit_requested)
         .maximized(first.maximized)
         .window_options(first.options);
+    if inactive[0] {
+        app = app.open_inactive();
+    }
     for (at, opening) in openings.enumerate() {
         let number = at as u64 + 2;
-        let handle = app.shared_window(crate::windows::spec(shared_key(number), opening, true));
+        let spec = crate::windows::spec(shared_key(number), opening, inactive[at + 1]);
+        let handle = app.shared_window(spec);
         *slots[at + 1].borrow_mut() = Some(handle);
     }
     app
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn start(
+    app: rune::App<App>,
+    file: WindowFile,
+    displays: &[Display],
+    probe: bool,
+) -> rune::App<App> {
+    start_with(file, displays, probe, |_| app)
 }
 
 /// The window key a hook runs in, kept apart from the `Tx` the hook passes on.
@@ -966,12 +1169,13 @@ pub(super) fn close_or_quit(s: &mut App, tx: &mut rune::Tx) {
     }
 }
 
-/// Puts the replies still being written in the window `which` with the
-/// person's other drafts, before the window goes.
+/// Puts the replies still being written in the window `which`, and the files
+/// added to messages, with the person's other drafts, before the window goes.
 fn keep_words(s: &mut App, which: impl crate::state::Which) {
     use crate::panes::{document::notes, reader::drafts};
     notes::keep_replies(s, which, notes::Closing::Every);
     drafts::keep_replies(s, which);
+    s.keep_chat_files();
 }
 
 /// A paired computer can ask this computer to confirm an approval after
@@ -1017,11 +1221,22 @@ pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
     s.drafts
         .flush_pending(s.windows.get(open).gate.looks_only());
     s.flush_chat_moves(open);
-    let windows = s
-        .windows
-        .numbered()
-        .map(|(number, window)| (number, crate::windows::showing(window)));
+    let left = if reopen::leaving(s) || crate::source::app_update::leaving(s) {
+        crate::typing::left(s)
+    } else {
+        Vec::new()
+    };
+    let windows = s.windows.numbered().map(|(number, window)| {
+        let keyboard = (left.iter()).find_map(|(one, left)| (*one == number).then(|| left.clone()));
+        let mut showing = crate::windows::showing(window);
+        showing.keyboard = keyboard;
+        (number, showing)
+    });
     s.window_place.quit(windows, measure, write);
+    if crate::module_health::recovery::restarted::leaves_by_itself(s) {
+        let minimized = Shown::peek(&s.window_place).minimized_now(measure);
+        crate::source::app_update::note_windows(s, minimized);
+    }
     // The other files are written by threads of their own, which end with
     // the process.
     s.saves.wait(AT_QUIT);
@@ -1061,6 +1276,35 @@ fn end_live(s: &mut App) {
 
 pub(crate) fn close_requested(s: &mut App, tx: &mut rune::Tx) -> rune::CloseResponse {
     let key = key_of(tx);
+    if let Some(window) = s.windows.id(key.as_deref())
+        && before_closing::window(s, window, tx)
+    {
+        return rune::CloseResponse::Defer;
+    }
+    window_leaves(s, tx);
+    rune::CloseResponse::Close
+}
+
+/// Runs when the person quits the app on macOS, and when the system asks it to
+/// end. Only the person's own quit can wait for an answer: held up here, a
+/// logout or a shutdown of the computer would be called off. Elsewhere the app
+/// is quit by closing its windows.
+pub(crate) fn quit_requested(
+    s: &mut App,
+    reason: rune::QuitReason,
+    tx: &mut rune::Tx,
+) -> rune::QuitResponse {
+    if reason == rune::QuitReason::User && before_closing::app(s, tx) {
+        rune::QuitResponse::Defer
+    } else {
+        rune::QuitResponse::Quit
+    }
+}
+
+/// The window `tx` runs in closes next, by its close button or because the
+/// person said it may.
+pub(crate) fn window_leaves(s: &mut App, tx: &mut rune::Tx) {
+    let key = key_of(tx);
     let key = key.as_deref();
     if s.windows.has(key) {
         // The request still has live, visible bounds; the later close and
@@ -1072,11 +1316,12 @@ pub(crate) fn close_requested(s: &mut App, tx: &mut rune::Tx) -> rune::CloseResp
         s.window_place
             .close_requested(number, &showing, measure, write);
     }
-    rune::CloseResponse::Close
 }
 
 #[cfg(test)]
 mod tests {
+    mod wayland;
+
     use std::sync::atomic::AtomicUsize;
 
     use alfonso_core::panes::rail::{Choice, Sort};
@@ -1136,6 +1381,8 @@ mod tests {
         focus: String,
         rail_open: bool,
         rail_list: RailList,
+        settings_page: Option<Page>,
+        settings_tab: Option<Tab>,
     }
 
     impl Shows {
@@ -1146,6 +1393,8 @@ mod tests {
                 focus: focus.into(),
                 rail_open: true,
                 rail_list: RailList::default(),
+                settings_page: None,
+                settings_tab: None,
             }
         }
 
@@ -1157,6 +1406,10 @@ mod tests {
                 rail_open: self.rail_open,
                 rail_place_rows: None,
                 rail_list: &self.rail_list,
+                keyboard: None,
+                settings_page: self.settings_page.clone(),
+                settings_tab: self.settings_tab,
+                wayland: WaylandView::default(),
             }
         }
 
@@ -1305,6 +1558,38 @@ mod tests {
             Some(1),
             "the first window holds the keyboard"
         );
+    }
+
+    #[test]
+    fn a_settings_page_change_saves_the_window_and_a_look_only_file_writes_nothing() {
+        let mut shows = Shows::new("Settings", "");
+        shows.settings_page = Some(Page::Updates);
+        let initial = shows.at(None);
+        let dir = Config::holding("settings-page", vec![initial.clone()]);
+        let mut file = dir.open(false, false);
+        file.register(1, initial.clone());
+        assert!(!file.has_work([(1, shows.showing())], Save::View));
+
+        shows.settings_page = Some(Page::Module("aft".into()));
+        assert!(file.has_work([(1, shows.showing())], Save::View));
+        file.save_with([(1, shows.showing())], Save::View, |_| None, write);
+        file.finish_writes();
+        assert_eq!(
+            dir.read().windows[0].settings_page,
+            Some(Page::Module("aft".into()))
+        );
+        assert!(!file.has_work([(1, shows.showing())], Save::View));
+
+        // A run that may only look never writes the window file, even when
+        // what its Settings shows changes.
+        let before = dir.bytes();
+        let mut looks_only = WindowFile::open(Some(&dir.0), true, false, |line| panic!("{line}"));
+        looks_only.register(1, initial);
+        shows.settings_page = Some(Page::Safety);
+        assert!(!looks_only.has_work([(1, shows.showing())], Save::View));
+        looks_only.save([(1, shows.showing())], Save::Minute);
+        looks_only.quit([(1, shows.showing())], |_| None, write);
+        assert_eq!(dir.bytes(), before);
     }
 
     #[test]
@@ -1621,6 +1906,56 @@ mod tests {
         assert_eq!(read, [&a.at(here(at)), &b.at(here(at))]);
     }
 
+    fn left(active: bool, minimized: &[usize]) -> Option<WindowsLeft> {
+        let note = serde_json::json!({"at_ms": 0, "active": active, "minimized": minimized});
+        Some(serde_json::from_value(note).unwrap())
+    }
+
+    #[test]
+    fn no_window_takes_the_keyboard_where_the_person_was_in_another_program() {
+        let mut used = record(None, "Work");
+        used.keyboard = Some(KeyboardLeft {
+            active: true,
+            field: None,
+        });
+        let records = || vec![record(None, "Fleet"), record(None, "Focus"), used.clone()];
+        for (left, inactive) in [
+            // Opened by the person, or in place of a copy they were in.
+            (None, [false, true, false]),
+            (left(true, &[1]), [false, true, false]),
+            (left(false, &[1]), [true, true, true]),
+        ] {
+            let file = WindowFile::chosen(None, records()).follows(left);
+            assert_eq!(file.leave_the_keyboard(), inactive);
+        }
+        // With nothing saved one window opens.
+        let first = |left| WindowFile::chosen(None, Vec::new()).follows(left);
+        assert_eq!(first(None).leave_the_keyboard(), [false]);
+        assert_eq!(first(left(false, &[])).leave_the_keyboard(), [true]);
+    }
+
+    #[test]
+    fn the_minimized_windows_are_noted_by_their_place_and_only_where_the_system_tells() {
+        let [display, _] = displays();
+        let mut file = WindowFile::chosen(None, Vec::new());
+        for number in [4, 7, 9] {
+            file.register(number, record(None, "Focus"));
+        }
+        let handle = |file: &WindowFile, at: usize| file.natives[at].handle.clone();
+        let down = [handle(&file, 1), handle(&file, 2)];
+        let measure = |cell: &RefCell<Option<WindowHandle>>| {
+            let minimized = down.iter().any(|down| std::ptr::eq(cell, &**down));
+            Some(WindowPlacement {
+                minimized,
+                ..window(&display, (0, 0), (1300, 840))
+            })
+        };
+        assert_eq!(file.minimized_now(measure), [1, 2]);
+        assert!(file.minimized_now(|_| None).is_empty());
+        file.view_only = true;
+        assert!(file.minimized_now(unmeasured).is_empty());
+    }
+
     #[test]
     fn a_picture_run_opens_the_first_record_alone_and_writes_nothing() {
         let dir = Config::holding(
@@ -1706,24 +2041,6 @@ mod tests {
         assert_eq!(plan.options.position, Some((320, 130)));
         assert_eq!(plan.options.physical_size, Some((1280, 820)));
         assert!(!plan.maximized);
-    }
-
-    #[test]
-    fn wayland_keeps_everything_but_the_place() {
-        let place = here(window(&displays()[0], (100, 100), (1300, 840)));
-        let dir = Config::holding("wayland", vec![record(place.clone(), "Fleet")]);
-        let plan = opening(Some(&record(place, "Fleet")), &displays(), true);
-        assert_eq!(plan.options.position, None);
-        assert_eq!(plan.options.physical_size, None);
-        let mut file = dir.open(false, false);
-        file.view_only = true;
-        let opened = file.take_opening().remove(0);
-        let mut a = Shows::new("Fleet", "x");
-        a.choices.for_page("Fleet").picks.insert(1, "y".into());
-        file.register(1, opened);
-        file.save_with([(1, a.showing())], Save::Minute, unmeasured, write);
-        file.finish_writes();
-        assert_eq!(dir.read().windows, [a.at(None)]);
     }
 
     #[test]

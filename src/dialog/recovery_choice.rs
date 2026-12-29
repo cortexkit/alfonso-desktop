@@ -6,6 +6,7 @@
 mod actions;
 
 pub(crate) use actions::{Reply, checked, take_reply, update};
+pub(super) use actions::{prepare, resume};
 
 use alfonso_core::sign_ins::passkey_file::{self as passkey, words as passkey_words};
 use alfonso_core::sign_ins::recovery::words as key_words;
@@ -46,6 +47,19 @@ pub struct Opened {
     attempt: u64,
     /// The path and line left by a Show in folder press that failed.
     pub(crate) open_failure: crate::ui::open_failure::Slot,
+}
+
+impl Opened {
+    /// Whether a password is typed that no file is made with yet.
+    pub(super) fn holds_changes(&self) -> bool {
+        matches!(
+            self.flow.step,
+            Step::Password {
+                checking: false,
+                ..
+            }
+        ) && self.password.iter().any(|edit| !edit.text.is_empty())
+    }
 }
 
 impl Opened {

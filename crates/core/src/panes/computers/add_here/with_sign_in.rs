@@ -82,15 +82,12 @@ impl Turn {
     /// Looks at the run again, after each thing it said and once the wait is
     /// over.
     pub fn look(&mut self, run: &Run, now: Instant) -> Follows {
-        let silent = run.step == Step::Asking;
+        let silent = run.step == Step::Asking && run.retrying.is_none();
         let join = !self.given && (!silent || now >= self.until);
         self.given |= join;
         Follows {
             join,
             end_run: match run.step {
-                // The page the program names turns an emailed code away, so
-                // the person isn't sent there.
-                Step::Browser { .. } => run.way == Some(Way::Email),
                 // A `ck` too old for this still knows the way with a second
                 // sign-in, which the page offers without a run.
                 Step::Outdated => true,

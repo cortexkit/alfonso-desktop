@@ -35,8 +35,8 @@ pub(crate) mod program;
 #[cfg(any(feature = "tooling", test))]
 pub(crate) mod recovery_scenes;
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 /// The Stop setup button, which takes a hold.
 const STOP_KEY: &str = "setup-stop";
@@ -58,6 +58,9 @@ pub struct Opened {
     /// The recovery words as typed, for the request they answer.
     words: SecretWords,
     words_for: Option<Id>,
+    /// The word field that has the keyboard: its last word may still be
+    /// unfinished, so it isn't judged yet.
+    typing: Option<usize>,
     /// The safety question whose list of every setting is open.
     every_setting: Option<Id>,
     hold: Option<Held>,
@@ -88,6 +91,13 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether recovery words are typed that didn't go out.
+    pub(super) fn holds_words(&self) -> bool {
+        self.words.typed() > 0
+    }
+}
+
+impl Opened {
     fn new(recording: Option<Recording>) -> Self {
         Self {
             recording,
@@ -95,6 +105,7 @@ impl Opened {
             ticks: None,
             words: SecretWords::default(),
             words_for: None,
+            typing: None,
             every_setting: None,
             hold: None,
             full: false,
@@ -132,6 +143,20 @@ enum HoldInput {
 fn opened(s: &App, which: impl Which) -> Option<&Opened> {
     match Shown::peek(&s.windows.get(which).dialog) {
         Some(Dialog::Setup(opened)) => Some(opened),
+        _ => None,
+    }
+}
+
+/// The setup in the window `which` as [`opened`] finds it, also while the
+/// window asks whether it may close: setup stays drawn beneath that question.
+fn standing(s: &App, which: impl Which) -> Option<&Opened> {
+    let window = s.windows.get(which);
+    let dialog = match Shown::peek(&window.dialog).as_ref()? {
+        Dialog::CloseAlfonso(_) => &Shown::peek(&window.covered_dialogs).last()?.0,
+        dialog => dialog,
+    };
+    match dialog {
+        Dialog::Setup(opened) => Some(opened),
         _ => None,
     }
 }
@@ -190,6 +215,12 @@ fn open_page<'a>(s: &'a App, step: &Step<'_>) -> Option<&'a Page> {
 /// Whether setup has a question open that only this app can answer.
 pub(crate) fn waits_for_an_answer(s: &App) -> bool {
     state(s).open().is_some()
+}
+
+/// Whether setup waits for its plan to be confirmed. Until then it has changed
+/// nothing.
+pub(crate) fn waits_with_its_plan(s: &App) -> bool {
+    matches!(step(s), Step::Plan { .. })
 }
 
 /// Whether setup still goes on, waiting for an answer or not.
@@ -276,7 +307,7 @@ pub(crate) fn show_full(s: &mut App, which: impl Which) {
 /// Whether the window `which` shows setup as the whole window, for the
 /// welcome's own run of it.
 pub(crate) fn full(s: &App, which: impl Which) -> bool {
-    opened(s, which).is_some_and(|opened| opened.full)
+    standing(s, which).is_some_and(|opened| opened.full)
 }
 
 /// Opens a scene's setup recording in place of a live run.
@@ -365,6 +396,9 @@ pub(super) fn close(s: &mut App, which: impl Which) {
         // Read the service's state again for the window this sheet covered:
         // once it says this computer can ask, the old refusal goes with it.
         crate::ui::setup_offer::mark_for_recheck(s, which_id);
+        // Completing the check can also enable Settings protection. Read its
+        // actual state instead of asking the person to turn it on again.
+        crate::source::settings_approval::read_again(&mut s.data);
         s.data.operator_prompt_after_refusal(true);
         s.wake_for_poll();
     }
@@ -414,32 +448,17 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
             );
             crate::ui::focus(tx, SURFACE);
         }
-        Act::SendWords | Act::SkipWords => {
-            let Step::Words(request) = step(s) else {
-                return;
-            };
-            let id = request.id.clone();
-            let count = request.word_count;
-            let send = act == Act::SendWords;
-            if send && opened(s, which).is_none_or(|opened| opened.words.typed() != count) {
-                return;
+        Act::SendWords => give_words(s, run, true, control, tx),
+        Act::SkipWords => {
+            if opened(s, which).is_some_and(Opened::holds_words) {
+                let foot = draw::foot_rules(s, which);
+                let skip = foot.buttons.iter().find(|one| one.act == Act::SkipWords);
+                if let Some(label) = skip.map(|one| draw::lasting(&one.label)) {
+                    super::discard::ask_to_skip(s, label, tx);
+                    return;
+                }
             }
-            if !s.allows(control, &operation::words(run, &id, send), tx) {
-                return;
-            }
-            let words = active_mut(s, which).map(|opened| {
-                let words = opened.words.take();
-                opened.words_for = None;
-                words
-            });
-            s.setup_run.send(
-                &mut s.data,
-                Input::Words {
-                    id: &id,
-                    words: words.filter(|_| send),
-                },
-            );
-            crate::ui::focus(tx, SURFACE);
+            give_words(s, run, false, control, tx);
         }
         // A screen reader's press can't be held: it stops at once, as a
         // completed hold does, once the gate admits it. The hold itself takes
@@ -504,6 +523,43 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
             }
         }
     }
+}
+
+/// Setup goes on without the recovery words typed, which the person let go by
+/// a press on `control`.
+pub(super) fn skip_words(s: &mut App, control: &str, tx: &mut Tx) {
+    if let Some(run) = run_number(s) {
+        give_words(s, run, false, control, tx);
+    }
+}
+
+/// Sends the recovery words typed, or with `send` false that there are none.
+fn give_words(s: &mut App, run: u64, send: bool, control: &str, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    let Step::Words(request) = step(s) else {
+        return;
+    };
+    let id = request.id.clone();
+    let count = request.word_count;
+    if send && opened(s, which).is_none_or(|opened| opened.words.typed() != count) {
+        return;
+    }
+    if !s.allows(control, &operation::words(run, &id, send), tx) {
+        return;
+    }
+    let words = active_mut(s, which).map(|opened| {
+        let words = opened.words.take();
+        opened.words_for = None;
+        words
+    });
+    s.setup_run.send(
+        &mut s.data,
+        Input::Words {
+            id: &id,
+            words: words.filter(|_| send),
+        },
+    );
+    crate::ui::focus(tx, SURFACE);
 }
 
 fn answer(s: &mut App, choice: Option<usize>, control: &str, tx: &mut Tx) {
@@ -1048,4 +1104,19 @@ pub(super) fn stop_progress(s: &App, which: impl Which) -> Option<f32> {
 /// ([`App::editor_or_spare`]).
 fn word_field(s: &mut App, which: impl Which, at: usize) -> &mut rune::TextEdit {
     s.editor_or_spare(|s| Some(active_mut(s, which)?.words.field(at)))
+}
+
+/// Word field `at` took the keyboard, or lost it.
+fn typing_in(s: &mut App, which: impl Which, at: usize, on: bool) {
+    let was = opened(s, which).and_then(|opened| opened.typing);
+    let typing = if on {
+        Some(at)
+    } else {
+        was.filter(|was| *was != at)
+    };
+    if was != typing
+        && let Some(opened) = active_mut(s, which)
+    {
+        opened.typing = typing;
+    }
 }

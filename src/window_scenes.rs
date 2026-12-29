@@ -1,6 +1,6 @@
 //! Scenes that draw a whole window: the fleet, an ask, an approval, a place or
 //! a reader, each filled from recorded replies or the sample fleet. The table
-//! that names them for a picture is in `main.rs`, and window tests start from
+//! that names them for a picture is in `lib.rs`, and window tests start from
 //! them too.
 
 use super::*;
@@ -297,11 +297,13 @@ pub(crate) fn ask_scene(s: &mut App, which: AskScene) {
         let closed_at = s.model.now - 3 * 3_600_000;
         if let Ok(Some((_, closing))) = &mut read {
             use alfonso_core::model::Closing;
-            let (Closing::Answered { at, .. }
-            | Closing::Dismissed { at, .. }
-            | Closing::Cancelled { at, .. }
-            | Closing::Proceeded { at, .. }) = closing;
-            *at = closed_at;
+            match closing {
+                Closing::Answered { at, .. }
+                | Closing::Dismissed { at, .. }
+                | Closing::Cancelled { at, .. }
+                | Closing::Proceeded { at, .. } => *at = closed_at,
+                Closing::WithFonso => {}
+            }
         }
         let Ok(Some((ask, _))) = &read else {
             panic!("the pinned closed ask reads whole")
@@ -312,6 +314,7 @@ pub(crate) fn ask_scene(s: &mut App, which: AskScene) {
             outcome: "answered".into(),
             answer: ask.answer.clone(),
             closed_at,
+            ..ClosedAsk::default()
         };
         s.model
             .closed_asks
@@ -655,21 +658,37 @@ pub(crate) fn live_device_approval_readings(s: &mut App) {
 
 /// One of Callosum's pinned list replies, by its case id, with no connection.
 pub(crate) fn device_approval_readings(s: &mut App, case: &str) {
+    device_approval_sample(
+        s,
+        include_str!("../fixtures/device-approval-ops-v1/cases.json"),
+        case,
+    );
+}
+
+pub(crate) fn device_approvals_unreadable(s: &mut App) {
+    live_computers_readings(s);
+    live_permission_readings(s);
+    device_approval_sample(
+        s,
+        include_str!("../fixtures/device-approval-ops-v1.8-pretag/cases.json"),
+        "read_counts_what_it_cannot_read",
+    );
+    s.show_view_keyed("Computers");
+}
+
+fn device_approval_sample(s: &mut App, sample: &str, case: &str) {
     use alfonso_core::wire::device_approvals;
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../fixtures/device-approval-ops-v1/cases.json"
-    ))
-    .expect("pinned account replies");
+    let fixture: serde_json::Value = serde_json::from_str(sample).expect("pinned account replies");
     let list = fixture["cases"]
         .as_array()
         .expect("approval cases")
         .iter()
         .find(|recorded| recorded["id"] == case)
         .expect("pinned approvals list");
-    let (cards, skipped) = device_approvals::cards(&list["reply"]).expect("valid pinned reply");
+    let (list, skipped) = device_approvals::cards(&list["reply"]).expect("valid pinned reply");
     s.model.source = alfonso_core::model::Source::Live;
-    s.model.now = cards[0].created_at.expect("pinned approval clock");
-    s.data.device_approvals.landed(Ok((cards, skipped)));
+    s.model.now = list.cards[0].created_at.expect("pinned approval clock");
+    s.data.device_approvals.landed(Ok((list, skipped)));
 }
 
 /// Opens a question over the Computers place from its pinned replies. A
@@ -688,7 +707,7 @@ pub(crate) fn device_answer_scene(s: &mut App, index: usize, cancel: bool, refus
     }
     s.data
         .device_approvals
-        .landed(Ok((vec![card.clone()], vec![])));
+        .landed(Ok((vec![card.clone()].into(), vec![])));
     let decision = if cancel {
         Decision::Cancel
     } else {

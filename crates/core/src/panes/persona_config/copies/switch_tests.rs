@@ -480,7 +480,7 @@ fn a_turn_on_keeps_one_waiting_row_until_a_later_list_names_the_returned_copy() 
     assert_eq!(returning, [CALENDAR], "one row in Needs attention");
     assert_eq!(
         Attention::Returning.words(),
-        Some("Waiting for the flow to return")
+        Some("Waiting for the automation to return")
     );
     let switch = &shown.declared[CALENDAR];
     assert!(

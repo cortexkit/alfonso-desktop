@@ -182,11 +182,11 @@ fn a_failed_installation_imports_nothing_and_try_again_is_its_own_press() {
             "The download didn’t finish. Check the internet connection, then try again.",
         ),
         (
-            Answer::Refused(Refusal::of("busy", "in use")),
+            Answer::Refused(Refusal::of("busy", "in use", None)),
             "OpenCode 2 is in use right now. Try again in a moment.",
         ),
         (
-            Answer::Refused(Refusal::of("brand_new", "Its own words.")),
+            Answer::Refused(Refusal::of("brand_new", "Its own words.", None)),
             "OpenCode 2 couldn’t be installed. Its own words.",
         ),
     ] {
@@ -218,6 +218,26 @@ fn a_failed_installation_imports_nothing_and_try_again_is_its_own_press() {
         settle(&mut rt, 6);
         assert_eq!((installs(&rt).len(), imports(&sent)), (2, 1));
     }
+}
+
+#[test]
+fn setup_offer_for_an_import_installation_returns_to_the_review_without_writing() {
+    let (mut rt, sent) = sheet(Stage::Review, beside_pi(OPENCODE_MISSING));
+    rt.update(|s, _| crate::dialog::setup::operator_prompt_scenes::service_setup_required(s));
+    press(&mut rt, IMPORT);
+    answered(
+        &mut rt,
+        Answer::Refused(Refusal::of(
+            "operator_presence_unavailable",
+            "could not ask",
+            Some(&json!({"reason": "setup_required"})),
+        )),
+    );
+    let setup = format!("import049-retry-{STEP}-setup-operator-prompt");
+    super::setup_offer::finish_setup(&mut rt, &setup);
+    assert_eq!(stage(&rt.state), Some(Stage::Review));
+    assert!(rect_of(&rt, IMPORT).is_some());
+    assert_eq!((installs(&rt), imports(&sent)), (install(), 0));
 }
 
 #[test]
@@ -372,7 +392,10 @@ fn with_nothing_left_review_keeps_import_off() {
         words_of(&rt, "import049-foot-note").as_deref(),
         Some(chats::NONE_PICKED)
     );
-    rt.update(import);
+    rt.update(|s, tx| {
+        let shown = review_models(s, opened(s, tx.window_key()).unwrap());
+        import(s, tx, &shown);
+    });
     settle(&mut rt, 3);
     enter(&mut rt, BACK);
     assert_eq!(stage(&rt.state), Some(Stage::Chats));

@@ -65,10 +65,13 @@ pub const PERSONA_NOT_REPORTED: &str = concat!(
 );
 
 pub fn persona_subtitle(persona: Option<&Persona>) -> Option<Cow<'static, str>> {
-    match &persona?.source {
+    let persona = persona?;
+    match &persona.source {
+        // The details of a Fonso on a private persona don't call it local.
+        _ if persona.is_private() => Some(Cow::Borrowed(LOCAL_PERSONA)),
         PersonaSource::Builtin => Some(Cow::Borrowed("Built in")),
         PersonaSource::Catalog { package, version } => Some(format!("{package} {version}").into()),
-        PersonaSource::Local => Some(Cow::Borrowed(LOCAL_PERSONA)),
+        PersonaSource::Local { .. } => Some(Cow::Borrowed(LOCAL_PERSONA)),
         PersonaSource::Unknown => None,
     }
 }
@@ -550,16 +553,17 @@ pub fn refusal(failed: &Failure, prefrontal: bool) -> &'static str {
         (false, "invalid_name") => "That name isn't allowed. Enter a different name.",
         (false, "unknown_agent") => "This Fonso couldn't be found.",
         (false, "gone") => "This Fonso has already been retired.",
+        (false, "has_reports") => {
+            "Other heads report to this Fonso, so nothing was changed. Change that first, at Place in their details."
+        }
         (false, "write_not_permitted") => "This change isn't allowed from here.",
         (false, "operator_approval_stale") => {
             "Something changed in the meantime. Check it and try again."
         }
         (true, "invalid_request") => "When to change the persona wasn't accepted.",
         (true, "hire_in_progress") => "This Fonso is still being set up. Try again in a moment.",
-        (true, _) => concat!(
-            crate::module_name!(PREFRONTAL),
-            " refused the change, so nothing was changed."
-        ),
+        (true, _) if persona::needs_saved_check(failed) => persona::CHECKING_SAVED_PERSONA,
+        (true, _) => persona::PERSONA_UNCHANGED,
         (false, _) => concat!(
             crate::module_name!(ENTORHINAL),
             " refused the change, so nothing was changed."

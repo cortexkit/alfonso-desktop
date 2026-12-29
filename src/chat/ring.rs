@@ -261,8 +261,9 @@ impl Offers<'_> {
                             Does::CallDoctor => Status::CallDoctor,
                             Does::InstallProgram => Status::InstallProgram,
                             Does::ProgramSettings => Status::ProgramSettings,
-                            Does::Edit => Status::Edit,
-                            Does::Delete => Status::Delete,
+                            Does::ChooseModel => Status::ChooseModel,
+                            Does::Edit | Does::EditWaiting => Status::Edit,
+                            Does::Delete | Does::DeleteWaiting => Status::Delete,
                             Does::Discard => Status::Discard,
                         };
                         add(

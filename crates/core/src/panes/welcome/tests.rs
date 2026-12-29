@@ -121,6 +121,23 @@ fn the_welcome_offers_setup_only_where_ck_can_run_it() {
     assert_eq!(Welcome::CantSetUp.note(), CANT_SET_UP);
 }
 
+/// The names are those the release workflow publishes.
+#[test]
+fn the_setup_download_is_a_file_that_the_release_makes() {
+    let workflow = include_str!("../../../../../.github/workflows/release.yml");
+    let url = setup_download().expect("the tests run on systems with a Setup");
+    let file = url.rsplit('/').next().unwrap();
+    let platform = file
+        .strip_prefix("alfonso-setup-")
+        .and_then(|name| name.strip_suffix(".zip"))
+        .unwrap();
+    assert!(
+        workflow.contains(&format!("- platform: {platform}\n")),
+        "{url}"
+    );
+    assert!(crate::link_text::goes_out(&url));
+}
+
 #[test]
 fn the_full_windows_done_continues_and_its_escape_never_closes() {
     let done = replay(FULL, usize::MAX);

@@ -3,6 +3,9 @@ use std::rc::Rc;
 use cortexkit_agent_identity::{FleetAgentIdentity, FleetAgentRole};
 
 use crate::ui::action::{self, Size, Weight};
+use alfonso_core::sign_ins::connect_github;
+use alfonso_core::wire::connections::coverage::{Coverage, Known, Reason};
+use alfonso_core::wire::projects::Project;
 use alfonso_core::{panes::projects::Tree, wire::projects::ApprovalState};
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, col, row, text};
 
@@ -13,9 +16,11 @@ use crate::{
 };
 
 use super::*;
+pub(super) mod location;
 use crate::state::{InWindow, Which};
 use crate::ui::scale::{
-    GROUP_BELOW, META, RADIUS_CARD, RADIUS_PANEL, S4, S6, S8, S10, S12, S16, S24, TEXT,
+    FOLDER_NOTE, GROUP_BELOW, META, PROJECT_SUBTITLE, PROJECT_TITLE, RADIUS_CARD, RADIUS_PANEL, S4,
+    S6, S8, S10, S12, S16, S24, TEXT,
 };
 
 const WARNING: &str = "No Fonso can start in this folder until you approve it. Approve a folder only if you trust what is in it: a Fonso there can read and change its files.";
@@ -46,7 +51,8 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
     let open = editing || (s.window().panes.projects.opened && range.is_some());
     // A Bring files review stands in place of its project's page, with its
     // own way back.
-    let reviewing = !editing && bring::shown(s, s.id(), pane).is_some();
+    let reviewing = !editing
+        && (bring::shown(s, s.id(), pane).is_some() || locate::view(s, s.id(), pane).is_some());
     let mut body = row()
         .w_full()
         .grow(1.)
@@ -94,7 +100,7 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
             .border(1., p.rule)
             .border_layout()
             .child(content);
-        let side = col()
+        let side = crate::ui::sight::scroller(col())
             .key(DETAIL)
             .min_w(0.)
             .min_h(0.)
@@ -151,12 +157,16 @@ pub(super) fn heading(s: &App, title: &str, sub: Option<&str>, action: Option<El
                 .min_w(0.)
                 .shrink()
                 .child(
-                    line(title, 17., SEMIBOLD, s.palette.ink)
+                    text(title.to_owned())
+                        .font(PROJECT_TITLE)
+                        .color(s.palette.ink)
                         .truncate()
                         .min_w(0.),
                 )
                 .children(sub.map(|sub| {
-                    line(sub, 12., REGULAR, s.palette.ink_3)
+                    text(sub.to_owned())
+                        .font(PROJECT_SUBTITLE)
+                        .color(s.palette.ink_3)
                         .truncate()
                         .min_w(0.)
                 })),
@@ -226,6 +236,7 @@ pub(super) fn button_keyed(
         | Action::CancelRename
         | Action::SubmitRename
         | Action::FolderReviewCancel
+        | Action::Locate(_)
         | Action::FolderReviewUse(_)
         | Action::KindConfirm(_)
         | Action::KindCancel
@@ -445,7 +456,8 @@ pub(super) fn project_list(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El
                     } else {
                         summary([head, hired])
                     },
-                    row.unapproved(),
+                    rules::missing_folder_summary(row.project)
+                        .or_else(|| (row.unapproved() != 0).then_some("Not approved")),
                 )
             })
             .collect(),
@@ -460,7 +472,7 @@ pub(super) fn project_list(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El
             36.,
             move |_: &App, i| format!("workspace-project-slot-{}", row_key(&rows[i].0)).into(),
             move |s: &App, i| {
-                let (pick, name, sub, unapproved) = &entries[i];
+                let (pick, name, sub, folder_warning) = &entries[i];
                 let pick = pick.clone();
                 let p = &s.palette;
                 let control = row()
@@ -488,10 +500,12 @@ pub(super) fn project_list(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El
                             .shrink()
                             .truncate()
                     }))
-                    .children(
-                        (*unapproved != 0)
-                            .then(|| line("Not approved", 12., REGULAR, p.page_warning)),
-                    )
+                    .children(folder_warning.map(|words| {
+                        line(words, 12., REGULAR, p.page_warning)
+                            .min_w(0.)
+                            .shrink()
+                            .wrap_anywhere()
+                    }))
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         show_pick(s, pick.clone(), true, pane, tx)
                     });
@@ -504,6 +518,9 @@ pub(super) fn project_list(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El
 }
 
 fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>) -> El {
+    if let Some(review) = locate::view(s, s.id(), pane) {
+        return location::review(s, pane, review);
+    }
     if let Some(view) = bring::view(s, s.id(), pane) {
         return bring::draw(s, pane, &view);
     }
@@ -563,6 +580,9 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
         .gap(S16)
         .child(head)
         .children(id.and_then(|id| feedback(s, pane, &Target::Move(id.into()))))
+        .children(id.and_then(|id| super::changes::move_details(s, id)).map(|(name, action)| {
+            rune::row().min_w(0.).child(button(s, pane, &format!("Open {name}’s details"), action, Tone::Plain, true))
+        }))
         .children((row.unapproved() != 0 || peers.iter().any(paired_approval::needs_approval)).then(|| {
             col()
                 .key("projects-warning")
@@ -647,42 +667,7 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
         );
     }
     if let Some(id) = id {
-        body = body.children(github_connection(s, project).map(|offer| {
-            let main = rune::row()
-                .w_full()
-                .min_w(0.)
-                .center_y()
-                .gap(S8)
-                .child(
-                    text(offer.line)
-                        .font(TEXT)
-                        .color(p.ink_3)
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink()
-                        .wrap_anywhere(),
-                )
-                .children(offer.button.map(|action| {
-                    button(
-                        s,
-                        pane,
-                        action.label(),
-                        Action::GithubConnection(action),
-                        Tone::Plain,
-                        true,
-                    )
-                }));
-            match offer.quiet {
-                Some(quiet) => col().w_full().min_w(0.).gap(S4).child(main).child(
-                    text(quiet)
-                        .font(META)
-                        .color(p.ink_3)
-                        .min_w(0.)
-                        .wrap_anywhere(),
-                ),
-                None => main,
-            }
-        }));
+        body = body.children(github(s, pane, project));
         let domain = facts.domains.get(id).map(|held| {
             // The review of a kind change stands under the row in place of
             // its button, as the pack question does under the pack row.
@@ -728,41 +713,144 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
             body = body.child(col().w_full().min_w(0.).children(domain).children(pack));
         }
     }
-    if let Some(tree) = rules::tree(&s.data.fleet, project) {
+    if let Some(tree) = members(s, project) {
         body = body.child(agents(s, pane, tree, id, &known));
     }
     body
 }
 
-fn github_connection(
-    s: &App,
-    project: &alfonso_core::wire::projects::Project,
-) -> Option<alfonso_core::sign_ins::connect_github::ProjectLine> {
-    use alfonso_core::sign_ins::connect_github;
-    use alfonso_core::wire::connections::coverage::{Coverage, Reason};
-
+/// The project's head, where its page says how the person has it watch the
+/// project's GitHub repository: the connection brings the repository's news,
+/// and the head's message box takes words.
+fn watched_by<'a>(s: &'a App, project: &alfonso_core::wire::projects::Project) -> Option<&'a str> {
     let held = &s.data.github_connection;
     if held.coverage.is_empty() {
         return None;
     }
-    let coverage = held.coverage.get(&super::repository_of(s, project)?)?;
-    let list = s.data.projects.registry.as_ref();
-    let others: Vec<&str> = match coverage {
-        Coverage::NotCovered(Reason::SeveralProjects(all)) => all
-            .iter()
-            .filter(|id| Some(id.as_str()) != project.id())
-            .filter_map(|id| Some(list?.project(id)?.name.as_str()))
-            .collect(),
-        _ => Vec::new(),
+    let known = held.coverage.get(&super::repository_of(s, project)?)?;
+    if !held.state.asks_to_watch(&known.coverage) {
+        return None;
+    }
+    let head = rules::tree(&s.data.fleet, project)?.head?.agent_id.as_str();
+    let writes = crate::chat::composer::takes_words(s, crate::chat::chat_ref::ChatRef::Agent(head));
+    (writes && s.agent(head).is_some()).then_some(head)
+}
+
+/// A rename on GitHub doesn't update the folder's Git settings. Show both
+/// names when they differ, then who receives events from this repository.
+fn github(s: &InWindow, pane: u64, project: &Project) -> Option<El> {
+    let p = &s.palette;
+    let (name, known) = github_repository(s, project)?;
+    let words = |words: &str, color| {
+        text(words)
+            .font(TEXT)
+            .color(color)
+            .min_w(0.)
+            .wrap_anywhere()
     };
+    let now = known.current_name.as_deref();
+    let said = github_connection(s, project, known);
+    let watch = watched_by(s, project);
+    if now.is_none() && said.is_none() && watch.is_none() {
+        return None;
+    }
+    let mut lines = col().w_full().min_w(0.).gap(S4);
+    if let Some(now) = now {
+        lines = lines
+            .child(words(&name, p.ink_2))
+            .child(words(&connect_github::renamed(now), p.ink_3));
+    }
+    if let Some(head) = watch {
+        lines = lines.child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .center_y()
+                .gap(S8)
+                .child(
+                    words(connect_github::ASK_TO_WATCH, p.ink_3)
+                        .grow(1.)
+                        .shrink(),
+                )
+                .child(button(
+                    s,
+                    pane,
+                    connect_github::PUT_IN_CHAT,
+                    Action::WatchInChat(head.into()),
+                    Tone::Plain,
+                    true,
+                )),
+        );
+    }
+    if let Some(offer) = said {
+        let button = offer.button.map(|action| {
+            button(
+                s,
+                pane,
+                action.label(),
+                Action::GithubConnection(action),
+                Tone::Plain,
+                true,
+            )
+        });
+        let main = row()
+            .w_full()
+            .min_w(0.)
+            .center_y()
+            .gap(S8)
+            .child(words(&offer.line, p.ink_3).grow(1.).shrink())
+            .children(button);
+        lines = lines.child(main).children(offer.quiet.map(|quiet| {
+            text(quiet)
+                .font(META)
+                .color(p.ink_3)
+                .min_w(0.)
+                .wrap_anywhere()
+        }));
+    }
+    Some(lines)
+}
+
+/// `project`'s repository on GitHub, by the name this computer knows it by,
+/// and what Service Connections said of it.
+fn github_repository<'a>(s: &'a App, project: &Project) -> Option<(String, &'a Known)> {
+    let held = &s.data.github_connection.coverage;
+    if held.is_empty() {
+        return None;
+    }
+    let name = super::repository_of(s, project)?;
+    let known = held.get(&name)?;
+    Some((name, known))
+}
+
+fn github_connection(
+    s: &App,
+    project: &Project,
+    known: &Known,
+) -> Option<connect_github::ProjectLine> {
+    let own = |id: &String| Some(id.as_str()) == project.id();
+    let all: &[String] = match &known.coverage {
+        Coverage::NotCovered(Reason::SeveralProjects(all)) => all,
+        // A project that has just got its folder can be missing for a moment.
+        // Its Fonsos don't hear yet, so those of others don't hear "also".
+        Coverage::Covered if known.projects.iter().any(own) => &known.projects,
+        _ => &[],
+    };
+    let list = s.data.projects.registry.as_ref();
+    let others: Vec<&str> = all
+        .iter()
+        .filter(|id| !own(id))
+        .filter_map(|id| Some(list?.project(id)?.name.as_str()))
+        .collect();
     let key = s
         .panes
         .sign_ins
         .vault
         .rows()
         .is_some_and(|rows| rows.iter().any(connect_github::is_github_key));
-    held.state.project(connect_github::About {
-        coverage,
+    let connection = &s.data.github_connection.state;
+    connection.project(connect_github::About {
+        coverage: &known.coverage,
         key,
         others: &others,
     })
@@ -846,6 +934,8 @@ fn offer_button(s: &InWindow, pane: u64, id: &str, offer: rules::Offer, enabled:
         .shrink()
 }
 
+pub(super) const PACK_QUESTION: &str = "projects-pack-change";
+
 /// The question under the pack row, asked before the pack changes. It stands
 /// under the row's value, past the row's label.
 fn pack_question(
@@ -892,7 +982,7 @@ fn pack_question(
     question_card(
         s,
         QuestionCard {
-            key: "projects-pack-change",
+            key: PACK_QUESTION,
             title: words.title,
             says: words.says,
             says_names: false,
@@ -977,27 +1067,35 @@ fn project_folder(
     let p = &s.palette;
     let path = folder.path;
     let target = Target::Approval(path.into());
-    let approved = folder.state() == Some(ApprovalState::Approved);
-    let reason = folder
-        .record
-        .and_then(|record| {
-            record.reason.as_deref().or_else(|| {
-                record
-                    .approval
-                    .as_ref()
-                    .and_then(|approval| approval.reason.as_deref())
+    if folder.missing()
+        && let Some(id) = project
+        && let Some(entry) = locate::entry(s, id, path, None)
+    {
+        return location::missing(s, pane, entry, computer);
+    }
+    let identity_notice = folder.identity_notice();
+    let approved = identity_notice.is_none() && folder.state() == Some(ApprovalState::Approved);
+    let window = s.id();
+    let replacement = project.and_then(|id| super::rebind::Folder::replaced(id, folder));
+    let review = replacement
+        .as_ref()
+        .and_then(|folder| super::rebind::on_row(s, window, pane, folder));
+    let missing = folder.missing();
+    let reason = identity_notice.or_else(|| {
+        folder
+            .record
+            .and_then(|record| record.reason())
+            .or_else(|| {
+                project.and_then(|id| {
+                    s.data
+                        .projects
+                        .facts
+                        .folder_reasons
+                        .get(&(id.into(), path.into()))
+                        .map(String::as_str)
+                })
             })
-        })
-        .or_else(|| {
-            project.and_then(|id| {
-                s.data
-                    .projects
-                    .facts
-                    .folder_reasons
-                    .get(&(id.into(), path.into()))
-                    .map(String::as_str)
-            })
-        });
+    });
     let remote = folder
         .record
         .and_then(|record| record.remotes.as_ref())
@@ -1009,7 +1107,11 @@ fn project_folder(
         .gap(S12)
         .py(S6)
         .center_y()
-        .child(icon(&icons::FOLDER, 16., p.ink_3).a11y_hidden())
+        .child(if missing {
+            icon(&icons::CIRCLE_ALERT, 16., p.page_warning).a11y_hidden()
+        } else {
+            icon(&icons::FOLDER, 16., p.ink_3).a11y_hidden()
+        })
         .child(
             col()
                 .grow(1.)
@@ -1020,8 +1122,26 @@ fn project_folder(
                 .children(
                     remote.map(|remote| line(remote, 11., REGULAR, p.ink_3).min_w(0.).truncate()),
                 )
-                .children(reason.filter(|_| !approved).map(|reason| {
-                    line(reason, 11., REGULAR, p.ink_3)
+                .children(
+                    (!approved)
+                        .then_some(reason)
+                        .flatten()
+                        .or_else(|| missing.then_some(rules::FOLDER_MISSING))
+                        .map(|words| {
+                            line(
+                                words,
+                                11.,
+                                REGULAR,
+                                if missing { p.page_warning } else { p.ink_3 },
+                            )
+                            .min_w(0.)
+                            .wrap_anywhere()
+                        }),
+                )
+                .children((missing && reason.is_none()).then(|| {
+                    text(rules::FIND_FOLDER)
+                        .font(FOLDER_NOTE)
+                        .color(p.ink_3)
                         .min_w(0.)
                         .wrap_anywhere()
                 })),
@@ -1034,23 +1154,121 @@ fn project_folder(
                 .child(icon(&icons::CHECK, 14., p.ok).a11y_hidden())
                 .child(line("Approved", 12., REGULAR, p.ink_3)),
         );
-    } else if folder.state() == Some(ApprovalState::Unapproved)
-        && !s.panes.projects.prompted_write_pending()
-    {
+    } else if let Some(replacement) = replacement.filter(|_| review.is_none()) {
         row = row.child(button(
             s,
             pane,
-            "Approve",
-            Action::Approve(path.into()),
-            Tone::Strong,
-            s.panes.projects.sending.is_none(),
+            super::rebind::USE_FOLDER,
+            Action::Rebind(replacement),
+            Tone::Plain,
+            s.panes.projects.sending.is_none() && !s.panes.projects.prompted_write_pending(),
         ));
+    } else if let Some((action, label, tone, enabled)) = folder_control(s, folder) {
+        row = row.child(button(s, pane, label, action, tone, enabled));
     }
     col()
         .w_full()
         .min_w(0.)
         .child(row)
-        .children(feedback(s, pane, &target))
+        .children(review.map(|number| rebind_question(s, pane, number)))
+        .children(feedback_with_retry(
+            s,
+            pane,
+            &Target::Rebind(path.into()),
+            false,
+        ))
+        // Keep the result of the press, but don't offer to repeat an
+        // approval once the folder can't be checked.
+        .children(feedback_with_retry(
+            s,
+            pane,
+            &target,
+            !missing && identity_notice.is_none(),
+        ))
+}
+
+fn rebind_question(s: &InWindow, pane: u64, number: u64) -> El {
+    let p = &s.palette;
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .px(S12)
+        .py(S8)
+        .radius(RADIUS_CARD)
+        .fill(p.ask_wash)
+        .border(1., p.ask_rule)
+        .border_layout()
+        .child(
+            text(super::rebind::QUESTION)
+                .font(TEXT)
+                .color(p.ink)
+                .min_w(0.)
+                .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .gap(S8)
+                .min_w(0.)
+                .flex_wrap()
+                .child(button(
+                    s,
+                    pane,
+                    "Cancel",
+                    Action::RebindCancel,
+                    Tone::Plain,
+                    true,
+                ))
+                .child(button(
+                    s,
+                    pane,
+                    super::rebind::USE_FOLDER,
+                    Action::RebindConfirm(number),
+                    Tone::Strong,
+                    s.panes.projects.sending.is_none(),
+                )),
+        )
+}
+
+fn folder_control(
+    s: &App,
+    folder: &rules::Folder<'_>,
+) -> Option<(Action, &'static str, Tone, bool)> {
+    if folder.missing() {
+        Some((
+            Action::CheckFolder(folder.path.into()),
+            "Check again",
+            Tone::Plain,
+            true,
+        ))
+    } else if folder.can_approve() && !s.panes.projects.prompted_write_pending() {
+        Some((
+            Action::Approve(folder.path.into()),
+            "Approve",
+            Tone::Strong,
+            s.panes.projects.sending.is_none(),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Whether `agent` reports to `head`. One that was hired under a head that has
+/// retired since doesn't report to the next one.
+fn reports_to(s: &App, agent: &FleetAgentIdentity, head: Option<&str>) -> bool {
+    let supervisor = s
+        .agent(&agent.agent_id)
+        .and_then(|agent| agent.supervisor());
+    head.is_some() && supervisor == head
+}
+
+/// The project's Fonsos in the order they are drawn and stepped through: its
+/// head, those that report to it, and the others.
+fn members<'a>(s: &'a App, project: &alfonso_core::wire::projects::Project) -> Option<Tree<'a>> {
+    let mut tree = rules::tree(&s.data.fleet, project)?;
+    let head = tree.head.map(|head| head.agent_id.as_str());
+    tree.hired.sort_by_key(|agent| !reports_to(s, agent, head));
+    Some(tree)
 }
 
 fn agents(
@@ -1062,6 +1280,7 @@ fn agents(
 ) -> El {
     let head = tree.head.is_some();
     let count = usize::from(head) + tree.hired.len();
+    let above = tree.head.map(|head| head.agent_id.clone());
     // The computer each one is on, as its own place names it.
     let on = |agent: &FleetAgentIdentity| known.head(s, &agent.agent_id).map(str::to_owned);
     let rows = if count > 12 {
@@ -1082,7 +1301,7 @@ fn agents(
                     s,
                     agent,
                     head && index == 0,
-                    head && index > 0,
+                    reports_to(s, agent, above.as_deref()),
                     pane,
                     computer.as_deref(),
                 )
@@ -1096,11 +1315,10 @@ fn agents(
                 tree.head
                     .map(|agent| agent_row(s, agent, true, false, pane, on(agent).as_deref())),
             )
-            .children(
-                tree.hired
-                    .into_iter()
-                    .map(|agent| agent_row(s, agent, false, head, pane, on(agent).as_deref())),
-            )
+            .children(tree.hired.into_iter().map(|agent| {
+                let under = reports_to(s, agent, above.as_deref());
+                agent_row(s, agent, false, under, pane, on(agent).as_deref())
+            }))
     };
     col()
         .key("projects-alfonsos")
@@ -1286,6 +1504,10 @@ pub(super) fn path_line(s: &App, path: &str) -> El {
 }
 
 pub(super) fn feedback(s: &InWindow, pane: u64, key: &Target) -> Option<El> {
+    feedback_with_retry(s, pane, key, true)
+}
+
+fn feedback_with_retry(s: &InWindow, pane: u64, key: &Target, can_retry: bool) -> Option<El> {
     let state = s.panes.projects.feedback.get(key)?;
     // A paired form's Try again counts only for the change it was drawn for.
     let retry = match key {
@@ -1305,6 +1527,8 @@ pub(super) fn feedback(s: &InWindow, pane: u64, key: &Target) -> Option<El> {
     );
     let id = match key {
         Target::Approval(path) => format!("approval-{path}"),
+        Target::Rebind(path) => format!("rebind-{path}"),
+        Target::Locate => "locate".into(),
         Target::Domain(id) => format!("domain-{id}"),
         Target::WorkspaceFolder(id) => format!("workspace-folder-{id}"),
         Target::Pack(id) => format!("pack-{id}"),
@@ -1339,7 +1563,7 @@ pub(super) fn feedback(s: &InWindow, pane: u64, key: &Target) -> Option<El> {
                 .grow(1.)
                 .shrink(),
             )
-            .children(state.retry.is_some().then(|| {
+            .children((can_retry && state.retry.is_some()).then(|| {
                 button(
                     s,
                     pane,
@@ -1361,6 +1585,9 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
         return forms::controls(s, form);
     }
     let mut keys = Vec::new();
+    let window = s.windows.id_of(which);
+    let entry = |action: Action| (action.id(), Some(action));
+    keys.extend(super::paired::made_action(s, window, pane).map(entry));
     let selected = selection(s, which);
     let on_detail = !narrow || (s.windows.get(which).panes.projects.opened && selected.is_some());
     if !narrow || !on_detail {
@@ -1375,8 +1602,10 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
     if !on_detail {
         return keys;
     }
-    let entry = |action: Action| (action.id(), Some(action));
-    let window = s.windows.id_of(which);
+    if let Some(review) = locate::view(s, window, pane) {
+        keys.extend(review.controls().into_iter().map(entry));
+        return keys;
+    }
     // A Bring files review in place of the page offers only its own
     // controls, in the order it draws them.
     if let Some(view) = bring::view(s, window, pane) {
@@ -1453,16 +1682,40 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
                 if has_retry(s, &target) {
                     keys.push(entry(Action::Retry(target)));
                 }
+                if let Some((_, action)) = super::changes::move_details(s, id) {
+                    keys.push(entry(action));
+                }
             }
             keys.extend(opening.into_iter().map(|(key, action)| (key, Some(action))));
             for folder in rules::folders(row.project) {
-                if folder.state() == Some(ApprovalState::Unapproved)
-                    && s.panes.projects.sending.is_none()
+                if folder.missing()
+                    && let Some(id) = row.project.id()
+                    && let Some(missing) = locate::entry(s, id, folder.path, None)
                 {
-                    keys.push(entry(Action::Approve(folder.path.into())));
+                    keys.extend(missing.actions().into_iter().map(entry));
+                    continue;
+                }
+                if let Some(replacement) = row
+                    .project
+                    .id()
+                    .and_then(|id| super::rebind::Folder::replaced(id, &folder))
+                {
+                    if let Some(number) = super::rebind::on_row(s, window, pane, &replacement) {
+                        keys.push(entry(Action::RebindCancel));
+                        if s.panes.projects.sending.is_none() {
+                            keys.push(entry(Action::RebindConfirm(number)));
+                        }
+                    } else if s.panes.projects.sending.is_none()
+                        && !s.panes.projects.prompted_write_pending()
+                    {
+                        keys.push(entry(Action::Rebind(replacement)));
+                    }
+                } else if let Some((action, _, _, true)) = folder_control(s, &folder) {
+                    keys.push(entry(action));
                 }
                 let target = Target::Approval(folder.path.into());
-                if has_retry(s, &target) {
+                if !folder.missing() && folder.identity_notice().is_none() && has_retry(s, &target)
+                {
                     keys.push(entry(Action::Retry(target)));
                 }
             }
@@ -1472,6 +1725,7 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
                         .into_iter()
                         .map(entry),
                 );
+                keys.extend(locate::peer_controls(s, id).into_iter().map(entry));
             }
             keys.extend(
                 under_folders
@@ -1479,10 +1733,14 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
                     .map(|(key, action)| (key, Some(action))),
             );
             if let Some(id) = row.project.id() {
-                if let Some(action) =
-                    github_connection(s, row.project).and_then(|offer| offer.button)
+                if let Some(action) = github_repository(s, row.project)
+                    .and_then(|(_, known)| github_connection(s, row.project, known))
+                    .and_then(|offer| offer.button)
                 {
                     keys.push(entry(Action::GithubConnection(action)));
+                }
+                if let Some(head) = watched_by(s, row.project) {
+                    keys.push(entry(Action::WatchInChat(head.into())));
                 }
                 if let Some(review) = super::kind::shown_in(s, window, pane, id) {
                     keys.extend(super::kind::controls(s, review).into_iter().map(entry));
@@ -1506,7 +1764,7 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
                     keys.push(entry(Action::Retry(target)));
                 }
             }
-            if let Some(tree) = rules::tree(&s.data.fleet, row.project) {
+            if let Some(tree) = members(s, row.project) {
                 for agent in tree.head.into_iter().chain(tree.hired) {
                     if let Some(action) = open_agent(s, agent) {
                         keys.push(entry(action));

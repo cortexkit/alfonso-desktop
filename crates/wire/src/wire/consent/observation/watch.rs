@@ -220,6 +220,12 @@ impl Approvals {
             let Some(card) = self.cards.get(id) else {
                 continue;
             };
+            // Settings also needs proof of which link supplied the card,
+            // but only a saved key needs the request to the Credential Vault.
+            if card.fleet.is_none() {
+                self.fleet_paired.remove(id);
+                continue;
+            }
             let held = self
                 .fleet_paired
                 .get(id)
@@ -323,7 +329,10 @@ impl Approvals {
         if let Some(generation) = generation {
             for id in served {
                 let fleet_here = self.held_on(&id, computer)
-                    && self.cards.get(&id).is_some_and(|card| card.fleet.is_some());
+                    && self
+                        .cards
+                        .get(&id)
+                        .is_some_and(|card| card.fleet.is_some() || card.plan.is_some());
                 if fleet_here && !self.fleet_served.contains_key(&id) {
                     self.fleet_observations += 1;
                     self.fleet_served.insert(
@@ -496,7 +505,8 @@ impl Fleet {
     }
 
     fn of(event: &WatchEvent) -> Self {
-        let waits = |card: &Card| card.state == "pending" && card.fleet.is_some();
+        let waits =
+            |card: &Card| card.state == "pending" && (card.fleet.is_some() || card.plan.is_some());
         match event {
             WatchEvent::Retire(None) | WatchEvent::Failed(_) => Self::Lost,
             WatchEvent::Retire(Some(id)) | WatchEvent::Removed(id) => Self::Ended(vec![id.clone()]),

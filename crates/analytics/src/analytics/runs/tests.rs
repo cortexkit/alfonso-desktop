@@ -109,6 +109,7 @@ fn usd_deduced(nanos: i64, pending_days: u64) -> Deduced {
 /// `cost`.
 fn figures(calls: u64, covered: u64, cost: Vec<Money>) -> Figures {
     Figures {
+        paid_extras: None,
         calls,
         tokens: no_tokens(),
         cost,
@@ -122,6 +123,7 @@ fn figures(calls: u64, covered: u64, cost: Vec<Money>) -> Figures {
 /// Totals with nothing in them; each case sets what it tests.
 fn totals() -> Totals {
     Totals {
+        paid_extras: None,
         executions: 0,
         running: 0,
         unknown: 0,

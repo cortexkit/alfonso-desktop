@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::forms::{self, Form, Position, Scalar};
 use super::rows::{choice_label, number_text, spoken_value};
 use super::*;
-use crate::wire::settings::{FieldKind, Level, decode_modules, decode_schema};
+use crate::wire::settings::{FieldKind, Level, WatchEvent, decode_modules, decode_schema};
 
 fn schema(id: &str, properties: Value) -> Schema {
     decode_schema(
@@ -135,6 +135,50 @@ fn listed_modules_follow_their_titles_and_leave_out_modules_without_settings() {
         .map(|page| page.label)
         .collect();
     assert_eq!(titles, ordered, "the same order as the list down the left");
+}
+
+#[test]
+fn settings_restart_keeps_entries_until_the_supervisor_no_longer_lists_them() {
+    let full = decode_modules(
+        br#"{"stamped": true, "modules": [
+        {"module_id": "third", "display_name": "Zulu", "status": "adopted", "gated": true},
+        {"module_id": "second", "display_name": "Old name", "status": "adopted", "gated": true},
+        {"module_id": "first", "display_name": "Alpha", "status": "adopted", "gated": true}
+    ]}"#,
+    )
+    .unwrap();
+    let mut missing = full.clone();
+    missing.modules.retain(|row| row.module_id != "second");
+    let known = |id: &str| ["first", "second", "third"].contains(&id);
+    let mut state = SettingsState::default();
+    let names = catalog(json!([
+        {"module_id": "second", "display_name": "Bravo", "roles": [], "control_ops": []}
+    ]));
+    let no_names = ModuleNames::default();
+    let titles = |state: &SettingsState, names: &ModuleNames| {
+        ordered_modules(state, names)
+            .into_iter()
+            .map(|entry| entry.title)
+            .collect::<Vec<_>>()
+    };
+
+    state::take_watch(&mut state, WatchEvent::Resync(full.clone()));
+    remember_modules(&mut state, &names, known);
+    assert_eq!(titles(&state, &names), ["Alpha", "Bravo", "Zulu"]);
+
+    state::take_watch(&mut state, WatchEvent::Resync(missing));
+    remember_modules(&mut state, &no_names, known);
+    assert_eq!(titles(&state, &no_names), ["Alpha", "Bravo", "Zulu"]);
+    assert!(module_row(&state, "second").is_none());
+
+    remember_modules(&mut state, &no_names, |id| id != "second");
+    assert_eq!(titles(&state, &no_names), ["Alpha", "Zulu"]);
+    assert!(displayed_module(&state, &no_names, "second").is_none());
+
+    state::take_watch(&mut state, WatchEvent::Resync(full));
+    remember_modules(&mut state, &names, known);
+    assert_eq!(titles(&state, &names), ["Alpha", "Bravo", "Zulu"]);
+    assert!(module_row(&state, "second").is_some());
 }
 
 /// Subconscious's shape for titled values on a string: every branch of a `oneOf` is
@@ -314,29 +358,26 @@ fn a_projects_waiting_settings_file_is_said_on_its_page_and_everywhere() {
         row("aft", "shop", "pending_proposal"),
     ]));
     let named = |project: &str| Some(format!("{project}-site"));
-    let note = |level: Level| project_note(&state, "prefrontal", &level, &named);
+    let note = |level: Level| project_note(&state, &[], "prefrontal", &level, &named);
+    let project = note(Level::Project("garden".into())).unwrap();
     assert_eq!(
-        note(Level::Project("garden".into())),
-        Some((PROJECT_TITLE.to_owned(), PROJECT_BODY))
+        (project.title.as_str(), project.body, project.review),
+        (PROJECT_TITLE, PROJECT_BODY, false)
     );
-    assert_eq!(note(Level::Project("shop".into())), None);
-    assert_eq!(note(Level::Workspace("garden".into())), None);
-    assert_eq!(
-        note(Level::User),
-        Some((
-            "The settings file for garden-site has a change that waits for approval".to_owned(),
-            OF_PROJECTS_BODY
-        ))
-    );
+    assert!(note(Level::Project("shop".into())).is_none());
+    assert!(note(Level::Workspace("garden".into())).is_none());
+    let user = note(Level::User).unwrap();
+    assert_eq!(user.title, "A change for garden-site waits for approval");
+    assert_eq!((user.body, user.review), (OF_PROJECTS_BODY, false));
     let both = refused(json!([
         row("prefrontal", "garden", "pending_proposal"),
         row("prefrontal", "shop", "pending_proposal"),
     ]));
     assert_eq!(
-        project_note(&both, "prefrontal", &Level::User, &named)
+        project_note(&both, &[], "prefrontal", &Level::User, &named)
             .unwrap()
-            .0,
-        "The settings files for garden-site, shop-site have changes that wait for approval"
+            .title,
+        "Changes for garden-site, shop-site wait for approval"
     );
 }
 

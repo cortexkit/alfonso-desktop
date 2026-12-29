@@ -23,6 +23,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("harness-move-pick-runner", pick_runner),
     ("harness-move-pick-paid", pick_paid),
     ("harness-move-pick-labelled", pick_labelled),
+    ("harness-move-keys-withheld", keys_withheld),
     ("harness-move-refused", refused),
     ("harness-move-turn", turn),
     ("harness-move-running", running),
@@ -418,6 +419,26 @@ fn pick_paid(s: &mut App) {
     // Fireworks' DeepSeek V3, second by provider and model, so the list
     // shows it under the heading without scrolling.
     chooser.pick_model(1);
+}
+
+/// Choosing Model Runner, whose list is empty because routing may not see the
+/// company gateway's keys.
+fn keys_withheld(s: &mut App) {
+    crate::source::vault_access::sample(&mut s.data);
+    choosing(s, false, true);
+    let opened = super::super::opened_mut(s, crate::state::SCENE).unwrap();
+    let Page::Harness(chooser) = &mut opened.page else {
+        return;
+    };
+    let body = json!({"result": {"catalog_version": "41", "runner_module": "thalamus-harness",
+        "models": [], "empty": {"reason": "keys_withheld", "categories": ["llm-gateway"]}}});
+    let list = head_model::choices(body.to_string().as_bytes()).unwrap();
+    opened.destinations.finish_read(MODEL_RUNNER, Ok(list));
+    let mut tiles = chooser.tiles().iter();
+    if let Some(at) = tiles.position(|tile| tile.harness == MODEL_RUNNER) {
+        chooser.pick_tile(at, &mut opened.destinations);
+    }
+    chooser.list_changed(MODEL_RUNNER, &opened.destinations);
 }
 
 /// Choosing Model Runner where two providers offer GPT-6 Luna and two offer

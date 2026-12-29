@@ -3,7 +3,7 @@
 //! going back, and the one press on Hire that makes the workspace or the
 //! project first and then hires, in that order, and nothing more.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use alfonso_core::gate::Gate;
 use alfonso_core::panes::new_alfonso::{self as rules, KIND, Space, Spot, Step};
@@ -15,7 +15,7 @@ use subc_client_rs::CallError;
 use super::scenes::{identities, registry};
 use crate::dialog::Dialog;
 use crate::dialog::hire::{self, scenes::sample};
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{click, is_new_id, rect_of, settle, window_of};
 use crate::state::{App, FIRST};
 
 mod unplaced;
@@ -64,6 +64,7 @@ pub(crate) fn reply(
     let count = seen.iter().filter(|(sent, _)| *sent == op).count();
     seen.push((op, params.clone()));
     let nth = |cases: &[&str]| cases[count.min(cases.len() - 1)].to_owned();
+    let mut new_ids = crate::screen_tests::new_ids::NewIds::default();
     let reply = match op {
         Op::CoreAgentPersonaChoices => sample("persona-choices-before-hire")["reply"].clone(),
         Op::RoutingHeadChoices => json!({"result": {
@@ -76,8 +77,14 @@ pub(crate) fn reply(
             let samples: Value = serde_json::from_str(CONFIGURATION).unwrap();
             samples["persona_defaults"]["reply"].clone()
         }
-        Op::ProjectRegister => return entorhinal(&nth(answers.registers)),
-        Op::ProjectAssignWorkspace => return entorhinal(&nth(answers.assigns)),
+        Op::ProjectRegister => {
+            let reply = entorhinal(&nth(answers.registers));
+            return reply.map(|reply| new_ids.answer(&params, &reply));
+        }
+        Op::ProjectAssignWorkspace => {
+            let reply = entorhinal(&nth(answers.assigns));
+            return reply.map(|reply| new_ids.answer(&params, &reply));
+        }
         Op::CoreAgentHire => sample(answers.hired)["reply"].clone(),
         other => panic!("unexpected call: {}", other.name()),
     };
@@ -303,13 +310,13 @@ fn a_new_workspace_and_its_first_project_are_made_then_the_hire_under_one_press(
         "the project, then the workspace made with it, then the hire"
     );
     let register = &sent(&calls, Op::ProjectRegister)[0];
-    assert_eq!(register["projectId"], "pj-planting");
+    assert!(is_new_id(&register["projectId"], "pj-planting"));
     assert_eq!(register["roots"], json!(["/fixture/planting"]));
     let assign = &sent(&calls, Op::ProjectAssignWorkspace)[0];
-    assert_eq!(assign["workspaceId"], "wk-garden");
+    assert!(is_new_id(&assign["workspaceId"], "wk-garden"));
     assert_eq!(assign["workspaceName"], "Garden");
     let hired = &sent(&calls, Op::CoreAgentHire)[0];
-    assert_eq!(hired["placement"]["project_id"], "pj-planting");
+    assert_eq!(hired["placement"]["project_id"], register["projectId"]);
     // The new project's folder, as the same press registers it.
     assert_eq!(hired["start_folder"], register["roots"][0]);
     // One press, one operation, naming every write in its order.
@@ -358,13 +365,75 @@ fn a_project_from_a_folder_in_a_listed_workspace_is_made_then_the_hire() {
     press_hire(&mut rt);
     assert_eq!(writes(&calls), [Op::ProjectRegister, Op::CoreAgentHire]);
     let register = &sent(&calls, Op::ProjectRegister)[0];
-    assert_eq!(register["projectId"], "pj-atlas");
+    assert!(is_new_id(&register["projectId"], "pj-atlas"));
     assert_eq!(register["workspaceId"], "beehives");
     let hired = &sent(&calls, Op::CoreAgentHire)[0];
     assert_eq!(hired["start_folder"], "/fixture/atlas");
     until(&mut rt, "the new Fonso's page", |s| {
         s.windows.first().dialog.is_none() && *s.windows.first().focus == "agent_00000002"
     });
+}
+
+/// Prefrontal may not know a project yet that the same press made. The hire
+/// goes again under a key of its own each time, five times at most, and what is
+/// said in the end is about the last of them.
+#[test]
+fn a_hire_into_a_new_project_waits_until_prefrontal_knows_it() {
+    for refusals in [2, 9] {
+        let answers = || Answers {
+            registers: &["register-in-workspace"],
+            assigns: &[],
+            hired: "hire-project-head",
+        };
+        let (mut rt, calls) = window(answers());
+        let seen = calls.clone();
+        rt.update(move |s, _| {
+            let mut left = refusals;
+            s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                let answer = reply(&seen, &answers(), op, params);
+                if op != Op::CoreAgentHire || left == 0 {
+                    return answer;
+                }
+                left -= 1;
+                let refused = json!({"result": {"state": "refused", "code": "folder_missing"}});
+                Ok(refused.to_string().into_bytes())
+            }));
+        });
+        start(&mut rt);
+        type_text(&mut rt, "Beehives");
+        key(&mut rt, Key::Enter);
+        type_text(&mut rt, "folder");
+        key(&mut rt, Key::Enter);
+        pick_folder(&mut rt, "/fixture/atlas");
+        type_text(&mut rt, "Keeps the maps.");
+        press_hire(&mut rt);
+        let mut hires = sent(&calls, Op::CoreAgentHire);
+        assert_eq!(hires.len(), 5.min(refusals + 1));
+        let keys: HashSet<String> = hires
+            .iter_mut()
+            .map(|hire| hire["request_key"].take().as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(keys.len(), hires.len(), "each has a key of its own");
+        assert!(
+            hires.iter().all(|hire| *hire == hires[0]),
+            "and nothing else"
+        );
+        assert_eq!(sent(&calls, Op::ProjectRegister).len(), 1);
+        assert_eq!(crate::gate::take_authorized().len(), 1);
+        if refusals == 2 {
+            until(&mut rt, "the new Fonso's page", |s| {
+                s.windows.first().dialog.is_none() && *s.windows.first().focus == "agent_00000002"
+            });
+            continue;
+        }
+        until(&mut rt, "the form back with why", |s| {
+            form(s).is_some_and(|form| form.on_form() && form.refused().is_some())
+        });
+        // The next press only hires, since the project is there.
+        press_hire(&mut rt);
+        assert_eq!(sent(&calls, Op::ProjectRegister).len(), 1);
+        assert_eq!(sent(&calls, Op::CoreAgentHire).len(), 6);
+    }
 }
 
 /// A listed project with a head hires one more under it, starting in the
@@ -476,11 +545,11 @@ fn a_project_with_no_folder_is_made_then_the_hire() {
     press_hire(&mut rt);
     assert_eq!(writes(&calls), [Op::ProjectRegister, Op::CoreAgentHire]);
     let register = &sent(&calls, Op::ProjectRegister)[0];
-    assert_eq!(register["projectId"], "pj-hiring-plan");
+    assert!(is_new_id(&register["projectId"], "pj-hiring-plan"));
     assert_eq!(register["roots"], json!([]));
     assert_eq!(register["workspaceId"], "beehives");
     let hired = &sent(&calls, Op::CoreAgentHire)[0];
-    assert_eq!(hired["placement"]["project_id"], "pj-hiring-plan");
+    assert_eq!(hired["placement"]["project_id"], register["projectId"]);
     assert_eq!(hired.get("start_folder"), None, "no folder to start in");
     let passed = crate::gate::take_authorized();
     assert_eq!(passed.len(), 1, "{passed:?}");
@@ -518,6 +587,80 @@ fn a_refused_project_with_no_folder_hires_nobody_and_says_why() {
         )
     );
     assert_eq!(writes(&calls), [Op::ProjectRegister]);
+}
+
+#[test]
+fn new_fonso_setup_offer_keeps_the_purpose_and_does_not_hire_again() {
+    use crate::dialog::setup::operator_prompt_scenes::{
+        complete_on_open, service_ready, service_setup_required,
+    };
+
+    for reason in ["setup_required", "timeout"] {
+        let (mut rt, calls) = window(made_and_hired());
+        let log = calls.clone();
+        rt.update(move |s, _| {
+            service_setup_required(s);
+            let mut answer = s.data.agent_dialogs.calls.take().unwrap();
+            s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                if op != Op::CoreAgentHire {
+                    return answer(op, params);
+                }
+                log.borrow_mut().push((op, params));
+                Err(CallError::Module(
+                    serde_json::from_value(json!({
+                        "code": "operator_presence_unavailable", "message": "could not confirm",
+                        "detail": {"reason": reason}
+                    }))
+                    .unwrap(),
+                ))
+            }));
+        });
+        start(&mut rt);
+        type_text(&mut rt, "Beehives");
+        key(&mut rt, Key::Enter);
+        type_text(&mut rt, "web");
+        key(&mut rt, Key::Enter);
+        until(&mut rt, "the hire form", |s| {
+            form(s).is_some_and(|form| form.ready())
+        });
+        type_text(&mut rt, "Keeps the site up.");
+        press_hire(&mut rt);
+        until(&mut rt, "the refused hire", |s| {
+            form(s).and_then(|form| form.refused()).is_some()
+        });
+        let button = "hire-setup-operator-prompt";
+        assert_eq!(writes(&calls), [Op::CoreAgentHire]);
+        if reason == "timeout" {
+            assert!(rect_of(&rt, button).is_none());
+            continue;
+        }
+        rt.update(|s, _| complete_on_open(s));
+        let rect = rect_of(&rt, button).expect("the shared Set up button");
+        click(&mut rt, rect);
+        until(&mut rt, "setup over the hire", |s| {
+            matches!(&*s.windows.first().dialog, Some(Dialog::Setup(_)))
+        });
+        for _ in 0..60 {
+            if rect_of(&rt, "setup-close").is_some() {
+                break;
+            }
+            rt.frame(1. / 60.);
+        }
+        let close = rect_of(&rt, "setup-close").expect("setup can close");
+        click(&mut rt, close);
+        until(&mut rt, "back at the hire", |s| form(s).is_some());
+        assert_eq!(
+            form(&rt.state).unwrap().purpose_text(),
+            "Keeps the site up."
+        );
+        assert!(rect_of(&rt, button).is_some());
+        rt.update(|s, _| service_ready(s));
+        until(&mut rt, "the refusal cleared", |s| {
+            form(s).is_some_and(|form| form.refused().is_none())
+        });
+        assert!(rect_of(&rt, button).is_none());
+        assert_eq!(writes(&calls), [Op::CoreAgentHire]);
+    }
 }
 
 #[test]
@@ -630,6 +773,8 @@ fn esc_in_the_form_goes_back_to_the_projects_and_keeps_what_was_typed() {
     assert_eq!(step(&rt.state), Some(Step::Workspace));
     key(&mut rt, Key::Escape);
     key(&mut rt, Key::Backspace);
+    // The form with its purpose is still kept, and goes with the steps.
+    crate::dialog::discard::let_go(&mut rt);
     assert!(list(&rt.state).is_some_and(|list| list.flow.is_none()));
     assert_eq!(typed(&rt.state).as_deref(), Some("New Fonso"));
     // At the command list Esc empties the search, then closes.
@@ -637,6 +782,39 @@ fn esc_in_the_form_goes_back_to_the_projects_and_keeps_what_was_typed() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.windows.first().dialog.is_none());
     assert!(writes(&calls).is_empty(), "going back makes nothing");
+}
+
+/// Whoever picked the wrong project goes back with Esc and picks another one:
+/// what they typed goes along, also twice, and the name each form came up with
+/// by itself doesn't.
+#[test]
+fn typed_words_go_along_to_the_form_of_another_project() {
+    let (mut rt, _) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    let pick = |rt: &mut Runtime<App>, spot: usize| {
+        for _ in 0..spot {
+            key(rt, Key::Down);
+        }
+        key(rt, Key::Enter);
+        until(rt, "a form", |s| form(s).is_some_and(|form| form.ready()));
+        step(&rt.state).unwrap()
+    };
+    let first = pick(&mut rt, 0);
+    type_text(&mut rt, "Keeps the site up.");
+    key(&mut rt, Key::Escape);
+    let second = pick(&mut rt, 1);
+    assert_ne!(first, second, "another project");
+    let words = |rt: &Runtime<App>| form(&rt.state).unwrap().purpose_text().to_owned();
+    assert_eq!(words(&rt), "Keeps the site up.");
+    assert!(
+        form(&rt.state).unwrap().holds_changes(),
+        "leaving still asks"
+    );
+    key(&mut rt, Key::Escape);
+    pick(&mut rt, 0);
+    assert_eq!(words(&rt), "Keeps the site up.");
 }
 
 #[test]
@@ -678,7 +856,7 @@ fn empty_model_lists_in_new_fonso_refresh_and_open_the_right_pages() {
         key(&mut rt, Key::Enter);
         let expected = match reason {
             "list_pending" => "Its models show in a few minutes.",
-            "no_login_fits" => "Add one, or sign in again.",
+            "no_login_fits" => "No sign-in or key here works with",
             _ => "Your model settings leave no model for",
         };
         for _ in 0..120 {
@@ -726,7 +904,9 @@ fn empty_model_lists_in_new_fonso_refresh_and_open_the_right_pages() {
             assert!(form(&rt.state).is_none());
             rt.update(|s, tx| super::begin(s, "", tx));
         } else {
-            assert!(rect_of(&rt, "hire-empty-models-open").is_none());
+            // The program may be waiting for a sign-in, so the way there
+            // stands beside "still starting", too.
+            assert!(rect_of(&rt, "hire-empty-models-open").is_some());
             rt.frame(9.);
             assert_eq!(sent(&calls, Op::RoutingHeadChoices).len(), 1);
             rt.frame(1.1);

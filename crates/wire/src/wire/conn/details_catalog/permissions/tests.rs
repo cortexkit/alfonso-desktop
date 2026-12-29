@@ -220,6 +220,34 @@ async fn paired_permission_catalog_never_grants_generic_dispatch() {
 }
 
 #[tokio::test]
+async fn dismiss_needs_its_own_offer_and_names_the_notice_not_the_backup() {
+    let binding = binding();
+    let [list, revoke] = exact_offers();
+    let seen = Seen.catalog();
+    let notice = permissions::Restored {
+        to_ms: 10,
+        noticed_at_ms: 20,
+    };
+    let cancel = CancelWrite::default();
+    let view = View::new([list, seen]);
+    let catalog = view.observed(&binding);
+    let route = catalog.paired_permissions(&binding, CANDIDATE).unwrap();
+    assert!(route.check_revoke().is_err());
+    route.dismiss(notice, &cancel).await.unwrap();
+    assert_eq!(
+        view.take_sent(),
+        [Sent {
+            op: seen,
+            body: json!({"method":"permissions.went_back_seen", "params":{"noticed_at_ms":20}}),
+            required: vec![list, seen],
+        }]
+    );
+    *view.offered.lock().unwrap() = [list, revoke].into_iter().collect();
+    unsent(route.dismiss(notice, &cancel).await.unwrap_err());
+    assert!(view.take_sent().is_empty());
+}
+
+#[tokio::test]
 async fn paired_permission_dispatch_uses_fixed_methods_and_typed_payloads_once() {
     let [list, revoke] = exact_offers();
     let view = View::new(exact_offers());
@@ -241,12 +269,12 @@ async fn paired_permission_dispatch_uses_fixed_methods_and_typed_payloads_once()
         [
             sent(
                 list,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}}),
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}}),
                 &[]
             ),
             sent(
                 list,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"], "since_version":"v"}}),
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"], "since_version":"v"}}),
                 &[]
             ),
             sent(

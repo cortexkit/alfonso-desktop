@@ -4,21 +4,24 @@
 //! The projects come from the file every download carries
 //! ([`rules::FILE`]). The first poll that finds a window showing the page
 //! reads it on a thread of its own, once, and the app keeps what came of it
-//! until it closes. A development build has no such file, so there the page
-//! says it couldn't load the licenses.
+//! until it closes. A local build without the file uses the same error
+//! message as a download whose license file can't be read.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use alfonso_core::panes::settings::about::SitePage;
 use alfonso_core::panes::settings::licenses::{self as rules, Licenses, Project, address_words};
 use alfonso_core::panes::settings::navigation::Anchor;
 use alfonso_core::panes::settings::{Page, step_row};
 use rune::{Cursor, El, GrowthSpec, Key, Tx, col, row};
 
 use super::toolbar::styled;
-use super::{Edge, fields, frame, frame_with_divider, go, pages, pick_key, scroll, views};
+use super::{
+    Edge, about_page, fields, frame, frame_with_divider, go, pages, pick_key, scroll, views,
+};
 use crate::shown::Shown;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
@@ -77,6 +80,16 @@ fn held(s: &App) -> Option<&Rc<Licenses>> {
     match &s.panes.settings.licenses.reading {
         Reading::Read(licenses) => Some(licenses),
         _ => None,
+    }
+}
+
+/// For a page restored from a window record: None while the licenses file
+/// is still being read, else whether it holds `name` at `version`.
+pub(super) fn saved_project(s: &App, name: &str, version: &str) -> Option<bool> {
+    match &Shown::peek(&s.panes.settings).licenses.reading {
+        Reading::Unread | Reading::Waiting(_) => None,
+        Reading::Read(licenses) => Some(licenses.position(name, version).is_some()),
+        Reading::Failed => Some(false),
     }
 }
 
@@ -151,7 +164,7 @@ fn without(s: &InWindow) -> El {
         .children(failed.then(|| plain_line(s, rules::FAILED)))
 }
 
-fn plain_line(s: &InWindow, words: &str) -> El {
+pub(super) fn plain_line(s: &InWindow, words: &str) -> El {
     styled(words, TEXT, s.palette.ink_3)
         .min_w(0.)
         .wrap_anywhere()
@@ -159,12 +172,17 @@ fn plain_line(s: &InWindow, words: &str) -> El {
 
 /// The list: a row for each project, built only near sight.
 pub(super) fn page(s: &InWindow, pane: u64) -> El {
+    let offset = link_count();
+    about_page::page(s, pane, projects(s, pane, offset))
+}
+
+fn projects(s: &InWindow, pane: u64, offset: usize) -> El {
     let Some(licenses) = held(s).cloned() else {
         return without(s);
     };
     let window = s.id();
     let count = licenses.projects().len();
-    let list = col()
+    col()
         .key(pages::list_key(pane, "licenses"))
         .w_full()
         .min_w(0.)
@@ -172,25 +190,19 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .virtual_rows(
             count,
             ROW_PITCH,
-            move |_: &App, i| pick_key(pane, i).into(),
+            move |_: &App, i| pick_key(pane, offset + i).into(),
             move |s, i| {
                 #[cfg(test)]
                 crate::screen_tests::kept_rows::List::Settings.built();
                 frame(
-                    project_row(s, window, pane, &licenses.projects()[i], i),
+                    project_row(s, window, pane, &licenses.projects()[i], offset + i),
                     Edge::at(i, count),
                     &s.palette,
                 )
             },
         )
         // The projects are read once and never change.
-        .virtual_rows_version("licenses");
-    col()
-        .w_full()
-        .min_w(0.)
-        .gap(S16)
-        .child(plain_line(s, rules::ABOUT))
-        .child(list)
+        .virtual_rows_version(if offset == 0 { "licenses" } else { "about" })
 }
 
 /// One project: its name over its version and license, and the chevron of
@@ -226,13 +238,21 @@ fn project_row(s: &App, window: WindowId, pane: u64, project: &Project, at: usiz
                 .child(styled(detail, TEXT, p.ink_3).min_w(0.).wrap_anywhere()),
         )
         .child(icon(&crate::icons::CHEVRON_RIGHT, 15., p.ink_4).a11y_hidden())
-        .on_press(move |s: &mut App, tx: &mut Tx| open(s, pane, at, tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| activate(s, pane, at, tx))
         .focus_selected(picked)
 }
 
-/// Where the row a window holds as `anchor` stands in the list.
+fn link_count() -> usize {
+    SitePage::ALL.len()
+}
+
+/// Where the row a window holds as `anchor` stands on the page.
 pub(super) fn position(s: &App, anchor: &Anchor) -> Option<usize> {
-    held(s)?.anchored(anchor)
+    let links = link_count();
+    SitePage::ALL[..links]
+        .iter()
+        .position(|page| page.anchor() == *anchor)
+        .or_else(|| held(s)?.anchored(anchor).map(|at| links + at))
 }
 
 /// The row of the project whose own page `page` is.
@@ -245,10 +265,16 @@ pub(super) fn anchor(s: &App, page: &Page) -> Option<Anchor> {
     Some(licenses.projects()[at].anchor())
 }
 
-/// Picks the `at`th project and brings its row into sight. Moving the pick
+/// Picks a link or project and brings its row into sight. Moving the pick
 /// is no step in the window's history.
 fn pick(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
-    let Some(anchor) = held(s).and_then(|held| Some(held.projects().get(at)?.anchor())) else {
+    let links = link_count();
+    let anchor = if at < links {
+        Some(SitePage::ALL[at].anchor())
+    } else {
+        held(s).and_then(|held| Some(held.projects().get(at - links)?.anchor()))
+    };
+    let Some(anchor) = anchor else {
         return;
     };
     let own = super::views_mut(s, tx.window_key());
@@ -257,10 +283,16 @@ fn pick(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
     tx.scroll_into_view_in(scroll(pane, "page"), pick_key(pane, at));
 }
 
-/// Opens the `at`th project's page. Its row is picked first, so Back finds
-/// the window at it.
-fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
-    let Some(page) = held(s).and_then(|held| Some(held.projects().get(at)?.page())) else {
+/// Opens a link or a project's page. A project is picked first so Back
+/// finds the window at its row.
+pub(super) fn activate(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
+    let links = link_count();
+    if at < links {
+        pick(s, pane, at, tx);
+        about_page::open(s, SitePage::ALL[at], tx);
+        return;
+    }
+    let Some(page) = held(s).and_then(|held| Some(held.projects().get(at - links)?.page())) else {
         return;
     };
     pick(s, pane, at, tx);
@@ -278,13 +310,13 @@ pub(super) fn key(s: &mut App, pane: u64, key: &Key, tx: &mut Tx) -> bool {
         .anchor
         .as_ref()
         .and_then(|anchor| position(s, anchor));
-    let count = held(s).map_or(0, |held| held.projects().len());
+    let count = link_count() + held(s).map_or(0, |held| held.projects().len());
     let step = match key {
         Key::Enter => {
             if let Some(at) = picked
                 && !tx.key_repeat()
             {
-                open(s, pane, at, tx);
+                activate(s, pane, at, tx);
             }
             return picked.is_some();
         }

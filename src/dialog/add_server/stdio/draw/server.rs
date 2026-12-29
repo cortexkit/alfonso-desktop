@@ -98,7 +98,8 @@ fn picking(s: &InWindow, server: &Server) -> Frame {
             .chain(IN_ORDER)
             .find(|access| sides.offered().available(*access))
             .map_or(keys::CANCEL.to_owned(), keys::sandbox);
-        body = choosing(s, body, sandbox, sides.offered(), &server.typed)
+        let (offered, container) = (sides.offered(), sides.container());
+        body = choosing(s, body, sandbox, offered, container, &server.typed)
             .key("add-server-installed-sandbox")
             .on_mount(move |_: &mut App, tx: &mut Tx| {
                 crate::ui::focus_when_shown(tx, first.clone());
@@ -144,6 +145,8 @@ fn reviewing(s: &InWindow, opened: &Opened, server: &Server, review: &Review) ->
     let approval = server::approval(s);
     let computer = crate::panes::catalog::approval_computer_name(s);
     let proposed = review.proposed();
+    let container = review.container();
+    let called = choices::title_for(proposed, container);
     let browser =
         choices::browser_note(proposed).filter(|_| sides.offered().why_not(proposed).is_none());
     let body = body()
@@ -159,18 +162,24 @@ fn reviewing(s: &InWindow, opened: &Opened, server: &Server, review: &Review) ->
             s,
             words::CURRENT,
             true,
-            choices::title(review.current()),
+            choices::title_for(review.current(), container),
         ))
         .child(labelled(
             s,
             words::PROPOSED,
-            strong(s, choices::title(proposed))
+            strong(s, called)
                 .key("add-server-proposed")
-                .label(format!("{}: {}", words::PROPOSED, choices::title(proposed)))
+                .label(format!("{}: {called}", words::PROPOSED))
                 .grow(1.)
                 .shrink(),
         ))
-        .children(facts(s, Some(proposed), review.folders(), sides.offered()))
+        .children(facts(
+            s,
+            Some(proposed),
+            review.folders(),
+            sides.offered(),
+            container,
+        ))
         .children(browser.map(|words| note(s, words).key("add-server-no-browser")))
         .child(rule(s))
         .child(

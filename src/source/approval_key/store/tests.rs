@@ -203,3 +203,56 @@ fn the_check_of_several_records_counts_computers_whose_names_leave_no_room() {
          Keep these permissions? (32 permissions)"
     );
 }
+
+/// Several shared settings of one press take one check, and each comes back
+/// signed by itself. Windows Hello asks for each; a no to any of them leaves
+/// none signed.
+#[test]
+fn shared_settings_take_one_check_or_one_each_where_the_system_asks_each_time() {
+    use alfonso_core::vault_card_approval::SignError;
+    use alfonso_core::wire::setting_status::Signer as _;
+    let texts: [&[u8]; 3] = [b"one", b"two", b"three"];
+    for (form, guard, asks, no_at) in [
+        (KeyForm::P256, GuardKind::PasswordOnly, 1, None),
+        (KeyForm::P256, GuardKind::WindowsHello, 3, None),
+        (KeyForm::P256, GuardKind::WindowsHello, 2, Some(1)),
+    ] {
+        let memory = keys::memory::MemoryStore::default();
+        let made = memory.open(form, guard).make_approval_if_absent(&slot());
+        let key = made.unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let store = Store {
+            check_in_memory: Some(Arc::new(move |_| {
+                let at = count.fetch_add(1, Ordering::SeqCst);
+                if no_at == Some(at) {
+                    CheckOutcome::CancelledOrDeclined
+                } else {
+                    CheckOutcome::Approved
+                }
+            })),
+            ..Store::default()
+        };
+        let opener = Opener::Memory(memory, form, guard);
+        let signer = Signer::new(store, opener, System::Windows, None, shared_action(), None);
+        let inputs = || texts.iter().map(|text| SigningInput::new(text)).collect();
+        let signer = signer.unwrap();
+        assert!(matches!(
+            signer.sign_each(inputs(), &|| false),
+            Err(SignError::Cancelled)
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody waits for it");
+        let signed = signer.sign_each(inputs(), &|| true);
+        assert_eq!(asked.load(Ordering::SeqCst), asks, "{guard:?}");
+        match no_at {
+            Some(_) => assert!(matches!(signed, Err(SignError::Cancelled))),
+            None => {
+                let signed = signed.ok().unwrap();
+                assert_eq!(signed.len(), texts.len());
+                for (text, signature) in texts.iter().zip(&signed) {
+                    assert!(key.public().verify(text, signature));
+                }
+            }
+        }
+    }
+}

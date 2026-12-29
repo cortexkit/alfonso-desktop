@@ -264,7 +264,7 @@ pub(crate) fn switch_identity_key(toggle: &Toggle) -> String {
 }
 
 /// The words of the link to the Flows place.
-pub(crate) const OPEN_IN_FLOWS: &str = "Open in Flows";
+pub(crate) const OPEN_IN_FLOWS: &str = "Open in Automations";
 /// Why the link takes no press while the page holds something unsaved:
 /// leaving would drop it.
 pub(crate) const SAVE_FIRST: &str = "Save or cancel your changes first.";
@@ -760,14 +760,14 @@ fn own_flows<'a>(s: &'a App, agent: &str) -> Result<Option<OwnFlows<'a>>, ()> {
         }));
     }
     let scope = Some(agent.to_owned());
-    if !matches!(s.data.flow_homes(s.sample(), &scope), Homes::There(_)) {
+    if !matches!(s.data.flow_homes(&scope), Homes::There(_)) {
         return Err(());
     }
     let clock = NameClock {
         now: s.fleet_model().now,
         zone: s.zone(),
     };
-    let sources = s.data.flow_sources(s.sample(), &scope, None).list;
+    let sources = s.data.flow_sources(&scope, None).list;
     Ok(sources.into_iter().next().map(|source| OwnFlows {
         held: source.held,
         computer: source.computer,
@@ -775,8 +775,27 @@ fn own_flows<'a>(s: &'a App, agent: &str) -> Result<Option<OwnFlows<'a>>, ()> {
     }))
 }
 
+pub(in crate::dialog) fn retiring(s: &App, agent: &str) -> Option<copies::RetirementFlows> {
+    if !matches!(
+        s.data.shown_source(agent),
+        alfonso_core::panes::details_dialog::shown_source::ShownSource::Local
+    ) {
+        return None;
+    }
+    let own = own_flows(s, agent).ok()??;
+    let config = s
+        .data
+        .configurations
+        .of(agent)
+        .and_then(|held| held.read.as_ref());
+    copies::retirement_flows(own.held, agent, config, s.fleet_model().now)
+}
+
 /// The templates that name `agent`'s flows, of the computer it lives on.
-fn templates<'a>(s: &'a App, agent: Option<&str>) -> &'a [alfonso_core::wire::flows::Template] {
+pub(super) fn templates<'a>(
+    s: &'a App,
+    agent: Option<&str>,
+) -> &'a [alfonso_core::wire::flows::Template] {
     let own = agent.and_then(|agent| own_flows(s, agent).ok().flatten());
     match &own.map_or(&*s.data.flows, |own| own.held).templates {
         Some(Ok(templates)) => templates.as_slice(),
@@ -1220,7 +1239,7 @@ fn available(
             Group::OnDemand,
             ON_DEMAND,
             &available.on_demand,
-            Some(flow_groups::reusable(name)),
+            Some(flow_groups::on_demand(name)),
         ),
         (Group::Other, OTHER_RUNS, &available.other, None),
     ] {
@@ -1636,5 +1655,5 @@ pub(crate) fn listed(s: &App, opened: &Opened) -> Listed {
     }
 }
 
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }

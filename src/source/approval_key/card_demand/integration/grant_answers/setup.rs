@@ -14,7 +14,7 @@ use crate::source::approval_key::grant::{Setup, setup::StatusNote};
 
 mod ownership;
 
-fn off() -> Vec<u8> {
+pub(super) fn off() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "state": "none",
         "computer": "01".repeat(32),

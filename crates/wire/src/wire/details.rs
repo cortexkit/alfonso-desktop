@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -51,6 +51,9 @@ pub struct Details {
     pub runner_harness: Option<String>,
     /// Older Prefrontal releases and delegated workers don't report a persona.
     pub persona: Option<Persona>,
+    /// What was chosen but has not taken effect. The same package can be
+    /// waiting for another version. Earlier replies do not distinguish it.
+    pub persona_pending: Option<Persona>,
     /// Where Prefrontal's next page of older work starts, from the reply's
     /// `workCursor`; none when no older work is left.
     pub more: Option<String>,
@@ -107,16 +110,20 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
             None
         })
     });
-    let persona = reply
-        .get("persona")
-        .filter(|row| !row.is_null())
-        .and_then(|row| match serde_json::from_value(row.clone()) {
-            Ok(persona) => Some(persona),
-            Err(error) => {
-                unreadable.push(format!("persona: {error}"));
-                None
-            }
-        });
+    let mut read_persona = |field: &str| {
+        reply
+            .get(field)
+            .filter(|row| !row.is_null())
+            .and_then(|row| match serde_json::from_value(row.clone()) {
+                Ok(persona) => Some(persona),
+                Err(error) => {
+                    unreadable.push(format!("{field}: {error}"));
+                    None
+                }
+            })
+    };
+    let persona = read_persona("persona");
+    let persona_pending = read_persona("persona_pending");
     let mut work = Vec::new();
     // Prefrontal's work page holds the newest rows, finished or not, so a
     // burst of short finished work can push older work that still runs off it.
@@ -206,6 +213,7 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
                 .get("pendingPlanChangesSince")
                 .and_then(Value::as_i64),
             persona,
+            persona_pending,
             runner_harness: reply
                 .get("runnerHarness")
                 .and_then(Value::as_str)
@@ -258,12 +266,19 @@ fn closed_ask(row: &Value) -> Result<ClosedAsk, String> {
         outcome,
         answer: text("answer"),
         closed_at,
+        revision: row
+            .get("revision")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0),
+        reopenable: row.get("reopenable").and_then(Value::as_bool),
+        reopen_blocked: text("reopen_blocked"),
     })
 }
 
 /// One work entry. The running list identifies live work; run evidence can
 /// distinguish a waiting worker from one with a model run in flight.
 pub fn work_row(row: &Value, running: bool) -> Result<Work, String> {
+    use crate::work_phase::Phase;
     let text = |key: &str| row.get(key).and_then(Value::as_str);
     let id = text("id").ok_or("a work row without an id")?;
     let field = |key: &str| text(key).ok_or_else(|| format!("work {id} has no {key}"));
@@ -283,7 +298,15 @@ pub fn work_row(row: &Value, running: bool) -> Result<Work, String> {
         kind: kind_word(kind).to_string(),
         title: field("title")?.to_string(),
         state: if running {
-            "running".to_string()
+            // Some running rows have no status or say "dispatch", the campaign stage.
+            // A recognized lifecycle state is more specific than the list it arrived in.
+            text("status")
+                .filter(|status| {
+                    let phase = Phase::of(status);
+                    phase.over() || phase.session_open() || phase == Phase::Waiting
+                })
+                .unwrap_or("running")
+                .to_owned()
         } else {
             field("status")?.to_string()
         },
@@ -294,6 +317,9 @@ pub fn work_row(row: &Value, running: bool) -> Result<Work, String> {
             .or_else(|| row.get("startedAtMs"))
             .and_then(Value::as_i64),
         model: text("model").map(str::to_string),
+        failure: text("failure")
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned),
         note: row
             .get("score")
             .and_then(Value::as_f64)
@@ -444,6 +470,9 @@ pub struct AgentDetails {
     /// The change of Prefrontal's fleet row each Alfonso's details were last
     /// asked for at, so they are read again only after it changed.
     asked: HashMap<String, (i64, ReadId)>,
+    /// When each Alfonso's details were last read, and at which state of its
+    /// board and work ([`Self::may_read`]).
+    paced: HashMap<String, (i64, Instant)>,
     next_read: u64,
     /// How many reads of each Alfonso's details failed in a row.
     failures: HashMap<String, u32>,
@@ -547,6 +576,10 @@ fn new_rows<T>(rows: Vec<T>, held: &[&[T]], name: fn(&T) -> (&str, &str)) -> Vec
     rows
 }
 
+/// How long after a read of an Alfonso's details new activity alone has them
+/// read again.
+pub const ACTIVITY_EVERY: Duration = Duration::from_secs(15);
+
 /// A fleet change number can repeat after a move, so it cannot identify
 /// the reply (or the delayed retry) that still belongs to this chat.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -574,6 +607,20 @@ impl AgentDetails {
         Some((id, serde_json::json!({ "agentId": agent })))
     }
 
+    /// Whether `agent`'s details may be read at `now`, with its board and work
+    /// at `work`. New activity alone waits [`ACTIVITY_EVERY`] after the last
+    /// read: a working Alfonso has some with every step.
+    pub fn may_read(&self, agent: &str, work: i64, now: Instant) -> bool {
+        self.paced
+            .get(agent)
+            .is_none_or(|(last, at)| *last != work || now >= *at + ACTIVITY_EVERY)
+    }
+
+    /// Records a read of `agent`'s details for [`Self::may_read`].
+    pub fn read_at(&mut self, agent: &str, work: i64, now: Instant) {
+        self.paced.insert(agent.to_string(), (work, now));
+    }
+
     pub fn current_read(&self, agent: &str, id: ReadId) -> bool {
         self.asked.get(agent).is_some_and(|(_, last)| *last == id)
     }
@@ -592,8 +639,9 @@ impl AgentDetails {
             row.applied_head_model.take(),
             row.pending_plan_changes.take(),
             row.pending_plan_changes_since.take(),
+            row.persona_pending.take(),
         );
-        old != (None, None, None, None, None)
+        old != (None, None, None, None, None, None)
     }
 
     /// How long to wait before the details are read again for `agent`'s model,
@@ -636,7 +684,11 @@ impl AgentDetails {
                     self.by_agent.get(&agent),
                     self.older.get_mut(&(agent.clone(), None)),
                 ) {
-                    let settled = before.work.iter().filter(|w| w.state != "running");
+                    use crate::work_phase::Phase;
+                    let settled = before
+                        .work
+                        .iter()
+                        .filter(|w| Phase::of(&w.state) != Phase::Running);
                     let dropped =
                         new_rows(settled.cloned().collect(), &[&read.work, &older.rows], name);
                     older.rows.splice(0..0, dropped);
@@ -674,6 +726,7 @@ impl AgentDetails {
     /// asked for at.
     pub fn forget(&mut self, agent: &str) {
         self.asked.remove(agent);
+        self.paced.remove(agent);
     }
 
     /// Lets `agent`'s details be asked for again over another link to the
@@ -682,6 +735,7 @@ impl AgentDetails {
     /// while it reads one.
     pub fn read_over(&mut self, agent: &str) -> bool {
         self.asked.remove(agent);
+        self.paced.remove(agent);
         let work = self.older.iter_mut();
         let work = work.filter(|((owner, _), _)| owner == agent);
         let mut reading = false;
@@ -700,6 +754,7 @@ impl AgentDetails {
         self.by_agent.remove(agent);
         self.failed.remove(agent);
         self.asked.remove(agent);
+        self.paced.remove(agent);
         self.failures.remove(agent);
         self.without_model.remove(agent);
         self.older.retain(|(owner, _), _| owner != agent);
@@ -1074,6 +1129,26 @@ async fn read_with(conn: &Conn, params: Value, work_page: bool) -> Result<Read, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worker_row_reads_a_failure_only_from_the_optional_text() {
+        use super::work_row;
+        use crate::work_phase::Phase;
+        let mut row = serde_json::json!({
+            "id": "wi_check", "kind": "mason", "title": "Check", "status": "error",
+            "error": {"message": "not the work reason"},
+            "runState": {"state": "running", "sinceMs": 5}
+        });
+        let work = work_row(&row, false).unwrap();
+        assert_eq!(Phase::of(work.shown_state()), Phase::Failed);
+        assert_eq!(work.failure, None);
+        row["failure"] = serde_json::json!("The model refused.\nThe full text stays available.");
+        let work = work_row(&row, false).unwrap();
+        assert_eq!(
+            work.failure.as_deref(),
+            Some("The model refused.\nThe full text stays available.")
+        );
+    }
+
     use super::*;
     use crate::log::capture;
     use crate::wire::conn::{PairedError, PairedFailure, PairedFuture, PairedLink, PairedStream};
@@ -1181,6 +1256,41 @@ mod tests {
     const RELEASED_DETAILS: &str = fixture!("session-ended-v1/agent-details-held-elsewhere.json");
 
     #[test]
+    fn pending_persona_is_distinct_from_the_revision_in_use() {
+        for (record, current, pending) in [
+            (
+                fixture!("agent-persona-v1-0.1.1/details-pending-catalog.json"),
+                "SWE head",
+                Some("Notes"),
+            ),
+            (
+                fixture!("agent-persona-v1-0.1.1/details-pending-private.json"),
+                "SWE head",
+                Some("Local Notes"),
+            ),
+            (
+                fixture!("agent-persona-v1-0.1.1/details-pending-version.json"),
+                "Notes",
+                Some("Notes"),
+            ),
+            (
+                fixture!("agent-persona-v1-0.1.1/details-persona-applied.json"),
+                "Notes",
+                None,
+            ),
+        ] {
+            let (read, skipped) = details(&reply(record)).unwrap();
+            assert!(skipped.is_empty(), "{skipped:?}");
+            assert_eq!(read.persona.as_ref().unwrap().title, current);
+            assert_eq!(
+                read.persona_pending.as_ref().map(|p| p.title.as_str()),
+                pending
+            );
+            assert_ne!(read.persona_pending, read.persona);
+        }
+    }
+
+    #[test]
     fn details_reads_the_working_root_only_when_reported() {
         let reported = fixture!("agent-details-v1/project-report.json");
         let (read, _) = details(&reply(reported)).unwrap();
@@ -1284,7 +1394,9 @@ mod tests {
                     period: "day".into(),
                     limit_nanos: 200_000_000,
                     spent_nanos: 199_000_000,
+                    held_nanos: None,
                     resets_at_ms: 1_900_000_300_000,
+                    reason: None,
                 }
             );
         }
@@ -1741,6 +1853,25 @@ mod tests {
     /// happens while a page is on its way: that page would land right after
     /// the first one, with the rows between missing.
     #[test]
+    fn activity_alone_reads_a_working_alfonso_again_only_after_a_pause() {
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        let mut all = AgentDetails::default();
+        assert!(all.may_read("a", 1, now), "the first read never waits");
+        all.ask("a", 5).unwrap();
+        all.read_at("a", 1, now);
+        assert!(!all.may_read("a", 1, at(14)));
+        assert!(all.may_read("a", 1, at(15)));
+        // Its board or work changed: at once.
+        assert!(all.may_read("a", 2, at(1)));
+        // Another Alfonso has a pause of its own, and a read that may be
+        // asked for again starts without one.
+        assert!(all.may_read("b", 1, at(1)));
+        all.forget("a");
+        assert!(all.may_read("a", 1, at(1)));
+    }
+
+    #[test]
     fn older_pages_let_go_leave_the_first_page_and_whose_chats_they_named() {
         let page = |ids: std::ops::Range<usize>, more: &str| {
             let work: Vec<_> = ids
@@ -1905,6 +2036,7 @@ mod tests {
                 outcome: "answered".into(),
                 answer: Some("Use the smaller design".into()),
                 closed_at: 600,
+                ..ClosedAsk::default()
             }
         );
         // Prefrontal's own request for the next page, as its sample sends it.

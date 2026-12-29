@@ -6,7 +6,9 @@
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
-use super::setup::{ComputerState, First, Offer, PairedComputer, Reason, Setup, Start, State};
+use super::setup::{
+    ComputerState, First, Invitation, Offer, PairedComputer, Reason, Setup, Start, State,
+};
 use super::*;
 use crate::gate::Operation;
 
@@ -637,6 +639,11 @@ fn backup_setup_every_recorded_reply_of_the_way_back_reads_as_it_means() {
             ),
             ("overview_removed", None, Some((State::Removed, None, None))),
             (
+                "overview_removed_backup_waits",
+                None,
+                Some((State::Removed, None, None)),
+            ),
+            (
                 "overview_removed_cancelled",
                 None,
                 Some((State::Removed, Some(Reason::Cancelled), Some("request"))),
@@ -865,6 +872,54 @@ fn backup_setup_unknown_words_and_unreadable_prices_keep_the_rest() {
     // Another computer is asked even when nothing names it.
     let unnamed = setup(json!({"state": "waiting_for_person", "waitingFor": {}})).unwrap();
     assert_eq!(unnamed.waiting_for.as_deref(), Some(""));
+}
+
+#[test]
+fn backup_setup_says_which_backups_still_wait_on_the_computer() {
+    let samples: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/way-back.json"
+    ))
+    .unwrap();
+    let (_, recorded) = read(&samples, "overview_removed_backup_waits");
+    let recorded = recorded.unwrap();
+    assert_eq!(recorded.state, State::Removed);
+    assert_eq!(
+        recorded.waiting_backups,
+        Some(WaitingBackups {
+            count: 1,
+            newest_at_ms: Some(1_790_000_000_000),
+        })
+    );
+    let base = samples["overview_removed_backup_waits"]["reply"]["result"]["setup"].clone();
+    let waiting = |member: Value| {
+        let mut value = base.clone();
+        value["waitingBackups"] = member;
+        let read = setup(value).unwrap();
+        assert_eq!(read.state, State::Removed);
+        read.waiting_backups
+    };
+    assert_eq!(
+        waiting(json!({"count": 3, "newestAtMs": 1_800_000_000_000_i64})),
+        Some(WaitingBackups {
+            count: 3,
+            newest_at_ms: Some(1_800_000_000_000),
+        })
+    );
+    assert_eq!(
+        waiting(json!({"count": 1})),
+        Some(WaitingBackups {
+            count: 1,
+            newest_at_ms: None,
+        })
+    );
+    // One this app can't read leaves the rest of the setup.
+    assert_eq!(waiting(json!({"count": "some"})), None);
+    assert_eq!(
+        setup(json!({"state": "keys_lost"}))
+            .unwrap()
+            .waiting_backups,
+        None
+    );
 }
 
 #[test]
@@ -1275,4 +1330,45 @@ fn backup_setup_own_backup_join_carries_no_computer() {
             choice: String::new(),
         }
     );
+}
+
+#[test]
+fn backup_setup_only_a_clear_answer_of_the_account_is_an_invitation() {
+    let all: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-invitation-v1-pretag/invitation.json"
+    ))
+    .unwrap();
+    let samples = &all["replies"];
+    let known = [
+        ("backup_exists", Invitation::Unknown, State::NeedsApproval),
+        ("invited", Invitation::Invited, State::Off),
+        ("malformed", Invitation::Unknown, State::Off),
+        ("missing_refusal", Invitation::Unknown, State::Off),
+        ("not_invited", Invitation::NotInvited, State::Off),
+        ("old_unknown", Invitation::Unknown, State::Off),
+        ("out_of_credit", Invitation::Invited, State::NeedsCredit),
+        ("pending", Invitation::Unknown, State::Off),
+        ("post_not_invited", Invitation::Unknown, State::Failed),
+        ("unavailable", Invitation::Unknown, State::Off),
+        ("watch_invited", Invitation::Invited, State::Off),
+        ("watch_unknown", Invitation::Unknown, State::Off),
+    ];
+    assert_eq!(samples.as_object().unwrap().len(), known.len());
+    for (name, invitation, state) in known {
+        let (_, setup) = read(samples, name);
+        let setup = setup.unwrap();
+        assert_eq!(
+            (setup.invitation, setup.state),
+            (invitation, state),
+            "{name}"
+        );
+        assert_eq!(setup.checking, name == "pending", "{name}");
+        let refused = (name == "post_not_invited").then_some(Reason::NotInvited);
+        assert_eq!(setup.reason, refused, "{name}");
+    }
+    // A word this app doesn't know, or none, is no invitation.
+    for value in [json!("maybe"), json!(true), Value::Null] {
+        let read = super::setup::setup(json!({"state": "off", "invitation": value})).unwrap();
+        assert_eq!(read.invitation, Invitation::Unknown);
+    }
 }

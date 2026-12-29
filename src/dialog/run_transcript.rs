@@ -550,5 +550,5 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || chat::read_key(s, PANE, &subject, ev, tx)
 }
 
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }

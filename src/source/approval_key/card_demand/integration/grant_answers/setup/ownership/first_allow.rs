@@ -577,7 +577,7 @@ fn turning_approvals_off_is_remembered_until_they_are_set_up_again() {
     std::fs::create_dir_all(&folder).unwrap();
     let saved = |turned_off| {
         let deadline = Instant::now() + Duration::from_secs(8);
-        while Choice::load(&folder).unwrap() != (Choice { turned_off }) {
+        while Choice::load(&folder).unwrap().turned_off != turned_off {
             assert!(Instant::now() < deadline, "never saved {turned_off}");
             thread::sleep(Duration::from_millis(2));
         }

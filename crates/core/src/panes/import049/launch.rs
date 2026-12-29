@@ -36,7 +36,7 @@ use super::ChatRef;
 use super::chats::{Group, GroupKey};
 use super::setup::{Models, Project, Setup, Workspace, model, same_name, workspace_of};
 use crate::computer_check::VERIFY;
-use crate::panes::projects::{new_project_id, new_workspace_id};
+use crate::panes::projects::{id_part, new_project_id, new_workspace_id};
 
 pub mod together;
 use together::{Entry, Together};
@@ -48,7 +48,7 @@ pub struct Launch {
     pub key: String,
     /// Keep generated project and workspace ids stable on a retry, even for
     /// names that have no letters the registry can use in an id.
-    fallback: String,
+    own: String,
     /// The registry changes that go by themselves, in order.
     writes: Vec<Pending>,
     /// The new projects that are registered in one request, and how many of
@@ -139,9 +139,9 @@ impl Launch {
         previous: Option<&Self>,
         served: Served,
     ) -> Option<Self> {
-        let fallback = previous
-            .map(|old| old.fallback.clone())
-            .unwrap_or_else(&mut key);
+        let own = previous
+            .map(|old| old.own.clone())
+            .unwrap_or_else(|| id_part(&key()));
         // A request without an answer goes again as it was, also while the
         // registry, which may be starting anew, doesn't list it.
         let lost = previous
@@ -157,7 +157,7 @@ impl Launch {
             listing,
             models,
         };
-        let mut next = build(review, key, &fallback, served, previous)?;
+        let mut next = build(review, key, &own, served, previous)?;
         if let Some(old) = previous {
             next.spaces.clone_from(&old.spaces);
             if let Some(together) = &mut next.together {
@@ -397,6 +397,7 @@ pub struct Stopped {
     foot: String,
     /// The project's folder is gone, for which its card offers a way on.
     folder_gone: bool,
+    cannot_ask: bool,
 }
 
 /// Ends the words of a stop that another press on Import goes on from.
@@ -491,6 +492,7 @@ impl Stopped {
             words: said.full,
             foot: said.short,
             folder_gone,
+            cannot_ask: stop.failure.cannot_ask(),
         }
     }
 }
@@ -510,6 +512,13 @@ impl Refusal {
     /// Prefrontal refused the start, or no answer came.
     pub fn of(failure: &StartFailure, projects: &BTreeMap<String, String>) -> Self {
         let words = refusal(failure, projects);
+        let cannot_ask = matches!(
+            failure,
+            StartFailure::Refused {
+                cannot_ask: true,
+                ..
+            }
+        );
         let cards = match failure {
             StartFailure::Refused {
                 code,
@@ -523,11 +532,13 @@ impl Refusal {
                 },
                 foot: words.clone(),
                 folder_gone: false,
+                cannot_ask,
             }],
             _ => Vec::new(),
         };
         Self {
             cards,
+            cannot_ask,
             ..Self::saying(words)
         }
     }
@@ -574,6 +585,21 @@ impl Refusal {
             return None;
         }
         self.cards.retain(|card| id != Some(card.project.as_str()));
+        self.cannot_ask = self.cards.iter().any(|card| card.cannot_ask);
+        self.count_cards();
+        Some(self)
+    }
+
+    /// Once the computer can ask, only other outstanding stops still matter.
+    pub fn after_operator_setup(mut self) -> Option<Self> {
+        if !self.cannot_ask {
+            return Some(self);
+        }
+        self.cards.retain(|card| !card.cannot_ask);
+        if self.cards.is_empty() {
+            return None;
+        }
+        self.cannot_ask = false;
         self.count_cards();
         Some(self)
     }
@@ -598,11 +624,43 @@ impl Refusal {
         id: Option<&str>,
         prompt: Option<&OperatorPrompt>,
     ) -> Option<Cow<'_, str>> {
+        let card = self.card_of(project, id)?;
+        Some(if card.cannot_ask {
+            registry::cannot_ask_words(&card.words, prompt)
+        } else {
+            Cow::Borrowed(&card.words)
+        })
+    }
+
+    fn card_of(&self, project: &super::setup::Project, id: Option<&str>) -> Option<&Stopped> {
         let card = self
             .cards
             .iter()
             .find(|card| id == Some(card.project.as_str()))?;
-        (self.write || project.alone()).then(|| self.advised(&card.words, prompt))
+        (self.write || project.alone()).then_some(card)
+    }
+
+    /// What did not go through, before the shared notice about setup. An
+    /// import that couldn't start may already have registered its projects.
+    pub fn setup_first(&self) -> Option<&str> {
+        self.cannot_ask.then_some(if self.write {
+            &self.words
+        } else {
+            super::programs::NOTHING_IMPORTED
+        })
+    }
+
+    pub fn setup_on_card_of(
+        &self,
+        project: &super::setup::Project,
+        id: Option<&str>,
+    ) -> Option<&str> {
+        let card = self.card_of(project, id)?;
+        card.cannot_ask.then_some(if self.write {
+            &card.foot
+        } else {
+            super::programs::NOTHING_IMPORTED
+        })
     }
 
     /// What stands over the cards.
@@ -716,15 +774,14 @@ struct Review<'a> {
 
 /// The launch of `setup`, or none while a page still lacks a choice, a
 /// project page's group is gone, or the registry's list isn't read. `key`
-/// makes each request key; `fallback` names an id whose name has no
-/// letters.
+/// makes each request key; `own` is the random part of new ids.
 pub fn launch(
     setup: &Setup,
     groups: &[Group],
     listing: &Listing,
     models: &Models,
     key: impl FnMut() -> String,
-    fallback: &str,
+    own: &str,
 ) -> Option<Launch> {
     let review = Review {
         setup,
@@ -732,7 +789,7 @@ pub fn launch(
         listing,
         models,
     };
-    build(review, key, fallback, Served::default(), None)
+    build(review, key, own, Served::default(), None)
 }
 
 /// Names in `starts` the old projects that the picked chats were in, whose
@@ -788,7 +845,7 @@ pub(super) fn came_from<'a>(
 fn build(
     review: Review<'_>,
     mut key: impl FnMut() -> String,
-    fallback: &str,
+    own: &str,
     served: Served,
     before: Option<&Launch>,
 ) -> Option<Launch> {
@@ -839,10 +896,7 @@ fn build(
                 match made.get(words) {
                     Some(id) => (id.clone(), None),
                     None => {
-                        let id = unique(
-                            new_workspace_id(listing, words, fallback)?,
-                            &mut workspace_ids,
-                        );
+                        let id = unique(new_workspace_id(listing, words, own)?, &mut workspace_ids);
                         made.insert(words.to_owned(), id.clone());
                         (id, Some(words.to_owned()))
                     }
@@ -874,7 +928,7 @@ fn build(
                 let before = receipt(folder);
                 let id = match before {
                     Some(id) => id.to_owned(),
-                    None => unique(new_project_id(listing, &name, fallback)?, &mut project_ids),
+                    None => unique(new_project_id(listing, &name, own)?, &mut project_ids),
                 };
                 if together && before.is_none() {
                     spaces.extend(new_name.map(|words| (workspace_id.clone(), words)));
@@ -970,7 +1024,7 @@ fn build(
     Some(Launch {
         start: wire::start(&start_key, &starts),
         key: start_key,
-        fallback: fallback.to_owned(),
+        own: own.to_owned(),
         writes,
         together,
         first,

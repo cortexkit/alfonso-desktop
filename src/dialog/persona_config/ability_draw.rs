@@ -36,9 +36,9 @@ use crate::dialog::{BODY_TAB, frame_text};
 use crate::icons;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
-    CONTROL_REGULAR, PACKAGE_PICK_SEARCH, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16,
-    S24,
+    CONTROL_REGULAR, PACKAGE_PICK_SEARCH, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, S24,
 };
+use crate::ui::tick::{MARK, round_mark, tick_box};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
 /// The lines under a row's name, which the scale has no style for.
@@ -50,12 +50,7 @@ const LIST_SIZE: f32 = 12.5;
 const QUIET_PAD: f32 = 14.;
 /// One option's row of a list.
 const OPTION_HEIGHT: f32 = 30.;
-/// A check's square and a radio's circle, and the radio's dot.
-const MARK: f32 = 16.;
-const MARK_ROUND: f32 = MARK / 2.;
-const DOT: f32 = 6.;
-const DOT_ROUND: f32 = DOT / 2.;
-/// The alert sign before a refusal, and the check in a picked mark.
+/// The alert sign before a refusal.
 const SIGN: f32 = 12.;
 /// An option's row with its detail under its label: one line taller.
 const OPTION_DETAILED: f32 = OPTION_HEIGHT + ROW_LINE;
@@ -106,6 +101,7 @@ pub(super) fn details(
     shown: &AbilityRow,
     at: &AccessAt,
     look: Look,
+    repeats_access: bool,
 ) -> Vec<El> {
     let p = &s.palette;
     let reach = |part: El| match look {
@@ -115,7 +111,12 @@ pub(super) fn details(
     let key = |part: &str| ability_key_at(at, &shown.ability, part);
     // A publisher's or a list's one long word breaks anywhere rather than run
     // past the card.
-    [words(shown.line.clone(), ROW_SIZE, ROW_LINE, REGULAR, p.ink_3).wrap_anywhere()]
+    let line = if repeats_access {
+        shown.publisher_version.clone()
+    } else {
+        shown.line()
+    };
+    [words(line, ROW_SIZE, ROW_LINE, REGULAR, p.ink_3).wrap_anywhere()]
         .into_iter()
         .chain(
             shown
@@ -245,6 +246,7 @@ fn unconfirmed(s: &App, ability: &str, line: String, at: &AccessAt) -> El {
                 .live_region(LiveRegion::Polite)
                 .label(line)
                 .wrap_anywhere()
+                .max_lines(3)
                 .grow(1.)
                 .shrink(),
         )
@@ -623,20 +625,12 @@ fn pick(s: &App, ability: &str, list: &PickList, option: &PickOption, at: &Acces
     })
 }
 
-/// The square of a check, or the circle of a radio, filled when picked.
+/// The tick box, or the round mark of a list that takes exactly `one`.
 fn mark(s: &App, on: bool, one: bool) -> El {
     let p = &s.palette;
-    let shape = row()
-        .size(MARK, MARK)
-        .radius(if one { MARK_ROUND } else { RADIUS_CHIP })
-        .center()
-        .border(1.5, if on { p.picked_mark } else { p.rule_2 })
-        .border_layout()
-        .fill(if on { p.picked_mark } else { p.sheet })
-        .a11y_hidden();
-    match (on, one) {
-        (false, _) => shape,
-        (true, true) => shape.child(row().size(DOT, DOT).radius(DOT_ROUND).fill(p.sheet)),
-        (true, false) => shape.child(icon(&icons::CHECK, SIGN, p.sheet)),
+    if one {
+        round_mark(p, on, true)
+    } else {
+        tick_box(p, on, true)
     }
 }

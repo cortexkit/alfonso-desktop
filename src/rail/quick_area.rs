@@ -164,9 +164,16 @@ fn empty(p: &Palette, short: bool) -> El {
 /// The first message's form: its heading and what a session is, then its
 /// fields. It stands in the middle of the sheet, and scrolls where the sheet
 /// is too low for all of it.
+///
+/// A program without a model has a line under it that says why, which makes
+/// the form higher. Centred, the whole form would move up when that line
+/// comes, so as much room as the line takes stands over the form: the top
+/// stays, and only what is under the line moves down. Both rooms stay once
+/// the program offers models after all ([`crate::dialog::empty_models::Rooms`]).
 fn form(s: &InWindow, id: OpenDraftId, short: bool) -> El {
     let p = &s.palette;
     let (frame, column) = column(FORM);
+    let added = quick_form::no_model_adds(s, id, COLUMN_WIDTH);
     let frame = frame.child(
         column
             .child(title(FORM_TITLE, short, p))
@@ -175,7 +182,7 @@ fn form(s: &InWindow, id: OpenDraftId, short: bool) -> El {
             } else {
                 ABOUT_BELOW
             }))
-            .children(quick_form::draw(s, id, short)),
+            .children(quick_form::draw(s, id, short, added)),
     );
     col()
         .key(FORM_SCROLL)
@@ -183,7 +190,14 @@ fn form(s: &InWindow, id: OpenDraftId, short: bool) -> El {
         .h_full()
         .min_h(0.)
         .scroll(ScrollSpec::default())
-        .child(col().w_full().grow(1.).justify_center().child(frame))
+        .child(
+            col()
+                .w_full()
+                .grow(1.)
+                .justify_center()
+                .children((added > 0.).then(|| el().h(added)))
+                .child(frame),
+        )
         .scroll_bar(&s.kit)
 }
 

@@ -42,10 +42,8 @@ mod tests {
 
     #[test]
     fn a_change_that_waits_is_no_error_and_never_reads_as_applied() {
-        let sample: Value = serde_json::from_str(fixture!(
-            "config-settings-v1-0.25.37-pretag/apply-waiting.json"
-        ))
-        .unwrap();
+        let sample: Value =
+            serde_json::from_str(fixture!("config-settings-v1/apply-waiting.json")).unwrap();
         let reply = &sample["reply"];
         let read = decode_apply(reply.to_string().as_bytes()).unwrap();
         assert_eq!(
@@ -54,10 +52,8 @@ mod tests {
                 message: reply["message"].as_str().unwrap().into()
             }
         );
-        let applied: Value = serde_json::from_str(fixture!(
-            "config-settings-v1-0.25.37-pretag/apply-unstamped.json"
-        ))
-        .unwrap();
+        let applied: Value =
+            serde_json::from_str(fixture!("config-settings-v1/apply-unstamped.json")).unwrap();
         assert_eq!(
             decode_apply(applied["reply"].to_string().as_bytes()).unwrap(),
             Applied::Done { generation: 0 }

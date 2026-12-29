@@ -67,6 +67,7 @@ fn explore_yesterday(rt: &mut Runtime<App>) {
     rt.update(|s, _| {
         let held = &mut s.data.analytics;
         held.tab = Tab::Explore;
+        held.set_separates_usage(true);
         held.set_span(Span::Yesterday);
         hold_table(s);
     });
@@ -306,7 +307,7 @@ fn explore_swap_keeps_the_same_fonso_and_dates_in_show_runs() {
 }
 
 #[test]
-fn show_runs_over_the_whole_table_lists_unmanaged_usage_and_matches_explore() {
+fn show_runs_over_the_whole_table_never_opts_in_to_unmanaged_usage() {
     let (mut rt, pane) = window(SIZE);
     let first = rt.state.windows.first_id();
     explore_yesterday(&mut rt);
@@ -318,10 +319,10 @@ fn show_runs_over_the_whole_table_lists_unmanaged_usage_and_matches_explore() {
     assert!(total(&rt), "nothing picked: the table's total");
     press_on(&mut rt, &show_runs_key(pane));
     assert_eq!(rt.state.data.analytics.tab, Tab::Runs);
-    assert_eq!(applied(&rt, first), (Filter::default(), true, false));
+    assert_eq!(applied(&rt, first), (Filter::default(), false, false));
     let asked = read(&mut rt, complete_page());
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].1.include_unmanaged);
+    assert!(!asked[0].1.include_unmanaged);
     assert_eq!(asked[0].1.filter, Filter::default());
     assert!(!shows(&rt, DIFFER_NOTE), "the totals are Explore's figure");
     assert_eq!(rt.state.data.analytics.span, Span::Yesterday);
@@ -550,9 +551,11 @@ fn a_queued_show_runs_does_not_take_another_windows_tab_back() {
     );
     assert_eq!(applied(&rt, first), before);
     explore_yesterday(&mut rt);
+    rt.update(|s, _| runs_tab::edit(s, first, |runs| runs.set_include_unmanaged(true)));
+    assert!(applied(&rt, first).1);
     press_on(&mut rt, &show_runs_key(pane));
     assert_eq!(rt.state.data.analytics.tab, Tab::Runs);
-    assert!(applied(&rt, first).1);
+    assert!(!applied(&rt, first).1, "carry over Explore's usage filter");
 }
 
 #[test]

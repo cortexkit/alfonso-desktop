@@ -909,7 +909,14 @@ fn arrivals(s: &mut App) -> bool {
                 });
             }
             Event::Tools(target, sent, answer) => {
+                let listing = answer.as_ref().ok().map(|list| list.listing);
                 changed |= connection_tools::list_answered(s, &target, sent, answer);
+                changed |= add_server::stdio::side::tools_answered(
+                    s,
+                    &target.connection_id,
+                    sent,
+                    listing,
+                );
             }
             Event::Wrote(sent, result) => {
                 changed |= connection_tools::settled(s, sent, result);

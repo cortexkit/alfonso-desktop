@@ -150,6 +150,7 @@ impl Sent {
                     true,
                     self.refusal_prompt.as_ref(),
                 ),
+                cannot_ask: matches!(failure, crate::wire::projects::removal::Failure::CannotAsk),
             },
             Stage::Removed(_) => match &self.follow {
                 Some(follow) => {
@@ -285,6 +286,44 @@ impl Editor {
         };
         self.revision += 1;
         completed
+    }
+
+    /// The refusal is known to have stopped the removal. Keep its choices
+    /// but ask the registry to preview them again, never reusing the request.
+    pub fn after_operator_setup(&mut self, list: Option<&super::Listing>, now_ms: u64) -> bool {
+        use crate::wire::projects::removal::Failure;
+        let Phase::Sent(sent) = &self.phase else {
+            return false;
+        };
+        if sent.attempt.stage() != Stage::Refused(Failure::CannotAsk) {
+            return false;
+        }
+        let stop = if sent.link_lost || sent.roster_changed {
+            Some(super::Stop::Roster)
+        } else if sent.attempt.expired(now_ms) {
+            Some(super::Stop::Expired)
+        } else if !list.is_some_and(|list| super::agrees(&self.plan, list)) {
+            Some(super::Stop::Changed)
+        } else {
+            None
+        };
+        self.revision += 1;
+        let Phase::Sent(sent) = std::mem::replace(
+            &mut self.phase,
+            Phase::Stopped(stop.clone().unwrap_or(super::Stop::Incomplete)),
+        ) else {
+            unreachable!("only a refusal moves back to a review");
+        };
+        if stop.is_none()
+            && let Ok(selection) = sent.attempt.choices_after_setup()
+        {
+            self.phase = Phase::Review {
+                choices: Choices::Counting(selection),
+                counts: Default::default(),
+            };
+            self.preview_due(now_ms);
+        }
+        true
     }
 
     /// What each service did with the checked groups, from the receipt of a

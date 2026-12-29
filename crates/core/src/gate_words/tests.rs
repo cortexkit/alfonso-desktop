@@ -30,6 +30,17 @@ fn says(operation: Operation, names: &dyn Names) -> String {
 }
 
 #[test]
+fn automation_controls_keep_the_service_operation_names() {
+    for (kind, words) in [
+        ("flow.uninstall", "Uninstall an automation"),
+        ("flow.disable", "Pause an automation"),
+        ("flow.enable", "Resume an automation"),
+    ] {
+        assert_eq!(says(operation(kind, "sample", ""), &Nobody), words);
+    }
+}
+
+#[test]
 fn a_line_says_what_was_pressed_with_the_name_the_app_shows() {
     let box_ = One(Thing::Computer, "ab12", "Build box");
     assert_eq!(

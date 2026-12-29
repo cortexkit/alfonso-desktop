@@ -102,6 +102,11 @@ impl Filing {
     pub fn pending_id(&self, current: &Current<'_, impl TimeZone>) -> Option<&str> {
         current.still_open(&self.0).then_some(&self.0.key.id)
     }
+
+    /// The card's id, whether or not the card still waits.
+    pub fn id(&self) -> &str {
+        &self.0.key.id
+    }
 }
 
 impl Drop for Opening {

@@ -68,9 +68,7 @@ fn a_direct_replacement_drops_its_staged_edits_on_a_covered_page_and_reads_the_g
         stand_in("list.granted", "choices.granted", "grant");
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     // Contacts first: once Calendar's list opens it pushes Contacts' row
     // further down the panel, possibly out of sight, where a click would
     // miss it.
@@ -130,7 +128,7 @@ fn a_direct_replacement_drops_its_staged_edits_on_a_covered_page_and_reads_the_g
 
     rt.update(|s, tx| s.close_dialog(tx.window_key()));
     wait_for(&mut rt, "what the new Calendar reads", |rt| {
-        page_open(rt) && text(rt, "Work \u{b7} 1")
+        page_open(rt) && text(rt, READS_WORK)
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, all), [2, 1, 1], "after");
@@ -176,7 +174,7 @@ fn a_mismatch_the_refresh_doesnt_settle_says_it_changed_until_the_page_opens_aga
     let calendar = row(&rt, CALENDAR);
     assert_eq!((calendar.check, calendar.checkable), (Check::On, true));
     assert_eq!((&calendar.reads, &calendar.lists), (&None, &None));
-    assert!(!text(&rt, "Work \u{b7} 1"));
+    assert!(!text(&rt, READS_WORK));
     space(&mut rt, ability_key(CALENDAR, "check"));
     wait_for(&mut rt, "one change", |rt| {
         note(rt).as_deref() == Some("1 change")
@@ -210,9 +208,7 @@ fn a_mismatch_the_refresh_doesnt_settle_says_it_changed_until_the_page_opens_aga
     choices_at(&choosing, "1.0.0");
     close_page(&mut rt);
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     settle(&mut rt, 10);
     assert!(!text(&rt, CHANGED));
     assert_eq!(reads_of(&calls, [CALENDAR]), [3]);
@@ -262,7 +258,7 @@ fn the_read_after_a_replacement_racing_another_change_ends_the_round() {
     settle(&mut rt, 20);
     assert_eq!(reads_of(&calls, [CALENDAR]), [2]);
     assert_eq!(lists_read(&calls), 2);
-    assert!(row(&rt, CALENDAR).line.contains("version 2.5.0"));
+    assert!(row(&rt, CALENDAR).line().contains("version 2.5.0"));
     assert!(row(&rt, CALENDAR).checkable);
 
     relist(&listing, &[CALENDAR], at("3.0.0"));

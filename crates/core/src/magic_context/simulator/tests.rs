@@ -95,7 +95,7 @@ fn an_alfonso_at_its_limit_counts_what_it_has_now_and_what_it_gets() {
     let band = band(seen, Zone::Utc);
     assert_eq!(
         band.head,
-        "Clio gets 4 of this project\u{2019}s 6 memories."
+        "At its next rebuild, Clio gets 4 of this project\u{2019}s 6 memories."
     );
     assert_eq!(
         band.pool,
@@ -108,7 +108,7 @@ fn an_alfonso_at_its_limit_counts_what_it_has_now_and_what_it_gets() {
     assert_eq!(
         band.lines,
         [
-            "Chosen at 22:13, when its context was last rebuilt. It has 1 of these now; the other 3 reach it at its next rebuild.",
+            "Chosen at 22:13, when its context was last rebuilt. It has 1 of these now; the other 3 reach it at its next rebuild. One corrected since then keeps its older words until the next rebuild.",
             "Since then it has also had 2 memories added or changed, as their own short list with room of its own (up to 1,125 tokens, a quarter of the pool).",
             "1 of the memories left out shows as a cue on its memory picture.",
         ]
@@ -118,7 +118,16 @@ fn an_alfonso_at_its_limit_counts_what_it_has_now_and_what_it_gets() {
     // The large row left out stays out while the smaller ones after it fit.
     assert_eq!(
         places(&lines),
-        ["In its context", "1", "2", "3", "4", "Left out", "5", "6"]
+        [
+            "Fits into its context",
+            "1",
+            "2",
+            "3",
+            "4",
+            "Left out",
+            "5",
+            "6"
+        ]
     );
     assert_eq!(memory_ids(&shown, &lines), [4, 3, 7, 8, 1, 2]);
 }
@@ -148,14 +157,23 @@ fn another_limit_marks_what_fits_only_there_and_offers_settings() {
     // Folded from three rows before the first new one through the new ones.
     assert_eq!(
         places(&lines),
-        ["In its context", "1", "2", "3 more", "Left out", "6"]
+        ["Fits into its context", "1", "2", "3 more", "Left out", "6"]
     );
     assert_eq!(memory_ids(&shown, &lines), [4, 1, 2]);
     // Unfolded, the section lists every row.
     let open = lines_unfolded(seen, Section::In);
     assert_eq!(
         places(&open),
-        ["In its context", "1", "2", "3", "4", "5", "Left out", "6"]
+        [
+            "Fits into its context",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "Left out",
+            "6"
+        ]
     );
 }
 
@@ -184,7 +202,16 @@ fn without_an_alfonso_sizes_are_estimates_and_nothing_is_new() {
     );
     assert_eq!(
         places(&lines(seen, folded)),
-        ["In its context", "1", "2", "3", "4", "Left out", "5", "6"]
+        [
+            "Fits into its context",
+            "1",
+            "2",
+            "3",
+            "4",
+            "Left out",
+            "5",
+            "6"
+        ]
     );
 }
 
@@ -209,7 +236,7 @@ fn an_empty_project_says_the_wider_setting_and_memory_off_lists_nothing() {
     );
     assert_eq!(
         places(&lines(seen(None, &empty, None), folded)),
-        ["In its context", "Left out"]
+        ["Fits into its context", "Left out"]
     );
     let off = ranking("memories-fit-memory-off");
     let seen = seen(Some("Clio"), &off, None);
@@ -357,7 +384,7 @@ fn folded_sections_list_the_rows_the_limit_keeps() {
     assert_eq!(
         places(&lines),
         [
-            "In its context",
+            "Fits into its context",
             "1",
             "2",
             "3",
@@ -375,7 +402,7 @@ fn folded_sections_list_the_rows_the_limit_keeps() {
     assert_eq!(
         places(&lines),
         [
-            "In its context",
+            "Fits into its context",
             "28 above",
             "29",
             "30",
@@ -395,7 +422,7 @@ fn folded_sections_list_the_rows_the_limit_keeps() {
     assert_eq!(
         places(&lines),
         [
-            "In its context",
+            "Fits into its context",
             "1",
             "2",
             "3",
@@ -437,11 +464,14 @@ fn absent_counts_are_unknown_not_zero() {
     shown.fit.counts = Counts::default();
     shown.fit.next = Some("more".into());
     let band = band(seen(Some("Clio"), &shown, None), Zone::Utc);
-    assert_eq!(band.head, "Clio gets the memories below.");
+    assert_eq!(band.head, "Clio would get the memories below.");
     // With the shown count but no total, only the total's clause goes.
     shown.fit.counts.shown = Some(4);
     let band = super::band(seen(Some("Clio"), &shown, None), Zone::Utc);
-    assert_eq!(band.head, "Clio gets 4 of this project\u{2019}s memories.");
+    assert_eq!(
+        band.head,
+        "Clio would get 4 of this project\u{2019}s memories."
+    );
 }
 
 /// Every whole number Magic Context takes reads as that limit, and nothing
@@ -520,6 +550,32 @@ fn kinds_read_as_words() {
     assert_eq!(new_at_words(10_000), "New at 10,000");
 }
 
+/// What a Fonso's context holds now can be read before Magic Context has
+/// ranked. It stays for as long as the Fonso is shown.
+#[test]
+fn what_a_context_holds_is_kept_while_its_ranking_is_still_read() {
+    let session = SessionRef {
+        runner: "thalamus-harness".into(),
+        harness: "opencode2".into(),
+        session: "s".into(),
+    };
+    let query = |session: Option<&SessionRef>| Query {
+        project: "pj-atlas".into(),
+        session: session.cloned(),
+        budget: None,
+    };
+    let now = HasNow {
+        memories: Some(1),
+        updates: Some(2),
+    };
+    let mut held = Held::default();
+    assert!(held.set_has_now(session.clone(), now));
+    assert!(!held.keep(&[query(Some(&session))]));
+    assert_eq!(held.has_now(&session), now);
+    assert!(held.keep(&[query(None)]));
+    assert_eq!(held.has_now(&session), HasNow::default());
+}
+
 #[test]
 fn held_answers_keep_only_what_is_shown_and_words_stay_bounded() {
     let mut held = Held::default();
@@ -537,7 +593,7 @@ fn held_answers_keep_only_what_is_shown_and_words_stay_bounded() {
         Answer::Ranked(Box::new(drawn(2, 1, None, |_| 1)))
     ));
     assert!(held.set(query(Some(9_000)), Answer::Refused(FitFailure::StaleCursor)));
-    assert!(held.keep(|asked| asked.budget.is_none()));
+    assert!(held.keep(&[query(None)]));
     assert!(held.ranking(&query(None)).is_some());
     assert!(held.answer(&query(Some(9_000))).is_none());
     for id in 0..(WORDS_KEPT as u64 + 10) {

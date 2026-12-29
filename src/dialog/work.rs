@@ -26,6 +26,7 @@ use crate::{
     state::App,
 };
 
+mod controls;
 pub(crate) mod lookup;
 pub(crate) mod scene;
 
@@ -35,15 +36,31 @@ const BODY: &str = "work-dialog-body";
 const NOT_KEPT: &str = " · not kept";
 
 pub struct Opened {
-    agent: String,
+    pub(crate) agent: String,
     work: WorkSession,
     snapshot: Option<Rc<Work>>,
     drawn_width: Cell<f32>,
     resizing: Option<resize::Drag<Edge, WorkLayout>>,
     pub(crate) side: Side,
+    controls: Option<controls::Preview>,
+    opening: u64,
+    cancelling: Option<controls::Review>,
 }
 
 impl Opened {
+    pub(crate) fn attempt(&self, s: &App) -> Option<crate::source::worker_control::Attempt> {
+        let held = self.snapshot.as_ref()?;
+        let row = listed(s, &self.agent, &held.id).unwrap_or(held);
+        let worker = rules::current_execution(row)?;
+        if rules::current_execution(held) != Some(worker)
+            || self.work.title != row.title
+            || self.work.readable_session()? != &row.session.as_ref()?.chat_key()
+        {
+            return None;
+        }
+        crate::source::worker_control::Attempt::current(&s.data, &self.agent, worker)
+    }
+
     pub(super) fn reading(&self) -> Shown {
         Shown::Work(WorkReading {
             agent: self.agent.clone(),
@@ -147,6 +164,9 @@ fn transcript_dialog(agent: &str, item: &Work, snapshot: Option<Rc<Work>>) -> Op
         drawn_width: Cell::default(),
         resizing: None,
         side: Side::default(),
+        controls: None,
+        opening: super::next_opening(),
+        cancelling: None,
     })))
 }
 
@@ -213,7 +233,22 @@ fn pick(s: &mut App, key: &Key, tx: &mut Tx) {
     }
 }
 
+pub(super) fn back_from_cancel(s: &mut App, tx: &mut Tx) -> bool {
+    if !opened(s, tx.window_key()).is_some_and(|o| o.cancelling.is_some()) {
+        return false;
+    }
+    if let Some(Dialog::Work(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog {
+        opened.cancelling = None;
+        crate::ui::focus(tx, super::SURFACE);
+        tx.instant();
+    }
+    true
+}
+
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if opened(s, tx.window_key()).is_some_and(|o| o.cancelling.is_some()) {
+        return false;
+    }
     if tx.focused() != Some(pane_key(PANE).as_str()) && !panes::step_log::row_has_focus(PANE, tx) {
         return false;
     }
@@ -279,6 +314,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     let body_width = rune::memo::layout_size(BODY).map_or(width, |[w, _]| w);
     let p = &s.palette;
     let work = &opened.work;
+    let controls = controls::view(s, opened);
+    if let Some(view) = &controls
+        && view.review
+    {
+        return view.question(s, &work.title, width);
+    }
     let released = work.selected_released();
     let worker = opened.worker();
     opened.side.saw(s, body_width, worker.as_ref());
@@ -289,7 +330,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
         .as_ref()
         .is_some_and(|(_, key)| s.data.chat_refused(key))
     {
-        panes::transcript_notice(s, PANE, alfonso_core::wire::transcript::NotReadable::WORDS).body
+        panes::transcript_notice(
+            s,
+            PANE,
+            &alfonso_core::wire::transcript::NotReadable::words(sentences::Language::English),
+        )
+        .body
     } else {
         reader
             .as_ref()
@@ -303,6 +349,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     let heading = work.heading();
     let mut head = Head::new(s, &heading).key_title("work-dialog-title");
     head.subtitle = Some(WorkSession::CAPTION.into());
+    if let Some(preview) = &controls {
+        preview.commands(s, &mut head);
+    }
     if opened.side.fits() {
         head.commands.push(work_side::switch(s).h(28.));
     }

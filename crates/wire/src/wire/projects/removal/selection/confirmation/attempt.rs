@@ -224,6 +224,15 @@ impl Attempt {
         }
     }
 
+    /// Once the computer can ask, only the choices go back to the editor.
+    /// They need a fresh preview and a new attempt before another press.
+    pub fn choices_after_setup(self) -> Result<Selection, Box<Self>> {
+        match self.state {
+            State::Refused(removal::Failure::CannotAsk) => Ok(self.reviewed.selection),
+            _ => Err(Box::new(self)),
+        }
+    }
+
     /// Whether a review the removal was built from has expired, after which
     /// nothing is sent.
     pub fn expired(&self, now_ms: u64) -> bool {
@@ -272,7 +281,7 @@ impl Attempt {
             _ => return Completion::Stale,
         }
         self.press = next_press();
-        let read = result.map_err(removal::failure).and_then(|bytes| {
+        let read = result.map_err(removal::write_failure).and_then(|bytes| {
             let receipt = self.reviewed.receipt(Ok(bytes.clone()))?;
             // The reader is made from the same reply the receipt was read
             // from, so it cannot disagree with it.
@@ -286,9 +295,9 @@ impl Attempt {
             }
             Err(failure) => {
                 self.state = match failure {
-                    removal::Failure::Refused(_) | removal::Failure::InUse(_) => {
-                        State::Refused(failure.clone())
-                    }
+                    removal::Failure::CannotAsk
+                    | removal::Failure::Refused(_)
+                    | removal::Failure::InUse(_) => State::Refused(failure.clone()),
                     removal::Failure::Unreadable | removal::Failure::NoAnswer => {
                         State::Unknown(failure.clone())
                     }

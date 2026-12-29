@@ -537,6 +537,7 @@ fn new_project_asks_while_the_registry_is_unread_or_failed_and_never_counts_it_a
     until(&mut rt, |rt| rect_of(rt, forms::WORKSPACE_NAME).is_some());
     assert_eq!(opened(&rt.state), Opened::WorkspaceForm);
     assert!(top_of(&rt, "A new workspace").is_some());
+    assert!(top_of(&rt, "A project belongs to a workspace. This makes both.").is_some());
     assert!(top_of(&rt, &"Its first project".to_uppercase()).is_some());
 
     let calls = Calls::default();
@@ -749,6 +750,7 @@ fn an_open_form_keeps_its_typing_and_the_new_menu_says_why() {
     until(&mut rt, |rt| rect_of(rt, forms::WORKSPACE_NAME).is_some());
     assert_eq!(rt.state.view_of(FIRST).id, rules::TITLE);
     assert!(top_of(&rt, "A new workspace").is_some());
+    assert!(top_of(&rt, "A workspace groups projects that belong together").is_some());
     assert!(top_of(&rt, &"Its first project".to_uppercase()).is_some());
     type_name(&mut rt, forms::WORKSPACE_NAME, "Orchard");
     let kept = |s: &App| {

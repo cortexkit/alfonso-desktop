@@ -19,6 +19,7 @@ fn row_changed(module: &str) -> WatchEvent {
         schema_digest: Some("served".into()),
         pending_plan: None,
         file_error: None,
+        view_problems: None,
     }
 }
 

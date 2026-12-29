@@ -155,5 +155,5 @@ fn waits(followed: &Followed, at: &AccessAt) -> bool {
             .any(Ability::unconfirmed)
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

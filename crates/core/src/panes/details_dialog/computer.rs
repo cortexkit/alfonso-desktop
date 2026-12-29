@@ -295,10 +295,15 @@ pub fn start_refusal_at(
     };
     let capital = capitalized(place);
     match code {
-        "agent_busy" => format!(
-            "{name} is busy, so it can’t move now: {}. Try again once it’s idle.",
-            busy_words(failure, place, names)
-        ),
+        "agent_busy" => failure
+            .busy()
+            .and_then(|busy| busy.yours_to_settle(name, "try again"))
+            .unwrap_or_else(|| {
+                format!(
+                    "{name} is busy, so it can’t move now: {}. Try again once it’s idle.",
+                    busy_words(failure, place, names)
+                )
+            }),
         "not_holder" | "claim_integrity_failed" => {
             format!("{name} doesn’t live on {place} any more, so it can’t move from here.")
         }
@@ -580,8 +585,6 @@ pub struct Presses {
     pub failure: Option<Failure>,
     /// The move the last press was for, by its id.
     cut: Option<String>,
-    /// The last press was Try again under a stop that got stuck, not Stop.
-    retry: bool,
 }
 
 /// The move to another computer that one opening of the details dialog
@@ -944,14 +947,15 @@ impl Follow {
     }
 
     /// The retry a press on Try again authorises: only while stopping the
-    /// move is stuck.
+    /// move is stuck, and only of a move from this computer. A paired computer
+    /// refuses it to every app but its own.
     pub fn retry(
         &self,
         agent: &str,
         mint: impl FnOnce() -> String,
     ) -> Option<(Operation, Request)> {
         let record = self.record.as_ref()?;
-        if self.presses.sending || record.held() != Some(ABORT_STUCK) {
+        if self.presses.sending || self.origin().is_some() || record.held() != Some(ABORT_STUCK) {
             return None;
         }
         Some(self.abort(agent, record, mint))
@@ -970,17 +974,12 @@ impl Follow {
 
     /// A stop or a try passed the gate and `request` is on its way.
     pub fn pressed(&mut self, request: &Request) {
-        let retry = self
-            .record
-            .as_ref()
-            .is_some_and(|record| record.held() == Some(ABORT_STUCK));
         self.presses = Presses {
             sending: true,
             key: request.params()["request_key"].as_str().map(str::to_owned),
             not_stoppable: self.presses.not_stoppable,
             failure: None,
             cut: request.params()["cut_id"].as_str().map(str::to_owned),
-            retry,
         };
     }
 
@@ -1051,9 +1050,15 @@ pub fn step_words_at(at: usize, name: &str, to: &str, place: &str) -> String {
     }
 }
 
-/// Why a waiting step is paused, shown below its name.
-fn hold_note(hold: &Hold, at: usize, names: &ModuleNames) -> String {
+/// Why a waiting step is paused, shown below its name. `to` is the computer
+/// the Fonso goes to.
+fn hold_note(hold: &Hold, to: &str, names: &ModuleNames) -> String {
     match (&hold.module_id, hold.code.as_str()) {
+        // The other computer's own reason, which tries again by itself. It names
+        // the service that relays it, which isn't what the move waits for.
+        (_, "receiver_disk_full") => format!(
+            "{to} doesn’t have enough free disk space. The move goes on once there is room."
+        ),
         // The last service to ask for a retry needn't be the one causing
         // the delay. Only a final refusal identifies a failed step.
         (Some(module), "unavailable") => format!(
@@ -1063,7 +1068,8 @@ fn hold_note(hold: &Hold, at: usize, names: &ModuleNames) -> String {
                 .unwrap_or_else(|| module_name(names, module))
         ),
         (Some(module), _) => format!("Waiting for {}", module_name(names, module)),
-        (None, _) if at == 2 => "Can’t reach it".into(),
+        (None, "door_unavailable") => "Can’t reach it".into(),
+        // A cause this app doesn't know is no proof that nobody answers.
         (None, _) => WAITING.into(),
     }
 }
@@ -1090,6 +1096,7 @@ fn step_lines(
                 words: step_words_at(line, name, to, place),
                 mark,
                 note,
+                why: None,
                 tone,
                 bar: None,
             }
@@ -1143,6 +1150,9 @@ pub enum Shown {
         title: String,
         first: String,
         second: String,
+        /// For a move that a paired computer leaves: where to try again, which
+        /// stands in place of the button.
+        there: Option<String>,
         note: Option<String>,
     },
     /// The move arrived; this shows until the dialog closes.
@@ -1290,16 +1300,6 @@ impl Row<'_> {
             (Some(_), Transfer::Before) => stoppable(record, false),
             (Some(_), Transfer::Handed | Transfer::Uncertain) => false,
         }
-    }
-
-    /// Whether Try again may be pressed under a stop that got stuck now.
-    pub fn can_retry(&self) -> bool {
-        self.paused().is_none()
-            && self
-                .follow
-                .record
-                .as_ref()
-                .is_some_and(|record| record.held() == Some(ABORT_STUCK))
     }
 
     /// The other computer's name: the move's own, else the tile's.
@@ -1512,20 +1512,25 @@ impl Row<'_> {
                 .and_then(|hold| hold.module_id.as_deref()),
         );
         if record.held() == Some(ABORT_STUCK) {
+            let there = (self.follow.origin())
+                .map(|_| format!("Once it’s fixed, try again in Alfonso on {source}."));
             return Shown::Stuck {
                 title: format!("Moving to {to}"),
                 first: format!(
                     "Stopping the move is stuck, so {} stays paused on {source}.",
                     self.name
                 ),
-                second: match module {
-                    Some(module) => {
+                second: match (module, there.is_some()) {
+                    (Some(module), false) => {
                         format!("{module} wouldn’t undo its part. Once it’s fixed, try again.")
                     }
-                    None => {
+                    (None, false) => {
                         "Part of the move wouldn’t undo itself. Once it’s fixed, try again.".into()
                     }
+                    (Some(module), true) => format!("{module} wouldn’t undo its part."),
+                    (None, true) => "Part of the move wouldn’t undo itself.".into(),
                 },
+                there,
                 note: self.paused().or(failure_note),
             };
         }
@@ -1561,7 +1566,7 @@ impl Row<'_> {
                 Some(hold) if record.abort_requested.is_none() => (
                     (
                         Mark::Waiting,
-                        Some(hold_note(hold, at.unwrap_or(0), self.names)),
+                        Some(hold_note(hold, to, self.names)),
                         Tone::Waiting,
                     ),
                     None,

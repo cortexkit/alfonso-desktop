@@ -79,3 +79,23 @@ fn room_dialog_fallback_is_for_failed_room_reads_not_a_read_still_out() {
         Some("The read was refused")
     );
 }
+
+#[test]
+fn a_click_leaves_the_keys_that_type_nothing() {
+    let left: Vec<(Vec<&str>, &str)> = READ_HINTS
+        .iter()
+        .chain(WRITE_HINTS)
+        .map(|(keys, what)| {
+            let keys = keys.iter().copied();
+            let left = keys.filter(|key| !crate::pane_keys::types(key));
+            (left.collect(), *what)
+        })
+        .filter(|(keys, _): &(Vec<&str>, _)| !keys.is_empty())
+        .collect();
+    let named: Vec<_> = CLICKED_HINTS
+        .iter()
+        .map(|(keys, what)| (keys.to_vec(), *what))
+        .collect();
+    assert_eq!(named, left);
+    assert!(WRITE_HINTS.contains(&QUOTE_HINT));
+}

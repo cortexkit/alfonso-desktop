@@ -47,6 +47,9 @@ pub enum StatementVersion {
 /// The two fleet statement versions, as their `v` member names them.
 const FLEET_USE: &str = "ck-secret-use-statement/v4";
 const FLEET_LOCAL_USE: &str = "ck-secret-local-use-statement/v2";
+/// The member of a version 4 statement that says that the yes also covers
+/// pressing the website's sign-in button.
+const SIGN_IN: &str = "sign_in";
 
 /// The largest integer a JSON reader in any language keeps exactly
 /// (2^53 - 1). A fleet statement's times must not be larger.
@@ -154,6 +157,9 @@ pub struct SecretStatement {
     /// A flow statement that names one stored Sign-ins & keys entry by its
     /// id, such as `tokenkey:appstoreconnect:release`.
     pub credential_id: Option<String>,
+    /// The yes also covers pressing the website's sign-in button
+    /// ([`crate::saved_login_sign_in`]). Only a saved login can say so.
+    pub sign_in: bool,
 }
 
 /// The provider a flow statement asks to have connected, and the install
@@ -231,7 +237,8 @@ impl FleetUse {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordOffer {
     pub grant_id: String,
-    /// The digest of the record as it was served.
+    /// The digest of the served record. For an hour from approval this is
+    /// the source record. The gate binds it together with the new grant ID.
     pub digest: String,
     /// [`Duration::Hour`] or [`Duration::Permanent`].
     pub duration: Duration,
@@ -271,6 +278,8 @@ pub(crate) struct Offered<'a> {
     pub(crate) secret: &'a str,
     /// The records' `subject.destination`.
     pub(crate) destination: &'a Value,
+    /// Whether the records also let the Fonso press the sign-in button.
+    pub(crate) sign_in: bool,
     /// The vault's statement for the choices that hold on one computer alone.
     pub(crate) statement: Option<&'a str>,
     pub(crate) local: Vec<Duration>,
@@ -279,10 +288,11 @@ pub(crate) struct Offered<'a> {
 }
 
 /// The request for a secret that `offered` stands for. Its statement has to
-/// name the Fonso, the secret and the destination of the records and offer each
-/// of the choices for one computer. Without such choices the card has no
-/// statement, and the request is worded from the records alone: it then offers
-/// no duration that a statement would answer, so nothing can be signed for it.
+/// name the Fonso, the secret and the destination of the records, cover signing
+/// in exactly when they do, and offer each of the choices for one computer.
+/// Without such choices the card has no statement, and the request is worded
+/// from the records alone: it then offers no duration that a statement would
+/// answer, so nothing can be signed for it.
 pub(crate) fn offered_use(offered: Offered<'_>) -> Read<FleetUse> {
     let Offered {
         destination,
@@ -302,6 +312,7 @@ pub(crate) fn offered_use(offered: Offered<'_>) -> Read<FleetUse> {
                 || secret.name != offered.secret
                 || secret.kind != kind
                 || statement["use"] != destination["use"]
+                || decoded.sign_in != offered.sign_in
                 || scope.kind != "head"
                 || decoded.coverage != Some(Coverage::Scope)
                 || offered.local.is_empty()
@@ -354,6 +365,7 @@ pub(crate) fn offered_use(offered: Offered<'_>) -> Read<FleetUse> {
                     use_,
                     connect: None,
                     credential_id: None,
+                    sign_in: offered.sign_in,
                 },
             }
         }
@@ -482,7 +494,7 @@ fn canonical(value: &Value) -> Value {
     }
 }
 
-fn statement_json(encoded: &str) -> Read<Value> {
+pub(super) fn statement_json(encoded: &str) -> Read<Value> {
     let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| UNREADABLE)?;
     let super::consent::UniqueJson(value) =
         serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
@@ -974,21 +986,45 @@ pub(crate) fn names_shared_statement(card: &Value) -> bool {
 /// else is wrong with them. Padding is tolerated here, since a reader that
 /// refuses the statement must still know it for a fleet one.
 fn names_fleet(encoded: &str) -> bool {
-    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-    const LENIENT: GeneralPurpose = GeneralPurpose::new(
-        &base64::alphabet::URL_SAFE,
-        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
-    );
-    let Ok(bytes) = LENIENT.decode(encoded) else {
-        return false;
-    };
-    let Ok(Value::Object(statement)) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(statement) = lenient(encoded) else {
         return false;
     };
     matches!(
         statement.get("v").and_then(Value::as_str),
         Some(FLEET_USE | FLEET_LOCAL_USE)
     ) || statement.get("mode").and_then(Value::as_str) == Some("fleet")
+}
+
+/// Whether the secret-use card `card` has a statement that says that the yes
+/// also covers signing in, whatever else is wrong with it.
+pub(crate) fn names_sign_in(card: &Value) -> bool {
+    let items = card["secretUse"]["items"].as_array().into_iter().flatten();
+    let mut statements = items.filter_map(|item| lenient(item["statement_b64url"].as_str()?));
+    statements.any(|statement| statement.get(SIGN_IN) == Some(&Value::Bool(true)))
+}
+
+/// Whether the saved-secret statement offers an hour from the yes. Decline
+/// still declares the feature when another part of the filing can't be read.
+pub(crate) fn names_hour(card: &Value) -> bool {
+    let items = card["secretUse"]["items"].as_array().into_iter().flatten();
+    let mut statements = items.filter_map(|item| lenient(item["statement_b64url"].as_str()?));
+    statements.any(|statement| {
+        statement.get("v").and_then(Value::as_str) == Some(FLEET_USE)
+            && statement
+                .get("durations")
+                .and_then(Value::as_array)
+                .is_some_and(|durations| durations.iter().any(|duration| duration == "hour"))
+    })
+}
+
+/// The members of a statement's encoded bytes, read as far as they can be.
+fn lenient(encoded: &str) -> Option<Map<String, Value>> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::URL_SAFE,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    serde_json::from_slice(&LENIENT.decode(encoded).ok()?).ok()
 }
 
 /// A fleet card: `secretUse` holds exactly its items and the computer whose
@@ -1081,7 +1117,7 @@ pub(crate) fn fleet_statement(encoded: &str) -> Read<SecretStatement> {
 }
 
 /// A version 4 statement: an API key or a login, in the form a version 2
-/// or 3 statement writes for it, offering only `once` and `session`.
+/// or 3 statement writes for it, offering `once`, `hour` or `session`.
 fn fleet_use_statement(value: &Value) -> Read<SecretStatement> {
     keys(
         value,
@@ -1098,7 +1134,7 @@ fn fleet_use_statement(value: &Value) -> Read<SecretStatement> {
             "scope",
             "coverage",
         ],
-        &[],
+        &[SIGN_IN],
     )?;
     keys(&value["secret"], &["kind", "name", "incarnation"], &[])?;
     let secret = SecretRef {
@@ -1106,6 +1142,10 @@ fn fleet_use_statement(value: &Value) -> Read<SecretStatement> {
         name: text(&value["secret"]["name"])?,
         incarnation: hex_text(&value["secret"]["incarnation"], 32)?,
     };
+    // The vault writes the member only to say yes, and only of a login: no
+    // other secret has a page to sign in on.
+    let sign_in = value.get(SIGN_IN);
+    require(sign_in.is_none_or(|said| *said == true && secret.kind == "site_login"))?;
     // A kind this app can't name would leave the person allowing a use it
     // can't show; the vault files only these two in version 4.
     require(matches!(
@@ -1121,7 +1161,12 @@ fn fleet_use_statement(value: &Value) -> Read<SecretStatement> {
         .iter()
         .map(|text| {
             Duration::parse(text)
-                .filter(|duration| matches!(duration, Duration::Once | Duration::Session))
+                .filter(|duration| {
+                    matches!(
+                        duration,
+                        Duration::Once | Duration::Hour | Duration::Session
+                    )
+                })
                 .ok_or_else(|| UNREADABLE.to_string())
         })
         .collect::<Read<Vec<_>>>()?;
@@ -1148,6 +1193,7 @@ fn fleet_use_statement(value: &Value) -> Read<SecretStatement> {
         use_,
         connect: None,
         credential_id: None,
+        sign_in: sign_in.is_some(),
     })
 }
 
@@ -1296,6 +1342,7 @@ fn secret_statement(encoded: &str, is_flow: bool) -> Read<SecretStatement> {
         use_,
         connect: None,
         credential_id: None,
+        sign_in: false,
     })
 }
 
@@ -1439,6 +1486,7 @@ fn local_statement(value: &Value, fleet: bool) -> Read<SecretStatement> {
         }),
         connect: None,
         credential_id: None,
+        sign_in: false,
     })
 }
 

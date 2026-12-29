@@ -6,17 +6,19 @@ use rune_kit::{
 };
 
 use crate::state::App;
-use crate::ui::scale::S4;
+use crate::ui::scale::{
+    CARD_MARK_GAP, CARD_MARK_ICON, CARD_MARK_INSET, CARD_MARK_RADIUS, CARD_MARK_TEXT, S4,
+};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Choice<'a> {
+pub struct Choice<'a> {
     pub label: &'a str,
     pub icon: Option<&'static Icon>,
     pub count: Option<&'a str>,
 }
 
 impl<'a> Choice<'a> {
-    pub(crate) fn text(label: &'a str) -> Self {
+    pub fn text(label: &'a str) -> Self {
         Self {
             label,
             icon: None,
@@ -25,7 +27,7 @@ impl<'a> Choice<'a> {
     }
 }
 
-pub(crate) fn choice(
+pub fn choice(
     s: &App,
     key: String,
     name: &str,
@@ -37,7 +39,7 @@ pub(crate) fn choice(
 }
 
 /// [`choice`], greyed and taking no pick while `off`.
-pub(crate) fn choice_or_off(
+pub fn choice_or_off(
     s: &App,
     key: String,
     name: &str,
@@ -99,7 +101,7 @@ pub(crate) fn tag(
     };
     // A screen reader reads the caption in place without announcing changes.
     let mut tag = row()
-        .h(18.)
+        .h(super::scale::STATE_TAG_HEIGHT)
         .center_y()
         .gap(5.)
         .role("label")
@@ -118,7 +120,41 @@ pub(crate) fn tag(
     )
 }
 
-pub(crate) fn disclosure(
+/// A filled mark on a card. Its full words stay available when it narrows.
+pub(crate) fn card_mark(
+    words: &str,
+    glyph: Option<(&'static Icon, Color)>,
+    ink: Color,
+    fill: Color,
+) -> El {
+    row()
+        .min_w(0.)
+        .shrink()
+        .gap(CARD_MARK_GAP)
+        .center_y()
+        .px(CARD_MARK_INSET)
+        .radius(CARD_MARK_RADIUS)
+        .fill(fill)
+        .role("label")
+        .label(words)
+        .help(words)
+        .children(glyph.map(|(glyph, ink)| {
+            super::icon(glyph, CARD_MARK_ICON, ink)
+                .shrink_by(0.)
+                .a11y_hidden()
+        }))
+        .child(
+            rune::text(words.to_owned())
+                .font(CARD_MARK_TEXT)
+                .color(ink)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+pub fn disclosure(
     s: &App,
     words: &str,
     glyph: &'static Icon,

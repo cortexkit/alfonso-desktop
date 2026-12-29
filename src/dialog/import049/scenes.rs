@@ -99,10 +99,13 @@ pub(crate) const SCENES: &[Scene] = &[
     ("import049-walk-missing", walk::missing),
     ("import049-walk-installing", walk::installing),
     ("import049-walk-no-model", walk::no_model),
+    ("import049-found-no-model", walk::found_no_model),
+    ("import049-walk-keys-withheld", walk::keys_withheld),
     ("import049-walk-unread", walk::unread),
     ("import049-walk-workspace", walk::workspace),
     ("import049-walk-review", walk::review),
     ("import049-walk-declined", walk::declined),
+    ("import049-cannot-ask", walk::cannot_ask),
     ("import049-walk-long", walk::long),
     ("import049-walk-starting", walk::starting),
     ("import049-walk-gone", walk::gone),
@@ -926,6 +929,11 @@ const STATUS_UNRESOLVED_WORKSPACE: &str =
 const STATUS_HISTORY_COPY_STOPPED: &str =
     include_str!("../../../fixtures/import-run-app-v1/status-code-history-stopped.json");
 
+/// The recorded run whose chat needs a persona from a publisher that this
+/// computer doesn't trust.
+const STATUS_PERSONA_UNTRUSTED: &str =
+    include_str!("../../../fixtures/import-run-app-v1/status-persona-needs-the-person.json");
+
 /// The recorded run of a project without a chat, stopped for good.
 const STATUS_KNOWLEDGE_STOPPED: &str =
     include_str!("../../../fixtures/import-run-app-v1/status-knowledge-only-stopped.json");
@@ -1166,8 +1174,8 @@ fn invalid_tag(s: &mut App) {
 }
 
 /// A row stopped at `create` because its persona's package needs its
-/// publisher's trust first. Beside Try again it offers Open the Catalog;
-/// Prefrontal's own sentence stands under it, and the rest of the run goes on.
+/// publisher's trust first. Before Try again it offers Open the Catalog, and
+/// the rest of the run goes on.
 fn persona_catalog(s: &mut App) {
     let mut hook = row(
         "r-hook",
@@ -1179,15 +1187,7 @@ fn persona_catalog(s: &mut App) {
         F,
         [F, P, P, P, P, P, P, P],
     );
-    hook["stopped"] = json!({
-        "code": "persona_install_failed",
-        "retryable": true,
-        "message": "This computer doesn't trust the publisher of @cortexkit/persona-swe-head yet, so its persona couldn't be installed.",
-        "detail": {
-            "reason": "publisher_trust_required",
-            "package": "@cortexkit/persona-swe-head",
-        },
-    });
+    hook["stopped"] = recorded_stop(STATUS_PERSONA_UNTRUSTED);
     let run = run_of(
         "running",
         vec![

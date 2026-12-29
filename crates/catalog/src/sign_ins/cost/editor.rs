@@ -7,8 +7,12 @@ use std::sync::Arc;
 
 use subc_protocol::RouteTarget;
 
+use super::dispatch::Dispatches;
 use super::identity::{Identity, base_key};
-use super::{ConnectionGeneration, Coordinator, DispatchTicket, InventorySequence, Snapshot};
+use super::{
+    ConnectionGeneration, Coordinator, DispatchTicket, InventoryDelivery, InventorySequence,
+    Snapshot,
+};
 use crate::gate::Operation;
 use crate::wire::catalog::charge_units::{Lookup, provider_request};
 use crate::wire::connectors::Connector;
@@ -127,6 +131,20 @@ pub enum EditRefusal {
     Wire(InvalidEdit),
 }
 
+/// What came of an opening whose edit the vault refused because it knows
+/// another state of the key than the person saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reread {
+    /// No list since the refusal has said yet what the key is now.
+    Waiting,
+    /// The key still costs what the person saw. The choice is kept, and a new
+    /// press may send it for the key as it is now.
+    SameCost,
+    /// Its cost was changed elsewhere. The opening starts again from the new
+    /// one.
+    OtherCost,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     openings: BTreeMap<u64, Opening>,
@@ -151,6 +169,14 @@ struct Opening {
     latest_lookup: Option<u64>,
     edit_revision: u64,
     review: Option<Review>,
+    /// How many times a later list's row took the place of `shown`.
+    takeovers: u64,
+    /// Its edit went to the vault, which hasn't answered.
+    sent: bool,
+    /// A list showed another state of its synced key while `sent`. The answer
+    /// decides whether the opening may take that state over.
+    outrun: bool,
+    reread: Option<Reread>,
 }
 
 struct Review {
@@ -159,18 +185,57 @@ struct Review {
 }
 
 impl Editor {
-    pub(super) fn accept_inventory(&mut self, rows: &[Connector]) {
-        self.openings.retain(|_, opening| opening.matches(rows));
+    pub(super) fn accept_inventory(
+        &mut self,
+        delivery: InventoryDelivery<'_>,
+        dispatches: &Dispatches,
+    ) {
+        let withdrawn = self.withdrawn;
+        self.openings.retain(|_, opening| {
+            if opening.reread == Some(Reread::Waiting) {
+                // A list asked for before the refusal may show the old state.
+                return dispatches.require_unbarred(&opening.shown.id).is_err()
+                    || opening.reread(delivery, withdrawn);
+            }
+            if opening.keeps_up(delivery) {
+                opening.outrun = false;
+                return true;
+            }
+            opening.outrun = opening.sent && opening.shown.sync.is_some();
+            opening.outrun
+        });
+    }
+
+    /// The edit of the opening `serial` was answered. One a list has outrun
+    /// goes now, unless the answer has it wait for the next list.
+    pub(super) fn answered(&mut self, serial: u64, waits: bool) {
+        let Some(opening) = self.openings.get_mut(&serial) else {
+            return;
+        };
+        opening.sent = false;
+        let outrun = std::mem::take(&mut opening.outrun);
+        if waits {
+            opening.review = None;
+            opening.reread = Some(Reread::Waiting);
+        } else if outrun {
+            self.openings.remove(&serial);
+        }
+    }
+
+    pub(super) fn end_waiting(&mut self) {
+        self.openings
+            .retain(|_, opening| opening.reread != Some(Reread::Waiting));
     }
 
     pub(super) fn retire(&mut self) {
         self.openings.clear();
     }
 
-    pub(super) fn end_openings(&mut self, key: &str) -> Vec<OpeningToken> {
+    /// Ends every opening of `key` but the one with the serial `waits`.
+    pub(super) fn end_openings(&mut self, key: &str, waits: Option<u64>) -> Vec<OpeningToken> {
         let mut ended = Vec::new();
         self.openings.retain(|&serial, opening| {
-            if opening.shown.id != key {
+            if opening.shown.id != key || waits == Some(serial) {
                 return true;
             }
             ended.push(OpeningToken {
@@ -225,7 +290,8 @@ impl Editor {
 
 fn edit_seed<'a>(rows: &'a [Connector], key: &str) -> Option<(&'a Connector, Choice)> {
     let row = base_key(rows, key)?;
-    if row.sync.is_some() {
+    // The vault refuses a change to a synced key that names no version of it.
+    if row.sync.as_ref().is_some_and(|sync| sync.set().is_none()) {
         return None;
     }
     Some((row, Choice::seed(&row.cost)?))
@@ -246,8 +312,66 @@ impl Opening {
     fn matches(&self, rows: &[Connector]) -> bool {
         // Matching every fact keeps the same saved version of the key and the
         // same cost settings the opening used for its initial choice.
-        base_key(rows, &self.shown.id)
-            .is_some_and(|row| row.sync.is_none() && Identity::of(row) == self.identity)
+        base_key(rows, &self.shown.id).is_some_and(|row| Identity::of(row) == self.identity)
+    }
+
+    /// Whether the opening stands with the accepted list `delivery`. A new
+    /// key starts to sync a moment after it was saved, and a version can
+    /// change with nothing the person sees. The opening takes that over, so
+    /// that a press names the versions as they are then, and only a press
+    /// made after it does.
+    fn keeps_up(&mut self, delivery: InventoryDelivery<'_>) -> bool {
+        let Some(row) = base_key(delivery.rows, &self.shown.id) else {
+            return false;
+        };
+        let now = Identity::of(row);
+        if now == self.identity {
+            return true;
+        }
+        let follows = now.follows(&self.identity);
+        if follows {
+            self.take_over(row, now, delivery.sequence);
+        }
+        follows
+    }
+
+    fn take_over(&mut self, row: &Connector, now: Identity, sequence: InventorySequence) {
+        self.shown = row.clone();
+        self.identity = now;
+        self.seed_sequence = sequence;
+        self.review = None;
+        self.takeovers += 1;
+    }
+
+    /// Takes over what the first list after a refusal says of the key.
+    /// Returns whether there is still a key whose cost can be edited.
+    fn reread(&mut self, delivery: InventoryDelivery<'_>, withdrawn: bool) -> bool {
+        let Some((row, seed)) = edit_seed(delivery.rows, &self.shown.id) else {
+            return false;
+        };
+        if edit_request(row, std::slice::from_ref(row), None, None).is_err() {
+            return false;
+        }
+        let same_cost = row.cost == self.shown.cost;
+        // Only a synced key's cost can have been changed on another computer.
+        if !same_cost && row.sync.is_none() {
+            return false;
+        }
+        let same_provider = row.fusiform_provider_id == self.shown.fusiform_provider_id;
+        self.take_over(row, Identity::of(row), delivery.sequence);
+        self.reread = Some(if same_cost {
+            Reread::SameCost
+        } else {
+            self.seed = seed.clone();
+            self.choice = seed;
+            self.edit_revision += 1;
+            Reread::OtherCost
+        });
+        if !same_provider {
+            self.latest_lookup = None;
+            self.forget_units(withdrawn);
+        }
+        true
     }
 
     fn setting(&self) -> Result<Setting, ProposalRefusal> {
@@ -269,7 +393,7 @@ impl Opening {
 impl Coordinator {
     /// The checks [`Coordinator::open`] makes before it opens anything: the
     /// snapshot is the accepted inventory, no barrier waits on the key, and
-    /// the key is one local, unsynced API key the wire builder accepts.
+    /// the key is one API key kept here that the wire builder accepts.
     fn editable<'a>(
         &self,
         snapshot: Snapshot<'a>,
@@ -313,6 +437,10 @@ impl Coordinator {
             latest_lookup: None,
             edit_revision: 0,
             review: None,
+            takeovers: 0,
+            sent: false,
+            outrun: false,
+            reread: None,
         };
         opening.forget_units(self.editor.withdrawn);
         self.editor.openings.insert(token.serial, opening);
@@ -344,6 +472,16 @@ impl Coordinator {
                 Err(reason) => Proposal::Blocked(reason),
             },
         })
+    }
+
+    /// What came of the opening's refused edit, if the key had moved on. None
+    /// while no edit of it was refused so.
+    pub fn reread(
+        &self,
+        owner: Owner,
+        token: &OpeningToken,
+    ) -> Result<Option<Reread>, EditRefusal> {
+        Ok(self.editor.opening(owner, token)?.reread)
     }
 
     pub fn set_choice(
@@ -517,15 +655,16 @@ impl Coordinator {
         owner: Owner,
         prepared: Prepared,
     ) -> Result<DispatchTicket, EditRefusal> {
-        let key = self
-            .current_prepared_opening(owner, &prepared)?
-            .shown
-            .id
-            .clone();
-        let ticket = self
-            .dispatches
-            .begin(key, prepared.setting, prepared.request)?;
+        let shown = &self.current_prepared_opening(owner, &prepared)?.shown;
+        let (key, synced) = (shown.id.clone(), shown.sync.is_some());
+        let serial = prepared.review.opening.serial;
+        let ticket =
+            self.dispatches
+                .begin(key, (serial, synced), prepared.setting, prepared.request)?;
         self.editor.retire_reviews(ticket.credential_key());
+        if let Some(opening) = self.editor.openings.get_mut(&serial) {
+            opening.sent = true;
+        }
         Ok(ticket)
     }
 

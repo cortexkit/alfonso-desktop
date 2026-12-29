@@ -24,7 +24,7 @@ pub fn switch_label(label: &str, title: &str) -> String {
 /// list couldn't be read. The failure itself is logged where it arrives.
 pub fn persona_failure(name: &str) -> String {
     format!(
-        "{module} couldn\u{2019}t list the flows {name}\u{2019}s persona gives it.",
+        "{module} couldn\u{2019}t list the automations {name}\u{2019}s persona gives it.",
         module = crate::module_names::PREFRONTAL
     )
 }

@@ -885,6 +885,7 @@ mod tests {
             state: ItemState::Blocked,
             wait: None,
             eta: Some(180_000),
+            id: None,
             eta_from_wait: false,
             follow_up: Some("Do the work".into()),
         };
@@ -1068,6 +1069,7 @@ mod tests {
                 kept: true,
             }),
             eta: None,
+            id: None,
             eta_from_wait: false,
             follow_up: None,
         };

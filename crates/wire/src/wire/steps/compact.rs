@@ -356,6 +356,43 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    pub(super) fn current_step(&mut self, session: &str, row: super::current::Mini) -> Arc<Step> {
+        let profile = self.profile(|text| Profile {
+            harness: text(&row.harness),
+            session: text(session),
+            model: None,
+            provider: None,
+            run_id: None,
+            finish: None,
+            service_tiers: ServiceTiers::default(),
+        });
+        let counts = [row.cache_read, None, None, None, None, None, None, None];
+        // A summary omits input and cache write counts, but their estimates
+        // still make the prompt total approximate. Keep those marks without
+        // making up values for the step log.
+        let estimated = row
+            .estimated
+            .iter()
+            .filter_map(|name| Count::named(name))
+            .filter(|count| matches!(count, Count::Input | Count::CacheWrite))
+            .fold(estimated_bits(&row.estimated, &counts), |bits, count| {
+                bits | count.bits()
+            });
+        Arc::new(Step {
+            text: profile,
+            ref_len: row.step_ref.len(),
+            ids: row.step_ref.into_boxed_str(),
+            order: row.order,
+            at_ms: row.occurred_at_ms,
+            prompt: row.prompt,
+            counts: Quantities::new(counts),
+            estimated,
+            health: Health::of(&row.verdict),
+            cause: None,
+            recorded: row.source != StepSource::Runner,
+        })
+    }
+
     pub(super) fn step(&mut self, row: StepRow, order: u64) -> Arc<Step> {
         let profile = self.profile(|text| Profile::new(&row, text));
         Arc::new(Step::new(row, order, profile))

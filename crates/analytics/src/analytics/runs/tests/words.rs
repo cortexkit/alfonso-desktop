@@ -49,12 +49,15 @@ fn a_runner_reads_by_its_program_with_the_runner_beneath_or_alone() {
     row.runners = vec![runner(Some(RunnerKind::Broca), Some("broca"))];
     assert_eq!(cell(&row), ("Model Runner".into(), None));
     row.runners = vec![runner(Some(RunnerKind::Thalamus), Some("pi"))];
-    assert_eq!(cell(&row), ("Pi".into(), Some("Thalamus".into())));
+    assert_eq!(
+        cell(&row),
+        ("Pi".into(), Some("Third-Party Harnesses".into()))
+    );
     row.runners = vec![runner(Some(RunnerKind::Thalamus), None)];
-    assert_eq!(cell(&row), ("Thalamus".into(), None));
+    assert_eq!(cell(&row), ("Third-Party Harnesses".into(), None));
     row.runners = vec![runner(Some(RunnerKind::Thalamus), Some("thalamus"))];
-    assert_eq!(cell(&row), ("Thalamus".into(), None));
-    // A runner this app doesn't know is never taken for Thalamus.
+    assert_eq!(cell(&row), ("Third-Party Harnesses".into(), None));
+    // A runner this app doesn't know is never taken for one it knows.
     row.runners = vec![runner(None, Some("codex"))];
     assert_eq!(cell(&row), ("Codex".into(), Some("Unknown runner".into())));
     row.runners = Vec::new();
@@ -77,9 +80,9 @@ fn several_runners_keep_their_order_and_say_how_many_more() {
     assert_eq!(
         runners.all(),
         [
-            "Pi \u{b7} Thalamus",
+            "Pi \u{b7} Third-Party Harnesses",
             "Model Runner",
-            "Claude Code \u{b7} Thalamus"
+            "Claude Code \u{b7} Third-Party Harnesses"
         ]
     );
 }
@@ -119,7 +122,13 @@ fn models_read_by_name_first_with_how_many_more_and_a_dash_for_none() {
         ],
         &names,
     );
-    assert_eq!(three.0, ["Claude Opus", "gpt-5", "Not known"]);
+    assert_eq!(three.names, ["Claude Opus", "GPT-5", "Not known"]);
+    // The exact ids stand in the tip, where the service gave any.
+    assert_eq!(three.tip().as_deref(), Some("claude-opus, openai/gpt-5"));
+    assert_eq!(none.tip(), None);
+    // A model the catalog doesn't name reads as words, never as its id.
+    let unnamed = Models::of(&[model("anthropic", Some("claude-opus-4-5"))], &names);
+    assert_eq!(unnamed.inline(), "Claude Opus 4.5");
     assert_eq!(three.cell(), ("Claude Opus".into(), Some("+2 more".into())));
     assert_eq!(three.inline(), "Claude Opus +2 more");
 }
@@ -145,13 +154,19 @@ fn the_alfonso_and_subtitle_use_known_names_by_exact_id_and_leave_out_the_unknow
     let mut row = mason();
     assert_eq!(row.attribution.alfonso, None);
     assert_eq!(words::alfonso(&row, labels), "No Fonso named");
-    assert_eq!(words::subtitle(&row, labels), "No Fonso named \u{b7} Mason");
+    assert_eq!(
+        words::subtitle(&row, "Write the settings page", labels),
+        "No Fonso named \u{b7} Mason"
+    );
+    // A run without a title of its own is titled by its kind, which the line
+    // under the title then doesn't repeat.
+    assert_eq!(words::subtitle(&row, "Mason", labels), "No Fonso named");
     row.attribution.alfonso = Some("clio".into());
     row.attribution.project_id = Some("desk".into());
     row.attribution.workspace = Some("ck".into());
     assert_eq!(words::alfonso(&row, labels), "Clio");
     assert_eq!(
-        words::subtitle(&row, labels),
+        words::subtitle(&row, "Write the settings page", labels),
         "Clio \u{b7} Mason \u{b7} Alfonso Desktop \u{b7} Bakehouse"
     );
     // An id no one names shows as itself.
@@ -191,7 +206,7 @@ fn a_start_says_first_call_only_when_it_is_one_and_a_missing_start_is_a_dash() {
     row.start_source = StartSource::FirstCall;
     let cell = words::start_cell(&row, Zone::Utc);
     assert_eq!(cell.time, "22:13");
-    assert_eq!(cell.date.as_deref(), Some("First call \u{b7} 14 Nov"));
+    assert_eq!(cell.date.as_deref(), Some("First call 14 Nov"));
     assert_eq!(words::start_heading(&row, "UTC"), "First call \u{b7} UTC");
     assert_eq!(words::start_value(&row, Zone::Utc), "14 Nov, 22:13:20");
 

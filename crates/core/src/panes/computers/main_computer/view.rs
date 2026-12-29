@@ -326,8 +326,10 @@ impl Held {
         let body = body.unwrap_or_else(|| {
             words = Some(format!(
                 "Your computers share rooms, moves of Fonsos and memories through one main \
-                 computer. {} and {there} each have their own so far. Nothing is deleted on \
-                 either.",
+                 computer. {} and {there} each have their own so far. Fonsos, projects and \
+                 chats of both stay. Plugins, personas and other packages that only the computer \
+                 that joins has are removed, so install those you want to keep on the main \
+                 computer first.",
                 here_name(computers).unwrap_or(THIS_COMPUTER)
             ));
             Body::Boxes(

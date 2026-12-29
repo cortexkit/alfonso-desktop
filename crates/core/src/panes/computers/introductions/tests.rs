@@ -115,7 +115,28 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
         let row = only_row(&read(&format!("missing_link_{id}")));
         assert_eq!(row.words, sentence, "{id}");
         assert_eq!(row.review.is_some(), can_pair, "{id}");
+        assert_eq!(
+            row.way_out.is_some(),
+            id.starts_with("waiting_for_person"),
+            "{id}"
+        );
     }
+    // The command names the computer that introduces them, and keeps what
+    // the server allowed before.
+    let held = read("missing_link_waiting_for_person");
+    let here = held
+        .inventory
+        .as_ref()
+        .unwrap()
+        .fingerprint
+        .clone()
+        .unwrap();
+    assert_eq!(
+        only_row(&held).way_out,
+        Some(format!(
+            "If server has no screen and nothing asks you, run `ck callosum remote-pair allow {here} --add-classes computer` there."
+        ))
+    );
     let mut old = read("no_missing_link");
     assert!(old.inventory.as_ref().unwrap().missing_links.is_none());
     assert_eq!(rows(&old, false), Rows::Listed(Vec::new()));
@@ -255,9 +276,12 @@ fn recorded_code_notices_name_the_group_and_bind_it_to_the_press() {
         let shown = confirmation(&held, session).unwrap();
         assert_eq!(shown.words, "laptop is then also paired with server.");
         let computer = &held.read.as_ref().unwrap().as_ref().unwrap().devices[0];
-        use super::super::pairing::{Action::Match, Press, press_reviewed};
-        let Press::Send(write) =
-            press_reviewed(Match, computer, &pairing, None, &held, Some(&shown))
+        use super::super::pairing::{Action::Match, Press, UnderCode, press_reviewed};
+        let shown = UnderCode {
+            also: Some(shown),
+            computers: None,
+        };
+        let Press::Send(write) = press_reviewed(Match, computer, &pairing, None, &held, &shown)
         else {
             panic!("the drawn group is still current")
         };
@@ -269,7 +293,7 @@ fn recorded_code_notices_name_the_group_and_bind_it_to_the_press() {
             })
         });
         assert_eq!(
-            press_reviewed(Match, computer, &pairing, None, &held, Some(&shown)),
+            press_reviewed(Match, computer, &pairing, None, &held, &shown),
             Press::Ignore
         );
     }
@@ -287,6 +311,26 @@ fn recorded_code_notices_name_the_group_and_bind_it_to_the_press() {
             .words,
         "laptop is then also paired with server, mini and 3 more."
     );
+}
+
+/// The box beside the code needs the service's word that one answer takes both
+/// the app and this, over a connection that lists introductions.
+#[test]
+fn adding_computers_is_offered_beside_the_code_only_where_one_answer_takes_both() {
+    let mut held = read("no_missing_link");
+    let mut pairing = Pairing::default();
+    let generation = pairing.begin(LAPTOP, "laptop");
+    let ask = |held: &Computers, pairing: &Pairing, ticked| {
+        offered(held, pairing.session.as_ref().unwrap(), ticked)
+    };
+    assert_eq!(ask(&held, &pairing, true), None);
+    pairing.change(generation, |session| {
+        session.app_may_allow_introductions = true;
+    });
+    assert_eq!(ask(&held, &pairing, false), Some(false));
+    assert_eq!(ask(&held, &pairing, true), Some(true));
+    held.introduction_epoch = None;
+    assert_eq!(ask(&held, &pairing, true), None);
 }
 
 #[test]
@@ -478,7 +522,7 @@ fn unpair_lists_direct_introductions_between_the_phones_and_apps_with_no_ticks()
             ..Device::default()
         });
     }
-    let question = super::super::unpair::question(&held, STUDIO, None, &[]).unwrap();
+    let question = super::super::unpair::question(&held, STUDIO, None, &[], None).unwrap();
     assert_eq!(
         question
             .rows

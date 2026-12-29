@@ -9,8 +9,8 @@ use alfonso_core::panes::computers::together::{Along, Facts};
 use alfonso_core::panes::computers::{self as cards, Control, Disclosure, pairing as rules};
 use alfonso_core::wire::computers::Candidate;
 use alfonso_core::wire::pairing::Step;
-use rules::{Action, Button, Names, Part};
-use rune::{El, TextStyle, Tx, col, row, text};
+use rules::{Action, Button, Names, Part, UnderCode};
+use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 
 use super::sight::{self, Drawn};
 use super::{
@@ -19,12 +19,13 @@ use super::{
 };
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{ACTION_MAX_WIDTH, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::tick::tick_box;
 use crate::{
     holder::pane_key,
     palette::Palette,
     source::computer_pairing,
     state::{App, InWindow, WindowId},
-    ui::{MEDIUM, REGULAR, SEMIBOLD, key_cap},
+    ui::{MEDIUM, REGULAR, SEMIBOLD, key_cap, pressable},
 };
 
 pub(super) mod scenes;
@@ -77,8 +78,9 @@ fn along(s: &App, computer: &Candidate) -> Option<Along> {
     if let Some(scene) = &own.together.scene {
         return Some(scene.clone());
     }
-    let step = &rules::session(&s.data.computer_pairing, &computer.fingerprint)?.step;
-    if !matches!(step, Step::Code { .. })
+    let pairing = &s.data.computer_pairing;
+    let session = rules::session(pairing, &computer.fingerprint)?;
+    if !matches!(session.step, Step::Code { .. })
         || own.desktop.preview.is_some()
         || !matches!(desktop::joining(s), Some(Joining::Joined { .. }))
     {
@@ -93,6 +95,36 @@ fn along(s: &App, computer: &Candidate) -> Option<Along> {
             || own.adding_open(&s.data.remote_pairing)
             || !s.data.one_step.ended(),
         approval: s.data.approval_keys.approval_slot(),
+        computers: cards::introductions::offered(
+            &s.data.computers,
+            session,
+            own.together.adds_computers == Some(pairing.generation()),
+        ),
+    })
+}
+
+/// Ticks that the computer `fingerprint` may add computers here, or takes the
+/// tick off, as the box that was pressed showed. It sends nothing: "They
+/// match" does, and allows what the box then shows.
+fn tick(s: &mut App, fingerprint: &str, on: bool, tx: &Tx) {
+    if tx.key_repeat() || crate::gate::strays(s, tx) || !offers_box(s, fingerprint) {
+        return;
+    }
+    // Counted, so that the second click of a double click isn't the first of
+    // another press.
+    if actions::press_kind(s, "pairing-computers", tx) == Press::Refused {
+        return;
+    }
+    let generation = s.data.computer_pairing.generation();
+    s.panes.computers.together.adds_computers = on.then_some(generation);
+}
+
+/// Whether the strip of the computer `fingerprint` shows the box now, and what
+/// is ticked can still change.
+fn offers_box(s: &App, fingerprint: &str) -> bool {
+    computer(s, fingerprint).is_some_and(|computer| {
+        rules::offers(computer, &s.data.computer_pairing).contains(&Action::Match)
+            && along(s, computer).is_some_and(|along| along.computers.is_some())
     })
 }
 
@@ -124,6 +156,12 @@ pub(super) fn strip_title(words: String, p: &Palette) -> El {
 /// A line of a strip in an open row.
 pub(super) fn strip_words(words: String, ink: rune::Color) -> El {
     line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
+}
+
+/// `words` drawn by `draw`, where they may quote a command to run on the other
+/// computer: the command shows as code and can be selected and copied.
+pub(super) fn quoting(s: &InWindow, words: &str, draw: impl FnOnce(&str) -> El) -> El {
+    crate::ui::refusal_text(words, !s.windows.get(s.id()).gate.looks_only(), draw)
 }
 
 /// A list in a strip: each thing on a line of its own, with what more there is
@@ -165,8 +203,11 @@ pub(super) fn strip(
 ) -> El {
     let p = &s.palette;
     let id = computer.fingerprint.as_str();
-    let also = also(s, computer);
-    let parts = parts(s, computer, also.as_ref());
+    let under = UnderCode {
+        also: also(s, computer),
+        computers: along(s, computer).and_then(|along| along.computers),
+    };
+    let parts = parts(s, computer, under.also.as_ref());
     let place = rules::copy_place(&s.data.computer_pairing, &parts).unwrap_or_default();
     let buttons = || {
         parts.iter().flat_map(|part| match part {
@@ -175,11 +216,11 @@ pub(super) fn strip(
         })
     };
     let actions: Vec<_> = buttons().map(|button| button.action).collect();
-    // The line about other computers is part of what "They match" allows. A
-    // click that began under one such line must not end under another, so the
-    // strip's key changes with it: Rune gives the release only to a control
-    // at the path where the click went down.
-    let showing = introductions::drew_code(s, pane, id, also.as_ref());
+    // The line about other computers and the box are part of what "They match"
+    // allows. A click that began under one state of them must not end under
+    // another, so the strip's key changes with them: Rune gives the release
+    // only to a control at the path where the click went down.
+    let showing = introductions::drew_code(s, pane, id, &under);
     let key = match showing.revision {
         0 => format!("computers-{pane}-pairing-{id}"),
         revision => format!("computers-{pane}-pairing-{id}-{revision}"),
@@ -216,7 +257,8 @@ pub(super) fn strip(
             place.clone(),
             Some(rules::COPY_COMMAND_KEY),
         ),
-        Part::Buttons(buttons) => buttons_row(pane, id, &also, buttons, narrow, enabled, p),
+        Part::Tick { label, ticked } => tick_row(pane, id, label, ticked, enabled, p),
+        Part::Buttons(buttons) => buttons_row(pane, id, &under, buttons, narrow, enabled, p),
     }));
     // Both measure what they hold, and an element can be measured for one.
     let el = col().min_w(0.).shrink().child(showing.on(strip));
@@ -370,6 +412,53 @@ pub(super) fn copy(
     );
 }
 
+fn tick_key(pane: u64) -> String {
+    format!("computers-{pane}-pairing-computers")
+}
+
+/// The box under the code, pressed anywhere on its line, with its key beside
+/// it.
+fn tick_row(
+    pane: u64,
+    fingerprint: &str,
+    label: String,
+    ticked: bool,
+    enabled: bool,
+    p: &Palette,
+) -> El {
+    let fingerprint = fingerprint.to_owned();
+    let line = row()
+        .key(tick_key(pane))
+        .role("checkbox")
+        .label(label.clone())
+        .checked(ticked)
+        .min_w(0.)
+        .shrink()
+        .items_start()
+        .gap(S8)
+        .child(row().h(S16).center_y().child(tick_box(p, ticked, enabled)))
+        .child(strip_words(label, p.ink).shrink().a11y_hidden());
+    let line = if enabled {
+        let line = line
+            .focusable(true)
+            .keyboard_focus_only()
+            .focus_on_press()
+            .cursor(Cursor::Pointer);
+        pressable(line, move |s, tx| {
+            tick(s, &fingerprint, !ticked, tx);
+            crate::ui::focus(tx, pane_key(pane));
+        })
+    } else {
+        line
+    };
+    row()
+        .min_w(0.)
+        .items_start()
+        .gap(S6)
+        .child(line)
+        .child(key_cap(rules::TICK_KEY, p))
+}
+
 /// A strip's buttons, each with its key beside it.
 pub(super) fn button_group(
     buttons: impl IntoIterator<Item = (El, Option<&'static str>)>,
@@ -401,7 +490,7 @@ pub(super) fn button_group(
 fn buttons_row(
     pane: u64,
     fingerprint: &str,
-    also: &Option<Confirmation>,
+    under: &UnderCode,
     buttons: Vec<Button>,
     narrow: bool,
     enabled: bool,
@@ -414,7 +503,7 @@ fn buttons_row(
         } else {
             Control::Plain
         };
-        let (fingerprint, also) = (fingerprint.to_owned(), also.clone());
+        let (fingerprint, under) = (fingerprint.to_owned(), under.clone());
         let el = press_if(
             enabled,
             control_if(button.label, &look, Size::Form, enabled, p)
@@ -423,7 +512,7 @@ fn buttons_row(
                 if action == Action::ShowOld {
                     show_old(s, pane, &fingerprint, tx);
                 } else {
-                    press(s, &fingerprint, action, also.as_ref(), tx);
+                    press(s, &fingerprint, action, &under, tx);
                 }
                 crate::ui::focus(tx, pane_key(pane));
             },
@@ -477,10 +566,10 @@ pub(super) fn computer<'a>(s: &'a App, fingerprint: &str) -> Option<&'a Candidat
 
 /// A press of `action` in the row of the computer `fingerprint`, by pointer
 /// or key. A write goes out only when the strip offers it now and the
-/// input gate allows exactly that write for this press. `also` is what stood
+/// input gate allows exactly that write for this press. `under` is what stood
 /// under the code: once that has changed, "They match" does nothing, and the
 /// person looks again.
-fn press(s: &mut App, fingerprint: &str, action: Action, also: Option<&Confirmation>, tx: &Tx) {
+fn press(s: &mut App, fingerprint: &str, action: Action, under: &UnderCode, tx: &Tx) {
     let Some(computer) = computer(s, fingerprint).cloned() else {
         return;
     };
@@ -492,7 +581,7 @@ fn press(s: &mut App, fingerprint: &str, action: Action, also: Option<&Confirmat
     let along = along(s, &computer);
     let pairing = &s.data.computer_pairing;
     let held = &s.data.computers;
-    match rules::press_reviewed(action, &computer, pairing, along, held, also) {
+    match rules::press_reviewed(action, &computer, pairing, along, held, under) {
         rules::Press::Ignore => {}
         rules::Press::PutAway => s.data.computer_pairing.put_away(),
         rules::Press::Send(write) => {
@@ -538,8 +627,21 @@ pub(super) fn open_from_card(
 }
 
 /// A pane key for the pairing strip of the open row: `p`, `m`, `n` and `c`
-/// press the button they are shown beside, only while it is shown.
+/// press the button they are shown beside, only while it is shown, and `b` the
+/// box under the code.
 pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &Tx) -> bool {
+    if key == rules::TICK_KEY {
+        let window = s.windows.id_of(tx.window_key());
+        let Some(id) = visible_open(s, window, pane).map(str::to_owned) else {
+            return false;
+        };
+        let shown = introductions::drawn_code(s, window, pane, &id).computers;
+        let Some(ticked) = shown.filter(|_| offers_box(s, &id)) else {
+            return false;
+        };
+        tick(s, &id, !ticked, tx);
+        return true;
+    }
     let Some(action) = Action::of_key(key) else {
         return false;
     };
@@ -554,7 +656,7 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &Tx) -> bool {
         return false;
     }
     let window = s.windows.id_of(tx.window_key());
-    let also = introductions::drawn_code(s, window, pane, &computer.fingerprint);
-    press(s, &computer.fingerprint, action, also.as_ref(), tx);
+    let under = introductions::drawn_code(s, window, pane, &computer.fingerprint);
+    press(s, &computer.fingerprint, action, &under, tx);
     true
 }

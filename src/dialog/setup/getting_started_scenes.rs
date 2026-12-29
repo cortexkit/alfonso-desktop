@@ -9,8 +9,8 @@
 mod pages;
 #[cfg(any(feature = "tooling", test))]
 mod parts;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 #[cfg(any(feature = "tooling", test))]
 pub(crate) use drawn::draw;
@@ -62,6 +62,7 @@ pub(crate) fn show(s: &mut crate::state::App, key: &'static str) {
 #[cfg(any(feature = "tooling", test))]
 mod drawn {
     use alfonso_core::panes::setup as rules;
+    use alfonso_core::panes::setup::Standing;
     use alfonso_core::setup::state::Part as SetupPart;
     use alfonso_core::setup::{Action, PartState, PlanPart};
     use rune::{Align, Color, Cursor, Cx, El, ScrollSpec, TextStyle, col, el, row, text};
@@ -321,7 +322,10 @@ mod drawn {
                     .min_h(0.)
                     .grow(1.)
                     .scroll(ScrollSpec::default())
-                    .children(list.iter().map(|part| sheet::part_row(p, part, true))),
+                    .children(
+                        list.iter()
+                            .map(|part| sheet::part_row(p, part, Standing::UnderWay)),
+                    ),
             );
         let count = format!("{} of {} installed", pages::INSTALLED, list.len());
         let step = scrolled(

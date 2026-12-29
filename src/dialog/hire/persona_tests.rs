@@ -482,7 +482,7 @@ fn check_workspace_refusal(code: &'static str, detail: Option<&'static str>, wor
     });
     let before = opened(&rt.state, crate::state::FIRST).unwrap();
     let avatar = before.form.avatar().cloned();
-    let model = before.form.model().cloned();
+    let model = before.form.model();
     assert!(avatar.is_some() && model.is_some());
     press(&mut rt, HIRE);
     until(&mut rt, "the refusal", |s| {
@@ -492,7 +492,7 @@ fn check_workspace_refusal(code: &'static str, detail: Option<&'static str>, wor
     assert!(matches!(after.page, Page::Form));
     assert_eq!(after.name.text, "Juniper");
     assert_eq!(after.purpose.text, "Coordinate releases.");
-    assert_eq!(after.form.model(), model.as_ref());
+    assert_eq!(after.form.model(), model);
     assert_eq!(after.form.avatar(), avatar.as_ref());
     assert_eq!(after.form.preview_of().as_deref(), package.as_str());
     let sent = sent(&calls, Op::CoreAgentHire);
@@ -642,4 +642,211 @@ fn see_pressed_while_typing_a_name_keeps_the_app_and_the_name() {
     let form = opened(&rt.state, crate::state::FIRST).unwrap();
     assert_eq!(form.name.text, typed);
     assert_eq!(form.purpose.text, "Look after the reef.");
+}
+
+/// A digest as the private personas of these tests have one.
+fn digest(mark: &str) -> String {
+    mark.repeat(32)
+}
+
+/// Opens the form on a new hire into the reef project over `choices`, which
+/// Prefrontal's list of personas answers with whatever it holds then, and
+/// with `versions` as this computer's list of private personas.
+fn form_over(
+    choices: &std::rc::Rc<std::cell::RefCell<Value>>,
+    versions: alfonso_core::wire::persona_authoring::private::PersonaList,
+) -> (Runtime<App>, Calls) {
+    let (mut rt, calls) = window(false);
+    let (seen, choices) = (calls.clone(), choices.clone());
+    rt.update(move |s, _| {
+        crate::source::persona_list::scene(s, versions);
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            let slot = params["personaId"].as_str().and_then(SlotReference::parse);
+            match (op, slot) {
+                (Op::CoreAgentPersonaChoices, _) => {
+                    seen.borrow_mut().push((op, params));
+                    Ok(choices.borrow().to_string().into_bytes())
+                }
+                // What a private persona is made of, by its exact version.
+                (Op::CoreAgentConfiguration, Some(slot)) => {
+                    let mut reply =
+                        super::tests::configuration_sample("persona_defaults")["reply"].clone();
+                    reply["result"]["persona"] =
+                        json!({"id": slot.slug.local_name(), "version": slot.digest.as_str()});
+                    seen.borrow_mut().push((op, params));
+                    Ok(reply.to_string().into_bytes())
+                }
+                _ => replies(&seen, false, op, params),
+            }
+        }));
+    });
+    super::tests::fill(&mut rt, super::tests::reef(), "notes", || "notes".into());
+    (rt, calls)
+}
+
+/// Prefrontal's recorded list with a private persona, with every version of
+/// it in `marks` in place of the sample's one.
+fn choices_with(marks: &[&str]) -> Value {
+    let mut record: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/agent-persona-v1-hire-app-v1.13/choices-local.json"
+    ))
+    .unwrap();
+    let served = record["reply"]["result"]["choices"].as_array_mut().unwrap();
+    for choice in served.iter_mut() {
+        choice["current"] = json!(false);
+    }
+    if !marks.is_empty() {
+        let private = served.pop().unwrap();
+        for mark in marks {
+            let mut choice = private.clone();
+            choice["source"]["digest"] = json!(digest(mark));
+            choice["selector"]["version"] = json!(digest(mark));
+            served.push(choice);
+        }
+    }
+    record["reply"].clone()
+}
+
+/// This computer's list with versions `marks` of the private persona Notes,
+/// the last one the newest.
+fn versions_of(marks: &[&str]) -> alfonso_core::wire::persona_authoring::private::PersonaList {
+    let name = "local:persona-notes";
+    let rows: Vec<Value> = marks
+        .iter()
+        .enumerate()
+        .map(|(at, mark)| {
+            let digest = digest(mark);
+            json!({
+                "created_at_ms": 0, "updated_at_ms": 0, "description": "Notes.",
+                "digest": digest, "id": name, "name": name, "latest": at + 1 == marks.len(),
+                "lineage": "<lineage>", "extends": null, "forked_from": null,
+                "selectable": true, "selector": {"package": name, "version": digest},
+                "slot": format!("{name}@{digest}"),
+                "source": {"digest": digest, "kind": "local"},
+                "title": "Desk notes", "version": at + 1,
+            })
+        })
+        .collect();
+    let reply = serde_json::to_vec(&json!({"result": {"personas": rows}})).unwrap();
+    alfonso_core::wire::persona_authoring::private::list_reply(Ok(&reply)).unwrap()
+}
+
+/// A persona the person made is picked in the form's list by the title they
+/// gave it, says what it is made of, and goes into the hire by the selector
+/// Prefrontal's list gave, with nothing to install first.
+#[test]
+fn a_private_persona_is_picked_from_the_list_and_hired_with() {
+    let record: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/agent-persona-v1-hire-app-v1.13/choices-local.json"
+    ))
+    .unwrap();
+    let selector = record["reply"]["result"]["choices"][2]["selector"].clone();
+    let choices = std::rc::Rc::new(std::cell::RefCell::new(record["reply"].clone()));
+    let (mut rt, calls) = form_over(
+        &choices,
+        crate::panes::catalog::persona_scenes::private_versions(),
+    );
+    // That list has a second version of the persona, which the choices don't
+    // hold: they are read again for it, once.
+    settle(&mut rt, 4);
+    assert_eq!(sent(&calls, Op::CoreAgentPersonaChoices).len(), 2);
+
+    // With the version the choices hold as the newest, it can be picked.
+    let version = selector["version"].as_str().unwrap().to_owned();
+    let list = json!({"result": {"personas": [{
+        "created_at_ms": 0, "updated_at_ms": 0, "description": "Notes.", "digest": version,
+        "id": "local:persona-notes", "name": "local:persona-notes", "latest": true,
+        "lineage": "<lineage>", "extends": null, "forked_from": null, "selectable": true,
+        "selector": selector, "slot": format!("local:persona-notes@{version}"),
+        "source": {"digest": version, "kind": "local"}, "title": "Desk notes", "version": 1,
+    }]}});
+    let only = alfonso_core::wire::persona_authoring::private::list_reply(Ok(&serde_json::to_vec(
+        &list,
+    )
+    .unwrap()))
+    .unwrap();
+    rt.update(|s, _| crate::source::persona_list::scene(s, only));
+    settle(&mut rt, 4);
+    press(&mut rt, PERSONA);
+    assert!(drawn(&rt, "ON THIS COMPUTER"));
+    assert!(drawn(&rt, "Desk notes"));
+    assert!(!drawn(&rt, "local:persona-notes"));
+    press(&mut rt, &persona_key(2));
+    assert!(drawn(&rt, "Desk notes"));
+    until(&mut rt, "what the persona is made of is read", |s| {
+        opened(s, crate::state::FIRST)
+            .is_some_and(|opened| matches!(opened.form.made_of(), MadeOf::Read(_)))
+    });
+    let read = sent(&calls, Op::CoreAgentConfiguration).pop().unwrap();
+    assert_eq!(
+        read,
+        json!({"personaId": format!("local:persona-notes@{version}")})
+    );
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+    press(&mut rt, HIRE);
+    let hires = sent(&calls, Op::CoreAgentHire);
+    assert_eq!(hires.len(), 1);
+    assert_eq!(hires[0]["persona"], selector);
+    assert!(hires[0].get("persona_digest").is_none());
+}
+
+/// The person saves the picked persona again while the form is open. The
+/// form shows the new version, and a press made for the earlier one sends
+/// nothing, however it reaches the form.
+#[test]
+fn a_press_for_an_earlier_version_of_the_persona_hires_nobody() {
+    let choices = std::rc::Rc::new(std::cell::RefCell::new(choices_with(&["a1"])));
+    let (mut rt, calls) = form_over(&choices, versions_of(&["a1"]));
+    press(&mut rt, PERSONA);
+    press(&mut rt, &persona_key(2));
+    let picked = |s: &App| opened(s, crate::state::FIRST)?.form.picked_version();
+    let slot = |mark: &str| Some(format!("local:persona-notes@{}", digest(mark)));
+    assert_eq!(picked(&rt.state), slot("a1"));
+
+    // The gate counts presses now as it does in the app.
+    rt.update(|s, _| {
+        let mut gate = Gate::default();
+        gate.set_active(
+            s.windows.number(s.windows.first_id()),
+            true,
+            crate::gate::now(s),
+        );
+        *s.windows.first_mut().gate = gate;
+    });
+    rt.frame(1.);
+    crate::gate::take_attempted();
+    *choices.borrow_mut() = choices_with(&["a1", "b2"]);
+    rt.update(|s, tx| {
+        crate::source::persona_list::scene(s, versions_of(&["a1", "b2"]));
+        let which = s.windows.first_id();
+        // The list is read again, and its answer moves the pick.
+        poll(s, tx);
+        for reply in std::mem::take(&mut s.data.agent_dialogs.replies) {
+            if let crate::source::agent_dialogs::Reply::Hire(reply) = reply {
+                answered(s, which, *reply, tx);
+            }
+        }
+        assert_eq!(
+            opened(s, which).unwrap().form.picked_version(),
+            Some(format!("local:persona-notes@{}", digest("b2")))
+        );
+        // Not drawn yet: the press doesn't even reach the gate.
+        hire(s, tx);
+        assert!(crate::gate::take_attempted().is_empty());
+    });
+    settle(&mut rt, 2);
+    assert_eq!(picked(&rt.state), slot("b2"));
+    // Drawn, but only just: a press on its way was meant for the one before.
+    press(&mut rt, HIRE);
+    assert_eq!(crate::gate::take_attempted().len(), 1);
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+
+    rt.frame(1.);
+    press(&mut rt, HIRE);
+    let hires = sent(&calls, Op::CoreAgentHire);
+    assert_eq!(hires.len(), 1);
+    assert_eq!(
+        hires[0]["persona"],
+        json!({"package": "local:persona-notes", "version": digest("b2")})
+    );
 }

@@ -176,6 +176,8 @@ pub struct Missing {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Targets {
     pub agent_id: String,
+    /// Only the holder knows the operation to follow. Older holders omit it.
+    pub open_archive: Option<super::OpenArchive>,
     pub targets: Vec<Target>,
     #[serde(default, deserialize_with = "TargetProtection::present")]
     pub protection: TargetProtection,

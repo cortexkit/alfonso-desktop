@@ -524,6 +524,9 @@ pub struct Step {
     /// How far it has come: the wrap-up, from the summarizer read Prefrontal
     /// passes on, and preparing the older messages, from Prefrontal's count.
     pub figures: Option<Figures>,
+    /// Why the wrap-up waits, in the service's sentence for the person: often
+    /// they can end the wait by a setting.
+    pub why: Option<String>,
     /// Only the reason code is used for display. A wait with no reported
     /// reason can be a queue draining rather than a turn in progress.
     pub blocker: Option<String>,
@@ -562,6 +565,7 @@ impl TryFrom<RawStep> for Step {
             state: raw.state,
             until_ms: raw.until_ms,
             figures,
+            why: progress.and_then(super::summarizer::why).map(str::to_owned),
             blocker: raw.blocker.as_ref().and_then(|b| {
                 b.get("text")?.as_str()?;
                 Some(b.get("code")?.as_str()?.to_owned())
@@ -604,11 +608,15 @@ pub struct StopDetail {
 }
 
 impl Stopped {
-    /// Prefrontal's sentence, where a part of CortexKit is the reason of the
-    /// stop. It names that part and says what becomes of the Fonso, which the
-    /// code alone doesn't tell.
+    /// A named module or a spending limit can explain why the move stopped.
+    /// The failed step alone cannot say what needs to change before a retry.
     pub fn told(&self) -> Option<&str> {
-        self.detail.as_ref()?.module.as_ref()?;
+        let detail = self.detail.as_ref()?;
+        let limit =
+            self.code == "wrap_up_failed" && detail.reason.as_deref() == Some("spend_limit");
+        if detail.module.is_none() && !limit {
+            return None;
+        }
         self.message.as_deref().filter(|told| !told.is_empty())
     }
 
@@ -656,7 +664,14 @@ pub struct Switch {
     /// Present only once the move stopped or is stuck.
     #[serde(default)]
     pub stopped: Option<Stopped>,
+    /// When it ended. One that ended without a time counts as an old one.
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
 }
+
+/// How long a move that stopped still shows to somebody who wasn't there when
+/// it did: long enough for the next morning.
+const STOPPED_STAYS_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Switch {
     /// The step under way: the one Prefrontal names, else the first that
@@ -666,6 +681,14 @@ impl Switch {
         named
             .and_then(|name| self.steps.iter().find(|step| step.name == name))
             .or_else(|| self.steps.iter().find(|step| step.state != StepState::Done))
+    }
+
+    /// Whether it stopped, and not longer ago than [`STOPPED_STAYS_MS`].
+    fn stopped_lately(&self, at_ms: i64) -> bool {
+        self.state == State::Aborted
+            && self
+                .ended_at_ms
+                .is_some_and(|ended| at_ms.saturating_sub(ended) < STOPPED_STAYS_MS)
     }
 
     /// The step that failed, when one did.
@@ -797,17 +820,20 @@ pub struct Followed {
 }
 
 impl Followed {
-    /// Takes a move as Prefrontal now gives it. A move that ended is kept
-    /// only when it was seen open: an older move that ended before the app
-    /// followed it is no news. A `null` after an ending keeps the ending,
-    /// which shows until the app stops following.
-    pub fn apply(&mut self, now: Option<Switch>) -> bool {
+    /// Takes a move as Prefrontal now gives it, at `at_ms`. A move that ended
+    /// is kept when it was seen open. One that arrived before the app followed
+    /// it is no news: the Fonso runs where it was sent. One that stopped is
+    /// news for a day, because nothing else tells the person that the Fonso
+    /// stayed where it was. A `null` after an ending keeps the ending, which
+    /// shows until the app stops following.
+    pub fn apply(&mut self, now: Option<Switch>, at_ms: i64) -> bool {
         let held = self.record.as_ref();
         let next = match now {
             Some(record) if record.state.open() => Some(record),
             Some(record)
                 if held.is_some_and(|held| held.switch_id == record.switch_id)
-                    || self.started.as_ref() == Some(&record.switch_id) =>
+                    || self.started.as_ref() == Some(&record.switch_id)
+                    || record.stopped_lately(at_ms) =>
             {
                 Some(record)
             }

@@ -32,7 +32,7 @@ use alfonso_core::wire::conn::{
 };
 use alfonso_core::wire::context::SessionRef;
 use alfonso_core::wire::quick_chat::{QuickChatKey, listed_session};
-use alfonso_core::wire::transcript::Key;
+use alfonso_core::wire::transcript::{Key, Naming, computer_within};
 use tokio::task::AbortHandle;
 
 use super::{Data, Live};
@@ -106,7 +106,7 @@ pub(crate) struct ChatAt {
 /// A session can keep its id when its runner changes. A click on Send
 /// or a screen reader's confirmation of that send must not transfer to
 /// the new runner, even when the words in the message box are the same.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ChatDestination {
     pub(crate) at: ChatAt,
     binding: Option<u64>,
@@ -212,6 +212,17 @@ pub(crate) struct QuickReached {
 }
 
 impl QuickReached {
+    pub(crate) fn model_scope(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                self.owner.as_str(),
+                self.generation,
+                self.conn.paired_fingerprint()
+            )
+        )
+    }
+
     /// Whether an answer read over this route may still be kept: the
     /// owner's link is the very one the read went out on.
     pub(crate) fn current(&self, data: &Data) -> bool {
@@ -395,18 +406,11 @@ impl Data {
         Shown::peek(&self.computers).names()
     }
 
-    /// Marks the panes that name a computer when a name has changed since the
-    /// last look, and those that say whether there is another one. Returns
-    /// whether either changed.
+    /// Mark only the panes that read computer names, and only when a name changed.
     pub(crate) fn follow_computer_names(&mut self) -> bool {
-        let paired = !self.links.paired_entries().is_empty();
-        let pairs = *Shown::peek(&self.has_paired) != paired;
-        if pairs {
-            *self.has_paired = paired;
-        }
         let now = Shown::peek(&self.computers).names();
         if now == Shown::peek(&self.computer_names) {
-            return pairs;
+            return false;
         }
         *self.computer_names = now.clone();
         true
@@ -435,7 +439,7 @@ impl Data {
     }
 
     /// The same names for a module that knows a computer by its machine id.
-    pub(crate) fn machines(&self) -> Machines<'_> {
+    pub fn machines(&self) -> Machines<'_> {
         self.machines_with(self.project_computers.this_computer())
     }
 
@@ -480,8 +484,32 @@ impl Data {
         alfonso_core::wire::transcript::computer_label(
             self.serving_name(agent, computer).as_deref(),
             computer.is_some(),
+            sentences::Language::English,
         )
-        .to_owned()
+    }
+
+    /// What a sentence in the Alfonso's chat calls that computer
+    /// ([`computer_within`]). None until the app knows which one it is.
+    pub(crate) fn serving_within(&self, agent: &str) -> Option<String> {
+        let binding = ShownBy::of(&self.bindings, agent).binding(agent);
+        if matches!(binding, BindingState::Undecided) {
+            return None;
+        }
+        let computer = self.read_from(agent);
+        let name = self.serving_name(agent, computer);
+        Some(computer_within(
+            name.as_deref(),
+            computer.is_some(),
+            sentences::Language::English,
+        ))
+    }
+
+    /// The computer name here is part of a sentence, not the heading of the row.
+    pub(crate) fn naming<'a>(&'a self, computer: &'a str) -> Naming<'a> {
+        Naming {
+            computer: Some(computer),
+            models: Some(Shown::peek(&self.model_names)),
+        }
     }
 
     /// The fingerprint of the paired computer the Alfonso's chat is read
@@ -1050,7 +1078,7 @@ impl Live {
     /// This computer's connection, once Subconscious has answered. A test
     /// may stand a recorder in for it.
     pub(crate) fn here_conn(&self) -> Option<Conn> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(conn) = self.here_for_test.get() {
             return Some(conn.clone());
         }
@@ -1214,7 +1242,7 @@ impl Data {
 
 #[cfg(test)]
 mod cut_off_reads;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fake;
 #[cfg(test)]
 pub(crate) mod tests;

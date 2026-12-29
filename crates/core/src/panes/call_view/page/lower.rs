@@ -1,6 +1,8 @@
 //! The one walk over a page: it checks every node, and lowers each newer
 //! component in the branch the dialog shows to the dialog's parts.
 
+use std::collections::HashSet;
+
 use super::{
     ChangeKind, Control, Destination, FileChange, FoundLine, MatchGroup, NO_OUTPUT, NumberedLines,
     OutputStream, PICTURE_UNAVAILABLE, Page, PageBlock, PagePart, PageParts, PageRow,
@@ -14,7 +16,8 @@ use crate::panes::call_dialog::{
     },
 };
 use crate::panes::call_view::{
-    CompletionMark, HintStyle, Part, Row, StateKind, TableRow, WordsFold, returned_picture,
+    CompletionMark, HintStyle, Part, Row, StateKind, TableRow, WordsFold, attached_pictures,
+    returned_picture,
 };
 use crate::wire::transcript::ToolFile;
 
@@ -24,6 +27,7 @@ pub(super) fn project(tree: &Tree, page: &Page<'_>) -> Result<PageParts, Unrepre
     let mut walk = Walk {
         page,
         out: PageParts::default(),
+        first_output: None,
     };
     for (index, node) in tree.blocks.iter().enumerate() {
         match node {
@@ -35,17 +39,59 @@ pub(super) fn project(tree: &Tree, page: &Page<'_>) -> Result<PageParts, Unrepre
                     return Err(reject(vec![index], Why::UnknownNode));
                 }
                 walk.paragraph(children, &[index]);
+                if !children.is_empty() {
+                    walk.output_at(&[index]);
+                }
             }
-            TreeNode::Component { .. } => walk.node(node, vec![index], true)?,
+            TreeNode::Component { .. } | TreeNode::Text(_) => walk.node(node, vec![index], true)?,
             _ => return Err(reject(vec![index], Why::UnknownNode)),
         }
     }
-    walk.out.nothing = tree
+    let named = walk
+        .out
         .blocks
         .iter()
-        .enumerate()
-        .all(|(index, node)| walk.blank(node, &[index]));
+        .flat_map(|block| &block.parts)
+        .filter_map(|part| match part {
+            PagePart::Native(Part::Picture(file)) => file.sha256.as_deref(),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    walk.out.attachments = attached_pictures(page.media)
+        .filter(|file| file.sha256.as_deref().is_some_and(|id| !named.contains(id)))
+        .collect();
+    if !walk.out.attachments.is_empty() {
+        walk.out.attachments_before = walk.first_output.take().map(|path| above(tree, path));
+    }
+    walk.out.nothing = walk.out.attachments.is_empty()
+        && tree
+            .blocks
+            .iter()
+            .enumerate()
+            .all(|(index, node)| walk.blank(node, &[index]));
     Ok(walk.out)
+}
+
+/// A picture goes above a horizontal card, not beside the output inside it.
+fn above(tree: &Tree, mut path: Vec<usize>) -> Vec<usize> {
+    let mut nodes = &tree.blocks[..];
+    for (depth, &index) in path.iter().enumerate() {
+        let Some(TreeNode::Component {
+            name,
+            props,
+            children,
+            ..
+        }) = nodes.get(index)
+        else {
+            break;
+        };
+        if name.as_str() == "Card" && tree::string(props, "direction") == "row" {
+            path.truncate(depth + 1);
+            break;
+        }
+        nodes = children;
+    }
+    path
 }
 
 fn reject(path: Vec<usize>, why: Why) -> Unrepresentable {
@@ -55,9 +101,16 @@ fn reject(path: Vec<usize>, why: Why) -> Unrepresentable {
 struct Walk<'w, 'a> {
     page: &'w Page<'a>,
     out: PageParts,
+    first_output: Option<Vec<usize>>,
 }
 
 impl Walk<'_, '_> {
+    fn output_at(&mut self, path: &[usize]) {
+        if !self.page.media.is_empty() && self.first_output.is_none() {
+            self.first_output = Some(path.to_vec());
+        }
+    }
+
     /// Check `node` and lower the newer components in it. `shown` is false
     /// inside a shell's content that its live output replaces: that content
     /// is checked, but neither lowered nor read. A Slot's content is lowered
@@ -76,7 +129,12 @@ impl Walk<'_, '_> {
         } = node
         else {
             return match node {
-                TreeNode::Text(_) => Ok(()),
+                TreeNode::Text(text) => {
+                    if shown && !text.as_str().trim().is_empty() {
+                        self.output_at(&path);
+                    }
+                    Ok(())
+                }
                 _ => Err(reject(path, Why::UnknownNode)),
             };
         };
@@ -88,6 +146,17 @@ impl Walk<'_, '_> {
             let parts =
                 lower(name, props, children, self.page).map_err(|why| reject(path.clone(), why))?;
             if shown {
+                if parts.iter().any(|part| match part {
+                    PagePart::Text { .. }
+                    | PagePart::Native(Part::Words { .. })
+                    | PagePart::Lines(_)
+                    | PagePart::Matches { .. }
+                    | PagePart::FileChanges(_) => true,
+                    PagePart::Output { streams, .. } => !streams.is_empty(),
+                    _ => false,
+                }) {
+                    self.output_at(&path);
+                }
                 self.controls(&path, &parts);
                 self.out.blocks.push(PageBlock { path, parts });
             }
@@ -107,9 +176,28 @@ impl Walk<'_, '_> {
             }
             "ShellOutput" if shown => {
                 if let Some(text) = (self.page.shell)(ShellOutput::from_props(props)) {
+                    if !text.is_empty() {
+                        self.output_at(&path);
+                    }
                     self.out.live.push((path.clone(), text));
                     inner = false;
                 }
+            }
+            "CodeBlock" if shown && !tree::string(props, "codeString").is_empty() => {
+                self.output_at(&path);
+            }
+            "FileContent" if shown && !tree::string(props, "text").is_empty() => {
+                self.output_at(&path);
+            }
+            "TextContent" if shown && !tree::string(props, "text").is_empty() => {
+                self.output_at(&path);
+            }
+            "ToolText"
+                if shown
+                    && tree::string(props, "tone").is_empty()
+                    && !tree::string(props, "text").is_empty() =>
+            {
+                self.output_at(&path);
             }
             _ => {}
         }

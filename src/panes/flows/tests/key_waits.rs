@@ -311,6 +311,38 @@ fn serving(reply: &Value, paused: bool) -> Value {
     reply
 }
 
+/// A closed approval is not proof that the vault delivered the key. It is
+/// the next overview, not the lack of an open card, that ends the wait.
+#[test]
+fn the_key_check_without_an_open_card_ends_only_on_the_serving_overview() {
+    let pending = asks("overview-first-waiting");
+    let (mut rt, _) = place(&pending);
+    assert!(rt.state.windows.first().dialog.is_none());
+    for _ in 0..2 {
+        assert_eq!(facts(&rt)[0], "State: Waiting for key access");
+        assert!(facts(&rt).iter().any(|s| s == "Key needed: OpenAI"));
+        now_reads(&mut rt, &pending);
+    }
+    let running = serving(&asks("overview-granted-mid-wait"), false);
+    assert_eq!(
+        running["flows"][0]["version"],
+        pending["flows"][0]["version"]
+    );
+    assert_eq!(
+        running["flows"][0]["flow_id"],
+        pending["flows"][0]["flow_id"]
+    );
+    assert_eq!(running["flows"][0]["state"], "enabled");
+    now_reads(&mut rt, &running);
+    let shown = facts(&rt);
+    assert_eq!(shown[0], "State: Running");
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line.starts_with("Key needed:") || line.contains("Waiting for key access"))
+    );
+}
+
 /// `reply`, with its flow paused by the person when `paused`.
 fn with_state(reply: &Value, paused: bool) -> Value {
     let mut reply = reply.clone();
@@ -370,7 +402,7 @@ fn every_recorded_update_leaves_the_serving_version_as_it_was() {
                 let under = filters.map(|filter| {
                     rt.update(|s, _| s.data.flows.filter = filter);
                     settle(rt, 2);
-                    top_of(rt, "No matching flows.").is_none()
+                    top_of(rt, "No matching automations.").is_none()
                 });
                 (
                     under,
@@ -448,7 +480,7 @@ fn only_a_row_basal_marks_as_an_attempt_loses_its_details_and_controls() {
     assert!(
         drawn
             .iter()
-            .any(|words| words.contains("keeps this flow in place")),
+            .any(|words| words.contains("keeps this automation in place")),
         "{drawn:?}"
     );
 

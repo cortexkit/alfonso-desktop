@@ -62,7 +62,10 @@ fn record(effect: Effect) {
         }
         Effect::Read(read) => recorded.reads.push(read),
         Effect::WatchInventory(watch) => recorded.watch = Some(watch),
-        Effect::WatchSession(_) | Effect::OpenPage(_) | Effect::CopyText(_) => {}
+        Effect::AtHome { .. }
+        | Effect::WatchSession(_)
+        | Effect::OpenPage(_)
+        | Effect::CopyText(_) => {}
     });
 }
 
@@ -476,6 +479,10 @@ fn a_new_key_started_from_one_listing_shows_its_steps_there_and_holds_the_other_
         "the replacement says where the new key goes",
         |rt| shows(rt, "The new key replaces it under AI models and Search."),
     );
+    assert!(shows(
+        &rt,
+        "Work that is running now can still use the old key until it ends."
+    ));
     // The models listing doesn't open while the new key is under way, and
     // its press sends nothing.
     press(&mut rt, &disclose(&models()));

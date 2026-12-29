@@ -54,6 +54,7 @@ impl NewAvatar {
             | "creature.sprouts"
             | "creature.pixel-critters"
             | "creature.knitted-toys"
+            | "creature.folded-paper"
             | "creature.small-robots"
             | "creature.drawn-heads" => self.genome.len() == 16_384,
             _ => false,
@@ -181,6 +182,7 @@ pub enum StartFailure {
         message: String,
         project: Option<String>,
         import: Option<String>,
+        cannot_ask: bool,
     },
     Unanswered,
 }
@@ -209,6 +211,14 @@ pub fn start_reply(result: Result<Vec<u8>, CallError>) -> Result<Started, StartF
             message,
             project,
             import,
+            cannot_ask: false,
+        },
+        (Failure::CannotAsk, Some((message, project, import))) => StartFailure::Refused {
+            code: super::projects::PRESENCE_UNAVAILABLE.into(),
+            message,
+            project,
+            import,
+            cannot_ask: true,
         },
         _ => StartFailure::Unanswered,
     })
@@ -232,8 +242,38 @@ pub fn retry(import: &str, row: &str, name: Option<&str>, tag: Option<&str>) -> 
 /// answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RetryFailure {
-    Refused { code: String, message: String },
+    Refused {
+        code: String,
+        message: String,
+        cannot_ask: bool,
+    },
     Unanswered,
+}
+
+impl RetryFailure {
+    /// Whether the row may be going on all the same, which only a read of
+    /// the import can tell. Prefrontal starts the row before it answers, so an
+    /// answer that got lost says nothing of it, nor does a store that failed,
+    /// which can be the read after the start; and a row that "hasn't stopped"
+    /// is one that an earlier try started or that is done by now.
+    pub fn may_go_on(&self) -> bool {
+        match self {
+            Self::Unanswered => true,
+            Self::Refused { code, .. } => {
+                matches!(code.as_str(), "row_not_failed" | "store_unavailable")
+            }
+        }
+    }
+}
+
+/// What a read of the import says of row `row`'s Try again after a failure
+/// that [may have started it](RetryFailure::may_go_on): it went through
+/// unless the row still stands as stopped.
+pub fn retry_went_through(run: &Run, row: &str) -> bool {
+    run.rows
+        .iter()
+        .find(|one| one.row_id == row)
+        .is_none_or(|one| one.state != RowState::Failed)
 }
 
 /// The row as Try again left it, which Prefrontal sends under `row`, or a
@@ -244,14 +284,23 @@ pub fn retry_reply(result: Result<Vec<u8>, CallError>) -> Result<Row, RetryFailu
     struct Held {
         row: Row,
     }
-    let message = match &result {
+    let refused = match &result {
         Err(CallError::Module(refusal)) => Some(refusal.message.clone()),
         _ => None,
     };
     reply::<Held>(Op::CoreImportRetry, result)
         .map(|held| held.row)
-        .map_err(|failure| match (failure, message) {
-            (Failure::Refused(code), Some(message)) => RetryFailure::Refused { code, message },
+        .map_err(|failure| match (failure, refused) {
+            (Failure::Refused(code), Some(message)) => RetryFailure::Refused {
+                code,
+                message,
+                cannot_ask: false,
+            },
+            (Failure::CannotAsk, Some(message)) => RetryFailure::Refused {
+                code: super::projects::PRESENCE_UNAVAILABLE.into(),
+                message,
+                cannot_ask: true,
+            },
             _ => RetryFailure::Unanswered,
         })
 }

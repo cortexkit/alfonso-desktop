@@ -151,6 +151,8 @@ impl MovingSends {
                 resuming: None,
                 listed: Default::default(),
                 earlier_ids: Vec::new(),
+                replacement: None,
+                pressed: None,
             });
         }
     }

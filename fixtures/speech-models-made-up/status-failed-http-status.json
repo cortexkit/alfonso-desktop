@@ -1,0 +1,19 @@
+{
+  "result": {
+    "download_bytes": 4703055333,
+    "job_id": "job_00000000000000000000000000000001",
+    "kind": "models.download",
+    "state": "failed",
+    "error": {
+      "class": "transient",
+      "code": "download_failed",
+      "details": {
+        "file": "model-00001-of-00002.safetensors",
+        "http_status": 503,
+        "reason": "http_status"
+      },
+      "message": "made up",
+      "safe_to_retry_same_request": false
+    }
+  }
+}

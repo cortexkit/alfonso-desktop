@@ -35,19 +35,26 @@ jobs:
         include:
           - platform: darwin-arm64
             runner: macos-15
-            ck-notices: 'Alfonso Setup.app/Contents/Helpers/ck=Alfonso Setup.app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md'
+            ck-notices: &mac-ck-notices 'Alfonso Setup.app/Contents/Helpers/ck=Alfonso Setup.app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md'
             target: aarch64-apple-darwin
-            programs: |
-              Cargo.toml
+            arch: arm64
+            programs: &mac-programs |
+              crates/program/Cargo.toml
               crates/pdf-renderer/Cargo.toml
               crates/dock-tile/Cargo.toml
+          - platform: darwin-x64
+            runner: macos-15
+            ck-notices: *mac-ck-notices
+            target: x86_64-apple-darwin
+            arch: x64
+            programs: *mac-programs
           - platform: linux-x64
             ck-notices: ck=ck-THIRD-PARTY-NOTICES.md
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             arch: x64
             programs: &linux-programs |
-              Cargo.toml
+              crates/program/Cargo.toml
               crates/pdf-renderer/Cargo.toml
               crates/page-view/Cargo.toml
               crates/bus-helper/Cargo.toml
@@ -66,7 +73,7 @@ jobs:
             msvc: amd64
             msvc-runtime: static
             programs: &windows-programs |
-              Cargo.toml
+              crates/program/Cargo.toml
               crates/pdf-renderer/Cargo.toml
               crates/launcher/Cargo.toml
           # The x64 hosted image already has MSVC's ARM64 cross-toolchain,
@@ -101,13 +108,16 @@ jobs:
           PY
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.platform != 'darwin-x64' && matrix.target || '' }}
+      - name: Install the Intel standard library for the pinned Rust toolchain
+        if: matrix.platform == 'darwin-x64'
+        run: rustup target add x86_64-apple-darwin
       - name: Set the app version and build label
         id: version
         run: python script/release/version.py .
       # Fonts, pictures and data compiled in are listed by hand, because the
       # shared action does not discover those files. The check reads the crates
-      # of all five platforms, so one job is enough.
+      # of every platform, so one job is enough.
       - name: Check that every bundled font, picture and data file has its license listed
         if: matrix.platform == 'linux-x64'
         run: python script/release/check-components.py
@@ -115,8 +125,10 @@ jobs:
       # It must run on the build host, before selecting the Windows Arm target
       # and outside Git Bash, which puts its link.exe ahead of Visual Studio's.
       - name: Take the verified ck for Alfonso Setup
+        id: ck
         run: python script/first-install/take-ck.py ${{ matrix.platform }} target/setup-ck/${{ runner.os == 'Windows' && 'ck.exe' || 'ck' }}
       - name: Require the license texts that came with ck
+        if: steps.ck.outputs.setup_available == 'true'
         shell: bash
         run: test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
@@ -147,7 +159,13 @@ jobs:
           '
 
       - name: Build Alfonso with its default features
+        env: &build-label
+          ALFONSO_BUILD_LABEL: ${{ steps.version.outputs.label }}
         run: cargo build --locked --release --bin alfonso-desktop --target ${{ matrix.target }}
+      - name: Link Alfonso Setup with its own Mac executable identity
+        if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'
+        env: *build-label
+        run: cargo build --locked --release -p alfonso-program --features mac-setup --bin alfonso-setup --target ${{ matrix.target }}
       # The app reads PDF documents through this separate program, which every
       # archive carries: beside the app on Linux and Windows, and in
       # Alfonso.app/Contents/Helpers on macOS.
@@ -174,10 +192,9 @@ jobs:
 
       # The license texts of everything in the archive. The packaging steps take
       # the file from beside the programs; on macOS it goes inside Alfonso.app
-      # and Alfonso Setup.app before they are signed. Every program is built with
-      # its default features, and so is this list. If a build names features or
-      # turns the defaults off, this step and the checks after packaging must do
-      # the same.
+      # and Alfonso Setup.app before they are signed. The mac-setup feature adds
+      # a binary to the same package, not a dependency. Both executables use
+      # the same default dependencies and notices.
       # Linux uses Cargo's normal linker. Both Windows targets use +crt-static
       # in .cargo/config.toml.
       - name: List the license texts of everything in the archive
@@ -217,6 +234,9 @@ jobs:
         shell: bash
         env:
           SOURCE: target/${{ matrix.target }}/release
+          ARCH: ${{ matrix.arch }}
+          SETUP_AVAILABLE: ${{ steps.ck.outputs.setup_available }}
+          ALFONSO_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_BUILD_LABEL: ${{ steps.version.outputs.label }}
           DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
           DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
@@ -292,11 +312,16 @@ jobs:
             args+=(--skip-notarize --build-label "$RELEASE_BUILD_LABEL")
           fi
           script/release/macos-sign-notarize.sh "${args[@]}" "$SOURCE/alfonso-desktop"
-          script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-desktop"
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            bash script/release/package-unix-archives.sh darwin arm64 "$SOURCE" dist
-            bash script/release/package-unix-archives.sh darwin arm64 "$SOURCE" dist target/setup-ck/ck
+          if [[ "$SETUP_AVAILABLE" == true ]]; then
+            script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"
           fi
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist
+            if [[ "$SETUP_AVAILABLE" == true ]]; then
+              bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist target/setup-ck/ck
+            fi
+          fi
+          test -s "dist/alfonso-desktop-darwin-$ARCH.zip"
 
       - name: Authenticode signing (not yet available)
         if: runner.os == 'Windows'
@@ -326,6 +351,7 @@ jobs:
       # Check that file against ck, not against Alfonso's system linker.
       # The next step compares both with the signed release's originals.
       - name: Check the license texts inside the finished Alfonso Setup archive
+        if: steps.ck.outputs.setup_available == 'true'
         uses: *third-party-notices
         with:
           mode: check
@@ -337,7 +363,12 @@ jobs:
           programs-with-own-notices: ${{ matrix.ck-notices }}
 
       - name: Verify the bootstrap program and its license texts inside Setup
+        if: steps.ck.outputs.setup_available == 'true'
         run: python script/first-install/check-setup.py ${{ matrix.platform }} target/setup-ck dist
+
+      - name: Keep the verified Intel Setup decision with the archives
+        if: matrix.platform == 'darwin-x64'
+        run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -349,10 +380,34 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           overwrite: true
 
-  candidate:
-    name: Check the five finished systems together
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'release/')
+  intel-start:
+    name: Start the finished Intel Mac package
     needs: archives
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: alfonso-desktop-*-darwin-x64
+          merge-multiple: true
+          path: dist
+      - name: Check the finished archive and open its window without CortexKit
+        run: bash script/release/start-macos-intel.sh dist "$RUNNER_TEMP/alfonso-intel.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-start-log
+          path: ${{ runner.temp }}/alfonso-intel.log
+          overwrite: true
+
+  candidate:
+    name: Check the finished packages together
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'release/')
+    needs: [archives, intel-start]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -373,7 +428,7 @@ jobs:
           { echo '```'; cat dist/*.zip.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    name: Publish the installers and updates for all five systems
+    name: Publish the installers and updates
     if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref_name, 'rehearse/'))
     runs-on: ubuntu-24.04
     permissions:
@@ -399,6 +454,13 @@ jobs:
             --jq "[.workflow_runs[] | select(.head_branch == \"release/$VERSION\")] | first | .id // empty")
           if [[ -z "$run" ]]; then
             echo "No green run on release/$VERSION made files from $GITHUB_SHA. Push that branch first." >&2
+            exit 1
+          fi
+          # Tags use an earlier workflow run, not the jobs of this run.
+          intel=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "Start the finished Intel Mac package" and .conclusion == "success") | .id')
+          if [[ -z "$intel" ]]; then
+            echo "Release run $run has no successful Intel Mac start check." >&2
             exit 1
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

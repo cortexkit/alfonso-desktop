@@ -207,6 +207,12 @@ fn ready(s: &mut App, mode: Mode) {
         .restores
         .get_mut(&seeds.account)
         .unwrap()
+        .start = RestoreStart::Ready;
+    s.data
+        .archive_fleet
+        .restores
+        .get_mut(&seeds.account)
+        .unwrap()
         .targets = Some(Ok(targets));
     s.open_dialog(
         s.windows.first_id(),
@@ -233,6 +239,12 @@ fn locked(s: &mut App, wrong: bool) {
     s.model.agents[1].place = None;
     let file = source::local_file(s, &seeds.password).unwrap().clone();
     ensure_restore(s, file);
+    s.data
+        .archive_fleet
+        .restores
+        .get_mut(&seeds.password)
+        .unwrap()
+        .start = RestoreStart::Ready;
     if wrong {
         let error = wire::body::<wire::RestoreTicket>(value(WRONG)["reply"].to_string().as_bytes())
             .unwrap_err();

@@ -202,12 +202,7 @@ fn the_open_header_keeps_both_lists_filter_and_new_on_one_line() {
             assert_eq!(choice.role, "radio");
             assert_eq!(choice.label.as_deref(), Some(name));
             assert_eq!(choice.rect, [x, 51., 73., 26.]);
-            // Sessions can't be chosen in an ordinary build; a
-            // `sessions-preview` build offers it in every window.
-            assert_eq!(
-                choice.disabled,
-                key == "rail-show-sessions" && !cfg!(feature = "sessions-preview")
-            );
+            assert!(!choice.disabled);
             let label = rt
                 .elements()
                 .into_iter()

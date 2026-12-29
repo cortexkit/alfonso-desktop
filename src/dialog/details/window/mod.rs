@@ -27,12 +27,15 @@ mod closing;
 mod draw;
 mod inner;
 mod parts;
+pub(in crate::dialog) mod permissions;
 mod save_bar;
-pub(super) mod scenes;
-#[cfg(all(test, tests_in = "details"))]
-pub(crate) mod tests;
+pub(in crate::dialog::details) mod scenes;
+#[cfg(test)]
+tests_in! { details: pub(crate) mod tests; }
 
-pub(in crate::dialog) use closing::{holds, keep_open, leave, save_over, saving};
+pub(in crate::dialog) use closing::{
+    blocks_shared_save, holds, keep_open, leave, save_over, saving, settle_close_question,
+};
 pub(super) use draw::surface;
 pub(in crate::dialog) use inner::Content;
 
@@ -55,12 +58,15 @@ pub(crate) struct Window {
     made: Box<MadeOf>,
     /// The making of its own GitHub bot, while that page is open.
     bot: Option<Box<OwnBot>>,
+    permissions: permissions::State,
     entry: Entry,
     /// What waits for the person's word about the changes, or for their Save.
     closing: Option<closing::Closing>,
     /// Whether the column at the left was last drawn narrow, with Archive… and
     /// Retire… on About.
     narrow: Cell<bool>,
+    /// Scene framing lets the picture show the narrow layout on the same canvas.
+    scene_width: Option<f32>,
 }
 
 /// Which control of the shown page is its first: the one the keyboard went to
@@ -81,14 +87,20 @@ impl Window {
             part: Part::default(),
             made: Box::new(persona_config::for_details(s, agent)),
             bot: None,
+            permissions: permissions::State::default(),
             entry: Entry::Unknown,
             closing: None,
             narrow: Cell::default(),
+            scene_width: None,
         }
     }
 }
 
 impl Opened {
+    pub(super) fn on_about(&self) -> bool {
+        self.window.part == Part::About
+    }
+
     pub(in crate::dialog) fn made_of(&self) -> &MadeOf {
         &self.window.made
     }
@@ -141,6 +153,7 @@ fn github(s: &App, opened: &Opened) -> bool {
 fn inside(opened: &Opened) -> bool {
     opened.archive.is_some()
         || opened.own_bot().is_some()
+        || opened.window.permissions.review.is_some()
         || matches!(
             opened.page,
             Page::Persona(_)
@@ -162,20 +175,44 @@ fn over(s: &App, opened: &Opened) -> bool {
 /// Whether going to another page would lose words the person typed. What is
 /// asked about its own bot, the exact level and a picked folder are kept.
 fn typed(s: &App, opened: &Opened) -> bool {
+    opened.archive.as_ref().is_some_and(archive::Form::typed) || typed_row(s, opened).is_some()
+}
+
+fn typed_row(s: &App, opened: &Opened) -> Option<&'static str> {
     let agent = opened.agent();
-    if opened.archive.as_ref().is_some_and(archive::Form::typed) {
-        return true;
-    }
     match &opened.page {
         Page::Rename(change) => {
             let name = &s.agent(agent).unwrap_or(&opened.original).name;
-            !change.sending() && opened.edit.text != *name
+            (!change.sending() && opened.edit.text != *name).then_some(rules::NAME_AND_AVATAR)
         }
-        Page::Purpose(change) => {
-            !change.sending() && opened.edit.text != super::purpose(s, agent).unwrap_or_default()
-        }
-        _ => false,
+        Page::Purpose(change) => (!change.sending()
+            && opened.edit.text != super::purpose(s, agent).unwrap_or_default())
+        .then_some(alfonso_core::panes::hire::PURPOSE),
+        _ => None,
     }
+}
+
+/// About saves each row separately. Count only edits that closing would lose,
+/// even if the person has gone to another page since making the edit.
+fn about_changes(s: &App, opened: &Opened) -> impl Iterator<Item = &'static str> {
+    let name = typed_row(s, opened).or_else(|| {
+        matches!(&opened.page, Page::Avatar(picker) if picker.changed())
+            .then_some(rules::NAME_AND_AVATAR)
+    });
+    [name, opened.questions.unsent().then_some(rules::QUESTIONS)]
+        .into_iter()
+        .flatten()
+}
+
+/// Whether closing the details would lose what the person typed or picked and
+/// didn't send. What it is made of is asked about in its own bar
+/// ([`closing`]).
+pub(in crate::dialog) fn holds_changes(s: &App, opened: &Opened) -> bool {
+    !opened.left(s)
+        && !over(s, opened)
+        && (about_changes(s, opened).next().is_some()
+            || opened.archive.as_ref().is_some_and(archive::Form::typed)
+            || opened.folders.picked().is_some())
 }
 
 /// Shows `part` and gives it the keyboard in the list. A page inside another
@@ -219,8 +256,12 @@ fn go(s: &mut App, which: WindowId, part: Part, tx: &mut Tx) {
     if opened.archive.is_some() || !matches!(opened.page, Page::Rows) {
         opened.change_page(Page::Rows);
     }
+    if opened.window.part != part {
+        opened.window.permissions.visit += 1;
+    }
     opened.window.part = part;
     opened.window.bot = None;
+    opened.window.permissions.review = None;
     opened.window.entry = Entry::Unknown;
     // Going to another page is an answer too: the person stays.
     opened.window.closing = None;
@@ -338,7 +379,7 @@ pub(super) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => rules::beside(part, true, github),
         Key::Right | Key::Enter | Key::Tab => {
             // A page with nothing to press leaves Tab to go on by itself.
-            if !has_controls(s, held, part) {
+            if !has_controls(s, held, part, s.windows.id_of(tx.window_key())) {
                 return ev.key != Key::Tab;
             }
             if let Some(entry) = entry(s, tx) {
@@ -374,13 +415,14 @@ fn entry<'a>(s: &'a mut App, tx: &Tx) -> Option<&'a mut Entry> {
 }
 
 /// Whether the shown page has anything the keyboard can go to.
-fn has_controls(s: &App, held: &Opened, part: Part) -> bool {
+fn has_controls(s: &App, held: &Opened, part: Part, window: WindowId) -> bool {
     inside(held)
         || match part {
             Part::Workers => persona_config::can_check_again(s, held.made_of()),
             Part::Memory => parts::memories(held).is_some(),
             Part::GitHub => own_bot::button(s, held).is_some(),
             Part::Folders => !folders::keys(s, held).is_empty(),
+            Part::Permissions => permissions::has_controls(s, held, window),
             _ => true,
         }
 }
@@ -430,9 +472,12 @@ pub(super) fn keys(s: &App, held: &Opened, which: WindowId) -> Vec<String> {
             .map(|_| MEMORIES.to_owned())
             .into_iter()
             .collect(),
-        Part::Abilities | Part::Skills | Part::Automations | Part::Tools | Part::Workers => {
-            Vec::new()
-        }
+        Part::Abilities
+        | Part::Skills
+        | Part::Automations
+        | Part::Permissions
+        | Part::Tools
+        | Part::Workers => Vec::new(),
     }
 }
 

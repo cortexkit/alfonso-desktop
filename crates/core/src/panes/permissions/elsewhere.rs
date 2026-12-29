@@ -17,63 +17,20 @@ use super::everywhere::{Everywhere, Standing};
 use super::{
     Card, Grant, Holder, HolderGroup, Inventory, List, Machines, Model, Notice, Operation,
     Permissions, RemovalScope, Removals, Review, Row, SharedRow, Shown, THIS_COMPUTER, View,
-    Workers, card, holder_agent, holder_name, installed_module_denial, last_read, newest_named,
-    no_permissions, paired, scope_words, sections, subject_text, view_of, workers_section,
+    Workers, about, card, holder_agent, holder_name, installed_module_denial, last_read,
+    newest_named, no_permissions, paired, scope_words, sections, subject_text, view_of,
+    workers_section,
 };
 use crate::computer_labels;
 use crate::model::ago_phrase;
-
-/// Whether the Permissions page lists what counts only on the person's other
-/// computers. Read it only through [`offered`].
-pub const OFFERED: bool = crate::permission_sign::OFFERED;
-
-/// [`OFFERED`], or what a test or a picture set for its own thread.
-pub fn offered() -> bool {
-    SWITCHED.get().unwrap_or(OFFERED)
-}
-
-thread_local! {
-    /// What a test or a picture set in place of [`OFFERED`].
-    static SWITCHED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Has [`offered`] answer yes on this thread from now on, for a picture: it
-/// is drawn by a program that ends with it.
-pub fn offer_for_picture() {
-    SWITCHED.set(Some(true));
-}
-
-/// Has [`offered`] answer `on` on this thread until the returned scope is
-/// dropped, by the end of a test or by a panic unwinding through it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn offer_for_tests(on: bool) -> Offered {
-    Offered {
-        before: SWITCHED.replace(Some(on)),
-        _thread: std::marker::PhantomData,
-    }
-}
-
-/// See [`offer_for_tests`]. It can't leave its thread, since what it sets is
-/// that thread's alone.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use = "the switch is set only while the scope is held"]
-pub struct Offered {
-    before: Option<bool>,
-    _thread: std::marker::PhantomData<*const ()>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for Offered {
-    fn drop(&mut self) {
-        SWITCHED.set(self.before);
-    }
-}
 
 /// How a paired computer's list can be read now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     /// The rows held came over the link it has now, and may be revoked.
     Ready,
+    /// The list is current, but the paired computer doesn't offer revokes.
+    ReadOnly,
     /// It is connected and the first read over this link hasn't answered.
     /// Rows held meanwhile came over an earlier one.
     Reading,
@@ -81,7 +38,7 @@ pub enum Reach {
     Away,
     /// It is connected and the latest read failed.
     Failed,
-    /// Its version doesn't share its list, or its removal, with a paired app.
+    /// Its version doesn't share its list with a paired app.
     Older,
 }
 
@@ -104,8 +61,8 @@ pub struct Here<'a> {
     pub removals: &'a Removals,
     /// Its machine id, by which another computer's list names it.
     pub machine: Option<&'a str>,
-    /// How rows that wait for the person and lasting refusals are marked;
-    /// none while they aren't.
+    /// Settings for the local signing controls, when offered. The status of
+    /// shared rows is shown even without those controls.
     pub everywhere: Option<&'a Everywhere>,
 }
 
@@ -130,7 +87,7 @@ impl There<'_> {
     fn line(&self, now: i64) -> Option<String> {
         let name = self.name;
         let gone = match self.reach {
-            Reach::Ready | Reach::Reading => return None,
+            Reach::Ready | Reach::ReadOnly | Reach::Reading => return None,
             Reach::Older => {
                 return Some(format!(
                     "{name} needs an update to show its permissions here."
@@ -152,13 +109,45 @@ impl There<'_> {
     pub fn off(&self) -> Option<String> {
         let name = self.name;
         Some(match self.reach {
-            Reach::Ready => return None,
+            Reach::Ready | Reach::ReadOnly => return None,
             Reach::Reading => format!("Reading {name}\u{2019}s permissions\u{2026}"),
             Reach::Away => format!("{name} isn\u{2019}t connected."),
             Reach::Failed => format!("{name} couldn\u{2019}t be read."),
             Reach::Older => format!("{name} needs an update."),
         })
     }
+}
+
+/// A details page names one computer. Pending or missing data on that
+/// computer must not fall back to permissions on this one.
+pub fn view_on(
+    one: &There<'_>,
+    here_machine: Option<&str>,
+    everywhere: Option<&Everywhere>,
+    model: &Model,
+    shown: Shown<'_>,
+    workers: Workers,
+    now: i64,
+) -> View {
+    if one.held.inventory.is_none() {
+        return one.line(now).map_or(View::Reading, View::Failed);
+    }
+    // The combined view already supplies ordering, computer names and the
+    // controls available from here. Give it only the rows of this computer.
+    view(
+        &Here {
+            held: &Permissions::default(),
+            removals: &Removals::default(),
+            machine: here_machine,
+            everywhere,
+        },
+        std::slice::from_ref(one),
+        model,
+        shown,
+        workers,
+        None,
+        now,
+    )
 }
 
 /// One permission in the order the page lists them: which computer's list
@@ -248,7 +237,7 @@ fn ordered(mut groups: Merged<'_>) -> Merged<'_> {
         if let Some(named) = newest_named(rows.iter().map(|row| row.grant)) {
             holder.clone_from(named);
         }
-        rows.sort_by_key(|row| !row.grant.danger);
+        super::linked::order(rows, |row| (row.source, row.grant));
     }
     paired(groups)
 }
@@ -359,16 +348,16 @@ pub fn view(
         cursor(0),
         now,
     );
+    let plain = Everywhere::default();
+    let everywhere = here.everywhere.unwrap_or(&plain);
     let mark = |list: &mut List, held: &Permissions, on: Option<&str>| {
-        if let (Some(everywhere), Some(inventory)) = (here.everywhere, &held.inventory) {
-            match on {
-                None => everywhere.mark(list, inventory),
-                Some(name) => Everywhere {
-                    computer: Some(name.to_owned()),
-                    services: everywhere.services.clone(),
-                }
-                .mark(list, inventory),
-            }
+        if let Some(inventory) = &held.inventory {
+            everywhere.mark(
+                list,
+                inventory,
+                on,
+                here.everywhere.is_some() && on.is_none(),
+            );
         }
     };
     let answered = there.iter().any(|one| one.held.inventory.is_some());
@@ -404,7 +393,7 @@ pub fn view(
             parts.push(Parts::default());
             continue;
         };
-        if one.ready() {
+        if matches!(one.reach, Reach::Ready | Reach::ReadOnly) {
             if inventory.incomplete {
                 list.missing.push(format!(
                     "Some permissions on {} couldn\u{2019}t be read. They don\u{2019}t count \
@@ -505,7 +494,6 @@ fn heading(holder: Holder, model: &Model, everyone: bool) -> HolderGroup {
     HolderGroup {
         name: holder_name(&holder, model),
         agent: holder_agent(&holder).map(str::to_owned),
-        installed_module: matches!(holder, Holder::InstalledModule { .. }),
         everyone,
         rows: Vec::new(),
         notices: Vec::new(),
@@ -527,11 +515,11 @@ fn group(
     let mut group = heading(holder, model, everyone);
     let mixed = listed.iter().any(|row| row.source != 0);
     let subjects: Vec<String> = listed.iter().map(|row| subject_text(row.grant)).collect();
-    for (row, subject) in listed.into_iter().zip(&subjects) {
+    for (row, alike) in listed.into_iter().zip(super::linked::repeated(&subjects)) {
         let Some(mut drawn) = parts[row.source].rows.remove(&row.index) else {
             continue;
         };
-        drawn.alike = subjects.iter().filter(|other| *other == subject).count() > 1;
+        drawn.alike = alike;
         if row.source == 0 {
             if mixed && alone(&row) {
                 drawn.only = Some("only on this computer".into());
@@ -590,6 +578,10 @@ fn of_another(drawn: &mut Row, here: &Here<'_>, there: &[There<'_>], row: &Liste
     } else if row.grant.flagged() {
         drawn.only = Some(format!("on {}", one.name));
     }
+    drawn.scope = about::covers_there(std::mem::take(&mut drawn.scope), one.name);
+    if one.reach == Reach::ReadOnly {
+        drawn.revoke = None;
+    }
     if let Some(control) = &mut drawn.revoke {
         // Its press asks first, naming the computer.
         control.label = "Revoke\u{2026}";
@@ -608,21 +600,17 @@ fn of_another(drawn: &mut Row, here: &Here<'_>, there: &[There<'_>], row: &Liste
             .held
             .inventory
             .as_ref()
+            .filter(|_| one.reach != Reach::ReadOnly)
             .and_then(|inventory| card::scopes_in(inventory, one.removals, row.grant, true));
     }
-    match &mut drawn.standing {
-        // Both are signed on the computer that lists them.
-        Some(Standing::Waiting { asks, .. }) => *asks = false,
-        Some(no @ Standing::No) => {
-            let more = match row.also.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            *no = Standing::NoThere {
-                line: format!("Not allowed on {}{more}. Change it there.", one.name),
-            };
-        }
-        _ => {}
+    if let Some(no @ Standing::NoLocked) = &mut drawn.standing {
+        let more = match row.also.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        *no = Standing::NoThere {
+            line: format!("Not allowed on {}{more}. Change it there.", one.name),
+        };
     }
     drawn.there = Some(Place {
         machine: one.machine.to_owned(),
@@ -687,6 +675,7 @@ pub fn review(
     scope: RemovalScope,
 ) -> Option<Review> {
     let mut review = super::review_of(one.held, one.removals, model, called, grant, scope, true)?;
+    review.footer = Some(super::FOOTER);
     let name = one.name;
     for choice in &mut review.choices {
         if choice.scope == RemovalScope::ThisComputer {
@@ -734,14 +723,18 @@ pub fn review_through(
         all_computers: true,
         ..offered
     });
-    super::review::review_offering(
+    let review = super::review::review_offering(
         removals,
         &Machines::of(held.inventory.as_ref()?, called),
         grant,
         &super::group_name(held, model, grant),
         scope,
         offered,
-    )
+    )?;
+    Some(Review {
+        footer: (scope == RemovalScope::AllComputers).then_some(super::FOOTER),
+        ..review
+    })
 }
 
 /// `operation` as a press on another computer's row names it to the input

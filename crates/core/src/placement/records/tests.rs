@@ -22,6 +22,71 @@ fn record(page: &str) -> WindowRecord {
 }
 
 #[test]
+fn wayland_size_unreadable_or_impossible_does_not_discard_the_record() {
+    let fields = |width: &str, height: &str, maximized: &str| {
+        format!(r#"{{"width":{width},"height":{height},"maximized":{maximized}}}"#)
+    };
+    for member in [
+        "null".into(),
+        "[]".into(),
+        r#"{"maximized":true}"#.into(),
+        fields("1300", "850", r#""yes""#),
+        fields("0", "850", "true"),
+        fields("1300", "639", "true"),
+        fields("979", "850", "true"),
+        fields("1300", "20000", "true"),
+        fields("1e309", "850", "true"),
+    ] {
+        let json = format!(
+            r#"{{"windows":[{{"page":"Focus","focus":"A","place":{{"display":"Side"}},"wayland_size":{member}}},{{"page":"Fleet"}}]}}"#
+        );
+        let saved = serde_json::from_str::<WindowRecords>(&json).unwrap();
+        assert_eq!(saved.windows.len(), 2);
+        let first = &saved.windows[0];
+        assert_eq!(first.wayland_size, None, "{member}");
+        assert_eq!(first.page, "Focus");
+        assert_eq!(first.focus.as_deref(), Some("A"));
+        assert_eq!(first.place.as_ref().unwrap().display, "Side");
+        assert_eq!(saved.windows[1].page, "Fleet");
+    }
+    assert!(WaylandSize::new((f32::NAN, 850.), false).is_none());
+    assert!(WaylandSize::new((1300., f32::INFINITY), false).is_none());
+}
+
+#[test]
+fn wayland_size_is_omitted_for_an_old_record_and_ignored_by_an_old_reader() {
+    let mut record: WindowRecord =
+        serde_json::from_str(r#"{"view":"Focus","place":{"display":"Side"}}"#).unwrap();
+    assert_eq!(record.wayland_size, None);
+    assert!(
+        serde_json::to_value(&record)
+            .unwrap()
+            .get("wayland_size")
+            .is_none()
+    );
+    record.wayland_size = WaylandSize::new((1325.5, 895.), true);
+    let json = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        json["wayland_size"],
+        serde_json::json!({"width":1325.5,"height":895.,"maximized":true})
+    );
+    assert_eq!(
+        serde_json::from_value::<WindowRecord>(json.clone()).unwrap(),
+        record
+    );
+
+    // The older shape has no Wayland member and reads the same physical place.
+    #[derive(Deserialize)]
+    struct OldRecord {
+        page: String,
+        place: Option<Saved>,
+    }
+    let old: OldRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(old.page, "Focus");
+    assert_eq!(old.place, record.place);
+}
+
+#[test]
 fn record_round_trip_keeps_inherited_and_explicit_all_workspaces_distinct() {
     let mut a = record("Focus");
     a.place = Some(Saved {
@@ -458,4 +523,148 @@ fn the_views_file_reads_rail_list_before_scope_and_writes_rail_list_alone() {
         serde_json::json!({"sort": "name", "choices": [{"project": "p-views"}]})
     );
     assert_eq!(Pages::from_text(&text).unwrap().rail_list(), views_list());
+}
+
+/// A record's Settings page and routing tab are written as stable words of
+/// their own, left out when absent, and read back whole.
+#[test]
+fn settings_page_and_tab_round_trip_and_are_omitted_when_absent() {
+    let routing = crate::wire::Op::RoutingSettingsPage.module();
+    let plain = WindowRecord {
+        settings_page: Some(Page::Updates),
+        ..record("Settings")
+    };
+    let routed = WindowRecord {
+        settings_page: Some(Page::Module(routing.into())),
+        settings_tab: Some(crate::panes::settings::navigation::Tab::Models),
+        ..record("Settings")
+    };
+    let bare = record("Settings");
+    let saved = WindowRecords {
+        windows: vec![plain.clone(), routed.clone(), bare],
+    };
+    let json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(json["windows"][0]["settings_page"], "updates");
+    assert!(json["windows"][0].get("settings_tab").is_none());
+    assert_eq!(
+        json["windows"][1]["settings_page"],
+        serde_json::json!(format!("module:{routing}"))
+    );
+    assert_eq!(json["windows"][1]["settings_tab"], "models");
+    assert!(json["windows"][2].get("settings_page").is_none());
+    assert!(json["windows"][2].get("settings_tab").is_none());
+    assert_eq!(
+        serde_json::from_value::<WindowRecords>(json).unwrap(),
+        saved
+    );
+}
+
+/// Older files without the new keys, and files holding a page or tab this
+/// build doesn't know (or another place's page), read as absent for that
+/// field and load everything else they saved.
+#[test]
+fn unknown_or_missing_settings_pages_still_load_the_rest_of_the_record() {
+    let pages = Pages::initial(None);
+    let routing = crate::wire::Op::RoutingSettingsPage.module();
+
+    let old: WindowRecord =
+        serde_json::from_str(r#"{"page": "Settings", "focus": "kept", "rail_open": true}"#)
+            .unwrap();
+    assert_eq!(old.settings_page, None);
+    assert_eq!(old.settings_tab, None);
+    let restored = old.restore(&pages, &Fleet::default());
+    assert_eq!(restored.page, "Settings");
+    assert_eq!(restored.focus.as_deref(), Some("kept"));
+    assert_eq!(restored.rail_open, Some(true));
+
+    let text = r#"{"windows": [
+            {"page": "Settings", "focus": "kept-a", "settings_page": "telepathy"},
+            {"page": "Settings", "focus": "kept-b", "settings_page": "module:"},
+            {"page": "Settings", "focus": "kept-c", "settings_page": 5},
+            {"page": "Settings", "focus": "kept-d", "settings_page": {"debug": "Updates"}},
+            {"page": "Settings", "focus": "kept-e", "settings_page": "updates", "settings_tab": "sideways"},
+            {"page": "Settings", "focus": "kept-f", "settings_page": "updates", "settings_tab": "models"},
+            {"page": "Settings", "focus": "kept-g", "settings_page": "spending"},
+            {"page": "Focus", "focus": "kept-h", "settings_page": "updates", "settings_tab": "plans"}
+        ]}"#;
+    let file: WindowRecords = serde_json::from_str(text).unwrap();
+    assert_eq!(file.windows.len(), 8, "every record loaded");
+    for (i, focus) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        let expected = format!("kept-{focus}");
+        let r = &file.windows[i];
+        assert_eq!(r.settings_page, None);
+        assert_eq!(r.focus.as_deref(), Some(expected.as_str()));
+        let r = r.clone().restore(&pages, &Fleet::default());
+        assert_eq!(r.focus.as_deref(), Some(expected.as_str()));
+    }
+    let tab_unknown = &file.windows[4];
+    assert_eq!(tab_unknown.settings_page, Some(Page::Updates));
+    assert_eq!(tab_unknown.settings_tab, None);
+    let non_routing_tab = file.windows[5].clone().restore(&pages, &Fleet::default());
+    assert_eq!(non_routing_tab.settings_page, Some(Page::Updates));
+    assert_eq!(non_routing_tab.settings_tab, None);
+    let spending = file.windows[6].clone().restore(&pages, &Fleet::default());
+    assert_eq!(
+        spending.settings_page, None,
+        "Spending is a link, not a page"
+    );
+    let elsewhere = file.windows[7].clone().restore(&pages, &Fleet::default());
+    assert_eq!(elsewhere.settings_page, None);
+    assert_eq!(elsewhere.settings_tab, None);
+    assert_eq!(elsewhere.focus.as_deref(), Some("kept-h"));
+
+    // Routing's own page keeps a tab, and restores without one too.
+    let routed = WindowRecord {
+        page: "Settings".into(),
+        settings_page: Some(Page::Module(routing.into())),
+        settings_tab: Some(crate::panes::settings::navigation::Tab::Plans),
+        ..WindowRecord::default()
+    }
+    .restore(&pages, &Fleet::default());
+    assert_eq!(
+        routed.settings_tab,
+        Some(crate::panes::settings::navigation::Tab::Plans)
+    );
+    let no_tab = WindowRecord {
+        settings_tab: None,
+        ..routed.clone()
+    }
+    .restore(&pages, &Fleet::default());
+    assert_eq!(no_tab.settings_tab, None);
+}
+
+/// A file this build writes with the new members still reads in an earlier
+/// build's record struct, which knows only the older members and ignores
+/// keys it doesn't have (`WindowRecord` denies no unknown fields).
+#[test]
+fn an_earlier_build_reads_a_file_with_settings_page_members() {
+    #[derive(serde::Deserialize)]
+    struct EarlierWindow {
+        page: String,
+        focus: Option<String>,
+        rail_open: Option<bool>,
+    }
+    #[derive(serde::Deserialize)]
+    struct EarlierRecords {
+        windows: Vec<EarlierWindow>,
+    }
+
+    let routing = crate::wire::Op::RoutingSettingsPage.module();
+    let saved = WindowRecords {
+        windows: vec![WindowRecord {
+            page: "Settings".into(),
+            focus: Some("f-1".into()),
+            rail_open: Some(true),
+            settings_page: Some(Page::Module(routing.into())),
+            settings_tab: Some(crate::panes::settings::navigation::Tab::Advanced),
+            ..WindowRecord::default()
+        }],
+    };
+    let text = serde_json::to_string_pretty(&saved).unwrap();
+    let earlier: EarlierRecords = serde_json::from_str(&text).unwrap();
+    assert_eq!(earlier.windows.len(), 1);
+    assert_eq!(earlier.windows[0].page, "Settings");
+    assert_eq!(earlier.windows[0].focus.as_deref(), Some("f-1"));
+    assert_eq!(earlier.windows[0].rail_open, Some(true));
+    assert_eq!(serde_json::from_str::<WindowRecords>(&text).unwrap(), saved);
 }

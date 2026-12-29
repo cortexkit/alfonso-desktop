@@ -5,7 +5,7 @@ use crate::dialog::call::scenes::aft::{Sample, sample};
 use crate::source_syntax::HIGHLIGHT_RUNS;
 use serde_json::json;
 
-fn message(call: Sample) -> Message {
+pub(super) fn message(call: Sample) -> Message {
     serde_json::from_value(json!({
         "messageId":"weather-call", "ordinal":1, "role":"assistant", "parts":[{
             "type":"tool", "tool":call.tool, "status":call.status, "input":call.input,

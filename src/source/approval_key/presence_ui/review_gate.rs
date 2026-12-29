@@ -35,9 +35,10 @@
 //! hidden here altogether; one only this computer can answer can still be
 //! opened again from where it is listed.
 //!
-//! A review the person's own answer ended closes without a word, whether
-//! its source says so first or replies to the answer first; one that ended
-//! any other way says why for ten seconds, as a short request does.
+//! A review the person's own answer ended closes without a word. When a
+//! local review is no longer listed, the system's prompt already tells the
+//! person it is over. Expiry, a local withdrawal and the end of a paired
+//! review that wasn't answered here still show a message for ten seconds.
 //!
 //! The steps that run off the window (a paired check and a paired send) are
 //! handed out as typed work ([`take_checks`], [`take_sends`]), which the
@@ -96,6 +97,7 @@ pub(crate) struct Desk {
     stood_busy: bool,
     /// The reviews whose dialog has opened by itself, until their deadline.
     offered: HashMap<ReviewIdentity, ReviewDeadline>,
+    result_offers: Vec<(ReviewIdentity, Card)>,
     /// What the driver's own work brought for the next poll.
     arrived: live::Arrived,
     /// Offers new reviews in a test, which has no live sources.
@@ -118,15 +120,34 @@ struct Known {
     /// devices may answer it, for the words it shows once no longer listed.
     computer: String,
     shared: bool,
-    /// Why its computer said it ended, in the words its dialog shows from
-    /// then on, even once the watch that said so is gone.
-    ended: Option<&'static str>,
+    /// What its dialog does once it knows the review is over, even if the
+    /// watch is later lost.
+    ended: Option<End>,
+    not_counted: Option<words::AnswerFailure>,
     /// The person's answer here that is on its way or may have arrived.
     answering: Option<Decision>,
     /// That answer ended the review: its dialogs close.
     answered: bool,
     /// When a dialog first said why the review ended.
     said: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Silent,
+    Says(&'static str),
+}
+
+impl End {
+    fn standing(self, mut standing: Standing) -> Option<Standing> {
+        match self {
+            Self::Silent => None,
+            Self::Says(words) => {
+                standing.when = When::Ended(words);
+                Some(standing)
+            }
+        }
+    }
 }
 
 /// How long a dialog says why its review ended before it closes, as a short
@@ -202,6 +223,11 @@ impl ApprovalKeys {
     pub(crate) fn verification(&mut self) -> &mut Verification {
         &mut self.full_reviews.verification
     }
+
+    /// Whether that check is open now.
+    pub(crate) fn verifies(&self) -> bool {
+        self.full_reviews.verification.busy()
+    }
 }
 
 impl Desk {
@@ -226,6 +252,7 @@ impl Desk {
                 computer: String::new(),
                 shared: false,
                 ended: None,
+                not_counted: None,
                 answering: None,
                 answered: false,
                 said: None,
@@ -331,6 +358,7 @@ fn watching(keys: &ApprovalKeys, identity: &ReviewIdentity) -> Watching {
 /// Where `identity` stands for its dialogs now, and the version of what
 /// answers it, which the dialogs draw their answers for.
 fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) -> Option<Standing> {
+    let local = matches!(identity.origin(), ReviewOrigin::Local);
     let checking = keys.full_reviews.verification.busy();
     let check_missing = keys.system == System::Linux && keys.daemon.is_none();
     let watching = watching(keys, identity);
@@ -358,16 +386,29 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
         decline: None,
         answering: None,
     };
+    if let Some(failure) = desk
+        .reviews
+        .get(identity)
+        .and_then(|known| known.not_counted)
+    {
+        desk.version(identity, None);
+        standing.when = When::NotCounted(failure);
+        return Some(standing);
+    }
     let Some((deadline, held, state, computer, shared)) = found else {
         desk.version(identity, None);
-        let known = desk.reviews.get(identity)?;
-        // This computer's daemon can say the review ended before it replies
-        // to the answer that ended it: until then the answer is on its way.
-        if known.answered
-            || (known.ended.is_none()
-                && known.answering.is_some()
-                && matches!(identity.origin(), ReviewOrigin::Local))
-        {
+        let known = desk.reviews.get_mut(identity)?;
+        // While the watch is away, the service can still be checking a
+        // press it took here. A complete list, or the review's expiry,
+        // ends the dialog even if that press hasn't had a reply.
+        let answering = local
+            && matches!(watching, Watching::No)
+            && known.ended.is_none()
+            && known.answering.is_some()
+            && known
+                .deadline
+                .is_some_and(|deadline| !deadline.is_expired(now));
+        if known.answered || answering {
             standing.answering = known.answering;
             standing.when = When::Left(
                 known
@@ -375,6 +416,9 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
                     .map_or(Duration::ZERO, |deadline| deadline.remaining(now)),
             );
             return Some(standing);
+        }
+        if let Some(end) = known.ended {
+            return end.standing(standing);
         }
         // The local service lists every open review once its list is
         // complete; a paired watch, those it carried since it opened.
@@ -386,35 +430,67 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
                 .upgrade()
                 .is_some_and(|listed| Arc::ptr_eq(&listed, watch)),
         };
-        if let Some(words) = known.ended {
-            standing.when = When::Ended(words);
-            return Some(standing);
-        }
-        standing.when = match known.deadline {
-            Some(deadline) if deadline.is_expired(now) => When::Ended(words::EXPIRED),
-            _ if ended && known.shared => When::Ended(words::SHARED_ENDED),
-            _ if ended => When::Ended(words::ALREADY_ANSWERED),
+        let end = match known.deadline {
+            Some(deadline) if deadline.is_expired(now) => End::Says(words::EXPIRED),
+            _ if ended && local => End::Silent,
+            _ if ended && known.shared => End::Says(words::SHARED_ENDED),
+            _ if ended => End::Says(words::ALREADY_ANSWERED),
             // Its watch went, or a new one hasn't listed it yet: it can't
             // be answered until it is listed again.
             Some(deadline) => {
-                standing.status = Some(words::watch_closed(&known.computer));
-                When::Left(deadline.remaining(now))
+                standing.status = Some(if local {
+                    words::LOCAL_WATCH_CLOSED.into()
+                } else {
+                    words::watch_closed(&known.computer)
+                });
+                standing.when = When::Left(deadline.remaining(now));
+                return Some(standing);
             }
-            None => When::Ended(words::ALREADY_ANSWERED),
+            None => End::Says(words::ALREADY_ANSWERED),
         };
-        return Some(standing);
+        known.ended = Some(end);
+        if matches!(end, End::Silent) {
+            // If the service lists it as open again, it can open a fresh
+            // dialog. The person's own Close is still remembered separately.
+            desk.offered.remove(identity);
+        }
+        return end.standing(standing);
+    };
+    let end = if deadline.is_expired(now) {
+        Some(words::EXPIRED)
+    } else {
+        match state {
+            State::Local(LocalStatus::Expired)
+            | State::Paired {
+                answer: Some(ReviewAnswerStatus::Expired),
+                ..
+            } => Some(words::EXPIRED),
+            State::Paired {
+                answer: Some(ReviewAnswerStatus::NoLongerOpen),
+                ..
+            } => Some(if shared {
+                words::SHARED_ENDED
+            } else {
+                words::ALREADY_ANSWERED
+            }),
+            _ => None,
+        }
     };
     if let Some(known) = desk.reviews.get_mut(identity) {
         known.deadline = Some(deadline);
+        if let Some(words) = end {
+            known.ended.get_or_insert(End::Says(words));
+        } else {
+            // Listed as open again, so its earlier end no longer describes it.
+            known.ended = None;
+            known.said = None;
+        }
         known.listed_on = match &watching {
             Watching::Paired(watch) => Arc::downgrade(watch),
             Watching::No | Watching::Local => std::sync::Weak::new(),
         };
         known.computer.clone_from(&computer);
         known.shared = shared;
-        // Listed as open again, so its earlier end no longer describes it.
-        known.ended = None;
-        known.said = None;
         match state {
             State::Paired { answer, .. } => match answer {
                 Some(ReviewAnswerStatus::Acknowledged) => known.answered = true,
@@ -443,11 +519,15 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
     if let Some(closed) = desk.closed.get_mut(identity) {
         *closed = (*closed).min(deadline);
     }
-    if deadline.is_expired(now) {
+    if let Some(words) = end {
         desk.version(identity, None);
-        standing.when = When::Ended(words::EXPIRED);
         standing.answering = None;
-        return Some(standing);
+        return desk
+            .reviews
+            .get(identity)
+            .and_then(|known| known.ended)
+            .unwrap_or(End::Says(words))
+            .standing(standing);
     }
     standing.when = When::Left(deadline.remaining(now));
     match state {
@@ -459,8 +539,8 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
             LocalStatus::OutcomeUnknown => {
                 standing.status = Some(words::outcome_unknown(&computer, watch_open));
             }
-            LocalStatus::Expired => standing.when = When::Ended(words::EXPIRED),
             LocalStatus::Open
+            | LocalStatus::Expired
             | LocalStatus::AwaitingReply
             | LocalStatus::Confirmed
             | LocalStatus::Declined => {}
@@ -489,14 +569,6 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
                     | ReviewAnswerStatus::NotSent
                     | ReviewAnswerStatus::Refused(_),
                 ) => standing.refusal = Some(words::UNSENT.into()),
-                Some(ReviewAnswerStatus::Expired) => standing.when = When::Ended(words::EXPIRED),
-                Some(ReviewAnswerStatus::NoLongerOpen) => {
-                    standing.when = When::Ended(if shared {
-                        words::SHARED_ENDED
-                    } else {
-                        words::ALREADY_ANSWERED
-                    });
-                }
                 _ => {}
             }
             if check_missing && held.is_some() {
@@ -505,7 +577,9 @@ fn standing(keys: &mut ApprovalKeys, identity: &ReviewIdentity, now: Instant) ->
         }
     }
     let paired = matches!(state, State::Paired { .. });
-    let version = desk.version(identity, held);
+    // The press reaches the window before the service reports it as pending.
+    // Neither answer is available during that handoff, even on a slow reply.
+    let version = desk.version(identity, held.filter(|_| standing.answering.is_none()));
     standing.decline = version;
     standing.approve = version.filter(|_| !checking && !(paired && check_missing));
     Some(standing)
@@ -546,7 +620,47 @@ pub(in crate::source::approval_key) fn ended(
             EndReason::Answered => words::ALREADY_ANSWERED,
             EndReason::Unknown(_) => continue,
         };
-        known.ended = Some(words);
+        known.ended = Some(End::Says(words));
+    }
+}
+
+/// A notice from the local service names why a review already verified on its
+/// watch ended.
+pub(in crate::source::approval_key) fn ended_here(
+    keys: &mut ApprovalKeys,
+    identity: &ReviewIdentity,
+    words: &'static str,
+    now: Instant,
+) {
+    if let Some(known) = keys.full_reviews.reviews.get_mut(identity) {
+        let words = if known
+            .deadline
+            .is_some_and(|deadline| deadline.is_expired(now))
+        {
+            words::EXPIRED
+        } else {
+            words
+        };
+        known.ended = Some(End::Says(words));
+    }
+}
+
+pub(super) fn answer_outcome(
+    keys: &mut ApprovalKeys,
+    facts: &ReviewFacts,
+    failure: Option<words::AnswerFailure>,
+) {
+    let desk = &mut keys.full_reviews;
+    let identity = facts.identity();
+    if let Some(failure) = failure {
+        desk.number(identity);
+        let known = desk.reviews.get_mut(identity).unwrap();
+        known.not_counted = Some(failure);
+        known.answering = None;
+        desk.result_offers
+            .push((identity.clone(), Card::verified(facts.presentation())));
+    } else if let Some(known) = desk.reviews.get_mut(identity) {
+        known.answered = true;
     }
 }
 
@@ -579,10 +693,12 @@ pub(crate) fn gone(s: &App, held: &(String, String)) -> bool {
 
 impl Known {
     fn gone(&self, now: Instant) -> bool {
-        self.answered
-            || self
-                .said
-                .is_some_and(|since| now.saturating_duration_since(since) >= SAID_FOR)
+        self.not_counted.is_none()
+            && (self.answered
+                || matches!(self.ended, Some(End::Silent))
+                || self
+                    .said
+                    .is_some_and(|since| now.saturating_duration_since(since) >= SAID_FOR))
     }
 }
 
@@ -764,6 +880,22 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     live::run(s);
     let now = crate::gate::now(s);
+    let offers = std::mem::take(&mut s.data.approval_keys.full_reviews.result_offers);
+    for (identity, card) in offers {
+        let keys = &mut s.data.approval_keys;
+        let number = keys.full_reviews.number(&identity);
+        if let Some(standing) = standing(keys, &identity, now) {
+            let window = super::window_in_use(s);
+            presence_review::open(
+                s,
+                By::Itself(window),
+                held_key(number),
+                card,
+                standing,
+                Rc::new(|_, _, _| {}),
+            );
+        }
+    }
     let desk = &mut s.data.approval_keys.full_reviews;
     let local = desk.local.len();
     let mut refused = Vec::new();
@@ -816,8 +948,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         restand(s);
     }
     let mut changed = false;
-    if let Some(identity) = presence_review::on_top(s, which)
-        .and_then(|(_, held)| s.data.approval_keys.full_reviews.identity_of(held))
+    let top = presence_review::on_top(s, which)
+        .and_then(|(_, held)| s.data.approval_keys.full_reviews.identity_of(held));
+    // A covered local review can end too. Close it before it can come back
+    // on top, but don't start the timer for any message it hasn't shown yet.
+    for identity in shown.iter().filter(|identity| {
+        matches!(identity.origin(), ReviewOrigin::Local) && Some(*identity) != top.as_ref()
+    }) {
+        standing(&mut s.data.approval_keys, identity, now);
+    }
+    if let Some(identity) = top
         && let Some(standing) = standing(&mut s.data.approval_keys, &identity, now)
     {
         // A quiet page has no other reason to draw the next second or expiry.
@@ -830,7 +970,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 f64::from(fraction) / 1e9
             };
             tx.wake_at(tx.clock() + delay);
-        } else if let Some(known) = s.data.approval_keys.full_reviews.reviews.get_mut(&identity) {
+        } else if matches!(standing.when, When::Ended(_))
+            && let Some(known) = s.data.approval_keys.full_reviews.reviews.get_mut(&identity)
+        {
             let since = *known.said.get_or_insert(now);
             let left = SAID_FOR.saturating_sub(now.saturating_duration_since(since));
             tx.wake_at(tx.clock() + left.as_secs_f64());
@@ -876,6 +1018,12 @@ pub(crate) fn closed(s: &mut App, held: &(String, String)) {
     let Some(identity) = keys.full_reviews.identity_of(held) else {
         return;
     };
+    if let Some(known) = keys.full_reviews.reviews.get_mut(&identity)
+        && known.not_counted.take().is_some()
+    {
+        known.answered = true;
+        return;
+    }
     let deadline = listed(keys, &identity, now)
         .map(|listed| listed.deadline)
         .or_else(|| keys.full_reviews.reviews.get(&identity)?.deadline);
@@ -945,5 +1093,5 @@ pub(crate) fn settled(s: &mut App, reply: ReviewReply) -> Option<ReviewAnswerSta
 }
 
 pub(crate) mod live;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

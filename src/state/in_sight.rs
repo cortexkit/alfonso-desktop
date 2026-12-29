@@ -8,6 +8,7 @@
 //! nothing; a read ends only once no window shows what it reads.
 
 use super::*;
+use alfonso_core::panes::quick_sessions::RowKey;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 
 /// Adds to `into` each of `items` it doesn't hold yet, in the order they
@@ -76,9 +77,12 @@ impl App {
     pub(crate) fn poll_status_page(&mut self) -> bool {
         use crate::source::status_page;
 
-        let windows = self
-            .windows
-            .ids()
+        let ids = self.windows.ids();
+        let by_processor = ids
+            .iter()
+            .any(|id| crate::panes::status_page::drawn_by_processor(self, *id));
+        self.data.status_page.drawn_by_processor(by_processor);
+        let windows = ids
             .into_iter()
             .map(|id| {
                 let window = self.windows.get_mut(id);
@@ -103,6 +107,41 @@ impl App {
     /// The chats every window shows ([`Self::shown_chats`]).
     pub(crate) fn chats_in_sight(&self) -> Vec<(Subject, Key)> {
         self.in_sight(|window| self.shown_chats(window))
+    }
+
+    /// Only a Fonso's own chat pane in an active window can count the turn
+    /// as seen. A transcript reader or open call may show another session.
+    pub(super) fn active_fonso_chats(&self) -> Vec<String> {
+        self.in_sight(|id| {
+            if self.can_see_chat(id) {
+                self.own_chat_panes(id)
+                    .into_iter()
+                    .map(|(agent, _)| agent)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    /// A session visit can be open with its Chat tab hidden or another pane zoomed.
+    pub(super) fn active_quick_chats(&self) -> Vec<RowKey> {
+        self.in_sight(|id| {
+            if !self.can_see_chat(id) {
+                return None;
+            }
+            let visit = crate::source::quick_sessions::area::visit(self, id)?;
+            visit.chat_shown()?;
+            Some(visit.shown.row.clone())
+        })
+    }
+
+    fn can_see_chat(&self, id: WindowId) -> bool {
+        let window = self.windows.get(id);
+        window.on_screen
+            && *window.window_active
+            && !window.gate.looks_only()
+            && !crate::module_health::hides_panes(self, id)
     }
 
     /// The quick sessions' chats every window shows, each under its whole
@@ -182,6 +221,41 @@ impl App {
     /// plan watches stay open: closing one costs a fresh list on Back.
     pub(super) fn agents_on_pages(&self) -> Vec<String> {
         self.in_sight(|window| self.page_agents(window))
+    }
+
+    /// Rail and Fleet can mark failures without a chat pane being open. The
+    /// rail's outside-the-filter rows already count as agents on open pages.
+    pub(super) fn fleet_agents_to_mark(&self) -> Vec<String> {
+        if !self.data.links.can_link() {
+            return Vec::new();
+        }
+        let lists: Vec<_> = self
+            .windows
+            .ids()
+            .into_iter()
+            .filter_map(|id| {
+                let window = self.windows.get(id);
+                let rail_shows_fonsos = !*window.rail_open || !window.quick_sessions.sessions;
+                let shows_fleet = || {
+                    self.panes_in_sight(id)
+                        .iter()
+                        .any(|(_, component)| *component == views::Component::Fleet)
+                };
+                (rail_shows_fonsos || shows_fleet()).then_some(&*window.rail_list)
+            })
+            .collect();
+        self.model
+            .agents
+            .iter()
+            .filter(|agent| {
+                lists.iter().any(|list| list.admits(agent))
+                    && !agent
+                        .place
+                        .as_ref()
+                        .is_some_and(|place| place.is_archived())
+            })
+            .map(|agent| agent.id.clone())
+            .collect()
     }
 
     fn page_agents(&self, which: WindowId) -> Vec<String> {

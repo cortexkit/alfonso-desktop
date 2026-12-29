@@ -144,6 +144,23 @@ impl Rig {
         self.service.as_ref().expect("a stand-in daemon")
     }
 
+    /// Advertise a local operation through the same catalog reader as a live connection.
+    pub(crate) fn advertise_local(&mut self, op: alfonso_core::wire::Op) {
+        let epoch = self.service().consumer.current_epoch();
+        let catalog = serde_json::from_value(json!({
+            "generation": 1,
+            "modules": [{
+                "module_id": op.module(), "control_ops": [],
+                "roles": [{
+                    "role": "management_surface", "operations": [{"name": op.name(), "kind": "mutate"}],
+                    "config_schema": {}, "observability": [], "identity_scope": [],
+                }],
+            }],
+        })).unwrap();
+        self.rt
+            .update(move |s, _| readiness::observe_served(&mut s.data, epoch, &catalog));
+    }
+
     /// Pairs `fingerprint` as computer `machine` over a new recording link.
     pub(crate) fn pair(
         &mut self,
@@ -189,7 +206,8 @@ impl Rig {
         *self.here.lock().unwrap() = id;
     }
 
-    /// Shows the Sessions list in window `number`, as only a test can yet.
+    /// Sets whether window `number` shows the Sessions list without pressing
+    /// the switch.
     pub(crate) fn show_sessions(&mut self, number: u64, shown: bool) {
         self.rt.update(|s, _| {
             let id = s.windows.numbered_id(number).expect("an open window");
@@ -205,6 +223,10 @@ impl Rig {
         });
         let service = self.service.as_ref().expect("a stand-in daemon");
         self.rt.update(|s, _| {
+            crate::source::programs::observe(
+                &mut s.data,
+                Some((service.consumer.current_epoch(), false)),
+            );
             assert!(
                 s.data
                     .quick_sessions
@@ -225,6 +247,7 @@ impl Rig {
                     .quick_sessions
                     .register_recording(&key(id), super::recorders::StandIn::Paired(recorder))
             );
+            catalog_of(s, id);
         });
     }
 
@@ -246,6 +269,9 @@ impl Rig {
                     .data
                     .quick_sessions
                     .register_recording(&key(id), super::recorders::StandIn::Paired(recorder));
+                if registered {
+                    catalog_of(s, id);
+                }
             });
         }
     }
@@ -282,13 +308,6 @@ impl Rig {
     /// The isolated cache folder interactions were registered with.
     pub(crate) fn interaction_cache(&self) -> Option<&std::path::Path> {
         self.host().interactions.cache()
-    }
-
-    /// Has computers become ready by what their own catalogs say, instead of
-    /// by a stand-in the test registers.
-    pub(crate) fn follow_catalogs(&mut self) {
-        self.rt
-            .update(|s, _| s.data.quick_sessions.interactions.preview = true);
     }
 
     /// Runs `change` on the engine, for a test that drives its persona
@@ -358,6 +377,30 @@ impl Rig {
             host.refresh.extend(refresh);
         });
     }
+}
+
+fn catalog_of(s: &mut App, id: &str) {
+    // Registering the first recording ends live catalog observation. Let
+    // it release its old answer before giving the recording its own list.
+    crate::dialog::details::remote::observe_offers(s);
+    let fingerprint = s
+        .data
+        .quick_sessions
+        .binding(&key(id))
+        .unwrap()
+        .conn
+        .paired_fingerprint()
+        .unwrap()
+        .to_owned();
+    crate::source::agent_dialogs::details::offers::earlier_programs(&mut s.data, &fingerprint);
+    assert_eq!(
+        crate::source::project_computers::offer_now(
+            &s.data,
+            &fingerprint,
+            alfonso_core::wire::Op::CoreChatHosts
+        ),
+        alfonso_core::panes::details_dialog::remote_actions::Offer::Absent
+    );
 }
 
 impl Rig {

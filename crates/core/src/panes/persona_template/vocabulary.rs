@@ -593,6 +593,11 @@ impl Value {
         &self.query
     }
 
+    /// Whether the person picked a value.
+    pub fn chosen(&self) -> bool {
+        self.picked.is_some()
+    }
+
     pub fn guard(&self) -> Guard {
         self.guard
     }

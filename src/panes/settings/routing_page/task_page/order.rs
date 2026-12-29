@@ -19,7 +19,7 @@ use super::super::{
     BASE, SMALL, STRONG, card, dot, heading, open_task, part_key, sub, tint, wrapping,
 };
 use super::control::{Live, asked, live, opens, own, refused, under};
-use super::picker::{What, offered};
+use super::picker::{self, What, offered};
 use super::{Room, try_again};
 use crate::icons;
 use crate::palette::Palette;
@@ -27,9 +27,7 @@ use crate::panes::settings::{fields, views, views_mut};
 use crate::source::routing_page::presses;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
-use crate::ui::scale::{
-    CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, pill,
-};
+use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S4, S6, S8, S10, S12, pill};
 
 /// An entry's place in its circle, its thinking level's field, and the room
 /// the grip keeps.
@@ -603,15 +601,14 @@ pub(super) fn end_outdated(s: &mut App, window: WindowId) {
 /// the order.
 fn add(s: &InWindow, pane: u64, task: &str, order: &Order, live: Live) -> El {
     let p = &s.palette;
-    let window = s.id();
     let key = part_key(pane, ADD);
     let on = order.add.is_on() && live == Live::On;
     let face = fields::add_action(words::ADD_A_MODEL, p);
-    let face = crate::ui::picker::trigger(face, super::picker::is_open(s, window, &key));
+    let face = crate::dialog::choose_model::opener(face);
     let button = if on {
-        let anchor = key.clone();
+        let (task, field) = (task.to_owned(), key.clone());
         fields::activate(face, key, move |s, tx| {
-            super::picker::open(s, &anchor, &What::Add, tx);
+            picker::add_model(s, &task, field.clone(), tx);
         })
     } else {
         // With every model in the order already, or none read, only this
@@ -629,7 +626,7 @@ fn add(s: &InWindow, pane: u64, task: &str, order: &Order, live: Live) -> El {
     row()
         .w_full()
         .min_w(0.)
-        .gaps(S2, S12)
+        .gaps(S8, S12)
         .center_y()
         .flex_wrap()
         .child(button)

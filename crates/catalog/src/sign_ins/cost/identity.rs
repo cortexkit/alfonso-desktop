@@ -49,6 +49,35 @@ impl Identity {
         }
     }
 
+    /// Whether `self` is the same saving of the key at the same cost, now
+    /// with the versions of a synced one: the vault started to sync it, or
+    /// another computer changed a version, and what the person was shown of
+    /// it still holds.
+    pub(super) fn follows(&self, before: &Self) -> bool {
+        let Self {
+            key,
+            incarnation,
+            name,
+            label,
+            catalog_provider,
+            model_provider,
+            plan,
+            cost,
+            uses,
+            sync,
+        } = self;
+        sync.as_ref().is_some_and(|sync| sync.set().is_some())
+            && *key == before.key
+            && *incarnation == before.incarnation
+            && *name == before.name
+            && *label == before.label
+            && *catalog_provider == before.catalog_provider
+            && *model_provider == before.model_provider
+            && *plan == before.plan
+            && *cost == before.cost
+            && *uses == before.uses
+    }
+
     pub(super) fn allowance(&self) -> Option<&Allowance> {
         metered_allowance(&self.cost)
     }

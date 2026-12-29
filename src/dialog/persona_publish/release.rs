@@ -26,7 +26,7 @@ use rune::{El, TextStyle, Tx, col, row, text};
 
 use super::prepare::{LABEL_COLUMN, VALUE};
 use super::{
-    BUTTON_MAX, Field, INSET, LINE, Opened, STRONG, View, button, check_again_button, close_button,
+    BUTTON_MAX, INSET, LINE, Opened, STRONG, View, button, check_again_button, close_button,
     dialog_mut, dialog_of, key, source, words,
 };
 use crate::dialog::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Hint};
@@ -423,6 +423,12 @@ fn final_review(
     )];
     if let Some(written) = written {
         let manifest = written.manifest();
+        if let Some(notes) = written.changes() {
+            details.push(sentence(super::rules::CHANGES.into(), STRONG, p.ink));
+            for line in notes.lines() {
+                details.push(sentence(format!("• {line}"), LINE, p.ink));
+            }
+        }
         details.push(sentence(
             rules::license_line(&manifest.license, &manifest.source),
             LINE,
@@ -621,12 +627,7 @@ fn files(
 /// picked: the form filled in, the folder written and checked. Stand-ins for
 /// the service's answers land; nothing is sent.
 pub(crate) fn publish_scene(s: &mut App) {
-    super::prepare::scene(s, source::SCENE_PUBLISHER, |opened| {
-        opened
-            .typed(Field::Version, "1.0.0")
-            .typed(Field::License, "MIT")
-            .typed(Field::Source, "https://example.org/reviewer")
-    });
+    super::prepare::scene(s, source::SCENE_PUBLISHER, super::prepare::filled);
     let window = s.windows.first_id();
     let serial = match s.windows.get(window).dialog.as_ref() {
         Some(Dialog::PersonaPublish(opened)) => opened.serial,

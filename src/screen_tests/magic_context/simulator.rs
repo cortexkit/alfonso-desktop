@@ -176,8 +176,10 @@ const FIELD: &str = "mc-sim-limit";
 const ERROR: &str = "mc-sim-limit-error";
 
 /// The words in the first window's limit field.
+/// The field's words as they show, with the commas between the digits.
 fn field_words(rt: &Runtime<App>) -> String {
-    rt.state.windows.first().magic.simulator.field.text.clone()
+    let sim = &rt.state.windows.first().magic.simulator;
+    sim.field.display_plain().to_string()
 }
 
 /// Puts the keyboard in the limit's field and types `typed` over its words
@@ -236,7 +238,7 @@ fn budgets(calls: &Calls) -> Vec<u64> {
 #[test]
 fn simulator_shows_what_the_picked_alfonso_gets_then_a_limit_with_none() {
     let (mut rt, calls, name) = simulator(answers, false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -244,7 +246,7 @@ fn simulator_shows_what_the_picked_alfonso_gets_then_a_limit_with_none() {
     until(&mut rt, |rt| {
         shows(
             rt,
-            "Chosen at 22:13, when its context was last rebuilt. It has 1 of these now; the other 3 reach it at its next rebuild.",
+            "Chosen at 22:13, when its context was last rebuilt. It has 1 of these now; the other 3 reach it at its next rebuild. One corrected since then keeps its older words until the next rebuild.",
         )
     });
     assert!(shows(
@@ -283,7 +285,7 @@ fn simulator_shows_what_the_picked_alfonso_gets_then_a_limit_with_none() {
 #[test]
 fn simulator_lands_only_the_newest_limit() {
     let (mut rt, calls, name) = simulator(answers, false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -331,7 +333,7 @@ fn simulator_lands_only_the_newest_limit() {
 #[test]
 fn simulator_asks_for_every_limit_magic_context_takes() {
     let (mut rt, calls, name) = simulator(answers, false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -420,7 +422,7 @@ fn simulator_asks_for_every_limit_magic_context_takes() {
 #[test]
 fn simulator_field_refuses_words_that_are_not_a_limit() {
     let (mut rt, calls, name) = simulator(answers, false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -476,7 +478,7 @@ fn simulator_field_refuses_words_that_are_not_a_limit() {
     // list followed them; the last of them stays.
     enter_limit(&mut rt, "4294967296");
     until(&mut rt, |rt| rect_of(rt, ERROR).is_some());
-    assert_eq!(field_words(&rt), "4294967296");
+    assert_eq!(field_words(&rt), "4,294,967,296");
     let at =
         format!("At 429,496,729 tokens, {name} would get 5 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| band_head(rt).as_deref() == Some(at.as_str()));
@@ -543,7 +545,11 @@ fn simulator_reads_again_after_magic_context_is_not_ready() {
     assert!(spoken(&rt, FIELD)["description"].is_null());
     // Magic Context asked for two seconds.
     rt.frame(2.1);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(fit_reads(&calls).len(), 2, "{:?}", band_head(&rt));
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -659,7 +665,7 @@ fn simulator_starts_the_list_again_when_its_cursor_is_stale() {
 fn simulator_in_a_look_only_window_moves_everything_and_sends_nothing() {
     let (mut rt, calls, name) = simulator(answers, true);
     crate::gate::take_attempted();
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -724,7 +730,7 @@ fn shows_within(rt: &Runtime<App>, words: &str, key: &str) -> bool {
 #[test]
 fn simulator_shows_a_saved_limit_above_the_former_highest_as_it_is() {
     let (mut rt, calls, name) = simulator(saved_at(30_000), false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str()) && field_words(rt) == "30,000"
     });
@@ -764,7 +770,7 @@ fn simulator_shows_a_saved_limit_above_the_former_highest_as_it_is() {
 #[test]
 fn simulator_typing_goes_when_the_tab_starts_afresh() {
     let (mut rt, calls, name) = simulator(answers, false);
-    let gets = format!("{name} gets 4 of this project\u{2019}s 6 memories.");
+    let gets = format!("At its next rebuild, {name} gets 4 of this project\u{2019}s 6 memories.");
     until(&mut rt, |rt| {
         band_head(rt).as_deref() == Some(gets.as_str())
     });
@@ -914,7 +920,7 @@ fn two_windows_on_the_simulator_type_their_own_limits() {
     let b_key = Some(b.as_str());
     let held = |s: &App, which: Option<&str>| {
         let sim = &s.windows.get(which).magic.simulator;
-        (sim.limit, sim.field.text.clone(), sim.rejected.clone())
+        (sim.limit, sim.field.display_plain(), sim.rejected.clone())
     };
     until_both(&mut rt, &b, "both fields show the saved limit", |s| {
         held(s, None).1 == "500" && held(s, b_key).1 == "500"
@@ -1052,7 +1058,8 @@ fn simulator_stands_its_controls_and_band_beside_the_list() {
         near(middle(seen_by), y + 35., at("Seen by's middle"));
         near(who[0], inset, at("the who control"));
         near(who[1], y + 51., at("the who control's top"));
-        near(who[2], 168., at("the who control's width"));
+        // As wide as the side, so that a long name can be read.
+        near(who[2], end - inset, at("the who control's width"));
         near(who[3], 28., at("the who control's height"));
         near(limit[0], inset, at("Limit"));
         near(middle(limit), y + 109., at("Limit's middle"));
@@ -1124,7 +1131,7 @@ fn simulator_stands_its_controls_and_band_beside_the_list() {
         );
         // The list at its own inset: the heading, then each row under its
         // rule with its place, words, importance and size.
-        let heading = drawn_words(&rt, "In its context", list);
+        let heading = drawn_words(&rt, "Fits into its context", list);
         near(heading[0], list[0] + 24., at("the heading"));
         near(middle(heading), y + 37., at("the heading's middle"));
         let row = rect_of(&rt, "mc-sim-row-1").unwrap();

@@ -14,7 +14,34 @@ pub(crate) const GITHUB_CONNECTION_SCENES: &[crate::Scene] = &[
         show(s, Connection::Waiting, true, false)
     }),
     ("sign-ins-github-connected", |s| {
-        show(s, Connection::Connected { repositories: 12 }, true, false)
+        show(
+            s,
+            Connection::Connected {
+                repositories: 12,
+                by_other: false,
+            },
+            true,
+            false,
+        )
+    }),
+    ("sign-ins-github-asks", |s| {
+        show(
+            s,
+            Connection::Connected {
+                repositories: 12,
+                by_other: false,
+            },
+            true,
+            false,
+        );
+        let open = &mut s.windows.scene_mut().panes.github_connection;
+        **open = open.map(|(pane, _)| (pane, true));
+    }),
+    ("sign-ins-github-disconnected", |s| {
+        show(s, Connection::Disconnected, true, false)
+    }),
+    ("sign-ins-github-disconnected-narrow", |s| {
+        show(s, Connection::Disconnected, true, true)
     }),
     ("sign-ins-github-refused", |s| {
         show(

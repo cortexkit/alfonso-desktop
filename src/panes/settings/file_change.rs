@@ -11,7 +11,7 @@ use alfonso_core::panes::computer_check;
 use alfonso_core::panes::settings::file_change::{self as rules, Act, Group, Reason, ReviewView};
 use alfonso_core::panes::settings::{Page, module_row, module_title, words as settings_words};
 use alfonso_core::wire::settings::DraftKey;
-use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, HasPopup, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
 use super::{fields, line};
 use crate::dialog::{
@@ -26,6 +26,8 @@ use crate::state::{App, InWindow, Which};
 use crate::ui::scale::{self, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
+mod writers;
+
 /// The dialog's Approve button.
 pub(crate) const APPROVE: &str = "settings-change-approve";
 /// The dialog's Undo the changes button.
@@ -36,6 +38,7 @@ pub(crate) const REVIEW_AGAIN: &str = "settings-change-review-again";
 pub(crate) const REVIEW: &str = "settings-change-review";
 /// The note about a project's waiting settings file.
 pub(crate) const PROJECT_NOTE: &str = "settings-project-change";
+pub(crate) const PROJECT_REVIEW: &str = "settings-project-change-review";
 /// The line in the foot while Approve waits for the computer's check.
 pub(crate) const WAITING: &str = "settings-change-waiting";
 /// The line over a list that grew while it was open.
@@ -74,20 +77,59 @@ pub(crate) fn opener(s: &App, which: impl Which) -> Option<String> {
 }
 
 fn show(s: &mut App, opener: Option<String>, tx: &mut Tx) {
-    if s.windows.get(tx.window_key()).dialog.is_some() {
+    if s.windows.get(tx.window_key()).dialog.is_some()
+        || s.data.settings_waiting.waiting.capture_open()
+        || s.forward_to_holder(&crate::dialog::one_holder::Held::SettingsChange, tx)
+    {
         return;
     }
+    if let Some(rules::Decision::Card(id)) = settings_waiting::decision(s) {
+        let id = id.to_owned();
+        settings_waiting::recheck(s);
+        crate::panes::ask_dialog::open(s, crate::dialog::one_holder::By::Press(tx), &id);
+        return;
+    }
+    Shown::apply(&mut s.data.settings_waiting, |inbox| {
+        inbox.waiting.open_review();
+        // A command may have finished since the list was read. The service
+        // adds its note to the existing plan without notifying the watch.
+        if inbox.waiting.change().is_some() && !inbox.waiting.reading() {
+            inbox.waiting.recheck();
+        }
+        true
+    });
+    show_dialog(s, opener, tx);
+}
+
+fn show_dialog(s: &mut App, opener: Option<String>, tx: &mut Tx) {
     let own = &mut s.windows.get_mut(tx.window_key()).panes.settings;
     own.change_opener = opener;
     own.whole_reasons.clear();
-    Shown::apply(&mut s.data.settings_waiting, |inbox| {
-        inbox.waiting.open_review();
-        true
-    });
     s.open_dialog(tx.window_key(), Dialog::SettingsChange);
     crate::ui::focus(tx, crate::dialog::SURFACE);
     tx.instant();
     s.wake_for_poll();
+}
+
+pub(super) fn project_review_button(p: &Palette, key: &'static str) -> El {
+    fields::activate(
+        fields::action(rules::BANNER_REVIEW, p).has_popup(HasPopup::Dialog),
+        key,
+        move |s: &mut App, tx| {
+            if tx.key_repeat() || s.windows.get(tx.window_key()).dialog.is_some() {
+                return;
+            }
+            let mut opened = false;
+            Shown::apply(&mut s.data.settings_waiting, |inbox| {
+                opened = inbox.waiting.open_capture();
+                opened
+            });
+            if opened {
+                settings_waiting::capture(s, tx);
+                show_dialog(s, Some(key.into()), tx);
+            }
+        },
+    )
 }
 
 /// Opens Settings on the first module the waiting change touches, with the
@@ -126,7 +168,9 @@ fn review_again(s: &mut App, tx: &mut Tx) {
         changed
     });
     if changed {
-        settings_waiting::recheck(s);
+        if !settings_waiting::capture(s, tx) {
+            settings_waiting::recheck(s);
+        }
         crate::ui::focus(tx, crate::dialog::SURFACE);
         tx.instant();
     }
@@ -365,7 +409,7 @@ fn failure(why: &str, p: &Palette) -> El {
 /// One module's changes: its mark, name and file over a card of rows. An
 /// approval card's settings plan draws its changes the same way.
 pub(crate) fn group_card(s: &App, group: &Group) -> El {
-    changes_card(s, group, false, None)
+    changes_card(s, group, !group.file_lines.is_empty(), None)
 }
 
 /// [`group_card`] on a card the person approves right there: every path
@@ -495,6 +539,15 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
     // over them steps back.
     let quiet = group.rows.iter().any(|change| change.worded.is_some());
     let rows = group.rows.iter().enumerate().map(|(at, change)| {
+        let authors = change
+            .writers
+            .as_ref()
+            .map(|writers| writers::draw(s, writers));
+        let mut spoken = change.spoken.clone();
+        if let Some((_, words)) = &authors {
+            spoken.push_str(". ");
+            spoken.push_str(words);
+        }
         let worded = change.worded.as_ref().zip(behind);
         let held = old_and_new(p, &change.old, &change.new, change.code);
         let (values, exact) = match worded {
@@ -519,7 +572,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                 group.module_id, change.path
             ))
             .role("group")
-            .label(change.spoken.clone())
+            .label(spoken)
             .w_full()
             .min_w(0.)
             .px(14.)
@@ -608,7 +661,8 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                 ),
                 (None, None) => None,
             })
-            .children(exact);
+            .children(exact)
+            .children(authors.map(|(lines, _)| lines));
         if at == 0 {
             item
         } else {
@@ -634,8 +688,8 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     )
                     .a11y_hidden(),
                 )
-                .child(
-                    if quiet {
+                .child({
+                    let name = if quiet {
                         text(group.name.clone())
                             .font(scale::PLAN_SAYS)
                             .color(p.page_note)
@@ -645,25 +699,37 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     }
                     .role("heading")
                     .min_w(0.)
-                    .shrink()
-                    .truncate(),
-                )
-                .child(
-                    frame_text(group.files.clone(), 12., 16., REGULAR, p.ink_3)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
+                    .shrink();
+                    if group.file_lines.is_empty() {
+                        name.truncate()
+                    } else {
+                        name.wrap_anywhere()
+                    }
+                })
+                .children(
+                    (group.file_lines.is_empty() || !group.files.is_empty()).then(|| {
+                        frame_text(group.files.clone(), 12., 16., REGULAR, p.ink_3)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate()
+                    }),
                 ),
         )
-        .child(
-            col()
-                .w_full()
-                .min_w(0.)
-                .fill(p.raised)
-                .radius(10.)
-                .border(1., p.rule)
-                .border_layout()
-                .children(rows),
+        .children(group.file_lines.iter().enumerate().map(|(at, file)| {
+            words(file, scale::TEXT.size, p.ink_3)
+                .key(format!("settings-change-file-{}-{at}", group.module_id))
+        }))
+        .children(
+            (group.file_lines.is_empty() || !group.rows.is_empty()).then(|| {
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .fill(p.raised)
+                    .radius(10.)
+                    .border(1., p.rule)
+                    .border_layout()
+                    .children(rows)
+            }),
         )
 }
 
@@ -752,7 +818,7 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
             undo.operation.is_some(),
             press(Act::Undo, UNDO),
         );
-        foot.actions.push(for_list(button, view));
+        foot.actions.push(for_list(button, view, "review-undo"));
     }
     if let Some(approve) = &view.approve {
         let enabled = approve.operation.is_some();
@@ -773,7 +839,7 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
             press(Act::Approve, APPROVE),
         )
         .bind(|control| control.label(with_check(approve.label)));
-        foot.actions.push(for_list(button, view));
+        foot.actions.push(for_list(button, view, "review-approve"));
     }
     foot
 }
@@ -781,8 +847,10 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
 /// `button` for the list that shows now. When the list changes, a pointer
 /// that went down on the last list's button lets go over another button, so
 /// that press does nothing: only one begun on this list answers it.
-fn for_list(button: FootAction, view: &ReviewView) -> FootAction {
-    button.for_review(view.list, 0, None, None, true)
+fn for_list(button: FootAction, view: &ReviewView, holder: &'static str) -> FootAction {
+    button
+        .for_review(view.list, 0, None, None, true)
+        .bind(|held| row().key(holder).child(held))
 }
 
 /// A foot button, which takes no press while it can't act.
@@ -836,13 +904,23 @@ pub(super) fn banner(s: &App, module: &str) -> Option<El> {
 }
 
 /// The note over a module's page while the settings file of a project holds a
-/// change nobody approved. No plan is served for such a file, so it has no
-/// review to open and says what to do instead.
+/// change nobody approved. Only a service that names the file can review it.
 pub(super) fn project_banner(s: &App, key: &DraftKey) -> Option<El> {
     let name_of = |project: &str| super::project_name(s, project);
-    let (title, body) =
-        rules::project_note(&s.data.settings, &key.module_id, &key.level, &name_of)?;
-    Some(waits(PROJECT_NOTE, &title, body, &s.palette))
+    let files = s.data.settings_waiting.waiting.project_files();
+    let note = rules::project_note(
+        &s.data.settings,
+        files,
+        &key.module_id,
+        &key.level,
+        &name_of,
+    )?;
+    Some(
+        waits(PROJECT_NOTE, &note.title, note.body, &s.palette).children(
+            note.review
+                .then(|| project_review_button(&s.palette, PROJECT_REVIEW)),
+        ),
+    )
 }
 
 /// The frame of a note about a change that waits, without a button.

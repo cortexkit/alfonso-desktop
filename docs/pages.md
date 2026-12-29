@@ -4,7 +4,13 @@ What isn't obvious about single pages and windows.
 
 ## A Fonso's details
 
-A Fonso's details are one window with a list of pages at the left (`src/dialog/details/window/`). Everything in the app that opens a Fonso's details opens this window at About, or at the page for retiring where the person pressed Retire. The rows of About, its folders and its own GitHub bot are saved at once, each by its own press. Abilities, Skills, Automations and Tools share one draft and one Save, which `src/dialog/persona_config.rs` holds inside the window; the bar at the foot shows it on every page while something isn't saved, and closing the window, or leaving it for another place, asks first. A larger change, such as another persona, a move or a retirement, is a page inside a page, with a way back; a change that has started goes on after the person leaves that page. For a Fonso on another computer the same window reads and writes through that computer, and where a change can only be made at that computer, a line saying so stands in the button's place. Before a hire there is no Fonso to show: the tools, flows and skills its persona would give it are a page of their own over the hire form.
+A Fonso's details are one window with a list of pages at the left (`src/dialog/details/window/`). Everything in the app that opens a Fonso's details opens this window at About, or at the page for retiring where the person pressed Retire. The rows of About, its folders and its own GitHub bot are saved at once, each by its own press. Abilities, Skills, Automations and Tools share one draft and one Save, which `src/dialog/persona_config.rs` holds inside the window; the bar at the foot shows it on every page while something isn't saved. Closing the window or leaving it for another place asks first, counting both the shared draft and any unsaved change to the name, avatar, purpose or answer slider on About. Since the shared Save cannot save the About rows, the question offers only Keep editing and Discard when an About change would be lost. Escape on About still cancels the slider there; it does not cancel the slider from another page. A larger change, such as another persona, a move or a retirement, is a page inside a page, with a way back; a change that has started goes on after the person leaves that page. For a Fonso on another computer the same window reads and writes through that computer, and where a change can only be made at that computer, a line saying so stands in the button's place. Before a hire there is no Fonso to show: the tools, flows and skills its persona would give it are a page of their own over the hire form.
+
+## A new project on another computer
+
+In **New Fonso**, choose **On another computer…** at the workspace or project step. The project form keeps the name you typed. If only one paired computer can add the project, Alfonso selects it. Otherwise, choose the computer first. If that computer has no matching workspace, you can add one without losing the project name or folder.
+
+Once the project is registered and its folder is approved, **Hire a Fonso…** opens the hiring form for that project on that computer. It does not hire anyone.
 
 ## The start page
 
@@ -21,9 +27,16 @@ The person can open as many windows as they like, and every window in the window
 - **Reads:** the poll reads what every open window shows together (`src/state/in_sight.rs`).
 - **Writes:** each window's gate settles on its own, and a press in one window never lets through what another shows. A hold finishes only in the window it started in.
 - **One holder:** a dialog that acts on one thing is open in one window at most (`crates/core/src/one_holder.rs`, `src/dialog/one_holder.rs`). Opening it from another window brings the holding window forward; where the system won't, the dialog moves into the window the person is in. The recovery key's dialogs (Manage, the review that creates or replaces the key, the file choice, the passkey file and taking the other computers' key) share one hold and are only ever brought forward, never moved: one may be waiting on the vault, whose answer goes back to its own window. Add MCP Server… moves, and arrives as a new opening that has approved nothing and holds no key: what its earlier press comes to reaches no window.
+- **A question over a form:** a question opened from its notification stands over a dialog that holds something the person typed or picked, and takes the place of any other (`QuestionOpens` in `src/dialog/forms.rs`). A dialog that shows the recovery key, or in which the computer is asking the person to verify it's them, stays in front, and the click only brings the window forward. The gate takes the question as a new page. An answer for a covered dialog lands in it there, or once it is in front again, and never moves the keyboard meanwhile.
 - **Drafts:** a shared draft carries a revision (`crates/core/src/drafts.rs`); a send goes only from a window that drew its current revision.
+- **Settings' page:** a window saved on Settings keeps which page it showed, by the page's own name in the file (`crates/settings/src/panes/settings/saved_page.rs`). A page that exists only once a service has answered shows that it is loading until then, and gives way to Appearance & input if it isn't there. A press meanwhile wins.
+- **About:** the last Settings page lists the running app's version, links to support, privacy and terms, and the app's open-source licenses; it keeps the saved page name `licenses`. The account sign-in choices on Computers also link to privacy and terms; a scripted window or one drawn only for a picture never opens these links.
 
 ## The rail's list
+
+When a Fonso's last turn ended in an error and it isn't working again, the rail and Fleet mark it as stopped by an error. Seeing its chat in an active window after the error is known clears the mark on this desktop; a later error can mark it again. The mark takes its information from the computer that holds the chat and does not change the Fonso's order or ask count.
+
+The rail's Sessions list also marks quick sessions that stopped by an error, including on paired computers. The mark replaces the line below the title; its help still gives the details normally shown there.
 
 Each window's rail lists the Fonsos by one typed choice, its `RailList` (`crates/core/src/panes/rail.rs`): an order and the workspaces and projects chosen. Core lays it out once for the window (`rows::lay_out`): headings, rows, and the stops the keys reach. The open rail, the collapsed rail, the window frame drawn by Rune’s UI library, next and previous, the number keys and the command list's shortcut chips all take that one order.
 
@@ -31,8 +44,36 @@ Each window's rail lists the Fonsos by one typed choice, its `RailList` (`crates
 - **Filters.** A choice is an id, never a label or a place in a list: a whole workspace (its heads and every project in it, now or later), a project wherever it is, a workspace's No project, No workspace, or No workspace's No project. No choice means every workspace. A choice matches only by the workspace and project on each fleet row; an id no row carries matches no one, never everyone. Choices are kept as the person made them: a refresh never adds to them or folds them together, and Fonsos under two overlapping choices are listed once. The rail, Fleet's cards and the Artifacts place follow the window's choice; global counts, alerts, the Needs list and a Fonso's own panes don't. Filter and sort (`src/rail/panel/filter.rs`) works on a draft that Apply puts in place once and Cancel, Escape or a press outside drop. Its tree comes from the fleet and the Projects registry's last list; the panel asks for that list only while it is open.
 - **Records.** A window's record in the window file and the views file each keep one optional key, `rail_list`: `{"sort": "asks" | "name" | "project", "choices": [...]}`, each choice written `{"workspace": id}`, `{"project": id}`, `{"no_project": id}`, `{"no_project": null}` (No workspace's No project) or `{"no_workspace": true}`; an empty array is every workspace (`saved_rail` in `crates/core/src/views/saved.rs`). The sort and choices are read together: a `rail_list` this build can't read is read as absent, and the rest of the file still loads. An earlier build's `scope` is read only where `rail_list` is absent: null or an empty id means every workspace, and any other id means that one workspace in Most asks at once, before the fleet answers, kept until the person clears it. `scope` is never written. A record with neither key takes the views file's list, the first window takes it when there are no records, and a new window starts with the list of the window it was opened from. A look-only window saves nothing.
 
+## What every list and form does the same way
+
+- **Ticks:** a list that takes several answers draws `ui::tick::tick_box` on each row, one that takes a single answer `ui::tick::round_mark`. No page draws its own.
+- **What isn't known:** a field or line that stands by itself is left out when nobody knows its value. Only a table's column keeps the dash.
+- **Logos:** a service's logo comes from `service_marks::mark`, by the id the vault gives the service, so it has one picture everywhere.
+
+## Letters as keys
+
+A pane's single letters are commands only while a key gave it the keyboard. After a click in a pane with a message box, a typed character goes into the box instead (`src/chat/after_click.rs`). Escape, Tab and the arrows make the letters commands again. A test that presses a pane's letter focuses the pane as a key does: `tx.focus(pane_key(pane), true)`. Layout mode ends when a text field gets the keyboard.
+
+## Page tabs
+
+The strip of page tabs scrolls; `keep_front_tab_in_sight` in `src/shell.rs` brings the tab in front into sight when another page comes to the front, a page moves, or the strip or its tabs change width. The button for hidden pages only shows a page, as a press on its tab does, and authorises nothing.
+
 ## Runs in Analytics
 
 Spending Tracker groups calls by execution: one job with its member runs, or one standalone run. The desktop keeps that order and identifies an execution by its full key, including the computer. The list shows figures for the selected dates. The detail also shows the whole execution. Unallocated plan fees have their own line; the app never adds them to the reported total.
 
 Windows share one Runs watch. Each window reads its own pages and refreshes the rows in sight. A reply for an old filter or date range cannot update the list or totals. Opening a transcript follows the recorded run and message, not the latest message in the chat.
+
+## What an update of this computer says
+
+The update dialog says what `ck` says, each fact once (`crates/core/src/panes/update.rs`):
+
+- A plan with `in_place` restarts CortexKit without ending chats, so the review promises that chats go on. Without it, it says that Fonsos pause for about a minute.
+- `ck`'s notices stand above the parts while an update runs, and below them at the end.
+- A module that didn't run before the update and still doesn't is no failure. Its row says so; the end page repeats it only when the row doesn't.
+- When an update turned settings protection on, the end page says it with the sentence that setup uses.
+- `macos_too_old`, from a plan, a run or setup, offers Close alone: trying again can't help before macOS itself is updated.
+
+## Markdown and its tables
+
+Markdown that can hold a table is drawn through `src/ui/tables.rs`, never with `Markdown::build` alone. It measures the words' width, lets the columns narrow, and has what doesn't fit scroll inside the table's frame. Its bar and its keys only move the table and authorise nothing. Where a view asks Rune which part of the source is selected, it hands its key to `with_tables_in_root`: Rune looks for that key on the Markdown's own element.

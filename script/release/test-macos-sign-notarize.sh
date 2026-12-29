@@ -18,9 +18,6 @@ cat > "$fixture/mock/apple-tool" <<'BASH'
 set -euo pipefail
 tool=${0##*/}
 asked=${1:-}
-# lipo takes the file first: Xcode 16's reads whatever follows -verify_arch as
-# one more architecture.
-[[ "$tool" != lipo ]] || asked=${2:-}
 printf '%s %s\n' "$tool" "$asked" >> "$MOCK_CALLS"
 unexpected() {
     printf 'unexpected %s invocation\n' "$tool" >> "$MOCK_CALLS"
@@ -30,9 +27,6 @@ case "$tool:$asked" in
     'uname:-s')
         [[ $# == 1 ]] || unexpected
         echo Darwin
-        ;;
-    'lipo:-verify_arch')
-        [[ $# == 3 && "$3" == arm64 && ( "$1" == "$MOCK_BINARY" || "$1" == "$MOCK_HELPER" || "$1" == "$MOCK_DOCK_LIBRARY" ) ]] || unexpected
         ;;
     'cargo:metadata')
         [[ "$*" == "metadata --locked --manifest-path $MOCK_PROJECT/Cargo.toml --format-version 1 --no-deps" ]] || unexpected
@@ -160,7 +154,7 @@ PY
 esac
 BASH
 chmod +x "$fixture/mock/apple-tool"
-for tool in security codesign xcrun spctl lipo ditto uname cargo; do
+for tool in security codesign xcrun spctl ditto uname cargo; do
     ln -s apple-tool "$fixture/mock/$tool"
 done
 
@@ -207,18 +201,23 @@ run_case() {
     printf 'Passed: %s\n' "$name"
 }
 
-: > "$MOCK_BINARY"
-chmod +x "$MOCK_BINARY"
+mach_header() {
+    python3 -c 'import struct,sys; open(sys.argv[1], "wb").write(struct.pack("<8I", 0xfeedfacf, int(sys.argv[2], 16), 0, 2, 0, 0, 0, 0))' "$1" "$2"
+    chmod +x "$1"
+}
+mach_header "$MOCK_BINARY" 100000c
 run_case 'missing --commit' 2 'Usage:' '' main --identity - --skip-notarize "$MOCK_BINARY"
 run_case 'no PDF reader beside the release executable' 1 "Missing release executable: $MOCK_HELPER" \
-    $'uname -s\nlipo -verify_arch' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
-: > "$MOCK_HELPER"
-chmod +x "$MOCK_HELPER"
+    'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
+mach_header "$MOCK_HELPER" 1000007
+run_case 'mixed reader architecture' 1 'The macOS PDF reader must match arm64' \
+    'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
+mach_header "$MOCK_HELPER" 100000c
 run_case 'no Dock plug-in beside the release executable' 1 "Missing release library: $MOCK_DOCK_LIBRARY" \
-    $'uname -s\nlipo -verify_arch\nlipo -verify_arch' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
-: > "$MOCK_DOCK_LIBRARY"
+    'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
+mach_header "$MOCK_DOCK_LIBRARY" 100000c
 run_case 'ad hoc without --skip-notarize' 1 'Ad hoc signing requires --skip-notarize' \
-    $'uname -s\nlipo -verify_arch\nlipo -verify_arch\nlipo -verify_arch' main --commit "$MOCK_SHA" --identity - "$MOCK_BINARY"
+    'uname -s' main --commit "$MOCK_SHA" --identity - "$MOCK_BINARY"
 
 export MOCK_IDENTITIES
 other_team="  1) $MOCK_SHA \"Developer ID Application: Example (OTHERTEAM0)\""
@@ -403,8 +402,7 @@ printf 'Dock plug-in fixture\n' > "$out/libalfonso_dock_tile.dylib"
 packed_dock="$out/Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin/Contents"
 mkdir -p "$packed_dock/Resources"
 printf 'picture of an earlier bundle\n' > "$packed_dock/Resources/tangerine.icns"
-# A release bundle carries the license texts of everything in it; the others
-# carry none, even where an earlier release bundle left its own.
+# No bundle may inherit the texts left by an earlier build.
 notices=THIRD-PARTY-NOTICES.md
 bundled_notices="$out/Alfonso.app/Contents/Resources/$notices"
 mkdir -p "${bundled_notices%/*}"
@@ -466,8 +464,10 @@ run_case 'release bundle, ad hoc' 0 "$out/Alfonso.app/Contents/MacOS/alfonso-des
 check_dock_plug_in Alfonso io.cortexkit.alfonso.desktop
 cmp "$bundled_notices" "$out/$notices" || fail 'The release bundle does not carry the license texts'
 sign_identity=$MOCK_IDENTITY
+printf 'development license texts\n' > "$out/$notices"
 run_case 'development bundle, identity without timestamp' 0 "$out/Alfonso.app/Contents/MacOS/alfonso-desktop" \
     "$(bundle_calls Alfonso dev.cortexkit.alfonso)" "$scripts/../bundle.sh" --sign "$MOCK_IDENTITY" "$out/alfonso-desktop"
+cmp "$bundled_notices" "$out/$notices" || fail 'The development bundle does not carry its own license texts'
 run_case 'release bundle, Developer ID in a keychain' 0 "$out/Alfonso.app/Contents/MacOS/alfonso-desktop" \
     "$(bundle_calls Alfonso io.cortexkit.alfonso.desktop --timestamp --keychain "$fixture/release keychain")" \
     "$scripts/../bundle.sh" --release-id --sign "$MOCK_IDENTITY" --keychain "$fixture/release keychain" "$out/alfonso-desktop"

@@ -5,7 +5,8 @@ use alfonso_core::gate::Press;
 use alfonso_core::sign_ins::cost::{DispatchTicket, LookupTicket, ReadTicket};
 use alfonso_core::sign_ins::names::Sources;
 use alfonso_core::sign_ins::state::{
-    Close, Effect, Input, InventoryWatch, Read, SessionWatch, WriteBody, WriteId, WriteKind,
+    Close, Effect, Input, InventoryWatch, Read, ReadKind, SessionWatch, WriteBody, WriteId,
+    WriteKind,
 };
 use alfonso_core::wire::{self, Request};
 use rune::Tx;
@@ -62,6 +63,9 @@ pub(super) struct StandIn {
 pub(super) struct Driver {
     open: bool,
     epoch: Option<u64>,
+    /// Browsing the list again requires a read even when another page or
+    /// window kept the watch open: that watch doesn't report hidden logins.
+    list_windows: Vec<WindowId>,
     inbox: Option<(
         mpsc::UnboundedSender<Arrival>,
         mpsc::UnboundedReceiver<Arrival>,
@@ -220,6 +224,13 @@ fn shows_place(s: &App, window: WindowId) -> bool {
             .any(sign_ins_dialog)
 }
 
+/// Whether what the person does with sign-ins and keys ends when the window
+/// `window` closes, since no other window shows any of it.
+pub(crate) fn goes_with(s: &App, window: WindowId) -> bool {
+    let stays = Stays::beside(s, Some(window));
+    shows_place(s, window) && !(stays.list || stays.secrets || stays.add || stays.card)
+}
+
 /// Whether the window `gone` closes as the app's last, or with the app.
 fn closes_last(s: &App, what: Close, gone: WindowId) -> bool {
     what == Close::Window
@@ -295,8 +306,10 @@ fn sign_ins_dialog(dialog: &Dialog) -> bool {
             | Dialog::RecoveryKey(_)
             | Dialog::RecoveryManage(_)
             | Dialog::RecoveryChoice(_)
+            | Dialog::RecoveryOneKey(_)
             | Dialog::PasskeyFile(_)
             | Dialog::RecoveryImport(_)
+            | Dialog::MoveSignIn(_)
     )
 }
 
@@ -408,6 +421,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let outside = super::outside::poll(s, tx);
     super::services::log_unnamed(s);
     let route = poll_route(s, tx);
+    let homes = super::at_home::poll(s, tx);
     // After the vault's list above; the overview and the Catalog's list were
     // applied by the app's own poll before this one.
     let names = follow_names(s);
@@ -417,11 +431,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let program = super::needs_program::update(s, tx);
     let closed = super::add::update(s) || program;
     let card = super::card_setup::update(s);
+    // After the forms that ended are gone, so a closed one asks nothing.
+    super::create::follow_vendor(s, tx);
     // After Add's dialog closed: what there is to ask about the key it saved.
     let asked = super::after_save::poll(s);
     // The website icons the Secrets page's rows in sight asked for.
     let icons = crate::source::site_icons::poll(s);
-    route || names || due || sync || outside || closed || card || asked || icons
+    // What the move dialog says of the vault's list and the computers.
+    let moving = super::moving::dialog::poll(s);
+    route || homes || names || due || sync || outside || closed || card || asked || icons || moving
 }
 
 /// Names the vault's rows by what Service Connections and the Catalog last
@@ -474,6 +492,7 @@ pub(super) fn opened_on_for_test(s: &mut App, epoch: u64) {
 }
 
 fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
+    use crate::source::first_reads::Place::Vault;
     // The place keeps its route, its secrets page and a readied removal
     // while any window shows it, whichever window's frame runs this poll:
     // asking the polling window alone shut the route on every frame of a
@@ -554,8 +573,9 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     if let Some(settled) = settled {
         cost::edit::connection_changed(s, settled);
     }
+    let was_open = Shown::peek(&s.panes.sign_ins).route.open;
     if showing
-        && !s.panes.sign_ins.route.open
+        && !was_open
         && has_live(s)
         && showing_in
             .iter()
@@ -563,7 +583,51 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     {
         let state = &mut *s.panes.sign_ins;
         state.route.open = true;
-        effects.extend(state.vault.open());
+        effects.extend(if list_showing {
+            state.vault.open_list()
+        } else {
+            state.vault.open()
+        });
+    }
+    let list_windows: Vec<_> = showing_in
+        .iter()
+        .copied()
+        .filter(|&window| {
+            !Shown::peek(&s.panes.sign_ins).secrets.selected
+                && !s.windows.get(window).gate.looks_only()
+                && s.windows.get(window).pending_command.is_none()
+        })
+        .collect();
+    let opened_list = list_windows.iter().any(|id| {
+        !Shown::peek(&s.panes.sign_ins)
+            .route
+            .list_windows
+            .contains(id)
+    });
+    if list_windows != Shown::peek(&s.panes.sign_ins).route.list_windows {
+        Shown::quiet(&mut s.panes.sign_ins).route.list_windows = list_windows;
+    }
+    if opened_list
+        && epoch.is_some()
+        && was_open
+        && !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Read(read) if read.kind == ReadKind::List))
+    {
+        effects.push(s.panes.sign_ins.vault.look_on_opening());
+    }
+    if epoch.is_some() && s.data.first_reads.needs_call(Vault) {
+        let vault = &Shown::peek(&s.panes.sign_ins).vault;
+        if vault.latest_good_list().is_some() {
+            s.data.first_reads.answered(Vault, true);
+        } else if !vault.list_under_way() {
+            let state = &mut *s.panes.sign_ins;
+            if state.route.open {
+                effects.push(state.vault.reread_list());
+            } else {
+                effects.extend(state.vault.read_before_opening());
+            }
+        }
     }
     sync_panel(s, before, tx);
     let state = Shown::peek(&s.panes.sign_ins);
@@ -581,6 +645,9 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     for effect in effects {
+        if matches!(&effect, Effect::Read(read) if read.kind == ReadKind::List) {
+            s.data.first_reads.asked(Vault);
+        }
         actions::emit(s, Some(effect), tx);
     }
     cost.advance_calendar(s);
@@ -669,6 +736,7 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
     };
     let mut effects = Vec::new();
     let mut changed = true;
+    let mut list_answer = None;
     Shown::apply(&mut s.panes.sign_ins, |state| {
         use Arrival::*;
 
@@ -678,6 +746,9 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
                 let admitted = !vault.unrecognised();
                 let (next, accepted) =
                     vault.read_reply_with_list_acceptance(&read, reply.as_deref());
+                if accepted.is_some() {
+                    list_answer = Some(vault.latest_good_list().is_some());
+                }
                 state.cost.vault_read(vault, admitted, accepted);
                 effects.extend(next);
             }
@@ -695,7 +766,7 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
             }
             Write(id, kind, reply) => match kind {
                 WriteKind::Start => effects.extend(vault.start_reply(id, reply.as_deref())),
-                WriteKind::Operator | WriteKind::Remove | WriteKind::Mark => {
+                WriteKind::Operator | WriteKind::Remove | WriteKind::Mark | WriteKind::Move => {
                     effects.extend(vault.operator_reply(id, reply.as_deref()));
                 }
                 WriteKind::Complete => effects.extend(vault.complete_reply(id, reply.as_deref())),
@@ -730,6 +801,11 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
         changed |= flow_key::Face::of(&state.vault, &[]) != form;
         changed
     });
+    if let Some(good) = list_answer {
+        s.data
+            .first_reads
+            .answered(crate::source::first_reads::Place::Vault, good);
+    }
     super::away::answered(s);
     cost::edit::follow_model_list(s);
     sync_panel(s, before, tx);
@@ -768,7 +844,12 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
     changed
 }
 
-fn dispatch(s: &mut App, effect: Effect, _: &mut Tx) {
+pub(super) fn dispatch(s: &mut App, effect: Effect, _: &mut Tx) {
+    let effect = match effect {
+        // Another computer's vault is asked over that computer's own link.
+        Effect::AtHome { to, call } => return super::at_home::run(s, to, call),
+        effect => effect,
+    };
     #[cfg(test)]
     {
         let route = &mut Shown::quiet(&mut s.panes.sign_ins).route;
@@ -861,6 +942,7 @@ fn dispatch(s: &mut App, effect: Effect, _: &mut Tx) {
                 }
             });
         }
+        Effect::AtHome { .. } => unreachable!("it went over its own link above"),
         Effect::OpenPage(_) | Effect::CopyText(_) => {
             unreachable!("window effects stay in the window")
         }
@@ -1052,7 +1134,7 @@ pub(super) async fn request(consumer: &SubcConsumer, epoch: u64, body: WriteBody
 fn write_reply_options(kind: WriteKind) -> CallOptions {
     // The vault waits while the person confirms these with Touch ID, Windows
     // Hello or their password.
-    if matches!(kind, WriteKind::Remove | WriteKind::Mark) {
+    if matches!(kind, WriteKind::Remove | WriteKind::Mark | WriteKind::Move) {
         wire::confirmation_options()
     } else {
         wire::call_options()
@@ -1063,7 +1145,7 @@ fn write_reply_options(kind: WriteKind) -> CallOptions {
 fn changes_the_vault_asks_about_wait_for_the_person_on_the_sign_ins_route() {
     use std::time::Duration;
 
-    for kind in [WriteKind::Remove, WriteKind::Mark] {
+    for kind in [WriteKind::Remove, WriteKind::Mark, WriteKind::Move] {
         assert_eq!(write_reply_options(kind).timeout, Duration::from_secs(300));
     }
     for kind in [

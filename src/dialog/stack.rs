@@ -58,30 +58,85 @@ pub(super) fn draw(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     // reader's width, say), and the open dialog's record must be the one
     // left standing.
     let covered: Vec<El> = (0..depth).map(|at| covered(s, cx, at)).collect();
-    let mut drawn = Vec::new();
     let held = s.window();
-    let dialogs: Vec<&Dialog> = held
+    let under: Vec<&Dialog> = held
         .covered_dialogs
         .iter()
         .map(|(dialog, _)| dialog)
-        .chain(Some(top))
         .collect();
+    let open = open(s, cx, top, &under, depth);
+    // The open dialog comes first in the tree, so a lookup by key (a layout
+    // read, a focus move) finds it before the dialogs it covers, as it would
+    // if it stood alone. Those still paint beneath it, by their paint order.
+    let levels = open.into_iter().chain(covered.into_iter().rev());
+    layer.push(all(levels));
+}
+
+/// The holder of every level.
+pub(super) fn all(levels: impl IntoIterator<Item = El>) -> El {
+    el().key("dialog-levels")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .children(levels)
+}
+
+/// Draws the question in front of setup, where there is one, while setup stands
+/// as the whole window rather than as a sheet. Says whether there is.
+pub(crate) fn draw_over_setup(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) -> bool {
+    let held = s.window();
+    let asks = match &*held.dialog {
+        Some(closing @ Dialog::CloseAlfonso(_)) => closing,
+        _ => match super::discard::asked(held) {
+            Some(question) => question,
+            None => return false,
+        },
+    };
+    let mut drawn = Vec::new();
+    let place = Place {
+        inset: 0.,
+        covered: false,
+    };
+    draw_one(s, cx, asks, place, &mut drawn);
+    let depth = held.covered_dialogs.len() + 1;
+    layer.push(all([level(depth).children(drawn)]));
+    true
+}
+
+/// The holders of the open dialog `top`, which stands over `under` at `depth`,
+/// and before it that of the question in front of it, if one is asked there.
+/// The dialog then is only drawn, as a covered one is.
+pub(super) fn open(
+    s: &InWindow,
+    cx: &mut Cx<App>,
+    top: &Dialog,
+    under: &[&Dialog],
+    depth: usize,
+) -> Vec<El> {
+    let mut dialogs = under.to_vec();
+    dialogs.push(top);
+    let question = super::discard::asked(s.window());
+    let mut drawn = Vec::new();
+    let place = Place {
+        inset: inset(&dialogs),
+        covered: question.is_some(),
+    };
+    draw_one(s, cx, top, place, &mut drawn);
+    let holder = level(depth).children(drawn);
+    let Some(question) = question else {
+        return vec![holder];
+    };
+    dialogs.push(question);
+    let mut asked = Vec::new();
     let place = Place {
         inset: inset(&dialogs),
         covered: false,
     };
-    draw_one(s, cx, top, place, &mut drawn);
-    // The open dialog comes first in the tree, so a lookup by key (a layout
-    // read, a focus move) finds it before the dialogs it covers, as it would
-    // if it stood alone. Those still paint beneath it, by their paint order.
-    let levels = std::iter::once(level(depth).children(drawn)).chain(covered.into_iter().rev());
-    layer.push(
-        el().key("dialog-levels")
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .children(levels),
-    );
+    draw_one(s, cx, question, place, &mut asked);
+    vec![
+        level(depth + 1).children(asked),
+        holder.inert().a11y_hidden().paint_order(-1),
+    ]
 }
 
 /// How far the last of `dialogs`, which run from the bottom of the stack

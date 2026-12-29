@@ -1,4 +1,5 @@
 use super::*;
+use crate::panes::private_personas::{self, tests as private};
 use crate::wire::agent_details::{Apply, OpenWork, PersonaSource};
 use serde_json::{Value, json};
 
@@ -113,7 +114,7 @@ fn persona_search_and_actions_use_read_choices_and_the_exact_apply() {
     assert!(!browser.actions());
     assert_eq!(
         browser.rows().last().unwrap().spoken(),
-        format!("{}, In use", rows[1]["title"].as_str().unwrap())
+        format!("{}, Selected", rows[1]["title"].as_str().unwrap())
     );
     browser.find("EnGiNeErInG");
     assert_eq!(browser.rows().count(), 1);
@@ -514,7 +515,7 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
         ),
         (
             "future",
-            "Agent Coordination refused the change, so nothing was changed.",
+            "Agent Coordination couldn’t finish the change. Checking what is saved…",
             true,
         ),
         (
@@ -525,6 +526,33 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
     ] {
         assert_eq!(refusal(&Failure::Refused(code.into()), prefrontal), words);
     }
+}
+
+#[test]
+fn persona_refusal_only_claims_no_change_after_the_old_choice_is_read() {
+    let record: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/agent-persona-v1/choices-catalog.json"
+    ))
+    .unwrap();
+    let old = wire::persona_choices_reply(Ok(record["reply"].to_string().into_bytes())).unwrap();
+    let mut browser = Browser::default();
+    browser.finish_read(Ok(old.clone()), "");
+    assert!(browser.pick(0));
+    browser.start(Apply::Now);
+    browser.finish(Err(wire::PersonaFailure::Other(Failure::Refused(
+        "runner_head_refresh_changed".into(),
+    ))));
+    assert!(matches!(
+        browser.saved(),
+        Some((Apply::Now, SavedPersona::Checking))
+    ));
+    assert!(browser.request("one", Apply::Now).is_none());
+    assert!(browser.read_saved(Ok(old)));
+    assert!(browser.saved().is_none());
+    assert_eq!(
+        browser.note(Apply::Now, "this computer").as_deref(),
+        Some(PERSONA_UNCHANGED)
+    );
 }
 
 #[test]
@@ -662,6 +690,31 @@ fn details_home_name_requires_a_placement_fact() {
 }
 
 #[test]
+fn the_configuration_lists_belong_to_the_chosen_persona_not_the_active_one() {
+    let mut record: Value = serde_json::from_str(fixture!(
+        "agent-persona-v1-0.1.1/configuration-persona-in-effect.json"
+    ))
+    .unwrap();
+    let read = |reply: &Value| {
+        crate::wire::agent_configuration::agent_configuration_reply(Ok(reply
+            .to_string()
+            .into_bytes()))
+        .unwrap()
+    };
+    let chosen = read(&record["reply"]);
+    assert_eq!(chosen.persona.id, "@example/persona-notes");
+    assert_eq!(
+        crate::panes::persona_config::waiting_persona(&chosen).as_deref(),
+        Some("This list is for the selected persona. SWE head 1.0.0 is still in use.")
+    );
+    record["reply"]["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("persona_in_effect");
+    assert!(crate::panes::persona_config::waiting_persona(&read(&record["reply"])).is_none());
+}
+
+#[test]
 fn details_persona_second_line_describes_its_source() {
     let mut persona = Persona {
         id: "one".into(),
@@ -680,10 +733,10 @@ fn details_persona_second_line_describes_its_source() {
         persona_subtitle(Some(&persona)).as_deref(),
         Some("@example/persona 1.2.3")
     );
-    persona.source = PersonaSource::Local;
+    persona.source = PersonaSource::Local { digest: None };
     assert_eq!(
         persona_subtitle(Some(&persona)).as_deref(),
-        Some("Written for this workspace")
+        Some("Not from the catalog")
     );
     persona.source = PersonaSource::Unknown;
     assert_eq!(persona_subtitle(Some(&persona)), None);
@@ -750,7 +803,7 @@ fn an_unsent_change_says_so_unless_an_earlier_one_may_have_arrived() {
         let said = said_after(&failures, |failure| {
             assert!(browser.request("one", Apply::Now).is_some());
             browser.start(Apply::Now);
-            browser.finish(Err(failure));
+            browser.finish(Err(wire::PersonaFailure::Other(failure)));
             assert_eq!(browser.button(Apply::Now), TRY_AGAIN);
             browser.note(Apply::Now, "this computer").unwrap()
         });
@@ -770,4 +823,193 @@ fn an_unsent_change_says_so_unless_an_earlier_one_may_have_arrived() {
         });
         assert_eq!(said, words, "Retire after {failures:?}");
     }
+}
+
+/// Giving a Fonso a private persona names its version by the selector the
+/// list gave, for either way to change it.
+#[test]
+fn a_private_persona_is_given_by_the_selector_the_list_gave() {
+    for (apply, recorded) in [
+        (
+            Apply::Now,
+            include_str!(
+                "../../../../../fixtures/agent-persona-v1-hire-app-v1.13/set-private-now.json"
+            ),
+        ),
+        (
+            Apply::NextRefresh,
+            include_str!(
+                "../../../../../fixtures/agent-persona-v1-hire-app-v1.13/set-private-next-refresh.json"
+            ),
+        ),
+    ] {
+        let mut recorded: Value = serde_json::from_str(recorded).unwrap();
+        // The app always names the version, which one of the samples leaves
+        // to the service.
+        recorded["request"]["params"]["persona"]["version"] =
+            recorded["reply"]["result"]["persona"]["version"].clone();
+        let mut record = private::sample();
+        let choice = &mut record["reply"]["result"]["choices"][2];
+        let params = &recorded["request"]["params"];
+        choice["id"] = params["persona"]["package"].clone();
+        choice["source"]["digest"] = params["persona"]["version"].clone();
+        choice["selector"] = params["persona"].clone();
+        choice["current"] = json!(false);
+        let read =
+            wire::persona_choices_reply(Ok(serde_json::to_vec(&record["reply"]).unwrap())).unwrap();
+        let mut browser = Browser::default();
+        browser.finish_read(Ok(read), "");
+        assert!(browser.pick(2));
+        let (operation, request, to) = browser
+            .request(params["agent_id"].as_str().unwrap(), apply)
+            .unwrap();
+        assert_eq!(
+            request.body(),
+            serde_json::to_vec(&recorded["request"]).unwrap()
+        );
+        assert_eq!(operation.choice.as_bytes(), request.body());
+        let reply = serde_json::to_vec(&recorded["reply"]).unwrap();
+        let changed = wire::set_persona_reply(Ok(reply)).unwrap();
+        assert!(changed.persona.unwrap().is(&to));
+    }
+}
+
+#[test]
+fn a_saved_persona_stays_picked_in_details_when_the_choices_arrive() {
+    let record = private::sample();
+    let reply = &record["reply"];
+    let choice = &reply["result"]["choices"][2];
+    let selector = &choice["selector"];
+    let slot = crate::wire::persona_authoring::SlotReference::parse(&format!(
+        "{}@{}",
+        selector["package"].as_str().unwrap(),
+        selector["version"].as_str().unwrap()
+    ))
+    .unwrap();
+    let mut browser = Browser::default();
+    browser.select_saved(&slot, choice["title"].as_str().unwrap());
+    assert!(browser.picked().is_none());
+    browser.finish_read(
+        wire::persona_choices_reply(Ok(serde_json::to_vec(reply).unwrap())),
+        "",
+    );
+    assert_eq!(
+        browser.picked().and_then(|choice| choice.selector.as_ref()),
+        Some(selector)
+    );
+}
+
+/// The picker holds one row for each private persona, called what the person
+/// called it, and follows a new version saved while it is open.
+#[test]
+fn the_picker_follows_private_personas_to_their_newest_versions() {
+    let notes = private::NOTES;
+    let sent = |browser: &Browser| {
+        browser
+            .request("one", Apply::Now)
+            .map(|(_, request, _)| request.params()["persona"].clone())
+    };
+    let version = |mark| Some(json!({"package": notes, "version": private::digest(mark)}));
+    let mut held = ChoiceRead::default();
+    assert!(held.start(true));
+    held.finish(Ok(private::choices(&[
+        (notes, 'a', true),
+        (notes, 'b', false),
+    ])));
+    assert!(held.has_private());
+    let mut browser = held.enter();
+    // Its versions aren't known yet: the one in use, and one row that waits.
+    let rows: Vec<_> = browser.rows().skip(2).map(|row| row.spoken()).collect();
+    assert_eq!(
+        rows,
+        [
+            "notes, Selected".to_owned(),
+            "notes, Reading its versions\u{2026}".to_owned()
+        ]
+    );
+    assert!(!browser.pick(3));
+    assert_eq!(browser.step(1), Some(2), "the keyboard passes it by too");
+
+    held.set_versions(private::known(&[
+        (notes, 'a', "Notes", false),
+        (notes, 'b', "Desk notes", true),
+    ]));
+    assert!(browser.trails(&held));
+    assert!(browser.follow(&held, ""));
+    assert!(!browser.trails(&held) && !browser.follow(&held, ""));
+    assert_eq!(
+        browser.picked().unwrap().persona.digest(),
+        Some(&*private::digest('a'))
+    );
+    browser.find("desk");
+    assert_eq!(
+        browser.rows().map(|row| row.title).collect::<Vec<_>>(),
+        ["Desk notes"]
+    );
+    assert_eq!(sent(&browser), version('b'));
+
+    // A change to the version shown got no answer; then a newer one is saved.
+    browser.start(Apply::Now);
+    browser.finish(Err(wire::PersonaFailure::Other(Failure::Unanswered)));
+    assert_eq!(browser.button(Apply::Now), TRY_AGAIN);
+    held.set_versions(private::known(&[
+        (notes, 'a', "Notes", false),
+        (notes, 'b', "Desk notes", false),
+        (notes, 'c', "Desk notes", true),
+    ]));
+    browser.follow(&held, "");
+    assert_eq!(sent(&browser), None, "nothing goes until the list has it");
+    assert_eq!(
+        browser.lost("this computer").as_deref(),
+        Some(private_personas::READING_VERSIONS)
+    );
+    assert!(held.due() && held.start(true));
+    held.finish(Ok(private::choices(&[
+        (notes, 'a', true),
+        (notes, 'b', false),
+        (notes, 'c', false),
+    ])));
+    browser.follow(&held, "");
+    assert_eq!(sent(&browser), version('c'));
+    assert_eq!(browser.button(Apply::Now), "Change now");
+    assert_eq!(browser.rows().count(), 4);
+
+    // The service says it is gone, and then the list does.
+    browser.start(Apply::Now);
+    let refused = Failure::Refused("private_persona_missing".into());
+    browser.finish(Err(wire::PersonaFailure::Other(refused.clone())));
+    let words = "This persona isn\u{2019}t on this computer any more. Pick another.";
+    assert_eq!(
+        browser.note(Apply::Now, "this computer").as_deref(),
+        Some(words)
+    );
+    held.refused(&refused);
+    assert!(held.due() && held.start(true));
+    held.finish(Ok(private::choices(&[(notes, 'a', true)])));
+    held.set_versions(private::known(&[(notes, 'a', "Notes", true)]));
+    browser.follow(&held, "");
+    // What is left of it is the version the Fonso runs, which can't be given.
+    assert_eq!(sent(&browser), None);
+    held.set_versions(private::known(&[]));
+    held.finish(Ok(private::choices(&[])));
+    browser.follow(&held, "");
+    assert!(browser.picked().is_none());
+    assert_eq!(browser.lost("this computer").as_deref(), Some(words));
+    assert!(browser.pick(0));
+    assert_eq!(browser.lost("this computer"), None);
+}
+
+/// An Alfonso's details name the private persona it runs without calling it
+/// local; it is still no persona that ships with CortexKit.
+#[test]
+fn a_private_persona_in_the_details_is_not_called_built_in() {
+    let persona = Persona {
+        id: "local:persona-notes".into(),
+        title: "local:persona-notes".into(),
+        source: PersonaSource::Builtin,
+    };
+    assert_eq!(
+        persona_subtitle(Some(&persona)).as_deref(),
+        Some("Not from the catalog")
+    );
 }

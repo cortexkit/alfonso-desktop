@@ -4,6 +4,7 @@ use cortexkit_fed_client::StoreError;
 use fed_core::cpair::MachineId;
 use fed_core::identity::PublicKey;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 mod account_recovery;
@@ -12,6 +13,7 @@ mod rules_tests;
 pub(crate) use account_recovery::RecoveryItem;
 
 pub(crate) type Result<T> = std::result::Result<T, StoreError>;
+type GrantObserver = Box<dyn Fn(PublicKey) + Send + Sync>;
 
 pub(crate) fn backend(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> StoreError {
     StoreError::Backend(error.into())
@@ -32,6 +34,8 @@ impl std::error::Error for NewerVersion {}
 /// Durable federation state. Secrets are kept separately in the system key store.
 pub struct FedStore {
     connection: Mutex<Connection>,
+    pub(crate) paired_computers_changed: watch::Sender<()>,
+    grant_observer: Mutex<Option<GrantObserver>>,
 }
 
 impl FedStore {
@@ -65,6 +69,8 @@ impl FedStore {
             .map_err(backend)?;
         let store = Self {
             connection: Mutex::new(connection),
+            paired_computers_changed: watch::Sender::new(()),
+            grant_observer: Mutex::default(),
         };
         store.write(|tx| {
             let version: u32 = tx
@@ -105,6 +111,24 @@ impl FedStore {
         Ok(store)
     }
 
+    /// Signals a committed pairing grant or a hello filling in a pinned
+    /// computer's missing machine id.
+    pub fn paired_computers_changed(&self) -> watch::Receiver<()> {
+        self.paired_computers_changed.subscribe()
+    }
+
+    pub(crate) fn on_pairing_grant(&self, observer: impl Fn(PublicKey) + Send + Sync + 'static) {
+        *self.grant_observer.lock().unwrap() = Some(Box::new(observer));
+    }
+
+    pub(crate) fn pairing_granted(&self, peer: PublicKey) {
+        // A consumer woken for the committed pin must not get the old link.
+        if let Some(observer) = &*self.grant_observer.lock().unwrap() {
+            observer(peer);
+        }
+        self.paired_computers_changed.send_replace(());
+    }
+
     /// Whether opening a database failed with `error` because a newer version
     /// of this app wrote it.
     pub fn written_by_newer(error: &StoreError) -> bool {
@@ -115,6 +139,8 @@ impl FedStore {
     pub(crate) fn open_v2_for_test(path: &Path) -> Self {
         let store = Self {
             connection: Mutex::new(Connection::open(path).unwrap()),
+            paired_computers_changed: watch::Sender::new(()),
+            grant_observer: Mutex::default(),
         };
         store.write(initialize_v2).unwrap();
         store

@@ -52,12 +52,27 @@ pub(super) fn versions<'a>(mut matched: impl Iterator<Item = &'a Installed>) -> 
     }
 }
 
+/// Direct use by a Fonso and installation for another package are separate
+/// facts. Neither an old version nor an empty use list tells us the parents.
+pub fn parents(row: &Installed) -> &[String] {
+    row.selection.required_by.as_deref().unwrap_or_default()
+}
+
+pub fn removable(row: &Installed) -> bool {
+    parents(row).is_empty() && row.selection.selected != Some(false)
+}
+
 pub(super) fn status(row: &Installed) -> String {
     if matches!(row.local, Local::Selected(_)) && row.selection.approval_here.is_some() {
         return super::review::computers::NEEDS_APPROVAL.into();
     }
     match row.local {
         Local::Recorded => return used(row),
+        Local::Selected(Readiness::Active)
+            if row.selection.selected != Some(true) && !parents(row).is_empty() =>
+        {
+            "Installed for other packages"
+        }
         Local::Selected(Readiness::Active) => "Ready to use",
         Local::Selected(Readiness::Waiting) => "Not ready yet",
         Local::Selected(Readiness::Skipped) => "Not available on this computer",
@@ -102,16 +117,16 @@ pub fn flow_hint(kind: Kind, row: &Installed) -> Option<&'static str> {
     }
     match row.local {
         Local::Selected(Readiness::Waiting) => Some(
-            "This computer is still setting up the flow. It will appear in Made of → Flows when it’s ready. No need to install it again.",
+            "This computer is still setting up the automation. It will appear in Made of → Automations when it’s ready. No need to install it again.",
         ),
         Local::Selected(Readiness::Active) if row.used_by.agents.is_empty() => Some(
-            "To turn it on, select the flow in a Fonso’s Made of → Flows tab, save the change and approve the flow.",
+            "To turn it on, select the automation in a Fonso’s Made of → Automations tab, save the change and approve the automation.",
         ),
         Local::Selected(Readiness::Unknown) => {
-            Some("This computer hasn’t reported whether the flow is ready yet.")
+            Some("This computer hasn’t reported whether the automation is ready yet.")
         }
         Local::Selected(Readiness::Skipped) => Some(
-            "This computer can’t run the flow. The installation still applies to your other computers that support it.",
+            "This computer can’t run the automation. The installation still applies to your other computers that support it.",
         ),
         _ => None,
     }

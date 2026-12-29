@@ -412,7 +412,8 @@ pub(super) fn foot(s: &App, card: &Card, foot: &sheet::Foot<'_>, plain: bool) ->
         } else {
             p.write_failure(reason)
         };
-        words(s, reason, SMALL, ink)
+        // The line can quote a command to run on another computer.
+        crate::ui::refusal_text(reason, true, |plain| words(s, plain, SMALL, ink))
             .key("approval-status")
             .role("status")
     });

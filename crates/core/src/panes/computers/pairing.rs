@@ -78,6 +78,11 @@ pub enum Part {
     Line(String),
     /// Several things under a line that announces them.
     List(Vec<Listed>),
+    /// Something "They match" also allows while its box is ticked.
+    Tick {
+        label: String,
+        ticked: bool,
+    },
     /// Why the person's last answer or cancel didn't go through.
     Refusal(String),
     /// A command to type in a terminal on the other computer, as it is.
@@ -117,13 +122,15 @@ pub const HINTS_WITH_COMMAND: crate::pane_keys::Hints = &[
     ("Enter", "Open or close"),
     ("\u{2192}\u{2190}", "Open or close"),
     ("Space", "Turn use on or off"),
-    ("Return", "Save when ready"),
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
     (COPY_COMMAND_KEY, "Copy the command"),
     ("e", "Removed computers"),
 ];
+
+/// The key that ticks the box under the code, or takes the tick off.
+pub const TICK_KEY: &str = "b";
 
 /// The key that copies the command the open row shows, as `y` copies the
 /// row's pairing id while it shows none.
@@ -236,8 +243,10 @@ pub fn offers(computer: &Candidate, pairing: &Pairing) -> Vec<Action> {
     match &session.step {
         // What follows has a strip of its own (`onward`).
         Step::Paired { .. } => Vec::new(),
+        Step::CopyOfThisComputer => vec![Close],
         step if step.ended() => start.into_iter().chain([Close]).collect(),
         Step::Code { .. } if session.confirming => Vec::new(),
+        Step::Code { .. } if session.confirmed => vec![Cancel],
         Step::Code { .. } => vec![Match, Mismatch, Cancel],
         // The window can be cancelled once Callosum has said which it is.
         _ if session.window.is_some() => vec![Cancel],
@@ -347,6 +356,25 @@ pub fn strip(
                 ],
                 Step::Code {
                     code,
+                    peer_confirmed: true,
+                    ..
+                } if session.confirmed => vec![
+                    Part::Title(format!("Pairing with {name}\u{2026}")),
+                    Part::Code(code.clone()),
+                    line("Both computers say they match.".into()),
+                ],
+                Step::Code {
+                    code, confirm_by, ..
+                } if session.confirmed => vec![
+                    Part::Title(format!("Now answer on {name}")),
+                    Part::Code(code.clone()),
+                    line(format!(
+                        "{here} says they match. {name} has {} to answer.",
+                        countdown(*confirm_by, now)
+                    )),
+                ],
+                Step::Code {
+                    code,
                     confirm_by,
                     peer_confirmed,
                 } => {
@@ -365,6 +393,12 @@ pub fn strip(
                     }
                     parts.extend(also.map(|also| line(also.words.clone())));
                     parts.extend(along.map(|along| line(along.words(name, here))));
+                    parts.extend(along.and_then(|along| along.computers).map(|ticked| {
+                        Part::Tick {
+                            label: super::introductions::may_add_words(name, here),
+                            ticked,
+                        }
+                    }));
                     parts
                 }
                 Step::Paired { .. } => Vec::new(),
@@ -495,6 +529,9 @@ fn why(step: &Step, cancelled: bool, names: Names<'_>) -> String {
         Step::Expired { here: true } if cancelled => "Pairing was cancelled.".into(),
         Step::Expired { here: true } => "The time to pair ran out.".into(),
         Step::Expired { here: false } => format!("{name} cancelled it, or its time ran out."),
+        Step::CopyOfThisComputer => format!(
+            "{name} has the same computer ID as this computer, as a copy of it would. {COPY_ADVICE}"
+        ),
         Step::Failed { reason, old_device } => match reason.as_str() {
             ALREADY_PAIRED => match old_device {
                 Some(old) => already_paired(name, old, names.listed),
@@ -666,22 +703,32 @@ pub fn press(
     }
 }
 
-/// A press from a drawn code also has to agree with the introduction line the
-/// person saw. A changed line needs a fresh look and another press.
+/// What stood under a code as it was drawn, and what "They match" beside it
+/// allows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnderCode {
+    /// The line about other computers.
+    pub also: Option<Confirmation>,
+    /// The box about adding computers, and whether it was ticked.
+    pub computers: Option<bool>,
+}
+
+/// A press from a drawn code also has to agree with what the person saw under
+/// it. A changed line or box needs a fresh look and another press.
 pub fn press_reviewed(
     action: Action,
     computer: &Candidate,
     pairing: &Pairing,
     along: Option<Along>,
     held: &crate::wire::computers::Computers,
-    shown: Option<&Confirmation>,
+    shown: &UnderCode,
 ) -> Press {
-    if action == Action::Match
-        && session(pairing, &computer.fingerprint)
-            .and_then(|session| super::introductions::confirmation(held, session))
-            .as_ref()
-            != shown
-    {
+    let now = || UnderCode {
+        also: session(pairing, &computer.fingerprint)
+            .and_then(|session| super::introductions::confirmation(held, session)),
+        computers: along.as_ref().and_then(|along| along.computers),
+    };
+    if action == Action::Match && now() != *shown {
         return Press::Ignore;
     }
     press(action, computer, pairing, along)

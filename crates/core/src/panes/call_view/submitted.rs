@@ -79,15 +79,16 @@ pub(super) fn view(call: &Call<'_>) -> Option<View> {
 }
 
 fn status(value: &Value) -> Option<Outcome> {
-    let (label, tone) = match words(value)? {
-        "completed" => ("Completed", Tone::Muted),
-        "blocked" => ("Blocked", Tone::Warning),
-        "failed" => ("Failed", Tone::Danger),
-        "error" => ("Error", Tone::Danger),
-        label => (label, Tone::Muted),
+    use crate::panes::work::{Phase, state_words};
+    let word = words(value)?;
+    let (label, tone) = match Phase::of(word) {
+        Phase::Done | Phase::Stopped => (state_words(word), Tone::Muted),
+        Phase::Failed => (state_words(word), Tone::Danger),
+        _ if word == "blocked" => ("Blocked".into(), Tone::Warning),
+        _ => (word.into(), Tone::Muted),
     };
     Some(Outcome {
-        label: label.to_owned().into(),
+        label: label.into(),
         tone,
         running: false,
     })

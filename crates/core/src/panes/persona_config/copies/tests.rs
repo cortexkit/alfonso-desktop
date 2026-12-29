@@ -14,6 +14,14 @@ use crate::wire::health::ModuleNames;
 use crate::wire::persona_flows;
 
 pub(super) const AGENT: &str = "agent_phone_owner";
+
+#[test]
+fn moved_copy_with_ended_card_is_not_counted_as_approval() {
+    let values = rows(fixture!("flows-phone-v1.14-moved/overview-moved.json"));
+    let flows = overview(values).flows;
+    assert_eq!(home(&flows[0], None, false, MIDNIGHT).0, Home::Approval);
+    assert_ne!(home(&flows[1], None, false, MIDNIGHT).0, Home::Approval);
+}
 /// 2026-05-01T00:00:00Z, when Basal read the pinned overviews.
 pub(super) const MIDNIGHT: i64 = 1_777_593_600_000;
 pub(super) const MINUTE: i64 = 60_000;
@@ -370,7 +378,7 @@ fn every_copy_has_one_home_by_the_first_rule_that_holds() {
     );
     assert_eq!(shown.count, Some(1), "only Active counts");
     assert_eq!(Why::StateUnknown.words(), Some(STATE_UNKNOWN));
-    assert_eq!(Why::Expired.words(), Some("Expired"));
+    assert_eq!(Why::Expired.words(), Some("Ended"));
     assert_eq!(Why::TimePassed.words(), Some("Scheduled time passed"));
 }
 
@@ -1214,6 +1222,47 @@ fn stands(flow: Value) -> (Home, Option<&'static str>, Option<usize>) {
     (row.home, row.status_words(), shown.count)
 }
 
+#[test]
+fn retirement_counts_only_copies_that_could_run_again() {
+    let active = custom();
+    let mut paused = custom();
+    paused["flow_id"] = json!("paused");
+    paused["state"] = json!("disabled");
+    paused["disabled"] = json!({"by": "owner"});
+    let mut ended = custom();
+    ended["flow_id"] = json!("ended");
+    ended["expires_at_ms"] = json!(MIDNIGHT);
+    let mut removed = custom();
+    removed["flow_id"] = json!("removed");
+    removed["state"] = json!("removed");
+    let waiting = reminder("waiting");
+    let mut done = reminder("done");
+    done["last_run"] = json!({"at_ms": MIDNIGHT, "outcome": "succeeded"});
+    let held = held(
+        Some(overview(vec![
+            active.clone(),
+            active,
+            paused,
+            ended,
+            removed,
+            waiting,
+            done,
+        ])),
+        None,
+    );
+    assert_eq!(
+        retirement_flows(&held, AGENT, None, MIDNIGHT),
+        Some(RetirementFlows {
+            reminders: vec![MIDNIGHT + 30 * 60 * 1000],
+            automations: 2,
+        })
+    );
+    assert_eq!(
+        retirement_flows(&Flows::default(), AGENT, None, MIDNIGHT),
+        None
+    );
+}
+
 /// A fact about a copy: what it says, and the change that writes it.
 type Change = (&'static str, fn(&mut Value));
 
@@ -1285,7 +1334,7 @@ fn a_copy_that_lost_its_version_needs_attention_only_in_place_of_waiting_for_app
         (Home::Attention, Some(ATTENTION)),
         (Home::Off, None),
         (Home::Attention, Some(TIME_PASSED)),
-        (Home::Attention, Some(EXPIRED)),
+        (Home::Attention, Some(ENDED)),
         (Home::Attention, Some(ATTENTION)),
         (Home::History, Some("Completed")),
     ];

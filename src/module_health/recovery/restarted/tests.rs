@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::module_health::recovery::{DOCTOR, PRIMARY};
-use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, let_pass, rect_of, settle, top_of, window_of};
 use crate::source::app_update::{Answer, Runner};
 use crate::voice::VoiceBox;
 
@@ -73,13 +73,25 @@ pub(crate) fn recognised_a_minute_ago(s: &mut App) {
 /// The service restarts under `rt`, whose copy it had recognised for long
 /// enough, and doesn't recognise it any more.
 pub(crate) fn restart(rt: &mut Runtime<App>) -> Rc<Asked> {
+    let asked = recognised(rt);
+    forgets(rt);
+    asked
+}
+
+/// The service has recognised this copy for long enough.
+fn recognised(rt: &mut Runtime<App>) -> Rc<Asked> {
     let mut asked = None;
     rt.update(|s, _| {
         asked = Some(Asked::stand_in(s));
         s.data.recognised = true;
     });
     settle(rt, 1);
-    rt.frame(60.);
+    let_pass(rt, 60.);
+    asked.unwrap()
+}
+
+/// The service comes back and doesn't recognise it any more.
+fn forgets(rt: &mut Runtime<App>) {
     rt.update(|s, _| {
         *s.data.link = Link::Recovery(Recovery::Installed);
         let now = crate::gate::now(s);
@@ -89,7 +101,12 @@ pub(crate) fn restart(rt: &mut Runtime<App>) -> Rc<Asked> {
     });
     settle(rt, 3);
     let _ = crate::gate::take_authorized();
-    asked.unwrap()
+}
+
+/// The person presses nothing for as long as Alfonso waits for that.
+pub(crate) fn rests(rt: &mut Runtime<App>) {
+    let_pass(rt, rules::IDLE_FOR.as_secs_f64());
+    settle(rt, 3);
 }
 
 fn says(rt: &Runtime<App>, words: &str) -> bool {
@@ -110,11 +127,11 @@ pub(crate) fn holds_until(
 ) {
     let asked = restart(rt);
     settle(rt, 3);
-    assert_eq!(rt.state.restarted.unfinished, [one]);
+    assert_eq!(rt.state.restarted.unfinished, std::slice::from_ref(&one));
     assert!(stands(&rt.state) && super::super::shows(&rt.state).is_none());
     assert_eq!((asked.count(), quits(rt)), (0, false), "{one:?}");
     finish(rt);
-    settle(rt, 3);
+    rests(rt);
     assert_eq!(asked.count(), 1, "{one:?} is finished");
     asked.answer(Some(&state("nothing")));
     settle(rt, 3);
@@ -126,9 +143,9 @@ pub(crate) fn holds_until(
 #[track_caller]
 fn is_named_until(rt: &mut Runtime<App>, one: Unfinished, finish: impl FnOnce(&mut Runtime<App>)) {
     let words = one.words();
-    holds_until(rt, one, |rt| {
+    holds_until(rt, one.clone(), |rt| {
         assert!(says(rt, rules::TITLE), "{one:?}");
-        assert!(says(rt, words), "{words}");
+        assert!(says(rt, &words), "{words}");
         assert_eq!(rect_of(rt, OPEN_AGAIN).is_some(), !one.at_work(), "{one:?}");
         finish(rt);
     });
@@ -151,10 +168,18 @@ fn agent(s: &App) -> String {
     crate::rail::order(&s.model, None)[0].id.clone()
 }
 
-/// Adds a file to the message box of `agent`'s chat.
+fn one_loading(s: &App, agent: &str) -> Unfinished {
+    Unfinished::Loading {
+        place: format!("Chat with {}", s.model.agent(agent).unwrap().name),
+        count: 1,
+    }
+}
+
+/// Adds a file to the message box of `agent`'s chat, which is still being
+/// read.
 fn stage(s: &mut App, agent: &str, name: &str) {
-    let file = alfonso_core::attachments::stage(name, b"the file".to_vec()).unwrap();
-    s.composer_mut(agent).unwrap().files_mut().staged.push(file);
+    let files = s.composer_mut(agent).unwrap().files_mut();
+    files.begin_reading(&[name.into()]);
 }
 
 /// A folder of a test's own, gone after it.
@@ -208,6 +233,100 @@ fn a_copy_opened_while_no_service_ran_opens_itself_again_once_only() {
     let (rt, asked) = found_later(&folder);
     assert_eq!((asked.count(), quits(&rt)), (0, false));
     assert!(super::super::shows(&rt.state).is_some());
+}
+
+/// Has `rt` keep its record in `folder`, as the person's own copy does.
+fn keeps_record(rt: &mut Runtime<App>, folder: &Folder) {
+    rt.update(|s, _| {
+        let now = s.app_clock_ms();
+        Shown::quiet(&mut s.app_update).keep_record(&folder.0, now);
+    });
+}
+
+/// `ck` has nothing to put in place, and this copy quits. No time passes, so
+/// no frame comes after the one that quits. Returns what the next copy, a few
+/// seconds later, reads of this one's windows.
+fn closes(rt: &mut Runtime<App>, asked: &Asked, folder: &Folder) -> Option<bool> {
+    use crate::state::saved_files::Kept;
+    asked.answer(Some(&state("nothing")));
+    for _ in 0..4 {
+        rt.frame(0.);
+    }
+    assert!(quits(rt));
+    by_hand(rt);
+    let now = rt.state.app_clock_ms() + 3_000;
+    let next = || Kept::start(&folder.0, "0.1.0", now).windows_left();
+    let left = next();
+    assert_eq!(next(), None, "it counts for one start");
+    left.map(|left| left.active)
+}
+
+/// The next copy mustn't come in front of the program the person went to. After
+/// their own press they expect it in front.
+#[test]
+fn a_copy_that_closes_by_itself_notes_whether_the_person_was_in_it() {
+    for active in [true, false] {
+        let folder = Folder::new(&format!("left-{active}"));
+        let mut rt = window();
+        rt.window_focus(active);
+        keeps_record(&mut rt, &folder);
+        let asked = restart(&mut rt);
+        rests(&mut rt);
+        assert_eq!(closes(&mut rt, &asked, &folder), Some(active));
+    }
+
+    let folder = Folder::new("left-pressed");
+    let mut rt = window();
+    keeps_record(&mut rt, &folder);
+    let mut asked = None;
+    rt.update(|s, _| {
+        *s.data.link = Link::Recovery(Recovery::Installed);
+        s.restarted.stage = Stage::Page;
+        asked = Some(Asked::stand_in(s));
+        for_a_press(s);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(closes(&mut rt, &asked.unwrap(), &folder), None);
+}
+
+/// Only the system decides there which window gets the keyboard, and gives it
+/// to a new one. So this copy closes when the person is back, or after a time
+/// in which it could tell of nothing.
+#[test]
+fn on_wayland_a_copy_waits_for_the_person_and_a_minute_at_most() {
+    let away = || {
+        let mut rt = window();
+        rt.window_focus(false);
+        rt.update(|s, _| Shown::quiet(&mut s.window_place).stand_in_for_wayland());
+        rt
+    };
+    for back in [true, false] {
+        let mut rt = away();
+        let asked = restart(&mut rt);
+        rests(&mut rt);
+        let_pass(&mut rt, 45.);
+        settle(&mut rt, 3);
+        assert_eq!((asked.count(), quits(&rt)), (0, false), "{back}");
+        if back {
+            rt.window_focus(true);
+        } else {
+            let_pass(&mut rt, 15.);
+        }
+        settle(&mut rt, 3);
+        assert_eq!(asked.count(), 1, "{back}");
+    }
+
+    // What the person's own update brings doesn't wait for them.
+    use crate::dialog::update::scenes::{RESTARTING, RUN, run};
+    let mut rt = away();
+    rt.update(|s, _| {
+        run(s, RUN, RESTARTING, None, &[]);
+        s.show_view_keyed("Fleet");
+    });
+    holds_until(&mut rt, Unfinished::Update, |rt| {
+        let lines = RUN.lines().count();
+        rt.update(|s, _| s.update_run.play(RUN, RESTARTING, lines, Some(0)));
+    });
 }
 
 /// Where the time can't be written down nothing would end the loop.
@@ -326,16 +445,20 @@ fn setup_holds_until_its_answer_and_its_work_are_over() {
 }
 
 #[test]
-fn files_added_to_a_message_hold_until_they_are_gone() {
+fn files_added_to_a_message_hold_until_they_are_ready_to_be_kept() {
     let mut rt = window();
     rt.update(|s, _| {
         let agent = agent(s);
         stage(s, &agent, "plan.txt");
     });
-    is_named_until(&mut rt, Unfinished::Files, |rt| {
+    let loading = one_loading(&rt.state, &agent(&rt.state));
+    is_named_until(&mut rt, loading, |rt| {
         rt.update(|s, _| {
             let agent = agent(s);
-            s.composer_mut(&agent).unwrap().files_mut().staged.clear();
+            let file = alfonso_core::attachments::stage("plan.txt", b"the file".to_vec());
+            let files = s.composer_mut(&agent).unwrap().files_mut();
+            files.give_up_all();
+            files.staged.push(file.unwrap());
         });
     });
 }
@@ -379,7 +502,7 @@ fn a_form_in_a_pane_stays_in_sight_with_its_words() {
         // Another page gives way to the notice, which has the whole list.
         rt.update(|s, _| s.show_view_keyed("Fleet"));
         settle(rt, 3);
-        assert!(says(rt, Unfinished::Form.words()));
+        assert!(says(rt, &Unfinished::Form.words()));
         rt.update(|s, _| s.panes.projects.close_form());
     });
 }
@@ -415,7 +538,7 @@ fn a_form_opened_while_ck_is_asked_holds_what_ck_answered() {
     assert!(rect_of(&rt, OPEN_AGAIN).is_none());
     rt.update(|s, _| crate::dialog::new_room::open(s, crate::state::FIRST));
     settle(&mut rt, 2);
-    assert!(says(&rt, Unfinished::Form.words()));
+    assert!(says(&rt, &Unfinished::Form.words()));
     asked.answer(Some(&state("started")));
     settle(&mut rt, 3);
     assert!(!quits(&rt));
@@ -472,7 +595,7 @@ fn a_form_picked_just_before_the_news_still_opens_and_holds() {
         s.data.recognised = true;
     });
     settle(&mut rt, 1);
-    rt.frame(60.);
+    let_pass(&mut rt, 60.);
     rt.update(|s, tx| {
         let picked = Pending::Page(alfonso_core::views::PageAction::Rename);
         // It waits past the next frame, whose poll takes in the news.
@@ -523,8 +646,9 @@ fn the_button_opens_at_once_as_the_page_does_and_never_cuts_work_off() {
         stage(s, &agent, "plan.txt");
     });
     let asked = restart(&mut rt);
-    let recording = top_of(&rt, Unfinished::Recording.words()).unwrap();
-    assert!(recording < top_of(&rt, Unfinished::Files.words()).unwrap());
+    let recording = top_of(&rt, &Unfinished::Recording.words()).unwrap();
+    let loading = one_loading(&rt.state, &agent(&rt.state));
+    assert!(recording < top_of(&rt, &loading.words()).unwrap());
     let button = rect_of(&rt, OPEN_AGAIN).expect("the button");
     click(&mut rt, button);
     settle(&mut rt, 3);
@@ -545,6 +669,55 @@ fn the_button_opens_at_once_as_the_page_does_and_never_cuts_work_off() {
     settle(&mut rt, 3);
     assert_eq!(rt.state.restarted.unfinished, [Unfinished::Update]);
     assert!(!quits(&rt));
+}
+
+#[test]
+fn tab_reaches_the_restart_notice_instead_of_the_replaced_panes() {
+    use rune::{Key, KeyEvent, Mods};
+    for shift in [false, true] {
+        let mut rt = window();
+        rt.update(|s, _| crate::dialog::restart::scenes::record(s));
+        let asked = restart(&mut rt);
+        for _ in 0..4 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift,
+                    ..Mods::default()
+                },
+            });
+            settle(&mut rt, 2);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref() == Some(OPEN_AGAIN)),
+                "Tab must reach Open Alfonso again"
+            );
+            assert_eq!(asked.count(), 0);
+        }
+        crate::screen_tests::press_key(&mut rt, Key::Enter);
+        settle(&mut rt, 3);
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Operation::open_installed()]
+        );
+        assert_eq!(asked.count(), 1);
+    }
+}
+
+#[test]
+fn a_screen_reader_can_reopen_from_the_recording_notice_without_a_connection() {
+    let mut rt = window();
+    rt.update(|s, _| crate::dialog::restart::scenes::record(s));
+    let asked = restart(&mut rt);
+    assert!(says(&rt, &Unfinished::Recording.words()));
+    assert!(rt.accessibility_action(OPEN_AGAIN, rune::accesskit::Action::Click, None));
+    settle(&mut rt, 3);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [Operation::open_installed()]
+    );
+    assert_eq!(asked.count(), 1);
 }
 
 /// The press is one on the list the person saw.
@@ -581,7 +754,7 @@ fn a_copy_not_recognised_for_a_minute_gets_the_page() {
             s.data.recognised = recognised;
         });
         settle(&mut rt, 1);
-        rt.frame(seconds);
+        let_pass(&mut rt, seconds);
         rt.update(|s, _| *s.data.link = Link::Recovery(Recovery::Installed));
         settle(&mut rt, 3);
         assert!(rect_of(&rt, PRIMARY).is_some(), "{name}");
@@ -600,7 +773,7 @@ fn a_copy_not_recognised_for_a_minute_gets_the_page() {
         assert!(top_of(&rt, heading).is_some(), "{name}");
         assert!(top_of(&rt, line).is_some(), "{name}");
         // More time makes no difference.
-        rt.frame(120.);
+        let_pass(&mut rt, 120.);
         settle(&mut rt, 3);
         assert!(rect_of(&rt, PRIMARY).is_some(), "{name}");
         assert_eq!((asked.unwrap().count(), quits(&rt)), (0, false), "{name}");
@@ -693,9 +866,136 @@ fn a_window_that_only_looks_gets_the_page() {
         s.data.recognised = true;
     });
     settle(&mut rt, 1);
-    rt.frame(60.);
+    let_pass(&mut rt, 60.);
     rt.update(|s, _| *s.data.link = Link::Recovery(Recovery::Installed));
     settle(&mut rt, 3);
     assert!(rect_of(&rt, PRIMARY).is_some());
     assert_eq!((asked.unwrap().count(), quits(&rt)), (0, false));
+}
+
+fn types(rt: &mut Runtime<App>, words: &str) {
+    for letter in words.chars() {
+        crate::screen_tests::press_text(rt, &letter.to_string());
+    }
+}
+
+fn written(rt: &Runtime<App>, agent: &str) -> String {
+    rt.state.composer(agent).unwrap().draft.text.clone()
+}
+
+/// Whether the message box to `agent` has the keyboard.
+fn writes_to(rt: &Runtime<App>, agent: &str) -> bool {
+    let key = format!("-{agent}");
+    (rt.elements().iter()).any(|one| {
+        let named = |part: &str| part.starts_with("chat-words-") && part.ends_with(&key);
+        one.focused && one.path.split('/').any(named)
+    })
+}
+
+/// Somebody who writes on doesn't look at the news. Every word goes into the
+/// box, which stays with its page, and Alfonso closes only in a pause.
+#[test]
+fn alfonso_waits_for_a_pause_and_every_word_reaches_the_box() {
+    let mut rt = window();
+    let agent = crate::screen_tests::focus_message_box(&mut rt);
+    let asked = recognised(&mut rt);
+    types(&mut rt, "Dear Ada");
+    forgets(&mut rt);
+    let words = ", our garden club meets on Monday";
+    for letter in words.chars() {
+        rt.frame(1.);
+        types(&mut rt, &letter.to_string());
+        assert!(writes_to(&rt, &agent), "the box lost the keyboard");
+    }
+    assert_eq!(written(&rt, &agent), format!("Dear Ada{words}"));
+    assert!(says(
+        &rt,
+        "CortexKit restarted. Alfonso opens again in a moment."
+    ));
+    assert_eq!((asked.count(), quits(&rt)), (0, false));
+    rt.frame(4.8);
+    settle(&mut rt, 3);
+    assert_eq!(asked.count(), 0, "a short pause is not enough");
+    rt.frame(0.2);
+    settle(&mut rt, 3);
+    assert_eq!(asked.count(), 1);
+
+    // `ck` can take its time, and the person goes on writing meanwhile.
+    types(&mut rt, "!");
+    asked.answer(Some(&state("nothing")));
+    settle(&mut rt, 3);
+    assert!(!quits(&rt), "it closed under the person's hands");
+    assert!(written(&rt, &agent).ends_with("Monday!"));
+    rests(&mut rt);
+    assert!(quits(&rt));
+    assert_eq!(asked.count(), 1);
+}
+
+/// A press of the pointer is as good as a key. The pointer only passing over
+/// the window isn't.
+#[test]
+fn a_press_starts_the_pause_again_and_a_moving_pointer_does_not() {
+    let mut rt = window();
+    let asked = recognised(&mut rt);
+    let view = rect_of(&rt, "view").unwrap();
+    click(&mut rt, view);
+    forgets(&mut rt);
+    rt.frame(4.);
+    rt.pointer_move(view[0] + 20., view[1] + 20.);
+    settle(&mut rt, 1);
+    assert_eq!(asked.count(), 0);
+    rt.frame(1.);
+    settle(&mut rt, 3);
+    assert_eq!(asked.count(), 1);
+}
+
+/// Rune tells the app of no key while an input method puts a word together,
+/// and that word is in no file yet.
+#[test]
+fn a_word_an_input_method_is_still_making_holds_alfonso_open() {
+    use rune::Ime;
+    let mut rt = window();
+    let agent = crate::screen_tests::focus_message_box(&mut rt);
+    let asked = recognised(&mut rt);
+    let drawn = |rt: &mut Runtime<App>| {
+        settle(rt, 3);
+        crate::windows::frame_drawn(rt);
+    };
+    rt.ime(Ime::Preedit("\u{304b}".into(), None, Vec::new()));
+    drawn(&mut rt);
+    forgets(&mut rt);
+    crate::windows::frame_drawn(&rt);
+    for _ in 0..5 {
+        rt.frame(6.);
+        drawn(&mut rt);
+        assert_eq!(asked.count(), 0, "the word would be lost");
+    }
+    rt.ime(Ime::Commit("\u{304b}".into()));
+    drawn(&mut rt);
+    assert_eq!(written(&rt, &agent), "\u{304b}");
+    assert_eq!(asked.count(), 0);
+    rests(&mut rt);
+    assert_eq!(asked.count(), 1);
+}
+
+/// With something unfinished the notice comes only once the person leaves the
+/// box, since their next letters would go nowhere.
+#[test]
+fn the_notice_leaves_a_message_box_that_has_the_keyboard_in_place() {
+    let mut rt = window();
+    let agent = crate::screen_tests::focus_message_box(&mut rt);
+    rt.update(|s, _| stage(s, &agent, "plan.txt"));
+    let asked = restart(&mut rt);
+    rests(&mut rt);
+    let loading = one_loading(&rt.state, &agent);
+    assert!(writes_to(&rt, &agent) && !says(&rt, &loading.words()));
+    assert!(says(
+        &rt,
+        "CortexKit restarted. Alfonso opens again when you\u{2019}re done here."
+    ));
+    crate::screen_tests::press_key(&mut rt, rune::Key::Escape);
+    settle(&mut rt, 2);
+    assert!(says(&rt, &loading.words()));
+    assert!(rect_of(&rt, OPEN_AGAIN).is_some());
+    assert_eq!(asked.count(), 0);
 }

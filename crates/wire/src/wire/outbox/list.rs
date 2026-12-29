@@ -43,8 +43,10 @@ use super::{
 use crate::module_names::OCCIPITAL;
 use crate::wire::unsent::CLOSED_WHILE_SENDING;
 
+mod model_retry;
 #[cfg(test)]
 mod tests;
+pub use model_retry::QuotaRetry;
 
 /// How many entries one read asks for by name at most.
 const ASKED_AT_ONCE: usize = 100;
@@ -75,6 +77,14 @@ enum Asked {
 }
 
 impl Listed {
+    pub(super) fn quota_refused(&self) -> bool {
+        self.ended.as_ref().is_some_and(|entry| {
+            entry.unsent()
+                && entry.reason.as_deref() == Some("error")
+                && entry.runner_code.as_deref() == Some("account_limit_exhausted")
+        })
+    }
+
     pub(super) fn restored(never_seen: bool, had_entry: bool) -> Self {
         Self {
             never_seen,
@@ -232,12 +242,16 @@ impl Outbox {
     ) -> Settled {
         let mut settled = Settled::default();
         let mut news = Vec::new();
+        let mut withdrawn = Vec::new();
         self.sent.retain(|sent| {
             if session.is_empty() || sent.session != session {
                 return true;
             }
             let is_here = sent.harness == harness;
             if is_here && held.is_withdrawn(&sent.id) {
+                if sent.replacement.is_some() {
+                    withdrawn.push(sent.id.clone());
+                }
                 crate::log_line!("message {}: withdrawn from the chat", sent.id);
                 settled.changed = true;
                 return false;
@@ -258,9 +272,22 @@ impl Outbox {
             }
             true
         });
+        for id in withdrawn {
+            self.stop_replacements(&id);
+        }
+        // A watch can establish acceptance before a delayed response, or
+        // after reopening with the first request still unconfirmed.
+        for arrived in &settled.arrived {
+            settled.changed |= self.accepted_replacement(&arrived.id);
+        }
         for entry in news {
             let id = &entry.client_message_id;
             let wait = self.hear(id, &entry, now);
+            if entry.held() || entry.runner_queued() {
+                self.accepted_replacement(id);
+            } else {
+                self.stop_replacements(id);
+            }
             settled.changed = true;
             settled.wait = settled.wait.into_iter().chain(wait).min();
         }
@@ -278,7 +305,11 @@ impl Outbox {
         let mut changed = false;
         for sent in &mut self.sent {
             let is_elsewhere = !sent.session.is_empty() && !sent.is_of(&home.chat.1, &home.chat.0);
-            if sent.agent != home.agent || !is_elsewhere || sent.is_out() {
+            if sent.agent != home.agent
+                || !is_elsewhere
+                || sent.is_out()
+                || sent.replacement.is_some()
+            {
                 continue;
             }
             let is_undelivered = held.entry(&sent.id).is_some_and(|entry| {
@@ -366,6 +397,11 @@ impl Outbox {
             let sent = &mut self.sent[index];
             let asked = sent.listed.asked.take();
             match sent.open() {
+                Some(Asked::Lost) if sent.replacement.is_some() => {
+                    // This is a replacement, not a first send. Only an explicit
+                    // retry with its saved ids can resolve a missing receipt.
+                    sent.listed.never_seen = true;
+                }
                 Some(Asked::Lost) if sent.may_go_by_another_id() => {
                     crate::log_line!("message {id}: never seen, but it may have a second id");
                     sent.listed.never_seen = true;

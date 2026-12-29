@@ -44,7 +44,7 @@ pub(super) const LEFTS: [Left; 4] = [Left::Balance, Left::Partial, Left::Missing
 const STUDIO: &str = "00000000000000000000000000000002";
 const HERE: &str = "00000000000000000000000000000001";
 
-const SPENT: &str = "Pay per use  \u{b7}  Free this month: $3.80 of $5.00 left";
+const SPENT: &str = "Pay per use \u{b7} Free this month: $3.80 of $5.00 left";
 
 impl Left {
     /// The Cost line's words for this state, and the warning under them.
@@ -56,11 +56,11 @@ impl Left {
                 Some("Usage from Studio is missing. The amount left may be lower."),
             ),
             Left::Missing => (
-                "Pay per use  \u{b7}  Free each month: $5.00",
+                "Pay per use \u{b7} Free each month: $5.00",
                 Some("Spending Tracker couldn\u{2019}t check how much is left."),
             ),
             Left::Unit => (
-                "Pay per use  \u{b7}  Free each month: 1,000 requests",
+                "Pay per use \u{b7} Free each month: 1,000 requests",
                 Some(
                     "This provider has no price per request. Change the unit to count the allowance.",
                 ),

@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use alfonso_core::panes::persona_config::Item;
-use alfonso_core::panes::persona_config::skills::{SKILL_MODES, SkillAction, SkillRow};
+use alfonso_core::panes::persona_config::skills::{
+    SKILL_MODES, SharedProvenance, SkillAction, SkillRow,
+};
 use rune::{Cursor, El, GrowthSpec, KeyEvent, TextStyle, Tx, col, el, row};
 use rune_kit::SegmentedControl;
 
@@ -80,8 +82,15 @@ pub(in crate::dialog::persona_config) fn section(
     let p = &s.palette;
     let missing = notices(inventory);
     let listed = !inventory.items.is_empty();
+    let shared = SharedProvenance::from_items(&inventory.items, opened.persona.as_deref());
     let about = listed.then(|| {
-        let about = about(name);
+        let mut about = about(name);
+        if let Some(provenance) =
+            combined(shared.source.as_deref(), shared.recommendation.as_deref())
+        {
+            about.words.push_str(" · ");
+            about.words.push_str(&provenance);
+        }
         about_line(s, &about.words, &about.strong)
     });
     let notes = col()
@@ -115,14 +124,14 @@ pub(in crate::dialog::persona_config) fn section(
             .min_w(0.)
             .gap(S12)
             .child(notes)
-            .children(listed.then(|| rows(s, opened))),
+            .children(listed.then(|| rows(s, opened, shared))),
     ]
 }
 
 /// The rows, built from the draft as it stands at this draw: Rune builds
 /// those in sight later, and a row must never show one read under another's
 /// key.
-fn rows(s: &InWindow, opened: &Opened) -> El {
+fn rows(s: &InWindow, opened: &Opened, shared: SharedProvenance) -> El {
     let draft = Rc::new(opened.draft.clone().expect("rows are drawn over a draft"));
     let ids: Rc<[String]> = draft.skill_rows().map(|row| row.skill.id.clone()).collect();
     let drawn = Drawn {
@@ -130,6 +139,7 @@ fn rows(s: &InWindow, opened: &Opened) -> El {
         changeable: changeable(s, opened),
         persona: opened.persona.clone(),
         open: opened.opened.clone(),
+        shared,
     };
     let window = s.id();
     let count = ids.len();
@@ -170,6 +180,7 @@ struct Drawn {
     persona: Option<String>,
     /// The items the person opened, the skills among them.
     open: BTreeSet<Item>,
+    shared: SharedProvenance,
 }
 
 /// Words that wrap to as many lines as they take.
@@ -177,11 +188,39 @@ fn said(value: impl Into<String>, style: TextStyle, ink: rune::Color) -> El {
     words(value, style.size, style.line_px(), style.weight, ink)
 }
 
+fn combined(source: Option<&str>, note: Option<&str>) -> Option<String> {
+    match (source, note) {
+        (Some(source), Some(note)) => Some(format!("{source} · {note}")),
+        (Some(words), None) | (None, Some(words)) => Some(words.to_owned()),
+        (None, None) => None,
+    }
+}
+
 fn skill_row(s: &InWindow, shown: &SkillRow<'_>, drawn: &Drawn, place: Place) -> El {
     let p = &s.palette;
     let skill = shown.skill;
     let reference = skill.source.reference.as_deref();
     let open = drawn.open.contains(&Item::skill(&skill.id));
+    let source = drawn
+        .shared
+        .source
+        .is_none()
+        .then_some(skill.source.label.as_str());
+    let note = drawn
+        .shared
+        .recommendation
+        .is_none()
+        .then(|| shown.persona_note(drawn.persona.as_deref()))
+        .flatten();
+    let more = [
+        source.is_some() || note.is_some(),
+        explained(shown).is_some() || shown.action.is_some(),
+        resets(shown).is_some(),
+        shown.prompt_status().is_some(),
+    ]
+    .into_iter()
+    .filter(|shown| *shown)
+    .count();
     let ends = row()
         .gap(S6)
         .center_y()
@@ -191,6 +230,13 @@ fn skill_row(s: &InWindow, shown: &SkillRow<'_>, drawn: &Drawn, place: Place) ->
             Some(_) => opener(s, shown, open),
             None => el().w(OPENER).a11y_hidden(),
         });
+    let face = row().w_full().min_w(0.).flex_wrap().gap(S8).justify_end();
+    // Keep the controls at the top when several lines sit below the title.
+    let face = if more <= 2 {
+        face.center_y()
+    } else {
+        face.items_start()
+    };
     let inner = col()
         .w_full()
         .min_w(0.)
@@ -198,14 +244,7 @@ fn skill_row(s: &InWindow, shown: &SkillRow<'_>, drawn: &Drawn, place: Place) ->
         .px(S16)
         .py(S12)
         .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .flex_wrap()
-                .gap(S8)
-                .items_start()
-                .justify_end()
-                .child(row_words(s, shown, drawn))
+            face.child(row_words(s, shown, drawn, source, note.as_deref()))
                 .child(ends),
         )
         .children(
@@ -231,7 +270,13 @@ fn skill_row(s: &InWindow, shown: &SkillRow<'_>, drawn: &Drawn, place: Place) ->
 /// keyboard comes here with Up and Down, and passes it with Tab; a screen
 /// reader hears the row as one there, so the lines in it are not heard
 /// again one by one.
-fn row_words(s: &App, shown: &SkillRow<'_>, drawn: &Drawn) -> El {
+fn row_words(
+    s: &App,
+    shown: &SkillRow<'_>,
+    drawn: &Drawn,
+    source: Option<&str>,
+    note: Option<&str>,
+) -> El {
     let p = &s.palette;
     let skill = shown.skill;
     let line = |words: String| {
@@ -263,7 +308,7 @@ fn row_words(s: &App, shown: &SkillRow<'_>, drawn: &Drawn) -> El {
     col()
         .key(skill_key(&skill.id, "words"))
         .role("group")
-        .label(row_label(shown, drawn.persona.as_deref()))
+        .label(row_label(shown, source, note))
         .focusable(true)
         .tab_index(-1)
         .keyboard_focus_only()
@@ -277,8 +322,7 @@ fn row_words(s: &App, shown: &SkillRow<'_>, drawn: &Drawn) -> El {
                 .wrap_anywhere()
                 .a11y_hidden(),
         )
-        .child(line(skill.source.label.clone()))
-        .children(shown.persona_note(drawn.persona.as_deref()).map(line))
+        .children(combined(source, note).map(line))
         .children(settled)
         .children(resets(shown).map(line))
         .children(shown.prompt_status().map(|status| line(status.to_owned())))

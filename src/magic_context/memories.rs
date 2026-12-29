@@ -13,7 +13,7 @@ use alfonso_core::{
         },
         panes::unknown_memories_words,
         place::{Action, Destination, LINE_KIND, Sight, WorkspaceLine},
-        writer_words,
+        removed, writer_words,
     },
     wire::{
         commands::{AppPreviewRequest, Commands, Subject},
@@ -21,8 +21,8 @@ use alfonso_core::{
     },
 };
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextEdit,
-    TextStyle, Tx, auto_grow, col, el, row, text_input,
+    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle, Tx,
+    auto_grow, col, el, row, text_input,
 };
 use rune_kit::ScrollBar as _;
 
@@ -47,6 +47,7 @@ use crate::ui::scale::{
     BODY, CONTROL_CHIP, CONTROL_LARGE, CONTROL_REGULAR, CONTROL_SMALL, HEADING, LABEL, META,
     RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE,
 };
+use crate::ui::tick::tick_box;
 
 pub(super) const SEARCH: &str = "mc-search";
 pub(super) const STATUS: &str = "mc-memory-status";
@@ -60,7 +61,7 @@ const STATUS_NAME: &str = "Memory status";
 const GUTTER: f32 = S16;
 /// The room above the first thing in the list's column and in the memory's
 /// column beside it, so the search box and the memory's title line up.
-const COLUMN_TOP: f32 = 18.;
+pub(super) const COLUMN_TOP: f32 = 18.;
 /// The room under the filters, which with a heading's own room above its
 /// control stands the first kind's name 45 points under the filters' middle.
 const FILTERS_BELOW: f32 = 11.;
@@ -86,9 +87,9 @@ const CARD_PAD: [f32; 2] = [16., 14.];
 /// The bar under a card that shows how much its memory matters.
 const BAR: [f32; 2] = [32., 4.];
 /// The widest the opened memory's fields stand; a wider column centres them.
-const EDITOR_MOST: f32 = 648.;
+pub(super) const EDITOR_MOST: f32 = 648.;
 /// The least room between the opened memory's fields and its column's sides.
-const EDITOR_MARGIN: f32 = 22.;
+pub(super) const EDITOR_MARGIN: f32 = 22.;
 /// The room inside the edge of the field the memory's words are typed in,
 /// across, which with the edge stands the words 12 points in.
 const FIELD_INSET: f32 = 11.;
@@ -102,7 +103,7 @@ const SAYS_LEAST: f32 = 94.;
 const IMPORTANCE_WIDTH: f32 = 96.;
 const STATUS_WIDTH: f32 = IMPORTANCE_WIDTH;
 /// The cross on the button that closes the opened memory.
-const CLOSE_ICON: f32 = 16.;
+pub(super) const CLOSE_ICON: f32 = 16.;
 const SAYS: &str = "mc-says";
 const IMPORTANCE: &str = "mc-importance";
 const CLOSE: &str = "mc-close-memory";
@@ -699,7 +700,7 @@ fn preview(s: &InWindow, lines: &[Line], at: usize, has_importance: bool) -> El 
             .is_some_and(
                 |before| matches!(before, Line::Memory(_, _, above) if open_id != Some(*above)),
             );
-    let lead = held.bulk_bar().map(|_| picked_mark(s, selected).mt(S2));
+    let lead = held.bulk_bar().map(|_| tick_box(p, selected, true).mt(S2));
     let style = if opened {
         TextStyle {
             weight: MEDIUM,
@@ -954,18 +955,6 @@ fn importance(s: &App, value: Option<i64>) -> El {
                 )
         }))
         .child(label(text, 11., weight, ink))
-}
-
-fn picked_mark(s: &App, selected: bool) -> El {
-    let p = &s.palette;
-    el().size(14., 14.)
-        .a11y_hidden()
-        .child(icon(
-            &icons::SQUARE,
-            14.,
-            if selected { p.ink } else { p.ink_4 },
-        ))
-        .children(selected.then(|| icon(&icons::CHECK, 10., p.ink).absolute(2., 2.)))
 }
 
 fn mark(s: &App, mark: rules::Mark) -> El {
@@ -1236,6 +1225,9 @@ fn field(
             .fill(p.sheet)
             .border(1., p.control_rule)
             .border_layout()
+            // The box is taller than a short memory's words, and a press
+            // anywhere in it writes there.
+            .role("textbox")
             .child(inner)
     };
     let control = if single {
@@ -1302,7 +1294,12 @@ fn save_row(s: &InWindow, draft: &Draft) -> El {
         .as_ref()
         .is_some_and(|params| goes_again(s, Slot::Detail, params));
     if !draft.unsaved() && !again {
-        let note = styled(WORDS_NOTE, META, p.ink_3);
+        let words = if s.magic().removed().is_some() {
+            removed::NOBODY_READS
+        } else {
+            WORDS_NOTE
+        };
+        let note = styled(words, META, p.ink_3);
         return line.child(note.min_w(0.).shrink().truncate());
     }
     let waits = params
@@ -1359,20 +1356,22 @@ fn newer_text(s: &InWindow, newer: changed::Newer) -> El {
         .wrap()
         .wrap_anywhere()
         .selectable(!s.window().gate.looks_only());
-    let shown = col()
-        .key(NEWER)
-        .role("group")
-        .label(changed::NOW_SAYS)
-        .w_full()
-        .min_w(0.)
-        .max_h(changed::LINES as f32 * NEWER_LINE)
-        .scroll(ScrollSpec::default())
-        // Where the last line in sight is an empty one, nothing else at rest
-        // says that more words follow.
-        .scroll_fade(ScrollFade::strength(2. * NEWER_LINE).linear().full_at(0.5))
-        // The words stand under the field's, whose edge takes a point.
-        .child(col().w_full().min_w(0.).px(FIELD_INSET + 1.).child(words))
-        .scroll_bar(&s.kit);
+    // Where the last line in sight is an empty one, nothing else at rest
+    // says that more words follow.
+    let shown = crate::ui::scroll_fade(
+        col()
+            .key(NEWER)
+            .role("group")
+            .label(changed::NOW_SAYS)
+            .w_full()
+            .min_w(0.)
+            .max_h(changed::LINES as f32 * NEWER_LINE)
+            .scroll(ScrollSpec::default()),
+        2. * NEWER_LINE,
+    )
+    // Align these words with the input text, just inside the field's border.
+    .child(col().w_full().min_w(0.).px(FIELD_INSET + 1.).child(words))
+    .scroll_bar(&s.kit);
     let button = action::button(p, changed::USE_THIS, Weight::Plain, Size::Compact, true)
         .key(USE_NEWER)
         .on_press(use_newer)
@@ -1663,7 +1662,14 @@ pub(super) fn detail(s: &InWindow) -> El {
                 actions_wait(s, &detail.memory)
                     .map(|ids| waits_line(s, SHOW_ACTION, true, show_memory(ids)).mt(S6)),
             )
-            .child(note(ACTIONS_NOTE).mt(S12));
+            .child(
+                note(if held.removed().is_some() {
+                    removed::ACTIONS_NOTE
+                } else {
+                    ACTIONS_NOTE
+                })
+                .mt(S12),
+            );
     }
     col()
         .key(DETAIL)

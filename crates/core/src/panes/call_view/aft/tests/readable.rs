@@ -139,11 +139,11 @@ fn shell_tables_distinguish_the_task_id_from_the_command_and_spell_keys() {
 }
 
 #[test]
-fn a_returned_wait_uses_the_ended_mark_and_preserves_the_tool_sentence() {
+fn a_returned_wait_uses_the_ended_mark_and_explains_why_it_ended() {
     let input = json!({"taskId":TASK,"timeoutMs":12000});
     let sentence = "Waited 5432ms (limit 12000ms); task exited (completed, exit 0).";
     let reply =
-        format!("Task {TASK}: completed (exit 0) 15s\n{sentence}\nThe station report is ready.");
+        format!("Task {TASK}: completed (exit 0) 2465s\n{sentence}\nThe station report is ready.");
     let view = built(&call("bash_watch", input.clone(), Some(&reply), "running"));
     assert!(
         view.parts
@@ -152,22 +152,57 @@ fn a_returned_wait_uses_the_ended_mark_and_preserves_the_tool_sentence() {
                 Part::State { kind, words, .. } => Some((*kind, words.as_str())),
                 _ => None,
             })
-            .eq([(StateKind::Ended(CompletionMark::Check), sentence)])
+            .eq([(
+                StateKind::Ended(CompletionMark::Check),
+                "The command ended after 41 m 05 s."
+            )])
+    );
+    assert!(
+        view.copy_text()
+            .unwrap()
+            .contains("Command ran for: 41 m 05 s")
+    );
+    assert_eq!(
+        view.head.as_ref().unwrap().outcome.as_ref().unwrap().label,
+        "Exit 0"
     );
 
-    let sentence = "Waited 12000ms (limit 12000ms); timeout reached without match. The command is still running; this is not a failure. Watch again, do other work, or end your turn: the completion reminder wakes you.";
-    let reply = format!("Task {TASK}: running\n{sentence}");
+    for (reason, shown) in [
+        (
+            "timeout reached without match. The command is still running; this is not a failure. Watch again, do other work, or end your turn: the completion reminder wakes you.",
+            "The wait ended after 12 s. The command is still running.",
+        ),
+        (
+            "matched \"station\" in stdout at offset 0.",
+            "Found the words after 12 s. The command is still running.",
+        ),
+        (
+            "interrupted by a user message.",
+            "A message ended the wait after 12 s. The command is still running.",
+        ),
+    ] {
+        let reply = format!("Task {TASK}: running\nWaited 12000ms (limit 12000ms); {reason}");
+        let view = built(&call(
+            "bash_watch",
+            input.clone(),
+            Some(&reply),
+            "completed",
+        ));
+        assert!(
+            view.head
+                .as_ref()
+                .unwrap()
+                .outcome
+                .as_ref()
+                .unwrap()
+                .running
+        );
+        assert!(view.parts.iter().any(
+            |part| matches!(part, Part::State { kind: StateKind::Ended(CompletionMark::Check), words, .. } if words == shown)
+        ));
+    }
+    let reply =
+        format!("Task {TASK}: running\nWaited 12000ms (limit 12000ms); a new kind of result.");
     let view = built(&call("bash_watch", input, Some(&reply), "completed"));
-    assert!(
-        view.head
-            .as_ref()
-            .unwrap()
-            .outcome
-            .as_ref()
-            .unwrap()
-            .running
-    );
-    assert!(view.parts.iter().any(
-        |part| matches!(part, Part::State { kind: StateKind::Ended(CompletionMark::Check), words, .. } if words == sentence)
-    ));
+    assert!(view.copy_text().unwrap().contains(&reply));
 }

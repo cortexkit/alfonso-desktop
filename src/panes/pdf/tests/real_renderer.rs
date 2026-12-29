@@ -10,7 +10,7 @@
 //! ```text
 //! cargo build --locked -p alfonso-pdf-renderer --bin alfonso-desktop-pdf
 //! cargo build --locked -p alfonso-pdf-client --features test-support --bin alfonso-pdf-fake-renderer
-//! cargo test --locked --bin alfonso-desktop -- --ignored panes::pdf::tests::real_renderer
+//! cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer
 //! ```
 //!
 //! A test whose program isn't built fails, saying how to build it; none

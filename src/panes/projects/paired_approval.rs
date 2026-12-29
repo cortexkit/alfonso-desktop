@@ -9,7 +9,7 @@ use crate::source::project_computers::offer_now;
 use alfonso_core::panes::details_dialog::remote_actions::Offer;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::bindings::LinkAnswer;
-use alfonso_core::wire::projects::{ApprovalState, PairedStop, Pending, Write};
+use alfonso_core::wire::projects::{PairedStop, Pending, Write};
 use rune::{El, Tx};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -101,7 +101,7 @@ impl Folder {
 }
 
 pub(super) fn needs_approval(peer: &Peer<'_>) -> bool {
-    matches!(&peer.row, Row::Folders{folders,stale:false} if folders.iter().any(|f| f.state()==Some(ApprovalState::Unapproved)))
+    matches!(&peer.row, Row::Folders{folders,stale:false} if folders.iter().any(|folder| folder.can_approve()))
 }
 
 fn action(s: &App, machine: &str, pick: Pick, root: Option<&str>) -> Option<Action> {
@@ -131,7 +131,7 @@ pub(super) fn project_controls(s: &App, id: &str) -> Vec<Action> {
         } = peer.row
         {
             for folder in folders {
-                if folder.state() == Some(ApprovalState::Unapproved)
+                if folder.can_approve()
                     && let Some(control) = project(s, peer.machine, id, folder.path)
                 {
                     keys.push(control);
@@ -200,5 +200,6 @@ pub(super) fn written(s: &mut App, out: &Out, folder: &Folder, result: &Result<(
         window: out.window,
         pane: out.pane,
         words,
+        hire: None,
     });
 }

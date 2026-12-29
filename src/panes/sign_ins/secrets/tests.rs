@@ -10,6 +10,7 @@ use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, labelled, offered, rect_of, settle, window_of};
 use driver::{Call, Purpose};
 
+mod kept;
 mod unanswered;
 
 const HOME: &str = include_str!("../../../../fixtures/secret-home-desktop-v1/home.confirm.json");
@@ -174,7 +175,7 @@ fn assert_face_before(rt: &Runtime<App>, key: &str, name: &str) {
 }
 
 #[test]
-fn secret_holders_show_known_avatars_and_unknown_holders_keep_their_names_alone() {
+fn secret_holders_of_the_fleet_all_show_their_creature_and_an_unknown_one_none() {
     let mut rt = window_of((1280., 900.));
     let show = scenes::SCENES
         .iter()
@@ -183,7 +184,6 @@ fn secret_holders_show_known_avatars_and_unknown_holders_keep_their_names_alone(
         .1;
     rt.update(|s, _| show(s));
     settle(&mut rt, 4);
-    let known_id = rt.state.model.agents[0].id.clone();
     let entry = rt
         .state
         .panes
@@ -192,21 +192,32 @@ fn secret_holders_show_known_avatars_and_unknown_holders_keep_their_names_alone(
         .book
         .entry("github")
         .unwrap();
-    let known = entry
+    let mut entry = entry.clone();
+    let face = |grant: &Grant| format!("secret-grant-avatar-{}", grant.grant_id);
+    assert_eq!(entry.grants.len(), 2);
+    for (grant, name) in entry
         .grants
         .iter()
-        .find(|grant| grant.agent_id.as_deref() == Some(known_id.as_str()))
-        .unwrap();
-    let unknown = entry
-        .grants
-        .iter()
-        .find(|grant| grant.agent_id.as_deref() == Some("example-mc"))
-        .unwrap();
-    let key = format!("secret-grant-avatar-{}", known.grant_id);
-    let name = format!("A worker of {}", alfonso_core::module_names::AFT);
-    assert_face_before(&rt, &key, &name);
-    assert!(rect_of(&rt, &format!("secret-grant-avatar-{}", unknown.grant_id)).is_none());
-    assert!(has_words(&rt, "Mae and its workers"));
+        .zip(["Mae and its workers", "A worker of Celia"])
+    {
+        assert_face_before(&rt, &face(grant), name);
+    }
+
+    entry.grants[1].agent_id = Some("gone".into());
+    rt.update(|s, _| {
+        let list = alfonso_core::wire::secrets::Listing {
+            secrets: vec![entry.clone()],
+            ..Default::default()
+        };
+        s.panes.sign_ins.secrets.book.set_list(Ok(list));
+    });
+    settle(&mut rt, 4);
+    assert!(rect_of(&rt, &face(&entry.grants[0])).is_some());
+    assert!(rect_of(&rt, &face(&entry.grants[1])).is_none());
+    assert!(has_words(
+        &rt,
+        "A worker of a Fonso this app doesn\u{2019}t know"
+    ));
 
     let mut rt = window_of((1280., 900.));
     let show = scenes::SCENES
@@ -634,6 +645,47 @@ fn scene_window(name: &str) -> Runtime<App> {
 }
 
 #[test]
+fn secrets_window_keeps_empty_access_and_key_addresses_at_the_right_level() {
+    let mut rt = scene_window("secrets-key-ports");
+    let control = "secrets-1-disclose-mixed";
+    let label = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(control))
+            .and_then(|e| e.label.map(|label| label.to_string()))
+            .unwrap()
+    };
+    let address_list = |rt: &Runtime<App>, prefix: &str| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.text.as_deref().is_some_and(|text| {
+                    text.starts_with(prefix)
+                        && text.contains("192.0.2.10")
+                        && text.contains("[2001:db8::1]:8443/v1")
+                        && text.contains("api.example/v1")
+                })
+        })
+    };
+    wait(&mut rt, "the closed key's addresses show", |rt| {
+        address_list(rt, "Used on ")
+    });
+    assert!(!has_words(&rt, rules::NONE_LISTED));
+    assert!(label(&rt).contains(rules::NONE_LISTED));
+    assert!(label(&rt).contains("Used on "));
+
+    press(&mut rt, control);
+    wait(
+        &mut rt,
+        "the opened key shows its empty permissions",
+        |rt| has_words(rt, rules::NONE_LISTED),
+    );
+    assert!(address_list(&rt, "192.0.2.10"));
+    assert!(!address_list(&rt, "Used on "));
+    assert!(!label(&rt).contains(rules::NONE_LISTED));
+    assert!(!label(&rt).contains("Used on "));
+}
+
+#[test]
 fn secrets_window_store_requires_second_press_and_erases_the_value() {
     let mut rt = local_window();
     let clipboard = rune::clipboard::memory();
@@ -767,10 +819,43 @@ fn secrets_window_site_and_sudo_store_once_and_erase_values() {
     }
 }
 
+/// Has the open form offer a password for sudo or not, as on a Mac or Linux
+/// and on Windows, whichever system runs the test.
+fn offers_sudo(rt: &mut Runtime<App>, sudo: bool) {
+    rt.update(|s, _| {
+        s.panes
+            .sign_ins
+            .secrets
+            .add
+            .as_mut()
+            .expect("an open form")
+            .sudo = sudo
+    });
+    settle(rt, 2);
+}
+
+#[test]
+fn secrets_window_offers_no_sudo_password_where_no_fonso_can_use_it() {
+    let mut rt = local_window();
+    press(&mut rt, draw::ADD_KEY);
+    for sudo in [true, false] {
+        offers_sudo(&mut rt, sudo);
+        let kinds: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|el| !el.exiting)
+            .filter_map(|el| el.key?.strip_prefix("secrets-kind-").map(str::to_owned))
+            .collect();
+        assert_eq!(kinds.contains(&"local_program".to_owned()), sudo);
+        assert_eq!(kinds.len(), if sudo { 3 } else { 2 }, "{kinds:?}");
+    }
+}
+
 #[test]
 fn secrets_window_sudo_refusal_keeps_the_form_without_its_password() {
     let mut rt = local_window();
     press(&mut rt, draw::ADD_KEY);
+    offers_sudo(&mut rt, true);
     press(&mut rt, "secrets-kind-local_program");
     type_at(&mut rt, form::NAME, "new-sudo");
     type_at(&mut rt, form::VALUE, "fixture-only-password");
@@ -1101,6 +1186,8 @@ fn secrets_window_keeps_only_the_grants_near_sight_of_a_long_access_list() {
 mod delete;
 mod fleet;
 mod site_icons;
+mod there;
+mod there_delete;
 mod this_computer_only;
 mod versions;
 
@@ -1394,6 +1481,7 @@ fn secrets_window_short_length_rule_skips_basic_site_login_and_sudo() {
     // Sudo password.
     let mut rt = local_window();
     press(&mut rt, draw::ADD_KEY);
+    offers_sudo(&mut rt, true);
     press(&mut rt, "secrets-kind-local_program");
     type_at(&mut rt, form::NAME, "sudo-pass");
     type_at(&mut rt, form::VALUE, "short");

@@ -49,7 +49,7 @@ fn marked(reply: &Value, on: Option<&str>) -> List {
         )]
         .into(),
     };
-    page.mark(&mut list, held.inventory.as_ref().unwrap());
+    page.mark(&mut list, held.inventory.as_ref().unwrap(), None, true);
     *list
 }
 

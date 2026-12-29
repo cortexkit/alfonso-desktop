@@ -92,9 +92,11 @@ pub(in crate::panes::settings) fn labels(names: &Names, keys: &[String]) -> Vec<
 /// name and its provider, or the exact key where the name is unknown or
 /// ambiguous.
 pub(in crate::panes::settings) fn entry_title(p: &Palette, key: &str, label: Option<&Label>) -> El {
-    let Some(label) = label else {
-        return say(key, BODY, p.ink).min_w(0.).grow(1.).shrink().truncate();
-    };
+    let provider = label.map_or_else(
+        || key.split_once('/').map_or("", |(provider, _)| provider),
+        |label| label.provider_id.as_str(),
+    );
+    let name = label.map_or(key, |label| label.name.as_str());
     row()
         .min_w(0.)
         .grow(1.)
@@ -102,19 +104,14 @@ pub(in crate::panes::settings) fn entry_title(p: &Palette, key: &str, label: Opt
         .gap(S10)
         .center_y()
         .help(key)
-        .child(crate::dialog::model::mark(&label.provider_id, p.ink_2))
-        .child(
-            say(label.name.clone(), BODY, p.ink)
+        .child(crate::dialog::model::mark(provider, p.ink_2).shrink_by(0.))
+        .child(say(name, BODY, p.ink).min_w(0.).shrink().truncate())
+        .children(label.map(|label| {
+            say(label.provider.as_str(), TEXT, p.ink_3)
                 .min_w(0.)
                 .shrink()
-                .truncate(),
-        )
-        .child(
-            say(label.provider.clone(), TEXT, p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+                .truncate()
+        }))
 }
 
 /// The title of the entry that covers every model without its own.

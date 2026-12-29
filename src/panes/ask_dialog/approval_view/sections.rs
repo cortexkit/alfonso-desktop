@@ -15,6 +15,7 @@ use rune_kit::syntax::{self, Highlighter};
 use super::*;
 use crate::state::{InWindow, Which};
 use crate::ui::scale::{self, BODY, CLEAR, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12};
+use crate::ui::tick::tick_box;
 
 // A stationary loading ring leaves the window at rest while the reply is out.
 pub(in crate::panes) static SENDING_RING: rune::Icon = rune::Icon {
@@ -275,7 +276,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
         }
         Section::Settings(fields, said, plan) => {
             use crate::source::approval_key::settings::{project_name, workspace_name};
-            let project = |id: &str| project_name(&s.data, id);
+            let project = |id: &str| project_name(&s.data, &opened.id, id);
             let behind = crate::panes::settings::file_change::Behind {
                 open: &opened.approval_folds.exact_settings,
                 tab: SETTINGS_TAB,
@@ -288,7 +289,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                     &s.data.settings,
                     &s.data.module_names,
                     &project,
-                    &|id| workspace_name(&s.data, id),
+                    &|id| workspace_name(&s.data, &opened.id, id),
                 )
             });
             col()
@@ -308,6 +309,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                         &s.data.settings,
                         &s.data.module_names,
                         &project,
+                        opened.card_computer().is_none()
+                            && s.data.approvals.computer_of(&opened.id).is_none(),
                     )
                     .iter()
                     .map(|group| {
@@ -958,7 +961,7 @@ fn workers_box(s: &InWindow, ticked: bool) -> El {
         .keyboard_focus_only()
         .tab_index(20)
         .cursor(crate::ui::hand_if(enabled))
-        .child(super::sandbox::tick(p, ticked))
+        .child(tick_box(p, ticked, true))
         .child(answer_words(s, ALSO_WORKERS, BODY, p.ink));
     if enabled {
         line.on_press(move |s: &mut App| send::workers_toggled(s, which))
@@ -1112,7 +1115,8 @@ pub(super) fn foot(
         } else {
             p.write_failure(reason)
         };
-        words(s, reason, SMALL, ink)
+        // The line can quote a command to run on another computer.
+        crate::ui::refusal_text(reason, true, |plain| words(s, plain, SMALL, ink))
             .px(S4)
             .key("approval-status")
             .role("status")
@@ -1158,6 +1162,25 @@ pub(super) fn foot(
         )
         .children(elsewhere)
         .children((has_answers && !only_decline).then(|| caption(s, sheet::YOUR_ANSWER)))
+        .children(
+            foot.answer_note
+                .filter(|_| {
+                    foot.ordinary
+                        .iter()
+                        .any(|choice| matches!(choice.effect, Effect::Decline))
+                })
+                .map(|note| {
+                    col()
+                        .key("settings-decline-note")
+                        .w_full()
+                        .min_w(0.)
+                        .px(S8)
+                        .py(S6)
+                        .radius(RADIUS_CONTROL)
+                        .fill(p.ask_wash)
+                        .child(words(s, note, BODY, p.ink_2))
+                }),
+        )
         .children(access)
         .children(
             foot.ordinary

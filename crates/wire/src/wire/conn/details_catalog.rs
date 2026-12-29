@@ -17,7 +17,9 @@ use crate::{
 };
 use std::{error::Error, fmt, future::Future, sync::Arc, time::Duration};
 
+mod logins;
 mod permissions;
+pub use logins::PairedLogins;
 pub use permissions::PairedPermissions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,15 +72,18 @@ details_offers! {
     Query: AgentArchiveTargets, AgentMoves, AgentMoveStatus, AgentArchiveStatus, CoreAgentOpenWork,
         CoreAgentDetails, ProjectsEnumerate, ProjectResolve, CoreFolderBrowse, BackupComputers,
         ProjectFilesSources, ProjectFilesPreview, ProjectFolderJob, CoreAgentPersonaChoices,
+        CorePersonaList, CorePersonaRead, CorePersonaRequestStatus,
         PluginAccessList, AbilityAccessList, AbilityAccessChoices, CoreAgentConfiguration,
-        CoreSessionList, CoreSessionPersonas;
+        CoreSessionList, CoreSessionPersonas, CoreChatHosts, CoreWorkerControlState;
     Mutate: AgentMove, AgentMoveAbort, AgentArchive, AgentArchiveCancel, ProjectRemoveRoot,
         ProjectAddRoot, ProjectRegister, ProjectAssignWorkspace, ProjectSetWorkspaceRoot,
         ProjectApproveRootConfirmed, ProjectApproveWorkspaceRootConfirmed,
+        ProjectRelocateRoot,
         BackupProjectRun, ProjectFilesBring, ProjectFolderAdd, ProjectFolderCancel,
         CoreAgentSetPurpose, CoreAgentSetPersona, PluginAccessGrant, PluginAccessRevoke,
+        CorePersonaSave, CorePersonaSaveForAgent,
         AbilityAccessGrant, AbilityAccessRevoke, CoreAgentConfigure, CoreAgentHire,
-        CoreSessionOpen, CoreSessionSetPersonas, CoreSessionDelete;
+        CoreSessionOpen, CoreSessionSetPersonas, CoreSessionDelete, CoreWorkerControl;
     Watch: AgentArchiveWatch, ProjectFolderJobsWatch, CoreAgentConfigurationWatch,
         CoreSessionWatch;
 }
@@ -164,9 +169,10 @@ pub const PLACEMENT: [Op; 3] = [
 
 /// Approval is a separate press for one existing folder, never a step in
 /// creating or placing a project or workspace.
-pub const FOLDER_APPROVALS: [Op; 2] = [
+pub const FOLDER_APPROVALS: [Op; 3] = [
     Op::ProjectApproveRootConfirmed,
     Op::ProjectApproveWorkspaceRootConfirmed,
+    Op::ProjectRelocateRoot,
 ];
 
 /// The two writes that bring a project's files between computers: the
@@ -200,12 +206,25 @@ impl CatalogOp {
             .iter()
             .filter_map(|&op| operation(op))
             .chain(permissions::offers())
+            .chain(logins::offers())
     }
 
     /// Prefrontal's checked Dismiss as a paired computer's catalog lists
     /// it: a computer that predates it can't check the revision shown.
     pub fn checked_dismiss() -> Self {
-        let op = Op::CoreAskDismissChecked;
+        Self::question_write(Op::CoreAskDismissChecked)
+    }
+
+    pub fn question_writes() -> [Self; 3] {
+        [
+            Op::CoreAskDismissChecked,
+            Op::CoreAskReopen,
+            Op::CoreAskKeepForLater,
+        ]
+        .map(Self::question_write)
+    }
+
+    fn question_write(op: Op) -> Self {
         Self {
             module: paired_module(op).expect("a question goes to the computer that lists it"),
             method: op.name(),
@@ -434,6 +453,12 @@ impl DetailsCatalog {
         let view = self.view(binding)?;
         let offer = operation_for(op, CatalogKind::Mutate)?;
         let listing = operation_for(Op::ProjectsEnumerate, CatalogKind::Query)?;
+        if op == Op::ProjectRelocateRoot {
+            let browse = operation_for(Op::CoreFolderBrowse, CatalogKind::Query)?;
+            return view
+                .change(offer, &[listing, browse, offer], body, CHECKED_WAIT, cancel)
+                .await;
+        }
         view.change(offer, &[listing, offer], body, CHECKED_WAIT, cancel)
             .await
     }
@@ -715,6 +740,27 @@ impl Write {
             .await?)
     }
 
+    /// The peer must still offer the read that supplied the choices and
+    /// the change, over the same session, when the request leaves.
+    pub async fn control_worker(
+        &self,
+        binding: &Binding,
+        catalog: &DetailsCatalog,
+        params: &crate::wire::worker_control::ControlParams<'_>,
+        options: CallOptions,
+    ) -> Result<Vec<u8>, CallError> {
+        self.check()?;
+        let view = self.conn.details_view(binding, catalog)?;
+        let change = operation_for(Op::CoreWorkerControl, CatalogKind::Mutate)?;
+        let read = operation_for(Op::CoreWorkerControlState, CatalogKind::Query)?;
+        let required = [read, change];
+        view.recheck(&required)?;
+        let (_, _, body) = request(Op::CoreWorkerControl, params);
+        Ok(view
+            .change(change, &required, body, options.timeout, &self.cancel)
+            .await?)
+    }
+
     /// Send the operation confirmed by a paired Details action. Use the current
     /// computer binding and the original review's snapshot: a required offer
     /// that was observed withdrawn needs a fresh review when it returns.
@@ -745,7 +791,7 @@ impl Write {
 fn details_write(action: Action) -> Option<Op> {
     match action {
         Action::ConfirmMove => Some(Op::AgentMove),
-        Action::Stop | Action::TryAgain => Some(Op::AgentMoveAbort),
+        Action::Stop => Some(Op::AgentMoveAbort),
         Action::ConfirmArchive => Some(Op::AgentArchive),
         Action::Cancel => Some(Op::AgentArchiveCancel),
         Action::Remove => Some(Op::ProjectRemoveRoot),

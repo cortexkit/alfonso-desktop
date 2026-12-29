@@ -1,11 +1,11 @@
 {
- "title": "What reaches an Alfonso or leaves it",
- "note": "Messages between Alfonsos, wakes, and what comes with a call's result, all on the tool calls' ground. Who it is from has one width, so the words start at the same place on every row. What is no message has its sign and name there and, under the name, what it is about: the room, the work's title.",
+ "title": "What reaches a Fonso or leaves it",
+ "note": "Messages between Fonsos, wakes, and what comes with a call's result, all on the tool calls' ground. Who it is from has one width, so the words start at the same place on every row. What is no message has its sign and name there and, under the name, what it is about: the room, the work's title.",
  "data": {
   "items": [
    {
     "kind": "caption",
-    "text": "A message the Alfonso sent"
+    "text": "A message the Fonso sent"
    },
    {
     "kind": "message",
@@ -37,7 +37,7 @@
    },
    {
     "kind": "caption",
-    "text": "A message that arrived while the Alfonso worked"
+    "text": "A message that arrived while the Fonso worked"
    },
    {
     "kind": "arrivals",

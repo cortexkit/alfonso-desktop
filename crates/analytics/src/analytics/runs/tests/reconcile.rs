@@ -131,6 +131,7 @@ fn deduced_parts(page: &ListPage) -> i64 {
 /// Explore's served total for one currency.
 fn explore(currency: &str, total_nanos: i64, calls: u64, deduced: Option<Deduced>) -> Amounts {
     Amounts {
+        paid_extras: None,
         currency: Some(currency.into()),
         total_nanos,
         metered_nanos: total_nanos,
@@ -164,7 +165,10 @@ fn exact(metric: Metric, page: &ListPage) -> bool {
     transfer::note(
         Some(origin),
         &Filter::default(),
-        true,
+        page.totals
+            .unmanaged
+            .as_ref()
+            .is_some_and(|groups| !groups.is_empty()),
         Some(&page.totals),
         page.skipped,
     )
@@ -217,7 +221,7 @@ fn dollars() -> ListPage {
 }
 
 #[test]
-fn dollar_charges_add_up_once_to_the_matched_explore_total() {
+fn mixed_dollar_charges_add_up_once_but_are_not_a_cortexkit_only_total() {
     let page = dollars();
     let explored = explore("USD", 1_470_000_000, 8, Some(usd_deduced(1_990_000_000, 0)));
     assert_eq!(charged(&page, "USD"), 1_470_000_000);
@@ -229,7 +233,7 @@ fn dollar_charges_add_up_once_to_the_matched_explore_total() {
     let total = cost::totals(&page.totals);
     let words: Vec<String> = total.lines().into_iter().map(|line| line.words).collect();
     assert_eq!(words, [explore_words(&explored, Metric::Paid, "USD")]);
-    assert!(exact(Metric::Paid, &page));
+    assert!(!exact(Metric::Paid, &page));
 }
 
 #[test]
@@ -253,7 +257,7 @@ fn dollar_deduced_costs_add_up_once_with_fee_shares_inside_them() {
         cost::deduced(&total, page.totals.deduced.as_ref()).words,
         explore_words(&explored, Metric::Deduced, "USD")
     );
-    assert!(exact(Metric::Deduced, &page));
+    assert!(!exact(Metric::Deduced, &page));
     // The groups are shown beside the runs, not added to the totals again.
     let lines = groups::non_run(&page.totals, &Filter::default());
     assert_eq!(lines.earlier.unwrap().len(), 2);
@@ -309,7 +313,7 @@ fn euro_charges_add_up_once_in_euros_and_no_dollar_estimate_is_made() {
         explore_words(&explored, Metric::Paid, "EUR")
     );
     assert_eq!(lines[0].note, Some(cost::NOT_IN_USD_ESTIMATE));
-    assert!(exact(Metric::Paid, &page));
+    assert!(!exact(Metric::Paid, &page));
 
     // Neither side has a deduced cost: nothing stands in for one.
     assert_eq!(deduced_parts(&page), 0);
@@ -366,7 +370,7 @@ fn a_run_without_a_price_is_not_a_zero_in_the_total() {
                 same_bounds: true
             }),
             &Filter::default(),
-            true,
+            false,
             Some(&page.totals),
             0
         ),

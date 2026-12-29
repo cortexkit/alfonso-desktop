@@ -61,7 +61,7 @@ fn import_registers_a_new_project_then_starts() {
     assert_eq!(parts[0].0, "register");
     assert_eq!(
         parts[0].1,
-        json!({"name": "field-notes", "projectId": "pj-field-notes",
+        json!({"name": "field-notes", "projectId": "pj-field-notes-x",
                "requestKey": "k2", "roots": ["/home/ada/Work/field-notes"],
                "workspaceId": "wk-personal"})
     );
@@ -100,12 +100,12 @@ fn import_registers_a_new_project_then_starts() {
         vec!["Hook", "Load"]
     );
     assert_eq!(projects[0]["hires"][1]["model"]["model"], "gpt-6.2");
-    assert_eq!(projects[1]["projectId"], "pj-field-notes");
+    assert_eq!(projects[1]["projectId"], "pj-field-notes-x");
     assert_eq!(
         projects[1]["head"]["chat"]["session"],
         "ses-Field notes app"
     );
-    assert_eq!(launch.projects["pj-field-notes"], "field-notes");
+    assert_eq!(launch.projects["pj-field-notes-x"], "field-notes");
     assert_eq!(launch.avatars.len(), 5);
 }
 
@@ -183,9 +183,9 @@ fn import_makes_or_moves_into_the_workspace_picked() {
     assert_eq!(
         made[0].1,
         json!({"projectId": "pj-billing", "requestKey": "k2",
-               "workspaceId": "wk-clients", "workspaceName": "Clients"})
+               "workspaceId": "wk-clients-x", "workspaceName": "Clients"})
     );
-    assert_eq!(made[1].1["workspaceId"], "wk-clients");
+    assert_eq!(made[1].1["workspaceId"], "wk-clients-x");
 
     setup.projects[0].workspace = Workspace::Existing("wk-personal".into());
     name_new(&mut setup, 1, "Field");
@@ -222,7 +222,7 @@ fn import_waits_for_every_choice_and_resumes_after_a_failure() {
     setup.projects[1].workspace = Workspace::Existing("wk-personal".into());
     assert!(launch(&setup, &groups, &registry(), &Models::new(), keys(), "x").is_none());
     let mut launched = launch(&setup, &groups, &registry(), &models(), keys(), "x").unwrap();
-    let registered = json!({"projectId": "pj-field-notes", "name": "field-notes",
+    let registered = json!({"projectId": "pj-field-notes-x", "name": "field-notes",
         "roots": ["/home/ada/Work/field-notes"], "folderApprovals": null,
         "generation": 3, "noop": false});
     let sent = super::walk_tests::register(&mut launched, |_, _| Ok(registered.clone()));
@@ -258,7 +258,7 @@ fn import_waits_for_every_choice_and_resumes_after_a_failure() {
     let steps = parts(&moved.operation().choice);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].0, "assign_workspace");
-    assert_eq!(steps[0].1["projectId"], "pj-field-notes");
+    assert_eq!(steps[0].1["projectId"], "pj-field-notes-x");
     assert_eq!(steps[0].1["workspaceId"], "wk-acme");
     assert_eq!(steps[0].1["requestKey"], "move-k2");
     assert_eq!(steps[1], remaining[0], "the start body did not change");
@@ -359,6 +359,7 @@ fn a_refused_start_says_why_in_plain_words() {
             message: "backend refusal".into(),
             project: None,
             import: None,
+            cannot_ask: false,
         };
         refusal(&failure, &names)
     };

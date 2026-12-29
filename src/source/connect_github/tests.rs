@@ -1,12 +1,12 @@
 //! The connection's row in a window, with the recorded runs in place of
 //! `ck`. No test here opens a browser.
 
-use std::collections::VecDeque;
-
 use alfonso_core::gate::Gate;
 use rune::Runtime;
 
+use super::script::Script;
 use super::*;
+use crate::panes::document::outside::Action as Outside;
 use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
 
 /// The recorded page's address.
@@ -15,22 +15,8 @@ const NOT_CONNECTED: &str = r#"{"ok":true,"outcome":{"state":"not_connected","in
 const CONNECTED: &str = r#"{"ok":true,"outcome":{"state":"connected","installations":[],"repository_count":12},"progress":[]}"#;
 const BROKEN: &str = r#"{"ok":true,"outcome":{"state":"needs_attention","message":"The sign-in is missing.","installations":[],"repository_count":12},"progress":[]}"#;
 const CONNECT: &str = "account relay connect github --json";
-
-/// What a window test plays in place of `ck`, and what the app asked of it.
-#[derive(Default)]
-pub(super) struct Script {
-    /// The answers of the status reads in order. Once they run out, a read
-    /// stays unanswered.
-    pub(super) statuses: VecDeque<&'static str>,
-    pub(super) status_reads: usize,
-    /// The arguments of every run started.
-    pub(super) started: Vec<Vec<String>>,
-    /// How many runs the app ended.
-    pub(super) ended: usize,
-    pub(super) disconnects: usize,
-    /// The repositories Service Connections was asked about, by question.
-    pub(super) asked: Vec<Vec<String>>,
-}
+const STILL_SENT: &str =
+    "GitHub goes on sending events to CortexKit’s server until you uninstall the app there.";
 
 macro_rules! recorded {
     ($name:literal) => {
@@ -157,20 +143,53 @@ fn connect_github_one_press_starts_one_run_and_opens_one_page() {
     assert_eq!(script(&rt).status_reads, 1, "the run's end asks");
 
     say(&mut rt, run.lines().last().unwrap());
-    assert_eq!(*state(&rt), State::Connected { repositories: 3 });
+    assert_eq!(
+        *state(&rt),
+        State::Connected {
+            repositories: 3,
+            by_other: false
+        }
+    );
     assert!(shows(&rt, "3 repositories"));
     exit(&mut rt);
     assert_eq!(script(&rt).status_reads, 2);
-    assert_eq!(*state(&rt), State::Connected { repositories: 12 });
+    assert_eq!(
+        *state(&rt),
+        State::Connected {
+            repositories: 12,
+            by_other: false
+        }
+    );
     assert_eq!(script(&rt).ended, 0);
     settle(&mut rt, 20);
     assert_eq!(script(&rt).status_reads, 2, "read once after the end");
 }
 
+/// Connected from the closed row, whose button stands at its end: the row
+/// opens on what the person has to do next.
+#[test]
+fn connect_github_a_connection_opens_its_row_on_what_to_ask_a_fonso() {
+    let asks = "A Fonso reads new issues and pull requests once you ask it to, for example: “Watch our GitHub repository.”";
+    let mut rt = page(&[NOT_CONNECTED, CONNECTED]);
+    rt.update(|s, _| *s.windows.first_mut().panes.github_connection = None);
+    settle(&mut rt, 4);
+    click_on(&mut rt, "Connect GitHub");
+    assert!(labelled(&rt, "Cancel").is_none(), "the row is closed");
+    let run = recorded!("new-connection.jsonl");
+    let count = run.lines().count();
+    say(&mut rt, &first_lines(run, count - 1));
+    assert!(!shows(&rt, asks));
+    say(&mut rt, run.lines().last().unwrap());
+    settle(&mut rt, 4);
+    assert!(matches!(state(&rt), State::Connected { .. }));
+    assert!(shows(&rt, asks));
+    assert!(labelled(&rt, "Choose repositories…").is_some());
+}
+
 #[test]
 fn connect_github_no_second_run_starts_beside_the_first() {
     let mut rt = page(&[CONNECTED]);
-    click_on(&mut rt, "Choose repositories…");
+    click_on(&mut rt, "Link an account or organization…");
     assert_eq!(
         script(&rt).started[0].join(" "),
         format!("{CONNECT} --add-repositories")
@@ -181,7 +200,7 @@ fn connect_github_no_second_run_starts_beside_the_first() {
         for action in [
             Action::Connect,
             Action::ConnectAgain,
-            Action::ChooseRepositories,
+            Action::LinkAccount,
             Action::Disconnect,
             Action::TryAgain,
         ] {
@@ -191,6 +210,17 @@ fn connect_github_no_second_run_starts_beside_the_first() {
     assert_eq!(script(&rt).started.len(), 1);
     assert_eq!(script(&rt).disconnects, 0);
     assert!(crate::gate::take_authorized().is_empty());
+}
+
+/// Which repositories an account shares is chosen at GitHub, so the button
+/// opens that page and starts no run, which could only link an account.
+#[test]
+fn connect_github_choosing_repositories_only_opens_githubs_page() {
+    let mut rt = page(&[CONNECTED]);
+    click_on(&mut rt, "Choose repositories…");
+    assert_eq!(rt.take_url_requests(), [INSTALLATIONS]);
+    assert!(script(&rt).started.is_empty());
+    assert!(matches!(state(&rt), State::Connected { .. }));
 }
 
 #[test]
@@ -229,8 +259,11 @@ fn connect_github_cancel_ends_the_program_and_leaves_what_was() {
         (NOT_CONNECTED, "Connect GitHub", State::NotConnected),
         (
             CONNECTED,
-            "Choose repositories…",
-            State::Connected { repositories: 12 },
+            "Link an account or organization…",
+            State::Connected {
+                repositories: 12,
+                by_other: false,
+            },
         ),
     ] {
         let mut rt = page(&[status]);
@@ -316,7 +349,9 @@ fn connect_github_an_unread_status_shows_nothing() {
 #[test]
 fn connect_github_a_disconnect_goes_once_and_its_question_goes_with_it() {
     let mut rt = page(&[CONNECTED, NOT_CONNECTED]);
+    assert!(!shows(&rt, STILL_SENT));
     click_on(&mut rt, "Disconnect…");
+    assert!(shows(&rt, STILL_SENT), "said before the disconnect, too");
     assert_eq!(script(&rt).disconnects, 0);
     crate::gate::take_authorized();
     click_on(&mut rt, "Disconnect");
@@ -334,7 +369,16 @@ fn connect_github_a_disconnect_goes_once_and_its_question_goes_with_it() {
         settle(rt, 4);
     };
     answered(&mut rt, NOT_CONNECTED);
-    assert_eq!(*state(&rt), State::NotConnected);
+    assert_eq!(*state(&rt), State::Disconnected);
+    assert!(shows(&rt, STILL_SENT), "GitHub still has the app installed");
+    rt.update(|s, _| s.documents.outside = Some(Vec::new()));
+    let link = labelled(&rt, "Uninstall at GitHub…, opens in the browser").unwrap();
+    click(&mut rt, link);
+    let opened = rt.state.documents.outside.as_deref().unwrap_or_default();
+    assert!(
+        matches!(opened, [Outside::Web(url)] if url == "https://github.com/settings/installations"),
+        "{opened:?}"
+    );
     assert_eq!(
         *Shown::peek(&rt.state.windows.first().panes.github_connection),
         Some((1, false)),

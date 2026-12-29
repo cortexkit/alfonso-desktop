@@ -4,7 +4,7 @@
 //! typed before stay as the chat's draft, and are in the box when it is back.
 
 use alfonso_core::model::Agent;
-use alfonso_core::panes::moved_away as rules;
+use alfonso_core::panes::moved_away::Why;
 use rune::{El, TextStyle, Tx, col, row, text};
 
 use super::composer::words_key;
@@ -12,16 +12,12 @@ use super::draw::Tones;
 use crate::source::moved_away::MovedAway;
 use crate::state::{App, InWindow, Which};
 use crate::ui::MEDIUM;
-use crate::ui::scale::{S2, S12, TEXT};
+use crate::ui::scale::{S2, S8, S12, TEXT};
 use crate::views::{Component, NodeView as _};
 
-/// The least height of the message box: one line of words over its row of
-/// controls. The notice is as high as the box last was, so that nothing over
-/// it moves, and this high where the box hasn't been drawn.
-pub(crate) const BOX_LEAST: f32 = 95.5;
-/// The box's own corners and the room at its sides.
+/// The message box's own corners, and the room around the words.
 const RADIUS: f32 = 16.;
-const INSET: f32 = 14.;
+pub(crate) const INSET: f32 = 14.;
 
 pub(crate) fn notice_key(pane: u64) -> String {
     format!("chat-moved-away-{pane}")
@@ -87,21 +83,19 @@ fn open_computers(s: &mut App, agent: &str, tx: &mut Tx) {
         return;
     };
     match away.row.clone() {
+        Some(row) if away.why == Why::PairingEnded => {
+            crate::panes::computers::open_pair_again(s, &row, tx)
+        }
         Some(row) => crate::panes::computers::open_on(s, &row, tx),
         None => s.open_view_keyed(crate::views::COMPUTERS_PLACE, tx),
     }
 }
 
-/// The notice, `least` points high where the box it stands for was that high.
-pub(super) fn notice(
-    s: &InWindow,
-    pane: u64,
-    agent: &Agent,
-    away: &MovedAway,
-    least: Option<f32>,
-    c: &Tones,
-) -> El {
-    let (title, line) = (away.title(&agent.name), away.line());
+/// The notice, as high as its words need. Where the button doesn't fit beside
+/// them, it goes under them, so that a narrow pane doesn't squeeze them.
+pub(super) fn notice(s: &InWindow, pane: u64, agent: &Agent, away: &MovedAway, c: &Tones) -> El {
+    let title = (away.why != Why::PairingEnded).then(|| away.title(&agent.name));
+    let line = away.line();
     let words = |words: String, style: TextStyle, color| {
         text(words)
             .font(style)
@@ -112,16 +106,19 @@ pub(super) fn notice(
     };
     let said = col()
         .role("status")
-        .label(format!("{title} {line}"))
-        .grow(1.)
+        .label(
+            title
+                .as_ref()
+                .map_or_else(|| line.clone(), |title| format!("{title} {line}")),
+        )
         .shrink()
         .min_w(0.)
         .gap(S2)
-        .child(words(title, TextStyle::new(TEXT.size, MEDIUM), c.ink))
+        .children(title.map(|title| words(title, TextStyle::new(TEXT.size, MEDIUM), c.ink)))
         .child(words(line, TEXT, c.ink_3));
     let button = away.offers_computers().then(|| {
         let id = agent.id.clone();
-        crate::ui::action::compact(s, rules::OPEN_COMPUTERS, None, true, move |s, tx| {
+        crate::ui::action::compact(s, &away.button(), None, true, move |s, tx| {
             open_computers(s, &id, tx);
         })
         .key(button_key(pane))
@@ -129,11 +126,11 @@ pub(super) fn notice(
     row()
         .key(notice_key(pane))
         .w_full()
-        .min_h(least.unwrap_or(BOX_LEAST).max(BOX_LEAST))
+        .flex_wrap()
+        .gaps(S8, S12)
+        .justify_between()
         .center_y()
-        .gap(S12)
-        .px(INSET)
-        .py(S12)
+        .padding(INSET)
         .radius(RADIUS)
         .fill(c.surface)
         .border(1., c.line_strong)

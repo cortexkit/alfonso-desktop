@@ -97,9 +97,55 @@ pub(crate) fn seed(s: &mut App, long: bool) -> String {
     agent
 }
 
+const FAILED_TITLE: &str = "Review the changes and run the checks";
+pub(crate) const FAILURE: &str =
+    "The model refused the request. The worker couldn’t continue.\nNo changes were made.";
+
+pub(crate) fn worker_endings(s: &mut App) -> String {
+    let agent = seed(s, false);
+    let rows = s.model.work.get_mut(&agent).unwrap();
+    let first = &mut rows[0];
+    first.title = FAILED_TITLE.into();
+    first.state = "error".into();
+    first.failure = Some(FAILURE.into());
+    first.ended_at = first.started_at.map(|at| at + 17_000);
+    first.at = first.ended_at;
+    let failed = first.clone();
+    let stopped = Work {
+        id: "mason-2".into(),
+        title: "CompareObservatoryReadingsFromEveryWeatherStationAlongTheNorthernRidgeBeforeTheMaintenanceWindow".into(),
+        state: "interrupt".into(),
+        failure: None,
+        ..failed.clone()
+    };
+    let finished = Work {
+        id: "mason-3".into(),
+        title: "Check the backup".into(),
+        state: "completed".into(),
+        failure: None,
+        ..failed.clone()
+    };
+    *rows = vec![failed, stopped, finished];
+    agent
+}
+
+pub(crate) fn endings_list(s: &mut App) {
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    worker_endings(s);
+}
+
+pub(crate) fn failed(s: &mut App) {
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    show(s, "failed");
+}
+
 pub(crate) fn show(s: &mut App, scene: &str) {
     let long = matches!(scene, "long" | "tasks-long");
-    let agent = seed(s, long);
+    let agent = if scene == "failed" {
+        worker_endings(s)
+    } else {
+        seed(s, long)
+    };
     let row = usize::from(matches!(scene, "tasks" | "tasks-long"));
     let item = s.model.work[&agent][row].clone();
     let key = item.tasks().first().unwrap().key.clone();
@@ -121,6 +167,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
         ))
     } else if scene == "unlocking" {
         Err(session_facts::Failure::Unlocking {
+            words: transcript::Unlocking::KeyUnavailable.words(sentences::Language::English),
             cause: transcript::Unlocking::KeyUnavailable,
             message: "The sample chat's key is still loading".into(),
         })
@@ -151,6 +198,40 @@ pub(crate) fn show(s: &mut App, scene: &str) {
     };
     s.work_side.set_open(scene != "closed");
     open(s, s.windows.first_id(), &agent, &item);
+}
+
+pub(crate) fn worker_actions(s: &mut App, paused: bool, review: bool) {
+    show(s, "details");
+    if paused {
+        for work in s
+            .model
+            .work
+            .values_mut()
+            .flatten()
+            .filter(|work| work.id == "mason-1")
+        {
+            work.state = "paused".into();
+        }
+    }
+    let bytes: &[u8] = if paused {
+        include_bytes!("../../../fixtures/worker-control-v1/paused.json")
+    } else {
+        include_bytes!("../../../fixtures/worker-control-v1/running-with-loss.json")
+    };
+    let case: Value = serde_json::from_slice(bytes).unwrap();
+    let status = alfonso_core::wire::worker_control::read_control_state(
+        case["request"]["params"]["worker"].as_str().unwrap(),
+        &serde_json::to_vec(&case["reply"]).unwrap(),
+    )
+    .unwrap();
+    let which = s.windows.first_id();
+    let Some(crate::dialog::Dialog::Work(opened)) = &mut *s.windows.get_mut(which).dialog else {
+        panic!("the sample worker should open");
+    };
+    if paused {
+        opened.work.facts.state = "paused".into();
+    }
+    opened.controls = Some(super::controls::Preview::sample(status, review));
 }
 
 pub(crate) fn steps_preview(s: &mut App) {

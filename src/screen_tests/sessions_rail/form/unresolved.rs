@@ -507,7 +507,6 @@ pub(super) fn second_window(rig: &mut Rig) -> String {
     rig.rt.update(move |s, _| {
         let window = s.windows.get_mut(Some(opened.as_str()));
         window.on_screen = true;
-        *window.quick_sessions = WindowChoice::offered();
         window.quick_sessions.sessions = true;
     });
     key
@@ -640,7 +639,15 @@ fn an_unsettled_form_is_its_own_windows_and_closes_with_it() {
         }
 
         assert_eq!(new_and_back(&mut desk), None, "{case}: in another window");
-        assert!(desk.rig.rt.request_close_window(&other), "{case}");
+        // Its words may never have arrived, so the window asks first.
+        assert!(!desk.rig.rt.request_close_window(&other), "{case}");
+        desk.rig
+            .rt
+            .with_window(&other, |window| {
+                settle(window, 3);
+                click_key(window, crate::dialog::before_closing::CLOSE_ANYWAY);
+            })
+            .unwrap();
         desk.rig.settle();
         assert!(
             desk.rig.rt.shared_window_keys().is_empty(),

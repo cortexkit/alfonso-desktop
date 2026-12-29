@@ -6,7 +6,7 @@
 
 use alfonso_core::clock::Zone;
 use alfonso_core::panes::permissions::everywhere::{
-    Asks, ConfirmAll, NOT_ALLOWED, RowId, Standing,
+    Asks, ConfirmAll, NOT_ALLOWED, NOT_ALLOWED_LOCKED, RowId, Standing,
 };
 use alfonso_core::panes::permissions::{
     Card, ComputerLine, INCOMPLETE, Notice, REVOKE_PENDING, Row, answered_line,
@@ -98,19 +98,14 @@ pub(super) fn review_control(
     identity: &Identity,
     machine: Option<&str>,
     off: Option<&str>,
-    called: &str,
+    item: &Row,
     pane: u64,
-    reached: bool,
     p: &Palette,
 ) -> El {
-    let mut face = row()
-        .h(CONTROL_REGULAR)
-        .px(S12)
-        .radius(RADIUS_CARD)
-        .center_y()
-        .border(1., p.control_rule)
-        .border_layout()
-        .child(styled(REVIEW, LABEL, p.danger).nowrap());
+    let caption = review_caption(item);
+    let github = caption != REVIEW;
+    let reached = item.reached || github || item.has_dependents;
+    let mut face = review_face(caption, p);
     if !reached {
         face = face.group_opacity(0., 1.);
     }
@@ -118,9 +113,13 @@ pub(super) fn review_control(
     let button = el()
         .key(elsewhere::on(review_key(pane, identity), machine))
         .role("button")
-        .label(spoken::on(REVIEW, called));
+        .label(spoken::on(
+            caption,
+            &item.called(),
+            sentences::Language::English,
+        ));
     if let Some(why) = off {
-        return super::turned_off(button, REVIEW, why, reached, p);
+        return super::turned_off(button, caption, why, reached, p);
     }
     let machine = machine.map(str::to_owned);
     button
@@ -129,6 +128,25 @@ pub(super) fn review_control(
         .on_press(move |s: &mut App, tx: &mut Tx| {
             crate::dialog::permission_review::open(s, pane, machine.as_deref(), &opens, tx);
         })
+}
+
+pub(super) fn review_caption(item: &Row) -> &'static str {
+    if item.service_id.as_deref() == Some("github") && item.id.module == "claustrum" {
+        "Revoke access…"
+    } else {
+        REVIEW
+    }
+}
+
+pub(super) fn review_face(caption: &str, p: &Palette) -> El {
+    row()
+        .h(CONTROL_REGULAR)
+        .px(S12)
+        .radius(RADIUS_CARD)
+        .center_y()
+        .border(1., p.control_rule)
+        .border_layout()
+        .child(styled(caption, LABEL, p.danger).nowrap())
 }
 
 /// Confirm… or Allow again… on a shared permission's card in pane `pane`.
@@ -206,6 +224,7 @@ pub(super) fn standing_line(
     standing: &Standing,
     item: &Row,
     card: Option<&Card>,
+    confirms_here_together: bool,
     open: bool,
     pane: u64,
     p: &Palette,
@@ -230,21 +249,35 @@ pub(super) fn standing_line(
         Standing::Waiting {
             line: words,
             computers,
-            ..
+            asks,
         } => {
+            // The banner counts only permissions that can be confirmed here.
+            let covered = confirms_here_together && item.there.is_none() && *asks;
+            let count = if covered {
+                computers.clone()
+            } else {
+                format!("\u{b7} {computers}")
+            };
             let counted = row()
                 .gap(S4)
                 .center_y()
-                .child(styled(&format!("\u{b7} {computers}"), LABEL, p.ink_2).nowrap())
+                .child(styled(&count, LABEL, p.ink_2).nowrap())
                 .child(chevron(open, p));
-            let spoken = item.unfolds(&standing.counted().unwrap_or_default(), open);
+            let words_spoken = if covered {
+                computers.clone()
+            } else {
+                standing.counted().unwrap_or_default()
+            };
+            let spoken = item.unfolds(&words_spoken, open);
             folding(
                 row()
                     .flex_wrap()
                     .gaps(0., S4)
                     .self_start()
                     .center_y()
-                    .child(line(&icons::CLOCK, p.warn, words, LABEL, p.page_warning).shrink())
+                    .children((!covered).then(|| {
+                        line(&icons::CLOCK, p.warn, words, LABEL, p.page_warning).shrink()
+                    }))
                     .child(counted.pt(S2)),
                 card?,
                 item.there.as_ref().map(|place| &*place.machine),
@@ -275,6 +308,13 @@ pub(super) fn standing_line(
             line(&icons::OCTAGON_X, p.ink_3, words, LABEL, p.ink_2)
         }
         Standing::No => line(&icons::OCTAGON_X, p.ink_2, NOT_ALLOWED, LABEL, p.ink_2),
+        Standing::NoLocked => line(
+            &icons::OCTAGON_X,
+            p.ink_2,
+            NOT_ALLOWED_LOCKED,
+            LABEL,
+            p.ink_2,
+        ),
     })
 }
 
@@ -455,7 +495,8 @@ pub(super) fn computer_line(card: &Card, at: usize, zone: Zone, border: Color, p
     let mut item = col()
         .w_full()
         .min_w(0.)
-        .px(S12)
+        .pl(S12 + super::MARKED)
+        .pr(S12)
         .fill(p.sheet)
         .border_sides([0., 1., if last { 1. } else { 0. }, 1.], border)
         .border_layout()

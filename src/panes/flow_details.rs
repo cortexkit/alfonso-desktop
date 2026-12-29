@@ -108,6 +108,15 @@ fn readied_elsewhere(s: &App, window: WindowId, pane: u64) -> bool {
 
 const END: f32 = 14.;
 
+/// Words that a person or a Fonso wrote, whole and selectable.
+fn passage(words: impl Into<String>, p: &Palette) -> El {
+    line(words, 13.5, REGULAR, p.ink)
+        .w_full()
+        .min_w(0.)
+        .wrap()
+        .selectable(true)
+}
+
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let held = &s.data.flows;
     let selection = flows::selection(s, s.id());
@@ -125,7 +134,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         instant: crate::state::opened(),
         zone: s.zone(),
     };
-    let sources = flows::pick_sources(&s.data, s.sample());
+    let sources = flows::pick_sources(&s.data);
     let (model, modules) = (&s.model, &s.data.module_names);
     let shown = match rules::details_over(held, &sources, selection, model, modules, clocks) {
         Ok(shown) => shown,
@@ -151,7 +160,6 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 .truncate()
                 .help(on)
         }))
-        .children(shown.id.map(|id| code(id, p)))
         .children(shown.purpose.map(|purpose| {
             line(purpose, 12.5, REGULAR, p.ink_2)
                 .min_w(0.)
@@ -196,13 +204,13 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .child(caption(title, p).role("heading").label(title))
                     .child(line(attribution, 11.5, REGULAR, p.ink_3).wrap())
                     // These are the author's words, not markup supplied by the app.
-                    .child(
-                        line(text, 13.5, REGULAR, p.ink)
-                            .w_full()
-                            .min_w(0.)
-                            .wrap()
-                            .selectable(true),
-                    ),
+                    .child(passage(text, p)),
+                Section::Value { name, words } => col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S6)
+                    .child(caption(&name, p).role("heading").label(name))
+                    .child(passage(words, p)),
                 Section::Facts(facts) => {
                     let mut keys = Vec::new();
                     let rows = facts.into_iter().map(|mut fact| match fact.key.take() {
@@ -686,9 +694,9 @@ fn persona(pane: u64, drawn: Rc<Painted<Switch>>, control: PersonaSwitch, p: &Pa
         })
     };
     col().w_full().min_w(0.).gap(S6)
-        .child(line(concat!("A persona’s flow can’t be uninstalled: ", alfonso_core::module_name!(PREFRONTAL), " puts it back. Turning it off keeps it off for this Fonso until you turn it on."), 11.5, REGULAR, p.ink_3).wrap())
+        .child(line(concat!("A persona’s automation can’t be uninstalled: ", alfonso_core::module_name!(PREFRONTAL), " puts it back. Turning it off keeps it off for this Fonso until you turn it on."), 11.5, REGULAR, p.ink_3).wrap())
         .child(row().key(format!("switch-{revision}")).child(button))
-        .children(control.refused.then(|| line("This flow can’t be turned off here.", 12., REGULAR, p.danger).wrap()))
+        .children(control.refused.then(|| line("This automation can’t be turned off here.", 12., REGULAR, p.danger).wrap()))
 }
 
 /// A persona flow's Turn off or Turn on as it was drawn: the flow its
@@ -777,7 +785,6 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
     let names = switch_names(&s.data, &drawn.reviewed.flow, &drawn.request.agent);
     let mut seen = (Shown::version(&s.data.flows), Shown::version(&s.data.fleet));
     let arrived = drawn.clone();
-    let sample = s.sample();
     let arrival = move |data: &Data, model: &Model| {
         let held = &data.flows;
         let versions = (Shown::version(held), Shown::version(&data.fleet));
@@ -790,7 +797,7 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
             alone,
             clock,
         };
-        flows::picked_in(data, sample, model, selection).is_some_and(|(source, flow)| {
+        flows::picked_in(data, model, selection).is_some_and(|(source, flow)| {
             arrived.reviewed.same_copy(&source, flow)
                 && switch_names(data, flow, &arrived.request.agent) == names
                 && rules::persona_switch(held, flow, model)
@@ -1019,7 +1026,6 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
     };
     let mut seen = versions(&s.data);
     let arrived = reviewed.clone();
-    let sample = s.sample();
     let arrival = move |data: &Data, model: &Model| {
         if !arrived.reached(data) {
             return false;
@@ -1034,7 +1040,7 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
             alone,
             clock,
         };
-        flows::picked_in(data, sample, model, selection).is_some_and(|(source, flow)| {
+        flows::picked_in(data, model, selection).is_some_and(|(source, flow)| {
             let held = source.held;
             held.uninstalling.is_none()
                 && held.toggling(&arrived.flow.id).is_none()

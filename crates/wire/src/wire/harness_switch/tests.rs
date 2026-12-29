@@ -68,7 +68,7 @@ fn record(name: &str) -> Switch {
 #[test]
 fn every_pinned_sample_decodes() {
     let all = [samples(), samples_in(NEWER)];
-    assert_eq!(all.each_ref().map(Vec::len), [39, 38], "the pinned sets");
+    assert_eq!(all.each_ref().map(Vec::len), [39, 39], "the pinned sets");
     for (name, sample) in all.iter().flatten() {
         let method = sample["request"]["method"].as_str().unwrap();
         let replies = sample["replies"].as_array().unwrap();
@@ -343,17 +343,23 @@ fn the_watch_starts_with_no_move_then_follows_one() {
         .collect();
     assert_eq!(notices[0], Notice::Resync(None));
     let mut followed = Followed::default();
-    assert!(followed.apply(None), "the first answer is news: no move");
+    assert!(
+        followed.apply(None, NOW),
+        "the first answer is news: no move"
+    );
     assert!(followed.read);
     for notice in &notices[1..] {
         let Notice::Changes(record) = notice else {
             panic!("a later notice is a change")
         };
-        assert!(followed.apply(record.clone()));
+        assert!(followed.apply(record.clone(), NOW));
     }
     let open = followed.open().unwrap();
     assert_eq!(open.current().unwrap().state, StepState::Waiting);
-    assert!(!followed.apply(Some(open.clone())), "the same record again");
+    assert!(
+        !followed.apply(Some(open.clone()), NOW),
+        "the same record again"
+    );
 }
 
 #[test]
@@ -365,6 +371,38 @@ fn a_unary_reply_is_read_in_its_live_wrapping() {
     assert_eq!(status_reply(live(&json!({"switch": null}))), Ok(None));
 }
 
+/// A moment after the recorded moves ended.
+const NOW: i64 = 1_700_000_060_000;
+
+/// The page may be closed while a move stops. Opened again, it says so for a
+/// day; one that stopped earlier, or arrived, is no news.
+#[test]
+fn a_move_that_stopped_unseen_shows_for_a_day() {
+    let mut samples = samples_in(NEWER).into_iter();
+    let (_, recorded) = samples
+        .find(|(name, _)| name == "status-aborted-step-refused.json")
+        .unwrap();
+    let recorded = &recorded["replies"][0];
+    let stopped = status_reply(live(recorded)).unwrap().unwrap();
+    let ended = stopped.ended_at_ms.unwrap();
+    for (at, shows) in [
+        (ended, true),
+        (ended + STOPPED_STAYS_MS - 1, true),
+        (ended + STOPPED_STAYS_MS, false),
+    ] {
+        let mut followed = Followed::default();
+        followed.apply(Some(stopped.clone()), at);
+        assert_eq!(followed.record.is_some(), shows, "{at}");
+    }
+    let undated = Switch {
+        ended_at_ms: None,
+        ..stopped
+    };
+    let mut followed = Followed::default();
+    followed.apply(Some(undated), ended);
+    assert_eq!(followed.record, None);
+}
+
 #[test]
 fn an_ending_shows_only_for_a_move_seen_open() {
     let running = record("status-check.json");
@@ -372,27 +410,27 @@ fn an_ending_shows_only_for_a_move_seen_open() {
     done.switch_id = running.switch_id.clone();
     // An older move that ended before the app followed it is no news.
     let mut fresh = Followed::default();
-    fresh.apply(Some(done.clone()));
+    fresh.apply(Some(done.clone()), NOW);
     assert_eq!(fresh.record, None);
     // One seen open keeps its ending, even past a later `null`.
     let mut seen = Followed::default();
-    seen.apply(Some(running.clone()));
-    seen.apply(Some(done.clone()));
+    seen.apply(Some(running.clone()), NOW);
+    seen.apply(Some(done.clone()), NOW);
     assert_eq!(seen.record.as_ref(), Some(&done));
-    seen.apply(None);
+    seen.apply(None, NOW);
     assert_eq!(seen.record.as_ref(), Some(&done));
     assert!(seen.open().is_none());
     // `null` while a move was open: it closed without the app seeing how.
     let mut closed = Followed::default();
-    closed.apply(Some(running.clone()));
-    closed.apply(None);
+    closed.apply(Some(running.clone()), NOW);
+    closed.apply(None, NOW);
     assert_eq!(closed.record, None);
     // A move started by a press here keeps its ending though it ended first.
     let mut pressed = Followed {
         started: Some(done.switch_id.clone()),
         ..Followed::default()
     };
-    pressed.apply(Some(done.clone()));
+    pressed.apply(Some(done.clone()), NOW);
     assert_eq!(pressed.record.as_ref(), Some(&done));
 }
 

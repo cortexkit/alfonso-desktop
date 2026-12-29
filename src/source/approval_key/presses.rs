@@ -7,7 +7,9 @@
 //! window a person drives; a typed confirmation's Confirm and Cancel act
 //! only on the surface that owns it ([`owner`](super::owner)).
 
-use alfonso_core::approval_registration::{LocalAction, PreparedLocal, PreparedSetupAgain, Ticket};
+use alfonso_core::approval_registration::{
+    LocalAction, PreparedLocal, PreparedSetup, PreparedSetupAgain, Ticket,
+};
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::LOCAL_ROW;
 
@@ -53,6 +55,19 @@ pub(crate) fn set_up(s: &mut App, seat: Seat, computer: &str, press: Press) {
             alfonso_core::log_line!("approval key: set-up for {computer} didn't start: {error:?}");
             keys.changed();
         }
+    }
+}
+
+pub(super) fn retry_vault(s: &mut App, seat: Seat, prepared: PreparedSetup, press: Press) {
+    if !authorize(s, seat.window, &seat.control, &prepared.operation(), press) {
+        return;
+    }
+    let now = crate::gate::now(s);
+    let keys = &mut s.data.approval_keys;
+    let gate = &mut s.windows.get_mut(seat.window).gate;
+    match keys.registration_changed(|rules| rules.start_setup(prepared, gate, now)) {
+        Ok(action) => keys.plan(action),
+        Err(_) => keys.changed(),
     }
 }
 
@@ -144,10 +159,17 @@ pub(crate) fn local(
         return;
     }
     let now = crate::gate::now(s);
+    let replaced = prepared.replaces().map(str::to_owned);
+    let window = seat.window;
     let keys = &mut s.data.approval_keys;
-    let gate = &mut s.windows.get_mut(seat.window).gate;
+    let gate = &mut s.windows.get_mut(window).gate;
     match keys.registration_changed(|rules| rules.start_local(prepared, gate, now)) {
         Ok(action) => {
+            // The registration names the old key only until the new one takes
+            // its place, so it is kept from here on.
+            if let Some(replaced) = replaced {
+                keys.key_replaced(&replaced, window);
+            }
             match &action {
                 LocalAction::Key(ticket, _)
                 | LocalAction::Register(ticket, _)

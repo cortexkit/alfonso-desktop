@@ -11,7 +11,7 @@ fn replay(stdout: &str, lines: usize) -> SetupState {
 }
 
 const FULL: &str = fixture!("ck-setup-stream-v1/full-install.jsonl");
-const FIRST_DOWNLOAD: &str = fixture!("first-download-v1/bootstrap-download-progress.jsonl");
+const FIRST_DOWNLOAD: &str = fixture!("first-download-v1-pretag/bootstrap-download-progress.jsonl");
 
 #[test]
 fn first_download_restarts_at_zero_and_leaves_the_new_setup_at_sequence_one() {
@@ -235,7 +235,7 @@ fn setup_sheet_plan_buttons_put_setups_recommended_choice_last() {
     let Some(plan) = &state.plan else { panic!() };
     assert_eq!(
         plan_line(plan, Some("0.17.10")),
-        "CortexKit 0.17.10, 4 parts. About 38 MB to download."
+        "CortexKit 0.17.10, 4 parts. About 545 MB to download."
     );
     assert_eq!(
         plan_note("Install"),
@@ -245,7 +245,7 @@ fn setup_sheet_plan_buttons_put_setups_recommended_choice_last() {
 
 #[test]
 fn setup_search_unavailable_has_only_a_primary_continue() {
-    let state = replay(SEARCH_UNAVAILABLE, 43);
+    let state = replay(SEARCH_UNAVAILABLE, 41);
     let step = step(&state, None);
     let Step::Question(question) = step else {
         panic!()
@@ -266,7 +266,7 @@ fn setup_search_unavailable_has_only_a_primary_continue() {
 
 #[test]
 fn setup_one_choice_names_only_the_actions_it_offers() {
-    let state = replay(SEARCH_UNAVAILABLE, 43);
+    let state = replay(SEARCH_UNAVAILABLE, 41);
     let Step::Question(question) = step(&state, None) else {
         panic!()
     };
@@ -363,22 +363,22 @@ fn a_part_the_person_puts_off_is_through() {
 fn setup_sheet_lines_say_what_each_part_is_doing() {
     let plan = replay(FULL, 3);
     assert!(!under_way(&plan));
-    assert_eq!(part_line(&plan.parts[0], under_way(&plan)), "Would install");
+    assert_eq!(part_line(&plan.parts[0], standing(&plan)), "Would install");
     let moving = replay(FULL, 18);
     assert_eq!(
-        part_line(&moving.parts[0], under_way(&moving)),
-        "Downloading, 0 B of 13 MB"
+        part_line(&moving.parts[0], standing(&moving)),
+        "Downloading, 0 B of 182 MB"
     );
-    assert_eq!(part_progress(&moving.parts[0]), Some(0.));
+    assert_eq!(part_progress(&moving.parts[0], standing(&moving)), Some(0.));
     let mut here = moving.parts[0].clone();
     here.done_bytes = here.total_bytes;
-    assert_eq!(part_line(&here, true), "Downloaded");
+    assert_eq!(part_line(&here, Standing::UnderWay), "Downloaded");
     let done = replay(FULL, 20);
     assert_eq!(
-        part_line(&done.parts[0], under_way(&done)),
+        part_line(&done.parts[0], standing(&done)),
         "Installed, running"
     );
-    assert_eq!(part_progress(&done.parts[0]), None);
+    assert_eq!(part_progress(&done.parts[0], standing(&done)), None);
     assert_eq!(done_line(&done), "1 of 4 parts done.");
     assert_eq!(parts_heading(1), "1 PART");
     assert_eq!(parts_heading(21), "21 PARTS");
@@ -405,7 +405,7 @@ fn lines(state: &SetupState) -> Vec<String> {
     state
         .parts
         .iter()
-        .map(|part| part_line(part, under_way(state)))
+        .map(|part| part_line(part, standing(state)))
         .collect()
 }
 
@@ -419,7 +419,7 @@ fn setup_parts_not_reached_yet_wait_their_turn_once_the_plan_is_agreed() {
     assert_eq!(
         lines(&moving),
         [
-            "Downloading, 0 B of 13 MB",
+            "Downloading, 0 B of 182 MB",
             "Waiting to install",
             "Waiting to install",
             "Waiting to install"
@@ -438,23 +438,19 @@ fn setup_parts_not_reached_yet_wait_their_turn_once_the_plan_is_agreed() {
     );
     let mut part = moving.parts[1].clone();
     part.plan.action = Action::Update;
-    assert_eq!(part_line(&part, true), "Waiting to update");
+    assert_eq!(part_line(&part, Standing::UnderWay), "Waiting to update");
     part.plan.action = Action::Remove;
-    assert_eq!(part_line(&part, true), "Waiting to remove");
+    assert_eq!(part_line(&part, Standing::UnderWay), "Waiting to remove");
     part.plan.action = Action::Other("rebuild".into());
     part.plan.planned = "would rebuild".into();
-    assert_eq!(part_line(&part, true), "Would rebuild");
+    assert_eq!(part_line(&part, Standing::UnderWay), "Would rebuild");
 
     // Once setup ends, a part it never reached is waiting for nothing: it
-    // says what the plan would have done.
+    // says what the plan would have done. The one it was at didn't come about.
     let stopped = replay(STOPPED, usize::MAX);
     assert_eq!(
         lines(&stopped),
-        [
-            "Would configure",
-            "Downloading, 0 B of 252 B",
-            "Already current"
-        ]
+        ["Would configure", "Not installed", "Already current"]
     );
     // A plan shown and never agreed to: a dry run, a declined plan, and a
     // plan refused because the installation changed under it.
@@ -490,6 +486,53 @@ fn setup_parts_not_reached_yet_wait_their_turn_once_the_plan_is_agreed() {
     assert_eq!(lines(&again)[0], "Would install");
 }
 
+/// Marks and the count come from one rule, so that they agree at every
+/// line of a run: a part that is already current is done from the moment
+/// setup begins, and no part is at work once setup has ended.
+#[test]
+fn setup_marks_agree_with_the_count_and_nothing_loads_after_the_end() {
+    let marks = |state: &SetupState| -> Vec<PartMark> {
+        let run = standing(state);
+        let parts = state.parts.iter();
+        parts.map(|part| part_mark(part, run)).collect()
+    };
+    use PartMark::{Done, Waiting, Working};
+    // The plan, before the person agreed to it.
+    let plan = replay(STOPPED, 3);
+    assert_eq!(marks(&plan), [Waiting; 3]);
+    assert_eq!(done_line(&plan), "0 of 3 parts done.");
+    for (lines, running) in [(5, true), (6, true), (usize::MAX, false)] {
+        let state = replay(STOPPED, lines);
+        assert_eq!(state.running(), running, "{lines}");
+        let loads = if running { Working } else { Waiting };
+        assert_eq!(marks(&state), [Waiting, loads, Done], "{lines}");
+        assert_eq!(done_line(&state), "1 of 3 parts done.", "{lines}");
+        assert_eq!(
+            part_progress(&state.parts[1], standing(&state)),
+            running.then_some(0.),
+            "{lines}"
+        );
+    }
+
+    let mut part = replay(STOPPED, usize::MAX).parts[1].clone();
+    for (action, words) in [
+        (Action::Install, "Not installed"),
+        (Action::Update, "Not updated"),
+        (Action::Configure, "Not set up"),
+        (Action::Remove, "Not removed"),
+        (Action::Other("rebuild".into()), "Would install"),
+    ] {
+        part.plan.action = action;
+        assert_eq!(part_line(&part, Standing::Ended), words);
+    }
+    // Nobody said how this one ended, so the row claims nothing of the part.
+    let mut lost = replay(STOPPED, 5);
+    lost.process_ended(Some(1));
+    assert_eq!(standing(&lost), Standing::Lost);
+    assert_eq!(marks(&lost), [Waiting, Waiting, Done]);
+    assert_eq!(lines(&lost)[1], "Would install");
+}
+
 #[test]
 fn setup_part_in_progress_is_the_one_at_work_or_else_the_next_not_through() {
     let at = |stdout: &str, lines: usize| part_in_progress(&replay(stdout, lines));
@@ -502,10 +545,10 @@ fn setup_part_in_progress_is_the_one_at_work_or_else_the_next_not_through() {
     assert_eq!(at(FULL, 27), Some(2));
     assert_eq!(at(FULL, 28), Some(2));
     // Setup goes back to the CortexKit part to set up its message hub.
-    assert_eq!(at(FULL, 42), Some(0));
+    assert_eq!(at(FULL, 40), Some(0));
     // Every part through while setup asks about search models.
-    assert_eq!(at(FULL, 44), None);
-    assert_eq!(at(FULL, 45), Some(3), "a model download is work too");
+    assert_eq!(at(FULL, 42), None);
+    assert_eq!(at(FULL, 43), Some(3), "a model download is work too");
     assert_eq!(at(FULL, usize::MAX), None, "setup ended");
     // A part setup keeps as it is gets no report, and never holds the list.
     let mc_done = r#"{"component":"mc","schema":"ck.setup.event/v1","seq":6,"state":"done","text":"installed","type":"part"}"#;
@@ -633,7 +676,7 @@ fn setup_checklist_stays_closed_under_what_each_part_needs() {
     assert_eq!(ticks.ticked(), [0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(
         ticks.needed_by(&question, 5).as_deref(),
-        Some("needed by Service Connections (plexus)")
+        Some("Needed by Service Connections")
     );
     assert_eq!(ticks.needed_by(&question, 6), None);
     assert_eq!(
@@ -648,6 +691,26 @@ fn setup_checklist_stays_closed_under_what_each_part_needs() {
     assert!(ticks.toggle(&question, 6));
     assert!(!ticks.toggle(&question, 0));
     assert_eq!(ticks.ticked(), [0, 1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn setup_checklist_names_its_parts_without_the_ids_setup_writes_after_them() {
+    let question = checklist();
+    let names: Vec<&str> = question
+        .choices
+        .iter()
+        .map(|choice| part_name(&choice.label))
+        .collect();
+    assert!(names.contains(&"CortexKit"), "{names:?}");
+    assert!(names.contains(&"Agent Foundational Toolkit"), "{names:?}");
+    assert!(
+        names.iter().all(|name| !name.contains('(')),
+        "an id is left: {names:?}"
+    );
+    // Words in brackets that are no module's id belong to the name.
+    for whole in ["Harbour Map (beta)", "my-module (my-module)", "Usage)"] {
+        assert_eq!(part_name(whole), whole);
+    }
 }
 
 #[test]
@@ -666,7 +729,7 @@ fn setup_checklist_starts_from_setups_ticks_not_from_what_is_installed() {
     assert_eq!(ticks.ticked(), [0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(
         ticks.needed_by(&question, 5).as_deref(),
-        Some("needed by Service Connections (plexus)")
+        Some("Needed by Service Connections")
     );
 }
 
@@ -835,7 +898,10 @@ fn operator_prompt_question_and_not_now_part_read_from_the_recordings() {
         panic!("expected the operator_prompt question");
     };
     assert_eq!(question.kind, QuestionKind::OperatorPrompt);
-    assert_eq!(question.title, "Let CortexKit ask whether it's you?");
+    assert_eq!(
+        question.title,
+        "One thing that only an administrator can allow"
+    );
     assert_eq!(question.body.len(), 3);
     assert_eq!(question.choices.len(), 1);
     assert_eq!(question.choices[0].label, "Do it now");
@@ -884,3 +950,33 @@ fn the_last_page_names_the_parts_that_are_not_ready_and_what_is_missing() {
 }
 
 mod service_0_25_37;
+
+#[test]
+fn macos_too_old_in_setup_shows_the_sentence_and_offers_no_try_again() {
+    let state = replay(
+        fixture!("ck-setup-stream-v1/macos-too-old.jsonl"),
+        usize::MAX,
+    );
+    let shown = step(&state, None);
+    assert_eq!(title(&shown).as_deref(), Some(DIDNT_RUN));
+    let Step::Refused(error) = &shown else {
+        panic!("expected a refusal, got {shown:?}");
+    };
+    assert_eq!(error.code.as_deref(), Some(crate::setup::MACOS_TOO_OLD));
+    assert_eq!(error.retry, Some(false));
+    assert!(
+        error
+            .sentence
+            .starts_with("CortexKit needs macOS 15 or newer.")
+    );
+
+    let feet = [
+        foot(&shown, false, false),
+        crate::panes::welcome::full_foot(&shown, false, false),
+        operator_prompt::foot_for(Entry::OperatorPrompt, &shown, false, false),
+    ];
+    for foot in feet {
+        assert_eq!(foot.buttons.len(), 1, "{foot:?}");
+        assert_eq!(foot.buttons[0].act, Act::Close, "{foot:?}");
+    }
+}

@@ -39,7 +39,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use subc_client_rs::CallError;
 
-use super::{Op, call_options, conn::Write};
+use super::{Op, call_options, conn::Write, transcript::folder_gone};
 
 /// How many chunks of one file are on their way at once, as on the phone.
 const IN_FLIGHT: usize = 8;
@@ -216,11 +216,22 @@ fn described_as(op: Op, places: bool, name: &str, error: &CallError) -> Failed {
             // Neither placement refusal passes by waiting, whatever class the
             // refusal gives.
             let passes = refused.is_none() && super::transient_refusal(detail);
+            let number = |member: &str| detail.and_then(|d| d.get(member)?.as_u64());
+            let full = (refusal.code == "disk_floor")
+                .then(|| disk_full(name, number("needed"), number("available")));
+            // Said by `upload.begin`, before anything of the file went out.
+            let no_folder = (cause == Some("project_folder_missing")).then(|| {
+                let path = detail.and_then(|d| d.get("path")?.as_str());
+                super::outbox::after_not_sent(&folder_gone(path, sentences::Language::English))
+            });
             Failed {
                 waits: passes.then_some(false),
                 for_now: passes.then(|| super::outbox::ForNow::of_refusal(refusal)),
                 refusal: refused.map(|refused| (refused, call)),
-                ..Failed::stopped(format!("this computer refused the file {name}"))
+                ..Failed::stopped(
+                    full.or(no_folder)
+                        .unwrap_or_else(|| format!("this computer refused the file {name}")),
+                )
             }
         }
         // A step whose answer was lost can be tried again: an upload goes
@@ -230,6 +241,20 @@ fn described_as(op: Op, places: bool, name: &str, error: &CallError) -> Failed {
                 .then(|| other.route_open_refusal().is_none()),
             ..Failed::stopped(super::out_of_reach(op.module(), other))
         },
+    }
+}
+
+/// Why the file `name` didn't go where a disk is nearly full: CortexKit leaves
+/// some room free on it. `needed` counts that room as well.
+fn disk_full(name: &str, needed: Option<u64>, available: Option<u64>) -> String {
+    let short = needed
+        .zip(available)
+        .and_then(|(needed, available)| needed.checked_sub(available))
+        .filter(|short| *short > 0);
+    let first = format!("the disk of the Fonso\u{2019}s computer is too full for {name}");
+    match short {
+        Some(short) => format!("{first}; free {} there", crate::sizes::size(short)),
+        None => first,
     }
 }
 
@@ -516,6 +541,41 @@ fn begin_params(
         "sha256": sha256(bytes),
         "size": bytes.len(),
     })
+}
+
+/// A retry must reproduce the original file part. A model change does not
+/// authorise writing a file into the project or substituting a path for it.
+pub(super) async fn retry_attachment(
+    write: &Write,
+    harness: &str,
+    session: &str,
+    file: &crate::attachments::Staged,
+    only_files: bool,
+) -> Result<String, Failed> {
+    let opened = step::<Opened>(
+        write,
+        Op::OccipitalUploadBegin,
+        begin_params(harness, session, &file.name, &file.mime, &file.bytes),
+        &file.name,
+    )
+    .await?;
+    let prompt = opened
+        .prompt(&file.bytes)
+        .filter(|p| p.fits && !(only_files && p.media_only == Some(false)))
+        .ok_or_else(|| Failed::stopped("The selected model can’t take the original attachment."))?;
+    let mut started = Started {
+        prompt: Some(prompt),
+        checks_folder_until: None,
+        id: opened.upload_id,
+        chunk: opened.chunk_bytes,
+        refused: None,
+    };
+    match send_pieces(write, &mut started, &file.bytes, 0, &file.name).await? {
+        Uploaded::Held { attachment, .. } => Ok(attachment),
+        Uploaded::Path(_) => Err(Failed::stopped(
+            "The attachment was not held for this message.",
+        )),
+    }
 }
 
 /// Uploads `bytes` named `name`, of type `mime`, into `harness`'s session
@@ -863,6 +923,21 @@ mod tests {
         }
     }
 
+    /// Chat Views' own refusal of a file for a project folder that was moved or
+    /// renamed since.
+    #[test]
+    fn a_file_for_a_missing_project_folder_names_the_folder() {
+        let refusal = fixture!("phone-uploads-folder-gone-v1-pretag/02-for-the-folder.json");
+        let error = CallError::Module(serde_json::from_str(refusal).unwrap());
+        let failed = described(Op::OccipitalUploadBegin, "notes.md", &error);
+        assert_eq!(
+            failed.reason,
+            "this chat works in /path/to/project, and that folder isn\u{2019}t there any more. \
+             Put it back, then send again."
+        );
+        assert!(failed.waits.is_none() && failed.refusal.is_none());
+    }
+
     #[test]
     fn a_finish_that_keeps_the_file_for_the_prompt_places_nothing() {
         let mut body = subc_protocol::ErrorBody::new("destination_unsafe", "refused");
@@ -1051,6 +1126,31 @@ mod tests {
         assert_eq!(commit["params"], upload_params(&id));
         let sealed: Committed = super::super::decode(&reply).unwrap();
         assert!(sealed.committed);
+    }
+
+    /// Chat Views leaves two gigabytes free on a disk.
+    #[test]
+    fn a_nearly_full_disk_says_how_much_to_free() {
+        let refused = |detail| {
+            let mut body = subc_protocol::ErrorBody::new("disk_floor", "less than 2 GiB free");
+            body.detail = detail;
+            described(
+                Op::OccipitalUploadBegin,
+                "demo.zip",
+                &CallError::Module(body),
+            )
+            .reason
+        };
+        assert_eq!(
+            refused(Some(serde_json::json!({
+                "volume": "project", "available": 1_000_000_000u64, "needed": 2_500_000_000u64
+            }))),
+            "the disk of the Fonso\u{2019}s computer is too full for demo.zip; free 1.5 GB there"
+        );
+        assert_eq!(
+            refused(None),
+            "the disk of the Fonso\u{2019}s computer is too full for demo.zip"
+        );
     }
 
     #[test]

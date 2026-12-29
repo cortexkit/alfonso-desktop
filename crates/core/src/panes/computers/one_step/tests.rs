@@ -50,6 +50,7 @@ fn this_app_at_rest_and_confirming() {
         Who::ThisApp,
         &Step::Rest { others: 3 },
         &[],
+        &[],
         false,
         None,
     );
@@ -65,7 +66,15 @@ fn this_app_at_rest_and_confirming() {
     assert!(rest.buttons[0].chip);
 
     let waiting = three([Standing::Waiting, Standing::Waiting, Standing::Waiting]);
-    let asking = card(HERE, Who::ThisApp, &Step::Confirming, &waiting, false, None);
+    let asking = card(
+        HERE,
+        Who::ThisApp,
+        &Step::Confirming,
+        &waiting,
+        &[],
+        false,
+        None,
+    );
     assert_eq!(asking.title, "Verify it\u{2019}s you on mac-garden");
     assert_eq!(
         asking.words.as_deref(),
@@ -102,6 +111,7 @@ fn this_app_pairing_done_and_declined() {
         Who::ThisApp,
         &Step::Pairing,
         &three([Standing::Paired, Standing::Pairing, Standing::Waiting]),
+        &[],
         false,
         None,
     );
@@ -124,7 +134,7 @@ fn this_app_pairing_done_and_declined() {
     );
     assert_eq!(labels(&pairing), [("Cancel", "c")]);
     assert_eq!(
-        card(HERE, Who::ThisApp, &Step::Pairing, &[], true, None).buttons[0].label,
+        card(HERE, Who::ThisApp, &Step::Pairing, &[], &[], true, None).buttons[0].label,
         "Cancelling…"
     );
 
@@ -133,6 +143,7 @@ fn this_app_pairing_done_and_declined() {
         Who::ThisApp,
         &Step::Ended,
         &three([Standing::Paired, Standing::Paired, Standing::Paired]),
+        &[],
         false,
         None,
     );
@@ -147,6 +158,7 @@ fn this_app_pairing_done_and_declined() {
         HERE,
         Who::ThisApp,
         &Step::Again(Again::NotConfirmed),
+        &[],
         &[],
         false,
         None,
@@ -166,7 +178,7 @@ fn a_missing_confirmation_shows_callosums_sentence() {
     let words = |refusal| {
         let again = Again::Refused(Failure::Refused(refusal));
         let step = Step::Again(again);
-        card(HERE, Who::ThisApp, &step, &[], false, None)
+        card(HERE, Who::ThisApp, &step, &[], &[], false, None)
             .words
             .unwrap()
     };
@@ -191,6 +203,7 @@ fn some_werent_paired_each_says_why() {
                 check: Some(Action::Check("k".into())),
             },
         ]),
+        &[],
         false,
         None,
     );
@@ -226,7 +239,15 @@ fn a_connection_that_didnt_check_out_raises_the_alarm() {
         },
     ]);
     computers[2].name = None;
-    let alarm = card(HERE, Who::ThisApp, &Step::Ended, &computers, false, None);
+    let alarm = card(
+        HERE,
+        Who::ThisApp,
+        &Step::Ended,
+        &computers,
+        &[],
+        false,
+        None,
+    );
     assert_eq!(alarm.title, "Paired with 1 of 3 computers");
     assert_eq!(
         alarm.alarms,
@@ -258,7 +279,15 @@ fn a_connection_that_didnt_check_out_raises_the_alarm() {
         ))
     );
     computers[2].standing = Standing::LeftOut { offered: None };
-    let unnamed = card(HERE, Who::ThisApp, &Step::Ended, &computers, false, None);
+    let unnamed = card(
+        HERE,
+        Who::ThisApp,
+        &Step::Ended,
+        &computers,
+        &[],
+        false,
+        None,
+    );
     assert_eq!(
         unnamed.rows[2].detail.as_ref().unwrap().0,
         "mac-garden offered a computer (key 9c0d 1e2f), but your account’s list doesn’t show \
@@ -268,7 +297,15 @@ fn a_connection_that_didnt_check_out_raises_the_alarm() {
 
 #[test]
 fn a_phones_row_card_through_its_steps() {
-    let rest = card(HERE, PHONE, &Step::Rest { others: 2 }, &[], false, None);
+    let rest = card(
+        HERE,
+        PHONE,
+        &Step::Rest { others: 2 },
+        &[],
+        &[],
+        false,
+        None,
+    );
     assert_eq!(rest.title, "Ada’s iPhone works only with mac-garden.");
     assert_eq!(
         rest.words.as_deref(),
@@ -290,6 +327,7 @@ fn a_phones_row_card_through_its_steps() {
         PHONE,
         &Step::Confirming,
         &two(Standing::Waiting, Standing::Waiting),
+        &[],
         false,
         None,
     );
@@ -313,6 +351,7 @@ fn a_phones_row_card_through_its_steps() {
         PHONE,
         &Step::Accepting,
         &two(Standing::Waiting, Standing::Waiting),
+        &[],
         false,
         None,
     );
@@ -328,6 +367,7 @@ fn a_phones_row_card_through_its_steps() {
         PHONE,
         &Step::Ended,
         &two(Standing::Paired, Standing::NotAllowed),
+        &[],
         false,
         None,
     );
@@ -343,6 +383,7 @@ fn a_phones_row_card_through_its_steps() {
         PHONE,
         &Step::Ended,
         &two(Standing::Paired, Standing::Paired),
+        &[],
         false,
         None,
     );
@@ -364,6 +405,7 @@ fn a_typed_confirmation_reads_as_nothing_paired() {
         &Step::Again(Again::Refused(Failure::Refused(
             Refusal::TypedConfirmationRequired,
         ))),
+        &[],
         &[],
         false,
         None,
@@ -437,4 +479,98 @@ fn this_computers_report_maps_to_the_cards_steps() {
             check: Some(Action::Recheck)
         }
     );
+}
+
+/// Connected Devices' recorded reply, with Studio's row saying that it is
+/// left out, and two more computers beside it.
+fn leaving_out() -> Computers {
+    use crate::wire::computers::{Device, DeviceEvent, inventory};
+    let cases: serde_json::Value =
+        serde_json::from_str(fixture!("devices-batch-left-out-v1-pretag/cases.json")).unwrap();
+    let bytes = serde_json::to_vec(&cases["cases"][0]["reply"]).unwrap();
+    let mut read = inventory(&bytes).unwrap().0;
+    let more = |id: &str, name: &str, why: Option<&str>| Device {
+        fingerprint: id.into(),
+        name: Some(name.into()),
+        class: "computer".into(),
+        batch_left_out: why.map(str::to_owned),
+        ..Device::default()
+    };
+    read.devices
+        .insert(0, more("server", "Server", Some("too_many")));
+    read.devices.push(more("office", "Office", None));
+    read.devices.push(more("attic", "Attic", Some("asleep")));
+    let mut held = Computers::default();
+    held.apply_devices(DeviceEvent::Snapshot(read));
+    held
+}
+
+#[test]
+fn a_computer_that_is_left_out_stands_below_with_its_reason() {
+    let held = leaving_out();
+    assert_eq!(others(&held, "phone"), 1, "only Office takes part");
+    let out = left_out(&held, Some("phone"));
+    let said: Vec<_> = out.iter().map(|out| out.words.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "Attic is left out.",
+            "One question covers 16 computers. Pair Server afterwards.",
+            "Studio computer needs a newer CortexKit first",
+        ]
+    );
+    let rest = card(
+        HERE,
+        PHONE,
+        &Step::Rest { others: 1 },
+        &[],
+        &out,
+        false,
+        None,
+    );
+    assert_eq!(rest.left_out, said);
+    assert_eq!(rest.buttons.len(), 1);
+
+    // Studio was let in after all by the time of the press.
+    let studio = Computer {
+        name: Some("Studio computer".into()),
+        short_fp: "425ed4e4".into(),
+        standing: Standing::Waiting,
+    };
+    let asking = card(HERE, PHONE, &Step::Confirming, &[studio], &out, false, None);
+    assert_eq!(asking.left_out, said[..2]);
+
+    // With nothing that takes part, there is nothing to press.
+    let none = card(
+        HERE,
+        PHONE,
+        &Step::Rest { others: 0 },
+        &[],
+        &out,
+        false,
+        None,
+    );
+    assert!(none.buttons.is_empty());
+    assert_eq!(none.words, None);
+}
+
+/// An older version of Connected Devices sends no such member, and a computer
+/// that has the phone already isn't missing anywhere.
+#[test]
+fn without_the_member_every_computer_counts() {
+    let mut held = leaving_out();
+    let inventory = held.inventory.as_mut().unwrap();
+    for device in &mut inventory.devices {
+        device.batch_left_out = None;
+    }
+    assert_eq!(others(&held, "phone"), 4);
+    assert!(left_out(&held, Some("phone")).is_empty());
+    let mut held = leaving_out();
+    let studio = &mut held.inventory.as_mut().unwrap().devices[1];
+    assert!(studio.batch_left_out.is_some());
+    studio.remote_pairing = Some(crate::wire::computers::RemotePairing {
+        confirm_classes: Vec::new(),
+        confirmed_devices: vec!["phone".into()],
+    });
+    assert_eq!(left_out(&held, Some("phone")).len(), 2);
 }

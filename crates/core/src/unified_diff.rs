@@ -48,7 +48,8 @@ pub struct Hunk {
 pub enum DiffLine {
     /// An unchanged line, with its number in the old and the new file.
     Same { old: u32, new: u32, text: String },
-    /// `words` are byte ranges of changes against the paired line, if any.
+    /// `words` are byte ranges of changes against the paired line, if any:
+    /// none where the two lines share too little to compare word by word.
     Removed {
         old: u32,
         text: String,
@@ -465,15 +466,32 @@ fn mark_pair(old: &mut DiffLine, new: &mut DiffLine) {
             }
         }
     }
-    // When two lines share too little for an inline diff, each nonempty line
-    // is a full-line replacement.
-    if old_words.is_empty() && new_words.is_empty() && old_text != new_text {
-        if !old_text.is_empty() {
-            old_words.push(0..old_text.len());
+    // Two lines that share too little have no marks: all of both changed, and
+    // the colour behind a removed or an added line says that already.
+    trim_marks((old_text, old_words), (new_text, new_words));
+}
+
+/// Takes the spaces off both ends of every mark, so that indentation is never
+/// marked, and leaves out a mark of spaces alone. Where spaces are all that
+/// changed between the two lines, they are what the marks show.
+fn trim_marks(old: (&str, &mut Vec<Range<usize>>), new: (&str, &mut Vec<Range<usize>>)) {
+    let words = |text: &str, mark: &Range<usize>| {
+        let marked = &text[mark.clone()];
+        let start = mark.start + marked.len() - marked.trim_start().len();
+        start..start + marked.trim().len()
+    };
+    let mut sides = [old, new];
+    let in_words = sides
+        .iter()
+        .any(|(text, marks)| marks.iter().any(|mark| !words(text, mark).is_empty()));
+    if !in_words {
+        return;
+    }
+    for (text, marks) in &mut sides {
+        for mark in marks.iter_mut() {
+            *mark = words(text, mark);
         }
-        if !new_text.is_empty() {
-            new_words.push(0..new_text.len());
-        }
+        marks.retain(|mark| !mark.is_empty());
     }
 }
 
@@ -577,6 +595,61 @@ mod tests {
                 text: "extra explanation".to_owned(),
                 words: vec![],
             }
+        );
+    }
+
+    /// The text of each mark in the removed and the added line of a pair.
+    fn marks(old: &str, new: &str) -> [Vec<String>; 2] {
+        let diff = parse(&format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-{old}\n+{new}\n"));
+        let lines = &diff.files[0].hunks[0].lines;
+        [0, 1].map(|at| match &lines[at] {
+            DiffLine::Removed { text, words, .. } | DiffLine::Added { text, words, .. } => words
+                .iter()
+                .map(|mark| text[mark.clone()].to_owned())
+                .collect(),
+            DiffLine::Same { .. } => panic!("a changed line"),
+        })
+    }
+
+    #[test]
+    fn lines_that_share_too_little_have_no_marks() {
+        let none: [Vec<String>; 2] = Default::default();
+        assert_eq!(
+            marks(
+                "        return cache.lookup(key);",
+                "    log::warn!(\"nothing was found\");"
+            ),
+            none
+        );
+        assert_eq!(marks("", "    let total = 3;"), none);
+    }
+
+    #[test]
+    fn a_mark_covers_words_and_never_the_spaces_at_its_ends() {
+        assert_eq!(
+            marks(
+                "    let shown = picked(list, 3);",
+                "        let shown = picked(list, 4);"
+            ),
+            [vec!["3);"], vec!["4);"]],
+            "the deeper indentation isn't marked beside a changed word"
+        );
+        for side in marks(
+            "one two three four five",
+            "one two and a half three four five",
+        ) {
+            for mark in side {
+                assert_eq!(mark, mark.trim());
+                assert!(!mark.is_empty());
+            }
+        }
+        // Where only the spaces changed, they are marked.
+        let [old, new] = marks("  let total = 3;", "      let total = 3;");
+        let marked = [old, new].concat();
+        assert!(!marked.is_empty());
+        assert!(
+            marked.iter().all(|mark| mark.trim().is_empty()),
+            "{marked:?}"
         );
     }
 

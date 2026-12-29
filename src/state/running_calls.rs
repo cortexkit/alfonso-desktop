@@ -1,9 +1,12 @@
-//! The times that running calls show, which count by the second.
+//! The times that count by the second: of the calls that run, of a chat's turn
+//! beside "Working", and of a worker beside its transcript.
 //!
 //! Each is a text of its own that Rune paints by itself ([`LiveText`]), so a
 //! second that passes builds no row and no dialog again. Everything that shows
 //! a call that began at one moment shows the same text: a chat's row, the
-//! call's page and a step's card never say two times at once.
+//! call's page and a step's card never say two times at once. None of them hangs
+//! on what comes in: a model can be silent and a command can run for minutes, and
+//! a time that stands still then looks like an app that hangs.
 //!
 //! The poll writes the words ([`App::count_running_calls`]) and wakes the window
 //! again when they change next. It asks for that only while such a time is in
@@ -15,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alfonso_chat::rows::running::{changes_in, so_far};
+use alfonso_core::panes::work_side::Length;
 use rune::{LiveText, Tx, WakeKey};
 
 use super::*;
@@ -23,20 +27,33 @@ use super::*;
 /// later one takes its place, so frames drawn for other reasons add none.
 const NEXT: WakeKey = WakeKey::new(0x72_756e_6e69_6e67);
 
-/// One text: the start of the call it counts from, and what it says in the first
-/// seconds, when a number would only flash.
-type Counts = (i64, &'static str);
+/// One text: the moment it counts from, and how it words the time since then.
+type Counts = (i64, Says);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Says {
+    /// As a call and a turn do, with this in the first seconds, when a number
+    /// would only flash.
+    After(&'static str),
+    /// As the figures beside a transcript do.
+    Figure(Length),
+}
 
 #[derive(Default)]
 pub(crate) struct RunningCalls {
     texts: RefCell<HashMap<Counts, LiveText>>,
-    /// When the calls began whose times the dialog on top of a window shows, as
-    /// it was last drawn.
+    /// Since when the times count that the dialog on top of a window shows, as it
+    /// was last drawn.
     dialogs: RefCell<HashMap<WindowId, Vec<i64>>>,
 }
 
-fn words((began, before): Counts, now: i64) -> String {
-    so_far(began, now).unwrap_or_else(|| before.to_owned())
+fn words((began, says): Counts, now: i64) -> String {
+    match says {
+        Says::After(before) => {
+            so_far(began, now, sentences::Language::English).unwrap_or_else(|| before.to_owned())
+        }
+        Says::Figure(length) => length.words(now.saturating_sub(began)),
+    }
 }
 
 impl RunningCalls {
@@ -61,14 +78,17 @@ impl RunningCalls {
 }
 
 impl App {
-    /// How long a call that began at `began` has run, for a row or a dialog to
-    /// draw; `before` stands there until that is worth a number. None when nobody
-    /// knows when the call began.
+    /// How long a call or a turn that began at `began` has run, for a row or a
+    /// dialog to draw; `before` stands there until that is worth a number. None
+    /// when nobody knows when it began.
     pub(crate) fn running_time(&self, began: i64, before: &'static str) -> Option<LiveText> {
-        if began <= 0 {
+        self.counting((began, Says::After(before)))
+    }
+
+    fn counting(&self, counts: Counts) -> Option<LiveText> {
+        if counts.0 <= 0 {
             return None;
         }
-        let counts = (began, before);
         let mut texts = self.running_calls.texts.borrow_mut();
         let text = texts.entry(counts).or_insert_with(|| {
             // The poll before this frame didn't know that there is one to count.
@@ -78,8 +98,8 @@ impl App {
         Some(text.clone())
     }
 
-    /// Writes the times of the running calls, and has this window polled again
-    /// when one in sight says something else. Once in every poll.
+    /// Writes the times that count, and has this window polled again when one in
+    /// sight says something else. Once in every poll.
     pub(super) fn count_running_calls(&mut self, tx: &mut Tx) {
         if self.running_calls.texts.get_mut().is_empty() {
             tx.cancel_wake(NEXT);
@@ -90,8 +110,8 @@ impl App {
         let windows = &self.windows;
         let dialogs = self.running_calls.dialogs.get_mut();
         dialogs.retain(|window, _| windows.has(*window));
-        let next = tx
-            .window_visible()
+        // The clock of the design's samples stands still, and so do their times.
+        let next = (tx.window_visible() && self.clock_goes_on())
             .then(|| self.running_change(now))
             .flatten();
         match next {
@@ -102,7 +122,15 @@ impl App {
         }
     }
 
-    /// How long until the time of a running call in sight says something else.
+    pub(super) fn clock_goes_on(&self) -> bool {
+        #[cfg(test)]
+        if self.test_clock.is_some() {
+            return true;
+        }
+        !self.clock.is_pinned()
+    }
+
+    /// How long until a time in sight says something else.
     fn running_change(&self, now: i64) -> Option<Duration> {
         let shown = self.windows.ids().into_iter();
         let shown = shown.filter(|window| self.windows.get(*window).on_screen);
@@ -112,7 +140,7 @@ impl App {
             .min()
     }
 
-    /// When the running calls began that window `which` shows in sight.
+    /// Since when the times count that window `which` shows in sight.
     fn running_in_sight(&self, which: WindowId) -> Vec<i64> {
         let window = self.windows.get(which);
         let own = self.chat_panes_in_sight(which);
@@ -134,7 +162,7 @@ impl App {
             .flat_map(|(_, reader)| reader.running_in_sight())
             .collect();
         let dialog = Shown::peek(&window.dialog).as_ref();
-        if dialog.is_some_and(crate::dialog::Dialog::shows_calls) {
+        if dialog.is_some_and(crate::dialog::Dialog::shows_times) {
             let drawn = self.running_calls.dialogs.borrow();
             began.extend(drawn.get(&which).into_iter().flatten());
         }
@@ -150,9 +178,19 @@ impl InWindow<'_> {
         began: i64,
         before: &'static str,
     ) -> Option<LiveText> {
-        let time = self.running_time(began, before)?;
+        self.dialogs((began, Says::After(before)))
+    }
+
+    /// The time of a figure in the dialog on top of this window, which counts from
+    /// `since`.
+    pub(crate) fn dialogs_figure(&self, since: i64, length: Length) -> Option<LiveText> {
+        self.dialogs((since, Says::Figure(length)))
+    }
+
+    fn dialogs(&self, counts: Counts) -> Option<LiveText> {
+        let time = self.counting(counts)?;
         let mut dialogs = self.running_calls.dialogs.borrow_mut();
-        dialogs.entry(self.id()).or_default().push(began);
+        dialogs.entry(self.id()).or_default().push(counts.0);
         drop(dialogs);
         // The poll before this frame didn't know that the dialog shows it.
         self.wake_for_poll();
@@ -160,5 +198,5 @@ impl InWindow<'_> {
     }
 }
 
-#[cfg(all(test, tests_in = "screens_chat"))]
-mod tests;
+#[cfg(test)]
+tests_in! { screens_chat: mod tests; }

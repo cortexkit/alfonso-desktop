@@ -15,7 +15,7 @@ use crate::versions::newer;
 /// The page's title, its entry in the list of Settings pages, and the
 /// title bar's entry.
 pub const TITLE: &str = "Updates";
-/// The refresh button's tooltip and spoken label.
+/// The button at the end of the page's title.
 pub const CHECK_AGAIN: &str = "Check again";
 /// What a section says while its facts can't be read.
 pub const UNAVAILABLE: &str = "Update information is unavailable.";
@@ -37,12 +37,16 @@ pub const COMPUTER_CURRENT: &str = "Alfonso and the installed modules have no up
 pub const CATALOG_CURRENT: &str = "There are no updates for your installed packages.";
 /// The button beside each update to this computer's software.
 pub const RELEASE_NOTES: &str = "Release notes";
-/// The button under This computer's updates, which starts them all.
+/// The button at the end of This computer's heading, which starts all its
+/// updates.
 pub const UPDATE_THIS_COMPUTER: &str = "Update this computer\u{2026}";
 /// The title of This computer's one row after its last update was cut off, by
 /// a power cut for example.
 pub const CUT_OFF: &str = "The last update stopped before it finished";
-/// The button under that row. It opens the window that asks first.
+/// The title bar's entry then.
+pub const NOT_FINISHED: &str = "Update not finished";
+/// The button at the end of the heading over that row. It opens the window
+/// that asks first.
 pub const FINISH_UPDATE: &str = "Finish the update\u{2026}";
 /// Whether the live page offers [`UPDATE_THIS_COMPUTER`]. The press needs a
 /// `ck` that knows `ck upgrade --stream`, with `--plan`, `--follow` and
@@ -374,16 +378,16 @@ pub struct Row {
     pub action: Option<(&'static str, Action)>,
 }
 
-/// One section of the page as it draws it: its heading, the line under
-/// it, the rows on its card and the button under the card.
+/// One section of the page as it draws it: its heading with the button for
+/// the whole section, the line under it and the rows on its card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub heading: &'static str,
-    /// The button at the end of the heading's line.
+    /// The button at the end of the heading's line, which acts on the whole
+    /// section.
     pub all: Option<(&'static str, Action)>,
     pub caption: Option<&'static str>,
     pub rows: Vec<Row>,
-    pub foot: Option<(&'static str, Action)>,
 }
 
 impl Updates {
@@ -406,6 +410,15 @@ impl Updates {
         computer || catalog
     }
 
+    /// The words of that entry. An update that was cut off is named: the dot
+    /// alone would only say that there is something new.
+    pub fn title_words(&self) -> &'static str {
+        match &self.computer {
+            Section::CutOff(_) => NOT_FINISHED,
+            _ => TITLE,
+        }
+    }
+
     /// The line under the page's title: when both sections were last
     /// checked, in words that change with the clock. None while that time
     /// isn't known.
@@ -424,7 +437,7 @@ impl Updates {
     /// while there are any. Its card has no rows when all the check found
     /// is software it left as it is, which [`Updates::skipped`] lists.
     pub fn computer(&self) -> Shown {
-        let (rows, foot) = match &self.computer {
+        let (rows, all) = match &self.computer {
             Section::Unavailable | Section::Incomplete(_) => (vec![lone(UNAVAILABLE)], None),
             Section::Failed(why) => (vec![lone(why)], None),
             Section::Checking => (vec![lone(CHECKING)], None),
@@ -440,17 +453,16 @@ impl Updates {
                 (vec![current(COMPUTER_CURRENT)], None)
             }
             Section::Known(found) => {
-                let foot = (!found.pending.is_empty())
+                let all = (!found.pending.is_empty())
                     .then_some((UPDATE_THIS_COMPUTER, Action::UpdateThisComputer));
-                (found.rows(), foot)
+                (found.rows(), all)
             }
         };
         Shown {
             heading: THIS_COMPUTER,
-            all: None,
+            all,
             caption: None,
             rows,
-            foot,
         }
     }
 
@@ -459,7 +471,7 @@ impl Updates {
     pub fn computer_report(&self, updates: bool) -> Shown {
         let mut report = self.computer();
         if !updates {
-            report.foot = None;
+            report.all = None;
         }
         report
     }
@@ -502,7 +514,6 @@ impl Updates {
                     action: None,
                 })
                 .collect(),
-            foot: None,
         })
     }
 
@@ -535,7 +546,6 @@ impl Updates {
             all: (packages.len() > 1).then(|| (UPDATE_ALL, Action::UpdateAll(packages.to_vec()))),
             caption: (packages.len() == 1).then_some(CATALOG_CAPTION),
             rows,
-            foot: None,
         }
     }
 }
@@ -552,7 +562,6 @@ pub fn running(line: &str) -> Shown {
             detail: line.into(),
             action: Some((SHOW, Action::ShowUpdate)),
         }],
-        foot: None,
     }
 }
 
@@ -596,7 +605,7 @@ fn pending_row(update: &Pending) -> Row {
     Row {
         title: Some(update.name.clone()),
         detail: match finish {
-            Some(finish) => format!("{versions}  \u{b7}  {finish}"),
+            Some(finish) => format!("{versions} \u{b7} {finish}"),
             None => versions,
         },
         action: update.notes.as_ref().map(|notes| {
@@ -613,17 +622,12 @@ fn pending_row(update: &Pending) -> Row {
     }
 }
 
-/// A package's row: its title over its versions and its exact name. A
-/// package without a title has that name as its title, and says it once.
+/// A package's row: its name over its versions. Its exact name says nothing
+/// more to the person; the review that opens from the row has it.
 fn package_row(update: &PackageUpdate) -> Row {
-    let versions = versions(&update.from, &update.to);
     Row {
         title: Some(update.name.clone()),
-        detail: if update.name == update.package {
-            versions
-        } else {
-            format!("{versions}  \u{b7}  {}", update.package)
-        },
+        detail: versions(&update.from, &update.to),
         action: Some((
             REVIEW_UPDATE,
             Action::ReviewUpdate {

@@ -19,6 +19,9 @@ pub mod base;
 #[cfg(test)]
 mod budgets_tests;
 pub mod computers;
+pub mod day_start;
+#[cfg(test)]
+mod day_start_tests;
 pub mod draft;
 #[cfg(test)]
 mod draft_tests;
@@ -76,8 +79,8 @@ pub const REFUSE: &str = "Refuse";
 pub const REFUSE_DETAIL: &str = "Paid work over a limit is refused. A running job pauses, and \
      goes on when you raise the limit or the day or month ends.";
 pub const ASK_FIRST: &str = "Ask me first";
-pub const ASK_FIRST_DETAIL: &str = "You get an approval card that says what the job would \
-     spend. You allow it once, or you don\u{2019}t.";
+pub const ASK_FIRST_DETAIL: &str = "You get an approval card that says how much more the job \
+     may spend. You allow that much, or you don\u{2019}t.";
 pub const ASK_FIRST_NOTE: &str =
     "A call or a dictation can\u{2019}t wait for a card. At a limit it ends, and says so.";
 pub const AT_LIMIT_LINE: &str = "Your safety level sets this: Locked asks first, the other \
@@ -114,6 +117,7 @@ pub const OPEN_CARD: &str = "Open the card";
 /// A period that has ended, in place of its amount and bar, until the
 /// Spending Tracker sends the new period's total.
 pub const WAITING: &str = "Waiting for the new total";
+pub const WAITING_TOTALS: &str = "Waiting for the new totals.";
 
 /// Budgets' line over its sections: what counts toward a limit.
 pub const BUDGETS_INTRO: &str = "Paid calls, media and searches count toward your limits. Fixed \
@@ -162,7 +166,7 @@ pub enum Span {
 }
 
 /// How full a limit's bar is drawn: green, amber from four fifths, red once
-/// the Spending Tracker says it is reached.
+/// the current total reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Room,
@@ -190,9 +194,11 @@ pub enum Spent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
     pub spent: Spent,
+    /// Part of the price before adjustments, not another charge against the limit.
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     /// The limit in cents, none for no limit.
     pub limit: Option<u64>,
-    /// The Spending Tracker's own word, as sent.
+    /// Whether the current total fills the limit, not a past refusal.
     pub reached: bool,
     pub bar: Option<Bar>,
     /// The period has ended and its new total hasn't come: no amount, bar
@@ -205,6 +211,7 @@ impl Cell {
     fn waiting(limit: Option<u64>) -> Self {
         Self {
             spent: Spent::Unavailable,
+            paid_extras: None,
             limit,
             reached: false,
             bar: None,
@@ -245,6 +252,8 @@ pub struct Row {
     pub scope: Scope,
     pub name: String,
     pub about: Option<String>,
+    /// What the row's two totals are known to leave out, said once for both.
+    pub without: Option<String>,
     pub day: Cell,
     pub month: Cell,
     pub mark: Option<Mark>,
@@ -274,6 +283,12 @@ pub struct Row {
 }
 
 impl Row {
+    /// The default row already explains inheritance. A screen reader still
+    /// needs `about` to distinguish an inherited budget on its own row.
+    pub fn visible_about(&self) -> Option<&str> {
+        self.about.as_deref().filter(|words| *words != USES_DEFAULT)
+    }
+
     /// Editing replaces the two limits together. A partial report cannot
     /// supply the other half of that edit.
     pub fn complete(&self) -> bool {
@@ -525,6 +540,17 @@ impl Budget {
 }
 
 impl Shown {
+    pub fn waiting_for_totals(&self) -> bool {
+        self.rows().any(|row| row.day.waiting || row.month.waiting)
+            || self.budget.as_ref().is_some_and(|budget| {
+                budget.computers.section
+                    && budget.computers.rows.iter().any(|machine| {
+                        matches!(machine.day, computers::Amount::Waiting)
+                            || matches!(machine.month, computers::Amount::Waiting)
+                    })
+            })
+    }
+
     /// Every row, in the order the page draws them: one list the keyboard
     /// moves through.
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
@@ -612,8 +638,17 @@ fn limit_cents(nanos: Option<u64>) -> Option<u64> {
 
 fn cell(period: Option<&wire::Period>, limit: Option<u64>) -> Cell {
     let spent = period.map_or(0, |period| money::cents(period.counted_nanos()));
-    let reached = period.is_some_and(|period| period.reached);
-    counted(spent, limit, reached)
+    // The service's `reached` stays true after an earlier refusal, even if
+    // the money set aside at that time is now available. Use the same total
+    // as the bar, before rounding, and only for the limit still in force.
+    let reached = period.is_some_and(|p| {
+        p.limit_nanos
+            .is_some_and(|cap| Some(money::cents(cap)) == limit && p.counted_nanos() >= cap)
+    });
+    Cell {
+        paid_extras: period.and_then(|period| period.paid_extras),
+        ..counted(spent, limit, reached)
+    }
 }
 
 fn counted(spent: u64, limit: Option<u64>, reached: bool) -> Cell {
@@ -634,6 +669,7 @@ fn counted(spent: u64, limit: Option<u64>, reached: bool) -> Cell {
     });
     Cell {
         spent: Spent::Cents(spent),
+        paid_extras: None,
         limit,
         reached,
         bar,
@@ -722,6 +758,7 @@ impl Build<'_> {
         let period_cell = |period, limit, waiting| match (&scope, period) {
             (Scope::EveryAlfonso, _) => Cell {
                 spent: Spent::LimitOnly,
+                paid_extras: None,
                 limit,
                 reached: false,
                 bar: None,
@@ -730,6 +767,7 @@ impl Build<'_> {
             _ if waiting => Cell::waiting(limit),
             (Scope::Overall, None) => Cell {
                 spent: Spent::Unavailable,
+                paid_extras: None,
                 limit: None,
                 reached: false,
                 bar: None,
@@ -752,6 +790,7 @@ impl Build<'_> {
             saved_own: false,
             name: named.name.clone(),
             about: named.about.clone(),
+            without: None,
             provider: named.provider.clone(),
             scope,
         }
@@ -820,6 +859,7 @@ impl Build<'_> {
             saved_own: saved.0.is_some() || saved.1.is_some(),
             name: named.name.clone(),
             about,
+            without: None,
             provider: None,
             scope,
         }
@@ -893,21 +933,24 @@ fn held_line(status: &Status) -> Option<String> {
     let held = money::cents(status.overall.day.as_ref()?.held_nanos);
     (held > 0).then(|| {
         format!(
-            "{} of today\u{2019}s amount is held for jobs that are running now. It is counted \
-             until their real cost is known.",
+            "{} of today\u{2019}s amount is held back for work that is running or just ended. \
+             It is counted until the real cost is known.",
             money::dollars(held)
         )
     })
 }
 
 fn unpriced_line(status: &Status) -> Option<String> {
-    match status.unpriced_calls {
-        0 => None,
-        1 => Some("1 paid call has no price, so the real amounts may be higher.".into()),
-        n => Some(format!(
-            "{n} paid calls have no price, so the real amounts may be higher."
-        )),
-    }
+    // This local count covers all keys, not just paid credit. It can overlap
+    // the count for a shared budget, but the two are never additive.
+    let calls = match status.unpriced_calls {
+        0 => return None,
+        1 => "1 call has".to_owned(),
+        n => format!("{n} calls have"),
+    };
+    Some(format!(
+        "On this computer this month, {calls} no reserved amount and no full cost in USD. Actual spending may be higher."
+    ))
 }
 
 /// One crossing in words: who reached which limit, when, and what came of
@@ -928,6 +971,11 @@ fn crossing(inputs: &Inputs<'_>, event: &Event) -> Crossing {
     };
     let amount = money::of_nanos(limit.limit_nanos);
     let what = match (limit.scope.as_str(), period) {
+        ("overall", Some(period)) if limit.spent_nanos < limit.limit_nanos => {
+            format!(
+                "A request would have exceeded the {period} limit of {amount} for all paid usage."
+            )
+        }
         ("overall", Some(period)) => {
             format!("All paid usage reached the {period} limit of {amount}.")
         }
@@ -940,6 +988,8 @@ fn crossing(inputs: &Inputs<'_>, event: &Event) -> Crossing {
             };
             if who.is_empty() {
                 "A spending limit was reached.".into()
+            } else if limit.spent_nanos < limit.limit_nanos {
+                format!("{who} would have exceeded its {period} limit of {amount}.")
             } else {
                 format!("{who} reached its {period} limit of {amount}.")
             }
@@ -1194,12 +1244,13 @@ fn build(inputs: &Inputs<'_>, budget: Option<&BudgetInputs<'_>>) -> Page {
     let budget = budget.map(|budget| extras(status, budget, waiting, inputs.now));
     let mut overall = overall;
     if let Some(budget) = &budget {
-        // Budgets words the two rows as its drawing does: the subtitle on
-        // All paid usage only says that other computers count.
-        overall.about = budget
-            .computers
-            .across
-            .then(|| computers::ACROSS_COMPUTERS.to_owned());
+        overall.about = budget.computers.coverage().map(str::to_owned);
+        // Without a total there is nothing it could be missing from.
+        overall.without = totals
+            .iter()
+            .any(Option::is_some)
+            .then(|| budget.computers.without_words())
+            .flatten();
         alfonsos[0].about = Some(EVERY_ALFONSO_ABOUT.to_owned());
     }
     Page::Shown(Box::new(Shown {

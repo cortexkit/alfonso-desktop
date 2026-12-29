@@ -153,6 +153,14 @@ fn an_asks_ring_shows_only_while_asks_holds_the_keyboard() {
 
     leave_the_message_box(&mut rt);
     pick_pane(&mut rt, ASKS_LETTER, ASKS);
+    // Now that the picked card is visible, its border can take a few frames
+    // to reach the ring color again.
+    for _ in 0..60 {
+        if ringed_asks(&rt) == picked {
+            break;
+        }
+        rt.frame(1. / 60.);
+    }
     assert_eq!(
         ringed_asks(&rt),
         picked,

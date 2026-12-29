@@ -19,6 +19,7 @@ use crate::wire::{
     vault_cards::{SignedReply, signed_reply},
 };
 
+mod issued;
 mod under_way_tests;
 
 /// When the recorded cards were filed and answered.
@@ -44,7 +45,7 @@ fn book(card: &str) -> Value {
         "rsa-answer" => fixture!("flow-install-grants-v2.3/rsa-answer.json"),
         "refusals" => fixture!("flow-install-grants-v2.3/refusals.json"),
         "member" => fixture!("flow-install-grants-v2.3/signature-list-member.json"),
-        "permission-member" => fixture!("grant-card-batch-v2.3-pretag/signature-list-member.json"),
+        "permission-member" => fixture!("grant-card-batch-v2.3/signature-list-member.json"),
         "vault" => fixture!("secret-approve-digests-v1/cases.json"),
         _ => fixture!("flow-install-grants-v1.6/fleet-connect-only.json"),
     };

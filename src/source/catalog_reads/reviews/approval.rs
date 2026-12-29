@@ -131,6 +131,13 @@ enum Reply {
     Pin(PinRefusal),
 }
 
+impl Answer {
+    fn cannot_ask(&self) -> bool {
+        matches!(&self.reply, Some(Reply::Wire(Err(CallError::Module(refusal))))
+            if alfonso_core::wire::projects::cannot_ask(&refusal.code, refusal.detail.as_ref()))
+    }
+}
+
 pub(in crate::source) enum OpenFailure {
     Wire(CallError),
     Pin(PinRefusal),
@@ -587,16 +594,23 @@ pub(in crate::source) fn arrivals(s: &mut App, mut answers: Vec<Answer>) -> bool
     let current = current_origin(&s.data);
     let mut arrived = false;
     let mut changed = false;
+    let mut cannot_ask = false;
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         changed |= reconcile(held, current.as_ref());
         let mut waiting = std::mem::take(&mut held.reviews.approval.deferred);
         waiting.append(&mut answers);
         for answer in waiting {
-            changed |= finish(held, current.as_ref(), answer, &mut arrived);
+            let refusal = answer.cannot_ask();
+            let landed = finish(held, current.as_ref(), answer, &mut arrived);
+            changed |= landed;
+            cannot_ask |= landed && refusal;
         }
         changed
     });
-    if arrived {
+    if cannot_ask {
+        s.data.operator_prompt_after_refusal(true);
+    }
+    if arrived || cannot_ask {
         s.wake_for_poll();
     }
     // Transport checkpoints use facts after applying the installed-watch
@@ -619,11 +633,16 @@ pub(in crate::source) fn arrivals(s: &mut App, mut answers: Vec<Answer>) -> bool
 /// A write reply can invalidate a list read queued behind it in the inbox.
 pub(in crate::source) fn write_arrived(s: &mut App, answer: Answer) -> bool {
     let current = current_origin(&s.data);
+    let cannot_ask = answer.cannot_ask();
     let mut changed = false;
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         changed = finish(held, current.as_ref(), answer, &mut false);
         changed
     });
+    if changed && cannot_ask {
+        s.data.operator_prompt_after_refusal(true);
+        s.wake_for_poll();
+    }
     changed
 }
 

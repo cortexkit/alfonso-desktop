@@ -561,3 +561,41 @@ async fn routings_failures_are_told_apart_without_reading_their_words() {
             .is_ok()
     );
 }
+
+/// A setting for one provider's model shows that provider's part of the
+/// list, and says for that part alone whether there is any.
+#[tokio::test]
+async fn one_providers_models_are_the_attempts_own_and_say_when_there_are_none() {
+    let mut attempt = Attempt::start();
+    assert_eq!(attempt.outcome_of("a"), Outcome::Loading);
+    let models = json!([
+        row("b", "org/m:free", None),
+        row("a", "one", None),
+        row("b", "a", None),
+        row("bb", "other", None),
+    ]);
+    let broca = read(BROCA, Ok(synthetic(BROCA, models))).await;
+    let id = attempt.id();
+    assert!(attempt.settle(id, BROCA, broca.clone()));
+    let mut partial = attempt.clone();
+    let none = Settled::Listed(Vec::new());
+    assert!(attempt.settle(id, THALAMUS, none));
+    let models = |offers: &[Offer]| {
+        offers
+            .iter()
+            .map(|offer| offer.model.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(models(attempt.offers_of("b")), ["a", "org/m:free"]);
+    assert_eq!(models(attempt.offers_of("a")), ["one"]);
+    let Outcome::Listed(listed) = attempt.outcome_of("b") else {
+        panic!("b has models");
+    };
+    assert_eq!(listed.len(), 2);
+    assert_eq!(attempt.outcome_of("c"), Outcome::NoModels);
+    // With an answer missing, a provider without models may still have some.
+    let failed = read(THALAMUS, Err(timed_out())).await;
+    assert!(partial.settle(id, THALAMUS, failed));
+    assert!(matches!(partial.outcome_of("b"), Outcome::Partial(_)));
+    assert_eq!(partial.outcome_of("c"), Outcome::Failed(TIMED_OUT));
+}

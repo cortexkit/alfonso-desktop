@@ -15,8 +15,7 @@ const RECORDING: &str =
 const LISTINGS: &str =
     include_str!("../../../../../fixtures/connections-app-v1.17/plugin-tools-listing.json");
 const PLUGIN: &str = "@cortexkit/plugin-demo-mcp";
-const REFUSED: &str =
-    "Its service refused the sign-in. Until you sign in again, Fonsos can’t use it.";
+const NEEDS_SIGN_IN: &str = "Demo MCP needs a sign-in. Until then, Fonsos can’t use it.";
 const SIGNED_IN: &str = "Signed in as demo@example.invalid.";
 
 fn catalog(s: &mut App) {
@@ -130,7 +129,7 @@ fn replay(discovery_while_tools_out: bool) {
     replay.asked(&[overview], "opening Catalog reads the overview");
     replay.overview(&recording["overview"]["reply"]);
     wait(&mut replay.rt, "the plugin needs a sign-in", |rt| {
-        shows(rt, REFUSED)
+        shows(rt, NEEDS_SIGN_IN)
     });
     let watch = watch_asked_for_test(&replay.rt.state);
     assert_eq!(watch.len(), 1);
@@ -167,7 +166,7 @@ fn replay(discovery_while_tools_out: bool) {
     wait(
         &mut replay.rt,
         "the Connection section shows the sign-in",
-        |rt| shows(rt, "Working") && shows(rt, SIGNED_IN) && !shows(rt, REFUSED),
+        |rt| shows(rt, "Working") && shows(rt, SIGNED_IN) && !shows(rt, NEEDS_SIGN_IN),
     );
     replay.asked(
         &[&bind["tools"]["request"]],
@@ -352,7 +351,7 @@ fn recorded_first_listing_failure_shows_the_connection_problem_not_an_empty_list
         listing(rt) == Some(Listing::Failed)
             && shows(
                 rt,
-                "It is checked again by itself. Sign in again only if this stays.",
+                "Demo MCP can’t be reached, or its last check failed. It’s checked again by itself.",
             )
     });
     for words in [TITLE, CHECKING, LISTED_NONE, NO_TOOLS] {

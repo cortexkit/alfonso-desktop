@@ -2,7 +2,7 @@
 //! storage limit, and their words, against engram's pinned
 //! `engram-backup-app-v5` samples.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::delete::{self, Deletable, Span};
 use super::{export, limit};
@@ -91,7 +91,7 @@ fn backup_the_delete_box_names_the_point_and_what_it_frees() {
     let preview = plan("delete-preview");
     assert_eq!(
         delete::one_says(&preview, Some("Studio")),
-        "You can\u{2019}t restore anything from it afterwards. This frees about 12 KB once the nightly cleanup runs. Your other restore points stay."
+        "You can\u{2019}t restore anything from it afterwards. This frees up to 12 KB once the nightly cleanup runs. Your other restore points stay."
     );
     // Without a size engram knows, the box says nothing about one.
     let mut sizeless = preview.clone();
@@ -159,7 +159,7 @@ fn backup_the_older_box_counts_what_goes_what_stays_and_what_remains() {
     assert_eq!(
         said.lines,
         [
-            "Deletes 1 restore point from before 16 Dec 2026. Frees about 12 KB once the nightly cleanup runs.",
+            "Deletes 1 restore point from before 16 Dec 2026. Frees up to 12 KB once the nightly cleanup runs.",
             "1 of them stays: the newest restore point can\u{2019}t be deleted.",
         ]
     );
@@ -190,6 +190,130 @@ fn backup_the_older_box_counts_what_goes_what_stays_and_what_remains() {
         ["No restore point is older than 16 Dec 2026."]
     );
     assert_eq!(nothing.button, None);
+}
+
+#[test]
+fn backup_the_box_for_all_says_what_is_left_and_when_deleting_again_helps() {
+    let said = |plan: &Plan| delete::all(plan, Some("Attic laptop"));
+    let all_plan = plan("delete-preview-removed-computer-everything");
+    let held_plan = plan("delete-preview-removed-computer-keeps-last-copy");
+    assert_eq!(
+        delete::all_title(Some("Attic laptop")),
+        "Delete all restore points of Attic laptop?"
+    );
+    // Everything it left goes.
+    let all = said(&all_plan);
+    assert_eq!(
+        all.lines,
+        [
+            "Deletes 2 restore points, all that are left of Attic laptop.",
+            "Nothing of Attic laptop is left in your backups afterwards.",
+        ]
+    );
+    assert_eq!(all.button.as_deref(), Some("Delete 2 restore points"));
+    let held = said(&held_plan);
+    assert_eq!(
+        held.lines,
+        ["No restore point of Attic laptop can be deleted: it holds the only copy of some files."]
+    );
+    assert!(held.button.is_none());
+    // The following previews vary the recorded delete, keep and remaining
+    // members to cover multiple batches and a point in use.
+    let gone = |n: usize| vec![all_plan.delete[0].clone(); n];
+    let last = held_plan.keep[0].clone();
+    let mut busy = last.clone();
+    busy.reason = "in_use".into();
+    let changed = |delete, keep, remaining| Plan {
+        delete,
+        keep,
+        remaining: Some(remaining),
+        removes_last: false,
+        ..all_plan.clone()
+    };
+    // More than one deletion takes.
+    let more = said(&changed(gone(256), vec![], 44));
+    assert_eq!(
+        more.lines,
+        [
+            "Deletes 256 restore points of Attic laptop.",
+            "44 more are left. Delete again to remove them.",
+        ]
+    );
+    // The last copies stand among those kept, and not in `remaining`.
+    let copies = said(&changed(gone(256), vec![last.clone(), last.clone()], 0));
+    assert_eq!(
+        copies.lines,
+        [
+            "Deletes 256 restore points of Attic laptop.",
+            "2 more are left. Delete again to remove them.",
+        ]
+    );
+    let both = said(&changed(gone(256), vec![last.clone()], 44));
+    assert_eq!(
+        both.lines[1..],
+        ["45 more are left. Delete again to remove them."]
+    );
+    // While one is being read, the last copies wait for that.
+    let waits = said(&changed(
+        gone(13),
+        vec![last.clone(), last.clone(), busy.clone()],
+        0,
+    ));
+    assert_eq!(
+        waits.lines,
+        [
+            "Deletes 13 restore points of Attic laptop.",
+            "3 of them stay: a restore or export is using it.",
+        ]
+    );
+    // Those that `remaining` counts don't wait: the next deletion takes them.
+    let more = said(&changed(gone(256), vec![last.clone(), busy.clone()], 1));
+    assert_eq!(
+        more.lines[1..],
+        [
+            "2 of them stay: a restore or export is using it.",
+            "1 more is left. Delete again to remove it.",
+        ]
+    );
+    // Nothing can go now, or nothing is left.
+    let none = said(&changed(vec![], vec![last.clone(), last, busy], 0));
+    assert_eq!(
+        none.lines,
+        ["No restore point of Attic laptop can be deleted: a restore or export is using it."]
+    );
+    assert_eq!(none.button, None);
+    let empty = said(&changed(vec![], vec![], 0));
+    assert_eq!(empty.lines, ["No restore point of Attic laptop is left."]);
+}
+
+/// Only what is left of a computer that was removed goes together: the last
+/// copies of one in the account stay, and it says no more than that.
+#[test]
+fn backup_a_held_point_of_a_removed_computer_says_what_it_goes_with() {
+    let mut point = points("restore-points-removed-computer-last-copies").remove(0);
+    let Deletable::Blocked(why) = delete::deletable(&point) else {
+        panic!("engram says why it stays")
+    };
+    let short = "It holds the only copy of some files.";
+    assert_eq!(delete::blocked(&point, why, None), short);
+    let mut computer: crate::wire::backup::Computer = serde_json::from_value(json!({
+        "computer": point.computer, "thisComputer": false, "machine": null,
+        "removed": true, "name": "Attic laptop",
+    }))
+    .unwrap();
+    assert_eq!(
+        delete::blocked(&point, why, Some(&computer)),
+        format!("{short} It goes only together with all others of Attic laptop.")
+    );
+    computer.name = None;
+    assert_eq!(
+        delete::blocked(&point, why, Some(&computer)),
+        format!("{short} It goes only together with all others of that computer.")
+    );
+    // Another reason is no matter of going together.
+    point.deletable_reason = Some("in_use".into());
+    let why = delete::blocker("in_use").unwrap();
+    assert_eq!(delete::blocked(&point, why, Some(&computer)), why);
 }
 
 #[test]
@@ -265,10 +389,12 @@ fn backup_the_limit_is_typed_in_gb_and_a_limit_below_what_is_stored_is_refused()
         limit::typed("5", set, used),
         limit::Typed::Set(5_000_000_000)
     );
-    assert_eq!(
-        limit::typed(" 0.5 ", set, used),
-        limit::Typed::Set(500_000_000)
-    );
+    for words in [" 0.5 ", " 0,5 ", "0,500"] {
+        assert_eq!(
+            limit::typed(words, set, used),
+            limit::Typed::Set(500_000_000)
+        );
+    }
     assert_eq!(limit::typed("1", set, used), limit::Typed::Unchanged);
     // The field shows three decimals. Saved as it opened, it moves no limit
     // that has more, and a nearby one is still a new limit.
@@ -287,7 +413,7 @@ fn backup_the_limit_is_typed_in_gb_and_a_limit_below_what_is_stored_is_refused()
             "You already store 13 KB, so the limit can\u{2019}t be lower than that.".into()
         )
     );
-    for words in ["", "five", "-1", "1e3", "1.2.3"] {
+    for words in ["", "five", "-1", "1e3", "1.2.3", "1,5.2"] {
         assert_eq!(
             limit::typed(words, set, used),
             limit::Typed::Refused(limit::NOT_A_NUMBER.into()),

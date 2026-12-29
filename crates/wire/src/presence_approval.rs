@@ -20,6 +20,7 @@ use crate::{
 
 mod answering;
 mod dismissed;
+mod results;
 mod review_answers;
 mod reviews;
 pub use crate::wire::paired_approval::presence::PresenceWatchMode;
@@ -28,6 +29,7 @@ pub use answering::{
     SigningResult,
 };
 pub use dismissed::{Dismissed, FILE as CLOSED_CONFIRMATIONS_FILE};
+pub use results::{AnswerFor, AnswerOutcome};
 pub use review_answers::{
     ReviewAnswerError, ReviewAnswerReceipt, ReviewAnswerStatus, ReviewPrompt, ReviewSend,
     ReviewSigner, ReviewSigningInput, ReviewSigningJob, ReviewSigningMaterial, ReviewSigningResult,
@@ -229,11 +231,17 @@ pub fn hard_end_ms(request: &PresenceRequest) -> u64 {
 pub struct Rules {
     origin: Arc<()>,
     generation: u64,
-    live: HashMap<String, u64>,
+    live: HashMap<String, Live>,
     // Insertion order chooses the oldest answerable request, across computers.
     queue: Vec<Entry>,
     dismissed: Dismissed,
     reviews: reviews::Reviews,
+    results: results::Results,
+}
+
+struct Live {
+    generation: u64,
+    replaying: bool,
 }
 
 impl Default for Rules {
@@ -245,6 +253,7 @@ impl Default for Rules {
             queue: Vec::new(),
             dismissed: Dismissed::default(),
             reviews: reviews::Reviews::default(),
+            results: results::Results::default(),
         }
     }
 }
@@ -258,7 +267,13 @@ impl Rules {
     /// fallback. The transport must close its old subscription before replacing it.
     pub fn open_watch_with_mode(&mut self, computer: &str, mode: PresenceWatchMode) -> Watch {
         self.generation = self.generation.checked_add(1).expect("watch generation");
-        self.live.insert(computer.into(), self.generation);
+        self.live.insert(
+            computer.into(),
+            Live {
+                generation: self.generation,
+                replaying: mode.results(),
+            },
+        );
         self.reviews.forget_watch(computer);
         Watch {
             origin: self.origin.clone(),
@@ -286,7 +301,10 @@ impl Rules {
 
     fn is_live(&self, watch: &Watch) -> bool {
         Arc::ptr_eq(&watch.origin, &self.origin)
-            && self.live.get(&watch.computer) == Some(&watch.generation)
+            && self
+                .live
+                .get(&watch.computer)
+                .is_some_and(|live| live.generation == watch.generation)
     }
 
     /// Whether a watch on `computer` is open, so the end of a request whose
@@ -308,7 +326,7 @@ impl Rules {
         if !self.is_live(watch) {
             return Ok(None);
         }
-        if watch.mode == PresenceWatchMode::Reviews {
+        if watch.mode.reviews() || watch.mode.results() {
             return Err(MalformedNotice);
         }
         Ok(self
@@ -353,10 +371,18 @@ impl Rules {
         if !self.is_live(watch) {
             return Ok(WatchUpdate::default());
         }
-        let review_peer = (watch.mode == PresenceWatchMode::Reviews && review_clock.is_some())
-            .then_some(watch.computer.as_str());
+        let review_peer =
+            (watch.mode.reviews() && review_clock.is_some()).then_some(watch.computer.as_str());
         let mut update = WatchUpdate::default();
-        match decode_watch_notice(bytes, review_peer)? {
+        match decode_watch_notice(bytes, review_peer, watch.mode.results())? {
+            WatchNotice::Result(result) if watch.mode.results() => {
+                let (registration, _, now) = review_clock.ok_or(MalformedNotice)?;
+                update.outcome = self.apply_answer_result(watch, registration, result, now);
+            }
+            WatchNotice::Replayed if watch.mode.results() => {
+                self.live.get_mut(&watch.computer).unwrap().replaying = false;
+            }
+            WatchNotice::Result(_) | WatchNotice::Replayed => return Err(MalformedNotice),
             WatchNotice::Short(request, request_ref) => {
                 // The same shared request id goes to several devices, each
                 // with its own pairing. A notice for another device must not
@@ -589,6 +615,9 @@ impl Rules {
         reply: Result<Vec<u8>, CallError>,
         now_ms: u64,
     ) -> Option<Exit> {
+        if matches!(reply, Err(CallError::NotSent(_))) {
+            self.results.short_not_sent(receipt);
+        }
         let entry = self.entry_mut(&receipt.watch.computer, &receipt.request_id)?;
         if !matches!(&entry.phase, Phase::Sending(held) if held.matches(receipt))
             || now_ms >= entry.hard_end()

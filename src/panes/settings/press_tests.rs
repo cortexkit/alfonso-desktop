@@ -194,6 +194,130 @@ fn settings_a_decimal_number_typed_key_by_key_is_the_number_saved() {
     assert_eq!(action_at(&rt, "/fit"), Some(EditAction::Set(json!(1.25))));
 }
 
+/// The commas between a number's digits are only drawn. The caret stays behind
+/// the digit it stood behind, also where they move.
+#[test]
+fn a_digit_typed_in_the_middle_of_a_number_stays_there() {
+    let schema = json!({"wait": {"type":"integer", "default":15000}});
+    let mut rt = live(schema, json!({"wait": 15000}));
+    let field = value(&rt, "/wait");
+    type_keys(&mut rt, &field, "15000");
+    for key in [Key::End, Key::Left, Key::Left, Key::Backspace] {
+        push(&mut rt, key);
+    }
+    assert_eq!(action_at(&rt, "/wait"), Some(EditAction::Set(json!(1500))));
+    push(&mut rt, Key::Text("5".into()));
+    assert_eq!(action_at(&rt, "/wait"), Some(EditAction::Set(json!(15500))));
+}
+
+#[test]
+fn settings_decimal_comma_settles_on_tab_and_review_shows_the_fraction() {
+    let mut rt = live(
+        json!({"fit": {"type":"number", "title":"Fit", "default":0.6}}),
+        json!({"fit":0.6}),
+    );
+    let field = value(&rt, "/fit");
+    type_keys(&mut rt, &field, "0,");
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("0,"));
+    assert_eq!(action_at(&rt, "/fit"), None);
+    for digit in ["3", "5"] {
+        push(&mut rt, Key::Text(digit.into()));
+    }
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("0,35"));
+    push(&mut rt, Key::Tab);
+    wait_for(&mut rt, |rt| text_of(rt, &field).as_deref() == Some("0.35"));
+    enter(&mut rt, review::REVIEW);
+    wait_for(&mut rt, |rt| {
+        calls(rt)
+            .iter()
+            .any(|call| matches!(call, Request::LevelPlan { .. }))
+    });
+    let id = calls(&rt)
+        .iter()
+        .find_map(|call| match call {
+            Request::LevelPlan { id, edits, .. } => {
+                let entries = serde_json::to_value(edits).unwrap();
+                assert_eq!(entries[0]["path"], "/fit");
+                assert_eq!(entries[0]["set"], 0.35);
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    rt.update(|s, _| {
+        take_level_plan(
+            &mut s.data,
+            &id,
+            plan_rules::PlanAnswer::Plan(sample::everywhere_plan(
+                MODULE,
+                json!([sample::row(
+                    MODULE,
+                    "/fit",
+                    (json!(0.6), "user"),
+                    (json!(0.35), "user")
+                )]),
+            )),
+        );
+    });
+    wait_for(&mut rt, |rt| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.contains("Your draft") && label.contains("0.35"))
+        })
+    });
+}
+
+#[test]
+fn settings_decimal_comma_in_a_whole_number_leaves_no_edit() {
+    let mut rt = live(json!({"limit": {"type":"integer", "default":4}}), json!({}));
+    let field = value(&rt, "/limit");
+    type_keys(&mut rt, &field, "2,5");
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| !focused(rt, &field));
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("2,5"));
+    assert_eq!(action_at(&rt, "/limit"), None);
+    let draft = &rt.state.data.settings.drafts[&key()];
+    assert!(draft.held().is_empty());
+    assert_eq!(draft.issues()["/limit"].reason, rules::words::INTEGER);
+}
+
+#[test]
+fn settings_decimal_comma_after_larger_numbers_is_not_an_automatic_separator() {
+    let mut rt = live(json!({"fit": {"type":"number", "default":0.6}}), json!({}));
+    let field = value(&rt, "/fit");
+    type_keys(&mut rt, &field, "600000");
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("600,000"));
+    push(&mut rt, Key::Text("0".into()));
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("6,000,000"));
+    assert_eq!(
+        action_at(&rt, "/fit"),
+        Some(EditAction::Set(json!(6_000_000.0)))
+    );
+
+    let command = Mods {
+        cmd: true,
+        ctrl: !cfg!(target_os = "macos"),
+        logo: cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    press(&mut rt, Key::Command('a'), command);
+    rt.paste("0,350");
+    wait_for(&mut rt, |rt| {
+        text_of(rt, &field).as_deref() == Some("0,350")
+    });
+    assert_eq!(action_at(&rt, "/fit"), Some(EditAction::Set(json!(0.35))));
+    press(&mut rt, Key::Command('z'), command);
+    wait_for(&mut rt, |rt| {
+        text_of(rt, &field).as_deref() == Some("6,000,000")
+    });
+    assert_eq!(
+        action_at(&rt, "/fit"),
+        Some(EditAction::Set(json!(6_000_000.0)))
+    );
+}
+
 /// After Review the review's dialog holds the keyboard while the plan is
 /// made, so a second Return does nothing (it never reaches Discard under
 /// it), and when the plan comes the keyboard goes to its Apply.
@@ -780,6 +904,7 @@ fn listing(pairs: &[(&str, &str)]) -> Settled {
                 provider: (*provider).into(),
                 model: (*model).into(),
                 billing: Billing::Subscription,
+                title: None,
             })
             .collect(),
     )
@@ -1256,7 +1381,7 @@ fn settings_model_choice_closes_when_its_page_scope_or_connection_goes() {
         assert_eq!(picked_here(rt).as_deref(), Some("openai/gpt-5.5"));
     };
     reopen(&mut rt);
-    rt.update(|s, tx| go(s, pane_id(s), Page::Module(MODULE.into()), tx));
+    rt.update(|s, tx| go(s, pane_id(s), Page::Appearance, tx));
     settle(&mut rt, 3);
     values_page(&mut rt, "/m");
     assert_eq!(offered_here(&rt), None, "coming back brings no choice back");
@@ -1482,37 +1607,4 @@ fn settings_model_choice_sets_a_setting_and_edits_a_list_by_its_items_rule() {
         ])))
     );
     assert!(!sent_a_change(&rt));
-}
-
-/// A long whole number goes in digit by digit, and a digit at its end comes
-/// off again, though the box writes commas between the digits on the way.
-#[test]
-fn a_long_whole_number_is_typed_and_shortened_key_by_key() {
-    let mut rt = live(
-        json!({"limit": {"type":"integer", "default":4}}),
-        json!({"limit":15_000}),
-    );
-    let field = value(&rt, "/limit");
-    assert_eq!(text_of(&rt, &field).as_deref(), Some("15,000"));
-    type_over(&mut rt, &field, "2");
-    for shown in ["20", "200", "2,000", "20,000", "200,000", "2,000,000"] {
-        push(&mut rt, Key::Text("0".into()));
-        assert_eq!(text_of(&rt, &field).as_deref(), Some(shown));
-        let limit: i64 = shown.replace(',', "").parse().unwrap();
-        assert_eq!(
-            action_at(&rt, "/limit"),
-            Some(EditAction::Set(json!(limit)))
-        );
-    }
-    for shown in ["200,000", "20,000", "2,000", "200"] {
-        push(&mut rt, Key::Backspace);
-        assert_eq!(text_of(&rt, &field).as_deref(), Some(shown));
-    }
-    type_over(&mut rt, &field, "0,35");
-    assert_eq!(text_of(&rt, &field).as_deref(), Some("0,35"));
-    assert_eq!(
-        action_at(&rt, "/limit"),
-        None,
-        "a decimal comma isn't dropped"
-    );
 }

@@ -92,6 +92,9 @@ pub(crate) struct Deletion {
     /// with it after an answer that didn't settle anything; the Apple step
     /// needs its account token. It is wiped once the last holder drops it.
     sign_in: Option<Arc<DeletionSignIn>>,
+    // The displayed dates are not a deletion's identity. Only the original
+    // offer can tie the Apple step to the request that was confirmed.
+    apple_offer: Option<DeletionView>,
     /// A read of the deletion is on its way.
     reading: bool,
     /// The number of the last deletion call sent: an answer to an older one
@@ -336,6 +339,7 @@ impl Driver {
     /// "Skip": the deletion waits without the Apple step.
     pub(crate) fn skip_apple(&mut self) {
         if let Step::Apple { pending, .. } = &self.deletion.step {
+            self.deletion.apple_offer = None;
             self.deletion.step = Step::Waiting {
                 pending: pending.clone(),
                 cancelling: false,
@@ -397,6 +401,7 @@ impl Driver {
     /// deletion, except that it was deleted.
     pub(super) fn not_joined(&mut self) {
         if self.deletion.step != Step::Deleted {
+            self.deletion.apple_offer = None;
             self.deletion.withdraw_confirmation();
             self.deletion.call += 1;
             self.deletion.step = Step::Unknown;
@@ -415,6 +420,7 @@ impl Driver {
             return;
         }
         self.deletion.step = Step::Deleted;
+        self.deletion.apple_offer = None;
         self.deletion.withdraw_confirmation();
         self.deletion.sign_in = None;
         self.deletion.assistive.clear();
@@ -440,7 +446,13 @@ impl Driver {
             }
             (Purpose::Apple, Step::Apple { .. }) => {
                 self.end_sign_in();
-                self.deletion_call_with(Call::AttachApple, Some(sign_in));
+                let Some(offer) = self.deletion.apple_offer.take() else {
+                    self.deletion.sign_in = None;
+                    self.deletion.step = Step::Unknown;
+                    self.read_deletion();
+                    return;
+                };
+                self.deletion_call_with(Call::AttachApple, Some((offer, sign_in)));
             }
             _ => {}
         }
@@ -465,7 +477,10 @@ impl Driver {
                     Step::Deleted => return self.account_deleted(),
                     // The Apple step needs the request's account token, and
                     // trying again needs its sign-in; nothing else does.
-                    Step::Apple { .. } | Step::Hold { .. } => {}
+                    Step::Apple { .. } => {
+                        self.deletion.apple_offer = result.ok().map(|reply| reply.deletion);
+                    }
+                    Step::Hold { .. } => {}
                     _ => self.deletion.sign_in = None,
                 }
                 self.deletion.step = next;
@@ -477,6 +492,10 @@ impl Driver {
                 let pending = pending.clone();
                 match result {
                     Err(error) if deleted(&error) => self.account_deleted(),
+                    Err(DeletionError::DeletionNotPending) => {
+                        self.deletion.sign_in = None;
+                        self.deletion.step = Step::Offered { cancelled: true };
+                    }
                     result => {
                         self.deletion.sign_in = None;
                         self.deletion.step = Step::Waiting {
@@ -549,9 +568,8 @@ impl Driver {
         self.deletion_call_with(call, None);
     }
 
-    /// Send one deletion call. `apple` is the Apple sign-in an Apple step's
-    /// call hands over.
-    fn deletion_call_with(&mut self, call: Call, apple: Option<DeletionSignIn>) {
+    /// An Apple sign-in can only finish the deletion that offered the step.
+    fn deletion_call_with(&mut self, call: Call, apple: Option<(DeletionView, DeletionSignIn)>) {
         self.deletion.call += 1;
         let number = self.deletion.call;
         #[cfg(test)]
@@ -595,11 +613,14 @@ impl Driver {
                     return;
                 };
                 connection.runtime.spawn(async move {
-                    let reply = match &apple {
-                        Some(apple) => {
-                            Reply::Attached(deletions.attach_apple(&original, apple).await)
+                    let reply = match (call, &apple) {
+                        (Call::AttachApple, Some((offer, apple))) => {
+                            Reply::Attached(deletions.attach_apple(&original, offer, apple).await)
                         }
-                        None => Reply::Requested(deletions.request(&original).await),
+                        (Call::Request, None) => {
+                            Reply::Requested(deletions.request(&original).await)
+                        }
+                        _ => return,
                     };
                     out.send(Event::Deletion(number, reply));
                 });

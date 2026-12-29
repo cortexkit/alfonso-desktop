@@ -127,12 +127,13 @@ fn window_with(open: impl FnOnce(&mut App)) -> Runtime<App> {
     rt
 }
 
-/// The first words at the top of the window, whole beside the shortcut in
-/// every window size.
+/// The first words at the top of the window, whole beside the shortcut
+/// or, where the window buttons take that room, in the tooltip.
 #[test]
 fn the_command_fields_words_are_whole() {
     for size in [(980., 640.), SIZE] {
         let mut rt = window_of(size);
+        rt.set_chrome_insets(rune::ChromeInsets::default());
         settle(&mut rt, 4);
         let words = "Commands, Fonsos, views";
         let field = rt
@@ -141,6 +142,24 @@ fn the_command_fields_words_are_whole() {
             .find(|element| element.text.as_deref() == Some(words))
             .expect("the field's words");
         assert!(!field.text_cut, "{size:?}: {:?}", field.rect);
+        let mut chrome = rune::ChromeInsets::default();
+        chrome.trailing = 138.;
+        rt.set_chrome_insets(chrome);
+        settle(&mut rt, 4);
+        let items = rt.elements();
+        let search = items
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("search"))
+            .unwrap();
+        let label = items
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some(words));
+        if size == SIZE {
+            assert!(!label.unwrap().text_cut);
+        } else {
+            assert_eq!(search.help.as_deref(), Some(words));
+            assert!(label.is_none());
+        }
     }
 }
 

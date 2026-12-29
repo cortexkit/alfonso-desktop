@@ -120,14 +120,20 @@ const EXPERT_ID: TextStyle = TextStyle {
 /// list, or it is now read through another link. The dialog then closes,
 /// so one opening only ever shows one served card and reopening reads the
 /// replacement where it is listed now. Either side must be a permission
-/// card; a change between two ordinary cards is no replacement, and their
-/// dialog follows it.
+/// card while the row is listed. An automation can follow a changed listing,
+/// but once removed its signed review ends just like a permission's.
 pub(in crate::panes::ask_dialog) fn replaced(s: &App, opened: &Opened) -> bool {
     if !opened.is_approval() {
         return false;
     }
     let held = opened.approval_card.borrow();
     let listed = s.data.approvals.cards.get(&opened.id);
+    if listed.is_none() {
+        // A card can leave the pending list before Approvals replies. That
+        // ends the review but doesn't tell us who answered. The caller keeps
+        // it read-only while our own answer is still in flight.
+        return held.as_ref().is_some_and(Card::answers_by_review) && !opened.read_only();
+    }
     let permission =
         held.as_ref().is_some_and(Card::is_grant) || listed.is_some_and(Card::is_grant);
     permission && stale(s, opened)
@@ -278,12 +284,7 @@ pub(in crate::panes::ask_dialog) fn answering(s: &App, which: WindowId, opened: 
 /// The footer of a card withdrawn a moment ago: what it last drew, with no
 /// answer to press.
 fn still(s: &InWindow, opened: &Opened, key: String, compact: bool, later: Option<&str>) -> El {
-    let mut painted = opened.permission_rows.borrow_mut();
-    painted.left_out(0);
-    painted.left_out(1);
-    painted.left_out_setup(SETUP_FIRST);
-    painted.left_out_setup(SETUP_CANCEL);
-    drop(painted);
+    opened.permission_rows.borrow_mut().clear();
     let kept = opened.change.rows.borrow();
     let rows: Vec<El> = kept
         .rows
@@ -509,6 +510,10 @@ fn foot_with(
     let allow = drawn.and_then(|drawn| drawn.allow.zip(asked.map(|asked| asked.allow)));
     let allows = allow.is_some();
     let rows = format!("permission-answers-{window}-{serial}");
+    if opened.awaiting_receipt(s) {
+        opened.permission_rows.borrow_mut().clear();
+        return divide(footer_shell(), p).child(status_line(s, Status::Sending.words()));
+    }
     if opened.change.waits() {
         return still(
             s,
@@ -840,13 +845,7 @@ fn running(
     compact: bool,
     durations: Option<El>,
 ) -> El {
-    // Nothing is painted that a key or an earlier press could still answer.
-    let mut painted = opened.permission_rows.borrow_mut();
-    painted.left_out(0);
-    painted.left_out(1);
-    painted.left_out_setup(SETUP_FIRST);
-    painted.left_out_setup(SETUP_CANCEL);
-    drop(painted);
+    opened.permission_rows.borrow_mut().clear();
     let allow = step.button(asked.allow);
     let line = first_line(s, &step.line(), &rows);
     answers(
@@ -1147,6 +1146,15 @@ struct SetupMark {
 }
 
 impl PaintedRows {
+    /// A read-only footer cannot answer a key or a press on an earlier frame.
+    /// Keep the revision counter so later controls get fresh bindings.
+    fn clear(&mut self) {
+        self.left_out(0);
+        self.left_out(1);
+        self.left_out_setup(SETUP_FIRST);
+        self.left_out_setup(SETUP_CANCEL);
+    }
+
     /// Row `index` drawn under `binding`: the entry it had while drawn
     /// under the same binding, or a fresh one.
     fn bind(&mut self, index: usize, binding: u64) -> Rc<Painted<u64>> {

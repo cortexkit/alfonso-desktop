@@ -33,6 +33,64 @@ use super::hub::{Group, groups};
 mod view;
 pub use view::*;
 
+/// A card for unfinished main computer setup can be above the viewport after
+/// pairing the same computer.
+/// Once deferred, the reveal belongs to a later visit, not to the end of a
+/// typing or scrolling pause in the current visit.
+#[derive(Default)]
+pub struct ResumeSight {
+    target: Option<String>,
+    deferred: bool,
+}
+
+impl ResumeSight {
+    pub fn paired(&mut self, computer: String) {
+        self.target = Some(computer);
+        self.deferred = false;
+    }
+
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    pub fn visit(&mut self, open: bool, has_card: bool, busy: bool) -> bool {
+        if !open {
+            self.deferred = false;
+        } else if has_card && self.target.is_some() && !self.deferred {
+            if busy {
+                self.deferred = true;
+            } else {
+                self.target = None;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn computers_resume_waits_for_the_next_visit_if_the_person_is_busy() {
+    let mut reveal = ResumeSight::default();
+    reveal.paired("studio".into());
+    assert!(!reveal.visit(true, true, true));
+    assert!(
+        !reveal.visit(true, true, false),
+        "ending a pause is not a new visit"
+    );
+    assert!(!reveal.visit(false, false, false));
+    assert!(reveal.visit(true, true, false));
+    assert!(
+        !reveal.visit(true, true, false),
+        "only once for that pairing"
+    );
+    reveal.paired("studio".into());
+    assert!(
+        reveal.visit(true, true, false),
+        "once more for another pairing"
+    );
+}
+
 #[cfg(test)]
 mod tests;
 

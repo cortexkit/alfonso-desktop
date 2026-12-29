@@ -12,31 +12,14 @@ use super::{
     draw::{line, list_caption},
     forms::{FIELD_SIZE, VALUE_INDENT},
 };
-use crate::icons;
 use crate::state::{App, InWindow};
 use crate::ui::REGULAR;
 use crate::ui::scale::S8;
-
-const CHECK_RADIUS: f32 = 5.;
+use crate::ui::tick::tick_box;
 
 /// Choosing a folder clears the check. Checking it clears the folder.
 pub(super) fn check(s: &InWindow, pane: u64, form: &Form, enabled: bool) -> El {
     let p = &s.palette;
-    let square = row()
-        .size(16., 16.)
-        .center()
-        .radius(CHECK_RADIUS)
-        .a11y_hidden();
-    let square = if form.no_folder {
-        square
-            .fill(p.picked_mark)
-            .child(crate::ui::icon(&icons::CHECK, 12., p.sheet))
-    } else {
-        square
-            .fill(p.sheet)
-            .border(1.5, p.control_rule)
-            .border_layout()
-    };
     let control = row()
         .key(Action::FormNoFolder.id())
         .role("checkbox")
@@ -54,7 +37,7 @@ pub(super) fn check(s: &InWindow, pane: u64, form: &Form, enabled: bool) -> El {
         .shrink()
         .gap(S8)
         .center_y()
-        .child(square)
+        .child(tick_box(p, form.no_folder, true))
         .child(
             line(words::CHECK, FIELD_SIZE, REGULAR, p.ink)
                 .min_w(0.)

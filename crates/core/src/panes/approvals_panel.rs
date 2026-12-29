@@ -440,9 +440,7 @@ pub fn row<'a>(
             let agent = model.agent(&ask.agent);
             let mark = if let Some(agent) = agent {
                 Mark::Alfonso(agent)
-            } else if card.is_some_and(|card| card.kind.starts_with("flow_"))
-                || ask.label.as_deref() == Some("New flow")
-            {
+            } else if card.is_some_and(|card| card.kind.starts_with("flow_")) {
                 Mark::Flow
             } else {
                 Mark::Module
@@ -450,8 +448,13 @@ pub fn row<'a>(
             // Who asks, in the words the card's dialog and notification use.
             let who = who_asks(card, agent.map(|agent| agent.name.as_str()), there)
                 .map_or(Cow::Borrowed(NO_ASKER), Cow::Owned);
+            // A permission's kind is the question of its review, which says
+            // more of a saved login than the title the card came with.
             let kind = card
-                .map(|card| card.title.as_str())
+                .map(|card| {
+                    card.grant_text()
+                        .map_or(card.title.as_str(), |(title, _)| title)
+                })
                 .or(ask.label.as_deref())
                 .filter(|title| !title.trim().is_empty())
                 .or_else(|| ask.hire.as_ref().map(proposal_kind))

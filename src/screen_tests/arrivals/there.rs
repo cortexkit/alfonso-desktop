@@ -37,7 +37,7 @@ fn another_computers_news_builds_only_what_shows_its_flows() {
     rt.update(|s, _| flows::pick(s, None, "word-checks-watch".into()));
     let list = built(&mut rt);
     assert_eq!(list.len(), 1, "a flow of this computer is open: {list:?}");
-    assert!(list[0].starts_with("Flows "), "{list:?}");
+    assert!(list[0].starts_with("Automations "), "{list:?}");
 
     rt.update(|s, _| flows::pick(s, Some(REEF), "disk-space-watch".into()));
     let both = built(&mut rt);

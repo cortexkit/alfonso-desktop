@@ -15,7 +15,7 @@
 use serde_json::{Map, Value};
 
 use super::base::{BASE_UNREAD, Base};
-use super::{Scope, Span, money, named_maps, settings};
+use super::{Scope, Span, day_start::Zones, money, named_maps, settings};
 use crate::panes::settings::editing::{allowed_field, join, known_field, validate};
 use crate::panes::settings::state::SettingsState;
 use crate::wire::settings::{Edit, EditAction, Field, FieldKind, Level, Schema, ShowPair};
@@ -417,7 +417,7 @@ pub fn period_of(path: &str) -> Option<(Scope, Span)> {
 
 /// Whether the settings schema marks this field as shared between this
 /// person's computers.
-fn marked(field: &Field) -> bool {
+pub(super) fn marked(field: &Field) -> bool {
     field.annotations.get("x-ck-fleet") == Some(&Value::Bool(true))
 }
 
@@ -660,6 +660,19 @@ pub(super) fn use_shared(
         return Err(crate::panes::settings::words::PLAN_BASE_CHANGED);
     }
     Ok((period_path(scope, span), Some(EditAction::Remove)))
+}
+
+/// Takes this computer's own time zone out of its settings, so that the
+/// shared one counts here, while the settings still hold the two that the
+/// person saw (`shown`). Says whether the draft changed.
+pub fn use_shared_zone(state: &mut SettingsState, shown: &Zones) -> Result<bool, String> {
+    let (pair, schema) = reads(state).ok_or(BASE_UNREAD)?;
+    let held = Zones::read(Some(schema), Some(pair)).ok_or(NOT_ADDED)?;
+    if held != *shown || held.own().is_none() {
+        return Err(crate::panes::settings::words::PLAN_BASE_CHANGED.into());
+    }
+    let edit = (settings::TIME_ZONE.to_owned(), Some(EditAction::Remove));
+    stage_all(state, &[edit])
 }
 
 /// The periods of a row shared one by one that the draft changes, each

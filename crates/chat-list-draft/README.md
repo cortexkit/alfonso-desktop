@@ -1,1 +1,0 @@
-# cortexkit-occipital-chat-list

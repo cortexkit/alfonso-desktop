@@ -71,7 +71,7 @@ enum Picture {
 }
 
 /// This computer holds the vault, which asks the person here to confirm.
-pub(super) const CONFIRMED_HOME: &[u8] = br#"{"result":{"home":true,"home_member_id":"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","desktop_approval":{"mode":"confirm","device_fingerprint":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}}}"#;
+pub(crate) const CONFIRMED_HOME: &[u8] = br#"{"result":{"home":true,"home_member_id":"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","desktop_approval":{"mode":"confirm","device_fingerprint":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}}}"#;
 
 /// This computer holds the vault, with approving here switched off.
 pub(super) const OFF_HOME: &[u8] = br#"{"result":{"home":true,"home_member_id":null,"desktop_approval":{"mode":"off","device_fingerprint":null}}}"#;
@@ -79,9 +79,11 @@ pub(super) const OFF_HOME: &[u8] = br#"{"result":{"home":true,"home_member_id":n
 /// Another computer, the one the scenes name, holds the vault.
 pub(super) const OTHER_HOME: &[u8] = br#"{"result":{"home":false,"home_member_id":"fed-computer:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","desktop_approval":{"mode":"off","device_fingerprint":null}}}"#;
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-#[path = "approval_view/confirmation_tests.rs"]
-mod confirmation_tests;
+#[cfg(test)]
+tests_in! { ask_dialog:
+    #[path = "approval_view/confirmation_tests.rs"]
+    mod confirmation_tests;
+}
 
 pub(super) fn home_reply(case: &str) -> Vec<u8> {
     let vectors: Value = serde_json::from_slice(include_bytes!(
@@ -118,6 +120,30 @@ pub(crate) fn record(name: &str) -> Value {
         .unwrap();
         record["vaultAccess"]["statement_b64url"] = decoder["statement_b64url"].clone();
     }
+    record
+}
+
+/// The recorded grant card as the vault would file it for the request to let
+/// AI Model Routing see the keys of `group`. The statement asks for that; the
+/// card around it, with its times and its choices, is the recording's.
+pub(crate) fn routing_record(group: &str) -> Value {
+    let mut record = record("grant");
+    let ends = record["expiresAtMs"].as_i64().expect("the card's end");
+    // The vault writes the members in this order, and a statement in any other
+    // can't be read.
+    let statement = serde_json::json!({
+        "computer": format!("fed-computer:{}", "5a".repeat(16)),
+        "expires_at_ms": ends,
+        "grants": [{"operation": "list", "selector": group, "selector_kind": "category"}],
+        "issued_at_ms": ends - 3_600_000,
+        "kind": "grant",
+        "op_sha256": "1b".repeat(32),
+        "principal": "reserved:striatum",
+        "request_id": "7c".repeat(32),
+        "v": "ck-vault-access-statement/v1",
+    });
+    record["vaultAccess"]["statement_b64url"] =
+        crate::panes::sign_ins::connect_samples::base64url(statement.to_string().as_bytes()).into();
     record
 }
 

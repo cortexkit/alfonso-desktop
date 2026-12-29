@@ -9,7 +9,7 @@
 //! are there on exactly the sides its change says, and that every digest is
 //! in the form the service writes, and keeps the service's
 //! own word on whether it shortened the reply and how many things use the
-//! package. The text of a diff is shown as given and never read for meaning.
+//! package. File differences never determine which permissions it needs.
 
 use super::assess::is_sha256;
 use super::{Disclosure, Invalid, Pair, Ticket};
@@ -43,7 +43,7 @@ enum State {
     Asking(Ticket),
     /// Its read got no answer.
     Failed,
-    Read(Compared),
+    Read(Box<Compared>),
 }
 
 impl Comparing {
@@ -94,7 +94,7 @@ impl Comparing {
             Reply::Unreadable(Failure::TooLarge) => return Err(Invalid::TooLarge),
             Reply::Unreadable(Failure::Malformed(_)) => return Err(Invalid::Malformed),
         };
-        self.state = State::Read(checked(self.pair.clone(), comparison)?);
+        self.state = State::Read(Box::new(checked(self.pair.clone(), comparison)?));
         Ok(())
     }
 

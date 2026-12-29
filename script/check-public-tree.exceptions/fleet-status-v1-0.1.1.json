@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/fleet-status-v1-0.1.1/response.start-failed.json",
+    "category": "execution-id",
+    "sha256": "7d7ddb743fe721ef21632452f923bb02eaa7c6729eda45bee031b82f097a84ef",
+    "reason": "Agent Coordination’s tagged start failure uses the invented identifiers of the earlier sample. Only the two explanations changed."
+  }
+]

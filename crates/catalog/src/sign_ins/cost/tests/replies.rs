@@ -25,7 +25,7 @@ fn a_balance_never_follows_a_new_expansion_before_the_next_poll() {
     );
     let show = |row| {
         coordinator
-            .cost_row(row, |_| Some("Studio".into()))
+            .cost_row(row, None, |_| Some("Studio".into()))
             .unwrap()
     };
     assert_eq!(

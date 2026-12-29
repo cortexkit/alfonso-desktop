@@ -107,10 +107,11 @@ impl Deletions {
     pub async fn attach_apple(
         &self,
         original: &DeletionSignIn,
+        pending: &DeletionView,
         apple: &DeletionSignIn,
     ) -> Result<DeletionRequestReply, DeletionError> {
         self.client
-            .attach_apple_revocation(&original.credentials, &apple.credentials)
+            .attach_apple_revocation(&original.credentials, pending, &apple.credentials)
             .await
     }
 }

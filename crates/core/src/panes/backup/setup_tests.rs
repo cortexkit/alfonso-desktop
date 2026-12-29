@@ -111,6 +111,7 @@ fn backup_setup_prices_follow_the_selected_decimal_limit() {
                     price: Some(format!("{} You have $5.00.", without_credit(gb, cost))),
                     note: None
                 },
+                waiting: None,
             }
         );
     }
@@ -141,6 +142,7 @@ fn backup_setup_prices_follow_the_selected_decimal_limit() {
                 price: None,
                 note: None
             },
+            waiting: None,
         }
     );
 }
@@ -348,7 +350,7 @@ fn backup_setup_a_ready_computer_offers_the_existing_backups() {
             recovery_note: None,
         }
     );
-    assert_eq!(Button::UseBackups.label(None), "Use these backups");
+    assert_eq!(Button::UseBackups.label(), "Use these backups");
 
     setup.reason = Some(Reason::Declined);
     assert_eq!(
@@ -544,20 +546,20 @@ fn backup_setup_c_pairs_with_the_named_backup_computer() {
     let setup = existing(Vec::new());
     let face = show(&setup, true, Limit::Fifty);
     assert_eq!(face.buttons, [Button::Pair, Button::UnknownComputer]);
-    assert_eq!(Button::Pair.label(Some("Studio")), "Pair with Studio…");
+    assert_eq!(Button::Pair.label(), "Pair with another computer…");
     assert_eq!(
         approval(face),
         Approval {
             paragraphs: vec![
                 "Your account already has backups from Studio, since 3 December.".into(),
-                "Pair this computer with Studio first. Both screens show a six-digit code; check that they match. Then you can use its backups here.".into(),
+                "Pair this computer with one of your computers that backs up first. Both screens show a six-digit code; check that they match. Then you can use the backups here.".into(),
             ],
             detail: None,
             failure: None,
             command: None,
             helper: None,
             recovery_note: Some(
-                "Is Studio gone for good? Alfonso can’t open its backups with your recovery key yet."
+                "Are all computers of this backup gone for good? Alfonso can’t open the backups with your recovery key yet."
                     .into(),
             ),
         }
@@ -573,20 +575,19 @@ fn backup_setup_c_handles_a_missing_name() {
         }),
         ..existing(Vec::new())
     };
-    assert_eq!(Button::Pair.label(None), "Pair with your other computer…");
     assert_eq!(
         approval(show(&setup, true, Limit::Fifty)),
         Approval {
             paragraphs: vec![
                 "Your account already has backups from another computer, since 3 December.".into(),
-                "Pair this computer with another computer first. Both screens show a six-digit code; check that they match. Then you can use its backups here.".into(),
+                "Pair this computer with one of your computers that backs up first. Both screens show a six-digit code; check that they match. Then you can use the backups here.".into(),
             ],
             detail: None,
             failure: None,
             command: None,
             helper: None,
             recovery_note: Some(
-                "Is that computer gone for good? Alfonso can’t open its backups with your recovery key yet."
+                "Are all computers of this backup gone for good? Alfonso can’t open the backups with your recovery key yet."
                     .into(),
             ),
         }
@@ -1285,7 +1286,7 @@ fn backup_setup_computers_that_disagree_lead_to_another_one_or_to_a_report() {
     ] {
         let none = face(&computers, disagreed);
         assert_eq!(none.buttons, [Button::AskAgain]);
-        assert_eq!(none.buttons[0].label(None), "Try again");
+        assert_eq!(none.buttons[0].label(), "Try again");
         let said = approval(none);
         assert_eq!(
             said.failure,
@@ -1330,7 +1331,7 @@ fn backup_copied_this_computers_card_says_the_design_words_and_offers_its_own_bu
     assert_eq!(face.title, "This computer looks like a copy of another one");
     assert_eq!(face.buttons, [Button::OwnBackup]);
     assert_eq!(
-        Button::OwnBackup.label(None),
+        Button::OwnBackup.label(),
         "Give this computer its own backup"
     );
     let body = copied_body(&face);
@@ -1529,4 +1530,120 @@ fn backup_copied_when_both_computers_are_copied_each_card_stands_by_its_own_stat
         let still = card(&listed, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
         assert_eq!(still, first);
     }
+}
+
+#[test]
+fn backup_setup_says_what_becomes_of_backups_that_still_wait() {
+    let samples: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/way-back.json"
+    ))
+    .unwrap();
+    let reply = serde_json::to_vec(&samples["overview_removed_backup_waits"]["reply"]).unwrap();
+    let recorded: crate::wire::backup::Overview =
+        crate::wire::backup::body(&reply, "overview").unwrap();
+    let recorded = recorded.setup.unwrap();
+    let expected = show(&recorded, true, Limit::Fifty).waiting.unwrap();
+    assert!(expected.starts_with("A backup from "));
+    assert!(expected.ends_with("that wasn’t uploaded yet is replaced by a new one."));
+    let ready = vec![paired("studio", Some("Studio"), ComputerState::Ready, None)];
+    let at = |ms: i64, count: u64| {
+        Some(WaitingBackups {
+            count,
+            newest_at_ms: Some(ms),
+        })
+    };
+    let said = |state: State, waiting: Option<WaitingBackups>| {
+        let setup = Setup {
+            state,
+            computers: Some(ready.clone()),
+            waiting_backups: waiting,
+            ..recorded.clone()
+        };
+        show(&setup, true, Limit::Fifty).waiting
+    };
+    let one = "A backup from 09:12 that wasn’t uploaded yet is replaced by a new one.";
+    for state in [State::Removed, State::KeysLost, State::Copied] {
+        assert_eq!(
+            said(state, at(AT_09_12, 1)).as_deref(),
+            Some(one),
+            "{state:?}"
+        );
+        assert_eq!(said(state, None), None, "{state:?}");
+        assert_eq!(said(state, at(AT_09_12, 0)), None, "{state:?}");
+    }
+    assert_eq!(
+        said(State::KeysLost, at(AT_09_12, 3)).as_deref(),
+        Some(
+            "3 backups that weren’t uploaded yet, the newest from 09:12, are replaced by a new one."
+        )
+    );
+    // An older one has its day, as a restore point has.
+    assert_eq!(
+        said(State::KeysLost, at(AT_09_12 - DAY, 1)).as_deref(),
+        Some("A backup from yesterday at 09:12 that wasn’t uploaded yet is replaced by a new one.")
+    );
+    let untimed = WaitingBackups {
+        count: 2,
+        newest_at_ms: None,
+    };
+    assert_eq!(
+        said(State::Removed, Some(untimed)).as_deref(),
+        Some("2 backups that weren’t uploaded yet are replaced by a new one.")
+    );
+    // Without a computer that is ready there is no button to say it beside.
+    let away = paired("studio", Some("Studio"), ComputerState::Away, None);
+    let setup = Setup {
+        computers: Some(vec![away]),
+        waiting_backups: at(AT_09_12, 1),
+        ..recorded
+    };
+    assert_eq!(show(&setup, true, Limit::Fifty).waiting, None);
+}
+
+#[test]
+fn only_an_invited_account_is_offered_its_first_backup() {
+    let in_state = |state, invitation| {
+        let setup = Setup {
+            state,
+            invitation,
+            ..Setup::default()
+        };
+        shown(Some(setup)).is_some()
+    };
+    for state in [
+        State::Off,
+        State::NeedsAccount,
+        State::NeedsCredit,
+        State::NeedsRecoveryKey,
+    ] {
+        assert!(in_state(state, Invitation::Invited), "{state:?}");
+        assert!(!in_state(state, Invitation::NotInvited), "{state:?}");
+        assert!(!in_state(state, Invitation::Unknown), "{state:?}");
+    }
+    // What the account has already, or what runs, stays whatever is said.
+    for state in [
+        State::On,
+        State::NeedsApproval,
+        State::SettingUp,
+        State::WaitingForPerson,
+        State::Removed,
+        State::KeysLost,
+        State::Copied,
+        State::Failed,
+    ] {
+        assert!(in_state(state, Invitation::Unknown), "{state:?}");
+    }
+}
+
+#[test]
+fn an_account_that_was_turned_down_reads_why_and_isnt_offered_another_try() {
+    let refused = Setup {
+        state: State::Failed,
+        reason: Some(Reason::NotInvited),
+        ..Setup::default()
+    };
+    let card = show(&refused, true, Limit::Fifty);
+    let words = "Cloud backup isn\u{2019}t open to your account yet.".to_owned();
+    assert_eq!(card.body, Body::Message(words, Tone::Danger));
+    assert!(card.buttons.is_empty());
 }

@@ -36,8 +36,14 @@ fn refusal_of(name: &str) -> Refusal {
 
 /// The newer set's reply `name`.
 fn newer_reply(name: &str) -> Vec<u8> {
+    reply_in("engram-backup-app-v5", name)
+}
+
+fn reply_in(set: &str, name: &str) -> Vec<u8> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/engram-backup-app-v5/replies.json");
+        .join("../../fixtures")
+        .join(set)
+        .join("replies.json");
     let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     serde_json::to_vec(&all["samples"][name]["reply"]).unwrap()
 }
@@ -349,6 +355,25 @@ fn backup_storage_keeps_unknown_parts_apart_from_empty_ones() {
 }
 
 #[test]
+fn backup_forecast_falls_back_to_the_whole_english_sentence() {
+    use crate::words::storage as words;
+    use sentences::Language;
+    for language in Language::ALL {
+        for (n, span) in [
+            (0, "0 days"),
+            (1, "1 day"),
+            (2, "2 days"),
+            (1200, "1,200 days"),
+        ] {
+            let line = words::days(language, n);
+            assert_eq!(line.language, Language::English);
+            let expected = format!("At the last week’s pace, full in about {span}.");
+            assert_eq!(forecast_text(line), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn backup_forecast_words_soon_full_and_still() {
     let usage = |forecast: Option<Forecast>| Usage {
         used_bytes: Some(1),
@@ -447,6 +472,7 @@ fn point(computer: &str, here: bool, generation: u64) -> RestorePoint {
         computer: computer.into(),
         this_computer: here,
         generation,
+        manifest_id: None,
         captured_at: AT - generation as i64 * DAY,
         state: PointState::Kept,
         restorable_until: None,
@@ -485,6 +511,7 @@ fn backup_groups_put_this_computer_first_and_each_newest_first() {
         machine: None,
         removed: false,
         key_change_owed: false,
+        replaced_by: None,
     };
     let computers = [other, here];
     let groups = groups(&points, Some(&computers), AT, UTC);
@@ -520,12 +547,22 @@ fn backup_groups_put_this_computer_first_and_each_newest_first() {
     // Each computer's own count when all give one, as the list is paged.
     assert_eq!(
         kept_line(&points, Some(&computers)),
-        "12 kept · each kept 7 days, then 2 more days restorable"
+        "12 kept · the newest 7 of each computer stay, older ones 7 days"
     );
     assert_eq!(
         kept_line(&points, None),
-        "5 kept · each kept 7 days, then 2 more days restorable"
+        "5 kept · the newest 7 of each computer stay, older ones 7 days"
     );
+    // A computer that left the backup isn't among the computers, and its
+    // points still are.
+    let listed = &computers[..1];
+    let own = listed[0].restore_points.unwrap();
+    let left = points
+        .iter()
+        .filter(|point| point.computer != listed[0].computer)
+        .count() as u64;
+    assert!(left > 0);
+    assert!(kept_line(&points, Some(listed)).starts_with(&format!("{} kept", own + left)));
     // Before the computers are read, a group is named by whose it is.
     let unnamed = super::groups(&points, None, AT, UTC);
     assert_eq!(
@@ -630,6 +667,113 @@ fn backup_computers_show_each_name_or_todays_fallback() {
             ("Example peer", None),
         ]
     );
+}
+
+/// The account of engram's recorded reply with a computer that was removed.
+fn with_a_removed_computer() -> Vec<Computer> {
+    let set = "engram-backup-app-v5";
+    let reply = reply_in(set, "computers-removed-computer");
+    page(Ok(reply), "computer").unwrap().items
+}
+
+#[test]
+fn backup_a_removed_computer_stands_last_and_says_what_it_left() {
+    let mut computers = with_a_removed_computer();
+    let removed = computers.pop().unwrap();
+    let mut other = computers[0].clone();
+    other.computer = "other".into();
+    other.this_computer = false;
+    other.name = Some("Other".into());
+    let left = |points: Option<u64>, name: Option<&str>| Computer {
+        restore_points: points,
+        name: name.map(str::to_owned),
+        ..removed.clone()
+    };
+    let rows = |removed: Computer| {
+        let listed = [removed, other.clone(), computers[0].clone()];
+        computer_rows(&listed, AT + HOUR, UTC)
+    };
+    let shown = rows(left(Some(6), Some("Example peer")));
+    let names: Vec<_> = shown.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["Example computer", "Other", "Example peer"]);
+    assert_eq!(shown[2].line, "Removed \u{b7} 6 restore points");
+    assert!(!shown[2].finish_removal && !shown[2].here);
+    // Nothing is known of the day it was added, so no name is made of one.
+    let shown = rows(left(Some(1), None));
+    assert_eq!(shown[2].name, "Another computer");
+    assert_eq!(shown[2].line, "Removed \u{b7} 1 restore point");
+    assert_eq!(rows(left(None, None))[2].line, "Removed");
+}
+
+/// This computer's old entry says what it is, whether engram calls it removed
+/// or not.
+#[test]
+fn backup_this_computers_old_entry_says_that_it_goes_by_itself() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/engram-backup-app-v5/replies.json");
+    let samples: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let reply =
+        serde_json::to_vec(&samples["samples"]["computers-own-old-entry"]["reply"]).unwrap();
+    let mut computers = page::<Computer>(Ok(reply), "computer").unwrap().items;
+    let points = [
+        point(&computers[1].computer.clone(), false, 1),
+        point(&computers[0].computer.clone(), true, 1),
+    ];
+    // The recording has no `removed` member; also check it when true.
+    for removed in [false, true] {
+        computers[1].removed = removed;
+        let rows = computer_rows(&computers, AT + HOUR, UTC);
+        assert!(rows[0].here);
+        assert_eq!(rows[1].name, "Example peer");
+        assert_eq!(
+            rows[1].line,
+            "Old entry of this computer, goes away by itself"
+        );
+        let groups = groups(&points, Some(&computers), AT, UTC);
+        let notes: Vec<_> = groups.iter().map(|group| group.note.unwrap()).collect();
+        assert_eq!(notes, ["This computer", "Old entry of this computer"]);
+    }
+}
+
+/// The restore points a removed computer left stand under its own name after
+/// everyone else's, and each is counted once, whether engram counts them, the
+/// list has them, or both.
+#[test]
+fn backup_a_removed_computers_points_stand_last_and_count_once() {
+    let mut computers = with_a_removed_computer();
+    computers[0].restore_points = Some(2);
+    computers[1].restore_points = Some(3);
+    let (here, removed) = (computers[0].computer.clone(), computers[1].computer.clone());
+    let points = [
+        point(&removed, false, 1),
+        point(&removed, false, 2),
+        point(&here, true, 1),
+    ];
+    let shape: Vec<_> = groups(&points, Some(&computers), AT, UTC)
+        .iter()
+        .map(|group| (group.name.clone(), group.note))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("Example computer".into(), Some("This computer")),
+            ("Example peer".into(), Some("Removed")),
+        ]
+    );
+    let kept = |computers: &[Computer]| {
+        let line = kept_line(&points, Some(computers));
+        line.split(' ').next().unwrap().to_owned()
+    };
+    assert_eq!(kept(&computers), "5");
+    // Without its own count, those of the list count.
+    computers[1].restore_points = None;
+    assert_eq!(kept(&computers), "4");
+    // An engram that doesn't list it.
+    assert_eq!(kept(&computers[..1]), "4");
+    // One in the backup without a count leaves the list alone to count.
+    computers[1].restore_points = Some(3);
+    computers[0].restore_points = None;
+    assert_eq!(kept(&computers), "3");
 }
 
 #[test]
@@ -917,6 +1061,25 @@ fn backup_refusals_read_plainly() {
         detail: None,
     };
     let words = |action, code: &str| jobs::refusal(action, &refusal(code));
+    assert_eq!(
+        words(Action::Restore, "restore_point_changed"),
+        "This backup was made anew since the list was read, so nothing was restored."
+    );
+    assert_eq!(
+        words(Action::Export, "restore_point_changed"),
+        "This backup was made anew since the list was read, so nothing was exported."
+    );
+    let conflict = Refusal {
+        code: "restore_point_conflict".into(),
+        message: "Two backups share this number. Choose another backup.".into(),
+        detail: Some(json!({"message": "Not the sentence for the person."})),
+    };
+    assert_eq!(jobs::refusal(Action::Restore, &conflict), conflict.message);
+    assert_eq!(jobs::refusal(Action::Export, &conflict), conflict.message);
+    assert_eq!(
+        jobs::read_failure("point", &Failure::Refused(conflict.clone())),
+        conflict.message
+    );
     assert_eq!(
         words(Action::Restore, "operator_declined"),
         "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was restored."

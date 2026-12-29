@@ -46,6 +46,10 @@ impl<'a> Server<'a> {
         &self.row.connection_id
     }
 
+    pub fn row(self) -> &'a Connection {
+        self.row
+    }
+
     /// How many Fonsos can use it, when Service Connections says.
     pub fn enabled_for(self) -> Option<u64> {
         self.row.enabled_for

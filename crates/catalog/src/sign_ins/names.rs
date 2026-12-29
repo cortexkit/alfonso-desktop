@@ -13,6 +13,7 @@ use super::plans::plan_label;
 use super::uses::{Section, sections};
 use super::{Tile, row_tile, rows};
 use crate::clock::Zone;
+use crate::connect::provider_plugin;
 use crate::panes::connection_rules::connections_for;
 use crate::panes::settings::routing_page::paid_choice::account_of;
 use crate::site_icons::host::website;
@@ -111,11 +112,48 @@ fn without_kind(id: &str) -> Option<&str> {
     (KINDS.contains(&kind) && !rest.is_empty()).then_some(rest)
 }
 
+/// The id of the service `row` is a sign-in to or a key for. The vault gives it
+/// beside a model provider's row; for any other service, such as GitHub or
+/// Slack, only the row's own id says it: `apikey:github:work`.
+pub fn service(row: &Connector) -> Option<&str> {
+    row.fusiform_provider_id
+        .as_deref()
+        .or(row.provider.as_deref())
+        .or_else(|| service_of_id(&row.id))
+}
+
+pub(super) fn service_of_id(id: &str) -> Option<&str> {
+    without_kind(id)?.split(':').next()
+}
+
 /// The host of the server the row signs in to, where the vault says it.
 pub fn host(row: &Connector) -> Option<&str> {
     row.resource.as_deref().and_then(written_host).or_else(|| {
         server(row)?;
         coded_host(id_tail(row)?)
+    })
+}
+
+/// What to call the vault's row `id` while its list isn't here: the words the
+/// id makes, "Anthropic (ada-home)" for `oauth:anthropic:ada-home`, or the
+/// host of a server. None for a text that is no row's id.
+pub fn of_id(id: &str) -> Option<String> {
+    let server = [ID_PREFIX, SERVER_KEY]
+        .into_iter()
+        .find_map(|prefix| id.strip_prefix(prefix))
+        .filter(|tail| !tail.is_empty());
+    if let Some(tail) = server {
+        return Some(without_digits(tail).unwrap_or(tail).to_owned());
+    }
+    let rest = without_kind(id)?;
+    let (provider, label) = match rest.split_once(':') {
+        Some((provider, label)) => (provider, Some(label).filter(|label| !label.is_empty())),
+        None => (rest, None),
+    };
+    let provider = crate::analytics::provider_name(provider);
+    Some(match label {
+        Some(label) => format!("{provider} ({label})"),
+        None => provider,
     })
 }
 
@@ -185,6 +223,9 @@ pub struct Names {
     /// Only the rows that stand for a server: every other row is named by
     /// the vault's row alone.
     servers: BTreeMap<String, Known>,
+    /// The Catalog's pictures of the plugins behind the other rows, where the
+    /// app carries no logo of the service itself.
+    icons: BTreeMap<String, String>,
     /// Each listed row's place in the order of the names.
     places: HashMap<String, usize>,
     /// What the rest was made from, so a poll with nothing new does nothing.
@@ -218,6 +259,13 @@ impl Names {
             .collect();
         let mut changed = self.servers != servers;
         self.servers = servers;
+        let icons = rows
+            .iter()
+            .filter(|row| server(row).is_none())
+            .filter_map(|row| Some((row.id.clone(), plugin_icon(row, sources.packages?)?)))
+            .collect();
+        changed |= self.icons != icons;
+        self.icons = icons;
         let same_rows = rows.len() == self.places.len()
             && rows.iter().all(|row| self.places.contains_key(&row.id));
         if turned || !sources.showing || !same_rows {
@@ -318,7 +366,9 @@ impl Names {
     /// The picture to fetch for the row's tile. None where the app has the
     /// provider's own mark, so no website is asked for one.
     pub fn picture(&self, row: &Connector) -> Option<Picture<'_>> {
-        let known = self.servers.get(&row.id)?;
+        let Some(known) = self.servers.get(&row.id) else {
+            return self.icons.get(&row.id).map(|icon| Picture::Catalog(icon));
+        };
         if let Some(icon) = &known.icon {
             return Some(Picture::Catalog(icon));
         }
@@ -431,6 +481,18 @@ fn known(row: &Connector, kind: Server, sources: Sources<'_>) -> Known {
             .map(str::to_owned),
         name,
     }
+}
+
+/// The Catalog's picture of its own plugin for the service `row` is a sign-in
+/// to or a key for, where the app carries no logo of that service: "Slack" and
+/// its key then look as the plugin does in the Catalog.
+fn plugin_icon(row: &Connector, packages: &[Package]) -> Option<String> {
+    if !matches!(row_tile(row, plain_name(row)), Tile::Initial(_)) {
+        return None;
+    }
+    let plugin = provider_plugin(service(row)?)?;
+    let package = packages.iter().find(|package| package.name == plugin)?;
+    package.icon.clone()
 }
 
 /// The website whose icon stands for the server at `host`: the host without

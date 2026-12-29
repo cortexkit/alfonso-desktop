@@ -60,7 +60,7 @@ const HIDING: [&str; 18] = [
 ];
 
 /// What it declares while the app answers them, written out.
-const DECLARING: [&str; 20] = [
+const DECLARING: [&str; 23] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -81,10 +81,19 @@ const DECLARING: [&str; 20] = [
     "secret-rule-port",
     "secret-use-envelope",
     "grant-card-alternatives",
+    "secret-hour",
+    "grant-hour",
+    "secret-sign-in",
 ];
 
+fn listed(on: bool) -> &'static [&'static str] {
+    if on { &DECLARING } else { &HIDING }
+}
+
+/// What a read of the lists here declares. Every one goes over a paired
+/// computer's link, where settings cards are always asked for, too.
 fn declared(on: bool) -> Value {
-    if on { json!(DECLARING) } else { json!(HIDING) }
+    json!([listed(on), &["config-plan", "config-plan-files"]].concat())
 }
 
 const ROUTES: [Route; 2] = [Route::Local, Route::Paired];
@@ -280,7 +289,7 @@ async fn followed(conn: &Conn, route: Route) -> Approvals {
 /// Reads the list `conn` reaches once for `target`, as the app does after
 /// an answer whose reply proved nothing.
 async fn read_back(conn: &Conn, target: Target) -> Readback {
-    let mut fold = Fold::new(target, 0);
+    let mut fold = Fold::new(target, 0, conn.paired_fingerprint().is_some());
     let mut params = fold.first();
     loop {
         let reply = conn.call(Op::ConsentList, &params, call_options()).await;
@@ -404,15 +413,13 @@ fn this_build_answers_fleet_cards_and_asks_for_them() {
     assert_eq!(json!(list_features()), json!(DECLARING));
 }
 
-/// Switching it changes the two features of the cards about a secret whose
-/// permissions count on all computers, and nothing else: the features of the
-/// cards the app doesn't take stay undeclared, and a fleet answer declares its
-/// own two either way.
+/// Switching it changes only the read features of fleet secret-use cards.
+/// An answer to a card without an hour from the yes keeps its features.
 #[test]
-fn the_switch_adds_the_two_features_and_no_other() {
+fn the_switch_adds_only_the_fleet_read_features() {
     for on in [false, true] {
         let _set = switched_for_tests(on);
-        assert_eq!(json!(list_features()), declared(on));
+        assert_eq!(list_features(), listed(on));
         assert!(!FLEET_FEATURES.contains(&"grant-card-alternatives"));
         assert_eq!(
             json!(FLEET_FEATURES),
@@ -485,7 +492,7 @@ fn cards() -> Vec<(&'static str, Value, Takes)> {
         (
             "a duration it can't offer",
             changed(&record("v4-get.json"), |statement| {
-                statement["durations"] = json!(["hour"]);
+                statement["durations"] = json!(["permanent"]);
             }),
             Takes::Decline,
         ),

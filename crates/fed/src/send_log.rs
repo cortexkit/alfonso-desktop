@@ -315,6 +315,20 @@ impl ClientStore for FedStore {
         })
     }
 
+    fn keep_first_machine_id(&self, peer: PublicKey, id: &MachineId) -> Result<()> {
+        let changed = self.write(|tx| {
+            tx.execute(
+                "UPDATE pins SET machine_id = ?2 WHERE peer = ?1 AND machine_id IS NULL",
+                params![peer.to_hex(), id.as_slice()],
+            )
+            .map_err(backend)
+        })?;
+        if changed != 0 {
+            self.paired_computers_changed.send_replace(());
+        }
+        Ok(())
+    }
+
     fn is_tombstoned(&self, peer: PublicKey) -> Result<bool> {
         self.read(|conn| is_tombstoned(conn, &peer.to_hex()))
     }

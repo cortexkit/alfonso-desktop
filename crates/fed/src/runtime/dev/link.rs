@@ -24,8 +24,8 @@ use std::{
 };
 
 use cortexkit_fed_client::{
-    AwayReason, ClientCoordinator, LeafDialConfig, LinkStatus, OlderSide, OriginRequest,
-    OriginSession, ReconnectingSession, control::RelayControlHandle, own_networks,
+    AppVersion, AwayReason, ClientCoordinator, ClientStore, LeafDialConfig, LinkStatus, OlderSide,
+    OriginRequest, OriginSession, ReconnectingSession, control::RelayControlHandle, own_networks,
 };
 use fed_core::{
     frame::CallSurface,
@@ -40,7 +40,7 @@ use tokio::{
 };
 
 use super::activation::listed;
-use crate::{ChangeOrder, FedStore, LinkError, RuntimeError};
+use crate::{ChangeOrder, FedStore, LinkError, PairingLoss, RuntimeError};
 use cortexkit_fed_client::control::RegistryStore as _;
 
 mod answers;
@@ -61,6 +61,7 @@ pub(in crate::runtime) struct Links {
     key: Arc<DeviceKeypair>,
     coordinator: Arc<ClientCoordinator<FedStore>>,
     relay: (RelayControlHandle, Arc<dyn CloudSigner>),
+    app_version: Option<AppVersion>,
     // Making a link and bringing links up to date for a device-list change
     // both hold this lock, so each reads the computer's current row under it.
     state: Mutex<State>,
@@ -130,6 +131,8 @@ pub(in crate::runtime) struct Link {
     peer: PublicKey,
     coordinator: Arc<ClientCoordinator<FedStore>>,
     route: watch::Sender<Route>,
+    ended: watch::Sender<Option<PairingLoss>>,
+    update: Mutex<()>,
     // The last session error logged, so a repeated one is logged only once.
     session_error: Mutex<Option<&'static str>>,
 }
@@ -140,12 +143,14 @@ impl Links {
         key: Arc<DeviceKeypair>,
         coordinator: Arc<ClientCoordinator<FedStore>>,
         relay: (RelayControlHandle, Arc<dyn CloudSigner>),
+        app_version: Option<AppVersion>,
     ) -> Self {
         Self {
             store,
             key,
             coordinator,
             relay,
+            app_version,
             state: Mutex::default(),
             networks: Mutex::default(),
             missing_own_row_logged: AtomicBool::new(false),
@@ -172,7 +177,18 @@ impl Links {
             return Err(RuntimeError::NotJoined);
         }
         if let Some(link) = state.links.get(&peer) {
-            return Ok(link.clone());
+            if *link.ended.borrow() != Some(PairingLoss::LeftLocalList) {
+                return Ok(link.clone());
+            }
+            // The caller looked up the pin before taking the links lock. It
+            // must still exist before we replace a link retired on its loss.
+            if !self
+                .store
+                .is_pinned(peer)
+                .map_err(|_| RuntimeError::Unavailable)?
+            {
+                return Err(RuntimeError::NotPaired);
+            }
         }
         state.binding = Some(binding.to_owned());
         let route = match self.plan(binding, peer) {
@@ -183,8 +199,14 @@ impl Links {
             peer,
             coordinator: self.coordinator.clone(),
             route: watch::Sender::new(route),
+            ended: watch::Sender::new(None),
+            update: Mutex::default(),
             session_error: Mutex::default(),
         });
+        tokio::spawn(Link::follow_removal(
+            Arc::downgrade(&link),
+            link.route.subscribe(),
+        ));
         state.links.insert(peer, link.clone());
         Ok(link)
     }
@@ -203,6 +225,10 @@ impl Links {
         }
         state.binding = Some(binding.to_owned());
         for link in state.links.values() {
+            let _update = link.update.lock().unwrap();
+            if link.ended.borrow().is_some() {
+                continue;
+            }
             let plan = self.plan(binding, link.peer);
             let current = link.route.borrow().clone();
             match (current, plan) {
@@ -307,6 +333,7 @@ impl Links {
         let mut state = self.state();
         state.closed = true;
         for link in state.links.values() {
+            let _update = link.update.lock().unwrap();
             link.route.send_modify(|route| {
                 if let Route::Routed { generation, .. } = route {
                     *route = Route::Unrouted {
@@ -316,6 +343,19 @@ impl Links {
             });
         }
         state.links.clear();
+    }
+
+    pub(in crate::runtime) fn repaired(&self, peer: PublicKey) {
+        let mut state = self.state();
+        if state
+            .links
+            .get(&peer)
+            .is_some_and(|link| link.ended.borrow().is_some())
+        {
+            // Holders of the old link may still have work queued. Only a new
+            // link may send anything after the new pairing.
+            state.links.remove(&peer);
+        }
     }
 
     /// The addresses at which a link to `peer` would try it now.
@@ -352,6 +392,7 @@ impl Links {
         let config = LeafDialConfig {
             direct: plan.direct.clone(),
             relay: plan.relay.then(|| self.relay.clone()),
+            app_version: self.app_version.clone(),
             ..LeafDialConfig::new(self.key.clone(), self.device_name(binding), peer)
         };
         match self.coordinator.reconnect_leaf(config) {
@@ -388,6 +429,88 @@ impl Links {
 }
 
 impl Link {
+    #[cfg(feature = "test-support")]
+    pub(in crate::runtime) fn offline_for_test(store: Arc<FedStore>, peer: PublicKey) -> Arc<Self> {
+        Arc::new(Self {
+            peer,
+            coordinator: Arc::new(ClientCoordinator::new(store)),
+            route: watch::Sender::new(Route::Unrouted { generation: 0 }),
+            ended: watch::Sender::new(None),
+            update: Mutex::default(),
+            session_error: Mutex::default(),
+        })
+    }
+
+    pub(in crate::runtime) fn pairing_ended(&self) -> watch::Receiver<Option<PairingLoss>> {
+        self.ended.subscribe()
+    }
+
+    async fn follow_removal(link: std::sync::Weak<Self>, mut route: watch::Receiver<Route>) {
+        loop {
+            let current = route.borrow_and_update().clone();
+            if let Route::Routed {
+                holder, generation, ..
+            } = current
+            {
+                tokio::select! {
+                    biased;
+                    result = route.changed() => {
+                        if result.is_err() { return }
+                        if link.upgrade().is_some_and(|link| link.ended.borrow().is_some()) {
+                            holder.close().await;
+                            return;
+                        }
+                    },
+                    () = wait_for_removal(&holder) => {
+                        if let Some(link) = link.upgrade() && link.retire(Some(generation)) {
+                            holder.close().await;
+                            return;
+                        }
+                    }
+                }
+            } else if route.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub(in crate::runtime) fn retire(&self, expected: Option<u64>) -> bool {
+        let _update = self.update.lock().unwrap();
+        let current = self.route.borrow();
+        let generation = current.generation();
+        if expected.is_some_and(|expected| expected != generation) || self.ended.borrow().is_some()
+        {
+            return false;
+        }
+        // The peer's notice may already have arrived before its watcher ran.
+        let loss = if expected.is_some()
+            || matches!(&*current, Route::Routed { holder, .. } if is_removal(&holder.status()))
+        {
+            PairingLoss::RemovedByComputer
+        } else {
+            PairingLoss::LeftLocalList
+        };
+        drop(current);
+        self.ended.send_replace(Some(loss));
+        self.route.send_replace(Route::Unrouted {
+            generation: generation + 1,
+        });
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) async fn report_test_status(&self, status: LinkStatus) {
+        let current = self.route.borrow().clone();
+        if let Route::Routed {
+            holder, generation, ..
+        } = current
+            && is_removal(&status)
+            && self.retire(Some(generation))
+        {
+            holder.close().await;
+        }
+    }
+
     pub(in crate::runtime) fn routed(&self) -> bool {
         matches!(*self.route.borrow(), Route::Routed { .. })
     }
@@ -395,6 +518,9 @@ impl Link {
     /// The holder a waiter starts on, its generation, and a receiver that
     /// sees the link move off that generation.
     fn start(&self) -> Option<(ReconnectingSession<FedStore>, u64, watch::Receiver<Route>)> {
+        if self.ended.borrow().is_some() {
+            return None;
+        }
         let route = self.route.subscribe();
         let (holder, generation) = match &*route.borrow() {
             Route::Unrouted { .. } => return None,
@@ -402,6 +528,9 @@ impl Link {
                 holder, generation, ..
             } => (holder.clone(), *generation),
         };
+        if is_removal(&holder.status()) {
+            return None;
+        }
         Some((holder, generation, route))
     }
 
@@ -678,7 +807,7 @@ impl Link {
             private_presence: review_ready.is_some(),
             session,
             claim,
-            reply: (mode == Some(PresenceWatchMode::Reviews) && review_ready == Some(true))
+            reply: (mode.is_some_and(PresenceWatchMode::reviews) && review_ready == Some(true))
                 .then(|| ReplyWatch::new(self, generation)),
         })
     }
@@ -739,42 +868,64 @@ impl Link {
         cutoff: Instant,
     ) -> Result<OriginSession, LinkError> {
         match timeout_at(cutoff, holder.session()).await {
-            Err(_) => Err(match holder.status() {
-                LinkStatus::Away(AwayReason::NoCommonVersion(older)) => self.too_old(older),
-                _ => LinkError::CannotBeReached,
-            }),
+            Err(_) => {
+                let (error, diagnostic) = session_cutoff_error(holder.status());
+                if let Some(name) = diagnostic {
+                    // Version mismatches are diagnosed per peer. Other away
+                    // diagnostics only need the library's reason code.
+                    let peer = matches!(error, LinkError::AppTooOld | LinkError::ComputerTooOld)
+                        .then_some(self.peer);
+                    self.log_no_session(name, peer);
+                }
+                Err(error)
+            }
             Ok(Ok(session)) => {
                 *self.session_error.lock().unwrap() = None;
                 Ok(session)
             }
             Ok(Err(error)) => {
-                self.log_no_session(coordinator_error_name(&error));
+                self.log_no_session(coordinator_error_name(&error), Some(self.peer));
                 Err(LinkError::CannotBeReached)
             }
         }
     }
 
-    /// The computer and this app share no version of their protocol. The
-    /// library goes on trying, and connects once one of them is updated.
-    fn too_old(&self, older: OlderSide) -> LinkError {
-        match older {
-            OlderSide::Us => {
-                self.log_no_session("AppTooOld");
-                LinkError::AppTooOld
-            }
-            OlderSide::Them => {
-                self.log_no_session("ComputerTooOld");
-                LinkError::ComputerTooOld
-            }
-        }
-    }
-
-    fn log_no_session(&self, name: &'static str) {
+    fn log_no_session(&self, name: &'static str, peer: Option<PublicKey>) {
         let mut last = self.session_error.lock().unwrap();
         if *last != Some(name) {
-            tracing::warn!(peer = %self.peer.fingerprint(), error = name, "No session with a paired computer");
+            let peer = peer.map(|key| tracing::field::display(key.fingerprint()));
+            tracing::warn!(peer, error = name, "No session with a paired computer");
             *last = Some(name);
         }
+    }
+}
+
+fn is_removal(status: &LinkStatus) -> bool {
+    matches!(status, LinkStatus::Away(AwayReason::RemovedByComputer))
+}
+
+async fn wait_for_removal(holder: &ReconnectingSession<FedStore>) {
+    let mut status = holder.status();
+    while !is_removal(&status) {
+        status = holder.wait_for_status_change(&status).await;
+    }
+}
+
+fn session_cutoff_error(status: LinkStatus) -> (LinkError, Option<&'static str>) {
+    match status {
+        LinkStatus::Away(AwayReason::NoCommonVersion(OlderSide::Us)) => {
+            (LinkError::AppTooOld, Some("AppTooOld"))
+        }
+        LinkStatus::Away(AwayReason::NoCommonVersion(OlderSide::Them)) => {
+            (LinkError::ComputerTooOld, Some("ComputerTooOld"))
+        }
+        LinkStatus::Away(AwayReason::RemovedByComputer) => {
+            (LinkError::CannotBeReached, Some("removed_by_computer"))
+        }
+        LinkStatus::Away(AwayReason::AccountUnreachable) => {
+            (LinkError::CannotBeReached, Some("account_unreachable"))
+        }
+        _ => (LinkError::CannotBeReached, None),
     }
 }
 
@@ -850,7 +1001,6 @@ impl Stream for Watch {
                     // Only a peer refusing to open the subscription can
                     // trigger a retry. The module may return the same code
                     // after accepting the stream, but then the error stands.
-                    self.reply = None;
                     self.watch = None;
                     self.session = None;
                 }
@@ -885,6 +1035,9 @@ impl Stream for Watch {
                     self.retry = None;
                     match result {
                         Ok(opened) => {
+                            if !opened.mode.reviews() {
+                                self.reply = None;
+                            }
                             self.watch = Some(opened.watch);
                             self.mode = Some(opened.mode);
                             self.session = Some(opened.session);

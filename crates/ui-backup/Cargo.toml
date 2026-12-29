@@ -1,0 +1,28 @@
+[package]
+# The page Backup & Restore. It draws with the window's library at the root of
+# the repository, which doesn't know it: `crates/program` puts the two together.
+name = "alfonso-ui-backup"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+default = ["tooling"]
+# The window's own feature of this name.
+tooling = ["alfonso-desktop/tooling"]
+
+[dependencies]
+alfonso-core = { path = "../core" }
+alfonso-desktop = { path = "../..", default-features = false }
+dirs.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+alfonso-core = { path = "../core", features = ["test-support"] }
+# Windows of the sample fleet, and what a test does in one.
+alfonso-desktop = { path = "../..", default-features = false, features = ["test-support"] }
+subc-client-rs.workspace = true
+subc-protocol.workspace = true

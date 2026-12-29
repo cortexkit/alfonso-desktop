@@ -128,12 +128,19 @@ fn a_blocked_offers_press_cannot_check_a_later_unresolved_save() {
         land(s);
         land(s);
     });
-    assert!(here_free(&rt) && step_in(&rt, first).is_none());
+    assert!(
+        here_free(&rt)
+            && matches!(
+                step_in(&rt, first).map(|step| &step.view),
+                Some(View::Saved(_))
+            )
+    );
     assert!(matches!(stage(&rt, second), Some(Stage::Made)));
 
     let newer = Rc::new(RefCell::new(None));
     let serial = newer.clone();
     rt.update(move |s, _| {
+        s.close_dialog(first);
         let token = edit_reviewer_in(s, first, None);
         type_sentence(s, first, token, LATE_SENTENCE);
         open_review(s, first, token);

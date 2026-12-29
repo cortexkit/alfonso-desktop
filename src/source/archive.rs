@@ -47,7 +47,59 @@ impl Archives {
         self.0.get(agent)
     }
 
+    pub(crate) fn clear_cannot_ask(&mut self, agent: &str) -> bool {
+        let Some(entry) = self.0.get_mut(agent).filter(|entry| entry.origin.is_none()) else {
+            return false;
+        };
+        match &mut entry.state {
+            State::Rejected(rejection)
+                if rejection.retry.is_none() && rejection.error.cannot_ask() =>
+            {
+                self.0.remove(agent);
+                true
+            }
+            State::Accepted(held) => held.cancel.clear_cannot_ask(&mut held.cancel_key),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn show_rejection(&mut self, agent: Agent, error: Error) {
+        self.0.insert(
+            agent.id.clone(),
+            Entry {
+                agent,
+                computer: "this computer".into(),
+                request: String::new(),
+                state: State::Rejected(Rejected { error, retry: None }),
+                origin: None,
+            },
+        );
+    }
+
     pub(crate) fn show_recording(&mut self, agent: Agent, computer: String, held: Accepted) {
+        self.insert_accepted(agent, computer, None, held);
+    }
+
+    /// Discovery only supplies the identity. Until the status reader confirms
+    /// the stage, neither Cancel nor Stop its turn is available.
+    pub(crate) fn follow_existing(
+        &mut self,
+        agent: Agent,
+        computer: String,
+        origin: Option<Origin>,
+        cut: String,
+    ) {
+        let held = Accepted::new(cut, agent.id.clone());
+        self.insert_accepted(agent, computer, origin, held);
+    }
+
+    fn insert_accepted(
+        &mut self,
+        agent: Agent,
+        computer: String,
+        origin: Option<Origin>,
+        held: Accepted,
+    ) {
         self.0.insert(
             agent.id.clone(),
             Entry {
@@ -55,7 +107,7 @@ impl Archives {
                 computer,
                 request: String::new(),
                 state: State::Accepted(Box::new(held)),
-                origin: None,
+                origin,
             },
         );
     }
@@ -97,6 +149,40 @@ pub(crate) struct Entry {
     /// and its link when the start was pressed. Its progress and Cancel go
     /// there whoever holds the Alfonso later. None for this computer's own.
     pub(crate) origin: Option<Origin>,
+}
+
+/// A completed archive describes the file, not the current Fonso. A restore
+/// on another computer need not have left a Restore dialog on this one.
+pub(crate) fn forget_receipt_if_back(s: &mut App, agent: &str) {
+    let Some(entry) = s.data.archives.get(agent) else {
+        return;
+    };
+    let State::Accepted(held) = &entry.state else {
+        return;
+    };
+    if held.progress.phase() != Phase::Done
+        || matches!(held.copy, Copy::Saving { .. })
+        || entry
+            .origin
+            .as_ref()
+            .is_some_and(|origin| paired::cancel_held(&s.data, agent, origin, held))
+    {
+        return;
+    }
+    if s.agent(agent)
+        .and_then(|a| a.place.as_ref())
+        .is_some_and(|place| {
+            !place.stale
+                && matches!(
+                    place.status.as_str(),
+                    "held_here" | "held_elsewhere" | "unclaimed"
+                )
+        })
+    {
+        Shown::apply(&mut s.data.archives, |entries| {
+            entries.0.remove(agent).is_some()
+        });
+    }
 }
 
 pub(crate) fn clear_finished_attempt(s: &mut App, agent: &str) {
@@ -151,6 +237,18 @@ pub(crate) enum Cancel {
     Idle,
     Pending,
     Failed(Error),
+}
+
+impl Cancel {
+    pub(crate) fn clear_cannot_ask(&mut self, key: &mut Option<String>) -> bool {
+        if !matches!(self, Self::Failed(error) if error.cannot_ask()) {
+            return false;
+        }
+        *self = Self::Idle;
+        // A later press must not get the same refusal back under its old key.
+        *key = None;
+        true
+    }
 }
 
 impl Accepted {

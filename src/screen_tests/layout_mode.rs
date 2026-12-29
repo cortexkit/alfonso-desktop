@@ -27,7 +27,7 @@ fn focused(rt: &Runtime<App>, pane: u64) {
 }
 
 fn focus(rt: &mut Runtime<App>, pane: u64) {
-    rt.update(|_, tx| tx.focus(pane_key(pane), false));
+    rt.update(|_, tx| tx.focus(pane_key(pane), true));
     rt.frame(0.);
     focused(rt, pane);
 }
@@ -242,6 +242,37 @@ fn layout_arrows_and_tab_move_among_the_focus_panes_and_shift_resizes() {
     assert!((rect_of(&rt, &pane_key(alfonso)).unwrap()[2] - (before + 32.)).abs() < 1.);
     assert!(rt.state.view_of(crate::state::FIRST).customized);
     focused(&rt, alfonso);
+}
+
+/// A text field that gets the keyboard ends the mode, so the letters that
+/// split and close panes are typed there.
+#[test]
+fn layout_mode_ends_when_a_text_field_gets_the_keyboard() {
+    for by_key in [false, true] {
+        let mut rt = window();
+        let page = rt.state.view_of(crate::state::FIRST).root.clone();
+        let chat = pane(&rt, Component::Chat);
+        focus(&mut rt, chat);
+        letter(&mut rt, "w");
+        assert!(rt.state.windows.first().layout.on);
+        let agent = if by_key {
+            let (_, agent) = page.pane_subject(chat).unwrap();
+            let words = crate::chat::composer::words_key(chat, agent);
+            rt.update(|_, tx| tx.focus(words, true));
+            agent.to_owned()
+        } else {
+            focus_message_box(&mut rt)
+        };
+        settle(&mut rt, 2);
+        assert!(!rt.state.windows.first().layout.on, "by key: {by_key}");
+        assert!(top_of(&rt, "LAYOUT").is_none(), "the bar names the mode");
+        for key in ["f", "i", "x", " ", "i", "t"] {
+            letter(&mut rt, key);
+        }
+        let own = rt.state.chat_editor(crate::state::FIRST, &agent).unwrap();
+        assert_eq!(own.editor.draft.after.text, "fix it", "by key: {by_key}");
+        assert_eq!(rt.state.view_of(crate::state::FIRST).root, page);
+    }
 }
 
 #[test]
@@ -715,7 +746,11 @@ fn undo_in_a_dialogs_field_takes_back_its_typing_and_leaves_the_layout() {
     );
     assert_eq!(layout(&rt), resized, "redo in the dialog left the layout");
 
+    // The new name isn't saved, so closing asks first.
     press_key(&mut rt, Key::Escape);
+    settle(&mut rt, 3);
+    let discard = rect_of(&rt, crate::dialog::discard::DISCARD).expect("the question");
+    super::click(&mut rt, discard);
     settle(&mut rt, 3);
     assert!(rt.state.windows.first().dialog.is_none());
     assert_eq!(rt.state.view_of(crate::state::FIRST).title(), title);

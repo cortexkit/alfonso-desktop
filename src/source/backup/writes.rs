@@ -13,7 +13,7 @@ use alfonso_core::wire::backup::{
 };
 use alfonso_core::wire::outbox;
 
-use super::{Event, Held, Writing, call, call_with, key_for, take_job};
+use super::{Event, Held, Prompt, Writing, call, call_with, key_for, take_job};
 use crate::shown::Shown;
 use crate::state::App;
 
@@ -21,7 +21,7 @@ use crate::state::App;
 /// it. One is held at a time; a window's box shows it while it is the one
 /// that box asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Deleting {
+pub struct Deleting {
     pub deletion: Deletion,
     /// The key the last preview went out under: an answer under another
     /// key is an earlier preview's, and is dropped.
@@ -41,12 +41,12 @@ pub(crate) struct Deleting {
 
 impl Deleting {
     /// Whether the deletion went through: engram removed the points.
-    pub(crate) fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
         self.write.as_ref().is_some_and(Writing::done)
     }
 
     /// Whether the deletion went through and took `point`.
-    pub(crate) fn took(&self, point: &RestorePoint) -> bool {
+    pub fn took(&self, point: &RestorePoint) -> bool {
         let named = |plan: &Plan| {
             plan.delete
                 .iter()
@@ -58,14 +58,14 @@ impl Deleting {
     }
 
     /// Whether the deletion is out, waiting for engram and the check.
-    pub(crate) fn sending(&self) -> bool {
+    pub fn sending(&self) -> bool {
         self.write.as_ref().is_some_and(|writing| writing.out)
     }
 
     /// The deletion as a scene shows it: its preview out, or answered with
     /// `plan`, and the deletion sent from it refused with `refused` when
     /// given.
-    pub(crate) fn seeded(deletion: Deletion, plan: Option<Plan>, refused: Option<String>) -> Self {
+    pub fn seeded(deletion: Deletion, plan: Option<Plan>, refused: Option<String>) -> Self {
         Self {
             deletion,
             preview_key: String::new(),
@@ -78,6 +78,7 @@ impl Deleting {
                 about: String::new(),
                 out: false,
                 failure: Some(failure),
+                cannot_ask: false,
             }),
             again: false,
         }
@@ -86,7 +87,7 @@ impl Deleting {
 
 /// Reads the preview of `deletion`, which replaces any deletion held but
 /// one already sent and not answered.
-pub(crate) fn preview(s: &mut App, deletion: Deletion) {
+pub fn preview(s: &mut App, deletion: Deletion) {
     if Shown::peek(&s.data.backup)
         .delete
         .as_ref()
@@ -124,7 +125,7 @@ fn read_preview(s: &mut App) {
 
 /// Sends the deletion of what the preview showed. The caller has let the
 /// person's press through the input gate for exactly this digest.
-pub(crate) fn delete(s: &mut App) {
+pub fn delete(s: &mut App) {
     let held = Shown::peek(&s.data.backup);
     let Some(deleting) = held.delete.as_ref().filter(|deleting| !deleting.sending()) else {
         return;
@@ -145,6 +146,7 @@ pub(crate) fn delete(s: &mut App) {
             about: digest,
             out: true,
             failure: None,
+            cannot_ask: false,
         });
     }
     call_with(s, request, checked_options(), move |result| {
@@ -156,12 +158,12 @@ pub(crate) fn delete(s: &mut App) {
 /// new folder `dir`. The caller has let the person's press on Export
 /// through the input gate. engram asks for the computer's check before it
 /// answers.
-pub(crate) fn export(s: &mut App, computer: &str, generation: u64, dir: String) {
+pub fn export(s: &mut App, point: backup::Place, dir: String) {
     let held = Shown::peek(&s.data.backup);
     if held.export.as_ref().is_some_and(|writing| writing.out) {
         return;
     }
-    let about = export_about(computer, generation, &dir);
+    let about = export_about(&point, &dir);
     let key = key_for(held.export.as_ref(), Action::Export, &about);
     s.data.backup.export = Some(Writing {
         action: Action::Export,
@@ -169,24 +171,25 @@ pub(crate) fn export(s: &mut App, computer: &str, generation: u64, dir: String) 
         about,
         out: true,
         failure: None,
+        cannot_ask: false,
     });
-    let request = backup::export_start(&key, generation, &dir);
+    let request = backup::export_start(&key, point.generation, point.manifest_id.as_deref(), &dir);
     call_with(s, request, checked_options(), move |result| {
-        Event::Exported(key, dir, backup::answer(result, "export start"))
+        Event::Exported(point, key, dir, backup::answer(result, "export start"))
     });
 }
 
 /// What an export stands for in the place's writes: the restore point and
 /// the folder, so a press for another folder isn't taken as this one.
-pub(crate) fn export_about(computer: &str, generation: u64, dir: &str) -> String {
-    format!("{computer}/{generation}/{dir}")
+pub fn export_about(point: &backup::Place, dir: &str) -> String {
+    serde_json::json!([point.computer, point.generation, point.manifest_id, dir]).to_string()
 }
 
 /// Sets the account's storage limit to `bytes`. The caller has let the
 /// person's press on Save through the input gate. engram has no request
 /// key for this: a limit sent again after a lost answer sets the same
 /// limit, which changes nothing twice.
-pub(crate) fn set_limit(s: &mut App, bytes: u64) {
+pub fn set_limit(s: &mut App, bytes: u64) {
     let held = Shown::peek(&s.data.backup);
     if held.limit.as_ref().is_some_and(|writing| writing.out) {
         return;
@@ -198,6 +201,7 @@ pub(crate) fn set_limit(s: &mut App, bytes: u64) {
         about: bytes.to_string(),
         out: true,
         failure: None,
+        cannot_ask: false,
     });
     call_with(
         s,
@@ -235,7 +239,7 @@ pub(super) fn deleted(
     held: &mut Held,
     key: String,
     result: Result<Plan, Failure>,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    prompt: Prompt,
 ) -> bool {
     let Some(deleting) = held.delete.as_mut() else {
         return false;
@@ -260,7 +264,7 @@ pub(super) fn deleted(
                 writing.key = outbox::new_id();
             }
             let (words, changed) = deleting::failure(&failure);
-            writing.failure = Some(jobs::with_prompt(words, &failure, prompt));
+            writing.refuse(words, &failure, prompt);
             deleting.again |= changed;
         }
     }
@@ -270,10 +274,11 @@ pub(super) fn deleted(
 /// An export's start answered; true when what a window draws changed.
 pub(super) fn exported(
     held: &mut Held,
+    point: backup::Place,
     key: String,
     dir: String,
     result: Result<Started, Failure>,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    prompt: Prompt,
 ) -> bool {
     let Some(writing) = held.export.as_mut().filter(|writing| writing.key == key) else {
         return false;
@@ -285,14 +290,14 @@ pub(super) fn exported(
             take_job(held, started.job_id, JobKind::Export, None, Some(dir));
         }
         Err(failure) => {
+            if failure.code() == Some("restore_point_changed") {
+                held.changed_points.insert(point);
+                held.points_reread = true;
+            }
             if !failure.may_have_landed() {
                 writing.key = outbox::new_id();
             }
-            writing.failure = Some(jobs::with_prompt(
-                jobs::failure(Action::Export, &failure),
-                &failure,
-                prompt,
-            ));
+            writing.refuse(jobs::failure(Action::Export, &failure), &failure, prompt);
             // Another job holds the run slot: the place follows it.
             if let Some(refusal) = failure.refusal()
                 && let Some(id) = refusal.job_id()
@@ -309,7 +314,7 @@ pub(super) fn limited(
     held: &mut Held,
     key: String,
     result: Result<QuotaAnswer, Failure>,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    prompt: Prompt,
 ) -> bool {
     let used = held
         .usage
@@ -323,14 +328,10 @@ pub(super) fn limited(
         return false;
     };
     writing.out = false;
-    writing.failure = match result {
-        Ok(_) => None,
-        Err(failure) => Some(jobs::with_prompt(
-            limits::failure(&failure, used),
-            &failure,
-            prompt,
-        )),
-    };
+    match result {
+        Ok(_) => writing.failure = None,
+        Err(failure) => writing.refuse(limits::failure(&failure, used), &failure, prompt),
+    }
     true
 }
 
@@ -376,8 +377,8 @@ pub(super) fn seen(held: &Held, event: &Event) -> Option<Seen> {
             (ours && went_or_changed).then_some(Seen::Deleted)
         }
         Event::Limited(_, Ok(_)) => Some(Seen::Limited),
-        Event::Exported(_, _, Ok(started)) => Some(Seen::Job(started.job_id.clone())),
-        Event::Exported(_, _, Err(Failure::Refused(refusal))) if refusal.code == "busy" => {
+        Event::Exported(_, _, _, Ok(started)) => Some(Seen::Job(started.job_id.clone())),
+        Event::Exported(_, _, _, Err(Failure::Refused(refusal))) if refusal.code == "busy" => {
             refusal.job_id().map(|id| Seen::Job(id.to_owned()))
         }
         _ => None,

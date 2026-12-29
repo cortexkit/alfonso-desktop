@@ -218,35 +218,31 @@ fn open_control(s: &App, opened: &Opened) -> Option<Control> {
     remote::control(s, opened, Paired::OpenMove, &Subject::default())
 }
 
-/// The control of Stop or Try again under a move that started on a paired
-/// computer: that computer's offers and approvals, the row's own rule and
-/// the changes in flight decide it. None for a move from this computer.
-fn origin_control(s: &App, opened: &Opened, action: Paired) -> Option<Control> {
+/// The control of Stop under a move that started on a paired computer: that
+/// computer's offers and approvals, the row's own rule and the changes in
+/// flight decide it. None for a move from this computer.
+fn origin_control(s: &App, opened: &Opened) -> Option<Control> {
     let origin = opened.computer.origin()?;
     let agent = s.agent(opened.agent())?;
     let row = row_rules(s, opened, agent);
     let subject = Subject {
         reads: Reads {
             stoppable: row.can_stop(),
-            abort_stuck: row.can_retry(),
             ..Reads::default()
         },
         own: opened.computer.stop_key(),
         origin: Some(&origin.link),
         root: None,
     };
-    remote::control(s, opened, action, &subject)
+    remote::control(s, opened, Paired::Stop, &subject)
 }
 
-/// Whether Stop or Try again can act now: as the row's own rule says for a
-/// move from this computer, as the shared rule says for one from a paired
-/// computer.
-fn stop_enabled(s: &App, opened: &Opened, action: Paired) -> bool {
+/// Whether Stop can act now: as the row's own rule says for a move from this
+/// computer, as the shared rule says for one from a paired computer.
+fn stop_enabled(s: &App, opened: &Opened) -> bool {
     match opened.computer.origin() {
         None => true,
-        Some(_) => {
-            origin_control(s, opened, action).and_then(|control| control.button()) == Some(true)
-        }
+        Some(_) => origin_control(s, opened).and_then(|control| control.button()) == Some(true),
     }
 }
 
@@ -291,8 +287,8 @@ pub(super) fn control(s: &App, opened: &Opened, agent: &Agent) -> Option<&'stati
         Shown::Moving {
             action: Some(Action::Stop),
             ..
-        } => stop_enabled(s, opened, Paired::Stop).then_some(STOP),
-        Shown::Stuck { .. } => stop_enabled(s, opened, Paired::TryAgain).then_some(TRY_AGAIN),
+        } => stop_enabled(s, opened).then_some(STOP),
+        Shown::Stuck { there, .. } => there.is_none().then_some(TRY_AGAIN),
         _ => None,
     }
 }
@@ -390,9 +386,8 @@ enum Resume {
     /// Follow the move a stop or a try was sent for, at the computer it
     /// was sent to.
     Abort(Box<MoveAbort>),
-    /// The followed move's stop or try whose answer was lost, by its
-    /// request key and whether it was Try again.
-    Seed(String, bool),
+    /// The followed move's stop whose answer was lost, by its request key.
+    Seed(String),
     /// It is no longer kept: follow nothing.
     Abandon,
 }
@@ -414,7 +409,7 @@ fn resume(s: &App, follow: &Follow, agent: &str) -> Resume {
                         .is_some_and(|origin| origin.link.pair == abort.origin.pair)
                     && follow.uncertain_abort() != Some(abort.request_key.as_str()) =>
             {
-                Resume::Seed(abort.request_key, abort.retry)
+                Resume::Seed(abort.request_key)
             }
             _ => Resume::Nothing,
         };
@@ -499,17 +494,16 @@ pub(super) fn observe(s: &mut App, tx: &mut Tx, now: Instant) -> bool {
                 name,
                 cut,
                 request_key,
-                retry,
                 in_flight,
                 lost,
                 ..
             } = *abort;
             follow.resume(Origin { link: origin, name }, Some(cut), None);
             if lost && !in_flight {
-                follow.resume_abort(request_key, retry);
+                follow.resume_abort(request_key);
             }
         }
-        Resume::Seed(request_key, retry) => follow.resume_abort(request_key, retry),
+        Resume::Seed(request_key) => follow.resume_abort(request_key),
         Resume::Abandon => follow.abandon(),
     }
     // The link of the move's computer as it stands now, the move just
@@ -882,7 +876,7 @@ fn request_key(req: &Request) -> String {
 fn stop(s: &mut App, tx: &mut Tx, drawn: Option<&Review<WindowId>>) {
     if opened(s, tx.window_key()).is_some_and(|held| held.computer.origin().is_some()) {
         if let Some(drawn) = drawn {
-            stop_there(s, tx, drawn, Paired::Stop);
+            stop_there(s, tx, drawn);
         }
         return;
     }
@@ -894,13 +888,7 @@ fn stop(s: &mut App, tx: &mut Tx, drawn: Option<&Review<WindowId>>) {
     );
 }
 
-fn try_again(s: &mut App, tx: &mut Tx, drawn: Option<&Review<WindowId>>) {
-    if opened(s, tx.window_key()).is_some_and(|held| held.computer.origin().is_some()) {
-        if let Some(drawn) = drawn {
-            stop_there(s, tx, drawn, Paired::TryAgain);
-        }
-        return;
-    }
+fn try_again(s: &mut App, tx: &mut Tx) {
     press(
         s,
         TRY_AGAIN,
@@ -912,34 +900,20 @@ fn try_again(s: &mut App, tx: &mut Tx, drawn: Option<&Review<WindowId>>) {
 /// Whether a stop of a move from a paired computer still stands as it was
 /// reviewed: the row still offers Stop, for the move it was pressed for.
 fn stop_still_holds(s: &App, review: &Review<WindowId>) -> bool {
-    press_still_holds(s, review, Paired::Stop)
-}
-
-/// The same for Try again under a stop that got stuck.
-fn retry_still_holds(s: &App, review: &Review<WindowId>) -> bool {
-    press_still_holds(s, review, Paired::TryAgain)
-}
-
-fn press_still_holds(s: &App, review: &Review<WindowId>, action: Paired) -> bool {
     opened(s, review.window).is_some_and(|opened| {
         let follow = &opened.computer;
         follow.cut_id().is_some()
             && follow.pressed_cut() == follow.cut_id()
-            && s.agent(opened.agent()).is_some_and(|agent| {
-                let row = row_rules(s, opened, agent);
-                match action {
-                    Paired::TryAgain => row.can_retry(),
-                    _ => row.can_stop(),
-                }
-            })
+            && s.agent(opened.agent())
+                .is_some_and(|agent| row_rules(s, opened, agent).can_stop())
     })
 }
 
-/// Stop the move or Try again under a move that started on a paired
-/// computer, drawn as `drawn`: one paired change to that computer, over the
+/// Stop the move under a move that started on a paired computer, drawn as
+/// `drawn`: one paired change to that computer, over the
 /// link the move was captured on or read afresh over since, whoever holds
 /// the Alfonso now.
-fn stop_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>, action: Paired) {
+fn stop_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>) {
     let which = s.windows.id_of(tx.window_key());
     let Some(held) = opened(s, which) else {
         return;
@@ -948,33 +922,24 @@ fn stop_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>, action: Paired
         return;
     };
     let agent = held.agent().to_owned();
-    let request = match action {
-        Paired::TryAgain => held.computer.retry(&agent, outbox::new_id),
-        _ => held.computer.stop(&agent, false, outbox::new_id),
-    };
-    let Some((operation, req)) = request else {
+    let Some((operation, req)) = held.computer.stop(&agent, false, outbox::new_id) else {
         return;
     };
     let Some(cut) = req.params()["cut_id"].as_str().map(str::to_owned) else {
         return;
     };
-    let Some(key) = action.conflict_key(&origin.link.pair, &agent, None) else {
+    let Some(key) = Paired::Stop.conflict_key(&origin.link.pair, &agent, None) else {
         return;
     };
-    let control = if action == Paired::TryAgain {
-        TRY_AGAIN
-    } else {
-        STOP
-    };
-    let press = s.press_kind(control, tx);
+    let press = s.press_kind(STOP, tx);
     let Some(pressed) = remote::press(
         s,
         which,
-        control,
+        STOP,
         drawn,
-        action,
+        Paired::Stop,
         Some(&origin.link),
-        |s, opened| origin_control(s, opened, action),
+        origin_control,
         operation,
         press,
     ) else {
@@ -991,7 +956,6 @@ fn stop_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>, action: Paired
         name: origin.name.clone(),
         cut,
         request_key: attempt.clone(),
-        retry: action == Paired::TryAgain,
         in_flight: true,
         lost: false,
     });
@@ -1003,10 +967,7 @@ fn stop_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>, action: Paired
         options: req.options(),
         key,
         attempt,
-        reads: match action {
-            Paired::TryAgain => retry_still_holds,
-            _ => stop_still_holds,
-        },
+        reads: stop_still_holds,
     };
     send(s, Call::Change(Box::new(change)), tx);
 }
@@ -1064,7 +1025,7 @@ pub(super) fn moved(
 pub(super) fn changed(s: &mut App, which: WindowId, changed: Changed, tx: &mut Tx) -> bool {
     match changed.action {
         Paired::ConfirmMove => started_there(s, which, changed, tx),
-        Paired::Stop | Paired::TryAgain => stopped_there(s, which, changed),
+        Paired::Stop => stopped_there(s, which, changed),
         _ => false,
     }
 }
@@ -1290,6 +1251,7 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             title,
             first,
             second,
+            there,
             note,
         } => framed(
             ROW,
@@ -1313,18 +1275,23 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
                     )
                     .key("details-computer-notice")
                 }))
-                .child(control_row(
-                    button(
-                        s,
-                        TRY_AGAIN,
-                        alfonso_core::panes::details_dialog::TRY_AGAIN,
-                        Weight::Primary,
-                        !sending && stop_enabled(s, opened, Paired::TryAgain),
-                        move |s, tx| try_again(s, tx, drawn.as_ref()),
-                    )
-                    .control
-                    .tab_index(tab),
-                )),
+                .child(match there {
+                    Some(there) => {
+                        wrap(there, 12., p.ink_3).key("details-computer-try-again-there")
+                    }
+                    None => control_row(
+                        button(
+                            s,
+                            TRY_AGAIN,
+                            alfonso_core::panes::details_dialog::TRY_AGAIN,
+                            Weight::Primary,
+                            !sending,
+                            try_again,
+                        )
+                        .control
+                        .tab_index(tab),
+                    ),
+                }),
         ),
         Shown::Done {
             title,
@@ -1426,7 +1393,7 @@ fn controls(
                 STOP,
                 alfonso_core::panes::details_dialog::harness::STOP,
                 Weight::Plain,
-                !sending && stop_enabled(s, opened, Paired::Stop),
+                !sending && stop_enabled(s, opened),
                 move |s, tx| stop(s, tx, drawn.as_ref()),
             )
             .control

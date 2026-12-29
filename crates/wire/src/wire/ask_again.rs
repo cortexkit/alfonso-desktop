@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use super::retry_wait;
+use super::{RETRY_MAX, retry_wait};
 
 /// A clock that only moves forward, read by the caller: the same one at every
 /// call, so not a window's own where several windows ask.
@@ -52,12 +52,23 @@ struct Owed<T> {
 #[derive(Debug)]
 pub struct AskAgain<K, T> {
     owed: HashMap<K, Owed<T>>,
+    /// The longest pause.
+    most: Duration,
 }
 
 impl<K, T> Default for AskAgain<K, T> {
     fn default() -> Self {
+        Self::pausing_at_most(RETRY_MAX)
+    }
+}
+
+impl<K, T> AskAgain<K, T> {
+    /// The same rule with a shorter longest pause, for a read that costs the
+    /// service little and leaves a gap where the person looks.
+    pub fn pausing_at_most(most: Duration) -> Self {
         Self {
             owed: HashMap::new(),
+            most,
         }
     }
 }
@@ -70,7 +81,7 @@ impl<K: Eq + Hash, T: Moment> AskAgain<K, T> {
             when: When::AtOnce,
         });
         owed.failures += 1;
-        owed.when = When::At(now.after(retry_wait(owed.failures)));
+        owed.when = When::At(now.after(retry_wait(owed.failures).min(self.most)));
     }
 
     /// The read of `key` answered, or is wanted no more.
@@ -226,6 +237,14 @@ mod tests {
         assert_eq!(asked(&mut reads, 0., 1_600), 7);
         assert_eq!(reads.pause_ends("list"), Some(2_130.));
         assert!(reads.has_failed("list"));
+    }
+
+    #[test]
+    fn a_shorter_longest_pause_ends_the_growing_sooner() {
+        let mut reads = AskAgain::pausing_at_most(Duration::from_secs(300));
+        // At 0, 30, 90, 210 and 450 seconds, then every five minutes.
+        assert_eq!(asked(&mut reads, 0., 1_000), 6);
+        assert_eq!(reads.pause_ends("list"), Some(1_050.));
     }
 
     #[test]

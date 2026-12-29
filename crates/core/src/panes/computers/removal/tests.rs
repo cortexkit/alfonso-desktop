@@ -256,7 +256,8 @@ fn every_reason_says_why_nothing_was_removed() {
 
 #[test]
 fn the_question_names_what_ends_and_what_stays() {
-    let asked = question(&who(Kind::Computer));
+    let held = Computers::default();
+    let asked = question(&held, &who(Kind::Computer));
     assert_eq!(asked.title, "Remove Anna's laptop from your account?");
     assert_eq!(asked.lead, "For a computer you lost, sold or gave away.");
     let [(ends, loses), (stays, keeps)] = asked.blocks;
@@ -264,7 +265,7 @@ fn the_question_names_what_ends_and_what_stays() {
     assert_eq!(
         loses,
         [
-            "Use your account: cloud backup, remote builds, GitHub events",
+            "Use your account: remote builds, GitHub events",
             "Reach your other computers and phones, or be reached by them",
         ]
     );
@@ -277,10 +278,13 @@ fn the_question_names_what_ends_and_what_stays() {
         ]
     );
     // A phone is no Fonso's home, whatever it is handed.
-    let phone = question(&Device {
-        fonsos: vec!["Cedar".into()],
-        ..who(Kind::Phone)
-    });
+    let phone = question(
+        &held,
+        &Device {
+            fonsos: vec!["Cedar".into()],
+            ..who(Kind::Phone)
+        },
+    );
     assert_eq!(phone.title, "Remove Ada's phone from your account?");
     assert_eq!(phone.lead, "For a phone you lost, sold or gave away.");
     let [(_, loses), (_, keeps)] = phone.blocks;
@@ -293,13 +297,34 @@ fn the_question_names_what_ends_and_what_stays() {
 }
 
 #[test]
+fn removing_the_main_computer_says_what_that_costs_the_others() {
+    let asks = |hub: Option<&str>| {
+        let mut held = Computers::default();
+        held.apply_devices(DeviceEvent::Snapshot(crate::wire::computers::Inventory {
+            hub: hub.map(str::to_owned),
+            ..Default::default()
+        }));
+        question(&held, &who(Kind::Computer)).main
+    };
+    assert_eq!(asks(None), None);
+    assert_eq!(asks(Some("another")), None);
+    assert_eq!(
+        asks(Some("device")).as_deref(),
+        Some(
+            "Anna's laptop is your main computer. Your other computers share no rooms, Fonso \
+             moves or memories until you choose a new one."
+        )
+    );
+}
+
+#[test]
 fn the_fonsos_are_named_up_to_three_and_counted_beyond() {
     let said = |names: &[&str]| {
         let device = Device {
             fonsos: names.iter().map(|name| name.to_string()).collect(),
             ..who(Kind::Computer)
         };
-        let [_, (_, stays)] = question(&device).blocks;
+        let [_, (_, stays)] = question(&Computers::default(), &device).blocks;
         stays.get(1).cloned()
     };
     let they = |who: &str| {

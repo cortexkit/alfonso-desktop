@@ -726,7 +726,7 @@ fn a_read_sent_before_the_listing_never_offers_allow_and_one_follow_up_goes_for_
     f.vm.replace_reply_when(STATUS, json!({}), &later);
     let first = f.first();
     release.send(()).unwrap();
-    let not_allowed = words::not_allowed(TEST_VM, HERE);
+    let not_allowed = not_allowed_drawn();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !f.drawn(&not_allowed) {
         f.rt.frame(0.);
@@ -1017,6 +1017,12 @@ fn a_key_store_this_computer_cant_open_offers_nothing() {
     f.declines_unsigned();
 }
 
+/// Why Test VM's cards can't be allowed here, as it is drawn: the command in
+/// it is written as code, without the marks around it.
+fn not_allowed_drawn() -> String {
+    words::not_allowed(TEST_VM, HERE).replace('`', "")
+}
+
 /// Test VM holds this desktop's key for the pairing, but the computer that
 /// vouched for it lost its right to confirm desktops: the card says so in
 /// Connected Devices' own words, naming this computer as the Computers list
@@ -1035,7 +1041,7 @@ fn a_lost_registration_shows_the_not_allowed_words_naming_this_computer() {
         vm.reply(STATUS, lost(key));
     });
     f.open(CARD);
-    let not_allowed = words::not_allowed(TEST_VM, HERE);
+    let not_allowed = not_allowed_drawn();
     f.until("the not-allowed words", |rt| drawn(rt, &not_allowed));
     assert!(!f.allow_offered(f.first()));
     assert!(!f.drawn(words::SET_UP_APPROVALS));

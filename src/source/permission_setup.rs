@@ -2,21 +2,24 @@
 //! programs that wait for a permission, and the press on one permission.
 //!
 //! The page reads when a window comes to it, when the person comes back to
-//! a window that shows it, and on Check again; never on a timer and never
-//! while no window shows it. Only the list of what needs a permission is
+//! a window that shows it, and on Check again; never while no window shows
+//! it, and by itself only while its last check found nothing to list. Only the list of what needs a permission is
 //! also read when Settings or the command list comes into sight, and when a
 //! hint appears, since the page is listed only while there is one.
 //!
 //! Only macOS keeps such permissions, so on any other system the app asks
 //! nothing here. None of these calls changes a permission: a press asks only
 //! which file is the program's, and the person gives the permission in
-//! System Settings.
+//! System Settings. A check asks that too, once for each installed program, but
+//! only for the name macOS's lists have for it; nothing opens without a press.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alfonso_core::panes::settings::computer_permissions::{self as rules, Hints, Presses};
 use alfonso_core::wire::Link;
+use alfonso_core::wire::ask_again::AskAgain;
 use alfonso_core::wire::permission_setup::{
     self as wire, Feed, Gone, NoFile, Reading, VerifiedFile, VerifiedRow,
 };
@@ -24,6 +27,7 @@ use rune::Tx;
 use subc_client_rs::SubcConsumer;
 
 use super::Data;
+use crate::dialog::persona_config::mail_access;
 use crate::instance::Run;
 use crate::panes::settings::computer_permissions as page;
 use crate::shown::Shown;
@@ -51,12 +55,17 @@ pub(crate) struct Held {
 impl Held {
     pub(crate) fn guide(
         &self,
+        feature: subc_client_rs::PermissionSetupFeature,
         permission: subc_client_rs::PermissionSetupPermission,
     ) -> alfonso_core::permission_card::Guide {
-        alfonso_core::permission_card::Guide::for_mac(permission, self.macos)
+        alfonso_core::permission_card::Guide::for_row(feature, permission, self.macos)
     }
 
-    #[cfg(all(test, unix))]
+    pub(crate) fn separate_folders(&self) -> bool {
+        alfonso_core::permission_card::Guide::separate_folders(self.macos)
+    }
+
+    /// Simulated windows have no host version of System Settings.
     pub(crate) fn show_version(&mut self, version: (i64, i64)) {
         self.macos = version;
     }
@@ -118,9 +127,12 @@ impl Held {
             .and_then(Result::ok)
             .into_iter()
             .flatten()
-            .flat_map(|held| held.lines)
-            .any(|line| {
-                line.press.as_ref() == Some(row) && (to == To::Settings || line.finder.is_some())
+            .any(|held| match to {
+                To::Settings => held
+                    .lines
+                    .iter()
+                    .any(|line| line.press.as_ref() == Some(row)),
+                To::Finder => held.finder.is_some_and(|finder| finder.press == *row),
             })
     }
 }
@@ -139,6 +151,7 @@ pub(crate) enum To {
 struct Sight {
     settings: bool,
     page: bool,
+    mail: bool,
     active: bool,
 }
 
@@ -155,7 +168,7 @@ pub(crate) enum Call {
     Reveal(u64, PathBuf),
     /// The watch, on the connection with this number. Only a test keeps it
     /// as a call; the app holds the open watch itself.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Watch(u64),
 }
 
@@ -180,12 +193,26 @@ struct Press {
     window: WindowId,
     row: VerifiedRow,
     to: To,
+    ability: Option<mail_access::Target>,
 }
 
 /// The open watch. A test's has no feed; it only stands for one.
 struct Watch {
     epoch: u64,
     feed: Option<Feed>,
+}
+
+/// The pause before a check that found nothing goes again. The person looks
+/// at the page meanwhile, and an empty list costs CortexKit next to nothing.
+const EMPTY_AGAIN: Duration = Duration::from_secs(10);
+
+/// [`Reads::retry`].
+struct Retry(AskAgain<(), Instant>);
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self(AskAgain::pausing_at_most(EMPTY_AGAIN))
+    }
 }
 
 /// When to read and what is on its way. Only the poll and the presses use
@@ -200,27 +227,33 @@ pub(crate) struct Reads {
     reading: Option<(u64, bool)>,
     /// A check was asked for while another read was on its way.
     again: bool,
+    /// Whether the page's last check found nothing to list, and when it goes
+    /// again. Right after CortexKit starts, its parts are still coming up and
+    /// the list is empty, so a page that is open then must not stay so.
+    retry: Retry,
     seen: Vec<(WindowId, Sight)>,
     hinted: bool,
+    /// What macOS's lists call the installed programs, as the checks learned.
+    names: wire::Names,
     press: Option<Press>,
     watch: Option<Watch>,
     inbox: Vec<Answer>,
     /// Stands in for the connection in a test: each call is kept here
     /// instead of sent.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) calls: Option<Vec<Call>>,
     /// The system a test stands in for: macOS or another.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) test_macos: Option<bool>,
     /// The number of the test's connection, while it has one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) test_epoch: Option<u64>,
 }
 
 impl Reads {
     /// Whether this system keeps such permissions at all.
     fn on_macos(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(macos) = self.test_macos {
             return macos;
         }
@@ -236,16 +269,24 @@ impl Reads {
 /// Whether the app may ask anything here: it runs on macOS, on live data.
 fn asks(s: &App) -> bool {
     let reads = &s.data.permission_setup_reads;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if reads.calls.is_some() {
         return reads.on_macos();
     }
     reads.on_macos() && Shown::peek(&s.live).is_some()
 }
 
+/// Whether the list of what needs a permission has been read once, or this
+/// system never asks for permissions so it never will be. Until then a
+/// saved Computer permissions page's place can't be decided.
+pub(crate) fn answered(s: &App) -> bool {
+    Shown::peek(&s.data.permission_setup).found.is_some()
+        || !s.data.permission_setup_reads.on_macos()
+}
+
 /// The number of the connection the calls go out on, while there is one.
 fn connection(s: &App) -> Option<u64> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if s.data.permission_setup_reads.calls.is_some() {
         return s.data.permission_setup_reads.test_epoch;
     }
@@ -280,7 +321,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     follow_connection(s);
     follow_watch(s);
-    follow_windows(s);
+    follow_windows(s, tx);
     take_answers(s, tx);
     crate::shown::write_stamp() != before
 }
@@ -298,6 +339,7 @@ fn follow_connection(s: &mut App) {
     if was != epoch {
         reads.reading = None;
         reads.again = false;
+        reads.retry.0.clear();
         reads.press = None;
         reads.inbox.clear();
         // What the windows show counts as new on the new connection.
@@ -349,7 +391,7 @@ fn follow_watch(s: &mut App) {
 
 fn open_watch(s: &mut App, epoch: u64) {
     let watch = |feed| Some(Watch { epoch, feed });
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = &mut s.data.permission_setup_reads.calls {
         calls.push(Call::Watch(epoch));
         s.data.permission_setup_reads.watch = watch(None);
@@ -367,7 +409,7 @@ fn open_watch(s: &mut App, epoch: u64) {
 }
 
 /// Reads for what the windows show now that they didn't before.
-fn follow_windows(s: &mut App) {
+fn follow_windows(s: &mut App, tx: &mut Tx) {
     let now: Vec<(WindowId, Sight)> = s
         .windows
         .ids()
@@ -378,6 +420,7 @@ fn follow_windows(s: &mut App) {
                 settings: page::settings_in_sight(s, window)
                     || crate::panes::commands::is_open(s, window),
                 page: page::in_sight(s, window),
+                mail: mail_access::visible(s, window),
                 active: *Shown::peek(&s.windows.get(window).window_active),
             };
             (window, sight)
@@ -387,6 +430,15 @@ fn follow_windows(s: &mut App) {
         .hints
         .shown()
         .is_empty();
+    // The guide belongs to the page that opened it. A switch to System
+    // Settings leaves that page in place; navigating away from it does not.
+    if let Some(owner) = crate::permission_card::owner(s) {
+        let shows =
+            |(window, sight): &(WindowId, Sight)| *window == owner && (sight.page || sight.mail);
+        if s.data.permission_setup_reads.seen.iter().any(shows) && !now.iter().any(shows) {
+            crate::permission_card::close(s);
+        }
+    }
     let reads = &mut s.data.permission_setup_reads;
     let was = std::mem::replace(&mut reads.seen, now);
     let hint_came = !std::mem::replace(&mut reads.hinted, hinted) && hinted;
@@ -402,10 +454,25 @@ fn follow_windows(s: &mut App) {
             .iter()
             .any(|(window, now)| test(before(*window), *now))
     };
-    let to_page = came(|was, now| now.page && (!was.page || now.active && !was.active));
+    let to_page = came(|was, now| {
+        (now.page && (!was.page || now.active && !was.active)) || now.mail && !was.mail
+    });
     let to_settings = came(|was, now| now.settings && !was.settings);
-    let page = reads.seen.iter().any(|(_, now)| now.page);
-    let left = !page && was.iter().any(|(_, was)| was.page);
+    let page = reads.seen.iter().any(|(_, now)| now.page || now.mail);
+    let left = !page && was.iter().any(|(_, was)| was.page || was.mail);
+    // Both Full Disk Access rows say unknown even when access works. Read
+    // each ticked ability once on return, not on every permission check.
+    let returned: Vec<_> = reads
+        .seen
+        .iter()
+        .filter_map(|(id, now)| {
+            let previous = before(*id);
+            (now.mail && previous.mail && now.active && !previous.active).then_some(*id)
+        })
+        .collect();
+    for window in returned {
+        mail_access::returned(s, window);
+    }
     if left {
         leave(s);
     }
@@ -413,6 +480,20 @@ fn follow_windows(s: &mut App) {
         check(s);
     } else if !page && (to_settings || hint_came) {
         start(s, false);
+    } else if page {
+        check_later(s, tx);
+    }
+}
+
+/// Checks once more after a pause while the page has nothing to list. The
+/// page keeps its line meanwhile: nobody pressed anything.
+fn check_later(s: &mut App, tx: &mut Tx) {
+    let now = Instant::now();
+    let retry = &s.data.permission_setup_reads.retry.0;
+    if retry.is_due(&(), now) {
+        start(s, true);
+    } else if let Some(at) = retry.pause_ends(&()) {
+        tx.wake_after(at.saturating_duration_since(now));
     }
 }
 
@@ -425,6 +506,7 @@ fn leave(s: &mut App) {
         reads.reading = None;
     }
     reads.again = false;
+    reads.retry.0.clear();
     reads.press = None;
     change(s, |held| {
         if let Some(Ok(reading)) = &mut held.found {
@@ -468,6 +550,8 @@ fn start(s: &mut App, whole: bool) {
     }
     let serial = reads.next();
     reads.reading = Some((serial, whole));
+    reads.retry.0.begin(&());
+    let names = reads.names.clone();
     send(
         s,
         if whole {
@@ -477,7 +561,7 @@ fn start(s: &mut App, whole: bool) {
         },
         move |consumer| async move {
             let found = if whole {
-                wire::check(&*consumer).await
+                wire::check(&*consumer, &names).await
             } else {
                 wire::list(&*consumer).await.map(Reading::listed)
             };
@@ -493,7 +577,7 @@ fn send<F: Future<Output = Answer> + Send + 'static>(
     call: Call,
     run: impl FnOnce(Arc<SubcConsumer>) -> F + Send + 'static,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = &mut s.data.permission_setup_reads.calls {
         calls.push(call);
         return;
@@ -545,11 +629,21 @@ fn take_answers(s: &mut App, tx: &mut Tx) {
 }
 
 fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
+    let was_empty = Shown::peek(&s.data.permission_setup).found == Some(Err(Gone::Empty));
     let reads = &mut s.data.permission_setup_reads;
-    if reads.reading.is_none_or(|(held, _)| held != serial) {
+    let Some((_, whole)) = reads.reading.filter(|(held, _)| *held == serial) else {
         return;
-    }
+    };
     reads.reading = None;
+    if matches!(found, Err(Gone::Empty)) && !was_empty {
+        // Once, not for each check that finds nothing again.
+        alfonso_core::log_line!("computer permissions: CortexKit listed nothing that needs one");
+    }
+    if whole && matches!(found, Err(Gone::Empty | Gone::Unreadable)) {
+        reads.retry.0.failed((), Instant::now());
+    } else {
+        reads.retry.0.answered(&());
+    }
     let again = std::mem::take(&mut reads.again);
     if let Ok(reading) = &found {
         close_card_once_allowed(s, reading);
@@ -583,7 +677,16 @@ fn drop_left_press(s: &mut App) {
         .permission_setup_reads
         .press
         .as_ref()
-        .is_some_and(|press| !s.windows.has(press.window) || !page::in_sight(s, press.window));
+        .is_some_and(|press| {
+            !s.windows.has(press.window)
+                || !match &press.ability {
+                    None => page::in_sight(s, press.window),
+                    Some(target) => {
+                        target.shown(s, press.window)
+                            && Shown::peek(&s.data.permission_setup).offers(&press.row, press.to)
+                    }
+                }
+        });
     if left {
         s.data.permission_setup_reads.press = None;
         change(s, |held| std::mem::take(&mut held.waiting));
@@ -596,7 +699,26 @@ fn drop_left_press(s: &mut App) {
 /// nothing on the computer.
 pub(crate) fn press(s: &mut App, row: VerifiedRow, to: To, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    if s.windows.get(window).gate.looks_only() || !asks(s) || !page::in_sight(s, window) {
+    if page::in_sight(s, window) {
+        resolve_press(s, row, to, window, None);
+    }
+}
+
+pub(crate) fn for_ability(s: &mut App, row: VerifiedRow, target: mail_access::Target, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if target.shown(s, window) {
+        resolve_press(s, row, To::Settings, window, Some(target));
+    }
+}
+
+fn resolve_press(
+    s: &mut App,
+    row: VerifiedRow,
+    to: To,
+    window: WindowId,
+    ability: Option<mail_access::Target>,
+) {
+    if s.windows.get(window).gate.looks_only() || !asks(s) {
         return;
     }
     let held = Shown::peek(&s.data.permission_setup);
@@ -613,6 +735,7 @@ pub(crate) fn press(s: &mut App, row: VerifiedRow, to: To, tx: &mut Tx) {
         window,
         row: row.clone(),
         to,
+        ability,
     });
     change(s, |held| {
         held.waiting = true;
@@ -680,7 +803,7 @@ pub(crate) fn close_hint(s: &mut App, feature: rules::Feature) {
 
 /// The major and minor versions of macOS decide what System
 /// Settings calls each permission.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn macos_version() -> Option<(i64, i64)> {
     let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
     Some((
@@ -690,7 +813,7 @@ fn macos_version() -> Option<(i64, i64)> {
 }
 
 /// A test names the version itself, so it draws the same on every system.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
 fn macos_version() -> Option<(i64, i64)> {
     None
 }

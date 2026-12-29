@@ -37,12 +37,19 @@ fn line(entries: &[Entry], facts: &HeldFacts) -> Vec<String> {
         id: "work".into(),
         entries: entries.to_vec(),
     }];
-    let mut lines = rows_with(&work, &view, &HashMap::new(), false, facts)
-        .into_iter()
-        .filter_map(|row| match row.what {
-            What::Stretch { summary, .. } => Some(summary.phrases),
-            _ => None,
-        });
+    let mut lines = rows_with(
+        &work,
+        &view,
+        &HashMap::new(),
+        false,
+        facts,
+        sentences::Language::English,
+    )
+    .into_iter()
+    .filter_map(|row| match row.what {
+        What::Stretch { summary, .. } => Some(summary.phrases),
+        _ => None,
+    });
     let line = lines.next().expect("the calls fold into a line");
     assert!(lines.next().is_none(), "one stretch");
     line
@@ -53,7 +60,9 @@ fn calls() -> (Vec<Entry>, HeldFacts) {
         .join("../../fixtures/phone-reader-aft-read-side-v2");
     let read = |file: &str| std::fs::read(path.join(file)).unwrap();
     let page = serde_json::from_slice(&read("01-page.json")).unwrap();
-    let things = Sample::of_page(&page).things().into_iter();
+    let things = Sample::of_page(&page)
+        .things(sentences::Language::English)
+        .into_iter();
     let entries: Vec<_> = things
         .filter_map(|thing| match thing {
             Thing::Entry(entry) if matches!(*entry, Entry::Call(_)) => Some((*entry).clone()),

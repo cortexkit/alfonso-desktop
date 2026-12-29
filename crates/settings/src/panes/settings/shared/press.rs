@@ -6,22 +6,20 @@ use std::{
     time::Instant,
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Serialize;
-
 use crate::{
     approval_registration::Rules,
     gate::{Gate, Operation, Press},
     vault_card_approval::SignError,
     wire::{
-        Op, Request, request,
-        setting_status::{Signer, SigningInput},
+        Op, Request,
+        health::ModuleNames,
+        setting_status::{SettingTexts, Signatures, Signer},
     },
 };
 
 use super::{
-    super::CheckedRegistration, Cause, Dispatched, Frozen, Outcome, Prepared,
-    RegistrationObservation, RequestId, Review, ReviewId,
+    super::CheckedRegistration, Cause, CompanionCall, Dispatched, Frozen, Outcome, Prepared,
+    RegistrationObservation, RequestId, Review, ReviewId, SentCompanion,
 };
 
 /// Input on a particular review in its owning window. The caller must pass
@@ -33,26 +31,37 @@ pub struct PublishPress<Owner> {
     pub now: Instant,
 }
 
-/// One check authorized by a spent publish press. It owns only the message
-/// to sign, not the record or a request that could be sent to the daemon.
+/// One check authorized by a spent publish press. It owns only the messages
+/// to sign, not a record or a request that could be sent to the daemon.
 #[must_use]
 pub struct SigningJob {
     id: RequestId,
-    message: Vec<u8>,
+    texts: SettingTexts,
     cancelled: Arc<AtomicBool>,
 }
 
 impl SigningJob {
+    /// Whether to ask, now that the person has pressed, if every computer
+    /// reads a signed list. One setting keeps its own form in any case.
+    pub fn should_check_readers(&self, names: &ModuleNames) -> bool {
+        self.texts.count() > 1 && names.can_check_setting_list_readers()
+    }
+
     pub fn run(self, signer: &impl Signer) -> SigningResult {
-        let input = SigningInput::new(&self.message);
-        let signature = if self.cancelled.load(Ordering::Acquire) {
-            Err(SignError::Cancelled)
+        self.run_for(signer, false)
+    }
+
+    /// `all_read_lists` is the answer to the read made for this press.
+    pub fn run_for(self, signer: &impl Signer, all_read_lists: bool) -> SigningResult {
+        let wanted = || !self.cancelled.load(Ordering::Acquire);
+        let signatures = if wanted() {
+            self.texts.sign(signer, all_read_lists, &wanted)
         } else {
-            signer.sign(input)
+            Err(SignError::Cancelled)
         };
         SigningResult {
             id: self.id,
-            signature,
+            signatures,
         }
     }
 
@@ -60,7 +69,7 @@ impl SigningJob {
     pub fn cancel(self) -> SigningResult {
         SigningResult {
             id: self.id,
-            signature: Err(SignError::Cancelled),
+            signatures: Err(SignError::Cancelled),
         }
     }
 }
@@ -68,7 +77,7 @@ impl SigningJob {
 #[must_use]
 pub struct SigningResult {
     id: RequestId,
-    signature: Result<Vec<u8>, SignError>,
+    signatures: Result<Signatures, SignError>,
 }
 
 pub(super) struct ActiveSigning {
@@ -135,11 +144,21 @@ impl DispatchTicket {
 pub struct PublishHandoff {
     ticket: DispatchTicket,
     request: Request,
+    pub(super) companion: Option<CompanionCall>,
 }
 
 impl PublishHandoff {
     pub(super) fn new(ticket: DispatchTicket, request: Request) -> Self {
-        Self { ticket, request }
+        Self {
+            ticket,
+            request,
+            companion: None,
+        }
+    }
+
+    /// The second setting's call, for right after this one's.
+    pub fn take_companion(&mut self) -> Option<CompanionCall> {
+        self.companion.take()
     }
 
     pub fn into_parts(self) -> (DispatchTicket, Request) {
@@ -197,7 +216,10 @@ impl<Owner: Copy + Eq> Review<Owner> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let job = SigningJob {
             id,
-            message: prepared.plan.signing_message().to_vec(),
+            texts: SettingTexts::new(
+                prepared.plans(),
+                &prepared.frozen.registration.key_fingerprint,
+            ),
             cancelled: Arc::clone(&cancelled),
         };
         self.outcome = Outcome::Signing {
@@ -247,10 +269,16 @@ impl<Owner: Copy + Eq> Review<Owner> {
                 return None;
             }
         };
-        let signature = match result.signature {
-            Ok(signature) if checked.verify(prepared.plan.signing_message(), &signature) => {
-                signature
-            }
+        let registration = &prepared.frozen.registration;
+        let requests = result.signatures.map(|signatures| {
+            signatures.publications(
+                &prepared.plans(),
+                &registration.key_fingerprint,
+                |text, signature| checked.verify(text, signature),
+            )
+        });
+        let mut requests = match requests {
+            Ok(Some(requests)) => requests.into_iter(),
             failure => {
                 self.reject(match failure {
                     Ok(_) => Cause::BadSignature,
@@ -260,24 +288,14 @@ impl<Owner: Copy + Eq> Review<Owner> {
                 return None;
             }
         };
-
-        #[derive(Serialize)]
-        struct Params<'a> {
-            record_b64url: &'a str,
-            payload_b64url: &'a str,
-            signer: &'a str,
-            signature_b64url: String,
-        }
-        let registration = &prepared.frozen.registration;
-        let request = request(
-            Op::FleetSettingPublish,
-            &Params {
-                record_b64url: prepared.plan.record_b64url(),
-                payload_b64url: prepared.plan.payload_b64url(),
-                signer: &registration.key_fingerprint,
-                signature_b64url: URL_SAFE_NO_PAD.encode(signature),
-            },
-        );
+        let request = requests.next()?;
+        let companion = prepared
+            .also
+            .as_ref()
+            .zip(requests.next())
+            .map(|((plan, _), request)| {
+                Box::new(SentCompanion::new(plan.record_key().id(), request))
+            });
         let ticket = DispatchTicket::new(
             RequestId {
                 sequence: 1,
@@ -296,7 +314,8 @@ impl<Owner: Copy + Eq> Review<Owner> {
             &ticket,
             request.clone(),
         )));
-        Some(PublishHandoff { ticket, request })
+        self.companion = companion;
+        Some(self.accompanied(PublishHandoff::new(ticket, request)))
     }
 }
 
@@ -306,15 +325,21 @@ pub(super) fn publication_operation(
     prepared: &Prepared,
     choice: &str,
 ) -> Operation {
-    let record = prepared.plan.record_key();
+    let records: Vec<_> = prepared
+        .plans()
+        .into_iter()
+        .map(|plan| {
+            let record = plan.record_key();
+            format!("{}:{}", record.id(), record.digest())
+        })
+        .collect();
     let signer = &prepared.frozen.registration.key_fingerprint;
     Operation {
         kind: Op::FleetSettingPublish.name(),
         target: format!(
-            "{}:{revision}:{}:{}:{signer}:{}",
+            "{}:{revision}:{}:{signer}:{}",
             id.review.0,
-            record.id(),
-            record.digest(),
+            records.join(","),
             id.sequence
         ),
         choice: choice.into(),

@@ -1,14 +1,16 @@
 //! Draws the setup sheet: the head, the parts down the left, the step on
 //! the right, and the foot's buttons and keys.
 
+use alfonso_core::phrases::Sentences as _;
 use std::sync::Mutex;
 
 use alfonso_core::panes::doctor::{CANT_START, NOT_FOUND, StartFailure};
 use alfonso_core::panes::setup::safety;
-use alfonso_core::panes::setup::{self as rules, Act, Step};
+use alfonso_core::panes::setup::{self as rules, Act, PartMark, Standing, Step};
 use alfonso_core::setup::inputs::Entry;
 use alfonso_core::setup::state::{Part, SetupState};
 use alfonso_core::setup::{PartState, Question, SummaryNote};
+use alfonso_core::sign_ins::key_import;
 use alfonso_core::stack::Unfinished;
 use rune::{
     Color, El, PhysicalInput, ScrollSource, ScrollSpec, Span, TextStyle, col, el, row, text,
@@ -20,9 +22,9 @@ use crate::icons;
 use crate::palette::Palette;
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow, Which, WindowId};
-use crate::ui::choice_card::{Card, Mark, choice_card};
+use crate::ui::choice_card::{Card, Mark, choice_card, choice_card_led};
 use crate::ui::scale::{self, S2, S4, S6, S8, S10, S12, S16, S24};
-use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, app_icon, icon, pressable};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, app_icon, icon, pressable, secret_words};
 
 /// What setup says about itself, and what it says about one part.
 const SAYS: f32 = 14.;
@@ -112,6 +114,27 @@ pub(super) fn foot_rules(s: &App, which: impl Which) -> rules::Foot {
     } else {
         foot
     }
+}
+
+/// The fields for the recovery words. A word that isn't in the word list is
+/// marked, as in Sign-ins & keys, so it is found before `ck` refuses all of
+/// them and they have to be typed again.
+fn word_grid(s: &InWindow, opened: &Opened) -> El {
+    let which = s.id();
+    let typing = opened.typing;
+    let marked = move |at: usize, text: &str| key_import::marked(text, typing == Some(at));
+    secret_words::marked_grid(
+        s,
+        &opened.words,
+        WORDS,
+        move |s, at| super::word_field(s, which, at),
+        |_, _, _| false,
+        secret_words::Marks {
+            marked: &marked,
+            spoken: key_import::words::NOT_IN_LIST,
+            focus: move |s: &mut App, at, on| super::typing_in(s, which, at, on),
+        },
+    )
 }
 
 /// Whether every recovery word setup asks for now has been typed.
@@ -263,7 +286,7 @@ pub(super) fn action(s: &InWindow, which: WindowId, button: &rules::Button) -> F
 
 pub(super) fn parts(s: &App, opened: &Opened, state: &SetupState) -> El {
     let p = &s.palette;
-    let under_way = rules::under_way(state);
+    let run = rules::standing(state);
     // A scroll the person makes holds off following the part in progress
     // for a while (`super::follow_parts`). The handler can only leave a
     // mark; the poll it wakes reads the mark with the window's clock.
@@ -308,26 +331,31 @@ pub(super) fn parts(s: &App, opened: &Opened, state: &SetupState) -> El {
                         .parts
                         .iter()
                         .enumerate()
-                        .map(|(at, part)| part_row(p, part, under_way).key(part_key(at))),
+                        .map(|(at, part)| part_row(p, part, run).key(part_key(at))),
                 ),
         )
 }
 
 /// A part's row with what it does or came to, as its plan and the stream
 /// say.
-pub(in crate::dialog) fn part_row(p: &Palette, part: &Part, under_way: bool) -> El {
-    part_row_saying(p, part, &rules::part_line(part, under_way))
+pub(in crate::dialog) fn part_row(p: &Palette, part: &Part, run: Standing) -> El {
+    part_row_saying(p, part, run, &rules::part_line(part, run))
 }
 
 /// A part's row with `line` under its name; an empty one leaves it out.
-pub(in crate::dialog) fn part_row_saying(p: &Palette, part: &Part, line: &str) -> El {
-    let (glyph, ink) = match &part.state {
-        None | Some(PartState::Waiting | PartState::Other(_)) => (&icons::CIRCLE_DASHED, p.ink_4),
-        Some(PartState::Working | PartState::ModelDownload) => (&icons::LOADER_CIRCLE, p.ink_2),
-        Some(PartState::Done) => (&icons::CIRCLE_CHECK, p.ok),
-        Some(PartState::Skipped | PartState::NotNow) => (&icons::CIRCLE_MINUS, p.ink_3),
-        Some(PartState::Limited) => (&icons::CIRCLE_ALERT, p.warn),
-        Some(PartState::Failed) => (&icons::CIRCLE_X, p.danger),
+pub(in crate::dialog) fn part_row_saying(
+    p: &Palette,
+    part: &Part,
+    run: Standing,
+    line: &str,
+) -> El {
+    let (glyph, ink) = match rules::part_mark(part, run) {
+        PartMark::Waiting => (&icons::CIRCLE_DASHED, p.ink_4),
+        PartMark::Working => (&icons::LOADER_CIRCLE, p.ink_2),
+        PartMark::Done => (&icons::CIRCLE_CHECK, p.ok),
+        PartMark::Left => (&icons::CIRCLE_MINUS, p.ink_3),
+        PartMark::Limited => (&icons::CIRCLE_ALERT, p.warn),
+        PartMark::Failed => (&icons::CIRCLE_X, p.danger),
     };
     let failed = part.state == Some(PartState::Failed);
     let line = Some(line).filter(|line| !line.is_empty());
@@ -342,7 +370,7 @@ pub(in crate::dialog) fn part_row_saying(p: &Palette, part: &Part, line: &str) -
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(". ");
+        .sentences();
     let body = col()
         .min_w(0.)
         .grow(1.)
@@ -358,7 +386,7 @@ pub(in crate::dialog) fn part_row_saying(p: &Palette, part: &Part, line: &str) -
             line.map(|line| words(line, 12., REGULAR, if failed { p.danger } else { p.ink_3 })),
         )
         .children(limit.map(|limit| words(limit, 12., REGULAR, p.ink_3)))
-        .children(rules::part_progress(part).map(|done| bar(p, done, 4.).mt(5.)));
+        .children(rules::part_progress(part, run).map(|done| bar(p, done, 4.).mt(5.)));
     row()
         .role("listitem")
         .label(spoken)
@@ -367,7 +395,13 @@ pub(in crate::dialog) fn part_row_saying(p: &Palette, part: &Part, line: &str) -
         .px(14.)
         .py(S8)
         .gap(S10)
-        .child(el().pt(1.).child(icon(glyph, 15., ink)).a11y_hidden())
+        .items_baseline()
+        .child(
+            el().self_start()
+                .pt(1.)
+                .child(icon(glyph, 15., ink))
+                .a11y_hidden(),
+        )
         .child(body.a11y_hidden())
         .children(size.map(|size| frame_text(size, 12., 16., REGULAR, p.ink_3).a11y_hidden()))
 }
@@ -422,6 +456,31 @@ fn body(p: &Palette, question: &Question) -> Vec<El> {
             }
         })
         .collect()
+}
+
+/// The sentence for a `ck` too old for what a dialog asks of it: what to run
+/// in a terminal instead, with the command written as code and the words
+/// around it in `font`.
+pub(in crate::dialog) fn run_in_a_terminal(p: &Palette, command: &str, font: TextStyle) -> El {
+    let [before, after] = rules::TOO_OLD_NOTE;
+    let plain = |value: &str| text(value.trim()).font(font).color(p.ink_2).a11y_hidden();
+    row()
+        .label(format!("{before}{command}{after}"))
+        .role("note")
+        .min_w(0.)
+        .flex_wrap()
+        .gap(S4)
+        .center_y()
+        .child(plain(before))
+        .child(
+            row()
+                .px(S4)
+                .radius(scale::RADIUS_CHIP)
+                .fill(p.sheet_3)
+                .a11y_hidden()
+                .child(text(command).font(scale::CODE).color(p.ink)),
+        )
+        .child(plain(after))
 }
 
 fn sentences<'a>(p: &'a Palette, lines: &'a [String]) -> impl Iterator<Item = El> + 'a {
@@ -493,7 +552,7 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                         .role("status")
                         .label(line),
                 )
-                .child(bar(p, fraction, S6)),
+                .child(bar(p, fraction, 6.)),
             None => column,
         },
         Step::Stopping | Step::NothingChanged => column,
@@ -556,19 +615,7 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
         ),
         Step::Words(request) => column
             .children(sentences(p, &request.body))
-            .child(
-                crate::ui::secret_words::grid(
-                    s,
-                    &opened.words,
-                    WORDS,
-                    {
-                        let which = s.id();
-                        move |s, at| super::word_field(s, which, at)
-                    },
-                    |_, _, _| false,
-                )
-                .pt(S4),
-            )
+            .child(word_grid(s, opened).pt(S4))
             .child(words(
                 &rules::words_note(request.word_count),
                 12.,
@@ -581,22 +628,7 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                 .child(prompt(p, sentence, rules::PROMPT_NOTE))
         }
         Step::Working => {
-            let done = state
-                .parts
-                .iter()
-                .filter(|part| {
-                    matches!(
-                        part.state,
-                        Some(
-                            PartState::Done
-                                | PartState::Limited
-                                | PartState::Skipped
-                                | PartState::NotNow
-                        )
-                    )
-                })
-                .count();
-            let share = done as f32 / state.parts.len().max(1) as f32;
+            let share = rules::done(state) as f32 / state.parts.len().max(1) as f32;
             column
                 .children(done_line)
                 .children(counts.then(|| bar(p, share, 6.)))
@@ -666,12 +698,10 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
             column.children(lacking.map(|lacking| words(lacking.sentence(), 14., REGULAR, p.ink_2)))
         }
         Step::NoResult => column.child(words(rules::NO_RESULT_NOTE, 14., REGULAR, p.ink_2)),
-        Step::TooOld => column.child(words(
-            rules::operator_prompt::too_old_note(super::entry(s)),
-            14.,
-            REGULAR,
-            p.ink_2,
-        )),
+        Step::TooOld => {
+            let command = rules::operator_prompt::too_old_command(super::entry(s));
+            column.child(run_in_a_terminal(p, command, TextStyle::new(SAYS, REGULAR)))
+        }
         Step::CantRun(failure) => column.child(words(
             match failure {
                 StartFailure::NotFound(_) => NOT_FOUND,
@@ -877,22 +907,22 @@ fn checklist(s: &InWindow, question: &Question) -> El {
             } else {
                 Mark::Tick(ticks.is_ticked(at))
             };
-            // Absent is not zero: a size setup doesn't give shows a dash.
-            let size = choice
-                .download_bytes
-                .map_or_else(|| "—".to_owned(), rules::size);
-            choice_card(
+            // A size setup doesn't give isn't said: the row takes no dash,
+            // which would stand for nothing beside the sizes that are known.
+            let size = choice.download_bytes.map(rules::size);
+            choice_card_led(
                 s,
                 Card {
                     key: choice_key(at),
-                    label: &choice.label,
+                    label: rules::part_name(&choice.label),
                     detail: &choice.detail,
                     mark,
                     current: current == at,
-                    aside: Some(size),
+                    aside: size,
                     note: ticks.needed_by(question, at),
                     danger: choice.tone.is_some(),
                 },
+                None,
                 move |s, tx| super::toggle(s, at, tx),
             )
         }))

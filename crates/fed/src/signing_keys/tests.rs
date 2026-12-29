@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use cortexkit_fed_client::cortexkit_trust::issuer::signing_input;
+use cortexkit_fed_client::cortexkit_trust::{Purpose, issuer::signing_input};
 use fed_core::identity::{CloudSigner, DeviceKeypair};
 use serde_json::{Value, json};
 
@@ -40,6 +40,28 @@ pub(crate) struct Issuer {
 }
 
 pub(crate) const CERTIFIER: &str = "account-key-1";
+
+/// The stand-in account service signs its own replies. It must not depend
+/// on an enrollment mode that the desktop never uses.
+pub(crate) fn test_service_issuer() -> &'static Issuer {
+    static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
+    ISSUER.get_or_init(Issuer::new)
+}
+
+pub(crate) fn test_service_keys() -> Arc<SigningKeys> {
+    let issuer = test_service_issuer();
+    let (call, _) = service([Ok(issuer.list(1, Some("active")))]);
+    SigningKeys::new(call, Some(issuer.root()))
+}
+
+pub(crate) fn with_offline_service(issuer: &Issuer) -> Arc<SigningKeys> {
+    let (call, _) = service([Err("older service".into())]);
+    SigningKeys::with_first_list(
+        call,
+        Some(issuer.root()),
+        issuer.list(1, Some("active")).as_bytes(),
+    )
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -134,13 +156,46 @@ pub(crate) fn service(
     (call, asked)
 }
 
-/// Goes with the switch: once joining checks the key for everybody, a runtime
-/// made as in the app has something to check it with.
-#[test]
-fn joining_checks_no_key_while_the_switch_is_off() {
-    let (call, asked) = service([Ok(String::new())]);
-    assert!(SigningKeys::shipped(call).is_none());
-    assert_eq!(asked.load(Ordering::Relaxed), 0);
+/// The list that CortexKit published verifies with the key in this app, and
+/// names the key that certifies accounts.
+#[tokio::test]
+async fn the_published_list_verifies_with_the_shipped_root() {
+    let (call, asked) = service([
+        Err("older service".into()),
+        Ok("unreadable".into()),
+        Ok(String::from_utf8(FIRST_LIST.to_vec()).unwrap()),
+    ]);
+    let keys = SigningKeys::shipped(call);
+    for step in 0..=3 {
+        let list = keys.stored().await.expect("a verified list");
+        assert_eq!(list.seq(), 1);
+        assert!(list.for_new(&Purpose::AccountKey, CERTIFIER).is_ok());
+        assert_eq!(asked.load(Ordering::Relaxed), step);
+        if step < 3 {
+            assert!(keys.refreshed().await.is_some());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_later_withdrawal_survives_an_older_or_unavailable_service() {
+    let issuer = Issuer::new();
+    let first = issuer.list(2, Some("active"));
+    let (call, _) = service([
+        Ok(issuer.list(1, Some("active"))),
+        Ok(issuer.list(3, Some("compromised"))),
+        Ok(first.clone()),
+        Err("unavailable".into()),
+    ]);
+    let keys = SigningKeys::with_first_list(call, Some(issuer.root()), first.as_bytes());
+    for (seq, active) in [(2, true), (3, false), (3, false), (3, false)] {
+        let list = keys.refreshed().await.unwrap();
+        assert_eq!(list.seq(), seq);
+        assert_eq!(
+            list.for_new(&Purpose::AccountKey, CERTIFIER).is_ok(),
+            active
+        );
+    }
 }
 
 #[test]
@@ -150,7 +205,7 @@ fn the_samples_root_key_is_never_the_shipped_one() {
         readme.contains(&hex(&SAMPLE_ROOT)),
         "it is the samples' key"
     );
-    assert_ne!(ROOT_PUBLIC_KEY, Some(SAMPLE_ROOT));
+    assert_ne!(ROOT_PUBLIC_KEY, SAMPLE_ROOT);
     assert_ne!(ROOT_KEY_ID, sample_root().key_id);
 }
 
@@ -171,7 +226,7 @@ async fn the_recorded_lists_verify_with_their_own_root_only() {
         assert!(keys.stored().await.is_none());
         assert_eq!(
             said.as_deref(),
-            Some("the service's list doesn't verify (wrong_root)")
+            Some("the list doesn't verify (wrong_root)")
         );
     }
 }

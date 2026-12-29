@@ -33,15 +33,11 @@ use crate::ui::scale::{
     RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE, TOOL_LOCK, TOOL_MARK,
     TOOL_TITLE,
 };
+use crate::ui::tick::{MARK, Tick, tick_box};
 use crate::ui::{hand_if, icon};
 
 /// How tall a line is taken to be before the list measures it.
 const LINE_ESTIMATE: f32 = 52.;
-/// The box a line ticks, and the tick or dash in it.
-const BOX: f32 = S16;
-const BOX_GLYPH: f32 = S12;
-/// The line round an empty box.
-const BOX_RULE: f32 = 1.5;
 /// The arrow that opens a description, and the square it is pressed in.
 const ARROW: f32 = S16;
 const ARROW_ROOM: f32 = S24;
@@ -49,7 +45,7 @@ const ARROW_ROOM: f32 = S24;
 /// edge so the line keeps its size.
 const RING: f32 = S2;
 /// How far a tool's box stands in from its group's.
-const INDENT: f32 = BOX + S10;
+const INDENT: f32 = MARK + S10;
 
 /// A key part for `line`, made from what the line shows: a tool's name and
 /// everything of it the dialog draws, or a group and the lines under it.
@@ -618,7 +614,7 @@ fn ticks(s: &App, drawn: &Drawn, look: &Look, mark: Mark, spoken: String) -> El 
         .px(S6)
         .gap(S10)
         .center_y()
-        .child(tick_box(s, mark, look.waiting));
+        .child(tick_box(&s.palette, tick_of(mark), !look.waiting));
     let tick = match mark {
         Mark::On => tick.checked(true),
         Mark::Part => tick.checked_mixed(),
@@ -633,27 +629,11 @@ fn ticks(s: &App, drawn: &Drawn, look: &Look, mark: Mark, spoken: String) -> El 
 
 /// The box a line ticks: empty, ticked, or with a dash while only some of a
 /// group's tools are ticked.
-fn tick_box(s: &App, mark: Mark, waiting: bool) -> El {
-    let p = &s.palette;
-    let square = row()
-        .size(BOX, BOX)
-        .shrink_by(0.)
-        .center()
-        .radius(RADIUS_CHIP)
-        .a11y_hidden();
-    let square = match mark {
-        Mark::Off => square.border(BOX_RULE, p.control_rule).border_layout(),
-        Mark::On => square
-            .fill(p.picked_mark)
-            .child(icon(&icons::CHECK, BOX_GLYPH, p.sheet)),
-        Mark::Part => square
-            .fill(p.picked_mark)
-            .child(icon(&icons::MINUS, BOX_GLYPH, p.sheet)),
-    };
-    if waiting {
-        square.opacity(UNPRESSABLE)
-    } else {
-        square
+fn tick_of(mark: Mark) -> Tick {
+    match mark {
+        Mark::Off => Tick::Off,
+        Mark::On => Tick::On,
+        Mark::Part => Tick::Part,
     }
 }
 
@@ -781,7 +761,7 @@ fn details(s: &App, shown: &Row, owner: &str) -> El {
     col()
         .w_full()
         .min_w(0.)
-        .pl(S8 + BOX + S10)
+        .pl(S8 + MARK + S10)
         .pr(S12)
         .pt(S2)
         .pb(S12)

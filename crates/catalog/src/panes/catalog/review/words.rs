@@ -55,7 +55,7 @@ impl Noun {
     pub fn word(self) -> &'static str {
         match self {
             Self::Skill => "skill",
-            Self::Flow => "flow",
+            Self::Flow => "automation",
             Self::Persona => "persona",
             Self::Plugin => "plugin",
             Self::MemoryPack => "memory pack",
@@ -107,6 +107,10 @@ pub const LOST: &str = "We haven\u{2019}t heard back yet.";
 pub const LOST_ASIDE: &str = "Check the status before trying again.";
 /// What the dialog says when the service says the approval was refused.
 pub const NOT_SAVED: &str = "Your choice wasn\u{2019}t saved.";
+/// What the dialog says while another installation on the computer hasn't
+/// become active yet.
+pub const INSTALL_PENDING: &str =
+    "Another installation hasn\u{2019}t finished yet. Try again once it has.";
 /// What the dialog says when the service says the approval's key belongs
 /// to another request.
 pub const CONFLICT: &str = "We couldn\u{2019}t match this reply to your request.";
@@ -349,6 +353,8 @@ pub fn refused_because(code: &Code) -> Option<&'static str> {
         Code::ReviewBoundToProposal => super::PROPOSAL,
         Code::UnknownMethod => UNSUPPORTED,
         Code::AppTooOld => APP_TOO_OLD,
+        // One installation at a time can wait to become active.
+        Code::Unrecognized(code) if code == "install_review_pending" => INSTALL_PENDING,
         Code::ReviewApplying
         | Code::RequestKeyConflict
         | Code::ApprovalNotNeeded

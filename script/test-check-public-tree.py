@@ -218,6 +218,14 @@ class PublicTreeTests(unittest.TestCase):
         self.commit()
         self.gate(hits=[f"private-repo reject:{line}" for line in (1, 2, 3)], forbidden=[name])
 
+    def test_public_chat_rules_do_not_cover_a_sibling_repository(self):
+        origin = "github" + ".com"
+        root = "git+https://" + origin + "/cortexkit/alfonso-rules"
+        rev = "?rev=" + "a" * 40
+        self.put("Cargo.lock", root + rev + "\n" + root + "-private" + rev)
+        self.commit()
+        self.gate(hits=["private-repo Cargo.lock:2"])
+
     def test_unmarked_random_ids_fail_but_short_marked_or_patterned_fixtures_pass(self):
         self.put("accept.txt", "\n".join([
             "ses_abc", "bg_" + "000000" + "a" * 10, "bg_dispatch_" + "000000" + "b" * 18,

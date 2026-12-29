@@ -10,12 +10,14 @@ use std::rc::{Rc, Weak};
 use alfonso_core::panes::room::dialog::Open;
 use alfonso_core::panes::room::{self as rules, links, posting};
 use alfonso_core::panes::rooms;
+use alfonso_core::panes::words::LinkOrigin;
 use alfonso_core::wire::rooms::{Room, RoomFeed};
-use rune::{El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Tx, col, el};
+use rune::{El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, Tx, col, el};
 
 use super::{Drawn, notice, room};
 use crate::state::{App, InWindow, SCENE, Which, WindowId};
 use crate::ui::action::Painted;
+use crate::ui::scale::S24;
 use crate::views::Component;
 
 pub(crate) mod actions;
@@ -56,6 +58,23 @@ pub(crate) fn link_scene(s: &mut App, pane: u64) {
     let views = &mut s.windows.scene_mut().panes.room_posts.views;
     views.get_mut().insert(pane, view);
     *s.data.room_rows_version += 1;
+}
+
+/// Shows the room as the first press of the Agree key leaves it, naming its
+/// newest post by someone else. Nothing is sent.
+pub(crate) fn agree_again_scene(s: &mut App, pane: u64) {
+    let id = s.picked_room_id(SCENE).expect("the sample room").to_owned();
+    let window = s.windows.first_id();
+    let feed = s.data.room_feed(&id);
+    let history = s.panes.room_posts.history(s, &id, feed);
+    let rows = &history.expect("the sample room's posts").rows;
+    let seq = posting::agree_target(rows, None, None, None)
+        .expect("a post by someone else")
+        .seq;
+    let mut view = View::new(&id, false, false);
+    view.named = send::Named::for_scene(s, window, pane, seq);
+    let views = &mut s.windows.scene_mut().panes.room_posts.views;
+    views.get_mut().insert(pane, view);
 }
 
 /// Gives the last sample post minted ids to open, for a picture of linked ids.
@@ -113,6 +132,30 @@ pub(crate) fn mention_edit<'a>(
 ) -> Option<&'a mut rune::TextEdit> {
     host_room(s, which, pane).filter(|picked| picked.can_post && picked.id == room)?;
     Some(&mut send::editor(s, which, room).after)
+}
+
+/// The field keyed `key` of a room's message box on the page the window
+/// `which` shows, as that window edits it.
+pub(crate) fn field_keyed<'a>(
+    s: &'a mut App,
+    which: impl Which,
+    key: &str,
+) -> Option<&'a mut rune::TextEdit> {
+    let window = s.windows.id_of(which);
+    let room = s.picked_room_id(window)?.to_owned();
+    let quotes = (s.panes.room_posts.drafts.draft(&room)).map_or(0, |draft| draft.quotes.len());
+    let at = s.shown_panes(window).into_iter().find_map(|(pane, _)| {
+        let keys = send::quote_keys(pane, &room);
+        // The last field is one past the last quote.
+        (0..=quotes).find(|&at| {
+            if at < quotes {
+                keys.before(at) == key
+            } else {
+                keys.after == key
+            }
+        })
+    })?;
+    Some(send::editor(s, window, &room).field(at))
 }
 
 /// The names a mention in the picked room may put in its member group.
@@ -200,6 +243,13 @@ struct View {
     /// The post whose More button opened the window's menu. The menu hangs
     /// from that button, so the post keeps its bar while the menu is open.
     more: Option<u64>,
+    /// Whether the person clicked in the open room dialog. Unlike a pane, a
+    /// dialog has the keyboard from the click that opened it, which says
+    /// nothing of where they mean to type.
+    clicked: bool,
+    /// The post the Agree key's first press named, until its second press or
+    /// until it has waited its time.
+    named: Option<send::Named>,
     /// An opening seek must land before its initial position counts as read.
     opening: bool,
     moved: Rc<Cell<bool>>,
@@ -417,6 +467,8 @@ impl View {
             pointed: None,
             on_bar: None,
             more: None,
+            clicked: false,
+            named: None,
             opening: false,
             moved: Rc::new(Cell::new(false)),
             user_scroll: Rc::new(Cell::new(false)),
@@ -519,6 +571,27 @@ pub(crate) fn begin_writing(s: &App, pane: u64, tx: &mut Tx) -> bool {
     } else {
         false
     }
+}
+
+/// Notes a press in the room dialog of the window `which`.
+pub(crate) fn dialog_pressed(s: &mut App, which: impl Which) {
+    let which = s.windows.id_of(which);
+    if dialog_clicked(s, which) {
+        return;
+    }
+    let own = &mut s.windows.get_mut(which).panes.room_posts;
+    if let Some(view) = own.views.get_mut().get_mut(&crate::dialog::room::PANE) {
+        view.clicked = true;
+    }
+}
+
+/// Whether the person clicked in the room dialog of the window `which` since
+/// it opened.
+pub(crate) fn dialog_clicked(s: &App, which: impl Which) -> bool {
+    let views = s.windows.get(which).panes.room_posts.views.borrow();
+    views
+        .get(&crate::dialog::room::PANE)
+        .is_some_and(|view| view.clicked)
 }
 
 pub(crate) fn can_write(s: &App, which: impl Which, pane: u64) -> bool {
@@ -900,44 +973,48 @@ fn history_scroll(
     } else {
         list
     };
-    col()
-        .key(scope)
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        .scroll(ScrollSpec::stick_bottom())
-        .scroll_fade(ScrollFade::strength(24.).linear().full_at(0.5))
-        .on_selection_change(move |s: &mut App, change, tx| {
-            if let Some(view) = s
-                .windows
-                .live_mut(window)
-                .and_then(|own| own.panes.room_posts.views.get_mut().get_mut(&pane))
-            {
-                view.selected = change
-                    .selection()
-                    .map(|selection| selection.text().to_string())
-                    .unwrap_or_default();
-            }
-            // The room only reads it when the person asks to quote.
-            tx.live_only();
-        })
-        .on_scroll_offset(move |at| {
-            let before = position.replace(at.offset[1]);
-            if at.offset[1] != before
-                && at.source == rune::ScrollSource::Direct
-                && let Some(flag) = &user_scroll
-                && !flag.replace(true)
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
-        })
-        .on_at_bottom_if(move |s: &mut App, at_bottom| note_bottom(s, window, pane, at_bottom))
-        // A short history sits against the composer rather than
-        // leaving a gap between it and the newest post.
-        .child(el().grow(1.))
-        .child(list)
+    // Post jumps restore a reading place at its saved offset.
+    crate::ui::scroll_fade_only(
+        col()
+            .key(scope)
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            .scroll(ScrollSpec::stick_bottom()),
+        S24,
+    )
+    .on_selection_change(move |s: &mut App, change, tx| {
+        if let Some(view) = s
+            .windows
+            .live_mut(window)
+            .and_then(|own| own.panes.room_posts.views.get_mut().get_mut(&pane))
+        {
+            view.selected = change
+                .selection()
+                .map(|selection| selection.text().to_string())
+                .unwrap_or_default();
+        }
+        // The room only reads the words when the person asks to quote,
+        // but the status bar names Quote by whether there are any.
+        crate::chat::shortcuts::note_selection(s, pane, change.selection(), tx);
+    })
+    .on_scroll_offset(move |at| {
+        let before = position.replace(at.offset[1]);
+        if at.offset[1] != before
+            && at.source == rune::ScrollSource::Direct
+            && let Some(flag) = &user_scroll
+            && !flag.replace(true)
+            && let Some(wake) = &waker
+        {
+            wake();
+        }
+    })
+    .on_at_bottom_if(move |s: &mut App, at_bottom| note_bottom(s, window, pane, at_bottom))
+    // A short history sits against the composer rather than
+    // leaving a gap between it and the newest post.
+    .child(el().grow(1.))
+    .child(list)
 }
 
 fn note_bottom(s: &mut App, window: WindowId, pane: u64, at_bottom: bool) -> bool {
@@ -1061,37 +1138,42 @@ fn follow_reached(s: &mut App, pane: u64, tx: &mut Tx) -> bool {
         return false;
     }
     let room = view.room.clone();
-    let author = author_of(s, &room, &stop.post);
+    let origin = origin_of(s, &room, &stop.post);
     let href = stop.destination.clone();
     let open = move |s: &mut App, tx: &mut Tx| {
-        open_link(s, pane, (&room, author.as_deref()), &href, tx);
+        open_link(s, pane, (&room, origin), &href, tx);
     };
     crate::ui::links::follow(s, &stop.text, &stop.destination, open, tx);
     true
 }
 
-/// The Fonso that wrote the post named `post` in room `room`, when a Fonso
-/// did.
-fn author_of(s: &App, room: &str, post: &str) -> Option<String> {
-    let history = s
-        .panes
-        .room_posts
-        .history(s, room, s.data.room_feed(room))?;
-    history.rows.iter().find_map(|row| match row {
-        rules::Row::Post(held) if held.key() == post => held.who.agent.clone(),
+/// Whose words the post named `post` in room `room` is, for the links in it.
+fn origin_of(s: &App, room: &str, post: &str) -> LinkOrigin {
+    let feed = s.data.room_feed(room);
+    let Some(history) = s.panes.room_posts.history(s, room, feed) else {
+        return LinkOrigin::default();
+    };
+    let mut rows = history.rows.iter();
+    rows.find_map(|row| match row {
+        rules::Row::Post(held) if held.key() == post => Some(words_of(held)),
         _ => None,
     })
+    .unwrap_or_default()
 }
 
-/// Opens the link `href` of a post in room `room`, which the Fonso `author`
-/// wrote when one did.
-fn open_link(
-    s: &mut App,
-    pane: u64,
-    (room, author): (&str, Option<&str>),
-    href: &str,
-    tx: &mut Tx,
-) {
+/// Whose words `post` is, for the links in it: the Fonso's that wrote it,
+/// when one did, on the computer it wrote them on.
+fn words_of(post: &rules::Post) -> LinkOrigin {
+    LinkOrigin {
+        agent: post.who.agent.clone(),
+        written_on: post.written_on.clone(),
+        ..LinkOrigin::default()
+    }
+}
+
+/// Opens the link `href` of a post in room `room`, whose words come from
+/// `origin`.
+fn open_link(s: &mut App, pane: u64, (room, origin): (&str, LinkOrigin), href: &str, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
     s.windows.get_mut(window).panes.room_posts.drop_link(pane);
     if let Some(seq) = alfonso_core::room_refs::post_of(href) {
@@ -1101,10 +1183,6 @@ fn open_link(
         // The same way as a link anywhere else: a file opens in the reader,
         // a web address in the browser, and nothing leaves a window a
         // script drives.
-        let origin = alfonso_core::panes::words::LinkOrigin {
-            agent: author.map(str::to_owned),
-            ..Default::default()
-        };
         crate::panes::document::open_link(s, href, origin, None, tx);
     }
 }
@@ -1130,8 +1208,20 @@ pub(crate) fn before_key(s: &mut App, event: &KeyEvent, tx: &Tx) {
         && let Some(pane) = pane
         && tx.focused() == Some(focus_key(pane).as_str())
     {
-        let own = &mut s.windows.get_mut(tx.window_key()).panes.room_posts;
-        own.drop_link(pane);
+        // Looked at first: a mutable borrow of the rooms' state is a write, and
+        // every key in any pane would build the rooms again.
+        let window = s.windows.get(tx.window_key());
+        let reached = window
+            .panes
+            .room_posts
+            .views
+            .borrow()
+            .get(&pane)
+            .is_some_and(|view| view.reached.is_some());
+        if reached {
+            let own = &mut s.windows.get_mut(tx.window_key()).panes.room_posts;
+            own.drop_link(pane);
+        }
     }
 }
 
@@ -1146,9 +1236,9 @@ pub fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
-        // Agrees with a post, as its Agree button does: the one under the
-        // pointer, else the one core's rule picks. A held key's repeats are
-        // not presses, so they send nothing.
+        // Names a post to agree with, the one under the pointer or else the
+        // one core's rule picks, and agrees with it at the second press. A
+        // held key's repeats are not presses, so they do neither.
         // Only while the pane itself holds the keyboard: a key on a link
         // in a post, or typed in the message box, is that control's.
         _ if !pane_focused => {}
@@ -1156,6 +1246,21 @@ pub fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool {
             if !tx.key_repeat() {
                 send::agree_key(s, pane, tx);
             }
+            return true;
+        }
+        // Lets go of the post the Agree key named, before Escape does
+        // anything else.
+        Key::Escape
+            if s.windows
+                .get(tx.window_key())
+                .panes
+                .room_posts
+                .views
+                .borrow()
+                .get(&pane)
+                .is_some_and(|view| view.named.is_some()) =>
+        {
+            send::name(s, s.windows.id_of(tx.window_key()), pane, None);
             return true;
         }
         Key::Text(t) if t == "q" => return send::quote(s, pane, None, tx),
@@ -1237,8 +1342,8 @@ pub(crate) fn scene_repair_question(s: &mut App, room: &str) {
     s.panes.room_posts.repair.ask(room);
 }
 
-#[cfg(all(test, tests_in = "room_posts"))]
-mod shared_tests;
+#[cfg(test)]
+tests_in! { room_posts: mod shared_tests; }
 
 /// Take an explicit older-page request and carry on following a post link.
 /// Returns the rooms that want an older page and whether a mark or notice changed.
@@ -1277,6 +1382,7 @@ pub(crate) fn poll(s: &mut App, shown: &[u64], tx: &mut Tx) -> (HashSet<String>,
             .filter(|pane| {
                 views.get(pane).is_some_and(|view| {
                     view.mark.is_some_and(|(_, until)| until <= clock)
+                        || view.named.as_ref().is_some_and(|named| named.over(clock))
                         || view
                             .failure
                             .as_ref()
@@ -1291,6 +1397,10 @@ pub(crate) fn poll(s: &mut App, shown: &[u64], tx: &mut Tx) -> (HashSet<String>,
             if view.mark.is_some_and(|(_, until)| until <= clock) {
                 view.mark = None;
                 view.shown += 1;
+                redraw = true;
+            }
+            if view.named.as_ref().is_some_and(|named| named.over(clock)) {
+                view.named = None;
                 redraw = true;
             }
             if view
@@ -1442,11 +1552,11 @@ pub(crate) fn poll(s: &mut App, shown: &[u64], tx: &mut Tx) -> (HashSet<String>,
     (older, redraw)
 }
 
-#[cfg(all(test, tests_in = "room_posts"))]
-mod action_tests;
-#[cfg(all(test, tests_in = "room_posts"))]
-mod send_tests;
-#[cfg(all(test, tests_in = "room_posts"))]
-mod tests;
-#[cfg(all(test, tests_in = "room_posts"))]
-mod window_tests;
+#[cfg(test)]
+tests_in! { room_posts: mod action_tests; }
+#[cfg(test)]
+tests_in! { room_posts: mod send_tests; }
+#[cfg(test)]
+tests_in! { room_posts: mod tests; }
+#[cfg(test)]
+tests_in! { room_posts: mod window_tests; }

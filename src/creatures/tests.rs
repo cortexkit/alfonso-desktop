@@ -190,6 +190,44 @@ fn wait_takes_every_size_of_each_pinned_type_at_once() {
 }
 
 #[test]
+fn a_stored_folded_paper_creature_draws_independently_of_the_picker() {
+    // A paired computer can choose a newer type before this picker lists it.
+    let kind = "creature.folded-paper";
+    assert!(avatar_kind(kind).is_none());
+    assert_eq!(avatar::types().len(), 7);
+    let saved = fixtures::stored(fixtures::GENOME_B, kind, 1);
+    let prepared = Prepared::read(&saved).unwrap();
+    let genome = hex::decode(saved.genome.trim()).unwrap();
+    for size in [24, 92] {
+        let image = prepared.image(Mood::Neutral, size).unwrap();
+        assert!(
+            image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 0)
+        );
+        let expected = avatar::render_image(
+            &genome,
+            kind,
+            1,
+            avatar::Mood::Neutral,
+            size,
+            &avatar::ImageOptions {
+                ground_shadow: avatar::GroundShadow::Keep,
+                alpha: avatar::Alpha::Straight,
+            },
+        )
+        .unwrap();
+        assert!(
+            image.pixels == expected.pixels,
+            "paper animals have no ground shadow"
+        );
+    }
+}
+
+#[test]
 fn a_creature_stored_as_version_2_is_drawn_as_that_version() {
     let render = |version| {
         Prepared::read(&fixtures::stored(fixtures::GENOME_B, avatar::WILD, version))

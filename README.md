@@ -8,11 +8,16 @@ and months: what each one is doing, what it needs from you, and your chats with 
 > **Alpha.** Alfonso is part of the CortexKit alpha, which is open to everybody. It works,
 > but expect rough edges and changes between versions.
 
-**First install:** download [Alfonso Setup](https://github.com/cortexkit/alfonso-desktop/releases/latest), extract the ZIP for your computer and open Alfonso Setup. The `alfonso-desktop` ZIPs are updates, not installers.
+**First install:** download [Alfonso Setup](https://github.com/cortexkit/alfonso-desktop/releases/latest)
+for your computer. Extract the ZIP and open **Alfonso Setup** on macOS,
+**Alfonso Setup.exe** on Windows or **alfonso-setup** on Linux. It installs
+CortexKit and opens Alfonso.
 
-**From a terminal:** on macOS and Linux:
-`curl -fsSL https://cortexkit.io/install | bash`. On Windows, in PowerShell:
-`irm https://cortexkit.io/install/win | iex`.
+**Already using Alfonso?** Open **Settings → Updates**. The `alfonso-desktop`
+ZIPs are for updates, not first installs.
+
+Alfonso has update packages for both Apple silicon and Intel Macs. Alfonso Setup
+for Intel Macs will follow when CortexKit has an Intel release.
 
 Alfonso is a window onto the CortexKit service on your computer. It holds no AI model and
 no Fonsos itself, so it needs CortexKit installed and running to show anything of yours.
@@ -23,7 +28,7 @@ To look around without it, run the app with its [sample fleet](#running).
 <img src="assets/readme/focus.png" alt="The Focus page with one Fonso: its board on the left, its chat in the middle, and its notes, context, questions and timeline on the right. The names and texts are made up." width="1440">
 
 The rail lists your Fonsos, first the ones that need you. Below them are places such as
-Rooms, Artifacts, Flows, Computers, Usage, Analytics and Settings.
+Rooms, Artifacts, Automations, Computers, Usage, Analytics and Settings.
 
 Each tab in the title bar is a page of panes. Focus shows one Fonso: its board, its chat,
 the questions it has for you, the work it handed out and its timeline. Chats shows several
@@ -108,7 +113,7 @@ programs, then run those tests separately:
 ```sh
 cargo build --locked -p alfonso-pdf-renderer --bin alfonso-desktop-pdf
 cargo build --locked -p alfonso-pdf-client --features test-support --bin alfonso-pdf-fake-renderer
-cargo test --locked --bin alfonso-desktop -- --ignored panes::pdf::tests::real_renderer
+cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer
 ```
 
 For a release build, add `--release` to all three commands. The tests fail

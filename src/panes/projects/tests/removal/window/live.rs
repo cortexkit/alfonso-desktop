@@ -937,6 +937,101 @@ fn a_lost_answer_is_sent_again_only_by_a_new_press_with_the_same_bytes() {
 }
 
 #[test]
+fn removal_setup_offer_reads_a_new_preview_and_leaves_the_write_to_the_person() {
+    use crate::dialog::setup::operator_prompt_scenes::{
+        complete_on_open, service_ready, service_setup_required,
+    };
+
+    for (records, reason) in [
+        (true, "setup_required"),
+        (false, "setup_required"),
+        (true, "timeout"),
+        (false, "timeout"),
+    ] {
+        let workshop = Peer::new(B, answering);
+        let mut first = true;
+        let mut desk =
+            Desk::new(
+                &[("Workshop", &workshop)],
+                Box::new(move |op, _| {
+                    (op == Op::ProjectRemove && std::mem::take(&mut first)).then(|| {
+                        Err(CallError::Module(serde_json::from_value(json!({
+                    "code": "operator_presence_unavailable", "message": "could not confirm",
+                    "detail": {"reason": reason}
+                })).unwrap()))
+                    })
+                }),
+            );
+        switch_records_review(records);
+        desk.w.rt.update(|s, _| service_setup_required(s));
+        let (remove, setup) = if records {
+            (CONFIRM, "removal-review-setup-operator-prompt")
+        } else {
+            (TODAY_CONFIRM, "remove-registration-setup-operator-prompt")
+        };
+        desk.open();
+        desk.w.until("Remove offered", |rt| enabled(rt, remove));
+        if records {
+            desk.choose();
+        }
+        let previews = desk.asked(Op::ProjectRemovePreview);
+        later(&mut desk.w.rt);
+        press(&mut desk.w.rt, remove);
+        desk.w.until("the refusal", |rt| {
+            !enabled(rt, remove) && rt.state.panes.projects.sending.is_none()
+        });
+        assert_eq!(desk.removals(), 1);
+        if reason == "timeout" {
+            assert!(rect_of(&desk.w.rt, setup).is_none());
+            continue;
+        }
+
+        desk.w
+            .until("Set up offered", |rt| rect_of(rt, setup).is_some());
+        desk.w.rt.update(|s, _| complete_on_open(s));
+        later(&mut desk.w.rt);
+        press(&mut desk.w.rt, setup);
+        desk.w.until("setup over the removal", |rt| {
+            matches!(&*rt.state.windows.first().dialog, Some(Dialog::Setup(_)))
+        });
+        desk.w
+            .until("setup can close", |rt| rect_of(rt, "setup-close").is_some());
+        press(&mut desk.w.rt, "setup-close");
+        desk.w.until("back at the refusal", |rt| {
+            !matches!(&*rt.state.windows.first().dialog, Some(Dialog::Setup(_)))
+                && rect_of(rt, setup).is_some()
+        });
+        desk.w.rt.update(|s, _| service_ready(s));
+        desk.w.until("fresh review offered", |rt| {
+            enabled(rt, remove) && rect_of(rt, setup).is_none()
+        });
+        assert_eq!(desk.asked(Op::ProjectRemovePreview), previews + 1);
+        assert_eq!(desk.removals(), 1);
+        if records {
+            assert_eq!(
+                words_of(&desk.w.rt, COUNT).as_deref(),
+                Some("1 group selected for deletion")
+            );
+        }
+
+        later(&mut desk.w.rt);
+        press(&mut desk.w.rt, remove);
+        let calls = desk.w.calls.clone();
+        desk.w
+            .until("a second explicit write", |_| calls.writes().len() == 2);
+        let writes = desk.w.calls.writes();
+        assert_ne!(
+            writes[0].1["params"]["request_key"],
+            writes[1].1["params"]["request_key"]
+        );
+        assert_eq!(
+            writes[0].1["params"]["owners"],
+            writes[1].1["params"]["owners"]
+        );
+    }
+}
+
+#[test]
 fn a_second_click_and_a_second_press_send_nothing_more() {
     let workshop = Peer::new(B, answering);
     let mut desk = Desk::new(&[("Workshop", &workshop)], as_usual());

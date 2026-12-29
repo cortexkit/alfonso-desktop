@@ -72,6 +72,7 @@ fn recorded(
             let response = extra(op, &params).or_else(|| {
                 Some(match op {
                     Op::CoreAgentOpenWork => fixture_reply(work),
+                    Op::AgentArchiveTargets => json!({"result":{"agent_id":agent,"targets":[]}}),
                     Op::ArchiveList => fixture_reply(if password {
                         scenes::PASSWORD_LIST
                     } else {
@@ -117,6 +118,115 @@ fn open_form(rt: &mut Runtime<App>, id: &str) {
 fn type_word(rt: &mut Runtime<App>, field: &str, word: &str) {
     details::press(rt, field);
     details::key(rt, Key::Text(word.into()));
+}
+
+#[test]
+fn an_unread_archive_status_cannot_be_mistaken_for_a_lost_start() {
+    let (mut rt, id, calls) = window(false, EMPTY_WORK, freezing(), |op, _| {
+        (op == Op::AgentArchiveTargets)
+            .then(|| json!({"result":{"agent_id":"another", "targets":[]}}))
+    });
+    open_form(&mut rt, &id);
+    settle(&mut rt, 4);
+    assert!(
+        crate::screen_tests::top_of(
+            &rt,
+            "Alfonso couldn’t check whether an archive is in progress."
+        )
+        .is_some()
+    );
+    details::press(&mut rt, START);
+    assert!(details::sent(&calls, Op::AgentArchive).is_empty());
+    assert!(details::sent(&calls, Op::AgentArchiveCancel).is_empty());
+}
+
+#[test]
+fn reopening_archive_follows_the_existing_operation_without_starting_again() {
+    let rows = value(include_str!(
+        "../../../../fixtures/agent-archive-v1.5/admission.json"
+    ));
+    let cut = rows[22]["reply"]["result"]["open_archive"]["cut_id"].clone();
+    let (rt, id, calls) = details::window();
+    let mut targets = rows[22]["reply"].clone();
+    targets["result"]["agent_id"] = json!(id);
+    let mut status = rows[20]["reply"].clone();
+    status["result"]["agent_id"] = json!(id);
+    let (mut rt, id, calls) =
+        recorded(
+            rt,
+            id,
+            calls,
+            true,
+            EMPTY_WORK,
+            waiting(),
+            move |op, _| match op {
+                Op::AgentArchiveTargets => Some(targets.clone()),
+                Op::AgentArchiveStatus => Some(status.clone()),
+                Op::AgentArchiveCancel => Some(rows[30]["reply"].clone()),
+                _ => None,
+            },
+        );
+    open_form(&mut rt, &id);
+    settle(&mut rt, 4);
+    assert_eq!(
+        details::sent(&calls, Op::AgentArchiveStatus),
+        [json!({"cut_id":cut})]
+    );
+    assert!(details::sent(&calls, Op::AgentArchive).is_empty());
+    assert!(details::sent(&calls, Op::AgentArchiveCancel).is_empty());
+    assert!(rect_of(&rt, PASSWORD).is_none());
+    assert!(rect_of(&rt, START).is_none());
+    details::press(&mut rt, CANCEL);
+    let cancels = details::sent(&calls, Op::AgentArchiveCancel);
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["cut_id"], cut);
+    assert!(rect_of(&rt, CANCEL).is_none());
+}
+
+#[test]
+fn archive_setup_offer_keeps_both_password_fields_without_restarting() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    const OFFER: &str = "details-archive-setup-operator-prompt";
+    for reason in ["setup_required", "timeout"] {
+        let (mut rt, id, calls) =
+            window(true, EMPTY_WORK, freezing(), move |op, _| {
+                (op == Op::AgentArchive).then(|| json!({
+                "code": "operator_presence_unavailable", "message": "Verification unavailable",
+                "detail": {"reason": reason}
+            }))
+            });
+        rt.update(|s, _| setup::service_setup_required(s));
+        open_form(&mut rt, &id);
+        type_word(&mut rt, PASSWORD, "used-once");
+        type_word(&mut rt, AGAIN, "used-once");
+        details::press(&mut rt, START);
+        setup::wait_for(&mut rt, |rt| {
+            matches!(
+                rt.state.data.archives.get(&id).map(|entry| &entry.state),
+                Some(State::Rejected(_))
+            )
+        });
+        if reason == "timeout" {
+            assert!(rect_of(&rt, OFFER).is_none());
+        } else {
+            let (_, form) = visible(&rt.state, crate::state::FIRST).unwrap();
+            assert!(form.password.text.is_empty() && form.again.text.is_empty());
+            type_word(&mut rt, PASSWORD, "still-typed");
+            type_word(&mut rt, AGAIN, "still-typed");
+            setup::visit_sheet(&mut rt, OFFER);
+            let (_, form) = visible(&rt.state, crate::state::FIRST).unwrap();
+            assert_eq!(form.password.text, "still-typed");
+            assert_eq!(form.again.text, "still-typed");
+            rt.update(|s, _| setup::service_ready(s));
+            setup::wait_for(&mut rt, |rt| rt.state.data.archives.get(&id).is_none());
+            assert!(rect_of(&rt, OFFER).is_none());
+            let (_, form) = visible(&rt.state, crate::state::FIRST).unwrap();
+            assert_eq!(form.password.text, "still-typed");
+            assert_eq!(form.again.text, "still-typed");
+            assert!(rect_of(&rt, START).is_some());
+        }
+        assert_eq!(details::sent(&calls, Op::AgentArchive).len(), 1);
+    }
 }
 
 #[test]
@@ -261,6 +371,29 @@ fn step_to_freezing(rt: &mut Runtime<App>, id: &str) {
 }
 
 #[test]
+fn archive_format_requires_an_update_instead_of_an_immediate_retry() {
+    let (mut rt, id, calls) = start_waiting();
+    step_to_freezing(&mut rt, &id);
+    let cut = waiting().cut_id;
+    let next: Status = wire::body(&serde_json::to_vec(&json!({"result": {
+        "cut_id":cut,"agent_id":id,"state":{"kind":"failed","step":"freezing",
+        "code":"archive_format_unconfirmed","detail":{"module_id":"prefrontal","ref_kind":"agent"}}
+    }})).unwrap()).unwrap();
+    rt.update(|s, _| source::frame(&mut s.data, &id, &cut, next));
+    settle(&mut rt, 4);
+    let name = &rt.state.agent(&id).unwrap().name;
+    assert!(details::text(
+        &rt,
+        &format!(
+            "Stopping {name}: Agent Coordination couldn’t confirm the archive format. Check for updates before trying again."
+        )
+    ));
+    assert!(rect_of(&rt, START).is_none());
+    assert!(rect_of(&rt, CANCEL).is_none());
+    assert_eq!(details::sent(&calls, Op::AgentArchive).len(), 1);
+}
+
+#[test]
 fn details_archive_stop_uses_one_held_stop_of_the_reported_turn() {
     let (mut rt, _, calls) = start_waiting();
     let at = hold_stop(&mut rt);
@@ -391,6 +524,59 @@ fn details_archive_password_is_absent_from_drafts_views_logs_and_debug() {
             );
         }
     }
+}
+
+#[test]
+fn a_returned_fonso_opens_details_instead_of_the_previous_archive_receipt() {
+    let done = starting_status(scenes::ROUNDTRIP, |stage| *stage == Stage::Done);
+    let (mut rt, id, calls) = window(false, EMPTY_WORK, done, |_, _| None);
+    open_form(&mut rt, &id);
+    details::press(&mut rt, START);
+    settle(&mut rt, 5);
+    assert!(
+        rect_of(&rt, SAVE).is_some(),
+        "the original receipt offers a copy"
+    );
+    details::press(&mut rt, "details-archive-close");
+    assert!(opened(&rt.state, crate::state::FIRST).is_none());
+
+    // Another computer can bring the same Fonso back without a local Restore dialog.
+    let place = |status: &str| {
+        serde_json::from_value(json!({
+            "agent_id": id, "status": status, "stale": false,
+        }))
+        .unwrap()
+    };
+    let set = |rt: &mut Runtime<App>, status: &str| {
+        rt.update(|s, _| {
+            let agent = s
+                .model
+                .agents
+                .iter_mut()
+                .find(|agent| agent.id == id)
+                .unwrap();
+            agent.place = Some(place(status));
+        });
+    };
+    set(&mut rt, "archived");
+    details::show(&mut rt, &id);
+    assert!(rect_of(&rt, SAVE).is_some(), "still archived");
+    details::press(&mut rt, "details-archive-close");
+    set(&mut rt, "held_here");
+    details::show(&mut rt, &id);
+    assert!(
+        visible(&rt.state, crate::state::FIRST).is_none(),
+        "Details reopened a finished archive"
+    );
+    assert!(rect_of(&rt, ROW).is_some());
+    details::press(&mut rt, ROW);
+    assert!(
+        rect_of(&rt, START).is_some(),
+        "a new archive needs a new review"
+    );
+    assert!(rect_of(&rt, SAVE).is_none());
+    assert_eq!(details::sent(&calls, Op::AgentArchive).len(), 1);
+    assert!(details::sent(&calls, Op::AgentArchiveCancel).is_empty());
 }
 
 #[test]

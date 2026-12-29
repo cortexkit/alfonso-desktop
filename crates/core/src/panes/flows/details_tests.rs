@@ -108,6 +108,56 @@ fn offered_toggle(detail: &DetailView<'_>) -> Option<flows::Toggle> {
 }
 
 #[test]
+fn a_late_reminder_may_run_on_resume_but_the_schedule_alone_cannot_promise_it() {
+    let sample: Value =
+        serde_json::from_str(fixture!("flows-phone-v1.13/overview-own-remind-at.json")).unwrap();
+    let mut row = sample["flows"][0].clone();
+    row["state"] = json!("disabled");
+    row["allowed_actions"] = json!(["resume", "uninstall"]);
+    row["runs"] = json!([]);
+    let due = 1_777_595_400_000;
+    let hint = |row: &Value, now| {
+        let held = show_recorded_row(row);
+        let mut model = Model::sample(0);
+        model.now = now;
+        view(&held, &model)
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                Section::Toggle(control) if control.action == Toggle::Resume => Some(control.hint),
+                _ => None,
+            })
+            .expect("Resume")
+    };
+    let late = "This reminder is due. It may run as soon as you resume it.";
+    let passed = "The scheduled time has passed.";
+    for template in ["remind-at", "cortexkit--flow-remind-at"] {
+        row["template"] = json!(template);
+        assert_eq!(hint(&row, due + 15000), late);
+        assert_eq!(
+            hint(&row, due - 1),
+            "This automation has one scheduled time."
+        );
+        assert_eq!(hint(&row, 1_777_597_200_000), passed);
+    }
+    row["template"] = json!("other");
+    assert_eq!(hint(&row, due + 15000), passed);
+    row["template"] = json!("remind-at");
+    row["runs"] = json!([{"outcome":"pending", "run_id":"run-example", "trigger":"schedule", "admitted_at_ms":due+15000}]);
+    assert_eq!(hint(&row, due + 15000), passed);
+    row["state"] = json!("enabled");
+    row["allowed_actions"] = json!(["pause", "uninstall"]);
+    let held = show_recorded_row(&row);
+    let mut model = Model::sample(0);
+    model.now = due + 600000;
+    let visible = view(&held, &model);
+    assert_eq!(fact(&visible, "State"), Some("Scheduled time passed"));
+    assert!(visible.sections.iter().any(|section| matches!(section, Section::Runs{rows,..} if rows.len()==1 && rows[0].text.starts_with("Pending"))));
+    let repeated: Value = serde_json::from_str(PAUSED_DESKTOP).unwrap();
+    assert!(hint(&repeated, due).contains("Runs it missed"));
+}
+
+#[test]
 fn flows_recorded_paused_rows_offer_resume_and_the_test_archive_offers_no_actions() {
     let model = Model::sample(0);
     for reply in [PAUSED_PHONE, PAUSED_DESKTOP] {
@@ -168,6 +218,177 @@ fn flows_wait_for_move_approval_without_saying_the_owner_paused_them() {
         assert_eq!(fact(&detail, "Paused by"), None);
         assert_eq!(offered_toggle(&detail), offered);
     }
+}
+
+#[test]
+fn recorded_moved_flows_keep_the_reason_and_only_wait_when_approval_is_pending() {
+    let overview: Value =
+        serde_json::from_str(fixture!("flows-phone-v1.14-moved/overview-moved.json")).unwrap();
+    let model = Model::sample(0);
+    assert_eq!(overview["flows"][0]["disabled"]["code"], "waits_for_card");
+    assert_eq!(overview["flows"][1]["disabled"]["code"], "declined");
+    assert_eq!(overview["flows"][2]["disabled"]["code"], "waits_for_key");
+    for (index, state, why) in [
+        (
+            0,
+            "Waiting for approval",
+            "Waits for your approval on this computer",
+        ),
+        (
+            1,
+            "Not running",
+            "It came along when its Fonso moved here and doesn't run yet, because you declined its approval. If you want it after all, ask its Fonso to install a new version of it.",
+        ),
+        (
+            2,
+            "Waiting for key access",
+            "Waits for your approval on this computer",
+        ),
+    ] {
+        let held = show_recorded_row(&overview["flows"][index]);
+        let detail = view(&held, &model);
+        assert_eq!(fact(&detail, "State"), Some(state));
+        assert_eq!(fact(&detail, "Why"), Some(why));
+        assert_eq!(fact(&detail, "Paused by"), None);
+    }
+}
+
+#[test]
+fn replacement_pauses_are_not_personal_pauses() {
+    let snapshot: Value = serde_json::from_str(fixture!(
+        "flows-replacement-v1-pretag/phone-replacement.json"
+    ))
+    .unwrap();
+    let rows = snapshot["flows"].as_array().unwrap();
+    let model = Model::sample(0);
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        let held = show_recorded_row(row);
+        let detail = view(&held, &model);
+        match row["flow_id"].as_str().unwrap() {
+            "normal" | "ownerless" => {
+                assert_eq!(fact(&detail, "Paused by"), None);
+                assert_eq!(offered_toggle(&detail), Some(flows::Toggle::Resume));
+                assert!(uninstallable(detail.flow));
+                assert_eq!(
+                    fact(&detail, "Why"),
+                    Some("This automation paused because this computer was replaced.")
+                );
+                let mut other = row.clone();
+                other["disabled"]["causes"][0]["code"] = json!("other");
+                assert_eq!(
+                    fact(&view(&show_recorded_row(&other), &model), "Paused by"),
+                    Some("You")
+                );
+            }
+            "person-paused" | "fresh-arrival" => {
+                assert_eq!(fact(&detail, "Paused by"), Some("You"))
+            }
+            "pending-move" => {
+                assert_eq!(fact(&detail, "Paused by"), None);
+                assert_eq!(fact(&detail, "Why"), row["disabled"]["reason"].as_str());
+            }
+            _ => panic!("unexpected row"),
+        }
+    }
+}
+
+#[test]
+fn moved_flow_codes_choose_waiting_or_not_running() {
+    let overview: Value =
+        serde_json::from_str(fixture!("flows-phone-v1.14-moved/overview-moved.json")).unwrap();
+    let model = Model::sample(0);
+    for (code, reason, state) in [
+        (
+            "waits_for_card",
+            "moved_pending_approval",
+            "Waiting for approval",
+        ),
+        (
+            "waits_for_key",
+            "moved_pending_approval",
+            "Waiting for key access",
+        ),
+        ("declined", "The card was declined.", "Not running"),
+        (
+            "not_checked",
+            "The move has not been checked.",
+            "Not running",
+        ),
+        ("a_future_code", "The flow cannot run here.", "Not running"),
+    ] {
+        let mut row = overview["flows"][0].clone();
+        row["disabled"]["code"] = json!(code);
+        row["disabled"]["reason"] = json!(reason);
+        let held = show_recorded_row(&row);
+        let detail = view(&held, &model);
+        assert_eq!(detail.flow.disabled_code.as_deref(), Some(code));
+        assert_eq!(fact(&detail, "State"), Some(state), "{code}");
+        assert_eq!(
+            super::list::display_state(detail.flow, &model),
+            state,
+            "{code}"
+        );
+        assert_eq!(fact(&detail, "Paused by"), None);
+    }
+}
+
+#[test]
+fn moved_flow_without_a_code_uses_the_older_reason() {
+    let overview: Value =
+        serde_json::from_str(fixture!("flows-phone-v1.14-moved/overview-moved.json")).unwrap();
+    let model = Model::sample(0);
+    for (index, state) in [(0, "Waiting for approval"), (1, "Not running")] {
+        let mut row = overview["flows"][index].clone();
+        row["disabled"].as_object_mut().unwrap().remove("code");
+        let held = show_recorded_row(&row);
+        let detail = view(&held, &model);
+        assert_eq!(detail.flow.disabled_code, None);
+        assert_eq!(fact(&detail, "State"), Some(state));
+    }
+}
+
+/// Basal's next version says that a move paused the flow, with a sentence of
+/// its own for what helps.
+#[test]
+fn a_flow_that_a_move_paused_names_nobody_and_says_what_helps() {
+    let model = Model::sample(0);
+    let mut moved: Value = serde_json::from_str(PAUSED_DESKTOP).unwrap();
+    moved["disabled"] =
+        json!({"by": "move", "reason": "Its key stayed on the old computer. Add it again."});
+    let held = show_recorded_row(&moved);
+    let detail = view(&held, &model);
+    assert_eq!(
+        fact(&detail, "Why"),
+        Some("Its key stayed on the old computer. Add it again.")
+    );
+    assert_eq!(fact(&detail, "Paused by"), None);
+}
+
+#[test]
+fn an_archived_fonsos_flow_rests_and_counts_as_paused() {
+    let mut model = Model::sample(0);
+    let mut row: Value = serde_json::from_str(PAUSED_DESKTOP).unwrap();
+    row["state"] = json!("enabled");
+    row.as_object_mut().unwrap().remove("disabled");
+    let owner = model.agents[0].id.clone();
+    row["owner"] = json!(owner);
+    let held = show_recorded_row(&row);
+    assert_ne!(
+        fact(&view(&held, &model), "State"),
+        Some("Rests while Clio is archived")
+    );
+    model.agents[0].name = "Clio".into();
+    model.agents[0].place = Some(
+        serde_json::from_value(json!({
+            "agent_id": owner, "status": "archived", "stale": false
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        fact(&view(&held, &model), "State"),
+        Some("Rests while Clio is archived")
+    );
 }
 
 #[test]
@@ -251,8 +472,8 @@ fn flows_it_may_call_names_each_module_with_its_operations_folded() {
         [
             ("Agent coordination: 3 operations", false),
             ("Service Connections: 1 operation", false),
-            // A module the catalog doesn't name reads from its id.
-            ("Magic context: 1 operation", false),
+            // A module the catalog doesn't name goes by the app's own name for it.
+            ("Context and Memory Manager: 1 operation", false),
         ]
     );
     assert_eq!(
@@ -391,7 +612,7 @@ fn flows_only_a_copy_nothing_keeps_offers_uninstall_and_a_module_that_keeps_one_
     // The module is named as the daemon's catalog names it.
     assert_eq!(
         controls(&row(json!({"kind":"module","module":"prefrontal"}))),
-        ["Agent coordination keeps this flow in place, so it can’t be uninstalled here."]
+        ["Agent coordination keeps this automation in place, so it can’t be uninstalled here."]
     );
     // A keeper this app can't name still keeps the copy, and goes unnamed.
     for unnamed in [
@@ -399,5 +620,63 @@ fn flows_only_a_copy_nothing_keeps_offers_uninstall_and_a_module_that_keeps_one_
         json!({"kind":"module"}),
     ] {
         assert!(controls(&row(unnamed.clone())).is_empty(), "{unnamed}");
+    }
+}
+
+/// An automation brought back from a backup can wait again for the approval it
+/// had. It then waits, and nothing calls that an update.
+#[test]
+fn a_restored_automation_says_what_became_of_resume() {
+    for (name, state, resume, offered) in [
+        ("no-request", "Paused", None, true),
+        ("delivery-unconfirmed", "Paused", None, true),
+        (
+            "card-confirmed",
+            "Waiting for approval",
+            Some("Waits for your approval"),
+            false,
+        ),
+        (
+            "waiting-for-key",
+            "Waiting for key access",
+            Some("Waits for access to a saved key"),
+            false,
+        ),
+        (
+            "declined",
+            "Paused",
+            Some("Not approved. Resume asks again."),
+            true,
+        ),
+        (
+            "expired",
+            "Paused",
+            Some("Not answered in time. Resume asks again."),
+            true,
+        ),
+        (
+            "key-not-granted",
+            "Paused",
+            Some("No access to its saved key. Resume asks again."),
+            true,
+        ),
+        ("cancelled", "Paused", None, true),
+    ] {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/restore-resume-v1-pretag"
+        );
+        let bytes = std::fs::read(std::path::Path::new(path).join(format!("{name}.json"))).unwrap();
+        let recorded: Value = serde_json::from_slice(&bytes).unwrap();
+        let held = show_recorded_row(&recorded["details"]);
+        let detail = view(&held, &Model::sample(0));
+        assert_eq!(fact(&detail, "State"), Some(state), "{name}");
+        assert_eq!(fact(&detail, "Resume"), resume, "{name}");
+        assert_eq!(fact(&detail, "Update"), None, "{name}");
+        assert_eq!(
+            offered_toggle(&detail),
+            offered.then_some(flows::Toggle::Resume),
+            "{name}"
+        );
     }
 }

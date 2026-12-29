@@ -18,6 +18,7 @@ use crate::state::InWindow;
 use crate::ui::scale::{
     CONTROL_LARGE, CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL, S2, S6, S8, S10, S12, S16,
 };
+use crate::ui::tables::id_of;
 use crate::{
     chat::items::{Tone as RowTone, Trailing},
     dialog::{FOOT_HEIGHT, Foot, Frame, Ground, Head as FrameHead, head_icon_button, head_tile},
@@ -547,6 +548,8 @@ fn view_body(
                 chat: opened.chat.as_ref(),
                 expanded: &opened.expanded,
                 words_heights: &opened.words_heights,
+                block: &[],
+                faces: &opened.file_faces,
                 syntax: &opened.syntax,
                 followed_output: if opened.follows_output() {
                     built.parts.iter().position(
@@ -1143,14 +1146,21 @@ pub(super) fn markdown(s: &InWindow, words: &str) -> El {
     )
     .text(s.palette.ink)
     .selection(s.palette.text_selection);
-    let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
-        .html_as_text(true)
-        .style(style)
-        .tasks_read_only()
-        .wrap_anywhere(true)
-        .selectable(!s.windows.get(window).gate.looks_only());
-    crate::ui::links::linked_alone(s, markdown, words, None, super::open_link)
-        .build(&s.kit)
-        .w_full()
-        .min_w(0.)
+    crate::ui::tables::with_tables(
+        s,
+        words,
+        || id_of(words),
+        style,
+        |style| {
+            let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
+                .html_as_text(true)
+                .style(style)
+                .tasks_read_only()
+                .wrap_anywhere(true)
+                .selectable(!s.windows.get(window).gate.looks_only());
+            crate::ui::links::linked_alone(s, markdown, words, None, super::open_link)
+        },
+    )
+    .w_full()
+    .min_w(0.)
 }

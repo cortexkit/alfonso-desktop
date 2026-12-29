@@ -14,10 +14,10 @@ use alfonso_core::wire::persona_authoring::{Base, SlotReference};
 use rune::{El, col, row};
 
 use super::super::flows::{caption, line};
-use super::personas;
+use super::{mark, personas};
 use crate::palette::Palette;
 use crate::state::InWindow;
-use crate::ui::scale::{S6, S10};
+use crate::ui::scale::{S6, S8, S10};
 use crate::ui::{REGULAR, SEMIBOLD};
 
 /// The key of the line saying who uses a private persona.
@@ -38,21 +38,32 @@ const NOTES_UNDER_USED_BY: f32 = 26.;
 /// The room above the buttons, under the summary.
 const BUTTONS_ABOVE: f32 = 14.;
 
-/// The card's title, the line under it, what waits for the person when
-/// something does, and its summary.
-fn head(title: &str, under: &str, waits: Option<String>, summary: &str, p: &Palette) -> El {
+/// The card's title, the line under it, and its summary. A package's card has
+/// the icon of its kind before the title. `waits` is the line of a private
+/// persona whose own base persona has an update that waits for an edit.
+fn head(
+    glyph: Option<El>,
+    title: &str,
+    under: &str,
+    waits: Option<String>,
+    summary: &str,
+    p: &Palette,
+) -> El {
     col()
         .w_full()
         .min_w(0.)
         .gap(1.)
         .child(
-            line(title, TITLE_SIZE, SEMIBOLD, p.ink)
-                .key("catalog-side-name")
-                .min_w(0.)
-                .wrap_anywhere(),
+            row().min_w(0.).gap(S8).center_y().children(glyph).child(
+                line(title, TITLE_SIZE, SEMIBOLD, p.ink)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            ),
         )
         .child(
+            // A package's full name has this key on every package's page.
             line(under, QUIET_SIZE, REGULAR, p.ink_3)
+                .key("catalog-side-name")
                 .min_w(0.)
                 .wrap_anywhere(),
         )
@@ -83,7 +94,7 @@ fn facts(facts: &[Fact], p: &Palette) -> El {
                 .label(format!("{}: {}", fact.label, fact.value))
                 .w_full()
                 .min_w(0.)
-                .items_start()
+                .items_baseline()
                 .gap(S10)
                 .child(line(fact.label, FACT_SIZE, REGULAR, p.ink_3).w(LABEL_WIDTH))
                 .child(
@@ -168,6 +179,7 @@ pub(super) fn private_side(s: &InWindow, pane: u64, slot: &SlotReference) -> Opt
                     .min_w(0.)
                     .gap(BUTTONS_ABOVE)
                     .child(head(
+                        None,
                         row.title(),
                         &persona::private_on(computer),
                         personas::waiting_line(s, row),
@@ -206,25 +218,52 @@ pub(super) fn private_side(s: &InWindow, pane: u64, slot: &SlotReference) -> Opt
 
 /// The top of an installed or listed Catalog persona's card: its title, its
 /// package name and summary, Fork… while it is installed here at an exact
-/// version, and its facts. The Catalog's warning over a package it hasn't
-/// reviewed comes between the summary and the buttons.
-pub(super) fn package_top(s: &InWindow, pane: u64, package: &Package, warning: Option<El>) -> El {
+/// version, and its facts: those that every package's page has, and `here`,
+/// how it stands on this computer. The Catalog's warning over a package it
+/// hasn't reviewed comes between the summary and the buttons.
+pub(super) fn package_top(
+    s: &InWindow,
+    pane: u64,
+    package: &Package,
+    here: Option<String>,
+    warning: Option<El>,
+) -> El {
     let p = &s.palette;
     let installed = installed_row(package, s.data.cloud_catalog.installed.as_ref());
     let version = installed.map_or(package.version.as_str(), |row| row.version.as_str());
-    let title = rules::package_label(&package.name, package.title.as_deref());
     let buttons = personas::drawn_now(s, s.id())
         .filter(|drawn| drawn.subject.is_some())
         .and_then(|drawn| personas::buttons(s, pane, &drawn));
+    let fact = |label, value| Fact { label, value };
+    let about: Vec<Fact> = [
+        fact("Kind", rules::kind_word(package.kind).into()),
+        fact("Publisher", rules::publisher(package)),
+    ]
+    .into_iter()
+    .chain(persona::installed_facts(version))
+    .chain(here.map(|words| fact("Here", words)))
+    .collect();
     card()
         .child(
             col()
                 .w_full()
                 .min_w(0.)
                 .gap(BUTTONS_ABOVE)
-                .child(head(&title, &package.name, None, &package.summary, p))
+                .child(head(
+                    Some(mark::draw(
+                        s,
+                        package.kind,
+                        package.icon.as_deref(),
+                        mark::Mark::Side,
+                    )),
+                    super::side::title_of(package),
+                    &package.name,
+                    None,
+                    &package.summary,
+                    p,
+                ))
                 .children(warning)
                 .children(buttons),
         )
-        .child(facts(&persona::installed_facts(version), p))
+        .child(facts(&about, p))
 }

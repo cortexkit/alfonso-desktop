@@ -7,16 +7,15 @@ use super::settings::updates::{Action, Row};
 pub use super::settings::updates::{RUNNING, SHOW};
 use crate::doctor::Completion;
 use crate::gate::Operation;
-use crate::phrases::capitalized;
 use crate::setup::state::{Part, SetupState};
 use crate::setup::upgrade::{
     CutOff, Ended, Finish, Last, Named, NeedsApproval, NoChange, Outcome, Planned, Preview,
-    RunState,
+    RunState, StopReply, valid_run_id,
 };
-use crate::setup::{Line, PartState, Phase, PlanPart};
+use crate::setup::{Event, Line, MACOS_TOO_OLD, PartState, Phase, PlanPart, Protection};
 
 use super::doctor::{CANT_START, NOT_FOUND, StartFailure};
-use super::setup::{part_in_progress, size};
+use super::setup::{Standing, part_in_progress, part_line, protection_words, size};
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +24,7 @@ pub const REVIEW: &str = "Update this computer?";
 pub const READING: &str = "Checking what an update would change\u{2026}";
 pub const UNREADABLE: &str = "Alfonso couldn\u{2019}t read what an update would change.";
 /// Above the plan when `ck` refused the one the person said yes to.
-pub const NEWER: &str = "There is a newer version now. Please look again.";
+pub const PLAN_CHANGED: &str = "The update plan changed. Review it again before updating.";
 /// The title while every part of the plan waits for the person's approval.
 pub const NOTHING_NOW: &str = "Nothing can be updated right now";
 /// Over the parts an update leaves as they are until the person approves
@@ -34,20 +33,39 @@ pub const STAYS: &str = "Stays as it is";
 pub const OPEN_SETTINGS: &str = "Open its settings";
 pub const UP_TO_DATE: &str = "This computer is up to date";
 pub const TOO_OLD: &str = "This computer\u{2019}s CortexKit is too old to update from Alfonso.";
-/// Between them stands [`TOO_OLD_COMMAND`], drawn as code.
-pub const TOO_OLD_NOTE: [&str; 2] = ["Run ", " in a terminal."];
+/// Drawn as code in the sentence that the setup sheet has for its own command.
 pub const TOO_OLD_COMMAND: &str = "ck upgrade";
 pub const STARTING: &str = "Starting\u{2026}";
 pub const PROMPT_NOTE: &str = "The prompt comes from the computer, not from Alfonso. \
                                The update waits until you answer it.";
 pub const GOES_ON: &str = "You can close this window. The update goes on.";
+pub const STOP_UPDATE: &str = "Stop update";
+pub const STOPPING: &str = "Stopping…";
+pub const STOPPED: &str = "Update stopped";
+pub const STOPPED_NOTE: &str = "Nothing was changed. Finished downloads are kept for the next try.";
+const STOP_TOO_LATE: &str =
+    "The new parts are being installed now, so it can’t be stopped any more.";
+const STOP_FAILED: &str = "Alfonso couldn’t stop the update. It goes on.";
 pub const LOST_SIGHT: &str =
     "Alfonso can\u{2019}t see how far the update is. It goes on by itself.";
 pub const UPDATED: &str = "This computer is updated";
 pub const PARTLY: &str = "Some parts weren\u{2019}t updated";
+/// The service's watch reports the outcome, but older versions don't list
+/// the affected parts individually. Never recover names by parsing prose.
+pub fn remaining_parts() -> Row {
+    Row {
+        title: Some(PARTLY.into()),
+        detail: "The installed parts stay in place. Start the update again to finish the rest."
+            .into(),
+        action: None,
+    }
+}
 pub const NOTHING_CHANGED: &str = "Nothing was changed";
 pub const EVERYTHING_CURRENT: &str = "Everything is up to date.";
 pub const FAILED: &str = "The update failed";
+/// How long after its end a new start of Alfonso still says that an update
+/// ended badly.
+const ENDED_LATELY_MS: i64 = 24 * 60 * 60 * 1000;
 pub const STOPPED_SHORT: &str = "The update stopped before it finished.";
 pub const UNSEEN: &str = "Alfonso couldn\u{2019}t see how the update ended";
 /// Under [`UNSEEN`] in the Updates page's row, whose button is Show.
@@ -141,7 +159,19 @@ pub enum Next {
     /// Ask how the newest run stands, once.
     AskLast,
     /// Read the run's lines again from its first. It starts nothing.
-    Follow(String),
+    Follow {
+        id: String,
+        can_stop: Option<bool>,
+    },
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Stop {
+    #[default]
+    Ready,
+    Requested,
+    TooLate,
+    Failed,
 }
 
 /// One update as the app knows it, whoever started it.
@@ -156,6 +186,8 @@ pub struct Run {
     /// passed over, so nothing that happened before happens again.
     again: bool,
     cant_start: Option<&'static str>,
+    can_stop_from_last: Option<bool>,
+    stop: Stop,
 }
 
 impl Run {
@@ -166,11 +198,31 @@ impl Run {
         }
     }
 
-    pub fn followed(id: &str) -> Self {
+    pub fn followed(id: &str, can_stop: Option<bool>) -> Self {
         Self {
             id: Some(id.into()),
+            can_stop_from_last: can_stop,
             ..Self::default()
         }
+    }
+
+    /// The newest run, when it ended badly before this Alfonso opened: an
+    /// update closes Alfonso and opens it again, so its end can come while no
+    /// window is there to say it. None for a good end, for one where the
+    /// person changed nothing, for one that was cut off (the check for updates
+    /// tells that one, and offers to finish it), and a day after the end.
+    pub fn ended_before(last: Last, now_ms: i64) -> Option<Self> {
+        let lately = (last.finished_at_ms).is_some_and(|at| now_ms - at <= ENDED_LATELY_MS);
+        let badly = last.state == RunState::Failed
+            && !matches!(
+                last.result,
+                Some(Outcome::NothingChanged | Outcome::Stopped)
+            );
+        (lately && badly && last.sentence.is_some()).then(|| Self {
+            id: Some(last.run_id.clone()),
+            lost: Lost::Told(Box::new(last)),
+            ..Self::default()
+        })
     }
 
     pub fn id(&self) -> Option<&str> {
@@ -210,7 +262,81 @@ impl Run {
             && line
                 .as_ref()
                 .is_ok_and(|line| line.seq <= self.state.last_seq());
-        !seen && self.state.apply(line)
+        let another = line.as_ref().is_ok_and(|line| {
+            matches!(&line.event, Event::Start(start) if self.id().is_some() && start.run_id.as_deref() != self.id())
+        });
+        if seen || !self.state.apply(line) {
+            return false;
+        }
+        if another {
+            self.stop = Stop::Ready;
+            self.can_stop_from_last = None;
+        }
+        if matches!(self.state.run.completion, Completion::Ended { .. }) {
+            // A final line is the run's own answer, even while --last is in flight.
+            self.lost = Lost::No;
+        }
+        true
+    }
+
+    fn stop_id(&self) -> Option<&str> {
+        // --follow plays old lines first. They cannot restore permission a
+        // newer running record already took away.
+        (self.lost == Lost::No
+            && !self.over()
+            && self.can_stop_from_last != Some(false)
+            && self.state.can_stop.or(self.can_stop_from_last) == Some(true)
+            && self.stop != Stop::TooLate)
+            .then(|| self.id().filter(|id| valid_run_id(id)))
+            .flatten()
+    }
+
+    pub fn may_stop(&self, id: &str) -> bool {
+        self.stop != Stop::Requested && self.stop_id() == Some(id)
+    }
+
+    pub fn request_stop(&mut self, id: &str) -> bool {
+        if !self.may_stop(id) {
+            return false;
+        }
+        self.stop = Stop::Requested;
+        true
+    }
+
+    /// A stop reply is not the run's end. Keep following its lines, or read
+    /// back the result when `ck` says the run is already gone.
+    pub fn stop_answered(&mut self, id: &str, reply: Option<StopReply>) -> (bool, Next) {
+        if self.over() || self.id() != Some(id) || self.stop != Stop::Requested {
+            return (false, Next::Nothing);
+        }
+        match reply {
+            Some(StopReply::Stopped | StopReply::Accepted) => (false, Next::Nothing),
+            Some(StopReply::TooLate) => {
+                self.stop = Stop::TooLate;
+                (true, Next::Nothing)
+            }
+            Some(StopReply::AlreadyEnded | StopReply::RunNotFound) => {
+                self.stop = Stop::Ready;
+                if self.lost != Lost::Asking {
+                    self.lost = Lost::Asking;
+                    (true, Next::AskLast)
+                } else {
+                    (true, Next::Nothing)
+                }
+            }
+            None => {
+                self.stop = Stop::Failed;
+                (true, Next::Nothing)
+            }
+        }
+    }
+
+    pub fn stop_note(&self) -> Option<&'static str> {
+        match self.stop {
+            Stop::TooLate => Some(STOP_TOO_LATE),
+            Stop::Failed => Some(STOP_FAILED),
+            _ => None,
+        }
     }
 
     pub fn cant_start(&mut self, failure: StartFailure<'_>) {
@@ -244,7 +370,11 @@ impl Run {
         });
         match this {
             None => self.lost = Lost::Unknown,
+            Some(last) if last.result == Some(Outcome::Stopped) => {
+                self.lost = Lost::Told(Box::new(last));
+            }
             Some(last) if last.state == RunState::Running => {
+                self.can_stop_from_last = Some(last.can_stop);
                 if self.again {
                     self.lost = Lost::OutOfSight;
                 } else {
@@ -270,7 +400,10 @@ impl Run {
         self.again = true;
         self.state.followed_again();
         self.id = Some(id.clone());
-        Next::Follow(id)
+        Next::Follow {
+            id,
+            can_stop: self.can_stop_from_last,
+        }
     }
 
     /// Whether the run was refused before anything changed, for a reason a
@@ -285,7 +418,8 @@ impl Run {
         match error.code.as_deref()? {
             // It finished or undid the last update first, and says which.
             PLAN_STALE if error.recovered => Some(error.sentence.clone()),
-            PLAN_STALE => Some(NEWER.into()),
+            // The service checks the complete plan, not just version numbers.
+            PLAN_STALE => Some(PLAN_CHANGED.into()),
             BACKUP_NOT_POSSIBLE => Some(error.sentence.clone()),
             _ => None,
         }
@@ -362,6 +496,15 @@ impl Run {
     }
 }
 
+/// Whether the run updated only some of its parts, so that starting it again
+/// finishes it.
+pub fn unfinished(run: &Run) -> bool {
+    matches!(
+        page(&Plan::None, Some(run)),
+        Page::Partly | Page::PartlyTold(_)
+    )
+}
+
 /// The Updates page's row for a run that didn't end well, or that the app
 /// can't see any more: the dialog's title, and what the dialog says of it.
 /// None while the run goes on in sight, and after a good end.
@@ -370,6 +513,7 @@ pub fn end_row(run: &Run) -> Option<Row> {
         (Some(note), _) => (NOTHING_CHANGED, note),
         (None, Page::Failed(why) | Page::CantPlan(why)) => (FAILED, why.to_owned()),
         (None, Page::TooOld) => (FAILED, TOO_OLD.to_owned()),
+        (None, Page::PartlyTold(why)) => (PARTLY, why.to_owned()),
         (None, Page::Partly) => {
             let failed = (run.end_rows().into_iter())
                 .find(|part| part.state == Some(PartState::Failed))
@@ -400,6 +544,10 @@ pub enum Page<'a> {
     Reading,
     /// No plan, for the reason given. Trying again only reads.
     CantPlan(&'a str),
+    /// This Mac's macOS is older than CortexKit supports. `ck`'s own sentence
+    /// says what helps; trying again can't help until macOS is updated, so
+    /// the page offers Close alone.
+    MacosTooOld(&'a str),
     /// The last update was cut off and comes first.
     CutOff(&'a CutOff),
     TooOld,
@@ -416,9 +564,13 @@ pub enum Page<'a> {
     OutOfSight,
     Updated,
     Partly,
+    /// The same, where the app didn't see what came of each part: `ck`'s
+    /// sentence names them.
+    PartlyTold(&'a str),
     NothingChanged {
         up_to_date: bool,
     },
+    Stopped,
     Failed(&'a str),
     /// How it ended isn't known. That is neither success nor failure.
     Unseen,
@@ -431,6 +583,7 @@ pub fn page<'a>(plan: &'a Plan, run: Option<&'a Run>) -> Page<'a> {
             Plan::CantAsk(why) => Page::CantPlan(why),
             Plan::Read { planned, note } => match planned {
                 Planned::Refused(why) => Page::CantPlan(why),
+                Planned::MacosTooOld(why) => Page::MacosTooOld(why),
                 Planned::CutOff(last) => Page::CutOff(last),
                 Planned::Unreadable => Page::CantPlan(UNREADABLE),
                 Planned::TooOld => Page::TooOld,
@@ -454,6 +607,9 @@ pub fn page<'a>(plan: &'a Plan, run: Option<&'a Run>) -> Page<'a> {
         Lost::OutOfSight => return Page::OutOfSight,
         Lost::Unknown => return Page::Unseen,
         Lost::Told(last) => {
+            if last.result == Some(Outcome::Stopped) {
+                return Page::Stopped;
+            }
             if last.result == Some(Outcome::NothingChanged) {
                 return Page::NothingChanged {
                     up_to_date: last.reason == Some(NoChange::UpToDate),
@@ -461,6 +617,9 @@ pub fn page<'a>(plan: &'a Plan, run: Option<&'a Run>) -> Page<'a> {
             }
             return match last.state {
                 RunState::Succeeded => Page::Updated,
+                _ if last.result == Some(Outcome::Partly) => {
+                    Page::PartlyTold(last.sentence.as_deref().unwrap_or(STOPPED_SHORT))
+                }
                 _ => Page::Failed(last.sentence.as_deref().unwrap_or(STOPPED_SHORT)),
             };
         }
@@ -470,12 +629,21 @@ pub fn page<'a>(plan: &'a Plan, run: Option<&'a Run>) -> Page<'a> {
         Completion::TooOld => return Page::TooOld,
         Completion::Ended { .. } | Completion::Unknown { .. } => {}
     }
+    // Refused before any run existed (`end.upgrade` is null). Its own
+    // sentence says what helps and retry is false.
+    if let Some(error) = &run.state.error
+        && error.code.as_deref() == Some(MACOS_TOO_OLD)
+        && run.ended().is_none()
+    {
+        return Page::MacosTooOld(&error.sentence);
+    }
     match run.ended().map(|ended| &ended.result) {
         Some(Outcome::Updated) => Page::Updated,
         Some(Outcome::Partly) => Page::Partly,
         Some(Outcome::NothingChanged) => Page::NothingChanged {
             up_to_date: run.state.no_change == Some(NoChange::UpToDate),
         },
+        Some(Outcome::Stopped) => Page::Stopped,
         Some(Outcome::Failed | Outcome::Interrupted) | None => Page::Failed(why(&run.state)),
         // A newer `ck` can end in a way this app has no words for.
         Some(Outcome::Other(_)) => Page::Unseen,
@@ -490,15 +658,20 @@ fn why(state: &SetupState) -> &str {
 
 pub fn title(page: &Page<'_>) -> &'static str {
     match page {
-        Page::Reading | Page::CantPlan(_) | Page::TooOld | Page::Review { .. } => REVIEW,
+        Page::Reading
+        | Page::CantPlan(_)
+        | Page::MacosTooOld(_)
+        | Page::TooOld
+        | Page::Review { .. } => REVIEW,
         Page::CutOff(last) if last.digest.is_some() => FINISH_LAST,
         Page::CutOff(_) => REVIEW,
         Page::UpToDate => UP_TO_DATE,
         Page::AllStay(_) => NOTHING_NOW,
         Page::Running | Page::OutOfSight => RUNNING,
         Page::Updated => UPDATED,
-        Page::Partly => PARTLY,
+        Page::Partly | Page::PartlyTold(_) => PARTLY,
         Page::NothingChanged { .. } => NOTHING_CHANGED,
+        Page::Stopped => STOPPED,
         Page::Failed(_) => FAILED,
         Page::Unseen => UNSEEN,
     }
@@ -556,7 +729,12 @@ pub fn review_lines(plan: &Preview) -> Vec<String> {
     }
     let restarts = |part: &PlanPart| part.finish == Some(Finish::ServiceRestart);
     if updated_parts(plan).into_iter().any(restarts) {
-        first.push("Your Fonsos pause for about a minute while CortexKit restarts.".to_owned());
+        let sentence = if plan.in_place {
+            "Chats go on while CortexKit restarts."
+        } else {
+            "Your Fonsos pause for about a minute while CortexKit restarts."
+        };
+        first.push(sentence.to_owned());
     }
     let mut lines = Vec::new();
     if !first.is_empty() {
@@ -577,12 +755,15 @@ pub fn review_lines(plan: &Preview) -> Vec<String> {
 }
 
 /// What the page says of a cut-off update: what helps, and how far it came.
-pub fn cut_off_lines(last: &CutOff) -> Vec<String> {
+/// `left` is what this app saw the update leave as it was. `ck` then only
+/// knows that something is left, and calls it cut off, too.
+pub fn cut_off_lines(last: &CutOff, left: Option<&Row>) -> Vec<String> {
     let came = last.installed.map(|(installed, of)| {
         let are = if installed == 1 { "is" } else { "are" };
         format!("{installed} of its {of} parts {are} installed, and they stay.")
     });
-    std::iter::once(last.sentence.clone()).chain(came).collect()
+    let helps = left.map_or(&last.sentence, |left| &left.detail);
+    std::iter::once(helps.clone()).chain(came).collect()
 }
 
 /// A sentence for each part, or one that counts them from three on.
@@ -594,6 +775,38 @@ fn named(parts: &[Named], one: &str, many: &str) -> Vec<String> {
         .iter()
         .map(|part| format!("{} {one}", part.name))
         .collect()
+}
+
+/// The quiet notes on an ended page under its parts: `ck`'s notices, what is
+/// still true of a module that doesn't run, and the settings-protection
+/// sentence when this run turned it on. Nothing here is a failure, and what a
+/// part's own row says already isn't said again.
+pub fn end_notes(run: &Run) -> Vec<String> {
+    let ended = (run.lost == Lost::No).then(|| run.ended()).flatten();
+    let not_running = ended.map_or(&[][..], |ended| ended.not_running.as_slice());
+    let told = |sentence: &str| not_running.iter().any(|entry| entry.sentence == sentence);
+    let notices = run.state.notices.iter().filter(|notice| !told(notice));
+    let mut lines: Vec<String> = notices.cloned().collect();
+    // Such a part's row ends "it isn't running, as before the update".
+    let in_its_row = |module: &str| {
+        run.end_rows().into_iter().any(|part| {
+            part.plan.module_id.as_deref() == Some(module)
+                && part
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("running"))
+        })
+    };
+    let rest = not_running
+        .iter()
+        .filter(|entry| !in_its_row(&entry.module_id));
+    lines.extend(rest.map(|entry| entry.sentence.clone()));
+    if let Some(protection @ Protection::On) =
+        ended.and_then(|ended| ended.settings_protection.as_ref())
+    {
+        lines.push(protection_words(protection));
+    }
+    lines
 }
 
 /// The words beside the backup's box.
@@ -611,7 +824,8 @@ pub fn backup_line(plan: &Preview) -> String {
 /// What a part's row says once the run is over. None where `ck` never said
 /// how the part ended.
 pub fn end_line(part: &Part) -> Option<String> {
-    part.text.as_deref().map(capitalized)
+    let said = part.text.is_some();
+    said.then(|| part_line(part, Standing::Ended))
 }
 
 /// The service's own sentences to show on a page that changed nothing:
@@ -655,6 +869,8 @@ pub enum Act {
         digest: String,
         backup: bool,
     },
+    Stop(String),
+    Stopping,
     /// Reads the plan again.
     ReadPlan,
     /// Follows the running update again. It starts nothing.
@@ -708,11 +924,21 @@ pub fn buttons(page: &Page<'_>, run: Option<&Run>, backup: bool) -> Vec<Button> 
             ),
         ],
         Page::OutOfSight => vec![close, button(TRY_AGAIN, Act::LookAgain, true)],
+        Page::Running => run
+            .and_then(|run| Some((run, run.stop_id()?)))
+            .map(|(run, id)| match run.stop {
+                Stop::Requested => button(STOPPING, Act::Stopping, false),
+                _ => button(STOP_UPDATE, Act::Stop(id.to_owned()), false),
+            })
+            .into_iter()
+            .chain([close])
+            .collect(),
         Page::TooOld
+        | Page::MacosTooOld(_)
         | Page::UpToDate
         | Page::AllStay(_)
-        | Page::Running
         | Page::NothingChanged { .. }
+        | Page::Stopped
         | Page::Unseen => vec![close],
         Page::Updated => std::iter::once(close)
             .chain(
@@ -720,7 +946,7 @@ pub fn buttons(page: &Page<'_>, run: Option<&Run>, backup: bool) -> Vec<Button> 
                     .then(|| button(super::settings::updates::RESTART, Act::RestartAlfonso, true)),
             )
             .collect(),
-        Page::Partly | Page::Failed(_) => run
+        Page::Partly | Page::PartlyTold(_) | Page::Failed(_) => run
             .and_then(|run| run.state.log_path())
             .map(|_| button(SHOW_DETAILS, Act::OpenLog, false))
             .into_iter()
@@ -738,5 +964,14 @@ pub fn start_operation(digest: &str, backup: bool) -> Operation {
         kind: START,
         target: digest.into(),
         choice: if backup { "backup" } else { "no_backup" }.into(),
+    }
+}
+
+/// Stops only the update whose run the button was drawn for.
+pub fn stop_operation(id: &str) -> Operation {
+    Operation {
+        kind: "update.stop",
+        target: id.into(),
+        choice: String::new(),
     }
 }

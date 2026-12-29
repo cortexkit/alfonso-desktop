@@ -275,6 +275,7 @@ fn backup_restore_points_decode_row_by_row() {
             computer: "00000000000000000000000000000001".into(),
             this_computer: true,
             generation: 1,
+            manifest_id: None,
             captured_at: 1_800_000_000_000,
             state: PointState::Kept,
             restorable_until: None,
@@ -289,12 +290,17 @@ fn backup_restore_points_decode_row_by_row() {
     );
     // A row this app can't read is left out, and the rest show.
     let (_, _, mut reply) = sample("restore-points");
-    let good = reply["result"]["items"][0].clone();
+    let mut good = reply["result"]["items"][0].clone();
+    good["manifestId"] = json!("manifest-example");
     reply["result"]["items"] = json!([{"computer": 7}, good]);
     let read: Page<RestorePoint> =
         page(Ok(serde_json::to_vec(&reply).unwrap()), "restore point").unwrap();
     assert_eq!(read.items.len(), 1);
     assert_eq!(read.items[0].generation, 1);
+    assert_eq!(
+        read.items[0].manifest_id.as_deref(),
+        Some("manifest-example")
+    );
     // A list engram answered empty is an empty list, not a failure.
     let read: Page<RestorePoint> =
         page(Ok(br#"{"result":{"items":[]}}"#.to_vec()), "restore point").unwrap();
@@ -327,12 +333,18 @@ fn backup_browse_entries_carry_their_to_folder_recipe() {
     assert_eq!(entry.kind, EntryKind::Folder);
     assert_eq!(entry.size, Some(96_014));
     assert_eq!(entry.items, Some(2));
-    let recipe = entry.to_folder().unwrap();
-    assert_eq!(recipe.kind, "to_folder");
+    let points: Page<RestorePoint> = page(response("restore-points"), "point").unwrap();
+    let place = Place::of(&points.items[0]);
+    let restore = entry
+        .to_folder(&place)
+        .unwrap()
+        .into_restore("/home/example".into());
+    let (op, params) = restore.start("k");
     assert_eq!(
-        recipe.params.as_ref().unwrap()["paths"],
-        json!(["configs/tree"])
+        params.to_string(),
+        r#"{"requestKey":"k","device":"00000000000000000000000000000001","generation":1,"paths":["configs/tree"],"targetRoot":"/home/example"}"#
     );
+    assert_eq!(op, Op::BackupRestoreStart);
 }
 
 #[test]
@@ -370,6 +382,7 @@ fn backup_browse_requests_name_the_point_the_part_and_the_path() {
     let place = Place {
         computer: "c1".into(),
         generation: 3,
+        manifest_id: Some("manifest-example".into()),
         entry: None,
         path: Vec::new(),
     };
@@ -412,6 +425,7 @@ fn backup_computers_decode() {
             machine: None,
             removed: false,
             key_change_owed: false,
+            replaced_by: None,
         }]
     );
 }
@@ -472,6 +486,7 @@ fn backup_computers_with_names_decode() {
                 machine: None,
                 removed: false,
                 key_change_owed: false,
+                replaced_by: None,
             },
             Computer {
                 computer: "22222222222222222222222222222222".into(),
@@ -485,6 +500,7 @@ fn backup_computers_with_names_decode() {
                 machine: Some("0123456789abcdef0123456789abcdef".into()),
                 removed: false,
                 key_change_owed: false,
+                replaced_by: None,
             },
         ]
     );
@@ -627,19 +643,27 @@ fn backup_writes_carry_their_request_key_and_name_their_operation() {
         resume("k2"),
         (Op::BackupResume, json!({"requestKey": "k2"}))
     );
-    let restore = Restore {
+    let place = Place {
         computer: "c1".into(),
         generation: 2,
-        entry: "configs/tree".into(),
-        target: "/home/me/Restored/tree 2027-01-15".into(),
+        ..Default::default()
     };
+    let entry: Entry = serde_json::from_value(json!({
+        "entry": "configs/tree", "kind": "folder",
+        "restoreOptions": [{"kind": "to_folder", "params": {"paths": ["configs/tree"]}}]
+    }))
+    .unwrap();
+    let restore = entry
+        .to_folder(&place)
+        .unwrap()
+        .into_restore("/home/example/Restored/tree".into());
     assert_eq!(
         restore.start("k3"),
         (
             Op::BackupRestoreStart,
             json!({"requestKey": "k3", "device": "c1", "generation": 2,
                    "paths": ["configs/tree"],
-                   "targetRoot": "/home/me/Restored/tree 2027-01-15"})
+                   "targetRoot": "/home/example/Restored/tree"})
         )
     );
     assert_eq!(restore.operation().kind, "restore.start");

@@ -27,8 +27,14 @@ use super::{Op, call_options, decode};
 use crate::voice::engine::{Audio, Decision, JOB_LIMIT, JOB_POLL, Routed};
 use crate::voice::{End, Outcome};
 
+pub mod engines;
+mod preview;
+pub use preview::{Availability, preview};
+
 /// Routing's name for the desktop's and the phone's voice messages.
 pub const CONSUMER: &str = "colliculus.voice_message";
+/// Voice & Media, the module that takes the recordings.
+const MEDIA: &str = "colliculus";
 pub const KIND: &str = "transcribe";
 pub const MIME: &str = "audio/wav";
 
@@ -120,21 +126,22 @@ pub struct Wanted<'a> {
     /// Whether a word list goes with it.
     pub bias: bool,
     pub local: Option<&'a LocalCandidate>,
+    /// An engine that just failed at this recording and isn't to be named
+    /// again ([`Decision::next_without`]).
+    pub without: Option<&'a str>,
 }
 
 /// `route.select`'s params for one recording.
 pub fn route_params(wanted: &Wanted) -> Value {
     let mut params = json!({});
-    let mut requirements = json!({"input_bytes": wanted.input_bytes});
+    // Voice and Media can offer an engine on this computer even without a
+    // system recognizer. Its time limit is independent of its byte limit.
+    let mut requirements = json!({
+        "duration_ms": wanted.length.as_millis() as u64,
+        "format": MIME,
+        "input_bytes": wanted.input_bytes,
+    });
     if let Some(local) = wanted.local {
-        // Without an offered recognizer, routing sizes remote uploads by bytes.
-        // The local offer also lets routing check the recording's format,
-        // length and the recognizer's language.
-        requirements = json!({
-            "duration_ms": wanted.length.as_millis() as u64,
-            "format": MIME,
-            "input_bytes": wanted.input_bytes,
-        });
         if let Some(language) = local.languages.first() {
             requirements["language"] = json!(language);
         }
@@ -159,6 +166,9 @@ pub fn route_params(wanted: &Wanted) -> Value {
     if wanted.bias {
         requirements["bias"] = json!(true);
     }
+    if let Some(engine) = wanted.without {
+        params["exclude"] = json!([engine]);
+    }
     params["consumer"] = json!(CONSUMER);
     params["kind"] = json!(KIND);
     params["privacy"] = json!(wanted.audio.wire());
@@ -168,7 +178,8 @@ pub fn route_params(wanted: &Wanted) -> Value {
 
 /// The size of the longest recording's WAV file.
 pub fn longest_wav() -> u64 {
-    44 + crate::voice::LONGEST.as_secs() * u64::from(crate::voice::SAMPLE_RATE) * 2
+    crate::voice::WAV_HEADER as u64
+        + crate::voice::LONGEST.as_secs() * u64::from(crate::voice::SAMPLE_RATE) * 2
 }
 
 #[derive(Deserialize)]
@@ -180,6 +191,13 @@ struct Selected {
 #[derive(Deserialize)]
 struct SelectedEngine {
     caller_local: bool,
+    /// Runs on the computer that answered. Older versions of routing leave
+    /// it out, and they know no such engine.
+    #[serde(default)]
+    local: bool,
+    /// Older versions leave it out, too; it only names such an engine.
+    #[serde(default)]
+    provider: String,
     model: String,
     /// A caller-local engine is served by no module.
     module: Option<String>,
@@ -190,8 +208,21 @@ pub fn routed(result: Result<Vec<u8>, CallError>) -> Routed {
     match result {
         Ok(body) => match decode::<Selected>(&body) {
             Ok(selected) if selected.engine.caller_local => Routed::Local,
+            // Routing can name an engine of another module, as a model on this
+            // computer that the Local AI Engine runs. A recording goes to Voice
+            // & Media alone, which doesn't know that model.
+            Ok(Selected { engine, .. })
+                if engine
+                    .module
+                    .as_deref()
+                    .is_some_and(|module| module != MEDIA) =>
+            {
+                Routed::NoRoute
+            }
             Ok(selected) => Routed::Remote(Decision {
                 decision_id: selected.decision_id,
+                runs_here: (selected.engine.local)
+                    .then(|| format!("{}/{}", selected.engine.provider, selected.engine.model)),
                 model: selected.engine.model,
                 module: selected.engine.module,
             }),
@@ -210,20 +241,51 @@ pub fn routed(result: Result<Vec<u8>, CallError>) -> Routed {
     }
 }
 
+/// The most times routing is asked for one recording's engine.
+const SELECT_TRIES: usize = 4;
+/// The longest wait that routing may ask for before the next try.
+const SELECT_WAIT_MOST: Duration = Duration::from_secs(5);
+
+/// How long to wait before routing is asked again: it has no current list of the
+/// vault's keys, as after the computer slept, and says when it expects one.
+fn not_ready(result: &Result<Vec<u8>, CallError>) -> Option<Duration> {
+    let Err(CallError::Module(refusal)) = result else {
+        return None;
+    };
+    if refusal.code != "routing_not_ready" {
+        return None;
+    }
+    let detail = refusal.detail.as_ref()?;
+    let after = detail.get("retry_after_ms")?.as_u64()?;
+    let again = detail.get("retryable").and_then(Value::as_bool) != Some(false);
+    again.then(|| Duration::from_millis(after).min(SELECT_WAIT_MOST))
+}
+
 /// Asks routing for the engine for one recording.
 pub async fn select(conn: &Conn, wanted: &Wanted<'_>) -> Routed {
     let Conn::Here(consumer) = conn else {
         return Routed::Unreachable;
     };
-    routed(
-        super::call_routing(
-            consumer,
-            Op::RoutingSelect,
-            &route_params(wanted),
-            call_options(),
-        )
-        .await,
-    )
+    let params = &route_params(wanted);
+    let ask = || super::call_routing(consumer, Op::RoutingSelect, params, call_options());
+    routed(select_with(ask).await)
+}
+
+/// Asks with `ask` until routing is ready, a few times at most.
+///
+/// Not `impl AsyncFn`: the app runs this on another thread, and the compiler
+/// can't tell that such a closure's future may go there.
+async fn select_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
+    ask: impl Fn() -> F,
+) -> Result<Vec<u8>, CallError> {
+    for _ in 1..SELECT_TRIES {
+        let result = ask().await;
+        match not_ready(&result) {
+            Some(wait) => tokio::time::sleep(wait).await,
+            None => return result,
+        }
+    }
+    ask().await
 }
 
 /// The SHA-256 of `bytes`, as hex.
@@ -364,14 +426,37 @@ pub fn outcome(result: JobResult) -> Outcome {
 pub fn submit_refused(refusal: &subc_protocol::ErrorBody) -> End {
     match refusal.code.as_str() {
         "input_too_large" => End::NoEngine,
-        "spend_limit_reached" => End::SpendLimit {
-            card: refusal
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.get("card_id"))
-                .and_then(Value::as_str)
-                .is_some(),
-        },
+        "spend_limit_reached" => {
+            let detail = refusal.detail.as_ref();
+            let reason = detail
+                .and_then(|detail| detail.get("limit")?.get("reason"))
+                .and_then(Value::as_str);
+            crate::spend_pause::voice_message_held(reason, sentences::Language::English)
+                .map_or_else(
+                    || End::SpendLimit {
+                        card: detail
+                            .and_then(|detail| detail.get("card_id"))
+                            .and_then(Value::as_str)
+                            .is_some(),
+                    },
+                    End::SpendHeld,
+                )
+        }
+        _ => End::Failed,
+    }
+}
+
+/// What a job that failed after it was taken means. Unlike a refusal, its
+/// failure's `detail` is flat: `reason` and `scope` stand in it themselves
+/// (`spend-limit-v1.1`).
+pub fn job_failed(failure: Option<&Value>) -> End {
+    let member = |name: &str| failure?.get("detail")?.get(name)?.as_str();
+    match failure.and_then(|failure| failure.get("code")?.as_str()) {
+        Some("spend_limit_reached") => End::SpendHeld(crate::spend_pause::voice_message_ended(
+            member("reason"),
+            member("scope"),
+            sentences::Language::English,
+        )),
         _ => End::Failed,
     }
 }
@@ -463,7 +548,7 @@ async fn run(
                     state.status,
                     state.failure
                 );
-                return Err(End::Failed);
+                return Err(job_failed(state.failure.as_ref()));
             }
             Next::Wait if started.elapsed() >= JOB_LIMIT => {
                 log_line!(

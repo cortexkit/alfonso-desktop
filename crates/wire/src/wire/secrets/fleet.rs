@@ -11,7 +11,7 @@
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{Entry, Failure, Flow};
+use super::{Entry, Failure, Flow, There};
 
 /// One `secret.list` reply.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -21,6 +21,9 @@ pub struct Listing {
     /// It says so only when every service and app that has to read such a
     /// rule can, and refuses the key otherwise.
     pub rule_ports: bool,
+    /// The sudo passwords of the person's other computers, which this
+    /// computer can only list and delete.
+    pub there: Vec<There>,
     /// None in forwarded mode, which has no fleet members at all.
     pub fleet: Option<Fleet>,
 }
@@ -61,6 +64,10 @@ pub struct FleetGrant {
     pub grant_id: String,
     pub holder: Holder,
     pub duration: String,
+    /// Only a permission that explicitly covers submitting a saved login
+    /// carries this flag. Installing a newer vault does not extend an old grant.
+    #[serde(default)]
+    pub sign_in: bool,
     pub expires_at_ms: Option<i64>,
     /// Tells apart two signed versions of one grant id; local `once` and
     /// `session` grants have none.

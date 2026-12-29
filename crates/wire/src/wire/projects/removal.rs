@@ -140,10 +140,21 @@ pub struct Plan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
+    CannotAsk,
     Refused(String),
     InUse(Vec<String>),
     Unreadable,
     NoAnswer,
+}
+
+fn write_failure(error: CallError) -> Failure {
+    if matches!(&error, CallError::Module(refusal)
+        if super::cannot_ask(&refusal.code, refusal.detail.as_ref()))
+    {
+        Failure::CannotAsk
+    } else {
+        failure(error)
+    }
 }
 
 fn failure(error: CallError) -> Failure {
@@ -309,7 +320,7 @@ impl Plan {
     }
 
     pub fn receipt(&self, result: Result<Vec<u8>, CallError>) -> Result<u64, Failure> {
-        let bytes = result.map_err(failure)?;
+        let bytes = result.map_err(write_failure)?;
         match &self.registration {
             Registration::Project { project, workspace } => {
                 let answer: RemovedProject = decode(&bytes).map_err(|_| Failure::Unreadable)?;

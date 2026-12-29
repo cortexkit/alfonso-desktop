@@ -292,7 +292,7 @@ fn the_mark_opens_it_too_and_a_held_apply_now_sends_nothing_once_the_plan_change
 }
 
 #[test]
-fn two_fonsos_in_two_windows_share_one_watch_that_stops_once_neither_is_in_sight() {
+fn last_turn_paired_fonsos_share_one_watch_until_no_window_lists_them() {
     let sample = super::super::window_of((1400., 1000.));
     let agents: Vec<String> = sample
         .state
@@ -326,9 +326,21 @@ fn two_fonsos_in_two_windows_share_one_watch_that_stops_once_neither_is_in_sight
         s.open_test_window("b");
         focus_in(s, Some("b"), &second);
     });
-    feed.send(resync(&[&focus, &other], GENERATION)).unwrap();
-    w.until("both Fonsos' plans", |rt| {
-        plan_of(rt, &focus).is_some() && plan_of(rt, &other).is_some()
+    let mut failed = row(&focus, Some(plan(GENERATION)));
+    failed["last_turn_failed"] = json!({
+        "at_ms": 1_700_000_000_000_i64, "code": "provider_error", "message": "Fixture error", "in_a_row": 1,
+    });
+    feed.send(notice(
+        "resync",
+        "holder:1",
+        true,
+        vec![failed, row(&other, Some(plan(GENERATION)))],
+    ))
+    .unwrap();
+    w.until("both Fonsos' plans and the holder's failure", |rt| {
+        plan_of(rt, &focus).is_some()
+            && plan_of(rt, &other).is_some()
+            && rt.state.stopped_by_error(&focus).is_some()
     });
     w.until("the first window's plan offered", offered);
     assert_eq!(watches(&workshop), [json!({})]);
@@ -337,6 +349,40 @@ fn two_fonsos_in_two_windows_share_one_watch_that_stops_once_neither_is_in_sight
     w.rt.update(|s, _| {
         show_in(s, None, &local);
         focus_in(s, Some("b"), &local);
+    });
+    w.idle();
+    assert_eq!(
+        w.rt.state.data.paired_plan_watches(),
+        1,
+        "the paired Fonsos still have rail rows"
+    );
+    assert!(w.rt.state.stopped_by_error(&focus).is_some());
+    feed.send(notice(
+        "changes",
+        "holder:2",
+        true,
+        vec![json!({"agentId": focus, "activity": "busy"})],
+    ))
+    .unwrap();
+    w.until("a new turn on the holder hides the failure", |rt| {
+        rt.state.stopped_by_error(&focus).is_none()
+    });
+    feed.send(notice(
+        "changes",
+        "holder:3",
+        true,
+        vec![json!({"agentId": focus, "activity": "idle"})],
+    ))
+    .unwrap();
+    w.until("the holder reports it is no longer working", |rt| {
+        rt.state.stopped_by_error(&focus).is_some()
+    });
+    w.rt.update(|s, _| {
+        use alfonso_core::panes::rail::Choice;
+        for id in s.windows.ids() {
+            s.windows.get_mut(id).rail_list.choices =
+                vec![Choice::Workspace("another-workspace".into())];
+        }
     });
     w.until("the watch let go", |rt| {
         rt.state.data.paired_plan_watches() == 0 && feed.is_closed()

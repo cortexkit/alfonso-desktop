@@ -343,7 +343,8 @@ pub(crate) fn setup(
     s.show_alone(agent.clone());
     let at = s.model.now;
     let page = json!({"messages": deliveries(cards, at, 1)});
-    let things = super::Sample::of_page(&page).things_at(at, s.zone());
+    let things =
+        super::Sample::of_page(&page).things_at(at, s.zone(), sentences::Language::English);
     let first = things.iter().find_map(|thing| match thing {
         Thing::Item(item) => match &**item {
             crate::chat::items::Item::Arrivals(arrivals) => arrivals.rows.first().cloned(),
@@ -361,7 +362,7 @@ pub(crate) fn picture(s: &mut App, card: Card) {
         return;
     };
     let reason = (card == Card::MissingWork).then_some(crate::dialog::work::lookup::NOT_FOUND);
-    let page = crate::chat::arrival::page(&arrival, reason, Default::default());
+    let page = crate::chat::arrival::page(&arrival, reason.map(str::to_owned), Default::default());
     crate::dialog::words::picture(s, s.windows.first_id(), page, card.key());
 }
 

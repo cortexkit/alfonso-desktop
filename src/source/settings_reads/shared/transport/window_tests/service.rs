@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use alfonso_core::panes::spending::settings as limits;
 use serde_json::{Value, json};
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
@@ -36,8 +37,11 @@ pub(super) const KEY_STATUS: &str = "callosum.local_approval_key_status";
 /// What the typed confirmation of a registration says.
 pub(super) const TYPED: &str = "Register this computer for approvals? Enter PROCEED.";
 const PUBLISH: &str = "fleet.setting_publish";
+pub(super) const FLEET_COMPUTERS: &str = "callosum.fleet_computers_read";
 const ROUTE: u16 = 7;
 const DELIVERY_ROUTE: u16 = 8;
+const VAULT_ROUTE: u16 = 9;
+const KEPT_KEY: &str = "approver.key_status";
 
 struct Sandbox(PathBuf);
 
@@ -346,7 +350,7 @@ async fn serve(
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) {
     let mut dispatched = false;
-    let mut registered = None::<String>;
+    let mut registered = samples.registered.clone();
     let mut typed = samples.register == Some(Register::Typed);
     loop {
         let stream = bound.next().await;
@@ -402,7 +406,12 @@ async fn serve(
                         answer(&mut writer, &frame, FrameType::Error, corr, refusal).await;
                         continue;
                     }
-                    samples.plan.clone()
+                    match &samples.zone {
+                        Some((plan, _)) if body["edits"][0]["path"] == limits::TIME_ZONE => {
+                            plan.clone()
+                        }
+                        _ => samples.plan.clone(),
+                    }
                 }
                 "route.open" if body["target"]["module_id"] == "cingulate" => {
                     if samples.refuse_route {
@@ -483,7 +492,48 @@ async fn serve(
                     }
                     snapshot.clone()
                 }
-                PUBLISH => samples.published.clone(),
+                PUBLISH => match &samples.zone {
+                    Some((plan, published))
+                        if body["params"]["record_b64url"] == plan["record_b64url"] =>
+                    {
+                        published.clone()
+                    }
+                    _ => samples.published.clone(),
+                },
+                FLEET_COMPUTERS => {
+                    assert_eq!(frame.header.channel, DELIVERY_ROUTE);
+                    assert_eq!(body["params"], json!({}));
+                    samples.fleet_computers.clone().unwrap_or(Value::Null)
+                }
+                "config.fleet_renew"
+                    if samples.renewals.iter().any(|(request, _)| *request == body) =>
+                {
+                    let (_, reply) = samples
+                        .renewals
+                        .iter()
+                        .find(|(request, _)| *request == body)
+                        .unwrap();
+                    reply.clone()
+                }
+                "config.fleet_renew" => {
+                    calls.lock().unwrap().push(Request {
+                        channel: frame.header.channel,
+                        bytes: frame.body.to_vec(),
+                        body,
+                    });
+                    let refusal = ErrorBody::new("unknown_control_op", "no such operation");
+                    let refusal = serde_json::to_value(refusal).unwrap();
+                    answer(&mut writer, &frame, FrameType::Error, corr, refusal).await;
+                    continue;
+                }
+                // The vault is there and keeps no key.
+                "route.open"
+                    if body["target"]["module_id"] == "claustrum"
+                        && samples.registered.is_some() =>
+                {
+                    json!({"op":"route.open","route_channel":VAULT_ROUTE,"route_epoch":1})
+                }
+                KEPT_KEY if samples.registered.is_some() => json!({"result":{"state":"none"}}),
                 _ => {
                     // Refuse the sample window's unrelated reads without opening
                     // their routes. Keep all settings calls in the transcript.
@@ -520,6 +570,8 @@ async fn serve(
                 )
                 .await;
                 dispatched = true;
+                true
+            } else if op == FLEET_COMPUTERS {
                 true
             } else if op == "config.fleet_status" {
                 dispatched && samples.status_after_publish.is_none()

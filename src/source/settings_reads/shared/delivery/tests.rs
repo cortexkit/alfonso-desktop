@@ -12,9 +12,15 @@ fn records(accepted: Option<u8>, pending: Option<u8>) -> Subject {
     })
 }
 
+/// What the service holds for the limits, with no zone shared.
+fn limits_status([day, month, each_day, each_month]: [Subject; 4]) -> Status {
+    let subjects = [day, month, each_day, each_month, Subject::Absent];
+    Status::Ready(Box::new(subjects))
+}
+
 fn formed(subjects: [Subject; 4]) -> Reads {
     Reads {
-        status: Status::Ready(Box::new(subjects)),
+        status: limits_status(subjects),
         epoch: Some(19),
         ..Default::default()
     }
@@ -36,7 +42,7 @@ fn budget_delivery_cold_results_keep_periods_and_records_separate() {
                 section.key.cloned().unwrap(),
                 section.accepted,
                 section.newer,
-                section.change,
+                section.value,
             )
         })
         .collect();
@@ -81,16 +87,16 @@ fn budget_delivery_keeps_a_newer_waiting_change_distinct_when_pinned() {
     let pin = Published {
         unit: Unit::OverallMonth,
         key: key(2),
-        change: Change::Set(2_000),
+        value: Saved::Limit(Change::Set(2_000)),
     };
     let shown = sections(&reads, Some(&pin));
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[0].key, Some(&key(2)));
-    assert_eq!(shown[0].change, Some(Change::Set(2_000)));
+    assert_eq!(shown[0].value, Some(&pin.value));
     assert!(!shown[0].accepted);
     assert_eq!(shown[1].key, Some(&key(1)));
     assert!(shown[1].accepted);
-    assert_eq!(shown[1].change, None);
+    assert_eq!(shown[1].value, None);
     assert!(
         shown[0].newer,
         "the pinned change is waiting alongside an accepted change of the same period"
@@ -165,19 +171,19 @@ fn budget_delivery_published_removal_stays_first_even_after_replacement() {
     let pin = Published {
         unit: Unit::DefaultMonth,
         key: key(2),
-        change: Change::Remove,
+        value: Saved::Limit(Change::Remove),
     };
     let pinned = sections(&reads, Some(&pin));
     assert_eq!(pinned.len(), 2);
     assert_eq!(pinned[0].key, Some(&pin.key));
-    assert_eq!(pinned[0].change, Some(Change::Remove));
+    assert_eq!(pinned[0].value, Some(&pin.value));
     assert!(pinned[0].status.is_none());
-    reads.status = Status::Ready(Box::new([
+    reads.status = limits_status([
         records(Some(2), None),
         Subject::Absent,
         Subject::Absent,
         records(Some(3), None),
-    ]));
+    ]);
     let replaced = sections(&reads, Some(&pin));
     assert_eq!(replaced[0].key, Some(&key(2)));
     assert_eq!(replaced[0].unit, Unit::DefaultMonth);
@@ -187,7 +193,7 @@ fn budget_delivery_published_removal_stays_first_even_after_replacement() {
         "a foreign section must not get the pinned record"
     );
     assert_eq!(replaced[2].key, Some(&key(3)));
-    assert_eq!(replaced[2].change, None);
+    assert_eq!(replaced[2].value, None);
 }
 
 #[test]
@@ -196,7 +202,7 @@ fn budget_delivery_restore_rejects_a_stale_amount_or_accepted_key_and_pending_on
     let pin = Published {
         unit,
         key: key(1),
-        change: Change::Set(2_000),
+        value: Saved::Limit(Change::Set(2_000)),
     };
     let mut reads = formed([
         records(Some(1), Some(2)),
@@ -209,7 +215,7 @@ fn budget_delivery_restore_rejects_a_stale_amount_or_accepted_key_and_pending_on
     let same_id = RecordKey::new(pin.key.id(), "b".repeat(64)).unwrap();
     assert!(!proven(&reads.status, Some(&pin), unit, &same_id, 2_000));
     assert!(!proven(&reads.status, None, unit, &key(1), 2_000));
-    reads.status = Status::Ready(Box::new([
+    reads.status = limits_status([
         Subject::Records(SettingRecords {
             accepted: Some(same_id),
             pending: None,
@@ -217,21 +223,21 @@ fn budget_delivery_restore_rejects_a_stale_amount_or_accepted_key_and_pending_on
         Subject::Absent,
         Subject::Absent,
         Subject::Absent,
-    ]));
+    ]);
     assert!(!proven(&reads.status, Some(&pin), unit, &key(1), 2_000));
-    reads.status = Status::Ready(Box::new([
+    reads.status = limits_status([
         records(Some(2), None),
         Subject::Absent,
         Subject::Absent,
         Subject::Absent,
-    ]));
+    ]);
     assert!(!proven(&reads.status, Some(&pin), unit, &key(1), 2_000));
-    reads.status = Status::Ready(Box::new([
+    reads.status = limits_status([
         records(None, Some(1)),
         Subject::Absent,
         Subject::Absent,
         Subject::Absent,
-    ]));
+    ]);
     assert!(!proven(&reads.status, Some(&pin), unit, &key(1), 2_000));
 }
 

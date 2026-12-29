@@ -55,6 +55,7 @@ pub(super) fn draw(s: &InWindow, rule: &str, pane: u64) -> Frame {
                             .w_full()
                             .min_w(0.)
                             .gap(S12)
+                            .items_baseline()
                             .role("text")
                             .label(format!("{}: {}", fact.label, fact.value))
                             .child(

@@ -5,16 +5,10 @@
     "closedAsks": [],
     "paused": [],
     "pausedCounts": {},
-    "persona": {
-      "id": "swe-head",
-      "source": {
-        "kind": "builtin"
-      },
-      "title": "SWE head"
-    },
     "project": {
       "id": "project-plugin"
     },
+    "reports": [],
     "running": [],
     "runningCounts": {},
     "statusHistory": [],

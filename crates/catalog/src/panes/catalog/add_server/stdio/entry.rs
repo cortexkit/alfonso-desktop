@@ -237,7 +237,7 @@ impl Entry {
 /// One part of the program line. Inside the quotes a double quote has a
 /// backslash before it, and backslashes just before a quote are doubled, as
 /// on a Windows command line, so an ordinary Windows path keeps its look.
-fn shown(part: &str) -> String {
+pub(super) fn shown(part: &str) -> String {
     if !part.is_empty() && !part.contains(|ch: char| ch.is_whitespace() || ch == '"') {
         return part.to_owned();
     }

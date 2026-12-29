@@ -233,7 +233,7 @@ fn a_revocation_seen_before_the_press_leaves_the_drawn_allow_powerless() {
     f.status_is(&lost(&f.key));
     f.read_again();
     f.until("the not-allowed words", |rt| {
-        super::drawn(rt, &words::not_allowed(TEST_VM, HERE))
+        super::drawn(rt, &super::not_allowed_drawn())
     });
     assert!(rect_of(&f.rt, "option-1").is_none(), "Allow still drawn");
     for what in ["while it is lost", "once it counts again"] {
@@ -332,7 +332,7 @@ fn a_watch_lost_during_the_check_sends_nothing_even_once_it_lists_the_card_again
         assert!(answers(&f.vm).is_empty(), "{what}: an Allow went");
 
         release.send(()).unwrap();
-        let not_allowed = words::not_allowed(TEST_VM, HERE);
+        let not_allowed = super::not_allowed_drawn();
         let which = f.first();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !f.drawn(&not_allowed) {

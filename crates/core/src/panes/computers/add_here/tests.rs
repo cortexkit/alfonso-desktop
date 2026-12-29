@@ -12,6 +12,7 @@ fn facts(place: Place<'_>) -> Facts<'_> {
         app_waits: false,
         name: Some("mac-garden"),
         signed_in_by: Some(Way::GitHub),
+        email_offered: false,
         choosing: false,
         folded: false,
         waiting: WaitingWords::default(),
@@ -24,7 +25,7 @@ fn played(recording: &str, exit: Option<i32>) -> (Run, Vec<String>) {
     let mut run = Run::new(ACCOUNT, Way::GitHub);
     let mut opened = Vec::new();
     for text in recording.lines() {
-        if let Next::Open(page) = run.hear(account_login::line(text.as_bytes())) {
+        if let Next::Open(page) = run.hear(account_login::line(text.as_bytes()), 0) {
             opened.push(page.expose().to_owned());
         }
     }
@@ -51,6 +52,9 @@ fn read(shown: &Shown) -> Vec<String> {
                 match part {
                     Part::Line(line) => vec![line.words.clone()],
                     Part::Large(words) => vec![format!("*{words}*")],
+                    Part::Command(command, copy) => {
+                        vec![(*command).into(), format!("[{}]", copy.label)]
+                    }
                     Part::Buttons(buttons) => buttons
                         .iter()
                         .map(|button| format!("[{}]", button.label))
@@ -75,6 +79,7 @@ fn the_apps_account_and_this_computers_decide_what_shows() {
         (own, Some(&NotIn), Place::Missing(ACCOUNT)),
         (own, Some(&same), Place::Fine),
         (own, Some(&other), Place::OtherAccount),
+        (own, Some(&Standing::DifferentAccounts), Place::OtherAccount),
         (App::Between, Some(&NotIn), Place::Fine),
         (App::Out, Some(&AccountDeleted), Place::AccountDeleted),
         (own, Some(&AccountDeleted), Place::AccountDeleted),
@@ -157,7 +162,64 @@ fn a_person_asked_for_the_way_picks_one_a_computer_accepts() {
 }
 
 #[test]
-fn an_emailed_code_says_that_this_computer_has_to_wait() {
+fn email_is_the_last_way_and_needs_no_workaround_when_offered() {
+    let missing = facts(Place::Missing(ACCOUNT));
+    let choosing = shown(&Facts {
+        choosing: true,
+        email_offered: true,
+        ..missing
+    })
+    .unwrap();
+    assert_eq!(
+        read(&choosing)[2..],
+        [
+            "[GitHub]",
+            "[Google]",
+            "[Apple]",
+            "[Passkey]",
+            "[Email]",
+            "[Cancel]"
+        ]
+    );
+    assert_eq!(choosing.key("5"), Some(Act::Way(Way::Email)));
+    let email = shown(&Facts {
+        signed_in_by: Some(Way::Email),
+        email_offered: true,
+        ..facts(Place::Missing(ACCOUNT))
+    })
+    .unwrap();
+    assert_eq!(email.key("i"), Some(Act::Add));
+    assert!(!read(&email).join(" ").contains("Connect GitHub"));
+    assert_eq!(
+        known_way(None, Some(Way::Email), true),
+        Some((Way::Email, Method::Email))
+    );
+}
+
+#[test]
+fn only_the_email_browser_card_explains_the_approval_wait() {
+    let expected = "One of your devices has to allow this computer. If nobody answers, it gets in after 48 hours, or 7 days.";
+    for (run, email) in [
+        (Run::new(ACCOUNT, Way::GitHub), false),
+        (Run::new(ACCOUNT, Way::Email), true),
+        (Run::with_sign_in(ACCOUNT, Way::Email, true), true),
+    ] {
+        let mut run = run;
+        let link = fixture!("ck-account-login-made-up/stopped.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        run.hear(account_login::line(link.as_bytes()), 0);
+        let Shown::Card { title, parts } = run_shown(&run) else {
+            panic!("expected a browser card")
+        };
+        assert_eq!(title, "Confirm in your browser");
+        assert_eq!(parts.last() == Some(&line(expected, Tone::Quiet)), email);
+    }
+}
+
+#[test]
+fn an_emailed_code_offers_ways_for_the_computer_and_the_link_command() {
     let card = shown(&Facts {
         signed_in_by: Some(Way::Email),
         ..facts(Place::Missing(ACCOUNT))
@@ -166,17 +228,29 @@ fn an_emailed_code_says_that_this_computer_has_to_wait() {
     assert_eq!(
         read(&card),
         [
-            "This computer can\u{2019}t be added yet",
-            "You signed in with an emailed code, and a computer needs GitHub, Google, Apple or a \
-             passkey on the same account.",
-            "Connect GitHub to your account: run `ck account link --primary email --secondary \
-             github` in a terminal. If your account has a computer already, this takes 48 hours, \
-             because CortexKit warns your devices first.",
-            "Then leave your account in Alfonso, and sign in again with GitHub.",
+            "Add mac-garden to your account",
+            "Alfonso is signed in. This computer isn’t yet, so your phone and your other \
+             computers can’t reach the Fonsos here.",
+            "Sign in once more for this computer, with a way that belongs to the same account:",
+            "[GitHub]",
+            "[Google]",
+            "[Apple]",
+            "[Passkey]",
+            "[Not now]",
+            "Only ever used emailed codes? Connect GitHub to your account first. Run this in a terminal here:",
+            "ck account link --primary email --secondary github",
             "[Copy]",
+            "If your account has a computer already, this takes 48 hours, because CortexKit warns \
+             your devices first.",
         ]
     );
-    assert_eq!(known_way(None, Some(Way::Email)), None);
+    assert_eq!(known_way(None, Some(Way::Email), false), None);
+    assert!(
+        !read(&card)
+            .join(" ")
+            .to_lowercase()
+            .contains("leave your account")
+    );
 }
 
 #[test]
@@ -185,7 +259,8 @@ fn a_deleted_account_names_the_command_that_clears_it() {
         read(&shown(&facts(Place::AccountDeleted)).unwrap()),
         [
             "The account of this computer was deleted.",
-            "Run `ck account forget`, then add it again.",
+            "Run this in a terminal here. Then add this computer again.",
+            "ck account forget",
             "[Copy]"
         ]
     );
@@ -207,11 +282,11 @@ fn a_run_shows_the_words_the_page_must_show_and_opens_it_once() {
         .next()
         .unwrap();
     assert!(matches!(
-        run.hear(account_login::line(link.as_bytes())),
+        run.hear(account_login::line(link.as_bytes()), 0),
         Next::Open(_)
     ));
     assert_eq!(
-        run.hear(account_login::line(link.as_bytes())),
+        run.hear(account_login::line(link.as_bytes()), 0),
         Next::Nothing,
         "a second link opens nothing: the person pressed once"
     );
@@ -270,6 +345,7 @@ fn a_resumed_run_and_one_that_waits_for_another_device_say_so() {
             "Approve this computer on your phone, or below under Device approvals, and type this \
              code there:",
             "*418 207 963 551*",
+            "If you cancel, this device can ask again only after 24 hours.",
             "[Cancel]"
         ]
     );
@@ -497,6 +573,7 @@ fn every_code_of_a_row_gets_that_rows_help() {
                 "transport_error",
                 "service_refused",
                 "connected_devices_unavailable",
+                "enrollment_cancelled",
                 "pair_reply_lost",
                 "pair_reply_unconfirmed",
             ],
@@ -540,7 +617,7 @@ fn a_page_that_is_not_the_account_services_ends_the_run_unopened() {
     let mut run = Run::new(ACCOUNT, Way::GitHub);
     let other =
         br#"{"event":"link","url":"https://example.com/enroll","comparison_phrase":"a b c"}"#;
-    assert_eq!(run.hear(account_login::line(other)), Next::End);
+    assert_eq!(run.hear(account_login::line(other), 0), Next::End);
     assert!(!run.running());
     assert_eq!(
         read(&run_shown(&run))[1..],
@@ -556,17 +633,17 @@ fn trying_again_keeps_the_way_unless_that_way_was_refused() {
         Some(1),
     );
     assert_eq!(
-        known_way(Some(&timed_out), None),
+        known_way(Some(&timed_out), None, false),
         Some((Way::GitHub, Method::GitHub))
     );
     let (refused, _) = played(
         fixture!("ck-account-login-made-up/refused-unsupported_method.jsonl"),
         Some(1),
     );
-    assert_eq!(known_way(Some(&refused), Some(Way::GitHub)), None);
-    assert_eq!(known_way(None, None), None);
+    assert_eq!(known_way(Some(&refused), Some(Way::GitHub), false), None);
+    assert_eq!(known_way(None, None, false), None);
     assert_eq!(
-        known_way(None, Some(Way::Passkey)),
+        known_way(None, Some(Way::Passkey), false),
         Some((Way::Passkey, Method::Passkey))
     );
 }
@@ -590,10 +667,10 @@ fn an_operation_names_the_account_and_never_the_link() {
 
 /// A run that got the app's own sign-in, by `way`, and said this.
 fn with_sign_in(way: Way, output: &str) -> (Run, Vec<Next>) {
-    let mut run = Run::with_sign_in(ACCOUNT, way);
+    let mut run = Run::with_sign_in(ACCOUNT, way, false);
     let next = output
         .lines()
-        .map(|text| run.hear(account_login::line(text.as_bytes())))
+        .map(|text| run.hear(account_login::line(text.as_bytes()), 0))
         .collect();
     (run, next)
 }
@@ -669,13 +746,8 @@ fn a_computer_added_with_the_sign_in_shows_no_card() {
     }
 }
 
-/// Trying again would need another way to sign in, so the card names what
-/// works: a new sign-in. That holds only while this computer is known to be
-/// in no account and the app is in one it can leave.
 #[test]
-fn a_failure_after_an_emailed_code_names_the_way_that_works() {
-    let anew = "To try again, choose \u{201c}Hold to leave your account\u{201d} and sign in with \
-                a new code.";
+fn a_failure_after_an_emailed_code_offers_try_again_without_advising_sign_out() {
     let failed = |output: &str, place| {
         let (mut run, _) = with_sign_in(Way::Email, output);
         run.ended(Some(1));
@@ -689,16 +761,14 @@ fn a_failure_after_an_emailed_code_names_the_way_that_works() {
         )
     };
     let missing = Place::Missing(ACCOUNT);
-    assert_eq!(failed("", missing), [STOPPED, anew]);
-    let unknown = failed("", Place::Unknown);
-    assert_eq!(unknown[..2], [STOPPED, EMAILED_CODE]);
-    assert!(unknown[2].contains(LINK), "it says what helps: {unknown:?}");
+    assert_eq!(failed("", missing), [STOPPED, "[Try again]"]);
+    assert_eq!(failed("", Place::Unknown), [STOPPED, "[Try again]"]);
     assert_eq!(
         failed(
             fixture!("ck-account-login-made-up/refused-sign_in_timeout.jsonl"),
             missing
         ),
-        ["The sign-in was not finished in time.", anew]
+        ["The sign-in was not finished in time.", "[Try again]"]
     );
     assert_eq!(
         failed(
@@ -706,10 +776,16 @@ fn a_failure_after_an_emailed_code_names_the_way_that_works() {
             missing
         ),
         [
-            "The vault could not save this computer's key.",
-            anew,
-            "[Copy details]"
+            "mac-garden couldn’t be added yet",
+            "Connected Devices didn’t start within a minute.",
+            "[Try again]",
         ]
+    );
+    assert!(
+        !failed("", missing)
+            .join(" ")
+            .to_lowercase()
+            .contains("leave your account")
     );
 }
 
@@ -730,4 +806,34 @@ fn a_refused_sign_in_of_the_app_blames_no_page() {
         read(&run_shown(&run))[1..],
         ["[Try again]", "[Copy details]"]
     );
+}
+
+#[test]
+fn a_retryable_refusal_uses_desktops_words_not_the_service_message() {
+    let connection = "The connection was lost. Your account may have the request already; trying again doesn’t make a second one.";
+    for (code, words) in [
+        (
+            "connected_devices_unavailable",
+            "Connected Devices didn’t start within a minute.",
+        ),
+        (
+            "vault_error",
+            "Connected Devices didn’t start within a minute.",
+        ),
+        ("transport_error", connection),
+        ("pair_reply_lost", connection),
+        ("pair_reply_unconfirmed", connection),
+        (
+            "enrollment_busy",
+            "Another try to add this computer is still running.",
+        ),
+    ] {
+        let output = serde_json::json!({"event": "refused", "code": code, "message": "Raw service message."});
+        let (run, _) = with_sign_in(Way::Email, &output.to_string());
+        assert_eq!(
+            read(&run_shown(&run)),
+            ["mac-garden couldn’t be added yet", words, "[Try again]"],
+            "{code}"
+        );
+    }
 }

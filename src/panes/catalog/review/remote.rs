@@ -203,7 +203,7 @@ pub(crate) fn open(
     };
     let computer = drawn.label.clone();
     let mut first = None;
-    let landed = super::open_over_result(s, &held, tx, control.clone(), |s| {
+    let landed = super::open_covering(s, &held, tx, control.clone(), |s| {
         let id = Shown::quiet(&mut s.data.cloud_catalog)
             .reviews
             .next_opening();
@@ -233,6 +233,7 @@ pub(crate) fn open(
             return_focus: control,
             pane,
             details: HashSet::new(),
+            details_tab: None,
             drawn: None,
             computer: Some(computer),
             signs: Default::default(),

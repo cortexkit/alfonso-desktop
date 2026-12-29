@@ -206,6 +206,26 @@ fn asks_end_reveals_the_last_column_in_a_narrow_window() {
 }
 
 #[test]
+fn the_last_question_can_leave_while_a_permission_still_waits() {
+    let mut rt = window_of((900., 700.));
+    rt.update(|s, _| crate::live_needs_scene(s));
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Deploy the release now?").is_some());
+    rt.update(|s, _| {
+        s.data.asks.apply(snapshot::Update::All {
+            rows: Vec::new(),
+            at: None,
+        });
+        *s.model = crate::source::model(&s.data, 45_000);
+    });
+    settle(&mut rt, 3);
+    assert!(!rt.state.data.approvals.cards.is_empty());
+    assert!(top_of(&rt, "No open questions").is_some());
+    assert!(top_of(&rt, &rules::no_questions().line).is_some());
+    assert!(top_of(&rt, "Nothing waits on you").is_none());
+}
+
+#[test]
 fn needs_distinguishes_unread_refused_and_empty_live_replies() {
     let mut rt = window_of((900., 700.));
     rt.update(|s, _| {
@@ -214,7 +234,7 @@ fn needs_distinguishes_unread_refused_and_empty_live_replies() {
     });
     settle(&mut rt, 3);
     // The pane is tall, so an empty answer shows the title and line.
-    let empty = rules::nothing_waits();
+    let empty = rules::no_questions();
     assert!(top_of(&rt, "Reading…").is_some());
     assert!(top_of(&rt, &empty.title).is_none());
     rt.update(|s, _| {

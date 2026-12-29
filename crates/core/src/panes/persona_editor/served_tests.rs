@@ -84,6 +84,12 @@ fn names_take_every_served_entry_and_the_offer_only_the_others() {
     );
     assert_eq!(ids(inputs.offered.of(Kind::Flows)), ["phone-template"]);
     assert_eq!(ids(inputs.offered.of(Kind::Skills)), ["fixture-extra"]);
+    assert_eq!(ids(inputs.inherited.of(Kind::Tools)), ["code.read/v1"]);
+    assert_eq!(
+        ids(inputs.inherited.of(Kind::Flows)),
+        ["@example/flow-inherited"]
+    );
+    assert!(inputs.inherited.of(Kind::Skills).is_empty());
     let read = &inputs.names.of(Kind::Tools)[0];
     assert_eq!(read.title, "Code reading");
     assert_eq!(
@@ -95,6 +101,40 @@ fn names_take_every_served_entry_and_the_offer_only_the_others() {
         "Extra fixture skill"
     );
     assert_eq!(inputs.names.of(Kind::Skills)[0].summary, None);
+}
+
+#[test]
+fn an_inherited_tool_with_no_title_uses_the_tool_names_from_details() {
+    let mut reply = case("private_persona_configuration")["reply"].take();
+    let capability = reply["result"]["capabilities"][0].as_object_mut().unwrap();
+    assert_eq!(capability.remove("title").unwrap(), "Code reading");
+    capability.insert(
+        "tools".into(),
+        serde_json::json!([
+            {"name": "read", "unticked": false}, {"name": "disabled", "unticked": true},
+            {"name": "outline", "unticked": false}
+        ]),
+    );
+    let read = for_new(&serde_json::to_vec(&reply).unwrap()).unwrap();
+    let inputs = inputs(&read);
+    assert_eq!(inputs.inherited.of(Kind::Tools)[0].title, "read · outline");
+}
+
+#[test]
+fn a_skill_can_be_found_by_its_package_summary_without_changing_its_id() {
+    let mut reply = case("private_persona_configuration")["reply"].take();
+    let skill = &mut reply["result"]["other"]["skills"][0];
+    assert_eq!(skill["id"], "fixture-extra");
+    skill["title"] = "Review changes".into();
+    skill["summary"] = "Checks proposed edits before publication.".into();
+    let read = for_new(&serde_json::to_vec(&reply).unwrap()).unwrap();
+    let shown = inputs(&read);
+    let offered: Vec<_> = shown.offered.of(Kind::Skills).iter().collect();
+    let matches = super::super::lists::matching(&offered, "publication");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, "fixture-extra");
+    assert_eq!(matches[0].title, "Review changes");
+    assert_eq!(shown.names.of(Kind::Skills)[0].summary, matches[0].summary);
 }
 
 #[test]

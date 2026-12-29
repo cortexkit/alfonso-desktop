@@ -7,7 +7,8 @@
 
 use alfonso_core::panes::settings::depth::Depth;
 use alfonso_core::panes::settings::routing::{
-    self as rules, OrderRule, OrderView, Role, order_words,
+    self as rules, OrderRule, OrderView, Role,
+    order_words::{self, Direction, Selection},
 };
 use alfonso_core::panes::settings::state::SettingsState;
 use alfonso_core::panes::settings::{self as settings_rules, editing, rows};
@@ -405,9 +406,34 @@ pub(super) fn order_about(
         return None;
     }
     let level = rows::LevelRows::new(&s.data.settings, Driver::level_reads(&s.data), key, &[])?;
-    order_words::order_about(drawn_role(s, &key.module_id), schema, path, &|at| {
-        level.value(at)
-    })
+    // Advanced can open directly, without a read of the Plans tab. An
+    // unread page is not an older reply that omitted the capability.
+    let keeps_account = s
+        .data
+        .routing_page
+        .draft()
+        .page()
+        .filter(|_| key.module_id == super::routing_page::module())
+        .map(|page| page.ordered_keeps_account);
+    order_words::order_about(
+        drawn_role(s, &key.module_id),
+        schema,
+        path,
+        keeps_account,
+        &|at| level.value(at),
+    )
+}
+
+/// The direction routing reads the saved account list for `provider`, not
+/// the draft. None if the settings haven't arrived or the direction is unknown.
+pub(super) fn saved_direction(s: &App, key: &DraftKey, provider: &str) -> Option<Direction> {
+    let state = &s.data.settings;
+    let schema = state.schemas.get(&key.module_id)?.as_ref().ok()?;
+    let shown = Driver::level_reads(&s.data).shown(state, key)?;
+    Selection::at(schema, &rules::provider_order(provider), &|at| {
+        shown.value_at(at).cloned()
+    })?
+    .direction
 }
 
 /// The note under the direction setting at `path` on the Routing page

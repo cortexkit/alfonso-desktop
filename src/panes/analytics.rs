@@ -34,8 +34,8 @@ pub(crate) mod budget_uncounted;
 pub(crate) mod budget_uncounted_scenes;
 pub(crate) mod budgets;
 pub(crate) mod budgets_scenes;
-#[cfg(all(test, tests_in = "analytics"))]
-pub(crate) mod commands_tests;
+#[cfg(test)]
+tests_in! { analytics: pub(crate) mod commands_tests; }
 mod computers;
 pub(crate) mod explore;
 mod overview;
@@ -43,17 +43,17 @@ mod plans;
 pub(crate) mod range;
 pub(crate) mod runs;
 pub(crate) mod runs_cases;
-#[cfg(all(test, tests_in = "analytics"))]
-mod runs_cases_tests;
+#[cfg(test)]
+tests_in! { analytics: mod runs_cases_tests; }
 pub(crate) mod runs_entry;
 pub(crate) mod runs_filters;
-#[cfg(all(test, tests_in = "analytics"))]
-mod runs_picker_tests;
+#[cfg(test)]
+tests_in! { analytics: mod runs_picker_tests; }
 pub(crate) mod runs_scenes;
 mod scores;
 pub(crate) mod scores_scenes;
-#[cfg(all(test, tests_in = "analytics"))]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics: mod tests; }
 
 pub(crate) fn scene_menu(s: &mut App, rows: bool) {
     if let Some((pane, _)) = s
@@ -740,6 +740,11 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 let Some(choice) = rules::shortcut(name) else {
                     return false;
                 };
+                if matches!(choice, Shortcut::Origin)
+                    && (!s.data.analytics.can_switch_usage() || tx.key_repeat())
+                {
+                    return s.data.analytics.can_switch_usage();
+                }
                 if matches!(choice, Shortcut::Effort) {
                     if scores && !tx.key_repeat() {
                         s.data.analytics.apply_shortcut(choice);

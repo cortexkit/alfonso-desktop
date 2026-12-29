@@ -161,9 +161,28 @@ fn card(value: &Value) -> Result<Card, String> {
     })
 }
 
-/// A `callosum.device_approvals_read` reply, with a line for each card this
-/// app cannot read.
-pub fn cards(reply: &Value) -> Result<(Vec<Card>, Vec<String>), String> {
+/// A list from either an account read or its watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    pub cards: Vec<Card>,
+    /// Requests the service counted but couldn't list. Older services omit
+    /// the count as well, so absence does not prove that the count is zero.
+    pub unreadable: Option<u64>,
+}
+
+impl From<Vec<Card>> for Listing {
+    fn from(cards: Vec<Card>) -> Self {
+        Self {
+            cards,
+            unreadable: None,
+        }
+    }
+}
+
+/// A `callosum.device_approvals_read` reply, with a log line for each card
+/// that was sent but this app could not read.
+pub fn cards(reply: &Value) -> Result<(Listing, Vec<String>), String> {
+    let reply = reply.get("result").unwrap_or(reply);
     let mut cards = Vec::new();
     let mut unreadable = Vec::new();
     for value in reply
@@ -176,12 +195,17 @@ pub fn cards(reply: &Value) -> Result<(Vec<Card>, Vec<String>), String> {
             Err(line) => unreadable.push(line),
         }
     }
-    Ok((cards, unreadable))
+    Ok((
+        Listing {
+            cards,
+            unreadable: reply.get("unreadable").and_then(Value::as_u64),
+        },
+        unreadable,
+    ))
 }
 
-/// Callosum sends the same body for a read and for each watch notice,
-/// without a surrounding `{"result": ...}` envelope.
-fn list_reply(bytes: &[u8]) -> Result<(Vec<Card>, Vec<String>), String> {
+/// A read reply and each watch notice carry the same list directly in the body.
+fn list_reply(bytes: &[u8]) -> Result<(Listing, Vec<String>), String> {
     serde_json::from_slice::<Value>(bytes)
         .map_err(|error| format!("Device approvals this app cannot read: {error}"))
         .and_then(|reply| cards(&reply))
@@ -240,12 +264,14 @@ fn read_failure(error: &CallError, retries: bool) -> String {
     }
 }
 
-/// How an answer that did not go through ended, in words for the person.
-pub fn answer_failure(error: &CallError) -> Answer {
+/// Distinguishes a refusal from an answer the account may already have taken.
+pub fn answer_failure(error: &CallError, kind: Kind, decision: Decision) -> Answer {
     match error {
         CallError::Module(refusal) => {
             super::log_write_refusal("callosum", Op::CallosumDeviceApprovalAnswer.name(), refusal);
-            if let Some(sentence) = super::operator_confirmation::sentence(refusal) {
+            if unconfirmed(&refusal.code, refusal.detail.as_ref(), kind, decision) {
+                Answer::Unconfirmed
+            } else if let Some(sentence) = super::operator_confirmation::sentence(refusal) {
                 if super::operator_confirmation::setup_required(refusal) {
                     Answer::RefusedSetup(sentence)
                 } else {
@@ -276,18 +302,48 @@ pub fn lost_answer(error: impl std::fmt::Display) -> Answer {
 /// was decided, and the request keeps waiting; the phone says the same.
 pub const ACCOUNT_FULL: &str = "Your account has no room for another device. Remove one you don\u{2019}t use, then approve this one again.";
 
+/// Used while rereading an answer that the service said was sent.
+pub const UNCONFIRMED: &str = "The answer went out, but nobody confirmed it. It may have counted.";
+
+fn reason(detail: Option<&Value>) -> Option<&str> {
+    detail?.get("reason")?.as_str()
+}
+
+fn cloud_code(detail: Option<&Value>) -> Option<&str> {
+    detail?.get("cloud_code")?.as_str()
+}
+
+fn unconfirmed(code: &str, detail: Option<&Value>, kind: Kind, decision: Decision) -> bool {
+    match code {
+        "fed_target_unavailable" => reason(detail) == Some("unconfirmed"),
+        "fed_device_approval_refused" => match cloud_code(detail) {
+            // The account could have stored the decision even though the
+            // service could not get a usable answer for it.
+            Some("approval_unavailable") => true,
+            // The removal is already recorded; another answer must not be
+            // offered until the new list says whether it still waits.
+            Some("removal_conflict") => kind == Kind::Removal && decision == Decision::Approve,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Why callosum refused an answer, in words for the person.
 fn refused(code: &str, detail: Option<&Value>) -> String {
     let number = |key: &str| detail.and_then(|d| d.get(key)).and_then(Value::as_i64);
     match code {
         // One code covers several refusals; `detail.reason` tells them apart.
         // Without a reason the answer itself was malformed.
-        "fed_bad_request" => match detail.and_then(|d| d.get("reason")).and_then(Value::as_str) {
+        "fed_bad_request" => match reason(detail) {
             Some("code_mismatch") => "That code doesn\u{2019}t match. Nothing was sent.".into(),
             Some("card_changed") => {
                 "This request changed since you opened it. Read it again; nothing was sent.".into()
             }
             Some("not_found") => "This request is no longer waiting. Nothing was sent.".into(),
+            Some("unreadable") => {
+                "This request needs a newer Alfonso to be shown. Nothing was sent.".into()
+            }
             _ => concat!(
                 crate::module_name!(CALLOSUM),
                 " couldn\u{2019}t read this answer. Nothing was sent."
@@ -306,12 +362,7 @@ fn refused(code: &str, detail: Option<&Value>) -> String {
         },
         // The account's own code says when waiting doesn't help, although a
         // time to try again may stand beside it.
-        "fed_device_approval_refused"
-            if detail
-                .and_then(|d| d.get("cloud_code"))
-                .and_then(Value::as_str)
-                == Some("activation_pending") =>
-        {
+        "fed_device_approval_refused" if cloud_code(detail) == Some("activation_pending") => {
             ACCOUNT_FULL.into()
         }
         "fed_device_approval_refused" => match number("retry_after_s") {
@@ -350,14 +401,16 @@ pub enum Answer {
     /// lost on the way may have failed before the request reached the
     /// account, or after it did; the app cannot tell which.
     Unknown(String),
+    /// Callosum sent it, but the account did not confirm whether it counted.
+    Unconfirmed,
 }
 
 /// The pending device approvals, as last read.
 #[derive(Default)]
 pub struct DeviceApprovals {
-    pub read: Option<Result<Vec<Card>, String>>,
+    pub read: Option<Result<Listing, String>>,
     /// All panes share the watch and its read/notice arrival queue.
-    pub watch: SnapshotWatch<Vec<Card>>,
+    pub watch: SnapshotWatch<Listing>,
     /// The last read failed; the cards read before stay.
     pub failed: Option<String>,
     /// The last answer sent on each card, by card id, with the card as it
@@ -395,7 +448,7 @@ impl DeviceApprovals {
 
     pub fn pending_cards(&self) -> &[Card] {
         match &self.read {
-            Some(Ok(cards)) => cards,
+            Some(Ok(list)) => &list.cards,
             _ => &[],
         }
     }
@@ -449,15 +502,23 @@ impl DeviceApprovals {
     }
 
     /// Takes a read that landed.
-    pub fn landed(&mut self, result: Result<(Vec<Card>, Vec<String>), String>) {
+    pub fn landed(&mut self, result: Result<(Listing, Vec<String>), String>) {
+        // An answer clears `asked` for the follow-up read. A read already
+        // under way then cannot settle that answer, even if it arrives later.
+        let fresh = self.reading && self.asked.is_some();
         self.reading = false;
         let recheck = result.is_ok() && std::mem::take(&mut self.recheck);
-        self.apply_snapshot(result, recheck);
+        self.apply_snapshot(result, recheck, fresh);
     }
 
-    fn apply_snapshot(&mut self, result: Result<(Vec<Card>, Vec<String>), String>, recheck: bool) {
+    fn apply_snapshot(
+        &mut self,
+        result: Result<(Listing, Vec<String>), String>,
+        recheck: bool,
+        fresh: bool,
+    ) {
         match result {
-            Ok((cards, unreadable)) => {
+            Ok((list, unreadable)) => {
                 for line in unreadable {
                     // Every read lists it again while it waits.
                     if alfonso_chat::log::is_news(&line, "") {
@@ -469,14 +530,17 @@ impl DeviceApprovals {
                 // card still listed is still waiting, so an answer that may
                 // have landed did not, and it can be answered again.
                 self.answers.retain(|id, (_, answer)| {
-                    let listed = cards.iter().any(|c| c.id == *id);
+                    let listed = list.cards.iter().any(|c| c.id == *id);
                     match answer {
                         Answer::Unknown(_) if recheck => !listed,
+                        Answer::Unconfirmed => !fresh,
                         Answer::Taken(_) | Answer::Unknown(_) => true,
                         Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_) => listed,
                     }
                 });
-                self.read = Some(Ok(cards));
+                if self.read.as_ref().and_then(|read| read.as_ref().ok()) != Some(&list) {
+                    self.read = Some(Ok(list));
+                }
                 self.failed = None;
             }
             Err(reason) => {
@@ -492,15 +556,15 @@ impl DeviceApprovals {
 
     /// Watch notices use the read's snapshot application without consuming
     /// an explicit recheck or clearing an in-flight read.
-    pub fn apply(&mut self, event: SnapshotEvent<Vec<Card>>) {
+    pub fn apply(&mut self, event: SnapshotEvent<Listing>) {
         self.watch.status(&event);
         match event {
             SnapshotEvent::Read(result) | SnapshotEvent::HintRead(_, _, result) => {
                 self.landed(result)
             }
-            SnapshotEvent::Notice(cards, unreadable)
-            | SnapshotEvent::Versioned(_, cards, unreadable, _) => {
-                self.apply_snapshot(Ok((cards, unreadable)), false);
+            SnapshotEvent::Notice(list, unreadable)
+            | SnapshotEvent::Versioned(_, list, unreadable, _) => {
+                self.apply_snapshot(Ok((list, unreadable)), false, false);
             }
             SnapshotEvent::Down(Some(reason)) | SnapshotEvent::WatchDown(_, Some(reason)) => {
                 log_line!("device approvals: the watch ended: {reason}");
@@ -530,7 +594,7 @@ impl DeviceApprovals {
 }
 
 /// Reads the pending cards from callosum.
-pub async fn fetch(consumer: &SubcConsumer) -> Result<(Vec<Card>, Vec<String>), String> {
+pub async fn fetch(consumer: &SubcConsumer) -> Result<(Listing, Vec<String>), String> {
     let (target, identity, body) = request(Op::CallosumDeviceApprovalsRead, &read_params());
     read_outcome(super::call(consumer, target, identity, body, call_options()).await)
 }
@@ -541,7 +605,7 @@ pub fn read_params() -> Value {
 }
 
 /// Reads the approvals reply in the form Callosum sends, or explains a refusal.
-pub fn read_outcome(reply: Result<Vec<u8>, CallError>) -> Result<(Vec<Card>, Vec<String>), String> {
+pub fn read_outcome(reply: Result<Vec<u8>, CallError>) -> Result<(Listing, Vec<String>), String> {
     match reply {
         Ok(bytes) => list_reply(&bytes),
         Err(error) => Err(read_failure(&error, false)),
@@ -553,7 +617,7 @@ pub fn read_outcome(reply: Result<Vec<u8>, CallError>) -> Result<(Vec<Card>, Vec
 pub async fn watch_approvals(
     consumer: Arc<SubcConsumer>,
     wanted: Arc<AtomicI64>,
-    tx: mpsc::UnboundedSender<SnapshotEvent<Vec<Card>>>,
+    tx: mpsc::UnboundedSender<SnapshotEvent<Listing>>,
 ) {
     super::watch_snapshots(
         consumer,
@@ -579,16 +643,25 @@ pub async fn send_answer(
     answer_outcome(
         card,
         decision,
-        super::call(consumer, target, identity, body, answer_options(decision)).await,
+        super::call(
+            consumer,
+            target,
+            identity,
+            body,
+            answer_options(card.kind, decision),
+        )
+        .await,
     )
 }
 
-/// How long an answer waits: Callosum asks the person at this computer before
-/// it sends any approval, and asks nothing for a refusal.
-fn answer_options(decision: Decision) -> CallOptions {
-    match decision {
-        Decision::Approve => super::confirmation_options(),
-        Decision::Cancel => call_options(),
+/// How long an answer waits: Callosum asks the person at this computer before it
+/// sends an approval. Its newer versions ask before a removal is called off, too,
+/// because that keeps a device in the account. Turning a new device away asks
+/// nothing.
+fn answer_options(kind: Kind, decision: Decision) -> CallOptions {
+    match (kind, decision) {
+        (Kind::Join, Decision::Cancel) => call_options(),
+        _ => super::confirmation_options(),
     }
 }
 
@@ -600,7 +673,7 @@ pub fn answer_outcome(
 ) -> Answer {
     let answer = match reply {
         Ok(_) => Answer::Taken(decision),
-        Err(error) => answer_failure(&error),
+        Err(error) => answer_failure(&error, card.kind, decision),
     };
     if !matches!(answer, Answer::Taken(_)) {
         log_line!("device approvals: {}: {answer:?}", card.id);
@@ -613,11 +686,14 @@ pub mod tests {
     use super::*;
 
     /// Every recorded approval asked the person at the computer once
-    /// (`operator_prompts`), and no refusal did.
+    /// (`operator_prompts`), and turning a new device away didn't.
     #[test]
-    fn approving_a_device_waits_for_the_person() {
-        assert_eq!(answer_options(Decision::Approve).timeout.as_secs(), 300);
-        assert_eq!(answer_options(Decision::Cancel).timeout.as_secs(), 20);
+    fn an_answer_that_asks_the_person_waits_for_them() {
+        let waits = |kind, decision| answer_options(kind, decision).timeout.as_secs();
+        assert_eq!(waits(Kind::Join, Decision::Approve), 300);
+        assert_eq!(waits(Kind::Removal, Decision::Approve), 300);
+        assert_eq!(waits(Kind::Removal, Decision::Cancel), 300);
+        assert_eq!(waits(Kind::Join, Decision::Cancel), 20);
     }
 
     #[test]
@@ -681,9 +757,9 @@ pub mod tests {
         state.answered(cards[0].clone(), Answer::Unknown("lost".into()));
         state.want_recheck();
         state.begin_read();
-        tx.send(SnapshotEvent::Notice(cards.clone(), Vec::new()))
+        tx.send(SnapshotEvent::Notice(cards.clone().into(), Vec::new()))
             .unwrap_or_else(|_| panic!("queue closed"));
-        tx.send(SnapshotEvent::Read(Ok((cards.clone(), Vec::new()))))
+        tx.send(SnapshotEvent::Read(Ok((cards.clone().into(), Vec::new()))))
             .unwrap_or_else(|_| panic!("queue closed"));
         state.apply(rx.try_recv().unwrap());
         assert!(state.reading && state.rechecking());
@@ -701,13 +777,13 @@ pub mod tests {
             !state.due(),
             "a read already in flight still finishes first"
         );
-        state.landed(Ok((cards, Vec::new())));
+        state.landed(Ok((cards.into(), Vec::new())));
         assert!(
             state.due(),
             "an answer requires another fresh read even with a live watch"
         );
         state.begin_read();
-        state.landed(Ok((Vec::new(), Vec::new())));
+        state.landed(Ok((Vec::new().into(), Vec::new())));
         state.asked = Some(Instant::now() - REREAD);
         state.apply(SnapshotEvent::Down(None));
         assert!(state.due(), "a down watch retains the timed fallback");
@@ -744,6 +820,7 @@ pub mod tests {
         cards(&case("read_each_answerable_kind")["reply"])
             .unwrap()
             .0
+            .cards
     }
 
     #[test]
@@ -753,7 +830,7 @@ pub mod tests {
             read["request"]["method"],
             Op::CallosumDeviceApprovalsRead.name()
         );
-        let (cards, unreadable) = cards(&read["reply"]).unwrap();
+        let (Listing { cards, .. }, unreadable) = cards(&read["reply"]).unwrap();
         assert!(unreadable.is_empty(), "{unreadable:?}");
         let join = &cards[0];
         assert_eq!(
@@ -805,7 +882,8 @@ pub mod tests {
 
     #[test]
     fn an_answer_sends_what_callosum_recorded_for_each_kind_and_decision() {
-        let (cards, _) = cards(&legacy_case("read_each_answerable_kind")["reply"]).unwrap();
+        let (Listing { cards, .. }, _) =
+            cards(&legacy_case("read_each_answerable_kind")["reply"]).unwrap();
         for (name, card, decision, code) in [
             (
                 "approve_success",
@@ -863,7 +941,8 @@ pub mod tests {
     /// join; the mark is refused on any other kind of card.
     #[test]
     fn a_computer_joining_with_one_sign_in_is_a_marked_join() {
-        let (read, unreadable) = cards(&case("pair_read_marks_a_computer")["reply"]).unwrap();
+        let (Listing { cards: read, .. }, unreadable) =
+            cards(&case("pair_read_marks_a_computer")["reply"]).unwrap();
         assert!(unreadable.is_empty(), "{unreadable:?}");
         assert!(!read[0].computer_pair && !read[1].computer_pair);
         let pair = &read[2];
@@ -872,7 +951,8 @@ pub mod tests {
             (Kind::Join, "Studio computer", true)
         );
         assert_eq!((pair.code.as_deref(), pair.replaces), (None, false));
-        let (legacy, _) = cards(&legacy_case("pair_read_marks_a_computer")["reply"]).unwrap();
+        let (Listing { cards: legacy, .. }, _) =
+            cards(&legacy_case("pair_read_marks_a_computer")["reply"]).unwrap();
         for (name, decision) in [
             ("pair_approve_success", Decision::Approve),
             ("pair_cancel_success", Decision::Cancel),
@@ -885,18 +965,18 @@ pub mod tests {
             );
             let (answered, _) =
                 cards(&serde_json::json!({"approvals": [recorded["reply"]["approval"]]})).unwrap();
-            assert!(answered[0].computer_pair, "{name}");
+            assert!(answered.cards[0].computer_pair, "{name}");
         }
         let mut removal = case("pair_read_marks_a_computer")["reply"]["approvals"][1].clone();
         removal["computer_pair"] = serde_json::json!(true);
         let (none, unreadable) = cards(&serde_json::json!({"approvals": [removal]})).unwrap();
-        assert!(none.is_empty());
+        assert!(none.cards.is_empty());
         assert_eq!(unreadable.len(), 1);
     }
 
     #[test]
     fn a_device_approval_answer_omits_revision_for_an_older_card() {
-        let (cards, unreadable) =
+        let (Listing { cards, .. }, unreadable) =
             cards(&legacy_case("pair_read_marks_a_computer")["reply"]).unwrap();
         assert!(unreadable.is_empty());
         let params = &case("pair_approve_success")["request"]["params"];
@@ -909,7 +989,7 @@ pub mod tests {
     fn each_recorded_refusal_reads_in_plain_words() {
         let read = |error: Value| {
             let refusal = serde_json::from_value(error).unwrap();
-            match answer_failure(&CallError::Module(refusal)) {
+            match answer_failure(&CallError::Module(refusal), Kind::Join, Decision::Approve) {
                 Answer::Refused(words) | Answer::RefusedSetup(words) => words,
                 other => panic!("a refusal read as {other:?}"),
             }
@@ -967,7 +1047,8 @@ pub mod tests {
     #[test]
     fn a_missing_confirmation_shows_callosums_sentence() {
         use crate::wire::operator_confirmation::samples::{older, refusals};
-        let words = |refusal| answer_failure(&CallError::Module(refusal));
+        let words =
+            |refusal| answer_failure(&CallError::Module(refusal), Kind::Join, Decision::Approve);
         let refusals = refusals("Nothing was sent.");
         for refusal in &refusals {
             let expected = if crate::wire::operator_confirmation::setup_required(refusal) {
@@ -1014,7 +1095,7 @@ pub mod tests {
             .as_object_mut()
             .unwrap()
             .remove("code");
-        let (cards, unreadable) = cards(&reply).unwrap();
+        let (Listing { cards, .. }, unreadable) = cards(&reply).unwrap();
         assert_eq!(
             (cards.len(), cards[0].kind, cards[0].code.as_ref()),
             (1, Kind::Join, None)
@@ -1030,7 +1111,7 @@ pub mod tests {
     fn checking_again_frees_only_a_card_the_read_still_lists() {
         let cards = sample_cards();
         let mut state = DeviceApprovals::default();
-        state.landed(Ok((cards.clone(), Vec::new())));
+        state.landed(Ok((cards.clone().into(), Vec::new())));
         for card in &cards {
             state.answers.insert(
                 card.id.clone(),
@@ -1038,12 +1119,12 @@ pub mod tests {
             );
         }
         // A plain read keeps both: neither answer is known not to have landed.
-        state.landed(Ok((cards.clone(), Vec::new())));
+        state.landed(Ok((cards.clone().into(), Vec::new())));
         assert_eq!(state.answers.len(), 2);
         // After a check again the join is still listed, so it is still
         // waiting; the removal is gone, so its answer most likely landed.
         state.recheck = true;
-        state.landed(Ok((vec![cards[0].clone()], Vec::new())));
+        state.landed(Ok((vec![cards[0].clone()].into(), Vec::new())));
         assert!(
             !state.answers.contains_key(&cards[0].id),
             "a card still waiting can be answered again"
@@ -1056,10 +1137,108 @@ pub mod tests {
     }
 
     #[test]
+    fn callosum_recordings_unconfirmed_answer_waits_for_a_read_started_after_it() {
+        let cards = sample_cards();
+        let id = &cards[1].id;
+        let read = || Ok((cards.clone().into(), Vec::new()));
+        let mut state = DeviceApprovals::default();
+        state.begin_read();
+        state.answered(cards[1].clone(), Answer::Unconfirmed);
+        assert!(!state.due(), "only one read may be in flight");
+        state.landed(read());
+        assert!(
+            state.due(),
+            "the read begun before the answer is not enough"
+        );
+        assert!(matches!(state.answers[id].1, Answer::Unconfirmed));
+
+        state.begin_read();
+        state.apply(SnapshotEvent::Notice(cards.clone().into(), Vec::new()));
+        assert!(matches!(state.answers[id].1, Answer::Unconfirmed));
+        state.landed(Err("the read did not answer".into()));
+        assert!(matches!(state.answers[id].1, Answer::Unconfirmed));
+        state.ask_now();
+        state.begin_read();
+        state.landed(read());
+        assert!(!state.answers.contains_key(id));
+        assert_eq!(state.pending_cards()[1].id, *id);
+    }
+
+    #[test]
+    fn callosum_recordings_unavailable_without_a_reason_is_still_a_refusal() {
+        let body = serde_json::from_value(serde_json::json!({
+            "code": "fed_target_unavailable",
+            "message": "the request did not reach the service"
+        }))
+        .unwrap();
+        assert_eq!(
+            answer_failure(&CallError::Module(body), Kind::Removal, Decision::Approve),
+            Answer::Refused("Couldn’t reach your account. Nothing changed.".into())
+        );
+    }
+
+    #[test]
+    fn a_cloud_conflict_or_missing_confirmation_can_mean_a_decision_was_stored() {
+        for (code, status) in [("removal_conflict", 409), ("approval_unavailable", 503)] {
+            // Written by hand from the Callosum error reply built by
+            // `cloud_failure`. Its client also uses approval_unavailable when
+            // it has no usable reply.
+            let body = serde_json::from_value(serde_json::json!({
+                "code": "fed_device_approval_refused",
+                "message": "the account could not confirm the decision",
+                "detail": {"cloud_code": code, "http_status": status, "retry_after_s": 30}
+            }))
+            .unwrap();
+            let error = CallError::Module(body);
+            for kind in [Kind::Join, Kind::Removal] {
+                for decision in [Decision::Approve, Decision::Cancel] {
+                    let got = answer_failure(&error, kind, decision);
+                    if code == "approval_unavailable"
+                        || (kind == Kind::Removal && decision == Decision::Approve)
+                    {
+                        assert_eq!(got, Answer::Unconfirmed);
+                    } else {
+                        assert_eq!(
+                            got,
+                            Answer::Refused("Your account is busy. Try again in 30 s.".into())
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn callosum_recordings_the_watch_and_read_share_the_unreadable_count() {
+        let all: Value =
+            serde_json::from_str(fixture!("device-approval-ops-v1.8-pretag/cases.json")).unwrap();
+        let reply = &all["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "read_counts_what_it_cannot_read")
+            .unwrap()["reply"];
+        let (listed, skipped) = list_reply(&serde_json::to_vec(reply).unwrap()).unwrap();
+        assert_eq!((listed.cards.len(), listed.unreadable), (2, Some(1)));
+        assert!(skipped.is_empty());
+        let wrapped = serde_json::json!({"result": reply});
+        let wrapped = read_outcome(Ok(serde_json::to_vec(&wrapped).unwrap())).unwrap();
+        assert_eq!(wrapped, (listed.clone(), skipped.clone()));
+
+        let mut state = DeviceApprovals::default();
+        state.apply(SnapshotEvent::Notice(listed.clone(), skipped));
+        state.landed(Err("the read did not answer".into()));
+        assert_eq!(state.read, Some(Ok(listed)));
+        let older = case("read_each_answerable_kind");
+        state.landed(cards(&older["reply"]));
+        assert_eq!(state.read.unwrap().unwrap().unreadable, None);
+    }
+
+    #[test]
     fn a_card_of_an_unknown_kind_leaves_the_rest() {
         let mut reply = case("read_each_answerable_kind")["reply"].clone();
         reply["approvals"][0]["kind"] = "merge".into();
         let (cards, unreadable) = cards(&reply).unwrap();
-        assert_eq!((cards.len(), unreadable.len()), (1, 1));
+        assert_eq!((cards.cards.len(), unreadable.len()), (1, 1));
     }
 }

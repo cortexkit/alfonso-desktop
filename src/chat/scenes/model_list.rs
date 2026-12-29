@@ -117,6 +117,7 @@ fn refused(s: &mut App, computer: &str, reason: &str, list: Option<ModelList>, m
             unreachable: false,
             for_now: Some(outbox::ForNow {
                 account: reason == ACCOUNTS,
+                until: None,
                 model_list: list,
                 named: None,
             }),

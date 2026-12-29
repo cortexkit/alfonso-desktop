@@ -54,7 +54,7 @@ impl Task {
         store: Arc<FedStore>,
         secrets: Arc<Secrets>,
         device_key: Arc<KeyItem>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
         shared: Arc<Shared>,
         job: Job,
     ) -> Self {
@@ -72,7 +72,8 @@ impl Task {
                     let key = prepare_start(&store, &secrets, &device_key, signed_in_at);
                     match key {
                         Ok(key) => (key, First::Start(request), Some(reply)),
-                        Err((state, error)) => {
+                        Err(failure) => {
+                            let (state, error) = *failure;
                             finish(&shared, state, Some(reply), Err(error), |_| {});
                             return;
                         }
@@ -80,28 +81,24 @@ impl Task {
                 }
                 Job::Resume { key, pending } => (key, First::Resume(pending), None),
             };
-            let new_client = || {
-                EnrollmentClient::new(
-                    secrets.clone(),
-                    Arc::new(InstallingStore {
-                        secrets: secrets.clone(),
-                        shared: shared.clone(),
-                    }),
-                    key.clone(),
-                    key.clone(),
-                    None,
-                )
-                .with_insecure_http(cfg!(test))
-            };
-            let client = new_client();
-            let checking = keys.map(|keys| Checking {
-                client: new_client().with_signing_keys(keys.clone()),
-                keys,
-            });
+            // A missing list may delay a join, but must never choose a
+            // client that would accept the account's key without proof.
+            let client = EnrollmentClient::new(
+                secrets.clone(),
+                Arc::new(InstallingStore {
+                    secrets: secrets.clone(),
+                    shared: shared.clone(),
+                }),
+                key.clone(),
+                key.clone(),
+                None,
+            )
+            .with_insecure_http(cfg!(test))
+            .with_signing_keys(keys.clone());
             let runner = Runner {
                 control_url: &control_url,
                 client: &client,
-                checking: checking.as_ref(),
+                keys: &keys,
                 secrets: &secrets,
                 shared: &shared,
             };
@@ -113,9 +110,6 @@ impl Task {
             // Cancelling a request does not stop writes to saved account secrets
             // already on the blocking pool. Drain them before resetting the store.
             client.shutdown().await;
-            if let Some(checking) = &checking {
-                checking.client.shutdown().await;
-            }
             if let Some((state, result)) = completion {
                 finish(&shared, state, reply, result, |admission| {
                     shared.activate(admission, &control_url, store, secrets, key);
@@ -148,12 +142,15 @@ fn prepare_start(
     secrets: &Secrets,
     device_key: &KeyItem,
     signed_in_at: Instant,
-) -> Result<Arc<DeviceKeypair>, (RuntimeState, RuntimeError)> {
-    let unavailable = (RuntimeState::Unavailable, RuntimeError::Unavailable);
-    let pending = secrets.read_pending().map_err(|_| unavailable.clone())?;
-    let transition = secrets.read_transition().map_err(|_| unavailable.clone())?;
+) -> Result<Arc<DeviceKeypair>, Box<(RuntimeState, RuntimeError)>> {
+    let unavailable = || Box::new((RuntimeState::Unavailable, RuntimeError::Unavailable));
+    let pending = secrets.read_pending().map_err(|_| unavailable())?;
+    let transition = secrets.read_transition().map_err(|_| unavailable())?;
     if pending.is_some() || transition.is_some() {
-        return Err((RuntimeState::CleanupRequired, RuntimeError::CleanupRequired));
+        return Err(Box::new((
+            RuntimeState::CleanupRequired,
+            RuntimeError::CleanupRequired,
+        )));
     }
     // Computers keep the outcome of what this app sent under its device key.
     // Under a new key they know nothing of it, so an old store's open changes
@@ -162,15 +159,15 @@ fn prepare_start(
     // emptied before the key is made: stopped in between, the next start
     // finds no key and empties it again.
     if device_key::load(device_key)
-        .map_err(|_| unavailable.clone())?
+        .map_err(|_| unavailable())?
         .is_none()
     {
-        store.reset().map_err(|_| unavailable.clone())?;
+        store.reset().map_err(|_| unavailable())?;
     }
-    let key = device_key::load_or_create(device_key).map_err(|_| unavailable)?;
+    let key = device_key::load_or_create(device_key).map_err(|_| unavailable())?;
     // A key-store prompt may have outlasted the context we checked at admission.
     if signed_in_at.elapsed() >= SIGN_IN_LIFETIME {
-        return Err((not_joined(), RuntimeError::SignInExpired));
+        return Err(Box::new((not_joined(), RuntimeError::SignInExpired)));
     }
     Ok(key)
 }
@@ -194,9 +191,11 @@ impl Pending {
     fn new(view: EnrollmentView, code: Option<String>, next_poll_at: Option<Instant>) -> Self {
         Self {
             approval: PendingApproval {
+                account_id: view.account,
                 enrollment_id: view.enrollment_id.clone(),
                 fingerprint: view.fingerprint,
                 code,
+                activate_after_ms: view.activate_after_ms.parse().ok(),
                 // The enrollment view has an activation time, not an expiry.
                 expires_at: None,
                 next_poll_at,
@@ -204,15 +203,6 @@ impl Pending {
             id: view.enrollment_id,
         }
     }
-}
-
-/// The client that refuses an account key CortexKit's list doesn't prove. With
-/// no list it would refuse every key, so the other client joins until there is
-/// one. The runner has only one of the two at work at a time, as they share
-/// what is saved.
-struct Checking {
-    keys: Arc<SigningKeys>,
-    client: EnrollmentClient,
 }
 
 /// What came of asking for CortexKit's list in one run.
@@ -225,8 +215,7 @@ struct Looked {
 struct Runner<'a> {
     control_url: &'a str,
     client: &'a EnrollmentClient,
-    /// None where joining doesn't check the account's key.
-    checking: Option<&'a Checking>,
+    keys: &'a SigningKeys,
     secrets: &'a Secrets,
     shared: &'a Shared,
 }
@@ -236,17 +225,12 @@ type Completion = (RuntimeState, Result<(), RuntimeError>);
 impl Runner<'_> {
     async fn run(&self, first: First, start_reply: &mut Option<StartReply>) -> Completion {
         let mut looked = Looked::default();
-        let first_client = if matches!(first, First::Start(_)) {
-            let Some(client) = self.client(&mut looked, true).await else {
-                // Cancelled before anything was sent.
-                return (self.state_without_enrollment(), Ok(()));
-            };
-            client
-        } else {
-            self.client
-        };
+        if matches!(first, First::Start(_)) && self.cancelled_during_lookup(&mut looked, true).await
+        {
+            return (self.state_without_enrollment(), Ok(()));
+        }
         let (mut pending, mut deadline, mut errors, mut recovering) = match first {
-            First::Start(request) => match first_client.start(request).await {
+            First::Start(request) => match self.client.start(request).await {
                 Ok(EnrollmentOutcome::Active { .. }) => return (RuntimeState::joined(), Ok(())),
                 Ok(EnrollmentOutcome::Pending {
                     enrollment,
@@ -331,10 +315,10 @@ impl Runner<'_> {
 
             // A cancel whose withdrawal came too late waits for this poll.
             let may_cancel = pending.is_some() && !recovering && !taken_in;
-            let Some(client) = self.client(&mut looked, may_cancel).await else {
+            if self.cancelled_during_lookup(&mut looked, may_cancel).await {
                 continue;
-            };
-            match client.poll(Some(self.control_url), errors).await {
+            }
+            match self.client.poll(Some(self.control_url), errors).await {
                 Ok(Some(EnrollmentOutcome::Active { .. })) => {
                     return (RuntimeState::joined(), Ok(()));
                 }
@@ -423,17 +407,10 @@ impl Runner<'_> {
         }
     }
 
-    /// The client for a request whose answer can bring the account's signing
-    /// key: the one that checks the key, as soon as there is a list to check it
-    /// with. Until then every such request asks for the list first, because a
-    /// start of the app can go on with a join before it reaches the service.
-    ///
-    /// Asking can take a while. A cancel ends it, and then there is no client,
-    /// unless the runner has heard that cancel already (`may_cancel`).
-    async fn client(&self, looked: &mut Looked, may_cancel: bool) -> Option<&EnrollmentClient> {
-        let Some(checking) = self.checking else {
-            return Some(self.client);
-        };
+    /// Ask for the latest list before starting or resuming. Without a verified
+    /// list we can still poll a waiting request, so try the lookup again at
+    /// the next poll. Only a cancellation interrupts the request here.
+    async fn cancelled_during_lookup(&self, looked: &mut Looked, may_cancel: bool) -> bool {
         if !looked.listed {
             let cancelled = async {
                 while !(may_cancel && self.shared.admission().cancel.is_some()) {
@@ -442,15 +419,11 @@ impl Runner<'_> {
             };
             tokio::select! {
                 biased;
-                () = cancelled => return None,
-                listed = checking.keys.look(&mut looked.said) => looked.listed = listed,
+                () = cancelled => return true,
+                listed = self.keys.look(&mut looked.said) => looked.listed = listed,
             }
         }
-        Some(if looked.listed {
-            &checking.client
-        } else {
-            self.client
-        })
+        false
     }
 
     /// A queued cancel wins at a request boundary, never during a poll.
@@ -573,6 +546,22 @@ fn start_error(error: &EnrollmentError) -> RuntimeError {
     // from an invalid local input. Only an explicit refusal is final.
     match error {
         EnrollmentError::StartRefusal {
+            status: 429,
+            code: Some(code),
+            retry: Some(after),
+            ..
+        } if code == "enrollment_cooldown" => RuntimeError::EnrollmentCooldown(*after),
+        EnrollmentError::StartRefusal {
+            status: 429,
+            retry: Some(after),
+            ..
+        } => RuntimeError::EnrollmentRefusedRetry(*after),
+        EnrollmentError::StartRefusal {
+            status: 503,
+            retry: Some(after),
+            ..
+        } => RuntimeError::ServiceUnreachableRetry(*after),
+        EnrollmentError::StartRefusal {
             status: 400..=499,
             code,
             ..
@@ -587,7 +576,7 @@ fn start_error(error: &EnrollmentError) -> RuntimeError {
         } if code.as_deref() == Some("account_key_unavailable") => RuntimeError::ServiceUnreachable,
         EnrollmentError::AppTooOld => RuntimeError::AppTooOld,
         // If the request did arrive, the next try finds it again.
-        EnrollmentError::Transport => RuntimeError::ServiceUnreachable,
+        EnrollmentError::Transport(_) => RuntimeError::ServiceUnreachable,
         // Nothing of the reply was saved, and the attempt can be tried again.
         EnrollmentError::AccountKeyUnproven(_) => RuntimeError::AccountKeyUnproven,
         _ => RuntimeError::UnknownOutcome,
@@ -606,7 +595,13 @@ fn warn_start_error(error: &EnrollmentError) {
         EnrollmentError::Provider(_) => "the key provider could not complete an operation",
         EnrollmentError::Store(_) => "the local account store could not complete an operation",
         EnrollmentError::Task(_) => "background work did not finish",
-        EnrollmentError::Transport => "the request or reply could not be transported",
+        EnrollmentError::Transport(fault) => {
+            tracing::warn!(
+                fault = fault.as_str(),
+                "enrollment start failed: the request or reply could not be transported"
+            );
+            return;
+        }
         EnrollmentError::AppTooOld => "this version is too old for the account service",
         EnrollmentError::Refusal { .. } => "the account service refused the request",
         EnrollmentError::Terminal { .. } => "the enrollment can no longer continue",
@@ -755,7 +750,7 @@ impl EnrollmentStore for InstallingStore {
 
 #[cfg(test)]
 mod account_key_tests {
-    use cortexkit_fed_client::enrollment::UnprovenReason;
+    use cortexkit_fed_client::{control::Fault, enrollment::UnprovenReason};
 
     use super::*;
 
@@ -789,13 +784,29 @@ mod account_key_tests {
             warn_start_error(&error);
         }
         assert_eq!(
-            start_error(&EnrollmentError::Transport),
-            RuntimeError::ServiceUnreachable
-        );
-        assert_eq!(
             start_error(&EnrollmentError::AppTooOld),
             RuntimeError::AppTooOld
         );
+    }
+
+    #[test]
+    fn enrollment_transport_faults_keep_the_retryable_service_error() {
+        for fault in [
+            Fault::ProxyUnreachable,
+            Fault::ProxyRefused,
+            Fault::ProxyWantsSignIn,
+            Fault::Untrusted,
+            Fault::Expired,
+            Fault::WrongHost,
+            Fault::Other,
+        ] {
+            assert_eq!(
+                start_error(&EnrollmentError::Transport(fault)),
+                RuntimeError::ServiceUnreachable,
+                "{}",
+                fault.as_str()
+            );
+        }
     }
 }
 

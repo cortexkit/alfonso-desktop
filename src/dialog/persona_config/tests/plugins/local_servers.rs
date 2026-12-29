@@ -1,7 +1,7 @@
 //! A local server's plugin on the Plugins tab: a program on this computer
 //! that Service Connections serves as a plugin. Its grant names the digest
 //! of the server's settings entry as the overview the page drew gives it,
-//! pinned by `fixtures/connections-local-mcp-v1.4`; a plugin served from an
+//! pinned by `fixtures/connections-local-mcp-v1.6`; a plugin served from an
 //! address names none. A grant with no digest to name is never sent.
 
 use std::sync::{Arc, Mutex};
@@ -25,7 +25,7 @@ const CHANGED: &str = "7b62416d792bd53e468c7c678b51c238d54a092dc9c1c047ca3944d72
 
 fn grants() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../../fixtures/connections-local-mcp-v1.4/grant.json"
+        "../../../../../fixtures/connections-local-mcp-v1.6/grant.json"
     ))
     .expect("the pinned grants")
 }
@@ -34,7 +34,7 @@ fn grants() -> Value {
 /// with the server's digest `digest`.
 fn overview(digest: &str) -> Value {
     let mut body: Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/connections-local-mcp-v1.4/overview.json"
+        "../../../../../fixtures/connections-local-mcp-v1.6/overview.json"
     ))
     .expect("the pinned overview");
     body["connections"][0]["server_digest"] = json!(digest);

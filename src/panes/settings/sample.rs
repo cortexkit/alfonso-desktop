@@ -420,21 +420,6 @@ pub(super) fn refused(s: &mut App) {
     install(s, daemon());
 }
 
-/// The page of the project `A` while its settings file holds a change that
-/// waits for approval.
-pub(super) fn project_waits(s: &mut App) {
-    use alfonso_core::wire::settings::{Level, Status};
-    refused(s);
-    let modules = s.data.settings.modules.as_mut().unwrap().as_mut().unwrap();
-    for row in &mut modules.projects {
-        row.file_error = None;
-        if row.project_id.as_deref() == Some("A") {
-            row.status = Status::PendingProposal;
-        }
-    }
-    s.windows.scene_mut().panes.settings.level = Level::Project("A".into());
-}
-
 fn rules_watch(s: &mut App, bytes: &[u8]) {
     crate::source::settings_reads::take_watch(&mut s.data, decode_watch(bytes).unwrap().unwrap());
 }

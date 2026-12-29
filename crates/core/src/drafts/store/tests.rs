@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::attachments::Staged;
-use crate::wire::outbox::{Outbox, SendState, Sent};
+use crate::wire::outbox::{Outbox, SavedFile, SendState, Sent};
 
 struct Config(PathBuf);
 
@@ -223,4 +223,61 @@ fn a_message_whose_file_is_gone_stays_and_never_goes_without_it() {
         let (_, read) = config.open();
         assert!(matches!(back(&read).state, SendState::NotSent(_)));
     }
+}
+
+/// What a version of the app from before unsent messages kept their files reads
+/// an entry as.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Before {
+    #[allow(dead_code)]
+    Text(String),
+    Quoting {
+        text: String,
+        quotes: Vec<crate::panes::room::quote_box::Quoted>,
+    },
+}
+
+#[test]
+fn an_unsent_messages_files_come_back_and_an_older_app_still_reads_its_words() {
+    let config = Config::new();
+    let (mut store, _) = config.open();
+    let mut drafts = Drafts::default();
+    drafts.set_text("agent_a", "See this".into());
+    let files = [staged("a.txt", b"hello"), staged("b.txt", b"there")];
+    let kept: Vec<_> = files.iter().map(SavedFile::of).collect();
+    assert!(drafts.set_files("agent_a", kept.clone()));
+    assert!(!drafts.set_files("agent_a", kept.clone()));
+    // A file with no word beside it is kept as well.
+    drafts.set_files("agent_b", kept[..1].to_vec());
+    store.save(drafts).unwrap();
+
+    let (mut store, read) = config.open();
+    let mut tray = crate::panes::chat_files::ChatFiles::default();
+    assert_eq!(tray.take_kept(&read.files["agent_a"]), files);
+    assert!(tray.can_send(true));
+    assert_eq!(read.messages["agent_a"].text, "See this");
+    assert_eq!(read.files["agent_b"].len(), 1);
+    assert!(!read.messages.contains_key("agent_b"), "it has no words");
+    let old: std::collections::HashMap<String, Before> =
+        serde_json::from_str(&config.text()).unwrap();
+    assert!(matches!(&old["agent_a"], Before::Quoting { text, quotes }
+            if text == "See this" && quotes.is_empty()));
+
+    // One that is gone keeps its place, and the message waits for the person.
+    std::fs::remove_file(config.0.join(FOLDER).join(sha256(b"hello"))).unwrap();
+    let (_, read) = config.open();
+    let mut tray = crate::panes::chat_files::ChatFiles::default();
+    assert_eq!(tray.take_kept(&read.files["agent_a"]), files[1..]);
+    assert_eq!(tray.lost[0].name(), "a.txt");
+    assert!(!tray.can_send(true));
+    assert_eq!(
+        tray.kept().len(),
+        2,
+        "it is still named after another start"
+    );
+    assert!(tray.remove_lost(0) && tray.can_send(true));
+
+    store.save(Drafts::default()).unwrap();
+    assert!(config.files().is_empty());
 }

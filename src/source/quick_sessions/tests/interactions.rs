@@ -54,20 +54,13 @@ fn recorded_interactions_stay_out_of_unregistered_links_rails_and_caches() {
     assert!(ready_for(&rig.rt.state, &key(HERE)).is_none());
 
     rig.rt.update(|s, _| {
-        s.windows.get_mut(FIRST).quick_sessions.offered = false;
         assert!(
             s.data
                 .quick_sessions
                 .register_recording(&owner, StandIn::Paired(&recorder))
         );
     });
-    assert!(
-        !entry_ready(&rig.rt.state, FIRST),
-        "entry also requires the list offer"
-    );
-    rig.rt
-        .update(|s, _| s.windows.get_mut(FIRST).quick_sessions.offered = true);
-    assert!(entry_ready(&rig.rt.state, FIRST));
+    assert!(entry_ready(&rig.rt.state));
 
     let request = recorder
         .script
@@ -254,14 +247,12 @@ const SERVED: [&str; 6] = [
     "session.delete",
 ];
 
-/// In a `sessions-preview` build this computer is ready while the catalog of
-/// its connection now lists every operation a quick session needs, and only
-/// then; in an ordinary build it never is.
+/// This computer is ready only while its current connection's catalog lists
+/// every operation a quick session needs.
 #[test]
 fn this_computer_is_ready_only_while_its_own_catalog_lists_every_operation() {
     use super::super::readiness::{forget_served, observe_served};
 
-    let preview = cfg!(feature = "sessions-preview");
     let mut rig = Rig::with_service();
     rig.show_sessions(1, true);
     rig.service()
@@ -304,17 +295,16 @@ fn this_computer_is_ready_only_while_its_own_catalog_lists_every_operation() {
         .update(|s, _| observe_served(&mut s.data, epoch, &catalog(&SERVED)));
     rig.frames(3);
     assert!(rig.host().interactions.serves());
-    assert_eq!(ready_for(&rig.rt.state, &here).is_some(), preview);
-    assert_eq!(entry_ready(&rig.rt.state, FIRST), preview);
+    assert!(ready_for(&rig.rt.state, &here).is_some());
+    assert!(entry_ready(&rig.rt.state));
 
     rig.rt.update(|s, _| forget_served(&mut s.data));
     rig.frames(3);
     assert!(ready_for(&rig.rt.state, &here).is_none(), "catalog gone");
 }
 
-/// Change personas… goes from a form once this computer's catalog no longer
-/// lists the change it asks for, whatever else it lists. In an ordinary
-/// build no real computer has a form to offer it in.
+/// Change personas… disappears from a form once this computer's catalog no
+/// longer lists the change it asks for, whatever else it lists.
 #[test]
 fn change_personas_is_offered_only_where_the_change_is_served() {
     use super::super::readiness::observe_served;
@@ -322,8 +312,6 @@ fn change_personas_is_offered_only_where_the_change_is_served() {
 
     let mut rig = Rig::with_service();
     rig.show_sessions(1, true);
-    rig.rt
-        .update(|s, _| s.windows.get_mut(FIRST).quick_sessions.offered = true);
     rig.until("this computer bound", |rig| {
         rig.host().binding(&key(HERE)).is_some()
     });
@@ -338,21 +326,17 @@ fn change_personas_is_offered_only_where_the_change_is_served() {
     assert!(rig.host().interactions.serves());
     let mut id = None;
     rig.rt.update(|s, _| id = area::open_new(s, FIRST));
-    assert_eq!(id.is_some(), cfg!(feature = "sessions-preview"));
-    if let Some(id) = id {
-        rig.until("the personas read", |rig| {
-            forms::slots(&rig.rt.state, id).is_some_and(|(_, now)| now)
-        });
-        assert!(saves::offered(&rig.rt.state, id));
-    }
+    let id = id.expect("a form when this computer is ready");
+    rig.until("the personas read", |rig| {
+        forms::slots(&rig.rt.state, id).is_some_and(|(_, now)| now)
+    });
+    assert!(saves::offered(&rig.rt.state, id));
 
     rig.rt
         .update(|s, _| observe_served(&mut s.data, epoch, &catalog(&without)));
     rig.frames(3);
     assert!(!rig.host().interactions.serves());
-    if let Some(id) = id {
-        assert!(!saves::offered(&rig.rt.state, id));
-        rig.rt.update(|s, tx| saves::open(s, id, tx));
-        assert!(rig.rt.state.windows.first().dialog.is_none());
-    }
+    assert!(!saves::offered(&rig.rt.state, id));
+    rig.rt.update(|s, tx| saves::open(s, id, tx));
+    assert!(rig.rt.state.windows.first().dialog.is_none());
 }

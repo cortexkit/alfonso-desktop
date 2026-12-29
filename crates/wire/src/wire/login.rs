@@ -300,6 +300,12 @@ pub enum Start<'a> {
     /// A stored generic MCP sign-in made again: its own id, with the address
     /// it was made for, so the vault can't sign it in to another server.
     ReplaceServer { id: &'a str, resource: &'a str },
+    /// Sign in under the old id without replacing a credential on this computer.
+    Restore {
+        provider: &'a str,
+        id: &'a str,
+        resource: Option<&'a str>,
+    },
     /// The saved sign-in `id` of `provider` signed in to again to allow the
     /// permissions `scopes` as well, by their plain scope strings. Only the
     /// new ones are sent: the vault asks for them together with the ones
@@ -369,6 +375,17 @@ fn start_params(start: Start<'_>) -> serde_json::Value {
         }
         Start::ReplaceServer { id, resource } => {
             json!({"provider":server::PROVIDER, "id":id, "resource":resource, "replace":true})
+        }
+        Start::Restore {
+            provider,
+            id,
+            resource,
+        } => {
+            let mut params = json!({"provider":provider, "id":id, "replace":false});
+            if let Some(resource) = resource {
+                params["resource"] = json!(resource);
+            }
+            params
         }
         Start::Rescope {
             provider,
@@ -452,9 +469,21 @@ pub enum Event {
         id: String,
         identity: Identity,
         notes: Vec<Note>,
+        /// How many automations used the key that this one replaced and may
+        /// not use this one. Absent when there is none. The key was saved
+        /// either way, so a count that can't be read counts as none.
+        #[serde(default, deserialize_with = "count_or_none")]
+        automations_waiting: u64,
+        /// Only sent when the person lets automations go on with the new
+        /// key. An absent or unreadable count does not change the result.
+        #[serde(default, deserialize_with = "count_or_none")]
+        automations_kept: u64,
     },
     Failed {
         reason: Failure,
+        /// Only an account change uses the vault's explanation. Earlier
+        /// versions returned just the reason without naming either account.
+        message: Option<String>,
         /// For [`Failure::ScopeNotGranted`], the permissions the account
         /// didn't allow, by their scope strings; empty for every other
         /// reason.
@@ -470,6 +499,10 @@ pub struct Identity {
     pub account_id: Option<String>,
     pub email: Option<String>,
     pub org_name: Option<String>,
+}
+
+fn count_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_u64().unwrap_or(0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -531,6 +564,30 @@ mod tests {
 
     use super::*;
     use crate::wire::connectors::RefusalCode;
+
+    #[test]
+    fn other_computers_replacement_samples_distinguish_kept_and_waiting() {
+        for (body, kept, waiting) in [
+            (
+                fixture!("key-replace-done-v1-pretag/confirmed-replacement.json"),
+                1,
+                0,
+            ),
+            (
+                fixture!("key-replace-done-v1-pretag/unavailable-replacement.json"),
+                0,
+                1,
+            ),
+        ] {
+            let sample: Value = serde_json::from_str(body).unwrap();
+            let done = &sample["login.watch"]["replies"][1]["body"];
+            assert!(
+                matches!(decode_event(&serde_json::to_vec(done).unwrap()), Ok(Event::Done {
+                id, automations_kept, automations_waiting, ..
+            }) if id == "apikey:openai:work" && automations_kept == kept && automations_waiting == waiting)
+            );
+        }
+    }
 
     /// The vault's own recording: the two plans whose providers don't allow
     /// them in other apps have a warning, and each names a key's entry of
@@ -890,6 +947,7 @@ mod tests {
                 Event::Failed {
                     reason,
                     missing_scopes,
+                    ..
                 } => {
                     let (at, expected) = match body["reason"].as_str().unwrap() {
                         "client_mismatch" => (2, Failure::ClientMismatch),
@@ -1277,7 +1335,8 @@ mod tests {
                 decode_event(&serde_json::to_vec(&stream[1]["body"]).unwrap()),
                 Ok(Event::Failed {
                     reason: expected,
-                    missing_scopes: Vec::new()
+                    missing_scopes: Vec::new(),
+                    message: None,
                 })
             );
             assert_eq!(stream[2]["frame"], "StreamEnd");
@@ -1293,7 +1352,8 @@ mod tests {
             decode_event(br#"{"event":"failed","reason":"future"}"#),
             Ok(Event::Failed {
                 reason: Failure::Unknown,
-                missing_scopes: Vec::new()
+                missing_scopes: Vec::new(),
+                message: None,
             })
         );
         assert_eq!(decode_event(br#"{"event":"future"}"#), Ok(Event::Unknown));

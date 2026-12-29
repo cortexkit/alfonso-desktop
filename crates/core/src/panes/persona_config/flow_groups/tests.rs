@@ -615,10 +615,54 @@ fn the_persona_line_shows_only_while_every_automatic_kind_is_declared() {
         assert_eq!(set_up_by(none), "Set up by the persona.");
     }
     assert_eq!(
-        reusable("Clio"),
-        "Clio can use the same flow more than once."
+        on_demand("Clio"),
+        "These run only after Clio sets one up. Ask Clio for it. Clio can use the same automation more than once."
     );
     assert_eq!(available_title("Clio"), "Available to Clio");
+}
+
+#[test]
+fn saved_on_demand_titles_name_only_newly_checked_on_demand_kinds() {
+    let mut read = sample("installed_unlisted_catalog_flow").read().clone();
+    read.listed.flows = [
+        ("daily", "Daily check-in", Some(Runs::OnDemand), false),
+        ("ci", "ci", Some(Runs::OnDemand), false),
+        ("reminder", "Reminders", Some(Runs::OnDemand), true),
+        ("already", "Already on", Some(Runs::OnDemand), true),
+        ("auto", "Automatic", Some(Runs::Automatic), false),
+        ("other", "Unmarked", None, false),
+    ]
+    .map(|(package, title, runs, checked)| Flow {
+        package: package.into(),
+        title: title.into(),
+        summary: None,
+        need: Need::Optional,
+        checked,
+        locked: false,
+        can_turn_on: None,
+        can_turn_off: None,
+        state: State::Served,
+        requires: None,
+        runs,
+        flow_ids: None,
+        template_id: None,
+        from_ability: None,
+    })
+    .into();
+    let mut draft = Draft::new(read);
+    for package in ["daily", "ci", "reminder", "auto", "other"] {
+        assert!(draft.toggle(&Item::flow(package), false));
+    }
+    let batch = draft.batch().unwrap();
+    let templates = template_list(json!([template_row(
+        "ci",
+        Some("GitHub CI failures"),
+        None
+    )]));
+    assert_eq!(
+        enabled_on_demand(&draft, &batch, &templates),
+        ["Daily check-in", "GitHub CI failures"]
+    );
 }
 
 /// A persona flow the persona list says is off stands apart from the
@@ -649,7 +693,7 @@ fn a_flow_the_persona_has_off_stands_apart_and_isnt_counted() {
 #[test]
 fn an_automation_that_comes_with_an_ability_says_which_one() {
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/agent-configuration-v1.13/samples.json"
+        "../../../../../../fixtures/agent-configuration-v1.15/samples.json"
     ))
     .unwrap();
     let draft = Draft::new(read(&samples["ability_flow"]["reply"]));

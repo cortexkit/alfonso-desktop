@@ -63,16 +63,16 @@ impl SeenReplies {
         &mut self,
         saves: &crate::snapshot_writer::Saves,
         looks_only: bool,
-        pending: impl Fn(&str) -> bool,
+        closed: impl Fn(&str) -> bool,
     ) -> bool {
         let shown = std::mem::take(self.shown.get_mut());
         if looks_only || shown.is_empty() {
             return false;
         }
         for (ask, at) in shown {
-            // Keep the ask just displayed and forget other asks that no
-            // longer wait on the person.
-            self.held.retain(|id, _| id == &ask || pending(id));
+            // A question can disappear from the list while its computer
+            // reconnects. Only a closed question can lose its read mark.
+            self.held.retain(|id, _| id == &ask || !closed(id));
             self.held.insert(ask, at);
         }
         if let Some(file) = &self.file {

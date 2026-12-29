@@ -75,7 +75,7 @@ fn permissions_installed_module_provider_and_approvals_lists_agree() {
     let [group] = &list.given[..] else {
         panic!("the rows share an installed module");
     };
-    assert!(group.installed_module);
+    assert!(matches!(group.holder, Holder::InstalledModule { .. }));
     assert_eq!(group.name, DENY);
     assert_eq!(
         group

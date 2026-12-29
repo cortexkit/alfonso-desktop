@@ -55,11 +55,11 @@ fn the_tab_carries_committed_steps_with_unmanaged_usage_off() {
 }
 
 #[test]
-fn show_runs_adds_the_targets_steps_and_includes_unmanaged_usage_unless_a_runner_is_chosen() {
+fn show_runs_adds_the_targets_steps_without_selecting_unmanaged_usage() {
     let all = transfer::show_runs(&[], &[]).unwrap();
     assert_eq!(
         (all.filter, all.include_unmanaged),
-        (Filter::default(), true)
+        (Filter::default(), false)
     );
 
     let cell = transfer::show_runs(
@@ -69,7 +69,7 @@ fn show_runs_adds_the_targets_steps_and_includes_unmanaged_usage_unless_a_runner
     .unwrap();
     assert_eq!(cell.filter.alfonso, [Some("clio".to_string())]);
     assert_eq!(cell.filter.workspace, [None]);
-    assert!(cell.include_unmanaged);
+    assert!(!cell.include_unmanaged);
 
     let runner = transfer::show_runs(&[], &[(Runner, named("broca"))]).unwrap();
     assert_eq!(
@@ -241,7 +241,7 @@ fn origin(metric: Metric) -> Option<Origin> {
 }
 
 fn unfiltered_note(origin: Option<Origin>, totals: &Totals) -> Option<&'static str> {
-    transfer::note(origin, &Filter::default(), true, Some(totals), 0)
+    transfer::note(origin, &Filter::default(), false, Some(totals), 0)
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn a_matched_unfiltered_show_runs_has_no_note_and_ordinary_browsing_never_has_on
     assert_eq!(unfiltered_note(None, &totals()), None);
     // Before the totals arrive nothing is shown to match.
     assert_eq!(
-        transfer::note(origin(Metric::Paid), &Filter::default(), true, None, 0),
+        transfer::note(origin(Metric::Paid), &Filter::default(), false, None, 0),
         Some(DIFFER_NOTE)
     );
 }
@@ -287,12 +287,12 @@ fn any_filter_left_out_usage_other_dates_or_skipped_rows_keep_the_note() {
     );
     // A call's own attribution can differ from its execution's.
     let alfonso = transfer::show_runs(&[drill(Alfonso, Some("a"))], &[]).unwrap();
-    assert!(alfonso.include_unmanaged);
+    assert!(!alfonso.include_unmanaged);
     assert_eq!(
         transfer::note(
             origin(Metric::Paid),
             &alfonso.filter,
-            true,
+            false,
             Some(&served),
             0
         ),
@@ -303,14 +303,14 @@ fn any_filter_left_out_usage_other_dates_or_skipped_rows_keep_the_note() {
         ..Filter::default()
     };
     assert_eq!(
-        transfer::note(origin(Metric::Paid), &status, true, Some(&served), 0),
+        transfer::note(origin(Metric::Paid), &status, false, Some(&served), 0),
         Some(DIFFER_NOTE)
     );
     assert_eq!(
         transfer::note(
             origin(Metric::Paid),
             &Filter::default(),
-            false,
+            true,
             Some(&served),
             0
         ),
@@ -325,7 +325,7 @@ fn any_filter_left_out_usage_other_dates_or_skipped_rows_keep_the_note() {
         transfer::note(
             origin(Metric::Paid),
             &Filter::default(),
-            true,
+            false,
             Some(&served),
             1
         ),

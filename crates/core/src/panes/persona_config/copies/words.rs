@@ -25,7 +25,7 @@ use crate::wire::health::ModuleNames;
 pub const WHAT_IT_DOES: &str = "What it does";
 pub const FROM: &str = "From";
 pub const RUNS: &str = "Runs";
-pub const EXPIRES: &str = "Expires";
+pub const ENDS: &str = "Ends";
 pub const LAST_RUN: &str = "Last run";
 
 /// How often a copy runs, under when it runs, where Basal confirms it.
@@ -145,12 +145,14 @@ pub fn copy_words(row: &CopyRow<'_>, wording: &Wording<'_>) -> CopyWords {
     fact(WHAT_IT_DOES, what_it_does(flow, &title));
     fact(FROM, from_fact(flow, source.as_ref(), wording));
     fact(RUNS, supplied(flow));
-    fact(
-        EXPIRES,
-        flow.display
-            .expires_at_ms
-            .and_then(|at| instant(at, wording.clock)),
-    );
+    if let Some(at) = flow.display.expires_at_ms {
+        let label = if at <= wording.clock.now {
+            super::ENDED
+        } else {
+            ENDS
+        };
+        fact(label, instant(at, wording.clock));
+    }
     // A last run Basal didn't record, or one this app couldn't read, says
     // nothing either way: it is never read as a copy that hasn't run.
     fact(
@@ -283,7 +285,7 @@ impl Source {
                 format!("From {name}")
             }
             Self::Reminder(name) => format!("Reminder set by {name}"),
-            Self::Custom(name) => format!("Custom flow by {name}"),
+            Self::Custom(name) => format!("Custom automation by {name}"),
             Self::You => ADDED_BY_YOU.into(),
         }
     }

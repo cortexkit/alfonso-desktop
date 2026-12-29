@@ -400,7 +400,7 @@ fn paired_persona_drops_a_completed_read_after_same_fingerprint_repair() {
         // after transfer, but before the window takes the result.
         let reply = view.pending.take().unwrap().recv_timeout(TIMEOUT).unwrap();
         assert!(matches!(
-            reply.value,
+            reply.value.preview(),
             Reply::Stored(_, Content::Bytes { .. })
         ));
         let (send, receive) = std::sync::mpsc::channel();

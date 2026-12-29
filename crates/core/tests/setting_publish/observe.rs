@@ -119,6 +119,7 @@ fn prepare(rules: &Rules) -> Review<u8> {
         ReviewDraft {
             revision: REVISION,
             edit: &edit,
+            also: None,
             schema: &schema,
             reference: &pair,
         },

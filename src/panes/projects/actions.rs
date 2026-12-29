@@ -53,8 +53,22 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
         }
         Action::SubmitRename => super::changes::submit_rename(s, pane, tx),
         Action::Approve(folder) => {
-            let write = Write::approve(&folder);
-            send(s, Target::Approval(folder), Pending::one(write), tx);
+            if super::rebind::can_approve(s, &folder, pane, tx) {
+                let write = Write::approve(&folder);
+                send(s, Target::Approval(folder), Pending::one(write), tx);
+            }
+        }
+        Action::Rebind(folder) => super::rebind::open(s, pane, folder, tx),
+        Action::Locate(press) => locate::activate(s, pane, press, tx),
+        Action::RebindCancel => {
+            super::rebind::cancel(s, pane, tx);
+        }
+        Action::RebindConfirm(number) => super::rebind::confirm(s, pane, number, tx),
+        Action::CheckFolder(_) => {
+            if source::connected(s) && s.data.projects.list_pending.is_none() {
+                Shown::quiet(&mut s.data.projects).check_due = true;
+                super::poll::read_list(s);
+            }
         }
         Action::ApproveThere(folder) => paired_approval::approve(s, pane, folder, tx),
         Action::DomainMenu { project, present } => {
@@ -63,7 +77,9 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
             domain_menu(s, &project, present.as_deref(), tx);
         }
         Action::Agent(id) => s.show_alfonso(&id, tx),
+        Action::MoveHeadDetails(id) => crate::dialog::details::open(s, &id, tx),
         Action::Hire(project) => crate::dialog::hire::open_project(s, &project, tx),
+        Action::HireAddedProject(attempt) => paired::hire_added(s, pane, attempt, tx),
         Action::HireCto(workspace) => crate::dialog::hire::open_cto(s, &workspace, tx),
         Action::PackOffer { project, offer } => pack_offer(s, pane, project, offer, tx),
         Action::PackCancel => {
@@ -94,6 +110,7 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
         Action::CancelForm => {
             back(s, pane, tx);
         }
+        Action::AddMissingWorkspace(number) => paired::add_missing_workspace(s, pane, number, tx),
         Action::ChooseFormFolder { workspace } => choose(s, workspace, pane, tx),
         Action::ReadFormAgain => {
             let window = s.windows.id_of(tx.window_key());
@@ -180,6 +197,9 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
         Action::AccountMenu => super::folders::account_menu(s, pane, tx),
         Action::RepositoryMenu => super::folders::repository_menu(s, pane, tx),
         Action::VaultCheckAgain(review) => super::folders::check_vault(s, pane, review, tx),
+        Action::FolderFailureProject(review) => {
+            super::folders::open_failure_project(s, pane, review, tx)
+        }
         Action::GithubConnection(action) => {
             crate::source::connect_github::press(
                 s,
@@ -188,11 +208,27 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
                 tx,
             );
         }
+        Action::WatchInChat(head) => watch_in_chat(s, &head, tx),
         Action::ChooseWorkspaceRoot => super::folders::choose_root(s, pane, tx),
         Action::FolderTryAgain(review) => super::folders::try_again(s, pane, review, tx),
         Action::JobCheckAgain(review) => super::folders::check_job(s, pane, review, tx),
         Action::ViewProject(review) => super::folders::view_project(s, pane, review, tx),
         Action::BackToForm(review) => super::folders::back_to_form(s, pane, review, tx),
+    }
+}
+
+/// Opens the chat of `head` with what the person can ask of it for the
+/// project's GitHub repository in its message box, which has the keyboard then.
+/// Sending it is the person's own press there.
+fn watch_in_chat(s: &mut App, head: &str, tx: &mut Tx) {
+    if tx.key_repeat() || s.agent(head).is_none() {
+        return;
+    }
+    crate::notices_panel::chat::show_own_chat(s, head, tx);
+    s.write_in_chat(head, alfonso_core::sign_ins::connect_github::WATCH, tx);
+    if let Some(pane) = crate::chat::going::chat_pane(s, tx.window_key(), head) {
+        let key = crate::chat::moved_away::keyboard_key(s, pane, head);
+        crate::ui::focus_when_shown(tx, key);
     }
 }
 
@@ -337,6 +373,16 @@ fn form_kind_menu(s: &mut App, pane: u64, tx: &mut Tx) {
 }
 
 pub(super) fn form(s: &mut App, kind: FormKind, pane: u64, tx: &mut Tx) {
+    form_with_draft(s, kind, pane, None, tx);
+}
+
+pub(super) fn form_with_draft(
+    s: &mut App,
+    kind: FormKind,
+    pane: u64,
+    draft: Option<super::entry::PairedDraft>,
+    tx: &mut Tx,
+) {
     let window = s.windows.id_of(tx.window_key());
     // A form elsewhere showing this workspace's job, or its Add whose
     // answer never came, is brought forward instead.
@@ -356,17 +402,31 @@ pub(super) fn form(s: &mut App, kind: FormKind, pane: u64, tx: &mut Tx) {
     if super::entry::form_open(s, tx) || s.panes.projects.sending.is_some() {
         return;
     }
-    let field = match kind {
-        FormKind::Project { .. } => forms::PROJECT_NAME,
-        FormKind::Workspace => forms::WORKSPACE_NAME,
+    let field = match (&kind, &draft) {
+        (_, Some(draft)) if draft.picked.is_none() => Action::ComputerMenu.id(),
+        (FormKind::Project { .. }, _) => forms::PROJECT_NAME.into(),
+        (FormKind::Workspace, _) => forms::WORKSPACE_NAME.into(),
     };
     // A workspace with a job, or an Add whose answer never came, on a
     // paired computer opens on that computer, which shows it.
-    let place = match &kind {
-        FormKind::Project { workspace, .. } => super::folders::held_place(s, workspace),
-        FormKind::Workspace => None,
-    }
-    .unwrap_or_default();
+    let (place, workspace_name, project_name) = match draft {
+        Some(draft) => (
+            draft
+                .picked
+                .map_or(paired::Place::Here, paired::Place::Paired),
+            TextEdit::new(&draft.workspace_name),
+            TextEdit::new(&draft.project_name),
+        ),
+        None => (
+            match &kind {
+                FormKind::Project { workspace, .. } => super::folders::held_place(s, workspace),
+                FormKind::Workspace => None,
+            }
+            .unwrap_or_default(),
+            TextEdit::default(),
+            TextEdit::default(),
+        ),
+    };
     let state = &mut *s.panes.projects;
     // Opening a form is the next thing the person does in the window:
     // what a paired computer made from the last one is said no longer.
@@ -384,9 +444,9 @@ pub(super) fn form(s: &mut App, kind: FormKind, pane: u64, tx: &mut Tx) {
         number: state.serial,
         kind,
         read: state.serial,
-        workspace_name: TextEdit::default(),
+        workspace_name,
         workspace_folder: None,
-        project_name: TextEdit::default(),
+        project_name,
         project_folder: None,
         no_folder: false,
         partly_added: false,
@@ -495,6 +555,7 @@ pub(super) fn folder_picker_problem(s: &mut App, target: Target, words: &'static
     s.panes.projects.feedback.insert(
         target,
         super::Feedback {
+            detail_agent: None,
             words: words.into(),
             retry: None,
             cannot_ask_first: None,
@@ -514,10 +575,10 @@ pub(super) fn clear_folder_picker_problem(s: &mut App, target: &Target) {
     }
 }
 
-/// What a new project's id is made of when its name has no letter an id can
-/// have. The same for every press of the form numbered `form`: a press the
-/// person confirmed to the computer must name the project the first one did.
-pub(super) fn fallback(form: u64) -> String {
+/// The random part of the ids of what the form numbered `form` makes. The same
+/// for every press of that form: a press the person confirmed to the computer
+/// must name the project the first one did.
+pub(super) fn id_part(form: u64) -> String {
     // RandomState supplies process-local random keys without another dependency.
     static RANDOM: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
     format!("{:08x}", RANDOM.hash_one(form) as u32)
@@ -539,7 +600,7 @@ fn submit(s: &mut App, pane: u64, tx: &mut Tx) {
     let name = form.project_name.text.trim();
     // A form ready to send has a folder, or makes a project with none.
     let folder = form.project_folder.as_deref().filter(|_| !form.no_folder);
-    let Some(id) = rules::new_project_id(list, name, &fallback(form.number)) else {
+    let Some(id) = rules::new_project_id(list, name, &id_part(form.number)) else {
         return;
     };
     let key = outbox::new_id();
@@ -559,7 +620,7 @@ fn submit(s: &mut App, pane: u64, tx: &mut Tx) {
         FormKind::Workspace => {
             let name_workspace = form.workspace_name.text.trim();
             let Some(workspace) =
-                rules::new_workspace_id(list, name_workspace, &fallback(form.number))
+                rules::new_workspace_id(list, name_workspace, &id_part(form.number))
             else {
                 return;
             };
@@ -632,6 +693,7 @@ fn pack_offer(s: &mut App, pane: u64, project: String, offer: Offer, tx: &mut Tx
     // The row's button gives way to the question, so the keyboard goes on
     // from the question's first button.
     crate::ui::focus_when_shown(tx, Action::PackCancel.id());
+    crate::ui::sight::show(tx, super::DETAIL, super::draw::PACK_QUESTION);
     s.wake_for_poll();
 }
 
@@ -764,6 +826,8 @@ pub(super) fn back(s: &mut App, pane: u64, tx: &mut Tx) -> bool {
         crate::ui::focus(tx, pane_key(pane));
     } else if super::paired_folders::cancel(s, pane, tx) {
         // A paired workspace folder's review closed.
+    } else if super::rebind::cancel(s, pane, tx) {
+        // The replacement folder hasn't been accepted.
     } else if bring_escape(s, pane, tx) {
         // The Bring files review closed.
     } else if s

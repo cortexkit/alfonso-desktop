@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/mc-app-read-projects-v2-pretag/projects-list-unchecked.json",
+    "category": "home-path",
+    "sha256": "94afa7b559587ab08a9fb4727f2385991073ec5c4e8f24780000db28ca52dea3",
+    "reason": "The home folder of an invented person, Maya, written for the sample"
+  },
+  {
+    "path": "fixtures/mc-app-read-projects-v2-pretag/projects-list.json",
+    "category": "home-path",
+    "sha256": "dee0451c199df5c55a76363b12c4bf8fb2e7d8d38df8497b0013e37db141990a",
+    "reason": "The home folder of an invented person, Maya, written for the sample"
+  }
+]

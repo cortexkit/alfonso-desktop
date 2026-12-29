@@ -8,6 +8,8 @@
 //! - [`choices`] is the sandbox the program runs in: which ones this
 //!   computer offers, as the adapter reports them, the one picked, its
 //!   folders, and the words for all of it.
+//! - [`container`] reads what a Docker or Podman command gives its server of
+//!   the computer.
 //! - [`entry`] turns the form into the one settings entry that is written,
 //!   and holds the rules for its slug, program and paths.
 //! - [`variables`] is the program's environment variables, secret ones
@@ -26,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod advanced;
 pub mod choices;
+pub mod container;
 pub mod entry;
 pub mod form;
 pub mod install;

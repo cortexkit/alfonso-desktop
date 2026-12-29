@@ -1,5 +1,6 @@
 //! Exercise the public entry point with the library built outside `cfg(test)`.
-//! An empty list is different from a list that has not answered yet.
+//! An empty fleet after a successful read means there are no Fonsos.
+//! Before that read finishes, another computer might still have one.
 
 use alfonso_core::model::Source;
 use alfonso_core::panes::start::{Others, Page, page};

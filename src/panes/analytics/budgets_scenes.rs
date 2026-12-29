@@ -12,9 +12,11 @@ use serde_json::Value;
 use crate::Scene;
 use crate::panes::settings::{SpendingPicture, spending_scene};
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budgets_scenes_tests.rs"]
-pub(super) mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budgets_scenes_tests.rs"]
+    pub(super) mod tests;
+}
 use crate::shown::Shown;
 use crate::state::App;
 
@@ -26,6 +28,18 @@ pub(crate) const DAY_RESET: i64 = 1_767_398_400_000;
 
 /// The Budgets pictures.
 pub(crate) const SCENES: &[Scene] = &[
+    ("analytics-budgets-credit", |s| {
+        stage(s, Sample::InPeriod);
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/paid-extras-v1-pretag/fleet-budget-status.json"
+        ))
+        .unwrap();
+        let (status, _) =
+            wire::status_reply(&serde_json::to_vec(&recorded["reply"]).unwrap()).unwrap();
+        let held = Shown::quiet(&mut s.data.spending);
+        let read = held.read.as_mut().unwrap().as_mut().unwrap();
+        read.status = status;
+    }),
     ("analytics-budgets", |s| stage(s, Sample::InPeriod)),
     ("analytics-budgets-local", |s| stage(s, Sample::Local)),
     ("analytics-budgets-differ", |s| {
@@ -42,6 +56,9 @@ pub(crate) const SCENES: &[Scene] = &[
     ("analytics-budgets-none", |s| stage(s, Sample::NoLimits)),
     ("analytics-budgets-reading", |s| stage(s, Sample::Reading)),
     ("analytics-budgets-stop", |s| stage(s, Sample::Stop)),
+    ("analytics-budgets-unreadable", |s| {
+        stage(s, Sample::UnreadComputer)
+    }),
     ("budgets-home", |s| approved(s, State::Home)),
     ("budgets-one", |s| approved(s, State::One)),
     ("budgets-details", |s| approved(s, State::Details)),
@@ -199,6 +216,8 @@ pub(crate) enum Sample {
     Reading,
     /// Paid work stops on this computer until it first syncs.
     Stop,
+    /// Another computer whose spending record can't be read.
+    UnreadComputer,
     /// The in-period reply with its third computer named Portable, which
     /// has never written a report and has no amount in either period, so
     /// the totals leave it out.
@@ -215,6 +234,11 @@ fn reply(sample: Sample) -> Value {
         }
         Sample::StaleRollover => {
             include_str!("../../../fixtures/budget-fleet-v1.1/status-stale-rollover.reply.json")
+        }
+        Sample::UnreadComputer => {
+            include_str!(
+                "../../../fixtures/budget-fleet-v1.6-pretag/status-unreadable-computer.reply.json"
+            )
         }
         Sample::InPeriod
         | Sample::Gaps

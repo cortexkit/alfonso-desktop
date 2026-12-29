@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use super::{count_words, memories::StatusFilter, simulator::amount};
+use super::{count_words, memories::StatusFilter, removed::Removed, simulator::amount};
 use crate::{
     panes::projects,
     wire::{
@@ -108,16 +108,23 @@ pub enum Tab {
     /// memory limit, or at another limit.
     Simulator,
     Dreamer,
+    /// The notes a removed project left. A project that exists shows its
+    /// notes in the panes of its Fonsos.
+    Notes,
 }
 
 impl Tab {
     pub const ALL: [Self; 3] = [Self::Memories, Self::Simulator, Self::Dreamer];
+    /// A removed project's. Nobody works there any more, so there is no
+    /// Fonso to simulate and no upkeep to run.
+    pub const REMOVED: [Self; 2] = [Self::Memories, Self::Notes];
 
     pub fn words(self) -> &'static str {
         match self {
             Self::Memories => "Memories",
             Self::Simulator => "Simulator",
             Self::Dreamer => "Dreamer",
+            Self::Notes => "Notes",
         }
     }
 }
@@ -215,6 +222,9 @@ pub struct LeftList<'a> {
     empty: Vec<(&'a str, &'a Project)>,
     show_empty: bool,
     unknown: bool,
+    query: String,
+    removed: Vec<&'a Removed>,
+    show_removed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +250,12 @@ pub enum LeftRow<'a> {
         /// Whether Magic Context doesn't know some of them.
         unknown: bool,
     },
+    /// The line that folds the removed projects, under all others.
+    RemovedProjects {
+        count: usize,
+        open: bool,
+    },
+    Removed(&'a Removed),
 }
 
 fn owner_stats<'a>(
@@ -276,7 +292,7 @@ pub fn owner_words(whose: Option<&str>, stats: Option<&Stats>) -> String {
         .into_iter()
         .chain(counts.into_iter().flatten())
         .collect::<Vec<_>>()
-        .join("  ·  ")
+        .join(" · ")
 }
 
 /// Whether Magic Context's answer to a workspace's read says it doesn't list
@@ -406,13 +422,46 @@ impl<'a> LeftList<'a> {
             empty,
             show_empty,
             unknown: some_unknown,
+            query,
+            removed: Vec::new(),
+            show_removed: false,
         }
     }
 
+    /// Adds the removed projects at the list's end, folded unless `open`. A
+    /// search leaves those that answer it.
+    pub fn with_removed(mut self, removed: &'a [Removed], open: bool) -> Self {
+        self.removed = removed
+            .iter()
+            .filter(|row| self.query.is_empty() || row.answers(&self.query))
+            .collect();
+        self.show_removed = open;
+        self
+    }
+
+    /// The first project in the list's order, before those without memories.
+    pub fn first_project(&self) -> Option<&'a str> {
+        let listed = self.sections.iter().flat_map(|section| &section.projects);
+        listed.chain(&self.empty).next().map(|(id, _)| *id)
+    }
+
+    /// How many rows a fold takes with `len` projects under its line: none
+    /// when it has nothing to fold.
+    fn fold_rows(len: usize, open: bool) -> usize {
+        match (len, open) {
+            (0, _) => 0,
+            (_, false) => 1,
+            (len, true) => 1 + len,
+        }
+    }
+
+    /// Where the line that folds the removed projects stands.
+    fn removed_at(&self) -> usize {
+        self.fold_at + Self::fold_rows(self.empty.len(), self.show_empty)
+    }
+
     pub fn row_count(&self) -> usize {
-        self.fold_at
-            + usize::from(!self.empty.is_empty())
-            + if self.show_empty { self.empty.len() } else { 0 }
+        self.removed_at() + Self::fold_rows(self.removed.len(), self.show_removed)
     }
 
     pub fn rows<'b>(
@@ -435,6 +484,13 @@ impl<'a> LeftList<'a> {
         sight.range(self.row_count()).map(move |index| {
             let row = if index == 0 {
                 LeftRow::You { to_review }
+            } else if index == self.removed_at() {
+                LeftRow::RemovedProjects {
+                    count: self.removed.len(),
+                    open: self.show_removed,
+                }
+            } else if index > self.removed_at() {
+                LeftRow::Removed(self.removed[index - self.removed_at() - 1])
             } else if index == self.fold_at {
                 LeftRow::EmptyProjects {
                     count: self.empty.len(),
@@ -603,11 +659,11 @@ mod tests {
         assert!(place.observations().is_none());
         assert_eq!(
             owner_words(Some(WORKSPACE), Some(&recorded_workspace())),
-            "Workspace  ·  3 live  ·  1 archived"
+            "Workspace · 3 live · 1 archived"
         );
         assert_eq!(
             owner_words(Some(WORKSPACE), Some(&workspace_stats("ck", 1260, 202))),
-            "Workspace  ·  1,260 live  ·  202 archived"
+            "Workspace · 1,260 live · 202 archived"
         );
         assert_eq!(owner_words(Some(WORKSPACE), None), "Workspace");
     }

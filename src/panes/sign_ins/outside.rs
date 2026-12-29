@@ -5,14 +5,15 @@
 //! its monthly limit with the form that sets, changes or clears it; and the
 //! Bots group, each Alfonso's GitHub bot, read-only. The vault's own rows
 //! and words come first; these add to them. The keys that move through
-//! what stands below the vault's rows, the bots and then the services that
-//! need no sign-in (`services.rs`), are here too.
+//! what stands below the vault's rows, the bots, then the services that need
+//! no sign-in (`services.rs`) and then the logins that went with a removed
+//! computer (`other_computers.rs`), are here too.
 
 use alfonso_core::panes::connections::{self as rules, LimitForm, Shown as Health};
-use alfonso_core::sign_ins::Tile;
 use alfonso_core::sign_ins::uses::{self, Listing};
+use alfonso_core::sign_ins::{GITHUB, Tile};
 use alfonso_core::wire::connections::{Bot, LimitRefusal, LimitSet, Search};
-use alfonso_core::wire::connectors::Connector;
+use alfonso_core::wire::connectors::{Connector, LostLogin};
 use rune::{
     Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
@@ -43,6 +44,18 @@ pub(super) enum Below {
     Bot(String),
     /// A service that needs no sign-in, by its connection's id.
     Service(String),
+    /// A login that went with a removed computer, by its id and that
+    /// computer's: two computers may have had a login of one id.
+    Lost { id: String, computer: String },
+}
+
+impl Below {
+    pub(super) fn lost(login: &LostLogin) -> Self {
+        Self::Lost {
+            id: login.id.clone(),
+            computer: login.home_computer.clone(),
+        }
+    }
 }
 
 /// What the place keeps of what it adds: the bot opened, the row below the
@@ -158,7 +171,7 @@ pub(super) fn bot_card(s: &InWindow, pane: u64, bot: &Bot, first: bool, last: bo
         )
         .child(tile(
             s,
-            Tile::Initial(Some('G')),
+            Tile::Logo(GITHUB),
             Some(if face.working { p.ok } else { p.ink_4 }),
         ))
         .child(
@@ -261,7 +274,10 @@ fn below(s: &App) -> Vec<Below> {
     let services = super::search::services(s)
         .into_iter()
         .map(|service| Below::Service(service.id));
-    bots.chain(services).collect()
+    let lost = super::other_computers::matching_lost(s)
+        .into_iter()
+        .map(Below::lost);
+    bots.chain(services).chain(lost).collect()
 }
 
 /// The picked row below the vault's own, while the list shows it.
@@ -275,6 +291,7 @@ fn pick_below(s: &mut App, pane: u64, at: Below, tx: &mut Tx) {
     let key = match &at {
         Below::Bot(agent) => bot_key(pane, agent),
         Below::Service(id) => super::services::free_key(pane, id),
+        Below::Lost { id, computer } => super::other_computers::key_of(pane, id, computer),
     };
     pick(s, at);
     tx.scroll_into_view_in(viewport_key(pane), key);
@@ -308,13 +325,6 @@ pub(super) fn unpick_below(s: &mut App) {
 }
 
 // ---- A key's row
-
-/// The words a key's row adds for its connections' health, and whether they
-/// warn, where the vault's own status says nothing.
-pub(super) fn row_health(s: &App, connector: &Connector) -> Option<(&'static str, bool)> {
-    let health = health(s, connector)?;
-    health.row_words().map(|words| (words, health.warns()))
-}
 
 /// The searches this month at the end of a search key's row.
 pub(super) fn row_searches(s: &App, connector: &Connector) -> Option<String> {
@@ -678,10 +688,11 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// The keys for what this module adds: Escape closes the limit's form or an
 /// opened bot; Up, Down, Home and End move between the vault's rows, the
-/// bots and the services that need no sign-in; Return, Right and Left open
-/// and close a picked bot, and Return opens a picked service's rules and
-/// history; and `l` opens the limit's form on an opened search key. `None`
-/// for a key the vault's rows handle.
+/// bots, the services that need no sign-in and the logins that went with a
+/// removed computer; Return, Right and Left open and close a picked bot, and
+/// Return opens a picked service's rules and history; the letters of a
+/// picked lost login press its buttons; and `l` opens the limit's form on an
+/// opened search key. `None` for a key the vault's rows handle.
 pub(super) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> Option<bool> {
     let page = &s.panes.sign_ins.outside;
     if event.key == Key::Escape && page.limit.is_some() {
@@ -731,11 +742,16 @@ pub(super) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> Opti
             }
             Some(true)
         }
+        (Key::Text(letter), Some(Below::Lost { .. })) => {
+            Some(super::other_computers::press_letter(s, pane, letter, tx))
+        }
         (Key::Enter, Some(picked)) if on_pane => {
             if !tx.key_repeat() {
                 match picked {
                     Below::Bot(agent) => toggle_bot(s, &agent),
                     Below::Service(id) => super::services::open_picked(s, pane, &id, tx),
+                    // It has nothing to open; its buttons have their letters.
+                    Below::Lost { .. } => {}
                 }
             }
             Some(true)

@@ -261,8 +261,8 @@ const RECORDED_OVERVIEWS: [(&str, &[u8], &[&str]); 8] = [
         &["plugin-added__acme_files"],
     ),
     (
-        "connections-local-mcp-v1.4",
-        include_bytes!("../../../../../fixtures/connections-local-mcp-v1.4/overview.json"),
+        "connections-local-mcp-v1.6",
+        include_bytes!("../../../../../fixtures/connections-local-mcp-v1.6/overview.json"),
         &["plugin-added__acme_files"],
     ),
 ];
@@ -510,9 +510,11 @@ fn the_setting_menu_asks_to_verify_its_you_for_allow() {
     assert_eq!(effect_line(Effect::AskFirst), "You get a card each time");
     assert_eq!(effect_line(Effect::Allow), "Verify it\u{2019}s you to set");
     assert_eq!(effect_line(Effect::Block), "Always refused");
-    assert!(settings_note().ends_with(
-        "Setting Allow asks you to verify it\u{2019}s you; the others are saved at once."
-    ));
+    assert!(
+        settings_note().ends_with(
+            "Allowing more can ask you to verify it\u{2019}s you; Block is saved at once."
+        )
+    );
 }
 
 /// Service Connections' recorded list with a "Don't allow" of two computers:
@@ -520,7 +522,7 @@ fn the_setting_menu_asks_to_verify_its_you_for_allow() {
 #[test]
 fn a_rule_that_counts_on_several_computers_is_changed_in_permissions() {
     let sample: Value =
-        serde_json::from_str(fixture!("shared-dont-allow-v1-pretag/policies-list.json")).unwrap();
+        serde_json::from_str(fixture!("shared-dont-allow-v1/policies-list.json")).unwrap();
     let mut listed = decode_policies(&serde_json::to_vec(&sample["reply"]).unwrap()).unwrap();
     let rows: Vec<_> = (listed.rules.iter())
         .map(|rule| rule_row(rule, &|_| Some("Cedar".into())))
@@ -684,6 +686,7 @@ fn every_row_of_the_reason_table_has_its_words() {
         ("consent_unavailable", "Couldn\u{2019}t ask you"),
         ("approval_expired", "The card ran out"),
         ("approval_withdrawn", "The card was withdrawn"),
+        ("sign_in_needed", "Not signed in"),
         ("connection_disabled", "The connection is off"),
         ("connection_revoked", "The connection is off"),
         ("connection_not_found", "The connection is off"),
@@ -705,6 +708,53 @@ fn every_row_of_the_reason_table_has_its_words() {
     let unknown = entry(|entry| entry["verdict_code"] = json!("paused"));
     assert_eq!(mark(&unknown), Mark::Unknown);
     assert_eq!(why(&unknown), None);
+}
+
+/// Service Connections' recorded history with a card that ended without an
+/// answer and one that was withdrawn. Its own sentence stands in their rows,
+/// where today's rows say why, and the app's where it gives none.
+#[test]
+fn a_request_without_an_answer_and_a_withdrawn_one_say_so_in_the_services_sentence() {
+    let all: Value =
+        serde_json::from_str(fixture!("person-action-rules-v1.13/app-ops.json")).unwrap();
+    let body = &all["audit_list"]["reply"]["body"];
+    let read = |body: &Value| decode_audit(&serde_json::to_vec(body).unwrap()).unwrap();
+    let at = 1_767_484_800_000 + 3_600_000;
+    let under = |body: &Value| -> Vec<String> {
+        let page = read(body);
+        let rows = page.entries.iter();
+        rows.map(|entry| entry_row(entry, &name, at, Zone::Utc).under)
+            .collect()
+    };
+    assert_eq!(
+        under(body),
+        [
+            "Clio \u{b7} 00:00 \u{b7} The approval was withdrawn",
+            "Clio \u{b7} 00:00 \u{b7} The approval expired",
+            "Clio \u{b7} 00:00",
+        ]
+    );
+    let facts = entry_facts(&read(body).entries[1], &name, Zone::Utc);
+    assert!(facts.contains(&Fact {
+        label: "Verdict",
+        value: "Refused \u{b7} The approval expired".into(),
+    }));
+    for nothing in [None, Some(Value::Null), Some(json!("  "))] {
+        let mut body = body.clone();
+        for entry in body["entries"].as_array_mut().unwrap() {
+            let entry = entry.as_object_mut().unwrap();
+            entry.remove("reason");
+            entry.extend(nothing.clone().map(|reason| ("reason".into(), reason)));
+        }
+        assert_eq!(
+            under(&body),
+            [
+                "Clio \u{b7} 00:00 \u{b7} The request was withdrawn.",
+                "Clio \u{b7} 00:00 \u{b7} The request ended without an answer.",
+                "Clio \u{b7} 00:00",
+            ]
+        );
+    }
 }
 
 #[test]
@@ -885,19 +935,7 @@ fn the_sentence_reads_what_will_be_saved() {
 }
 
 #[test]
-fn only_widening_writes_ask_for_the_check_and_say_so() {
-    assert!(set_asks_check(Effect::Allow));
-    assert!(!set_asks_check(Effect::AskFirst));
-    assert!(!set_asks_check(Effect::Block));
-    let rule = |effect| NewRule {
-        action: "send".into(),
-        agent: None,
-        target: None,
-        effect,
-    };
-    assert!(add_asks_check(&rule(RuleEffect::Allow)));
-    assert!(!add_asks_check(&rule(RuleEffect::Deny)));
-
+fn only_an_allowing_rule_says_that_it_asks_for_the_check() {
     let mut form = AddForm::new(None);
     assert_eq!(form.button(), "Verify it\u{2019}s you to add rule");
     assert_eq!(

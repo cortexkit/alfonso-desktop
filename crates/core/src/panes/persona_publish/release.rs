@@ -88,9 +88,9 @@ pub fn publish_title(title: &str) -> String {
     format!("Publish {title} to Catalog?")
 }
 
-/// One package of the release: "@example/persona-reviewer  ·  1.0.0".
+/// One package of the release: "@example/persona-reviewer · 1.0.0".
 pub fn package_line(name: &str, version: &str) -> String {
-    format!("{name}  \u{b7}  {version}")
+    format!("{name} \u{b7} {version}")
 }
 
 /// Where the release goes: the publisher's registry.
@@ -100,12 +100,12 @@ pub fn publish_to(registry: &str) -> String {
 
 /// The license and the source the release names.
 pub fn license_line(license: &str, source: &str) -> String {
-    format!("{license}  \u{b7}  {source}")
+    format!("{license} \u{b7} {source}")
 }
 
 /// The Catalog persona the release was copied from.
 pub fn fork_of(name: &str, version: &str) -> String {
-    format!("Fork of {name} {version}")
+    format!("Copy of {name} {version}")
 }
 
 /// While the folder is being checked.
@@ -374,7 +374,7 @@ pub enum Stage {
     /// `request` went out under `ticket`, and its answer hasn't come.
     Sent {
         ticket: PublishTicket,
-        request: PublishRequest,
+        request: Box<PublishRequest>,
     },
     /// The service answered, package by package. Each package keeps the
     /// last outcome an answer gave it, but a confirmed publication is never
@@ -590,7 +590,10 @@ impl Release {
     /// `request` went out: the release waits for its answer.
     pub fn sent(&mut self, request: PublishRequest) -> PublishTicket {
         let ticket = PublishTicket(self.next_ticket());
-        self.stage = Stage::Sent { ticket, request };
+        self.stage = Stage::Sent {
+            ticket,
+            request: Box::new(request),
+        };
         ticket
     }
 
@@ -601,7 +604,7 @@ impl Release {
             Stage::Sent {
                 ticket: waited,
                 request,
-            } if *waited == ticket => Some(request.clone()),
+            } if *waited == ticket => Some(request.as_ref().clone()),
             _ => None,
         }
     }

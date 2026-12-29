@@ -22,6 +22,31 @@ const BILLING: &str = "p-billing";
 const WEBSITE: &str = "p-website";
 
 #[test]
+fn page_fault_inline_code_is_read_as_words_and_keeps_settings_searchable() {
+    let mut rt = sample_form(json!({
+        "strategy": {"type":"string", "title":"Account selection strategy", "default":"sticky",
+            "description":"Use `sticky` or `round_robin`. A lone ` stays."}
+    }));
+    let plain = "Use sticky or round_robin. A lone ` stays.";
+    wait_for(&mut rt, |rt| has(rt, "Account selection strategy"));
+    assert!(has(&rt, plain));
+    assert!(
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(plain) || node.value() == Some(plain))
+    );
+    search_for(&mut rt, "round_robin");
+    let (results, ..) = search_page::results(&rt.state, rt.state.windows.first_id()).unwrap();
+    assert!(
+        results
+            .found
+            .iter()
+            .any(|hit| hit.goal.anchor().path == "/strategy")
+    );
+}
+
+#[test]
 fn spending_is_a_link_to_analytics_and_back_keeps_the_search_and_both_drafts() {
     let mut rt = searching_at(billing());
     let drafts = held(&rt);
@@ -503,6 +528,7 @@ fn the_microphone_is_one_jump_from_a_search() {
     assert_eq!(page(&rt), Page::Appearance);
     let microphone = super::input::control_key(pane, super::input::MICROPHONE);
     wait_for(&mut rt, |rt| focused(rt, &microphone));
+    in_sight(&mut rt, &microphone, "the microphone's choice");
     back(&mut rt);
     assert_eq!(own(&rt).search, "microphone");
     assert_eq!(own(&rt).picked, Some(0), "its match is picked again");
@@ -609,6 +635,44 @@ fn a_provider_and_its_list_are_one_jump_from_a_search() {
     assert_eq!(
         own(&rt).anchor.as_ref().map(|at| at.path.as_str()),
         Some(list)
+    );
+}
+
+/// Coming from another page, a match far down its page is in sight and has the
+/// keyboard: typing would otherwise change a setting out of sight.
+#[test]
+fn a_match_far_down_another_page_comes_into_sight() {
+    let fields: serde_json::Map<String, Value> = (0..60)
+        .map(|at| {
+            let field = json!({"type": "integer", "title": format!("Garden bed {at:02}")});
+            (format!("bed_{at:02}"), field)
+        })
+        .collect();
+    let mut rt = sample_form(Value::Object(fields));
+    let pane = pane_id(&rt.state);
+    for wanted in ["Garden bed 55", "Garden bed 31", "Garden bed 02"] {
+        rt.update(move |s, tx| crate::panes::settings::go(s, pane, Page::Appearance, tx));
+        settle(&mut rt, 4);
+        search_for(&mut rt, wanted);
+        push(&mut rt, Key::Enter);
+        assert_eq!(page(&rt), Page::Module(MODULE.into()));
+        let setting = value(&rt, &format!("/bed_{}", &wanted[11..]));
+        wait_for(&mut rt, |rt| focused(rt, &setting));
+        in_sight(&mut rt, &setting, wanted);
+    }
+}
+
+/// Fails unless the control `key` stands whole within its page once the page
+/// has come to rest.
+fn in_sight(rt: &mut Runtime<App>, key: &str, what: &str) {
+    settle(rt, 20);
+    let page = scroll(pane_id(&rt.state), "page");
+    let [_, top, _, height] = rect_of(rt, &page).expect("the page");
+    let [_, y, _, h] = rect_of(rt, key).expect("the control is drawn");
+    let bottom = top + height;
+    assert!(
+        y >= top && y + h <= bottom,
+        "{what} at {y}, {h} high, in {top} to {bottom}"
     );
 }
 

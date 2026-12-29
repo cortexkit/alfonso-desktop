@@ -248,7 +248,11 @@ fn the_recorded_rate_limit_is_a_finished_job_not_an_unreadable_progress_check() 
     }
     reply["result"]["retry_after_ms"] = json!(60000);
     reply["result"]["reason"] = json!("clone_failed");
-    assert_eq!(read(&reply), None);
+    // A delay on another failure isn't a reason to miss the end of the job.
+    assert_eq!(
+        read(&reply).unwrap().state,
+        JobState::Failed(FailReason::CloneFailed)
+    );
     reply["result"].as_object_mut().unwrap().remove("reason");
     reply["result"]["state"] = json!("cloning");
     assert_eq!(read(&reply), None);
@@ -301,7 +305,7 @@ fn every_recording_is_asked_as_recorded_and_read_as_it_says() {
                     ..Default::default()
                 }),
                 refused(RootKeyConflict),
-                refused(ProjectNotFound),
+                refused(AddRefusal::ProjectNotFound),
             ],
         ),
         ("folder-exists.json", vec![refused(FolderExists)]),

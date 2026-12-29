@@ -3,7 +3,7 @@
 //! nothing here, also while the computer is away.
 
 use alfonso_core::history::Document;
-use alfonso_core::panes::words::LinkOrigin;
+use alfonso_core::panes::words::{LinkOrigin, Machine};
 
 use super::*;
 use crate::dialog::Dialog;
@@ -97,6 +97,32 @@ fn a_file_a_paired_session_names_is_never_read_here() {
     };
     assert_eq!(read(&mut rig), here);
     assert_eq!(rig.rt.state.documents.reads, [here]);
+}
+
+/// A room's post says which computer it was written on, and its Fonso may
+/// have moved since: the post counts, not where the Fonso is now. A computer
+/// that nobody here knows is another one, under the name that came with it.
+#[test]
+fn a_file_in_a_rooms_post_is_on_the_computer_it_was_written_on() {
+    let (rig, _) = listed(Runner::ModelRunner);
+    let data = &rig.rt.state.data;
+    let on = |id: &str, name: Option<&str>| {
+        let origin = LinkOrigin {
+            written_on: Some(Machine {
+                id: id.into(),
+                name: name.map(str::to_owned),
+            }),
+            // This one's chat is on another computer than the post names here.
+            chat: Some(("broca".into(), format!("ses\n{A}"))),
+            ..LinkOrigin::default()
+        };
+        data.words_elsewhere(&origin).map(|other| other.name)
+    };
+    assert_eq!(on(HERE, Some("Studio")), None);
+    assert_eq!(on(A, None), Some(Some("Studio".into())));
+    let unknown = "0123456789abcdef0123456789abcdef";
+    assert_eq!(on(unknown, Some("Birch")), Some(Some("Birch".into())));
+    assert_eq!(on(unknown, None), Some(None));
 }
 
 #[test]

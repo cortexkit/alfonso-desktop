@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choices {
-    harness: String,
+    /// A draft can be saved before the computer lists its programs. Do not
+    /// turn the placeholder index into a person's choice on the next launch.
+    harness: Option<String>,
     model: Option<Selection>,
     persona: Option<(String, PersonaSource)>,
     folder: Option<String>,
@@ -16,8 +18,8 @@ pub struct Choices {
 impl Form {
     pub fn choices_for_restart(&self) -> Choices {
         Choices {
-            harness: self.harness().into(),
-            model: self.model().cloned().or_else(|| match &self.wanted_model {
+            harness: (!self.waiting_for_program()).then(|| self.harness().into()),
+            model: self.model().or_else(|| match &self.wanted_model {
                 Some(WantedModel::Held(model)) => Some(model.clone()),
                 _ => None,
             }),
@@ -36,12 +38,19 @@ impl Form {
     /// Start with empty lists. The normal readers check the model, folder and
     /// persona by identity, not by their old row numbers or display names.
     pub fn resume_choices(&mut self, saved: Choices) -> bool {
-        let Some(index) = HARNESSES.iter().position(|name| *name == saved.harness) else {
+        if let Some(name) = saved.harness {
+            let Some(index) = HARNESSES.iter().position(|h| *h == name) else {
+                return false;
+            };
+            self.harness = index;
+            self.program = super::Program::Chosen;
+        } else if saved.model.is_some() {
             return false;
-        };
-        self.harness = index;
-        self.started = None;
+        } else {
+            self.program = super::Program::Waiting;
+        }
         self.model = None;
+        self.recommend_effort = false;
         self.wanted_model = saved.model.map(WantedModel::Held);
         self.kept_persona = saved.persona;
         self.restoring_persona = self.kept_persona.is_some();

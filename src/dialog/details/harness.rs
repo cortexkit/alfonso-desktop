@@ -28,6 +28,7 @@ use crate::source::agent_dialogs::details::Call;
 use crate::source::agent_dialogs::switch::{self, Moves};
 use crate::state::{App, Which, WindowId};
 use crate::ui::scale::{DETAILS_CARD_PAD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::setup_offer;
 use crate::ui::{MEDIUM, REGULAR, icon};
 
 pub(crate) const MOVE: &str = "details-harness-move";
@@ -36,9 +37,11 @@ pub(crate) const CANCEL: &str = "details-harness-cancel";
 pub(crate) const STOP: &str = "details-harness-stop";
 pub(crate) const TRY_AGAIN: &str = "details-harness-try-again";
 pub(crate) const READ_AGAIN: &str = "details-harness-read-again";
+pub(crate) const SET_UP_PROMPT: &str = "details-harness-setup-operator-prompt";
 const ROW: &str = "details-harness-row";
 pub(super) const TILES: &str = "details-harness-tiles";
 const MODELS: &str = "details-harness-models";
+pub(super) const MODELS_OPEN: &str = "details-harness-models-open";
 pub(super) const TO_READ: &str = "details-harness-to-read";
 
 pub(crate) fn tile_key(at: usize) -> String {
@@ -119,6 +122,19 @@ fn row_rules<'a>(
         now: s.model.now,
         zone: s.zone(),
     }
+}
+
+fn refusal_note(s: &App, opened: &Opened, cannot_ask: bool, note: String, size: f32) -> El {
+    use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+
+    let line = if cannot_ask && super::local_agent(s, opened.agent()) {
+        setup_offer::cannot_ask(s, presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""), &note)
+    } else {
+        setup_offer::OfferedLine::unchanged(note)
+    };
+    setup_offer::element(s, SET_UP_PROMPT, &line, |note| {
+        wrap(note, size, s.palette.danger).key("details-harness-notice")
+    })
 }
 
 /// Opens the row in place to choose where the Alfonso moves.
@@ -293,7 +309,9 @@ pub(super) fn listed(
     opened: &mut Opened,
     harness: &str,
     result: Result<Choices, String>,
+    new_program: bool,
     now: std::time::Instant,
+    hand_over: bool,
     tx: &mut Tx,
 ) -> bool {
     use alfonso_core::panes::empty_models::RETRY;
@@ -301,10 +319,10 @@ pub(super) fn listed(
     if let Err(reason) = &result {
         alfonso_core::log_line!("harness move: routing's models for {harness}: {reason}");
     }
-    if result
-        .as_ref()
-        .is_ok_and(|choices| choices.empty_reason == Some(EmptyReason::ListPending))
-    {
+    if result.as_ref().is_ok_and(|choices| {
+        choices.empty_reason == Some(EmptyReason::ListPending)
+            || new_program && choices.lacks_a_sign_in()
+    }) {
         opened
             .destinations
             .retry_pending(harness, Some(now + RETRY));
@@ -313,6 +331,11 @@ pub(super) fn listed(
     let changed = opened.destinations.finish_read(harness, result);
     if changed && let Page::Harness(chooser) = &mut opened.page {
         chooser.list_changed(harness, &opened.destinations);
+        if hand_over && let Some(at) = chooser.picked_model_at() {
+            let key = model_key(at);
+            crate::ui::focus_when_shown(tx, &key);
+            tx.scroll_into_view_in(MODELS, key);
+        }
     }
     changed
 }
@@ -445,7 +468,8 @@ pub(super) fn stopped(
         opened.status_due = true;
     }
     if let Ok(Some(record)) = result {
-        switch::apply(&mut s.data, &agent, Some(record));
+        let at_ms = s.app_clock_ms();
+        switch::apply(&mut s.data, &agent, Some(record), at_ms);
     }
     true
 }
@@ -459,7 +483,8 @@ pub(super) fn status(
         return false;
     };
     if let Ok(record) = result {
-        switch::apply(&mut s.data, &agent, record);
+        let at_ms = s.app_clock_ms();
+        switch::apply(&mut s.data, &agent, record, at_ms);
     }
     true
 }
@@ -504,23 +529,26 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
             steps,
             action,
             note,
-        } => framed(
-            ROW,
-            col()
-                .w_full()
-                .min_w(0.)
-                .gap(S8)
-                .child(heading(s, "details-harness-title", title))
-                .children(alert.map(|alert| stuck(s, "details-harness-stuck", alert)))
-                .children(
-                    steps
-                        .iter()
-                        .enumerate()
-                        .map(|(at, step)| step_line(s, format!("details-harness-step-{at}"), step)),
-                )
-                .children(note.map(|note| wrap(note, 12., p.danger).key("details-harness-notice")))
-                .children(action.map(|action| controls(s, opened, action, tab))),
-        ),
+        } => {
+            framed(
+                ROW,
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S8)
+                    .child(heading(s, "details-harness-title", title))
+                    .children(alert.map(|alert| stuck(s, "details-harness-stuck", alert)))
+                    .children(
+                        steps.iter().enumerate().map(|(at, step)| {
+                            step_line(s, format!("details-harness-step-{at}"), step)
+                        }),
+                    )
+                    .children(note.map(|note| {
+                        refusal_note(s, opened, opened.presses.cannot_ask(), note, 12.)
+                    }))
+                    .children(action.map(|action| controls(s, opened, action, tab))),
+            )
+        }
         Shown::Done { title, banner } => framed(
             ROW,
             col()
@@ -679,7 +707,8 @@ pub(super) fn step_line(s: &App, key: String, step: &StepLine) -> El {
                 .shrink()
                 .gap(S2)
                 .child(title)
-                .children(note),
+                .children(note)
+                .children(step.why.clone().map(|why| wrap(why, 12., p.ink_2))),
         )
     } else {
         top.center_y()
@@ -764,14 +793,15 @@ pub(super) fn choice(
             .key("details-harness-targets-notice")
             .px(S4),
         None => {
+            let common_refusal = chooser.common_refusal();
             let drawn: Vec<El> = chooser
                 .tiles()
                 .iter()
                 .enumerate()
                 .map(|(at, tile)| {
                     let picked = chooser.tile_at() == Some(at);
-                    let under = tile.under().map(str::to_owned);
-                    let words = (tile.name(), under);
+                    let under = tile.under().filter(|_| common_refusal.is_none());
+                    let words = (tile.name(), under.map(str::to_owned));
                     let drawn = tile_with(s, tile_key(at), words, picked, tile.offered(), true);
                     // A dimmed tile takes no press: Prefrontal wouldn't move it there.
                     if !tile.offered() {
@@ -808,6 +838,7 @@ pub(super) fn choice(
                 .w_full()
                 .min_w(0.)
                 .gap(S6)
+                .children(common_refusal.map(|reason| wrap(reason, 12., p.ink_3).px(S4)))
                 .children(rows)
         }
     };
@@ -822,9 +853,37 @@ pub(super) fn choice(
     };
     let list = chooser.tile().map(|_| {
         if let Some(notice) = chooser.empty_models(computer.as_deref()) {
-            wrap(notice.words, 12., p.ink_3)
-                .key("details-harness-models-notice")
+            use alfonso_core::panes::empty_models::Open;
+            let action = notice.open.filter(|page| *page == Open::SignIns);
+            let sentence = if action.is_some() {
+                notice.words
+            } else {
+                notice.in_full()
+            };
+            let words = wrap(sentence, 12., p.ink_3).key("details-harness-models-notice");
+            let asks = crate::dialog::empty_models::asks(
+                s,
+                &notice.withheld,
+                "details-harness-keys-withheld",
+            );
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S8)
                 .px(S4)
+                .child(words)
+                .children(asks)
+                .children(action.map(|page| {
+                    crate::ui::action::compact(s, page.label(), None, true, move |s, tx| {
+                        if !tx.key_repeat() {
+                            s.close_dialog(tx.window_key());
+                            crate::dialog::empty_models::open(s, page, tx);
+                        }
+                    })
+                    .key(MODELS_OPEN)
+                    .tab_index(BODY_TAB)
+                    .press_on_return()
+                }))
         } else {
             match chooser.notice() {
                 Some((notice, failed)) => wrap(
@@ -878,7 +937,7 @@ pub(super) fn choice(
         .to_read()
         .map(|notice| wrap(notice.to_owned(), 12.5, p.ink_2).key(TO_READ))
         .into_iter()
-        .chain(note.map(|note| wrap(note, 12.5, p.danger).key("details-harness-notice")))
+        .chain(note.map(|note| refusal_note(s, opened, chooser.cannot_ask(), note, 12.5)))
         .collect();
     let mut actions = vec![button(
         s,
@@ -978,7 +1037,8 @@ fn tile_with(
             p.ink_3,
         )
     } else {
-        (tile.disabled(true), p.faint_words(), p.ink_3)
+        // The flat card can't be picked, but its name is still there to read.
+        (tile.disabled(true), p.ink_2, p.ink_3)
     };
     tile.child(crate::ui::computer_name(s, &name, |part| {
         line(part, 13., name_ink)

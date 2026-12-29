@@ -257,7 +257,7 @@ fn the_review_shows_what_changed_and_who_takes_the_new_version_and_sends_nothing
     let rt = scene("persona-editor-changes", SIZE);
     for words in [
         "Save a new version of Reviewer?",
-        "Reviewer  \u{b7}  Private on Studio",
+        "Reviewer \u{b7} Private on Studio",
         ADDED_TO_INSTRUCTIONS,
         "\u{201c}Suggest a test for each finding.\u{201d}",
         TOOLS_CHANGED,
@@ -287,7 +287,7 @@ fn the_delete_confirmation_names_the_computer_and_what_it_leaves() {
     let rt = scene("persona-editor-delete", SIZE);
     for words in [
         "Delete version 1 of Reviewer?",
-        "Reviewer  \u{b7}  Private on Studio",
+        "Reviewer \u{b7} Private on Studio",
         "This is the last private version on Studio. The original persona (Code) and published versions in Catalog won’t change.",
         DELETE_VERSION,
         "Cancel",
@@ -313,7 +313,7 @@ fn a_copy_in_use_names_what_still_uses_it() {
 // --- Saving a new version -------------------------------------------------------------
 
 #[test]
-fn save_new_version_sends_one_save_through_the_gate_and_closes_on_its_receipt() {
+fn save_new_version_sends_one_save_through_the_gate_and_confirms_its_receipt() {
     let mut rt = scene("persona-editor-changes", SIZE);
     let sent = serving(&mut rt, vec![Ok(receipt())]);
     let serial = serial(&rt);
@@ -332,8 +332,13 @@ fn save_new_version_sends_one_save_through_the_gate_and_closes_on_its_receipt() 
     assert_eq!(passed[0].kind, "persona.save");
     assert_eq!(passed[0].choice, "new version");
     settle(&mut rt, 4);
-    assert!(step(&rt).is_none(), "the step closes");
-    assert!(!editor_open(&rt), "and the editor with it");
+    assert!(matches!(
+        step(&rt).map(|step| &step.view),
+        Some(View::Saved(_))
+    ));
+    assert!(shows(&rt, "Saved. Mira uses it from its next refresh."));
+    assert!(shows(&rt, "Done") && !shows(&rt, "Give to a Fonso…"));
+    assert!(!editor_open(&rt), "the editor closes on its receipt");
     assert!(here_free(&rt));
     assert_eq!(ops(&sent), [Op::CorePersonaSave], "nothing more went out");
 }
@@ -381,7 +386,7 @@ fn a_lost_save_gets_one_read_and_then_check_again_only_reads() {
     );
     assert_eq!(calls[2], calls[1]);
     assert!(
-        step(&rt).is_none(),
+        matches!(step(&rt).map(|step| &step.view), Some(View::Saved(_))),
         "the lookup found the original save's receipt"
     );
     assert!(!editor_open(&rt));

@@ -210,6 +210,9 @@ impl Sight {
         };
         let news = self.news.clone();
         let wake = s.poll_waker();
+        // The fade and its button sit over the scroller. Leave the same
+        // space when Tab brings an answer into view as when paging through it.
+        let scroller = scroller.scroll_margin(FADE);
         scroller.on_scroll_offset(move |at: ScrollPos| {
             // A part with no height shows nothing of the card.
             if at.viewport[1] <= 0. {
@@ -244,8 +247,8 @@ impl Sight {
             Scrolled::Card => (face.card, MORE, CARD),
             Scrolled::Text => (face.text, MORE_TEXT, BOX),
         };
-        let words = follows?.words();
         let waited_for = face.waits && !self.waiting.borrow().is_empty();
+        let words = follows?.words(waited_for);
         let p = &s.palette;
         let line = row()
             .key(key)

@@ -58,15 +58,19 @@ impl Control {
     pub fn label(self, level: Level) -> String {
         match self {
             Self::Levels => LEVELS.into(),
-            Self::Reset => format!("Reset {} to defaults", level.name()),
+            Self::Reset => format!(
+                "Reset {} to defaults",
+                level.name(sentences::Language::English)
+            ),
             Self::Width => WIDTH.into(),
             Self::Advanced => ADVANCED.into(),
-            Self::Show(kind) => format!("Show {}", kind.label()),
-            Self::Group(kind) => format!("Group {}", kind.label()),
+            Self::Show(kind) => format!("Show {}", kind.label(sentences::Language::English)),
+            Self::Group(kind) => format!("Group {}", kind.label(sentences::Language::English)),
             Self::Collapse(kind) => format!(
                 "Collapse {}: {}",
-                kind.label(),
-                kind.short_form().unwrap_or_default()
+                kind.label(sentences::Language::English),
+                kind.short_form(sentences::Language::English)
+                    .unwrap_or_default()
             ),
             Self::Stretches => STRETCHES.into(),
             Self::Switch(switch) => switch.label().into(),
@@ -82,7 +86,7 @@ impl Control {
                 let value = view.displayed_kind(kind);
                 (value.group, value.show && view.grouping_available())
             }
-            Self::Collapse(kind) if kind.short_form().is_some() => {
+            Self::Collapse(kind) if kind.short_form(sentences::Language::English).is_some() => {
                 let value = view.kind(kind);
                 (value.collapse, value.show)
             }
@@ -140,7 +144,7 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(agent: &str, detail: Detail, level: Level, levels: &Levels, advanced: bool) -> Self {
-        let name = level.name();
+        let name = level.name(sentences::Language::English);
         let show_reset = levels.changed(level);
         Self {
             subtitle: format!("How much of {agent}'s work the chat shows."),
@@ -148,7 +152,7 @@ impl Panel {
             level_description: if show_reset {
                 "changed by you.".into()
             } else {
-                level.says(agent)
+                level.says(agent, sentences::Language::English)
             },
             show_reset,
             advanced_note: advanced

@@ -3,8 +3,10 @@
 
 use alfonso_core::model::Agent;
 use alfonso_core::panes::details_dialog::elsewhere::Change;
+use alfonso_core::panes::details_dialog::shown_source::ShownSource;
 use alfonso_core::panes::details_dialog::window as rules;
 use alfonso_core::panes::details_dialog::{self as details_rules, Page};
+use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::panes::{chat_start, hire};
 use rune::{Cursor, El, Tx, col, row};
 
@@ -15,7 +17,7 @@ use super::super::{
 };
 use super::cards::{ART, card, fact, glyph, listed, title, under};
 use super::{Opened, PROJECT};
-use crate::dialog::Weight;
+use crate::dialog::{Weight, persona_for_fonso as instructions};
 use crate::icons;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
@@ -67,6 +69,9 @@ pub(super) fn keys(s: &App, held: &Opened, which: WindowId) -> Vec<String> {
     if shows(Change::Persona) {
         keys.push(PERSONA.to_owned());
     }
+    if instructions::offered(s, held.agent()) {
+        keys.push(instructions::OPEN.to_owned());
+    }
     if questions::has_change(s, held) {
         keys.push(questions::FIELD.to_owned());
     }
@@ -93,8 +98,9 @@ fn not_started(s: &App, opened: &Opened, agent: &Agent) -> Option<El> {
     let p = &s.palette;
     let status = s.data.chat_start(opened.agent())?;
     let words = chat_start::text(status)?;
-    let failed = chat_start::failed(status);
-    let sign = if failed {
+    let sign = if status.admission_reason() == Some("computer_replaced") {
+        icon(&icons::MONITOR, 18., p.ink_2)
+    } else if chat_start::danger(status) {
         icon(&icons::CIRCLE_ALERT, 18., p.danger)
     } else {
         icon(&icons::CLOCK, 18., p.ink_2)
@@ -229,8 +235,17 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
     let p = &s.palette;
     let details = s.data.details.by_agent.get(opened.agent());
     let persona = details.and_then(|details| details.persona.as_ref());
+    let pending = details.and_then(|details| details.persona_pending.as_ref());
+    // A private persona of this computer is called what the person called it.
+    // This computer's list says nothing of one that another computer keeps.
+    let versions = match s.data.shown_source(opened.agent()) {
+        ShownSource::Local if persona.into_iter().chain(pending).any(|p| p.is_private()) => {
+            crate::source::persona_list::versions(&s.data.persona_list)
+        }
+        _ => Versions::Reading,
+    };
     let source = details_rules::persona_subtitle(persona);
-    let (name, words) = match details_rules::persona_title(persona) {
+    let (name, words) = match persona.map(|persona| versions.title(persona)) {
         Some(name) => (name, rules::persona_line(source.as_deref())),
         // Before the details answer, nothing can be said of it yet.
         None if details.is_none() && !s.data.details.failed.contains_key(opened.agent()) => {
@@ -261,9 +276,55 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
             .tab_index(tab)
         },
     );
-    let later = opened
-        .after_refresh
-        .then(|| wrap(details_rules::NEXT_REFRESH, TEXT.size, p.ink_3));
+    let action = if instructions::offered(s, opened.agent()) {
+        let drew = super::super::drawn(s, s.id(), "");
+        let agent = opened.agent().to_owned();
+        let persona = persona.cloned();
+        let change = button(
+            s,
+            instructions::OPEN,
+            alfonso_core::panes::persona_for_fonso::OPEN,
+            Weight::Plain,
+            opened.persona_write.is_none(),
+            move |s, tx| {
+                if super::super::opened(s, tx.window_key()).is_some_and(|open| {
+                    open.agent() == agent
+                        && open.persona_write.is_none()
+                        && super::super::opens_as_drawn(s, open, drew.as_ref())
+                }) && s
+                    .data
+                    .details
+                    .by_agent
+                    .get(&agent)
+                    .and_then(|d| d.persona.as_ref())
+                    == persona.as_ref()
+                {
+                    instructions::open(s, &agent, tx);
+                }
+            },
+        )
+        .control
+        .tab_index(tab);
+        Some(
+            row()
+                .min_w(0.)
+                .shrink()
+                .gap(S4)
+                .flex_wrap()
+                .justify_end()
+                .children(action)
+                .child(change),
+        )
+    } else {
+        action
+    };
+    let later = pending.map(|chosen| {
+        wrap(
+            details_rules::pending_persona(chosen, &versions),
+            TEXT.size,
+            p.ink_2,
+        )
+    });
     fact(
         s,
         "details-persona-row",

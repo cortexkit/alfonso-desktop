@@ -50,7 +50,7 @@ Line height is the style's own; a style is never resized at a call site.
 - **Resize cursors** over dividers and other drag handles.
 
 The window asks Rune for the hand over every element with a press handler (`Cx::press_cursor` in
-`view`, `src/main.rs`), and Rune keeps the arrow on a disabled one, so a control needs no
+`view`, `src/lib.rs`), and Rune keeps the arrow on a disabled one, so a control needs no
 `.cursor(..)` to get the hand. Name a cursor only for another shape: `Cursor::Default` on a menu's
 row or a press-catcher, a resize cursor on a handle. A control that still names the hand itself
 must drop it while disabled (`ui::hand_if`), because a named cursor wins over Rune's. Check:
@@ -102,7 +102,7 @@ steps they stand for, so every list keeps the same room.
 
 ## Reference screens
 
-The approved look of the main screens is what the scenes in `src/main.rs` draw;
+The approved look of the main screens is what the scenes in `src/lib.rs` draw;
 `script/try.sh` draws them.
 
 The rail's header and its panels were approved as pictures of seven states: at rest, with two

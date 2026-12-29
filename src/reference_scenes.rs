@@ -339,6 +339,7 @@ fn room(s: &mut App) {
             send_id: None,
             at: Some(now - post["ago"].as_i64().unwrap_or_default() * MINUTE_MS),
             author: Some(identity(&text(&post["who"])).into()),
+            written_on: None,
             what: Happening::Post {
                 text: text(&post["text"]),
                 reply_to: post["reply_to"].as_u64(),
@@ -379,6 +380,7 @@ fn room(s: &mut App) {
         line: alfonso_core::panes::words::woke_line(
             "Clio",
             &alfonso_core::model::clock(now - 42 * MINUTE_MS, s.zone()),
+            sentences::Language::English,
         ),
     };
     dialog::room::scenes::stage(s, &id, Some(6), Some(woke), None);

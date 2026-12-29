@@ -1,7 +1,9 @@
 use alfonso_core::gate::Press;
 use alfonso_core::hold::TICK;
 use alfonso_core::sign_ins::rows::RowAction;
-use alfonso_core::sign_ins::state::{Close, Effect, Input, RowKey, RowWrite};
+use alfonso_core::sign_ins::state::{
+    Close, CopyFace, Effect, HomeCall, Input, RowKey, RowWrite, home_buttons,
+};
 use alfonso_core::sign_ins::uses::{self, Listing, Section};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 
@@ -127,12 +129,36 @@ pub(super) fn emit(s: &mut App, effect: Option<Effect>, tx: &mut Tx) {
         }
         Effect::OpenPage(_) | Effect::CopyText(_) => {}
         Effect::Write { .. } if !can_act => {}
+        Effect::AtHome {
+            call: HomeCall::Change { .. },
+            ..
+        } if !can_act => {}
         effect => {
+            let change = matches!(
+                &effect,
+                Effect::AtHome {
+                    call: HomeCall::Change { .. },
+                    ..
+                }
+            );
             if let Some(run) = s.panes.sign_ins.run_effect {
                 run(s, effect, tx);
             }
+            // The button that was pressed gives its place to the words about
+            // the check, so the keyboard goes back to the list.
+            if change && let Some(pane) = pane_in(s, tx) {
+                crate::ui::focus(tx, pane_key(pane));
+            }
         }
     }
+}
+
+/// The page's pane in the window `tx` runs in.
+fn pane_in(s: &App, tx: &Tx) -> Option<u64> {
+    s.shown_panes(tx.window_key())
+        .into_iter()
+        .find(|(_, component)| *component == alfonso_core::views::Component::SignIns)
+        .map(|(pane, _)| pane)
 }
 
 fn select(s: &mut App, at: &Listing) {
@@ -172,9 +198,14 @@ pub(super) fn disclose(s: &mut App, pane: u64, at: &Listing, row: &RowKey, tx: &
 }
 
 /// Whether `at` and `row` still name a listing of the vault's row as it is
-/// now: an older row, or a section that no longer lists it, can't act.
+/// now: an older row, or a section that no longer lists it, can't act. For a
+/// login that another computer keeps, `row` may be its row there.
 fn current(state: &State, at: &Listing, row: &RowKey) -> bool {
-    at.id == row.id() && state.vault.row_key(row.id()).as_ref() == Some(row) && listed(state, at)
+    let vault = &state.vault;
+    let id = row.id();
+    at.id == id
+        && (vault.row_key(id).as_ref() == Some(row) || vault.home_key(id).as_ref() == Some(row))
+        && listed(state, at)
 }
 
 /// Opens the listing `at`. When another listing of the same row is open,
@@ -285,11 +316,12 @@ pub(super) fn action(
     select(s, at);
     let open_here = opened(&s.panes.sign_ins).as_ref() == Some(at);
     match action {
-        RowAction::Remove if open_here && s.panes.sign_ins.vault.rows_writable() => {
+        RowAction::Remove if open_here && s.panes.sign_ins.vault.takes_change(row) => {
             if s.panes.sign_ins.remove.as_ref() != Some(row) {
                 s.panes.sign_ins.remove = Some(row.clone());
             }
             crate::ui::focus(tx, super::detail::hold_key(pane, at, None));
+            crate::ui::sight::show(tx, viewport_key(pane), super::detail::QUESTION_KEY);
         }
         RowAction::SetPlan => {
             let shows_plan = s
@@ -302,6 +334,7 @@ pub(super) fn action(
             if open_here && shows_plan && s.panes.sign_ins.vault.open_plan_picker(row) {
                 s.panes.sign_ins.tier = None;
                 crate::ui::focus(tx, pane_key(pane));
+                crate::ui::sight::show(tx, viewport_key(pane), super::detail::QUESTION_KEY);
             }
         }
         // Another one stands above the list, or in a row the search hides.
@@ -551,9 +584,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // A readied removal lasts while any window shows the place.
     let showing_anywhere = !super::windows_showing(s).is_empty();
     if let Some(target) = &view.remove
-        && (!showing_anywhere
-            || !view.vault.rows_writable()
-            || view.vault.row_key(target.id()).as_ref() != Some(target))
+        && (!showing_anywhere || !view.vault.takes_change(target))
     {
         s.panes.sign_ins.remove = None;
         cancel_hold(s);
@@ -719,17 +750,12 @@ pub(crate) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool
         }
         return true;
     }
-    if let Some(id) = vault.plan_picker_row() {
-        let Some(row) = vault.row_key(id) else {
+    if vault.plan_picker_row().is_some() {
+        let Some((row, entry)) = vault.picked_plan_of() else {
             return false;
         };
+        let row = row.clone();
         if tx.focused() == Some(pane_key(pane).as_str()) {
-            let Some(entry) = vault
-                .rows()
-                .and_then(|rows| rows.iter().find(|row| row.id == id))
-            else {
-                return false;
-            };
             let Some(prices) = entry
                 .fusiform_provider_id
                 .as_deref()
@@ -777,11 +803,7 @@ pub(crate) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool
         }
         return false;
     }
-    if let Some(row) = view
-        .remove
-        .clone()
-        .filter(|row| vault.row_key(row.id()).as_ref() == Some(row))
-    {
+    if let Some(row) = view.remove.clone().filter(|row| vault.takes_change(row)) {
         if matches!(&event.key, Key::Text(letter) if letter == "r") {
             // The review is drawn on the open listing; its hold is there.
             if !tx.key_repeat()
@@ -859,8 +881,20 @@ pub(crate) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool
                 .as_deref()
                 .and_then(|id| vault.catalog_name(id));
             // Only the buttons the picked listing shows: a closed listing of
-            // an open row offers what a closed row offers.
-            let Some(selected) = uses::buttons(row, at.section, opened, name)
+            // an open row offers what a closed row offers. The buttons of a
+            // copy act on its login's own computer, and only while they
+            // aren't grey.
+            let (buttons, key) = match (row.home_computer.is_some(), vault.copy_face(row)) {
+                (false, _) => (uses::buttons(row, at.section, opened, name), key),
+                (true, CopyFace::Changes(changes)) if opened => {
+                    let Some(key) = changes.key else {
+                        return false;
+                    };
+                    (home_buttons(&changes.login, row, at.section, name), key)
+                }
+                (true, _) => return false,
+            };
+            let Some(selected) = buttons
                 .into_iter()
                 .find(|button| shortcut(&button.action).0 == letter)
             else {

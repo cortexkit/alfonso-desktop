@@ -2,12 +2,12 @@ use alfonso_core::views::{Component, FIRST_PAGES, places};
 use rune::Runtime;
 
 use super::{busy_fleet, settle};
+use crate::test_support::at_rest::MOUNTED as BUDGET;
 use crate::{holder::pane_key, state::App};
 
 #[path = "magic_context.rs"]
 mod magic_context;
 
-const BUDGET: usize = 3_000;
 // A page listed here exceeds the usual budget. Its ceiling leaves 10%
 // headroom, rounded up to the next hundred; shrink the panes, not the budget.
 const EXCEPTIONS: &[(&str, usize, &str)] = &[];
@@ -1095,7 +1095,12 @@ fn busy_fleet_pages_stay_within_the_mounted_element_budget() {
     );
     for page in FIRST_PAGES
         .into_iter()
-        .chain(places().map(|(title, ..)| title))
+        // The page of an area above this library is measured in its crate.
+        .chain(places().into_iter().filter_map(|(title, root, _)| {
+            let panes = root().panes();
+            let area = panes.iter().any(|(_, shown)| crate::area::draws(*shown));
+            (!area).then_some(title)
+        }))
         .chain(busy_fleet::CUSTOM_PAGES)
     {
         let mut rt = busy_fleet::window(page);

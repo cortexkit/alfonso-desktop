@@ -3,8 +3,8 @@
 //! that shows everything.
 //!
 //! What a chat holds, how it folds under the settings and which rows its
-//! list has is decided in the crate `alfonso-chat` (`crates/chat/src/rows/`),
-//! which any Alfonso app can use. Here those rows are drawn:
+//! list has is decided in `alfonso-chat` and `alfonso-chat-rows`
+//! in the shared Alfonso rules. Here those rows are drawn:
 //!
 //! - `rows.rs`: how many points of room stand above each row.
 //! - `signs.rs`: the icon of each sign a row carries.
@@ -23,6 +23,8 @@
 //! - `shortcuts.rs`: the chat's commands on the platform's shortcut key,
 //!   which also work in the message box, and the status bar's keys while
 //!   the person types there.
+//! - `after_click.rs`: characters typed after a click in a chat or a room,
+//!   which go into its message box.
 //! - `moved_away.rs`: what stands in place of the message box while the
 //!   Fonso lives on a computer whose chats can't be reached from here.
 //! - `quick_deleted.rs`: the foot of a quick session's chat once the session
@@ -32,7 +34,8 @@
 //!   and chat pages read from a folder.
 //! - `reply_target.rs`: the ask a press on a reply to one opens.
 
-mod approval;
+pub(crate) mod after_click;
+pub(crate) mod approval;
 pub(crate) mod arrival;
 pub(crate) mod binding;
 pub(crate) mod chat_ref;
@@ -54,6 +57,7 @@ pub mod pane;
 pub(crate) mod quick;
 pub(crate) mod quick_deleted;
 mod reply_target;
+mod restore_folder;
 pub(crate) mod ring;
 pub mod rows;
 pub mod sample;
@@ -67,6 +71,7 @@ pub(crate) mod signs;
 pub(crate) mod slash;
 mod speed;
 pub mod subject;
+pub(crate) mod too_long;
 
 #[cfg(test)]
 mod working_tests;

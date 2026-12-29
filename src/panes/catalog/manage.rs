@@ -13,7 +13,7 @@
 use alfonso_core::panes::catalog::remove::{self as removal, Also, Removing, Tone};
 use alfonso_core::panes::catalog::update::service::Choice;
 use alfonso_core::panes::catalog::used_by::{self as rules, Group};
-use alfonso_core::panes::catalog::{Pick, flow_hint, selection, update};
+use alfonso_core::panes::catalog::{Pick, flow_hint, parents, removable, selection, update};
 use alfonso_core::wire::cloud_catalog::browse::Package;
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::projects::catalog_remove::Leaving;
@@ -23,13 +23,14 @@ use rune::{Cursor, El, Tx, col, row};
 
 use super::super::flows::{caption, line};
 use super::Open;
+use super::side::program;
 use crate::icons;
 use crate::palette::Palette;
 use crate::shown::Shown;
 use crate::source::catalog_reads::{can_write, drawn_updates, manage as send};
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
+use crate::ui::scale::{S2, S4, S6, S8, S10, S12, TEXT};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 pub(super) fn review_key(pane: u64) -> String {
@@ -42,6 +43,10 @@ pub(super) fn remove_key(pane: u64) -> String {
 
 fn confirm_key(pane: u64) -> String {
     format!("catalog-{pane}-remove-confirm")
+}
+
+fn box_key(pane: u64) -> String {
+    format!("catalog-{pane}-remove-box")
 }
 
 fn close_key(pane: u64) -> String {
@@ -72,6 +77,7 @@ pub(super) fn open_for<'a>(
                             .and_then(|r| r.write.as_ref())
                             .is_some_and(|w| w.stage == removal::Stage::Removed))
             }
+            Open::RemoveServer(_) => false,
         })
 }
 
@@ -80,8 +86,19 @@ pub(super) fn open_for<'a>(
 pub(super) fn retire_closed(s: &mut App, tx: &Tx) -> bool {
     let window = tx.window_key();
     let own = &s.windows.get(window).panes.catalog;
-    if own.open.is_none() {
-        return false;
+    match &own.open {
+        None => return false,
+        Some(Open::RemoveServer(id)) => {
+            let id = id.clone();
+            if !program::removal_ended(s, window, &id) {
+                return false;
+            }
+            // Forgotten too, so that it doesn't stand open elsewhere.
+            crate::source::connections::add_server::stdio::side::close_removal(s, &id);
+            s.windows.get_mut(window).panes.catalog.open = None;
+            return true;
+        }
+        Some(Open::Remove(_)) => {}
     }
     if let Some(super::Pick::Package(name)) = &own.pick
         && open_for(s, window, name).is_some()
@@ -96,7 +113,7 @@ pub(super) fn retire_closed(s: &mut App, tx: &Tx) -> bool {
 fn can_remove(s: &App, name: &str) -> bool {
     selection(name, s.data.cloud_catalog.installed.as_ref())
         .selected()
-        .is_some()
+        .is_some_and(removable)
 }
 
 /// The package named `name` as the list last gave it.
@@ -208,7 +225,8 @@ fn kind_word(kind: UserKind) -> &'static str {
 /// counted after them. Fonsos and Projects sends up to 256.
 const SHOWN_USERS: usize = 12;
 
-/// One group's line: how its users use the package, then each of them.
+/// One group's line: how its users use the package, then each of them. The
+/// heading above already says "Used by", so a group doesn't say it again.
 pub(super) fn group_row(s: &InWindow, pane: u64, group: &Group) -> El {
     let p = &s.palette;
     let rest = group.users.len().saturating_sub(SHOWN_USERS);
@@ -217,7 +235,10 @@ pub(super) fn group_row(s: &InWindow, pane: u64, group: &Group) -> El {
         .min_w(0.)
         .gap(S8)
         .items_start()
-        .child(line(group.label, 12.5, REGULAR, p.ink_2).pt(S2))
+        .children(
+            (group.label != rules::CAPTION)
+                .then(|| line(group.label, 12.5, REGULAR, p.ink_2).pt(S2)),
+        )
         .child(
             row()
                 .min_w(0.)
@@ -261,19 +282,43 @@ pub(super) fn used_by(s: &InWindow, pane: u64, package: &Package, installed: &In
     let p = &s.palette;
     let read = s.data.cloud_catalog.used_by.of(&package.name);
     let mut body: Vec<El> = Vec::new();
+    let parents = parents(installed);
+    if !parents.is_empty() {
+        for parent in parents {
+            let title = selection(parent, s.data.cloud_catalog.installed.as_ref())
+                .selected()
+                .and_then(|row| row.title.as_deref())
+                .unwrap_or(parent);
+            body.push(words(title, p));
+        }
+        body.push(quiet(
+            "This package can’t be removed while another package needs it.",
+            p,
+        ));
+    }
     body.extend(rules::lead(package.kind).map(|words_| words(words_, p)));
+    let uses = read
+        .and_then(|read| read.read())
+        .map_or(&[][..], |used| &used.users[..]);
+    let here = super::plugin_enabled_for(s, &package.name);
+    let missing = rules::unreported(&package.name, uses, here)
+        .filter(|_| package.kind == alfonso_core::wire::cloud_catalog::browse::Kind::Plugin);
+    if let Some(count) = missing {
+        body.push(words(rules::local_count(count), p));
+        if read.and_then(|answer| answer.read()).is_some() {
+            body.push(quiet(rules::MISSING_NAMES, p));
+        }
+    }
     match rules::status(package.kind, read) {
+        Some(rules::NO_FONSO) if missing.is_some() => {}
+        Some(rules::NOTHING) if !parents.is_empty() => {}
         Some(status) => body.push(quiet(status, p)),
         None => {
-            let uses = read
-                .and_then(|read| read.read())
-                .map_or(&[][..], |used| &used.users[..]);
             body.extend(
                 rules::groups(package.kind, uses)
                     .iter()
                     .map(|group| group_row(s, pane, group)),
             );
-            let here = super::plugin_enabled_for(s, &package.name);
             body.extend(rules::not_here(package.kind, uses, here).map(|words_| quiet(words_, p)));
         }
     }
@@ -402,6 +447,7 @@ fn open_remove(s: &mut App, pane: u64, name: &str, tx: &mut Tx) {
         send::send_plan(s, name.to_owned());
     }
     crate::ui::focus_when_shown(tx, close_key(pane));
+    crate::ui::sight::show(tx, super::side::scroll_key(pane), box_key(pane));
 }
 
 /// Closes the removal the side of pane `pane` shows, and gives the
@@ -413,6 +459,7 @@ pub(super) fn close(s: &mut App, pane: u64, tx: &mut Tx) -> bool {
     };
     let key = match open {
         Open::Remove(_) => remove_key(pane),
+        Open::RemoveServer(_) => program::remove_key(pane),
     };
     crate::ui::focus_when_shown(tx, key);
     true
@@ -428,7 +475,38 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
         .removals
         .of(&package.name)
         .unwrap_or(&empty);
-    let shown = removal::removal_box(package, removing, |user| user_name(s, user), short);
+    let shown = removal::removal_box(
+        package,
+        removing,
+        super::connection::removal_facts(s, package),
+        |user| user_name(s, user),
+        short,
+    );
+    let offer = match removing.write.as_ref().map(|write| &write.stage) {
+        Some(removal::Stage::CannotAsk(today)) => {
+            use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+            Some(crate::ui::setup_offer::cannot_ask(
+                s,
+                presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""),
+                today,
+            ))
+        }
+        _ => None,
+    };
+    let refusal = || {
+        offer.as_ref().map(|offer| {
+            crate::ui::setup_offer::element(
+                s,
+                &format!("catalog-{pane}-remove-setup-operator-prompt"),
+                offer,
+                |text| {
+                    line(text, TEXT.size, REGULAR, p.page_warning)
+                        .min_w(0.)
+                        .wrap()
+                },
+            )
+        })
+    };
     let digest = removing.plan().map(|plan| plan.digest.clone());
     let name = package.name.clone();
     let action = shown.button.as_ref().map(|(words_, enabled)| {
@@ -448,7 +526,7 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
         },
     );
     col()
-        .key(format!("catalog-{pane}-remove-box"))
+        .key(box_key(pane))
         .role("group")
         .label(shown.title.clone())
         .w_full()
@@ -471,7 +549,26 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
             Tone::Quiet => quiet(words_, p),
             Tone::Notice => line(words_, 12., REGULAR, p.page_warning).min_w(0.).wrap(),
         }))
-        .children(also_removed(s, pane, &package.name, removing))
+        .children(
+            offer
+                .as_ref()
+                .is_some_and(|offer| !offer.button)
+                .then(refusal)
+                .flatten(),
+        )
+        .children(
+            shown
+                .button
+                .as_ref()
+                .and_then(|_| also_removed(s, pane, &package.name, removing)),
+        )
+        .children(
+            offer
+                .as_ref()
+                .is_some_and(|offer| offer.button)
+                .then(refusal)
+                .flatten(),
+        )
         .child(
             row()
                 .w_full()
@@ -538,9 +635,16 @@ fn confirm(s: &mut App, pane: u64, name: &str, digest: &str, tx: &mut Tx) {
     let Some(removing) = held.removals.of(name) else {
         return;
     };
+    let Some(plan) = removing.plan() else {
+        return;
+    };
+    let Some(current) = package(s, name) else {
+        return;
+    };
     if !can_remove(s, name)
         || held.removals.out(name)
-        || removing.plan().map(|plan| plan.digest.as_str()) != Some(digest)
+        || plan.digest != digest
+        || removal::missing_users(&current, plan, super::plugin_enabled_for(s, name)).is_some()
         || !can_write(s)
     {
         return;

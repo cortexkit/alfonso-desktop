@@ -190,9 +190,8 @@ pub struct Said {
 }
 
 impl Said {
-    /// The lines this stands in. One sentence and its computers share one
-    /// line. Several stand under each other, and the computers, the same
-    /// for all of them, once on a line of their own.
+    /// The lines this stands in: the sentences under each other, then once
+    /// for all of them the computers and how long they last.
     pub fn lines(&self) -> Vec<Line> {
         let mut on = self.computers.words();
         let replaces = match self.replaces {
@@ -205,23 +204,17 @@ impl Said {
             on.push_str(" \u{b7} ");
             on.push_str(more);
         }
-        let lines = match self.sentences.as_slice() {
-            [] => return Vec::new(),
-            [one] => vec![Line::Permission {
-                words: format!("{} \u{b7} on {on}", one.words.trim_end_matches('.')),
-                who: one.who.clone(),
-            }],
-            several => several
-                .iter()
-                .map(|one| Line::Permission {
-                    words: one.words.clone(),
-                    who: one.who.clone(),
-                })
-                .chain([Line::Computers(format!("On {on}"))])
-                .collect(),
-        };
-        let also = self.also.iter().cloned().map(Line::Note);
-        lines.into_iter().chain(also).collect()
+        if self.sentences.is_empty() {
+            return Vec::new();
+        }
+        let sentences = self.sentences.iter().map(|one| Line::Permission {
+            words: one.words.trim_end_matches('.').to_owned(),
+            who: one.who.clone(),
+        });
+        sentences
+            .chain([Line::Computers(format!("On {on}"))])
+            .chain(self.also.iter().cloned().map(Line::Note))
+            .collect()
     }
 }
 

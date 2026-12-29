@@ -15,6 +15,7 @@ fn along(approval: Option<KeyAlong>) -> Along {
     Along {
         device_key: "ab".repeat(32),
         approval,
+        computers: None,
     }
 }
 
@@ -23,10 +24,13 @@ fn held() -> Along {
 }
 
 fn with_app(key: Option<ApprovalKey>) -> Action {
-    Action::Confirm(Some(WithApp {
-        device_key: "ab".repeat(32),
-        approval_key: key.map(|key| key.base64()),
-    }))
+    Action::Confirm(Allows {
+        app: Some(WithApp {
+            device_key: "ab".repeat(32),
+            approval_key: key.map(|key| key.base64()),
+        }),
+        introductions: false,
+    })
 }
 
 fn after(start: Instant, seconds: u64) -> Instant {
@@ -117,6 +121,7 @@ fn the_app_goes_along_only_when_it_can_and_its_key_only_when_nobody_is_asked() {
         paired: false,
         busy: false,
         approval,
+        computers: None,
     };
     let held = Some(Some(KeyAlong::Held(key(9))));
     assert_eq!(goes(with(System::Mac, Some(&found))), held);
@@ -205,9 +210,33 @@ fn a_refusal_of_the_app_asks_once_more_without_it() {
     ] {
         let mut this = pressed(held());
         let alone = this.apply(answered(Some(code)), now);
-        assert_eq!(alone, Some(Action::Confirm(None)), "{code}");
+        assert_eq!(alone, Some(Action::Confirm(Allows::default())), "{code}");
         assert_eq!(this.end(), Some(&End::Early));
         is_over(this, now);
+    }
+}
+
+/// What the person ticked goes in the one answer, and stays allowed where
+/// only the app was turned down.
+#[test]
+fn the_tick_goes_with_the_app_and_without_it() {
+    for (computers, introductions) in [(None, false), (Some(false), false), (Some(true), true)] {
+        let along = Along {
+            computers,
+            ..held()
+        };
+        let (mut this, first) = Together::pressed(SERVER.into(), WINDOW, along);
+        let Action::Confirm(allows) = first else {
+            panic!("the answer goes first");
+        };
+        assert!(allows.app.is_some());
+        assert_eq!(allows.introductions, introductions);
+        let alone = this.apply(answered(Some("fed_not_authorized")), Instant::now());
+        let expected = Allows {
+            app: None,
+            introductions,
+        };
+        assert_eq!(alone, Some(Action::Confirm(expected)));
     }
 }
 

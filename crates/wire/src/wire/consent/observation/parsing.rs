@@ -8,7 +8,7 @@ use super::super::{
     list_continuation, read_record_with_fields,
     served_time::{Reading, served_at},
 };
-use super::{ObservedRead, ReadEvidence, ReadKind, ReadStart};
+use super::{IssueTime, ObservedRead, ReadEvidence, ReadKind, ReadStart, Tick};
 
 impl ReadStart {
     /// Checks the original list bodies in page order, up to and including the
@@ -35,11 +35,24 @@ impl ReadStart {
     /// Checks a get against its requested id. Unusable replies are carried to
     /// application as an invalidation, not as evidence of another filing.
     pub fn parse_get(&self, body: Option<&[u8]>) -> Option<ObservedRead> {
+        self.parse_get_at(body, None)
+    }
+
+    pub(crate) fn parse_get_at(
+        &self,
+        body: Option<&[u8]>,
+        sent: Option<Tick>,
+    ) -> Option<ObservedRead> {
         let ReadKind::Get(id) = &self.kind else {
             return None;
         };
-        let card = body.and_then(|body| get_card(body, id)).map(Box::new);
-        Some(self.observed(ReadEvidence::Get(card)))
+        let (card, time) = body
+            .and_then(|body| get_card(body, id))
+            .map(|(card, served)| (Some(Box::new(card)), IssueTime::new(served, sent)))
+            .unwrap_or_default();
+        let mut read = self.observed(ReadEvidence::Get(card));
+        read.get_time = time;
+        Some(read)
     }
 }
 
@@ -127,7 +140,7 @@ fn consistent_record(fields: &RawFields<'_>, identity: &GrantIdentity) -> bool {
                 .all(|field| matches!(fields.get(field), Ok(None))))
 }
 
-fn get_card(body: &[u8], id: &str) -> Option<Card> {
+fn get_card(body: &[u8], id: &str) -> Option<(Card, Option<i64>)> {
     let fields = serde_json::from_slice::<RawFields<'_>>(body).ok()?;
     let result = fields.get("result").ok()??;
     // Check the whole envelope, not just the record that survives rendering.
@@ -145,7 +158,8 @@ fn get_card(body: &[u8], id: &str) -> Option<Card> {
         return None;
     }
     let card = card_record(result, &record, true).ok()?;
-    card.has_positive_grant_identity().then_some(card)
+    card.has_positive_grant_identity()
+        .then(|| (card, served_at(&record)))
 }
 
 pub(in crate::wire::consent) enum ListPageMode {
@@ -154,7 +168,7 @@ pub(in crate::wire::consent) enum ListPageMode {
     Display,
     // The caller already has all the bodies and knows whether another follows.
     Supplied { more: bool },
-    Auxiliary,
+    Auxiliary(Option<Tick>),
 }
 
 #[derive(Default)]
@@ -171,6 +185,7 @@ pub(in crate::wire::consent) struct ListEvidence {
 
 struct Row {
     frame: [u8; 32],
+    time: Option<IssueTime>,
     conflict: bool,
     grant: bool,
     // Positions of the checked displays already read for this ID. A later
@@ -217,6 +232,7 @@ pub(in crate::wire::consent) fn read_row(
                 served_at: served_at(&fields),
                 row: Row {
                     frame,
+                    time: None,
                     conflict,
                     grant,
                     flow_review_slots: Vec::new(),
@@ -250,10 +266,14 @@ impl ListEvidence {
         {
             return Err("not a complete list of cards".into());
         }
-        let report_warnings = !matches!(mode, ListPageMode::Auxiliary);
+        let report_warnings = !matches!(mode, ListPageMode::Auxiliary(_));
+        let sent = match mode {
+            ListPageMode::Auxiliary(sent) => sent,
+            _ => None,
+        };
         // The ordinary decoder reports skipped rows only for a readable page.
         for raw in records {
-            if let Err(line) = self.read_row(raw, report_warnings)
+            if let Err(line) = self.read_row(raw, report_warnings, sent)
                 && next.is_ok()
             {
                 skipped(line);
@@ -262,7 +282,12 @@ impl ListEvidence {
         next
     }
 
-    fn read_row(&mut self, raw: &RawValue, report_warnings: bool) -> Result<(), String> {
+    fn read_row(
+        &mut self,
+        raw: &RawValue,
+        report_warnings: bool,
+        sent: Option<Tick>,
+    ) -> Result<(), String> {
         let (mut card, fact) = read_row(raw, report_warnings);
         if let Some(RowFact {
             id,
@@ -280,6 +305,7 @@ impl ListEvidence {
                     row.records += 1;
                 })
                 .or_insert(incoming);
+            row.time = IssueTime::new(served_at, sent);
             if row.conflict {
                 for slot in row.flow_review_slots.drain(..) {
                     self.cards[slot].drop_flow_review();
@@ -307,6 +333,11 @@ impl ListEvidence {
     pub(in crate::wire::consent) fn page_asked_at(&mut self, sent: std::time::Instant) {
         let told = Reading::new(self.page_served_at.take(), sent);
         self.clock = Reading::nearer(self.clock, told);
+    }
+
+    pub(super) fn issue_time(&self, id: &str) -> Option<IssueTime> {
+        let row = self.rows.get(id)?;
+        (row.records == 1 && self.authoritative(id)).then_some(row.time)?
     }
 
     pub(super) fn grant_ids(&self) -> impl Iterator<Item = &String> {
@@ -348,6 +379,7 @@ impl ListEvidence {
                 })
                 .or_insert(Row {
                     frame: [0; 32],
+                    time: None,
                     conflict: false,
                     grant: false,
                     records: 1,
@@ -371,6 +403,7 @@ impl ListEvidence {
                     card.id.clone(),
                     Row {
                         frame,
+                        time: None,
                         conflict: false,
                         grant: true,
                         flow_review_slots: Vec::new(),

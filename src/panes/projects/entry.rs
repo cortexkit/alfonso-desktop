@@ -9,6 +9,7 @@
 //! Opening a form, or picking where it goes, sends nothing: only the
 //! form's own Add press does.
 
+use alfonso_core::panes::new_alfonso::{Space, Step};
 use alfonso_core::panes::rail::{Choice, RailList};
 use alfonso_core::wire::projects::Listing;
 
@@ -166,6 +167,10 @@ pub(crate) fn add_project_to(s: &mut App, id: &str, tx: &mut Tx) {
 /// there, unless a form is open already. A write under way holds the form
 /// back as the place's own buttons are held back.
 fn from_outside(s: &mut App, kind: FormKind, tx: &mut Tx) {
+    show_form(s, kind, None, tx);
+}
+
+fn show_form(s: &mut App, kind: FormKind, draft: Option<PairedDraft>, tx: &mut Tx) {
     if form_open(s, tx) {
         return;
     }
@@ -173,8 +178,74 @@ fn from_outside(s: &mut App, kind: FormKind, tx: &mut Tx) {
     s.press_leaving_view(rules::TITLE, tx);
     s.open_view_keyed(rules::TITLE, tx);
     if let Some(pane) = visible(s, window) {
-        actions::form(s, kind, pane, tx);
+        actions::form_with_draft(s, kind, pane, draft, tx);
     }
+}
+
+pub(super) struct PairedDraft {
+    pub(super) picked: Option<paired::Picked>,
+    pub(super) workspace_name: String,
+    pub(super) project_name: String,
+}
+
+/// Whether leaving this New Fonso step would need to make the workspace too.
+fn makes_workspace(step: &Step) -> Option<bool> {
+    match step {
+        Step::Workspace => Some(true),
+        Step::Project(space) => Some(!matches!(space, Space::Listed { .. })),
+        Step::WorkspaceFor { .. } | Step::Hire(..) => None,
+    }
+}
+
+pub(crate) fn other_computers(s: &App, step: &Step) -> Vec<String> {
+    makes_workspace(step)
+        .into_iter()
+        .flat_map(|workspace| paired::available(s, workspace))
+        .map(|computer| computer.label)
+        .collect()
+}
+
+/// Leaves the command list for the form it described, using the Computer
+/// choice as it stands at the press rather than a computer from an old row.
+pub(crate) fn add_on_another_computer(s: &mut App, step: Step, typed: String, tx: &mut Tx) {
+    let Some(workspace) = makes_workspace(&step) else {
+        return;
+    };
+    let mut computers = paired::available(s, workspace);
+    if computers.is_empty() {
+        return;
+    }
+    let mut draft = PairedDraft {
+        picked: if computers.len() == 1 {
+            computers.pop()
+        } else {
+            None
+        },
+        workspace_name: String::new(),
+        project_name: String::new(),
+    };
+    let kind = match step {
+        Step::Project(Space::Listed { id, name }) => {
+            draft.project_name = typed;
+            FormKind::Project {
+                workspace: id,
+                name,
+            }
+        }
+        Step::Project(space) => {
+            if let Space::New { name } = space {
+                draft.workspace_name = name;
+            }
+            draft.project_name = typed;
+            FormKind::Workspace
+        }
+        _ => {
+            draft.workspace_name = typed;
+            FormKind::Workspace
+        }
+    };
+    s.close_dialog(tx.window_key());
+    show_form(s, kind, Some(draft), tx);
 }
 
 /// Whether a form is open already, anywhere; the window `tx` runs in then

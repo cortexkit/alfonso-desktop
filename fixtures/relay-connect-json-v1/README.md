@@ -19,6 +19,13 @@ appears in any file, and tests assert that none of the stand-in's secrets appear
 any recorded line. Public credential ids reported by `relay status` (for example in
 `outcome.live_credential_ids`) are identifiers, not bearer secrets.
 
+Version 1.1 differs from version 1 in `disconnected.json`: `outcome.message` now says
+that the computers that share their keys with this one get no GitHub events any more either,
+and that GitHub goes on sending events to CortexKit while the GitHub App is installed. The
+progress line before it no longer says "this machine's connection". Two samples
+are new: `status-shared.json` and `status-standing-by.json`, the latter with the new member
+`outcome.watched_by_other_computer`. All other samples are unchanged.
+
 Rules the `.jsonl` files show:
 
 - `link` (`url`, `sensitive: true`) comes before `waiting` and before the first poll.
@@ -36,7 +43,8 @@ Rules the `.jsonl` files show:
   then emits `link` and `waiting`.)
 - `saving` means GitHub is done and the relay credential is being stored in the vault.
   It is absent when no mint/store runs (`already-connected.jsonl`, and
-  `added-repositories.jsonl` where `--add-repositories` reuses the vault credential).
+  `added-repositories.jsonl` where `--add-repositories` reuses the vault credential). It is
+  there, also for a connection that looks complete, if the relay refuses the saved credential.
 - The last line is `done` or `refused`. `done` carries `state` (`connected` or
   `already_connected`), `installations` (each with `account_login`, `installation_id`,
   `repository_count`, and `binding_gen` when the service reports one), and
@@ -104,6 +112,13 @@ that `refused` carries as `code`):
   `availability: "unavailable"` in this offline run because no local Plexus bus is
   connected, and `outcome.state` is still `connected` because the relay credential,
   grant and installations are all in place.)
+- `status-shared.json`: the same on a computer that didn't make the connection itself and
+  got it from the vault. `credential_recorded` and `credential_live` are `false`, and
+  everything works: `outcome.state` is `"connected"`.
+- `status-standing-by.json`: the same while another computer receives the events.
+  `outcome.state` is `"connected"`, `outcome.watched_by_other_computer` is `true`, and
+  `outcome.message` ends with a sentence that says so. Without the member nobody else is
+  known to receive them; it is never `false`.
 - `status-no-answer.json`: `relay status github --json` when the relay service cannot
   be reached (connection drops without an answer). `stdout` is one object with `ok`
   `false`, `error` `"transport_error"` and `message` `"Could not reach the webhook
@@ -113,5 +128,5 @@ that `refused` carries as `code`):
 - `disconnected.json`: `relay disconnect github --json` after disconnecting. `ok` is
   `true`, `outcome.state` is `"not_connected"`, `outcome.message` is the usual
   disconnect sentence, and `outcome.installations` lists the GitHub installations that
-  still exist on GitHub (`example-org` here) — this computer no longer receives their
-  events. Exit code 0, stderr empty.
+  still exist on GitHub (`example-org` here). Neither this computer nor the computers that
+  share their keys with it receive their events any more. Exit code 0, stderr empty.

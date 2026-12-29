@@ -8,11 +8,24 @@ use crate::{Scene, pane_alone, panes};
 
 /// The Analytics pane's pictures, drawn from recorded replies.
 pub(crate) const SCENES: &[Scene] = &[
+    ("analytics-credit", |s| runs_scenes::credit(s, false)),
+    ("analytics-credit-detail", |s| runs_scenes::credit(s, true)),
     ("analytics-live", |s| {
         live_analytics_readings(s, false);
         s.show_view_keyed("Analytics");
     }),
     ("pane-analytics-live", live_analytics_scene),
+    ("pane-analytics-shared-credit", |s| {
+        shared_credit_report(
+            s,
+            alfonso_core::analytics::Tab::Overview,
+            SHARED_CREDIT_REPORT,
+        );
+    }),
+    (
+        "pane-analytics-runs-shared-credit",
+        runs_scenes::shared_credit,
+    ),
     ("pane-analytics-changes", analytics_changes_scene),
     ("pane-analytics-estimate", analytics_estimate_scene),
     ("pane-analytics-open-day", analytics_open_day_scene),
@@ -189,6 +202,40 @@ pub(crate) fn live_analytics_scene(s: &mut App) {
         fixture.id = "agent_fixture".into();
         fixture.name = "agent_fixture".into();
         s.model.agents.push(fixture);
+    }
+}
+
+pub(crate) const SHARED_CREDIT_REPORT: &[u8] =
+    include_bytes!("../fixtures/shared-credit-history-v1/multi-month-report.json");
+
+pub(crate) fn shared_credit_report(s: &mut App, tab: alfonso_core::analytics::Tab, reply: &[u8]) {
+    use alfonso_core::analytics::Span;
+    use alfonso_core::wire::analytics::{
+        computers::Computers,
+        report::{Grouping, report_scoped},
+    };
+    use chrono::{NaiveDate, TimeZone as _};
+
+    pane_alone(s, Component::Analytics);
+    let at = s
+        .zone()
+        .with_ymd_and_hms(2025, 3, 3, 12, 0, 0)
+        .single()
+        .unwrap();
+    s.panes.analytics.replay_at = Some(at);
+    let held = &mut s.data.analytics;
+    held.set_computers(Computers::All);
+    held.set_shared_credit_history(true);
+    held.set_span(Span::Custom {
+        first: NaiveDate::from_ymd_opt(2025, 1, 15).unwrap(),
+        last: NaiveDate::from_ymd_opt(2025, 3, 2).unwrap(),
+    });
+    held.tab = tab;
+    held.split = Some(Grouping::Model);
+    let answer = report_scoped(reply, Computers::All).expect("recorded shared-credit report");
+    let reads = held.begin_reads_with_picker(at, "UTC", std::time::Instant::now(), 1, false);
+    for ask in &reads.reports {
+        held.apply_report_at(ask, Ok(answer.clone()), 1, at, "UTC");
     }
 }
 
@@ -655,7 +702,7 @@ pub(crate) fn live_analytics_readings(s: &mut App, large_estimate: bool) {
         plans,
         // A plan with one limit and plans with several, so the pictures show
         // both kinds of line.
-        Ok(multiplier::report(include_bytes!(
+        Ok(multiplier::full_table(include_bytes!(
             "../fixtures/spend-multiplier-report-v3/pool-heads.json"
         ))
         .expect("pinned plan multiples")),

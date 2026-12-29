@@ -40,14 +40,16 @@ use alfonso_core::panes::hire::{
 };
 use alfonso_core::panes::model_dialog::Offers;
 use alfonso_core::panes::new_alfonso::{self as steps_rules, Step};
+use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::panes::projects as places;
+use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_configuration::{Configuration, NOT_INSTALLED};
-use alfonso_core::wire::agent_details::{PersonaChoice, PersonaSource, Request};
-use alfonso_core::wire::harness_switch::ModelRef;
+use alfonso_core::wire::agent_details::{self, PersonaChoice, PersonaSource, Request};
 use alfonso_core::wire::head_model::{EmptyReason, Selection};
 use alfonso_core::wire::hire::{Hired, Persona, Placement, Proposed};
 use alfonso_core::wire::import_run::NewAvatar;
 use alfonso_core::wire::outbox;
+use alfonso_core::wire::persona_authoring::SlotReference;
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 
 use super::import049::art::{self, Art, Picture};
@@ -63,19 +65,21 @@ use crate::state::{App, InWindow, Which, WindowId};
 pub(crate) mod avatar;
 mod draw;
 pub(crate) mod elsewhere;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod elsewhere_tests;
+#[cfg(test)]
+tests_in! { dialogs: mod elsewhere_tests; }
 pub(crate) mod faces;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod follow_tests;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod persona_tests;
 mod restart;
+#[cfg(test)]
+tests_in! { dialogs: mod follow_tests; }
+#[cfg(test)]
+tests_in! { dialogs: mod persona_tests; }
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod start_tests;
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod start_tests; }
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
+#[cfg(test)]
+tests_in! { dialogs: mod under_question_tests; }
 
 pub(crate) const PURPOSE: &str = "hire-purpose";
 pub(crate) const NAME: &str = "hire-name";
@@ -88,6 +92,7 @@ pub(crate) const TAKE: &str = "hire-take-persona";
 /// The Runs on row's two fields: the harness, and a model it runs.
 pub(crate) const HARNESS: &str = "hire-harness";
 pub(crate) const MODEL: &str = "hire-model";
+const MODELS_OPEN: &str = "hire-empty-models-open";
 /// The button under the model that opens the question whether to install the
 /// program it runs in.
 pub(crate) const PROGRAM: &str = "hire-program";
@@ -154,11 +159,22 @@ pub struct Opened {
     /// A new hire's computer has been settled, by the rules when the form
     /// opened or by the person since. Only the person changes it after that.
     computer_set: bool,
+    /// The purpose and the name the form began with, and whether the person
+    /// picked anything in it since.
+    began: (String, String),
+    picked: bool,
     /// How a press is checked and followed, for every hire but a new one on
     /// this computer, which goes at once.
     dispatch: Option<Box<Dispatch>>,
-    restart: restart::State,
     model_retry: Option<(String, std::time::Instant)>,
+    restart: restart::State,
+    /// Reads can change the persona version or model effort between draws.
+    /// A press can only hire with the choices that were shown.
+    drawn_choices: std::cell::RefCell<(Option<String>, Option<Selection>)>,
+}
+
+pub(crate) fn drop_cannot_ask(opened: &mut Opened) -> bool {
+    opened.form.clear_cannot_ask()
 }
 
 /// The answers a form opens with when a choice on the start page gave them.
@@ -198,6 +214,7 @@ struct There {
     /// The link the form was read from, the only one a press goes over.
     place: WritePlace,
     name: Option<String>,
+    fixed: bool,
     /// A new hire's computer isn't connected: nothing is read or sent until
     /// it is again.
     lost: bool,
@@ -307,6 +324,12 @@ pub(crate) fn matches_preview(
     catalog: bool,
     version: Option<&str>,
 ) -> bool {
+    // A private persona is read by its name and version together, and the
+    // answer says both apart.
+    if let Some(slot) = SlotReference::parse(id) {
+        return read.persona.id == slot.slug.local_name()
+            && read.persona.version.as_deref() == Some(slot.digest.as_str());
+    }
     read.persona.id == id
         && (!catalog
             || read.persona.version.as_deref().is_some_and(|served| {
@@ -315,7 +338,14 @@ pub(crate) fn matches_preview(
 }
 
 impl Opened {
-    fn new(s: &App, place: Place, harness: usize, model: Option<ModelRef>) -> Self {
+    fn fresh(s: &App, place: Place) -> Self {
+        let (program, model) = heads_runner(s, place.head.as_ref());
+        let mut opened = Self::new(s, place, program.unwrap_or(0), model);
+        opened.form.begin_program(program.is_some());
+        opened
+    }
+
+    fn new(s: &App, place: Place, harness: usize, model: Option<Selection>) -> Self {
         let taken: Vec<&str> = s
             .data
             .fleet
@@ -333,6 +363,8 @@ impl Opened {
         }
         Self {
             opening: outbox::new_id(),
+            began: (purpose.clone(), name.clone()),
+            picked: false,
             form,
             purpose: TextEdit::new(purpose),
             name: TextEdit::new(name),
@@ -349,9 +381,24 @@ impl Opened {
             there: None,
             computer_set: false,
             dispatch: None,
-            restart: restart::State::default(),
             model_retry: None,
+            restart: restart::State::default(),
+            drawn_choices: Default::default(),
         }
+    }
+
+    /// Whether the form offers a private persona of this computer, so this
+    /// computer's list of them has to be read. A paired computer's isn't.
+    pub(crate) fn offers_private_here(&self) -> bool {
+        !self.is_paired() && !matches!(self.page, Page::Making(_)) && self.form.has_private()
+    }
+
+    pub(super) fn note_drawn_choices(&self) {
+        *self.drawn_choices.borrow_mut() = self.live_choices();
+    }
+
+    fn live_choices(&self) -> (Option<String>, Option<Selection>) {
+        (self.form.picked_version(), self.form.model())
     }
 
     pub(crate) fn opening(&self) -> &str {
@@ -396,6 +443,21 @@ impl Opened {
                 .presented
                 .set(control.map(|control| control.revision));
         }
+    }
+
+    /// The person picked something else in the form.
+    pub(super) fn picked(&mut self) {
+        self.picked = true;
+        self.changed_material();
+    }
+
+    /// Whether the form holds what the person typed or picked and no hire was
+    /// made of. One that sends or has hired holds nothing any more.
+    pub(crate) fn holds_changes(&self) -> bool {
+        let (purpose, name) = &self.began;
+        !matches!(self.page, Page::Making(_))
+            && !self.checking()
+            && (self.picked || self.purpose.text != *purpose || self.name.text != *name)
     }
 
     pub(super) fn changed_material(&mut self) {
@@ -443,10 +505,22 @@ impl Opened {
     /// A form for New Alfonso's last step, filled for `place`, whose Hire
     /// makes `writes` first.
     pub(crate) fn in_steps(s: &App, place: Place, writes: Option<PlaceWrites>) -> Box<Self> {
-        let (harness, model) = heads_runner(s, place.head.as_ref());
-        let mut opened = Self::new(s, place, harness, model);
+        let mut opened = Self::fresh(s, place);
         opened.place = writes.map(Box::new);
         Box::new(opened)
+    }
+
+    /// Takes the words the person typed in `left`, a form for another place.
+    /// Whoever picked the wrong project doesn't type them again. A name the
+    /// form came up with by itself stays behind: this one has its own.
+    pub(crate) fn take_words(&mut self, left: &Self) {
+        let (purpose, name) = &left.began;
+        if left.purpose.text != *purpose {
+            self.purpose = TextEdit::new(left.purpose.text.clone());
+        }
+        if left.name.text != *name {
+            self.name = TextEdit::new(left.name.text.clone());
+        }
     }
 
     /// Fills in what the start page already knows, over what the form starts
@@ -460,11 +534,19 @@ impl Opened {
         self.form
             .ask_for_persona(answers.persona.package, answers.persona.title);
         if let Some(name) = answers.name {
+            self.began.1.clone_from(&name);
             self.name = TextEdit::new(name);
         }
         if let Some(avatar) = answers.avatar {
             self.form.pick_avatar(avatar);
         }
+    }
+
+    pub(crate) fn pick_saved_persona(
+        &mut self,
+        slot: &alfonso_core::wire::persona_authoring::SlotReference,
+    ) {
+        self.form.ask_for_private_persona(slot);
     }
 
     /// The steps the form is the last of, when it is.
@@ -530,6 +612,10 @@ impl Opened {
     /// Whether the form's reads have answered, so one press can hire.
     pub(crate) fn ready(&self) -> bool {
         self.form.persona().is_some() && self.form.model().is_some()
+    }
+
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        self.form.place.placement.project()
     }
 }
 
@@ -626,6 +712,19 @@ pub(crate) fn wants_registry(s: &App) -> bool {
     })
 }
 
+pub(crate) fn program_places(s: &App, places: &mut std::collections::HashSet<WritePlace>) {
+    for window in s.windows.iter() {
+        let covered = window.covered_dialogs.iter().map(|(dialog, _)| dialog);
+        for dialog in window.dialog.as_ref().into_iter().chain(covered) {
+            if let Dialog::Hire(opened) = dialog
+                && matches!(opened.page, Page::Form | Page::Personas)
+            {
+                places.insert(opened.program_place());
+            }
+        }
+    }
+}
+
 /// Where "Hire a workspace head…" on workspace `id` hires into.
 pub(crate) fn cto_place(s: &App, id: &str) -> Option<Place> {
     let space = workspace(s, id)?;
@@ -634,9 +733,9 @@ pub(crate) fn cto_place(s: &App, id: &str) -> Option<Place> {
 
 /// The harness and model the form starts on: those of the Alfonso it
 /// reports to, when it has one and the app holds them.
-fn heads_runner(s: &App, head: Option<&Head>) -> (usize, Option<ModelRef>) {
+fn heads_runner(s: &App, head: Option<&Head>) -> (Option<usize>, Option<Selection>) {
     let Some(head) = head else {
-        return (0, None);
+        return (None, None);
     };
     let harness = s
         .agent(&head.id)
@@ -647,11 +746,14 @@ fn heads_runner(s: &App, head: Option<&Head>) -> (usize, Option<ModelRef>) {
         .by_agent
         .get(&head.id)
         .and_then(|details| details.head.as_ref())
-        .map(|(_, selection)| ModelRef {
-            provider: selection.provider.clone(),
-            model: selection.model.clone(),
+        .map(|(_, selection)| Selection {
+            service_tier: None,
+            ..selection.clone()
         });
-    (rules::first_harness(harness), model)
+    let program = harness
+        .filter(|h| rules::HARNESSES.contains(h))
+        .map(|h| rules::first_harness(Some(h)));
+    (program, model.filter(|_| program.is_some()))
 }
 
 fn show(s: &mut App, opened: Opened, tx: &mut Tx) {
@@ -722,9 +824,25 @@ pub(crate) fn open_project(s: &mut App, id: &str, tx: &mut Tx) {
         let name = project(s, id).map(|project| project.name.clone());
         return steps::begin_for_project(s, id, &name.unwrap_or_default(), tx);
     }
-    let (harness, model) = heads_runner(s, place.head.as_ref());
-    let opened = Opened::new(s, place, harness, model);
+    let opened = Opened::fresh(s, place);
     show(s, opened, tx);
+}
+
+/// Opens the project Hire form for a just-confirmed Add on a paired
+/// computer, without waiting for this computer's registry to list it.
+pub(crate) fn open_added_project(
+    s: &mut App,
+    id: &str,
+    name: &str,
+    fingerprint: &str,
+    computer: &str,
+    tx: &mut Tx,
+) {
+    let place = Place::project(id, name, None, Folders::Unread);
+    let mut opened = Opened::new(s, place, 0, None);
+    elsewhere::start_there(s, &mut opened, fingerprint, computer);
+    show(s, opened, tx);
+    s.wake_for_poll();
 }
 
 /// Opens the form for a new workspace head of workspace `id`.
@@ -732,7 +850,7 @@ pub(crate) fn open_cto(s: &mut App, id: &str, tx: &mut Tx) {
     let Some(place) = cto_place(s, id) else {
         return;
     };
-    let opened = Opened::new(s, place, 0, None);
+    let opened = Opened::fresh(s, place);
     show(s, opened, tx);
 }
 
@@ -839,6 +957,7 @@ pub(crate) fn open_reviewed_change(
                 fingerprint: fingerprint.clone(),
                 place: review.at.place.clone(),
                 name: computer.map(str::to_owned),
+                fixed: true,
                 lost: false,
                 reads: PairedReads::due(
                     proposed.start_folder.clone(),
@@ -956,7 +1075,7 @@ pub(super) fn model_choice<'a>(
                     choose_model::List::Read(Offers::Listed(choices))
                 }),
         },
-        model: form.model().cloned(),
+        model: form.model_for_picker().cloned(),
     })
 }
 
@@ -979,17 +1098,29 @@ pub(super) fn take_model(s: &mut App, which: WindowId, opening: &str, model: &Se
     };
     let taken = held.form.pick_selection(model);
     if taken {
-        held.changed_material();
+        held.picked();
     }
     taken
 }
 
 impl Opened {
+    fn program_place(&self) -> WritePlace {
+        self.there
+            .as_ref()
+            .map_or(WritePlace::Here, |there| there.place.clone())
+    }
+
+    fn program_ready(&self, s: &App) -> bool {
+        !self.form.waiting_for_program()
+            && crate::source::programs::list(s, &self.program_place())
+                .allows(self.form.harness(), false)
+    }
+
     /// The program the picked model would run in on this computer, as the
     /// rules of installing one name it. None for a hire on a paired
     /// computer, whose programs this one doesn't know.
     pub(crate) fn program_here(&self) -> Option<&'static str> {
-        (!self.is_paired() && matches!(self.page, Page::Form))
+        (!self.is_paired() && !self.form.waiting_for_program() && matches!(self.page, Page::Form))
             .then(|| alfonso_core::panes::harness_install::chat_program(self.form.harness()))
             .flatten()
     }
@@ -1008,10 +1139,17 @@ impl Opened {
         if self.program_before_models(s) {
             return None;
         }
-        if self.awaits_routing(s) {
+        if self.fresh_model_list(s)
+            && let Some(list) = self.form.offers_listed()
+        {
             use alfonso_core::panes::empty_models::notice;
             let program = alfonso_core::model::harness_name(self.form.harness());
-            return Some(notice(&program, EmptyReason::ListPending, None));
+            let routing = s
+                .data
+                .module_names
+                .running_version(Op::RoutingSettingsPage.module());
+            let reason = EmptyReason::for_program(list.empty_reason.clone(), true, routing);
+            return Some(notice(&program, reason, None));
         }
         self.form.empty_models(self.is_paired().then(|| {
             self.computer_name()
@@ -1029,18 +1167,23 @@ impl Opened {
             && self.program_line(s).is_some()
     }
 
-    /// Whether the program became ready only just now, so that routing's answer
-    /// that no sign-in fits is still from before.
-    fn awaits_routing(&self, s: &App) -> bool {
-        let old = |list: &source::Choices| {
-            let reason = list.empty_reason.unwrap_or(EmptyReason::NoLoginFits);
-            list.models.is_empty() && reason == EmptyReason::NoLoginFits
-        };
+    /// An empty list to read again after the program became ready, even if
+    /// routing already knows that no sign-in fits.
+    fn fresh_model_list(&self, s: &App) -> bool {
         let programs = &s.data.harness_programs.programs;
-        self.form.offers_listed().is_some_and(old)
+        self.form
+            .offers_listed()
+            .is_some_and(source::Choices::lacks_a_sign_in)
             && self
                 .program_here()
                 .is_some_and(|program| programs.just_ready(program, crate::gate::now(s)))
+    }
+
+    /// The person answered a request to let this computer's routing see
+    /// withheld keys. The lists that are empty because it couldn't see them
+    /// are read again.
+    pub(crate) fn keys_answered(&mut self) {
+        self.form.reread_withheld_models();
     }
 
     fn model_settings(&self) -> bool {
@@ -1057,6 +1200,7 @@ impl Opened {
         result: Result<source::Choices, String>,
         just_ready: bool,
         now: std::time::Instant,
+        on_top: bool,
         tx: &mut Tx,
     ) -> bool {
         use alfonso_core::panes::empty_models::RETRY;
@@ -1067,6 +1211,15 @@ impl Opened {
         if self.form.harness() == harness && waits {
             self.model_retry = Some((harness.into(), now + RETRY));
             tx.wake_after(RETRY);
+        }
+        // The menu replaces the empty-list button at a different element path.
+        if changed
+            && on_top
+            && matches!(self.page, Page::Form)
+            && self.form.lists_models()
+            && tx.focused() == Some(MODELS_OPEN)
+        {
+            crate::ui::focus_when_shown(tx, MODEL);
         }
         changed
     }
@@ -1082,7 +1235,7 @@ impl Opened {
             picks: self.form.picked_lists().to_vec(),
             avatar: self.form.avatar().cloned(),
             harness: self.form.harness(),
-            model: self.form.model().cloned(),
+            model: self.form.model(),
         }
     }
 
@@ -1109,6 +1262,7 @@ impl Opened {
             || self.checking()
             || self.choosing.is_some()
             || self.program_line(s).is_some()
+            || (!retry && !self.program_ready(s))
             || !elsewhere::current(s, self)
         {
             return None;
@@ -1304,8 +1458,10 @@ fn hire(s: &mut App, tx: &mut Tx) {
     // While a creature is being chosen, the form waits for Use or Cancel.
     if opened.dispatch.is_some()
         || !matches!(opened.page, Page::Form)
+        || *opened.drawn_choices.borrow() != opened.live_choices()
         || opened.choosing.is_some()
         || opened.program_line(s).is_some()
+        || !opened.program_ready(s)
     {
         return;
     }
@@ -1397,6 +1553,7 @@ fn open_personas(s: &mut App, tx: &mut Tx) {
         && matches!(opened.page, Page::Form)
     {
         opened.page = Page::Personas;
+        opened.form.list_opened();
         let picked = opened
             .form
             .persona_at()
@@ -1427,7 +1584,7 @@ fn take_persona(s: &mut App, at: PersonaAt, tx: &mut Tx) {
     if let Some(opened) = opened_mut(s, tx.window_key())
         && opened.form.pick_persona(at)
     {
-        opened.changed_material();
+        opened.picked();
         opened.sync_preview();
     }
     back(s, tx);
@@ -1485,7 +1642,7 @@ fn open_reports_to(s: &mut App, tx: &mut Tx) {
                 if let Some(opened) = editable_mut(s, tx.window_key(), &opening)
                     && opened.form.pick_reports_to(head)
                 {
-                    opened.changed_material();
+                    opened.picked();
                     tx.instant();
                 }
             })
@@ -1551,7 +1708,7 @@ fn choose_folder(s: &mut App, at: usize, tx: &mut Tx) {
     if let Some(opened) = opened_mut(s, tx.window_key())
         && opened.form.choose_folder(at)
     {
-        opened.changed_material();
+        opened.picked();
         focus_after_folders(opened, tx);
         tx.instant();
     }
@@ -1600,6 +1757,46 @@ fn follow_folders(s: &mut App, which: WindowId) -> bool {
         return false;
     };
     opened_mut(s, which).is_some_and(|opened| opened.form.set_folders(folders))
+}
+
+/// Takes what the app knows of the private personas' versions into the form in
+/// the window `which`, written only when it is something new. True when the
+/// form changed.
+fn follow_versions(s: &mut App, which: WindowId) -> bool {
+    let Some(opened) = editable(s, which)
+        .filter(|opened| !matches!(opened.page, Page::Making(_)) && opened.form.has_private())
+    else {
+        return false;
+    };
+    let versions = if opened.is_paired() {
+        Versions::There(
+            opened
+                .computer_name()
+                .or_else(|| opened.listed_computer(s))
+                .map(str::to_owned),
+        )
+    } else {
+        crate::source::persona_list::versions(Shown::peek(&s.data.persona_list))
+    };
+    if !opened.form.learns(&versions) {
+        return false;
+    }
+    let was = opened.form.picked_version();
+    let opened = opened_mut(s, which).expect("the form learning its personas' versions");
+    opened.form.set_versions(versions);
+    opened.sync_preview();
+    let moved = opened.form.picked_version() != was;
+    settle_after_move(s, which, was.is_some() && moved);
+    true
+}
+
+/// The private persona picked in the window `which` is another version now:
+/// a press on its way was made for the one shown before, so the window waits
+/// again before a press counts.
+fn settle_after_move(s: &mut App, which: WindowId, moved: bool) {
+    if moved {
+        crate::gate::rest_again(s, which);
+    }
 }
 
 impl PairedReads {
@@ -1823,7 +2020,9 @@ impl Opened {
                 PersonaSource::Catalog { version, .. } => {
                     (form.preview_of()?, Some(version.clone()), true)
                 }
-                PersonaSource::Local | PersonaSource::Unknown => return None,
+                // Its exact version is part of what it is read by.
+                PersonaSource::Local { .. } => (form.preview_of()?, None, false),
+                PersonaSource::Unknown => return None,
             },
             None => (reads.initial_builtin.clone()?, None, false),
         };
@@ -1864,8 +2063,8 @@ impl Opened {
         if let Some(picker) = reads.folders_due.take() {
             calls.push(reads.start(opening, PairedRead::Folders { picker }, Call::Enumerate));
         }
-        if self.form.personas == Reading::Queued {
-            self.form.personas.start();
+        if self.form.personas_due() {
+            self.form.start_personas();
             calls.push(reads.start(opening, PairedRead::Personas, Call::Personas));
         }
         if let Some(harness) = self.form.models_due() {
@@ -1947,7 +2146,7 @@ fn poll_paired(s: &mut App, which: WindowId) -> bool {
         return false;
     }
     if reads.folders_due.is_none()
-        && opened.form.personas != Reading::Queued
+        && !opened.form.personas_due()
         && opened.form.models_due().is_none()
         && !reads.preview_due
     {
@@ -2011,7 +2210,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let old = opened.form.persona_at();
             let at = opened.form.step_persona(by)?;
             if old != opened.form.persona_at() {
-                opened.changed_material();
+                opened.picked();
                 opened.sync_preview();
             }
             Some(at)
@@ -2118,6 +2317,27 @@ fn end_follows(s: &mut App) {
     }
 }
 
+/// Only a new form without a choice takes a default. Let the computer and
+/// its program list settle before asking for the selected program's models.
+fn first_program(s: &mut App, which: WindowId) -> bool {
+    use crate::source::programs::{self, List};
+    let Some(held) = editable(s, which).filter(|held| held.form.waiting_for_program()) else {
+        return false;
+    };
+    if elsewhere::undecided(s, held) || !elsewhere::current(s, held) {
+        return false;
+    }
+    let list = programs::list(s, &held.program_place());
+    let program = list.first_for_hire();
+    if program.is_none() && list != List::Older {
+        return false;
+    }
+    opened_mut(s, which)
+        .expect("the form waiting for a program")
+        .form
+        .start_program(program)
+}
+
 /// Starts the wizard's early persona read or the open form's reads, and
 /// takes the avatar's picture once drawn.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -2136,10 +2356,14 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         cancel_check(opened_mut(s, which).expect("the form with an expired check"));
     }
     let folders_changed = follow_folders(s, which);
+    let versions_changed = follow_versions(s, which);
+    let program_changed = first_program(s, which);
     let dispatch_changed = observe_dispatch(s, which);
     let drawn = refresh_art(s, which)
         | avatar::refresh(s, which)
         | folders_changed
+        | versions_changed
+        | program_changed
         | review_changed
         | check_expired
         | dispatch_changed;
@@ -2150,7 +2374,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if opened.stale(s).is_some() || matches!(opened.page, Page::Making(_)) {
         return drawn;
     }
-    let awaits = opened.awaits_routing(s);
+    let awaits = opened.fresh_model_list(s);
     let due = opened
         .model_retry
         .as_ref()
@@ -2158,6 +2382,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .map(|(_, due)| *due <= crate::gate::now(s));
     if matches!(opened.page, Page::Form)
         && opened.choosing.is_none()
+        && !opened.form.models_reading()
         && (opened.form.pending_models() || awaits)
         // The list from before the installation is read again at once.
         && due.unwrap_or(awaits)
@@ -2186,10 +2411,12 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             },
         );
     }
-    let personas = opened.steps.as_ref().map_or_else(
-        || opened.form.personas == Reading::Queued,
-        |flow| flow.personas.due(true) && !matches!(opened.form.personas, Reading::Read(_)),
-    );
+    let again = opened.form.rereads_personas();
+    let personas = again
+        || opened.steps.as_ref().map_or_else(
+            || opened.form.personas == Reading::Queued,
+            |flow| flow.personas.due(true) && !matches!(opened.form.personas, Reading::Read(_)),
+        );
     let models = opened.form.models_due();
     let preview = opened.form.preview_due();
     if !personas && models.is_none() && preview.is_none() {
@@ -2197,13 +2424,18 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let opening = opened.opening().to_owned();
     let opened = opened_mut(s, which).expect("the form reading");
-    let personas_opening = personas.then(|| {
-        if let Some(flow) = opened.steps.as_mut() {
+    let personas_opening = personas.then(|| match opened.steps.as_mut() {
+        Some(flow) if again => {
+            opened.form.start_personas();
+            flow.opening.clone()
+        }
+        Some(flow) => {
             flow.personas.start();
             flow.personas.fill(&mut opened.form);
             flow.opening.clone()
-        } else {
-            opened.form.personas.start();
+        }
+        None => {
+            opened.form.start_personas();
             opening.clone()
         }
     });
@@ -2237,7 +2469,7 @@ fn see_made_of(s: &mut App, tx: &mut Tx) {
     let persona = opened
         .form
         .persona()
-        .map(|choice| choice.persona.title.clone());
+        .map(|choice| opened.form.persona_title(choice).to_owned());
     let page =
         crate::dialog::persona_config::Opened::preview(&opened.name.text, persona, read.clone());
     crate::dialog::persona_config::cover(s, page, SEE, tx);
@@ -2258,7 +2490,7 @@ fn another_avatar(s: &mut App, tx: &mut Tx) {
     if let Some(opened) = opened_mut(s, tx.window_key())
         && opened.form.pick_avatar(avatar)
     {
-        opened.changed_material();
+        opened.picked();
         tx.instant();
     }
 }
@@ -2333,6 +2565,7 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
         return false;
     };
     let uncovered = opened(s, which).is_some_and(|opened| opened.opening() == opening);
+    let active = *s.windows.get(which).window_active;
     let Some(at) = held_opening(s, which, opening)
         .and_then(|opened| opened.there.as_ref())
         .and_then(|there| {
@@ -2378,11 +2611,15 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
         }
         (PairedRead::Personas, Answer::Personas(result)) => {
             reads.initial_builtin = None;
+            let was = opened.form.picked_version();
             opened.form.finish_personas(result);
             opened.sync_preview();
+            let moved = was.is_some() && opened.form.picked_version() != was;
+            settle_after_move(s, which, moved);
+            follow_versions(s, which);
         }
         (PairedRead::Models(wanted), Answer::Models(harness, result)) if wanted == harness => {
-            return opened.finish_models(&harness, result, false, now, tx);
+            return opened.finish_models(&harness, result, false, now, uncovered && active, tx);
         }
         (PairedRead::Preview(target), Answer::Preview(id, result)) if target.id == id => {
             let result = result.and_then(|read| {
@@ -2402,15 +2639,16 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
 }
 
 /// The words, by names the app holds, for a refusal of what makes the place
-/// the hire in the window `which` goes into: a project with no folder, or a
-/// project's move into a workspace. `None` for any other refusal, or any
-/// other place.
+/// the hire opened as `opening` in the window `which` goes into: a project
+/// with no folder, or a project's move into a workspace. `None` for any other
+/// refusal, or any other place.
 fn place_refusal(
     s: &App,
     which: WindowId,
+    opening: &str,
     failure: &alfonso_core::wire::projects::Failure,
 ) -> Option<String> {
-    let opened = opened(s, which)?;
+    let opened = held_opening(s, which, opening)?;
     let name = match opened.steps()?.rules.step() {
         Step::Hire(_, steps_rules::Spot::NewProject { name, folder: None }) => name,
         Step::Hire(_, steps_rules::Spot::Unplaced { .. }) => {
@@ -2450,6 +2688,8 @@ fn changed_hired(
     };
     // A receipt belongs to this opening, even if the decision has since
     // left the pending list. Only another dispatch would need it there.
+    let cannot_ask =
+        held.there.is_none() && matches!(result, Err(agent_details::Failure::CannotAsk));
     if !making.finish(request, result) {
         return false;
     }
@@ -2463,6 +2703,7 @@ fn changed_hired(
     }
     if let Some(words) = making.refused() {
         if current && changed.stale.is_none() {
+            held.form.persona_refused(making.refusal_code());
             match making.proposal_outcome() {
                 Some(ProposalHireOutcome::Refused {
                     refresh: Some(RefusalRead::Folders),
@@ -2484,13 +2725,18 @@ fn changed_hired(
         }
         dispatch.attempt = None;
         dispatch.key = (held.key)();
-        held.form.refuse(words);
+        held.form
+            .refuse_here(words, cannot_ask.then(|| "No Fonso was hired.".into()));
         held.page = Page::Form;
         if uncovered && current && changed.stale.is_none() {
             crate::ui::focus_when_shown(tx, HIRE);
         }
     } else if uncovered && current && changed.stale.is_none() && making.can_retry() {
         crate::ui::focus_when_shown(tx, RETRY);
+    }
+    if cannot_ask {
+        s.data.operator_prompt_after_refusal(true);
+        s.wake_for_poll();
     }
     true
 }
@@ -2515,8 +2761,15 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
         }
         reply => reply,
     };
-    if matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(_)))
-        || crate::panes::ask_dialog::proposal::covered_sender(s, &reply.opening) == Some(which)
+    // A question can stand over the form that waits for this, which it
+    // isn't the answer to.
+    let card_waits =
+        |dialog: &Dialog| matches!(dialog, Dialog::Ask(_)) && sent(dialog, &reply.opening);
+    let form_waits =
+        |dialog: &Dialog| !matches!(dialog, Dialog::Ask(_)) && sent(dialog, &reply.opening);
+    if s.dialog_in(which, card_waits).is_some()
+        || matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(_)))
+            && s.dialog_in(which, form_waits).is_none()
     {
         return crate::panes::ask_dialog::proposal_answered(s, which, reply, tx);
     }
@@ -2536,7 +2789,10 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                 let own = opened.opening().to_owned();
                 let opened = held_opening_mut(s, which, &own).expect("the form just read");
                 let there = opened.is_paired();
-                if let Some(flow) = opened.steps.as_mut() {
+                let was = opened.form.picked_version();
+                if !there && result.is_err() && opened.form.rereading_personas() {
+                    opened.form.finish_personas(result);
+                } else if let Some(flow) = opened.steps.as_mut() {
                     flow.personas.finish(result);
                     // These are this computer's, kept for a form that comes
                     // back to it.
@@ -2546,6 +2802,14 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                     flow.personas.fill(&mut opened.form);
                 } else {
                     opened.form.finish_personas(result);
+                }
+                let moved = was.is_some() && opened.form.picked_version() != was;
+                let private = opened.form.has_private();
+                settle_after_move(s, which, moved);
+                follow_versions(s, which);
+                if private {
+                    // Another part of the step reads the list of versions.
+                    s.wake_for_poll();
                 }
                 return true;
             }
@@ -2558,15 +2822,15 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
     // workspace, names whom and what it is about, by names the app holds, so
     // it is worded before the form is taken to change.
     let named_words = match &answer {
-        Answer::Placed(_, Err(failure)) => place_refusal(s, which, failure),
+        Answer::Placed(_, Err(failure)) => place_refusal(s, which, &reply.opening, failure),
         _ => None,
     };
-    // A dialog over the form, such as the choice of its model, doesn't keep
-    // from it what it reads.
-    let covered_reads = matches!(answer, Answer::Models(..) | Answer::Preview(..));
-    let Some(opened) = held_opening(s, which, &reply.opening).filter(|held| {
-        covered_reads || opened(s, which).is_some_and(|top| std::ptr::eq(top, *held))
-    }) else {
+    // A dialog over the form, such as the choice of its model or a question,
+    // keeps nothing from it of what it reads or sent. The keyboard and the
+    // window's page stay with that dialog, though.
+    let on_top = opened(s, which).is_some_and(|top| top.opening() == reply.opening);
+    let active = *s.windows.get(which).window_active;
+    let Some(opened) = held_opening(s, which, &reply.opening) else {
         // Its dialog closed: the hire carries on, and the new Alfonso shows
         // in the rail once the fleet lists it.
         return false;
@@ -2581,9 +2845,10 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
         .program_here()
         .is_some_and(|program| programs.just_ready(program, now));
     let opened = held_opening_mut(s, which, &reply.opening).expect("the form receiving its answer");
+    let mut cannot_ask = false;
     match answer {
         Answer::Models(harness, result) => {
-            opened.finish_models(&harness, result, just_ready, now, tx);
+            opened.finish_models(&harness, result, just_ready, now, on_top && active, tx);
         }
         Answer::Preview(persona, result) => {
             opened.form.finish_preview(&persona, result);
@@ -2606,7 +2871,8 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                     // Nothing was hired: the form comes back saying which
                     // write failed and what was made, and its next press
                     // makes only what is left, under the same keys.
-                    let words = match opened.steps.as_deref().map(|flow| flow.rules.step()) {
+                    let step = opened.steps.as_deref().map(|flow| flow.rules.step());
+                    let words = match step {
                         Some(Step::Hire(space, spot)) => match &named_words {
                             Some(words) => steps_rules::place_refused_in(
                                 &pending, &failure, words, space, spot,
@@ -2615,21 +2881,39 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                         },
                         _ => failure.words().into(),
                     };
+                    cannot_ask = opened.there.is_none() && failure.cannot_ask();
+                    let setup_first = cannot_ask.then(|| match step {
+                        Some(Step::Hire(space, spot)) => {
+                            steps_rules::place_refused_in(&pending, &failure, "", space, spot)
+                        }
+                        _ => "No Fonso was hired.".into(),
+                    });
                     if let Some(place) = opened.place.as_mut() {
                         place.pending = *pending;
                     }
-                    opened.form.refuse(words);
+                    opened.form.refuse_here(words, setup_first);
                     opened.page = Page::Form;
-                    crate::ui::focus_when_shown(tx, HIRE);
+                    if on_top {
+                        crate::ui::focus_when_shown(tx, HIRE);
+                    }
                 }
             }
             // The registry lists what was made from now on.
             Shown::quiet(&mut s.data.projects).refresh_due = true;
         }
+        Answer::GoesAgain(was, next) => {
+            let Page::Making(making) = &mut opened.page else {
+                return false;
+            };
+            making.goes_as(&was, next);
+            return false;
+        }
         Answer::Hired(request, result) => {
             let Page::Making(making) = &mut opened.page else {
                 return false;
             };
+            cannot_ask =
+                opened.there.is_none() && matches!(result, Err(agent_details::Failure::CannotAsk));
             if !making.finish(&request, result) {
                 return false;
             }
@@ -2650,12 +2934,20 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                     there.reads.folders_due = Some(false);
                     opened.form.set_paired_folders(PairedFolderRead::Reading);
                 }
-                opened.form.refuse(words);
+                opened.form.persona_refused(making.refusal_code());
+                opened
+                    .form
+                    .refuse_here(words, cannot_ask.then(|| "No Fonso was hired.".into()));
                 opened.page = Page::Form;
-                crate::ui::focus_when_shown(tx, HIRE);
+                if on_top {
+                    crate::ui::focus_when_shown(tx, HIRE);
+                }
             } else if making.can_retry() {
-                crate::ui::focus_when_shown(tx, RETRY);
-            } else if let Some(agent) = making.started().map(str::to_owned)
+                if on_top {
+                    crate::ui::focus_when_shown(tx, RETRY);
+                }
+            } else if on_top
+                && let Some(agent) = making.started().map(str::to_owned)
                 && opened.there.is_none()
                 && let Some(first) = opened.steps().map(|flow| flow.from_start)
                 && s.windows.id(tx.window_key()) == Some(which)
@@ -2678,6 +2970,10 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
             return false;
         }
     }
+    if cannot_ask {
+        s.data.operator_prompt_after_refusal(true);
+        s.wake_for_poll();
+    }
     true
 }
 
@@ -2685,735 +2981,5 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     draw::frame(s, opened)
 }
 
-#[cfg(tests_in = "dialogs")]
 #[cfg(test)]
-mod paired_form_tests {
-    use super::*;
-    use alfonso_core::wire::{
-        asks,
-        computers::{Device, Inventory},
-        hire::Decision,
-        projects,
-        snapshot::Update,
-    };
-    use serde_json::json;
-
-    use crate::dialog::one_holder::{By, Held};
-    use crate::panes::ask_dialog::{self, proposal};
-    use crate::source::connection::testing::LinkControl;
-    use crate::source::reach::fake::Recorder;
-
-    const SHED: &str = "shed";
-
-    fn open_from_card(s: &mut App, tx: &mut Tx) -> Review {
-        let list = json!({"result":[{
-            "requestID":"hire-here-or-there","askerAgentID":"filing-head","askedAt":10,
-            "question":"Hire Triage?","hireDecision":{
-                "action":"hire","name":"Triage","persona":"swe-head",
-                "placement":{"hire":true,"project_id":"same-project-id"},
-                "harness":"opencode2","model":{"provider":"anthropic","model":"claude-opus-4-7"},
-                "purpose":"Triage bugs",
-                "start_folder":"/old"
-            }
-        }]});
-        let (rows, _) = asks::pending(list.to_string().as_bytes()).unwrap();
-        let id = rows[0].ask.id.clone();
-        let Some(Decision::Hire(proposed)) = rows[0].ask.hire.clone() else {
-            panic!("expected a hire proposal");
-        };
-        s.model.asks.push(rows[0].ask.clone());
-        s.data
-            .asks
-            .apply_there(SHED, Update::All { rows, at: None });
-        proposal::full_listing(&mut s.data, Some(SHED));
-        let which = s.windows.id_of(tx.window_key());
-        assert!(ask_dialog::open(s, By::Itself(which), &id));
-        let review = proposal::review_for_test(s, which).expect("the opened proposal review");
-        assert!(matches!(review.at.place, WritePlace::Paired { .. }));
-        open_reviewed_change(
-            s,
-            review.clone(),
-            &proposed,
-            Head {
-                id: "filing-head".into(),
-                name: "Filing head".into(),
-            },
-            vec![],
-            tx,
-        );
-        let dialog = s.windows.get(which).dialog.as_ref().unwrap();
-        assert_eq!(dialog.held(), Some(Held::Ask(review.key.clone())));
-        assert_eq!(opened(s, which).unwrap().opening(), review.opening);
-        review
-    }
-
-    fn take_replies(s: &mut App, link: &LinkControl, count: usize) -> Vec<Reply> {
-        // A wake can be left over from an earlier read. Wait for the replies
-        // themselves so a spare wake cannot stand in for the new enumeration.
-        for _ in 0..16 {
-            s.live
-                .as_ref()
-                .unwrap()
-                .take(&mut s.data, &mut s.chat_files);
-            if s.data.agent_dialogs.replies.len() >= count {
-                break;
-            }
-            link.wait_for_wake();
-        }
-        assert_eq!(
-            s.data.agent_dialogs.replies.len(),
-            count,
-            "the paired metadata replies reached the form"
-        );
-        std::mem::take(&mut s.data.agent_dialogs.replies)
-            .into_iter()
-            .map(|reply| {
-                let crate::source::agent_dialogs::Reply::Hire(reply) = reply else {
-                    panic!("expected a hire metadata reply");
-                };
-                *reply
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_covered_form_only_receives_its_folder_list_in_its_own_window() {
-        let mut rt = crate::screen_tests::window_of((1400., 1000.));
-        rt.update(|s, _| s.open_test_window("other"));
-        rt.set_window_key(Some("other"));
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            s.data.scene_paired(SHED);
-            let review = open_from_card(s, tx);
-            let token = opened_mut(s, which)
-                .unwrap()
-                .paired_calls()
-                .into_iter()
-                .find(|(_, call)| matches!(call, Call::Enumerate))
-                .unwrap()
-                .0;
-            let listing = projects::paired_listing(
-                br#"{"result":{"projects":[{
-                "projectId":"same-project-id","name":"Covered project","roots":["/old"],
-                "rootRecords":[{"root":"/old","approval":{"state":"approved"}}]
-            }]}}"#,
-            )
-            .unwrap();
-            let window = s.windows.get_mut(which);
-            let form = window.dialog.take().unwrap();
-            window.covered_dialogs.push((form, None));
-            s.data
-                .agent_dialogs
-                .replies
-                .push(crate::source::agent_dialogs::Reply::Hire(Box::new(Reply {
-                    opening: token,
-                    answer: Answer::Enumerated(Ok(listing)),
-                })));
-            assert_ne!(
-                held_opening(s, which, &review.opening)
-                    .unwrap()
-                    .form
-                    .place
-                    .name,
-                "Covered project"
-            );
-        });
-        rt.set_window_key(None);
-        rt.update(|s, tx| {
-            crate::dialog::poll_agent_dialogs(s, tx);
-            assert_eq!(
-                s.data.agent_dialogs.replies.len(),
-                1,
-                "the other window must not take the reply"
-            );
-        });
-        rt.set_window_key(Some("other"));
-        rt.update(|s, tx| {
-            crate::dialog::poll_agent_dialogs(s, tx);
-            assert!(s.data.agent_dialogs.replies.is_empty());
-            let window = s.windows.get_mut(tx.window_key());
-            *window.dialog = window.covered_dialogs.pop().map(|(form, _)| form);
-            assert_eq!(
-                opened(s, tx.window_key()).unwrap().form.place.name,
-                "Covered project"
-            );
-        });
-    }
-
-    #[test]
-    fn paired_form_ignores_retired_replies_when_a_selector_is_picked_again() {
-        use alfonso_core::wire::{agent_configuration, agent_details};
-
-        fn tokens(calls: &[(String, Call)]) -> (&str, &str) {
-            let token = |selector: fn(&Call) -> bool| {
-                calls
-                    .iter()
-                    .find(|(_, call)| selector(call))
-                    .unwrap()
-                    .0
-                    .as_str()
-            };
-            (
-                token(|call| matches!(call, Call::Models(_))),
-                token(|call| matches!(call, Call::Preview(_))),
-            )
-        }
-
-        fn preview(opening: &str, id: &str, served: &str) -> Reply {
-            let body = json!({"result":{"persona":{"id":served},"capabilities":[],"skills":[],"flows":[]}});
-            Reply {
-                opening: opening.into(),
-                answer: Answer::Preview(
-                    id.into(),
-                    agent_configuration::configuration(body.to_string().as_bytes()),
-                ),
-            }
-        }
-
-        let mut rt = crate::screen_tests::window_of((1400., 1000.));
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            s.data.scene_paired(SHED);
-            open_from_card(s, tx);
-            let first = opened_mut(s, which).unwrap().paired_calls();
-            let personas = first.iter().find(|(_, call)| matches!(call, Call::Personas)).unwrap().0.clone();
-            let choices = agent_details::persona_choices_reply(Ok(br#"{"result":{"choices":[
-                {"id":"swe-head","title":"SWE head","source":{"kind":"builtin"},"description":"","selectable":true},
-                {"id":"tester","title":"Tester","source":{"kind":"builtin"},"description":"","selectable":true}
-            ]}}"#.to_vec()));
-            assert!(answered(s, which, Reply { opening: personas, answer: Answer::Personas(choices) }, tx));
-            assert!(opened_mut(s, which).unwrap().paired_calls().is_empty(), "the installed built-in is the same selector");
-
-            opened_mut(s, which).unwrap().form.pick_harness(1);
-            take_persona(s, PersonaAt::Choice(1), tx);
-            let second = opened_mut(s, which).unwrap().paired_calls();
-            assert_eq!(second.len(), 2);
-            opened_mut(s, which).unwrap().form.pick_harness(0);
-            take_persona(s, PersonaAt::Choice(0), tx);
-            let third = opened_mut(s, which).unwrap().paired_calls();
-            assert_eq!(third.len(), 2);
-            assert_ne!(tokens(&first), tokens(&third));
-            let (old_models, old_preview) = tokens(&first);
-            assert!(!answered(s, which, Reply {
-                opening: old_models.into(),
-                answer: Answer::Models("opencode2".into(), Err("retired".into())),
-            }, tx));
-            assert!(!answered(s, which, preview(old_preview, "swe-head", "swe-head"), tx));
-            let (_, current_preview) = tokens(&third);
-            assert!(answered(s, which, preview(current_preview, "swe-head", "tester"), tx));
-            assert!(matches!(opened(s, which).unwrap().form.made_of(), rules::MadeOf::Words(_, _)),
-                "the response is not authority for a different persona's details");
-            assert!(opened_mut(s, which).unwrap().paired_calls().is_empty());
-        });
-    }
-
-    fn recorded_choices(paired: &Recorder) {
-        paired.reply(
-            "enumerate",
-            br#"{"result":{"projects":[{
-            "projectId":"same-project-id","name":"Paired project","roots":["/old","/other"],
-            "rootRecords":[{"root":"/old","approval":{"state":"approved"}},
-                           {"root":"/other","approval":{"state":"approved"}}]
-        }]}}"#,
-        );
-        paired.reply(
-            "agent.persona_choices",
-            br#"{"result":{"choices":[{
-            "id":"swe-head","title":"Paired SWE head","source":{"kind":"builtin"},
-            "description":"","selectable":true
-        }]}}"#,
-        );
-        paired.reply(
-            "route.head_choices",
-            br#"{"result":{"catalog_version":"1",
-            "runner_module":"thalamus-harness","models":[{
-                "provider":"anthropic","model":"claude-opus-4-7","service_tiers":["standard"]
-            }]}}"#,
-        );
-        paired.reply(
-            "agent.configuration",
-            br#"{"result":{
-            "persona":{"id":"swe-head"},"capabilities":[],"flows":[],"skills":[]
-        }}"#,
-        );
-    }
-
-    #[test]
-    fn paired_form_stays_on_the_filing_link_until_it_is_lost() {
-        let mut rt = crate::screen_tests::window_of((1400., 1000.));
-        let paired = Recorder::new();
-        let here = Recorder::new();
-        let (live, link) = LinkControl::start();
-        live.stand_in_here(here.conn("here"));
-        recorded_choices(&paired);
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            *s.windows.get_mut(which).gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
-            *s.live = Some(live);
-            s.data.agent_dialogs.calls =
-                Some(Box::new(|_, _| panic!("paired facts must not read Here")));
-            s.data
-                .computer_bindings
-                .resolve([(SHED.into(), paired.link())]);
-            s.data.projects.registry = Some(
-                projects::listing(
-                    br#"{"result":{"projects":[{
-                "projectId":"same-project-id","name":"Decoy project","rootless":true
-            }]}}"#,
-                )
-                .unwrap(),
-            );
-            let review = open_from_card(s, tx);
-            assert!(
-                !wants_registry(s),
-                "a paired form must not wait on the local registry"
-            );
-            assert!(!follow_folders(s, which));
-            assert_eq!(
-                opened(s, which)
-                    .unwrap()
-                    .form
-                    .place
-                    .head
-                    .as_ref()
-                    .unwrap()
-                    .id,
-                "filing-head"
-            );
-            assert!(poll_paired(s, which));
-            assert!(!poll_paired(s, which));
-
-            let window = s.windows.get_mut(which);
-            let form = window.dialog.take().unwrap();
-            window.covered_dialogs.push((form, None));
-            assert!(!poll_paired(s, which), "a covered form cannot start a read");
-            let replies = take_replies(s, &link, 4);
-            for reply in replies {
-                assert_eq!(covered_sender(s, &reply.opening), Some(which));
-                assert!(answered(s, which, reply, tx));
-            }
-            let window = s.windows.get_mut(which);
-            *window.dialog = window.covered_dialogs.pop().map(|(form, _)| form);
-            let form = opened(s, which).unwrap();
-            assert_eq!(form.form.place.name, "Paired project");
-            assert!(form.ready());
-            assert!(matches!(form.form.made_of(), rules::MadeOf::Read(_)));
-            assert!(
-                !poll_paired(s, which),
-                "settled selectors don't read again on uncover"
-            );
-
-            paired.replace_reply_when(
-                "enumerate",
-                json!({}),
-                br#"{"result":{"projects":[{
-                "projectId":"same-project-id","name":"Paired project","roots":["/other"],
-                "rootRecords":[{"root":"/other","approval":{"state":"approved"}}]
-            }]}}"#,
-            );
-            open_folders(s, tx);
-            assert!(opened(s, which).unwrap().form.choosing_folder().is_none());
-            assert!(poll_paired(s, which));
-            for reply in take_replies(s, &link, 1) {
-                assert!(answered(s, which, reply, tx));
-            }
-            let form = &opened(s, which).unwrap().form;
-            assert!(
-                form.choosing_folder().is_some(),
-                "a current read offers the remaining folder"
-            );
-            assert_eq!(form.paired_folder_row().unwrap().value, Some("/old"));
-            assert!(!form.folder_choices()[0].picked);
-
-            assert!(close_folders(s, tx));
-            avatar::open(s, tx);
-            let first_picker = avatar::guard(opened(s, which).unwrap());
-            assert!(first_picker(s, tx));
-            (avatar::ACTIONS.cancel)(s, tx);
-            avatar::open(s, tx);
-            assert!(
-                !first_picker(s, tx),
-                "a captured action cannot use the next picker"
-            );
-            let current_picker = avatar::guard(opened(s, which).unwrap());
-            assert!(current_picker(s, tx));
-            s.data.computer_bindings.resolve([]);
-            assert!(
-                !current_picker(s, tx),
-                "losing the filing link invalidates captured actions immediately"
-            );
-            (avatar::ACTIONS.use_it)(s, tx);
-            assert!(opened(s, which).unwrap().choosing.is_some());
-            (avatar::ACTIONS.cancel)(s, tx);
-            assert!(opened(s, which).unwrap().choosing.is_none());
-
-            assert!(maintain_changed(s, which));
-            assert_eq!(opened(s, which).unwrap().stale(s), Some(REOPEN));
-            assert_eq!(opened(s, which).unwrap().opening(), review.opening);
-            assert!(!poll_paired(s, which));
-            assert!(!follow_folders(s, which));
-            assert!(!wants_registry(s));
-            open_folders(s, tx);
-            choose_folder(s, 0, tx);
-            assert_eq!(
-                opened(s, which)
-                    .unwrap()
-                    .form
-                    .paired_folder_row()
-                    .unwrap()
-                    .value,
-                Some("/old")
-            );
-            assert!(here.asked().is_empty());
-            let mut methods: Vec<_> = paired.asked().into_iter().map(|call| call.method).collect();
-            methods.sort();
-            assert_eq!(
-                methods,
-                [
-                    "agent.configuration",
-                    "agent.persona_choices",
-                    "enumerate",
-                    "enumerate",
-                    "route.head_choices"
-                ]
-            );
-        });
-    }
-
-    fn dispatch_window() -> (rune::Runtime<App>, LinkControl, std::sync::Arc<Recorder>) {
-        let mut rt = crate::screen_tests::window_of((1400., 1000.));
-        let paired = Recorder::new();
-        let (live, link) = LinkControl::start();
-        recorded_choices(&paired);
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            *s.windows.get_mut(which).gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
-            *s.live = Some(live);
-            s.data.agent_dialogs.calls =
-                Some(Box::new(|_, _| panic!("a paired hire must not call Here")));
-            s.data.computers.inventory = Some(Inventory {
-                fingerprint: None,
-                name: None,
-                unpaired_hub: None,
-                local_network_refused: false,
-                devices: vec![Device {
-                    fingerprint: SHED.into(),
-                    name: Some("Shed".into()),
-                    platform: None,
-                    class: "computer".into(),
-                    trust: None,
-                    tunnel: "established".into(),
-                    carrier: None,
-                    last_seen: None,
-                    shares: None,
-                    remote_pairing: None,
-                    vault_held: None,
-                    pairing_release_build: None,
-                    proof: None,
-                    hub_conflict: None,
-                    ..Device::default()
-                }],
-                ..Inventory::default()
-            });
-            s.data
-                .computer_bindings
-                .resolve([(SHED.into(), paired.link())]);
-            open_from_card(s, tx);
-            assert!(poll_paired(s, which));
-            drain(s, &link, which, 4, tx);
-            observe_dispatch(s, which);
-            assert!(dispatch_control(s, opened(s, which).unwrap(), false).is_some());
-        });
-        crate::gate::take_authorized();
-        (rt, link, paired)
-    }
-
-    fn drain(s: &mut App, link: &LinkControl, which: WindowId, count: usize, tx: &mut Tx) {
-        for reply in take_replies(s, link, count) {
-            proposal::answer_received(&mut s.data, &reply);
-            assert!(answered(s, which, reply, tx));
-        }
-    }
-
-    fn start(s: &mut App, tx: &mut Tx, retry: bool) {
-        let control = dispatch_control(s, opened(s, tx.window_key()).unwrap(), retry)
-            .expect("the draft offers this action");
-        control.activate(s, tx);
-        assert!(opened(s, tx.window_key()).unwrap().checking());
-        assert!(
-            crate::gate::take_authorized().is_empty(),
-            "the read has not spent the press"
-        );
-    }
-
-    #[test]
-    fn paired_hire_checks_before_spending_and_retries_only_the_identical_request() {
-        let (mut rt, link, paired) = dispatch_window();
-        paired.reply(
-            "agent.hire",
-            br#"{"result":{"state":"failed","step":"start","code":"folder_missing"}}"#,
-        );
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            start(s, tx, false);
-            drain(s, &link, which, 1, tx);
-            assert_eq!(crate::gate::take_authorized().len(), 1);
-            drain(s, &link, which, 1, tx);
-            assert_eq!(
-                paired
-                    .asked()
-                    .iter()
-                    .filter(|call| call.method == "enumerate")
-                    .count(),
-                2
-            );
-            assert!(observe_dispatch(s, which));
-            paired.replace_reply_when(
-                "agent.hire",
-                json!({}),
-                br#"{"result":{"state":"refused","code":"model_not_offered"}}"#,
-            );
-            start(s, tx, true);
-            drain(s, &link, which, 1, tx);
-            assert_eq!(crate::gate::take_authorized().len(), 1);
-            drain(s, &link, which, 1, tx);
-            observe_dispatch(s, which);
-            let held = opened(s, which).unwrap();
-            let Page::Making(making) = &held.page else {
-                panic!("retry refusal must keep Making");
-            };
-            assert_eq!(
-                making.proposal_outcome(),
-                Some(ProposalHireOutcome::Unconfirmed)
-            );
-            assert!(dispatch_control(s, held, true).is_some());
-        });
-        let writes: Vec<_> = paired
-            .asked()
-            .into_iter()
-            .filter(|call| call.write)
-            .collect();
-        assert_eq!(writes.len(), 2);
-        assert!(writes.iter().all(|call| call.method == "agent.hire"));
-        assert_eq!(writes[0].params, writes[1].params);
-        assert_eq!(writes[0].params["proposal"], "hire-here-or-there");
-        assert_eq!(writes[0].params["start_folder"], "/old");
-        assert!(writes[0].params["request_key"].is_string());
-        assert_eq!(
-            paired
-                .asked()
-                .iter()
-                .filter(|call| call.method == "enumerate")
-                .count(),
-            3
-        );
-        assert_eq!(
-            paired
-                .asked()
-                .iter()
-                .filter(|call| call.method == "route.head_choices")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn paired_hire_does_not_spend_a_press_after_the_selected_folder_disappears() {
-        let (mut rt, link, paired) = dispatch_window();
-        paired.replace_reply_when(
-            "enumerate",
-            json!({}),
-            br#"{"result":{"projects":[{
-            "projectId":"same-project-id","name":"Paired project","roots":["/other"],
-            "rootRecords":[{"root":"/other","approval":{"state":"approved"}}]
-        }]}}"#,
-        );
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            start(s, tx, false);
-            drain(s, &link, which, 1, tx);
-            assert!(
-                crate::gate::take_authorized().is_empty(),
-                "a disappeared folder must not spend the press"
-            );
-            let held = opened(s, which).unwrap();
-            let row = held.form.paired_folder_row().unwrap();
-            assert_eq!(row.value, Some("/old"));
-            assert!(row.warning);
-            assert!(held.on_form());
-        });
-        assert!(paired.asked().iter().all(|call| !call.write));
-    }
-
-    #[test]
-    fn a_reconnected_proposer_cannot_take_a_hire_held_for_the_previous_link() {
-        let (mut rt, link, paired) = dispatch_window();
-        let replacement = Recorder::new();
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            start(s, tx, false);
-            let replies = take_replies(s, &link, 1);
-            assert_eq!(replies.len(), 1);
-            s.data.computer_bindings.resolve([]);
-            s.data
-                .computer_bindings
-                .resolve([(SHED.into(), replacement.link())]);
-            for reply in replies {
-                answered(s, which, reply, tx);
-            }
-            assert!(crate::gate::take_authorized().is_empty());
-            let form = opened(s, which).unwrap();
-            assert!(form.on_form());
-            assert!(dispatch_control(s, form, false).is_none());
-        });
-        assert_eq!(
-            paired
-                .asked()
-                .iter()
-                .filter(|call| call.method == "enumerate")
-                .count(),
-            2
-        );
-        assert!(paired.asked().iter().all(|call| !call.write));
-        assert!(replacement.asked().is_empty());
-    }
-
-    #[test]
-    fn restored_text_and_a_late_folder_reply_never_reuse_the_old_press() {
-        let (mut rt, link, paired) = dispatch_window();
-        rt.update(|s, tx| {
-            let which = s.windows.id_of(tx.window_key());
-            let control = dispatch_control(s, opened(s, which).unwrap(), false).unwrap();
-            let held = opened_mut(s, which).unwrap();
-            let old = std::mem::replace(&mut held.name.text, "Edited".into());
-            held.changed_material();
-            held.name.text = old;
-            held.changed_material();
-            observe_dispatch(s, which);
-            control.activate(s, tx);
-            assert!(
-                !opened(s, which).unwrap().checking(),
-                "the restored name is a new revision"
-            );
-            start(s, tx, false);
-            s.gate_clock += 11.;
-            poll(s, tx);
-            let held = opened(s, which).unwrap();
-            assert_eq!(held.form.paired_folder_row().unwrap().note, CHECK_EXPIRED);
-            assert!(
-                dispatch_control(s, held, false).is_some(),
-                "expiry restores Hire"
-            );
-            for reply in take_replies(s, &link, 1) {
-                assert!(!answered(s, which, reply, tx));
-            }
-            assert!(crate::gate::take_authorized().is_empty());
-        });
-        assert_eq!(
-            paired
-                .asked()
-                .iter()
-                .filter(|call| call.method == "enumerate")
-                .count(),
-            2
-        );
-        assert!(paired.asked().iter().all(|call| !call.write));
-    }
-
-    #[test]
-    fn a_changed_hire_receipt_survives_withdrawal_but_never_enters_a_replacement_form() {
-        for close in [false, true] {
-            let (mut rt, link, paired) = dispatch_window();
-            paired.reply(
-                "agent.hire",
-                br#"{"result":{"state":"started","agent_id":"new-agent"}}"#,
-            );
-            rt.update(|s, tx| {
-                let which = s.windows.id_of(tx.window_key());
-                start(s, tx, false);
-                drain(s, &link, which, 1, tx);
-                assert_eq!(crate::gate::take_authorized().len(), 1);
-                s.data.asks.apply_there(
-                    SHED,
-                    Update::All {
-                        rows: vec![],
-                        at: None,
-                    },
-                );
-                proposal::full_listing(&mut s.data, Some(SHED));
-                assert_eq!(opened(s, which).unwrap().stale(s), Some(CLOSED));
-                if close {
-                    s.close_dialog(which);
-                    let form = Opened::new(
-                        s,
-                        Place::cto("new-workspace", "Another workspace", None),
-                        0,
-                        None,
-                    );
-                    show(s, form, tx);
-                }
-                for reply in take_replies(s, &link, 1) {
-                    assert_eq!(answered(s, which, reply, tx), !close);
-                }
-                match &opened(s, which).unwrap().page {
-                    Page::Form if close => {}
-                    Page::Making(making) if !close => {
-                        assert_eq!(making.started(), Some("new-agent"))
-                    }
-                    _ => panic!("a hire receipt may only complete its original Making page"),
-                }
-            });
-        }
-    }
-
-    #[test]
-    fn here_edited_hire_retries_identically_until_its_local_folders_or_connection_change() {
-        use crate::screen_tests::{click, rect_of, settle};
-        use alfonso_core::wire::Op;
-
-        for change_epoch in [false, true] {
-            let (mut rt, calls) = tests::window(&["hire-start-failed"]);
-            let old = "/work/hire-app/project";
-            start_tests::list_reef(&mut rt, &[old]);
-            rt.update(|s, _| s.data.sign_ins_transport_epoch = Some(1));
-            tests::proposal(&mut rt, 0);
-            settle(&mut rt, 3);
-            let change = rect_of(&rt, proposal::CHANGE).expect("Change first");
-            click(&mut rt, change);
-            tests::until(&mut rt, "the Here draft can hire", |s| {
-                opened(s, crate::state::FIRST)
-                    .and_then(|held| dispatch_control(s, held, false))
-                    .is_some()
-            });
-            let hire = rect_of(&rt, HIRE).expect("Hire");
-            click(&mut rt, hire);
-            tests::until(&mut rt, "the failed Here hire can retry", |s| {
-                opened(s, crate::state::FIRST)
-                    .and_then(|held| dispatch_control(s, held, true))
-                    .is_some()
-            });
-            let retry = rect_of(&rt, RETRY).expect("Try again");
-            click(&mut rt, retry);
-            tests::until(&mut rt, "the identical retry has answered", |s| {
-                opened(s, crate::state::FIRST)
-                    .and_then(|held| dispatch_control(s, held, true))
-                    .is_some()
-            });
-            assert_eq!(tests::sent(&calls, Op::CoreAgentHire).len(), 2);
-            let retry = rect_of(&rt, RETRY).unwrap();
-            if change_epoch {
-                rt.update(|s, _| s.data.sign_ins_transport_epoch = Some(2));
-            } else {
-                start_tests::list_reef(&mut rt, &["/work/hire-app/replacement"]);
-            }
-            settle(&mut rt, 2);
-            assert!(rect_of(&rt, RETRY).is_none());
-            click(&mut rt, retry);
-            let hires = tests::sent(&calls, Op::CoreAgentHire);
-            assert_eq!(hires.len(), 2, "the obsolete Try again must not dispatch");
-            assert_eq!(hires[0], hires[1]);
-            assert!(tests::sent(&calls, Op::CoreAskAnswer).is_empty());
-            assert!(tests::sent(&calls, Op::ProjectsEnumerate).is_empty());
-        }
-    }
-}
+tests_in! { dialogs: mod paired_form_tests; }

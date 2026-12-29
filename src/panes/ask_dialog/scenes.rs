@@ -331,6 +331,7 @@ pub(crate) fn dismiss_withheld_paired(s: &mut App, name: &str) {
         revision: 1,
         reply_deliver: Vec::new(),
         revision_deliver: None,
+        review_notice: None,
     };
     crate::shown::Shown::apply(&mut s.data.asks, |held| {
         held.apply_there(
@@ -391,8 +392,13 @@ pub(crate) fn quote(s: &mut App) {
     super::publish_field(s, which, &id, super::ASKED);
 }
 
-/// The ask's question box with a short, a full and a full draft with photos.
+/// A question's answer and clarification boxes with drafts in them.
 pub(crate) const QUESTION_DRAFT_SCENES: &[NamedScene] = &[
+    ("ask-answer-new-line", answer_new_line),
+    (
+        "ask-form-clarification-new-line",
+        form_clarification_new_line,
+    ),
     ("ask-question-three", |s| question_draft(s, false, false)),
     ("ask-question-limit", |s| question_draft(s, true, false)),
     ("ask-question-limit-photos", |s| {
@@ -400,6 +406,47 @@ pub(crate) const QUESTION_DRAFT_SCENES: &[NamedScene] = &[
     }),
     ("ask-question-voice", voice_question),
 ];
+
+/// A half-written answer with its keyboard hints visible, without sending it.
+fn answer_new_line(s: &mut App) {
+    if !s.sample() {
+        return;
+    }
+    ask_scene(s, AskScene::Plain);
+    let Some(Dialog::Ask(opened)) = &*s.windows.scene().dialog else {
+        return;
+    };
+    let ask = opened.id.clone();
+    s.input.plain = alfonso_core::input::KeyChoice::NewLine;
+    crate::composer_mentions::scene(
+        s,
+        crate::composer_mentions::BoxAt::Ask {
+            ask,
+            field: super::MentionField::OwnWords,
+        },
+        Some("Yes, but only under two conditions:\n"),
+    );
+}
+
+fn form_clarification_new_line(s: &mut App) {
+    if !s.sample() {
+        return;
+    }
+    ask_scene(s, AskScene::Form);
+    let Some(Dialog::Ask(opened)) = &*s.windows.scene().dialog else {
+        return;
+    };
+    let ask = opened.id.clone();
+    s.input.plain = alfonso_core::input::KeyChoice::NewLine;
+    crate::composer_mentions::scene(
+        s,
+        crate::composer_mentions::BoxAt::Ask {
+            ask,
+            field: super::MentionField::Question,
+        },
+        Some("Could you clarify the retry window?\n"),
+    );
+}
 
 /// The sample ask's question box recording a voice message.
 fn voice_question(s: &mut App) {
@@ -656,6 +703,25 @@ pub(crate) fn busy_thread(s: &mut App) -> Ask {
     ask
 }
 
+/// An ask whose thread holds a question and its answer, `words`, open in its dialog.
+pub(crate) fn answered_by(s: &mut App, words: &str) {
+    let mut ask = long_ask(s, 0);
+    (ask.why, ask.scope, ask.context) = (None, None, None);
+    ask.thread.truncate(2);
+    ask.thread[0].text = "What do the four of them cost?".into();
+    ask.thread[1].text = words.to_owned();
+    show_long(s, ask, 1_600., None);
+}
+
+/// An ask that says why it is asked in `words`, open in its dialog.
+pub(crate) fn explained_by(s: &mut App, words: &str) {
+    let mut ask = long_ask(s, 0);
+    (ask.why, ask.scope) = (None, None);
+    ask.thread.clear();
+    ask.context = Some(words.to_owned());
+    show_long(s, ask, 1_600., None);
+}
+
 pub(crate) fn show_long(s: &mut App, ask: Ask, width: f32, seen: Option<i64>) {
     let id = ask.id.clone();
     s.model.asks.push(ask);
@@ -747,6 +813,7 @@ pub(super) fn closed_record(s: &mut App, ask: Ask, at: Option<usize>, land: bool
         outcome: "dismissed".into(),
         answer: None,
         closed_at: s.model.now,
+        ..ClosedAsk::default()
     };
     if let Some(at) = at {
         s.model

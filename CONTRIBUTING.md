@@ -16,6 +16,8 @@ from the app: `script/try.sh` draws any scene without a window.
 ## Rules every change keeps
 
 - **Windows, Linux and macOS alike.** A feature that can't exist on one of them says so in the app.
+  The macOS app has packages for Apple silicon and Intel. Alfonso Setup for Intel
+  will follow when CortexKit has an Intel release.
 - **Everything works from the keyboard,** and every control has a role and a label for screen readers.
 - **The app never guesses.** What a module didn't say shows as unknown, never as zero or as an empty list.
 - **Every write passes the input gate** (`src/gate.rs`, with its rules in
@@ -44,12 +46,14 @@ script/source-checks
 ```
 
 The tests draw the app's screens without a window, which needs a graphics device; on Linux a software
-Vulkan driver is enough. All of the window's tests in one program take about 13 GB of memory to build.
-On a computer with less, run `cargo test --locked --workspace --exclude alfonso-desktop` and
-`script/window-tests`, which builds them one area at a time. CI runs clippy and the tests on all three systems, the
-window's tests on Linux and Windows, and formatting, the second clippy and `script/source-checks` on Linux.
-GitHub's Macs are too small for the window's tests, so the maintainers run those on a Mac before a change goes in. `script/gate` is the maintainers'
-way to run them on CortexKit's own build servers; you don't need it.
+Vulkan driver is enough. All of the window's tests in one program take about 15 GB of memory to build.
+On a computer with less, run `cargo test --locked --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'` and
+`script/window-tests`, which builds them one area at a time. CI runs clippy and the tests on all three systems,
+the tests of the crates also on an Intel Mac, and formatting, the second clippy and `script/source-checks` on Linux.
+The window tests run in five parts on Linux and Windows: `script/window-tests --part 2` repeats the second.
+On GitHub's Macs, the same parts run without the large test areas. The Intel window tests run for release
+branches only. The maintainers run every area on a Mac before a change goes in. `script/gate`
+is their way to run them on CortexKit's build servers; you don't need it.
 
 A bug fix comes with a test that fails without the fix.
 

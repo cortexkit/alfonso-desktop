@@ -107,6 +107,24 @@ impl GrantFrame {
                 });
         let (carrier, checked) = GrantReview::inspect(outer);
         let (signable, choices, decline_only) = match checked {
+            // Being able to check the record offline isn't enough. Until
+            // this client announces the new choice, even its sibling options
+            // on the card can only be declined.
+            Ok(review)
+                if review.choices().is_some()
+                    && outer["grant"].get("hour").is_some()
+                    && !super::list_features().contains(&super::GRANT_HOUR_FEATURE) =>
+            {
+                (
+                    None,
+                    None,
+                    wire.as_ref()
+                        .is_some_and(|wire| wire.identity.state == "pending")
+                        && from_answerable_service(outer)
+                        && has_exact_carrier(outer)
+                        && has_decline(outer),
+                )
+            }
             Ok(review) if review.choices().is_some() => {
                 // Such a card reads as the request for a secret it stands
                 // for ([`super::choice_card`]). One this app can't identify

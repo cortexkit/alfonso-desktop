@@ -38,6 +38,7 @@ use crate::ui::scale::{
     self, RADIUS_CARD, S8, S10, TEXT, TOOL_CHOICE, TOOL_DESCRIPTION, TOOL_GAP, TOOL_LOCK,
     TOOL_MARK, pill,
 };
+use crate::ui::tick::round_mark;
 
 /// The switch's track, and the knob that slides in it.
 const TRACK_WIDTH: f32 = 29.;
@@ -269,7 +270,11 @@ pub(super) fn footer(s: &App, at: &At, tool: &Tool, face: &Face) -> El {
                 live,
                 view.press(tool, Action::TurnOff, local),
             )
-            .label(spoken::about(rules::TURN_OFF, &tool.title)),
+            .label(spoken::about(
+                rules::TURN_OFF,
+                &tool.title,
+                sentences::Language::English,
+            )),
         );
     }
     if controls.is_empty() {
@@ -365,7 +370,11 @@ fn opener(s: &App, at: &At, tool: &Tool, kind: DraftKind, live: bool) -> El {
         live,
         move |s, tx| open(s, pane, &target, &row, kind, tx),
     )
-    .label(spoken::about(words, &tool.title))
+    .label(spoken::about(
+        words,
+        &tool.title,
+        sentences::Language::English,
+    ))
 }
 
 /// A line across the row, over its open draft.
@@ -499,11 +508,6 @@ fn label_editor(s: &App, at: &At, chosen: Option<Choice>, save: Option<Press>) -
 /// chooses it, and so does an arrow. Save saves the choice made.
 fn choice_row(s: &App, pane: u64, index: usize, choice: Choice, picked: bool) -> El {
     let p = &s.palette;
-    let mark = if picked {
-        &icons::CIRCLE_CHECK
-    } else {
-        &icons::CIRCLE_DASHED
-    };
     row()
         .key(choice_key(pane, choice))
         .role("radio")
@@ -518,14 +522,7 @@ fn choice_row(s: &App, pane: u64, index: usize, choice: Choice, picked: bool) ->
         .center_y()
         .gap(S8)
         .pt(if index == 0 { 0. } else { TOOL_GAP })
-        .child(
-            icon(
-                mark,
-                TOOL_MARK,
-                if picked { p.picked_mark } else { p.ink_4 },
-            )
-            .a11y_hidden(),
-        )
+        .child(round_mark(p, picked, true))
         .child(
             text(choice.words())
                 .font(TOOL_CHOICE)
@@ -592,6 +589,7 @@ pub(super) fn open(
         DraftKind::Label(_) => choice_key(pane, Choice::of(row.label).unwrap_or(CHOICES[0])),
     };
     crate::ui::focus_when_shown(tx, focus);
+    crate::ui::sight::show(tx, super::super::side::scroll_key(pane), whole_key(pane));
 }
 
 /// Picks `choice` in the label editor open in the window `tx` handles.

@@ -110,7 +110,7 @@ impl Vault {
 
     /// The page opened again on the same link: both reads start over.
     fn read_again(&mut self) {
-        let effects = self.state.open_reads();
+        let effects = self.state.open_reads(false);
         self.keep(effects);
     }
 

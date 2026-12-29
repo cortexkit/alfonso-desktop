@@ -30,6 +30,70 @@ fn card_view() -> Value {
     sample("settings-card-open.json")["plan_get_view"].clone()
 }
 
+fn project_recording(recording: &[u8]) -> Value {
+    serde_json::from_slice::<Value>(recording).unwrap()["reply"].clone()
+}
+
+fn project_status() -> Vec<WaitingProjectFile> {
+    let reply = project_recording(include_bytes!(
+        "../../../../../fixtures/config-project-files-v1-pretag/status-hand-edited.json"
+    ));
+    crate::wire::settings::file_change::decode_status(reply.to_string().as_bytes())
+        .unwrap()
+        .waiting_project_files
+}
+
+fn mixed_capture() -> Value {
+    project_recording(include_bytes!(
+        "../../../../../fixtures/config-project-files-v1-pretag/pending-proposal.json"
+    ))["view"]
+        .clone()
+}
+
+#[test]
+fn project_file_review_buttons_require_status_for_the_matching_module_and_project() {
+    let state = SettingsState::default();
+    let files = project_status();
+    let name = |_: &str| Some("Atlas Web".into());
+    let level = Level::Project("project-one".into());
+    assert!(project_note(&state, &[], "a", &level, &name).is_none());
+    assert!(project_note(&state, &files, "other", &level, &name).is_none());
+    assert!(project_note(&state, &files, "a", &Level::Project("other".into()), &name).is_none());
+    let note = project_note(&state, &files, "a", &level, &name).unwrap();
+    assert_eq!(note.body, PROJECT_REVIEW_BODY);
+    assert!(note.review);
+    let everywhere = project_note(&state, &files, "a", &Level::User, &name).unwrap();
+    assert!(everywhere.title.contains("Atlas Web"));
+    assert_eq!(everywhere.body, OF_PROJECTS_REVIEW_BODY);
+    assert!(everywhere.review);
+}
+
+#[test]
+fn project_file_review_cannot_write_if_a_recorded_file_cannot_be_shown() {
+    let mut waiting = waiting(card_view());
+    let mut plan = mixed_capture();
+    plan["plan"]["changeset"]["apply_plan"]["project_file_approvals"][0]["target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("relative_path");
+    waiting.recheck();
+    let status = waiting.begin_read().unwrap();
+    assert!(waiting.take_project_files(status, project_status()));
+    let card = waiting.approval().unwrap().digest.clone();
+    assert!(waiting.open_capture());
+    let capture = waiting.begin_capture().unwrap();
+    assert!(waiting.begin_capture().is_none());
+    assert!(waiting.capture_answered(capture, Read::Plan(Box::new(plan_of(&plan)))));
+    let (state, names) = drawn_state();
+    let view = waiting
+        .review(&state, &names, &|_| Some("Atlas Web".into()))
+        .unwrap();
+    assert_eq!(view.notice.as_deref(), Some(INCOMPLETE_CAPTURE));
+    assert!(view.approve.is_none() && view.undo.is_none());
+    assert!(waiting.operation(Act::Approve).is_none() && waiting.operation(Act::Undo).is_none());
+    assert_eq!(waiting.approval().unwrap().digest, card);
+}
+
 fn field(module: &str, path: &str, old: Value, new: Value, apply: &str) -> Value {
     json!({
         "apply": apply, "module_id": module, "path": path, "project_id": null,
@@ -146,7 +210,7 @@ fn the_pinned_card_reads_as_one_change_in_one_file() {
         waiting.approval().cloned(),
         Some(ApprovalRow {
             digest,
-            question: "A setting was changed in CortexKit\u{2019}s files".into(),
+            question: "A setting was changed outside Alfonso".into(),
             about: "It doesn\u{2019}t count until you approve it.",
             agent: None,
         })
@@ -160,14 +224,11 @@ fn the_review_lists_every_change_in_every_module_as_drawn() {
     let mut waiting = waiting(drawn_view());
     assert_eq!(
         waiting.approval().unwrap().question,
-        "3 settings were changed in CortexKit\u{2019}s files"
+        "3 settings were changed outside Alfonso"
     );
     waiting.open_review();
     let view = waiting.review(&state, &names, &|_| None).unwrap();
-    assert_eq!(
-        view.title,
-        "3 settings were changed in CortexKit\u{2019}s files"
-    );
+    assert_eq!(view.title, "3 settings were changed outside Alfonso");
     assert_eq!(
         view.about,
         Some("They don\u{2019}t count until you approve them.")
@@ -244,14 +305,11 @@ fn a_workspace_file_is_one_setting_marked_where_its_projects_read_it() {
             None
         })
         .unwrap();
-    assert_eq!(
-        review.title,
-        "A setting was changed in CortexKit\u{2019}s files"
-    );
+    assert_eq!(review.title, "A setting was changed outside Alfonso");
     assert_eq!(review.groups[0].rows.len(), 1);
     // It isn't for one project alone, so no project is named.
     assert_eq!(review.groups[0].rows[0].place, None);
-    let says = "The file says 6. It waits for approval.";
+    let says = "A change to 6 waits for approval.";
     let marked = |level| waiting.marks("a", &level).into_iter().collect::<Vec<_>>();
     assert_eq!(
         marked(Level::Workspace("W".into())),
@@ -273,11 +331,11 @@ fn the_page_marks_each_setting_the_file_changed() {
         BTreeMap::from([
             (
                 "/clock_note".to_owned(),
-                "The file says 1h. It waits for approval.".to_owned()
+                "A change to 1h waits for approval.".to_owned()
             ),
             (
                 "/rerank/top_n".to_owned(),
-                "The file says 10. It waits for approval.".to_owned()
+                "A change to 10 waits for approval.".to_owned()
             ),
         ])
     );
@@ -286,12 +344,12 @@ fn the_page_marks_each_setting_the_file_changed() {
         .unwrap();
     assert_eq!(
         banner.title,
-        "A change in its settings file waits for approval"
+        "A change made outside Alfonso waits for approval"
     );
     assert_eq!(
         banner.body,
-        "Its settings file was edited outside this app. Context and Memory Manager keeps the \
-         settings shown here until the change is approved, here or on your phone."
+        "Context and Memory Manager keeps the settings shown here until the change is approved, \
+         here or on your phone."
     );
     assert!(waiting.banner("aft", "AFT").is_none());
 }
@@ -311,6 +369,7 @@ fn the_watch_reads_again_when_a_rows_waiting_change_comes_moves_or_clears() {
     let rows = |pending: Option<&str>| {
         let mut row = json!({"module_id": "demo", "status": "adopted", "gated": true});
         if let Some(digest) = pending {
+            row["status"] = json!("pending_proposal");
             row["pending_plan"] = json!(digest);
         }
         decode_modules(
@@ -332,6 +391,10 @@ fn the_watch_reads_again_when_a_rows_waiting_change_comes_moves_or_clears() {
     };
     assert_eq!(due(&mut waiting, &rows(None), true), (true, true));
     assert_eq!(due(&mut waiting, &rows(None), false), (false, false));
+    // Older services could leave the last digest on an already adopted row.
+    let mut stale = rows(Some("sha256:1"));
+    stale[0].status = Status::Adopted;
+    assert_eq!(due(&mut waiting, &stale, false), (false, false));
     assert_eq!(
         due(&mut waiting, &rows(Some("sha256:1")), false),
         (true, true)
@@ -585,6 +648,54 @@ fn files_changed_again_stop_both_writes_until_the_person_reviews_again() {
 }
 
 #[test]
+fn a_withdrawn_card_needs_a_later_file_read_even_across_a_failed_check() {
+    let mut waiting = waiting(card_view());
+    waiting.open_review();
+    let view = |w: &Waiting| {
+        w.review(&SettingsState::default(), &ModuleNames::default(), &|_| {
+            None
+        })
+        .unwrap()
+    };
+    let opening = view(&waiting).list;
+    let approve = waiting.operation(Act::Approve).unwrap();
+    waiting.recheck();
+    let old = waiting.begin_read().unwrap();
+    waiting.delivery_changed();
+    let fresh = waiting.begin_read().unwrap();
+    assert!(!waiting.read_answered(old, Read::Nothing));
+    assert!(waiting.read_answered(fresh, Read::Failed("No connection".into())));
+    assert!(waiting.approval().is_some());
+    assert!(view(&waiting).review_again);
+    assert_eq!(waiting.send(Act::Approve, &approve), None);
+    assert_eq!(waiting.operation(Act::Undo), None);
+    assert!(waiting.review_again());
+    waiting.recheck();
+    let retry = waiting.begin_read().unwrap();
+    assert!(waiting.read_answered(retry, Read::Plan(Box::new(plan_of(&card_view())))));
+    assert_ne!(view(&waiting).list, opening);
+    assert_eq!(waiting.operation(Act::Approve), Some(approve));
+    assert!(waiting.operation(Act::Undo).is_some());
+}
+
+#[test]
+fn the_same_digest_on_a_different_base_cannot_take_a_press_from_a_file_review() {
+    let mut waiting = waiting(card_view());
+    waiting.open_review();
+    let approve = waiting.operation(Act::Approve).unwrap();
+    let mut replacement = plan_of(&card_view());
+    replacement.base_revision += 1;
+    waiting.recheck();
+    let serial = waiting.begin_read().unwrap();
+    assert!(waiting.read_answered(serial, Read::Plan(Box::new(replacement))));
+    assert!(!waiting.reviewing_change());
+    assert_eq!(waiting.send(Act::Approve, &approve), None);
+    assert_eq!(waiting.operation(Act::Undo), None);
+    assert!(waiting.review_again());
+    assert!(waiting.operation(Act::Approve).is_some());
+}
+
+#[test]
 fn a_failed_check_after_a_lost_reply_never_reactivates_the_old_buttons() {
     let mut waiting = waiting(card_view());
     waiting.open_review();
@@ -698,6 +809,9 @@ fn answers_read_as_subconscious_words_them() {
         apply_answer(Err(&refusal("plan_unknown", "gone", None))),
         Answer::Gone
     );
+    let replaced = refusal("plan_stale", "replaced", None);
+    assert_eq!(apply_answer(Err(&replaced)), Answer::Gone);
+    assert_eq!(revert_answer(Err(&replaced)), Answer::Gone);
     assert_eq!(
         apply_answer(Err(&refusal("approval_surface_unavailable", "none", None))),
         Answer::Refused(
@@ -795,13 +909,9 @@ fn the_title_names_who_changed_how_many_settings() {
         (&["Cedar"], 1, "Cedar changed a setting"),
         (&["Cedar", "Mae"], 4, "Cedar and Mae changed 4 settings"),
         (&["Cedar", "Mae", "Finch"], 6, "3 Fonsos changed 6 settings"),
-        (
-            &[],
-            3,
-            "3 settings were changed in CortexKit\u{2019}s files",
-        ),
-        (&[], 1, "A setting was changed in CortexKit\u{2019}s files"),
-        (&[], 0, "A settings file changed"),
+        (&[], 3, "3 settings were changed outside Alfonso"),
+        (&[], 1, "A setting was changed outside Alfonso"),
+        (&[], 0, "Settings were changed outside Alfonso"),
     ];
     for (names, settings, words) in titles {
         assert_eq!(title(&fonsos(names), settings), words);
@@ -979,7 +1089,15 @@ fn what_loosens_a_protection_comes_first_and_says_so() {
         said("On", "Off")
     );
     assert_eq!(
-        offline(plan_groups(fields, &[], None, &state, &names, &|_| None)),
+        offline(plan_groups(
+            fields,
+            &[],
+            None,
+            &state,
+            &names,
+            &|_| None,
+            true
+        )),
         said("true", "false")
     );
 }
@@ -1082,6 +1200,7 @@ fn a_cards_plan_names_each_changes_project_and_merges_nothing() {
         &SettingsState::default(),
         &ModuleNames::default(),
         &name,
+        true,
     );
     let [group] = groups.as_slice() else {
         panic!("one module")
@@ -1108,6 +1227,47 @@ fn a_cards_plan_names_each_changes_project_and_merges_nothing() {
             .iter()
             .all(|row| !row.spoken.contains("unlisted"))
     );
+}
+
+#[test]
+fn a_local_settings_card_uses_the_held_title_beside_the_exact_path() {
+    let (state, names) = drawn_state();
+    let empty = SettingsState::default();
+    let field = ChangedField {
+        module_id: "magic-context".into(),
+        project_id: None,
+        path: "/clock_note".into(),
+        old: Some(json!("30m")),
+        new: Some(json!("1h")),
+        old_source: None,
+        new_source: None,
+        apply: "live".into(),
+        reasons: Vec::new(),
+    };
+    let groups = |state, here| {
+        plan_groups(
+            std::slice::from_ref(&field),
+            &[],
+            None,
+            state,
+            &names,
+            &|_| None,
+            here,
+        )
+    };
+    let local = groups(&state, true);
+    assert_eq!(local[0].name, "Context and Memory Manager");
+    let shown = &local[0].rows[0];
+    assert_eq!(shown.title(), Some("Clock note interval"));
+    assert!(shown.spoken.contains("/clock_note"));
+    for fallback in [groups(&empty, true), groups(&state, false)] {
+        let exact = &fallback[0].rows[0];
+        assert_eq!(exact.title(), None);
+        assert_eq!(
+            (&exact.path, &exact.old, &exact.new),
+            (&shown.path, &shown.old, &shown.new)
+        );
+    }
 }
 
 fn sample_025_40(name: &str) -> Value {

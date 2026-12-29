@@ -14,6 +14,7 @@ use crate::wire::{Op, is_prefrontal};
 
 /// Agent Coordination's capability behind New, Edit and Fork.
 const AUTHORING: &str = "persona-authoring/v2";
+const RELEASE_CHANGES: &str = "persona-release-changes/v1";
 
 /// Whether a release may be published from the app. It stays off until one
 /// release has gone from this app to the Catalog and back as an install:
@@ -63,14 +64,16 @@ impl Offers {
             .map(|operation| operation.name.as_str())
             .collect();
         let serves = |ops: &[Op]| ops.iter().all(|op| served.contains(&op.name()));
-        let authoring = catalog
-            .modules
-            .iter()
-            .filter(|module| is_prefrontal(&module.module_id))
-            .filter_map(|module| module.capabilities.as_ref())
-            .any(|capabilities| capabilities.provides.iter().any(|one| one == AUTHORING));
+        let provides = |feature: &str| {
+            catalog
+                .modules
+                .iter()
+                .filter(|module| is_prefrontal(&module.module_id))
+                .filter_map(|module| module.capabilities.as_ref())
+                .any(|capabilities| capabilities.provides.iter().any(|one| one == feature))
+        };
         Self {
-            author: authoring
+            author: provides(AUTHORING)
                 && serves(&[
                     Op::CorePersonaRead,
                     Op::CorePersonaPreview,
@@ -78,7 +81,9 @@ impl Offers {
                     Op::CorePersonaRequestStatus,
                 ]),
             delete: serves(&[Op::CorePersonaDelete, Op::CorePersonaRequestStatus]),
-            publish: PUBLISH_PROVEN && serves(&[Op::CorePersonaPublishPrepare]),
+            publish: PUBLISH_PROVEN
+                && provides(RELEASE_CHANGES)
+                && serves(&[Op::CorePersonaPublishPrepare]),
         }
     }
 

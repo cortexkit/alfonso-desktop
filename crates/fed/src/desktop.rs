@@ -2,6 +2,9 @@
 
 use std::sync::Arc;
 
+use cortexkit_fed_client::AppVersion;
+use unicode_normalization::UnicodeNormalization;
+
 use crate::login::{LoginError, LoginStatus};
 use crate::{
     EnrollmentEnd, FedRuntime, FedStore, JoinPlatform, KeyListCall, PairingStatus, PublicKey,
@@ -11,11 +14,24 @@ use crate::{
 /// Both desktop front ends enroll and pair against the same control service.
 /// `key_list` asks the CortexKit service on this computer for the list that
 /// proves an account's signing key.
-pub fn runtime(store: FedStore, key_list: KeyListCall) -> Arc<FedRuntime> {
+pub fn runtime(
+    store: FedStore,
+    key_list: KeyListCall,
+    version: &str,
+    build: &str,
+) -> Arc<FedRuntime> {
+    let app_version = match AppVersion::new(version, build) {
+        Ok(version) => Some(version),
+        Err(error) => {
+            tracing::warn!(%error, "App version will not be sent to paired computers");
+            None
+        }
+    };
     Arc::new(FedRuntime::new(
         "https://rdv.cortexkit.io".into(),
         Arc::new(store),
         key_list,
+        app_version,
     ))
 }
 
@@ -31,10 +47,29 @@ pub fn platform() -> JoinPlatform {
 
 /// How the account lists the app on this computer.
 pub fn device_name(computer: Option<&str>) -> String {
-    match computer {
-        Some(name) => format!("Alfonso on {name}"),
-        None => "Alfonso Desktop".into(),
+    const PREFIX: &str = "Alfonso on ";
+    const MAX_BYTES: usize = 256;
+    let Some(computer) = computer else {
+        return "Alfonso Desktop".into();
+    };
+    let name: String = computer
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .nfc()
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        return "Alfonso Desktop".into();
     }
+    // The limit counts UTF-8 bytes after composing the name, including the prefix.
+    let end = name.floor_char_boundary(MAX_BYTES - PREFIX.len());
+    format!("{PREFIX}{}", name[..end].trim_end())
+}
+
+/// A name from the operating system when Connected Devices hasn't given one.
+pub fn system_computer_name() -> Option<String> {
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Recheck the saved attempt with the computer with this key, never recreate
@@ -95,7 +130,9 @@ pub fn refusal_words(error: &RuntimeError) -> String {
         RuntimeError::SignInExpired => {
             "The sign-in ran out of time before the request went out. Sign in again.".into()
         }
-        RuntimeError::EnrollmentRefused => "Your account refused this desktop’s request.".into(),
+        RuntimeError::EnrollmentRefused | RuntimeError::EnrollmentRefusedRetry(_) => {
+            "Your account refused this desktop’s request.".into()
+        }
         RuntimeError::EnrolledElsewhere => {
             "This computer still belongs to another account. Remove it there first, then sign in \
              here again."
@@ -156,5 +193,20 @@ pub fn ended_words(end: EnrollmentEnd) -> &'static str {
             "This join can’t be finished, because part of its key is gone from the system’s key \
              store. Start again."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_computer_name_with_a_line_break_fits_the_service_limit() {
+        let computer = format!("Lab\n{}", "é".repeat(196));
+        let name = device_name(Some(&computer));
+        assert_eq!(name, format!("Alfonso on Lab {}", "é".repeat(120)));
+        assert_eq!(name.len(), 255);
+        assert_eq!(device_name(Some("Cafe\u{301}")), "Alfonso on Café");
+        assert_eq!(device_name(Some("\r\n\t")), "Alfonso Desktop");
     }
 }

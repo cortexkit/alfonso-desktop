@@ -153,6 +153,7 @@ async fn probe(project: &str, folder: Option<PathBuf>) -> Result<(), String> {
     let target = Target::Project(project.to_owned());
     let plan = preview(&target, here.read(&target.preview()).await).map_err(|failure| {
         let words = match failure {
+            Failure::CannotAsk => "couldn’t ask for confirmation".into(),
             Failure::Refused(code) => format!("refused ({code})"),
             Failure::InUse(fonsos) => format!("{} Fonsos still work on it", fonsos.len()),
             Failure::Unreadable => "an answer this app can't read".into(),

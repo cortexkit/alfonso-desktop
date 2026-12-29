@@ -1,7 +1,7 @@
 use std::{
     fmt,
     sync::Arc,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The keys computers are known by: the account lists each computer to pair
@@ -12,10 +12,11 @@ use zeroize::Zeroizing;
 
 use crate::{FedStore, KeyListCall, login::SignIn, signing_keys::SigningKeys};
 
+use cortexkit_fed_client::AppVersion;
 pub use cortexkit_fed_client::{OlderSide, remote_pairing::PairingTarget};
 pub use link::{
     CatalogKind, CatalogOp, CatalogView, CatalogWatch, ChangeOrder, Link, LinkError, LinkWatch,
-    PairedComputer, PresenceReplyRoute, PresenceWatchMode,
+    PairedComputer, PairingLoss, PresenceReplyRoute, PresenceWatchMode,
 };
 pub use pairing::{
     Attempt, NotGrantedReason, PairingDetails, PairingFailure, PairingOutcome, PairingPrompt,
@@ -128,6 +129,8 @@ pub enum StoppedJoin {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PendingApproval {
+    /// The account this request was made to join.
+    pub account_id: String,
     /// The account's id for this request to join, as the enroll reply gave it
     /// (a 26-character uppercase ULID: a sortable unique id). Another device's list of requests to
     /// approve names the request by the same id.
@@ -137,6 +140,8 @@ pub struct PendingApproval {
     /// list of requests to approve carries it for each request.
     pub fingerprint: String,
     pub code: Option<String>,
+    /// The account’s latest time for letting the request in without an answer.
+    pub activate_after_ms: Option<i64>,
     pub expires_at: Option<SystemTime>,
     /// The next scheduled poll, or none if the service's delay exceeds the clock's range.
     pub next_poll_at: Option<Instant>,
@@ -145,6 +150,7 @@ pub struct PendingApproval {
 impl fmt::Debug for PendingApproval {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingApproval")
+            .field("activate_after_ms", &self.activate_after_ms)
             .field("expires_at", &self.expires_at)
             .field("next_poll_at", &self.next_poll_at)
             .finish_non_exhaustive()
@@ -190,6 +196,10 @@ pub enum RuntimeError {
     InvalidDeviceName,
     SignInExpired,
     EnrollmentRefused,
+    /// The account refused the join and named how long to wait before another.
+    EnrollmentRefusedRetry(Duration),
+    /// This account is still waiting before it accepts a new request from these keys.
+    EnrollmentCooldown(Duration),
     /// This computer still belongs to another account, or waits there to be
     /// approved. Its key, which its pairings hang on, can be in one account at
     /// a time.
@@ -206,6 +216,8 @@ pub enum RuntimeError {
     /// The service couldn't be reached, or its answer was lost. Trying again
     /// helps.
     ServiceUnreachable,
+    /// The service is unavailable and named how long to wait before retrying.
+    ServiceUnreachableRetry(Duration),
     PairingTargetUnavailable,
     NotPaired,
     TooLateToCancelPairing,
@@ -273,12 +285,16 @@ impl fmt::Display for RuntimeError {
             Self::InvalidPlatform => "This platform is not supported for joining.",
             Self::InvalidDeviceName => "The device name must be 1 to 256 bytes.",
             Self::SignInExpired => "Sign in again to join this computer.",
-            Self::EnrollmentRefused => "The service refused enrollment.",
+            Self::EnrollmentRefused
+            | Self::EnrollmentRefusedRetry(_)
+            | Self::EnrollmentCooldown(_) => "The service refused enrollment.",
             Self::EnrolledElsewhere => "This computer still belongs to another account.",
             Self::AccountFull => "The account has no room for another device.",
             Self::AppTooOld => "This app is too old for the account service.",
             Self::AccountKeyUnproven => ACCOUNT_KEY_UNPROVEN_WORDS,
-            Self::ServiceUnreachable => "The account service can’t be reached right now.",
+            Self::ServiceUnreachable | Self::ServiceUnreachableRetry(_) => {
+                "The account service can’t be reached right now."
+            }
             Self::PairingTargetUnavailable => "That computer is no longer available to pair.",
             Self::NotPaired => "This computer isn't paired with that one.",
             Self::TooLateToCancelPairing => "The match was already sent. Wait for the result.",
@@ -312,6 +328,13 @@ pub enum AccountProxyFault {
     /// The proxy's setting itself can't be used, or its answer isn't one a
     /// proxy gives (an address that can't be understood, an unsupported kind).
     Unusable,
+}
+
+/// A final answer about this desktop’s saved sign-in, not about the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountEnded {
+    Removed,
+    SignInEnded,
 }
 
 /// This app's side of a batch that pairs it with several computers at once.
@@ -354,11 +377,22 @@ pub struct FedRuntime {
 
 impl FedRuntime {
     /// Open the saved account state on the Tokio runtime that will run the
-    /// connection tasks. A join asks `key_list` before each request whose
-    /// answer can bring the account's signing key.
-    pub fn new(control_url: String, store: Arc<FedStore>, key_list: KeyListCall) -> Self {
+    /// connection tasks. Starting or resuming a join asks `key_list` for a
+    /// newer signed list. The client must verify the account key even when
+    /// only the list shipped with the app is available.
+    pub fn new(
+        control_url: String,
+        store: Arc<FedStore>,
+        key_list: KeyListCall,
+        app_version: Option<AppVersion>,
+    ) -> Self {
         Self {
-            dev: dev::Runtime::new(control_url, store, SigningKeys::shipped(key_list)),
+            dev: dev::Runtime::new(
+                control_url,
+                store,
+                SigningKeys::shipped(key_list),
+                app_version,
+            ),
         }
     }
 
@@ -366,7 +400,7 @@ impl FedRuntime {
     fn with_custody(
         control_url: String,
         store: Arc<FedStore>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
         factory: impl FnOnce() -> crate::store::Result<crate::secrets::CustodyItems>,
     ) -> Self {
         Self {
@@ -383,6 +417,10 @@ impl FedRuntime {
     /// refused with `account_deleted`. The connection has stopped by then.
     pub fn account_deleted(&self) -> watch::Receiver<bool> {
         self.dev.account_deleted()
+    }
+
+    pub fn account_ended(&self) -> watch::Receiver<Option<AccountEnded>> {
+        self.dev.account_ended()
     }
 
     /// Changes each time the control connection brings a notice that the
@@ -438,6 +476,16 @@ impl FedRuntime {
             .ok_or(crate::deletion::DeviceCallError::Call(
                 crate::deletion::DeletionError::InvalidReply,
             ))
+    }
+
+    /// Name the computer this desktop runs on, using the current credential
+    /// only if it still belongs to `account`. Does not retry or renew a token.
+    pub async fn name_host(
+        &self,
+        account: &str,
+        host: &str,
+    ) -> Result<crate::device_host::Outcome, crate::device_host::Failure> {
+        self.dev.name_host(account, host).await
     }
 
     /// Open the saved account anew, as a start of the app does, while its
@@ -575,6 +623,11 @@ impl FedRuntime {
     /// Erase the same after the service said that the account was deleted. A
     /// deleted account has no device list left, so nothing is asked.
     pub async fn forget_deleted_account(&self) -> Result<(), RuntimeError> {
+        self.dev.leave(dev::DeviceList::Skip).await.result
+    }
+
+    /// Remove the saved sign-in and pairings without asking the account service.
+    pub async fn forget_ended_account(&self) -> Result<(), RuntimeError> {
         self.dev.leave(dev::DeviceList::Skip).await.result
     }
 

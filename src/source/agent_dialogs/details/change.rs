@@ -83,7 +83,7 @@ pub(crate) struct MoveStart {
     pub(crate) lost: bool,
 }
 
-/// Stop the move or Try again, sent to the computer the move leaves: that
+/// Stop the move, sent to the computer the move leaves: that
 /// computer, with the link it went over, the move, and the request key.
 /// Kept while its answer is on its way, and after one that was lost until
 /// a read shows how it went, so an opening of the details now or later can
@@ -96,8 +96,6 @@ pub(crate) struct MoveAbort {
     pub(crate) name: Option<String>,
     pub(crate) cut: String,
     pub(crate) request_key: String,
-    /// It was Try again under a stop that got stuck.
-    pub(crate) retry: bool,
     /// Its answer hasn't come yet.
     pub(crate) in_flight: bool,
     /// A sending of it went unanswered, and nothing has settled it since.
@@ -584,7 +582,7 @@ pub(super) fn send(
                 held.in_flight.settle(lock, result);
                 match action {
                     Action::ConfirmMove => held.settle_move(&review.agent, &attempt, &outcome),
-                    Action::Stop | Action::TryAgain => {
+                    Action::Stop => {
                         held.settle_abort(&review.agent, &attempt, &outcome);
                     }
                     _ => {}
@@ -735,7 +733,7 @@ fn end(
     let (agent, attempt) = (&change.pressed.review.agent, &change.attempt);
     match change.pressed.action {
         Action::ConfirmMove => actions.settle_move(agent, attempt, &Outcome::Unsent(why)),
-        Action::Stop | Action::TryAgain => {
+        Action::Stop => {
             actions.settle_abort(agent, attempt, &Outcome::Unsent(why));
         }
         _ => {}

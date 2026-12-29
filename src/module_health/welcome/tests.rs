@@ -81,35 +81,35 @@ fn a_computer_with_nothing_set_up_shows_the_welcome_and_nothing_of_the_frame() {
 }
 
 #[test]
-fn a_computer_without_ck_shows_the_welcome_with_setup_disabled() {
+fn a_computer_without_ck_leads_to_the_setups_download_and_starts_nothing() {
     let mut rt = with(scenes::not_installed);
     assert!(rect_of(&rt, WELCOME).is_some(), "no welcome");
     assert!(!frame_drawn(&rt), "the frame stands around the welcome");
-    assert!(shows_text(&rt, rules::TITLE) && shows_text(&rt, rules::CANT_SET_UP));
-    assert!(!shows_text(&rt, rules::PLAN_FIRST));
-    assert!(
-        !shows_text(&rt, alfonso_core::input::RETURN),
-        "a hint for a key that does nothing"
-    );
-    let button = rt
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(SET_UP_BUTTON))
-        .expect("Set up CortexKit is drawn");
-    assert!(!button.focusable, "a disabled button takes the keyboard");
-    assert_eq!(button.rect[3], crate::ui::scale::CONTROL_REGULAR);
-    // Neither its press nor Return starts anything, gate or no gate.
+    assert!(shows_text(&rt, rules::TITLE) && shows_text(&rt, rules::UPDATE_ONLY));
+    assert!(!shows_text(&rt, rules::PLAN_FIRST) && !shows_text(&rt, rules::CANT_SET_UP));
+    assert!(shows_text(&rt, alfonso_core::input::RETURN));
+    assert!(rect_of(&rt, SET_UP_BUTTON).is_none());
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(DOWNLOAD_BUTTON));
+    let button = rect_of(&rt, DOWNLOAD_BUTTON).expect("the download is offered");
+    assert_eq!(button[3], crate::ui::scale::CONTROL_REGULAR);
+    // A press and Return each open the page once, and no setup starts.
     rt.update(|s, _| {
         *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+        s.documents.outside = Some(Vec::new());
     });
     let _ = crate::gate::take_authorized();
     settle(&mut rt, 35);
-    click(&mut rt, button.rect);
+    click(&mut rt, button);
     rt.key(KeyEvent {
         key: Key::Enter,
         mods: Mods::default(),
     });
     settle(&mut rt, 3);
+    let page = crate::panes::document::outside::Action::Web(rules::setup_download().unwrap());
+    assert_eq!(
+        rt.state.documents.outside.take().unwrap(),
+        [page.clone(), page]
+    );
     assert!(crate::gate::take_authorized().is_empty());
     assert_eq!(rt.state.setup_run.invocation, None);
     assert!(rt.state.windows.first().dialog.is_none());
@@ -202,9 +202,9 @@ fn connect(rt: &mut Runtime<App>) {
 
 #[test]
 fn a_computer_without_cortexkit_opens_on_the_welcome_from_the_first_frame() {
-    for (hint, welcome) in [
-        (Here::NotSetUp, Welcome::SetUp),
-        (Here::NotInstalled, Welcome::CantSetUp),
+    for (hint, note) in [
+        (Here::NotSetUp, Welcome::SetUp.note()),
+        (Here::NotInstalled, rules::UPDATE_ONLY),
     ] {
         let mut rt = first_frame(hint);
         assert!(
@@ -213,7 +213,7 @@ fn a_computer_without_cortexkit_opens_on_the_welcome_from_the_first_frame() {
         );
         assert!(!frame_drawn(&rt), "{hint:?}: the frame on the first frame");
         assert!(!no_link_drawn(&rt), "{hint:?}: the no-link notice is drawn");
-        assert!(shows_text(&rt, welcome.note()), "{hint:?}");
+        assert!(shows_text(&rt, note), "{hint:?}");
         // The first try fails: the welcome stays while `ck`'s status read
         // is out, and after it answers the same.
         fail_first_try(&mut rt);

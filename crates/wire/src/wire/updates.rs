@@ -4,7 +4,7 @@
 
 use subc_control::{UpdatesStatus, UpgradeCheckIndexState, UpgradeCheckReason, UpgradeCheckReport};
 
-use crate::setup::upgrade::{RECOVERY_NEEDED, RunState};
+use crate::setup::upgrade::RECOVERY_NEEDED;
 
 mod feed;
 pub use feed::{Check, Feed, Report};
@@ -60,20 +60,70 @@ impl<'a> From<&'a UpdatesStatus> for Reading<'a> {
     }
 }
 
-/// The newest run of an update, whoever started it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Apply {
-    pub run_id: String,
-    pub state: RunState,
+/// The service can report a completed installation alongside its last check
+/// from *before* that installation. Even a refresh can return that pair.
+#[derive(Default)]
+pub struct AfterUpdate {
+    run: String,
+    obsolete_check: Option<u64>,
 }
 
-/// The run the status names, so that an update started in a terminal shows
-/// here too. This is the one place that reads it. Today it is always none:
-/// the client library keeps `updates.status.apply` as an untyped member that
-/// the service sends as null. Once the library gives it a type, this reads
-/// `status.apply`'s `run_id` and `state`, and nothing else has to change.
-pub fn apply(_status: &UpdatesStatus) -> Option<Apply> {
-    None
+impl AfterUpdate {
+    /// Only the first check seen with this success can be obsolete. Once
+    /// the check time changes, accept the new report even if the computer's
+    /// clock was set back. Both timestamps come from the installed `ck`.
+    pub fn waiting(&mut self, status: &UpdatesStatus) -> bool {
+        let Some(run) = status.apply.as_ref() else {
+            return false;
+        };
+        let Some(id) = run
+            .get("run_id")
+            .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        if run.get("state").and_then(|v| v.as_str()) != Some("succeeded")
+            || run.get("result").and_then(|v| v.as_str()) == Some("stopped")
+        {
+            return false;
+        }
+        let (Some(report), Some(end)) = (
+            &status.report,
+            run.get("finished_at_ms").and_then(|v| v.as_u64()),
+        ) else {
+            return false;
+        };
+        let checked = report.checked_at_ms;
+        if self.run != id {
+            self.run = id.to_owned();
+            self.obsolete_check = (checked < end).then_some(checked);
+        } else if self.obsolete_check != Some(checked) {
+            self.obsolete_check = None;
+        }
+        self.obsolete_check.is_some()
+    }
+}
+
+/// A run started outside Alfonso can be followed by its id. The caller
+/// validates it again when building the arguments for `ck upgrade --follow`.
+pub fn running(status: &UpdatesStatus) -> Option<&str> {
+    let run = status.apply.as_ref()?;
+    let id = run.get("run_id")?.as_str()?;
+    (!id.is_empty() && run.get("state")?.as_str()? == "running").then_some(id)
+}
+
+/// A terminal update can start and finish between two notifications. The
+/// top-level run is newer than the copy inside the last check, which can
+/// still describe an earlier attempt with the same plan.
+pub fn partly_installed(status: &UpdatesStatus) -> Option<&str> {
+    let run = status.apply.as_ref()?;
+    let id = run.get("run_id")?.as_str()?;
+    (!id.is_empty()
+        && run.get("state")?.as_str()? == "failed"
+        && run.get("result")?.as_str()? == "partly"
+        && matches!(Reading::from(status), Reading::CutOff(_)))
+    .then_some(id)
 }
 
 impl Reading<'_> {
@@ -96,6 +146,83 @@ mod tests {
 
     fn report(bytes: &[u8]) -> UpgradeCheckReport {
         serde_json::from_slice(bytes).unwrap()
+    }
+
+    #[test]
+    fn only_a_success_newer_than_the_check_invalidates_it_once() {
+        let report = report(fixture_bytes!("updates-v1/ck-service-and-module.json"));
+        let checked = report.checked_at_ms;
+        let mut status = UpdatesStatus::new(Some(report), false);
+        let mut after = AfterUpdate::default();
+        assert!(!after.waiting(&status));
+        for state in ["running", "failed", "unknown", "succeeded"] {
+            status.apply = Some(
+                serde_json::json!({"run_id":"first", "state":state, "finished_at_ms":checked + 1}),
+            );
+            assert_eq!(running(&status), (state == "running").then_some("first"));
+            assert_eq!(after.waiting(&status), state == "succeeded");
+        }
+        status.refreshing = true;
+        assert!(after.waiting(&status));
+        status.report.as_mut().unwrap().checked_at_ms = checked - 1;
+        assert!(!after.waiting(&status), "the clock went back");
+        status.report.as_mut().unwrap().checked_at_ms = checked;
+        assert!(!after.waiting(&status), "one wait per run");
+        status.apply.as_mut().unwrap()["run_id"] = "second".into();
+        assert!(after.waiting(&status));
+        status.report.as_mut().unwrap().checked_at_ms += 1;
+        assert!(!after.waiting(&status));
+        assert!(!AfterUpdate::default().waiting(&status), "equal timestamps");
+    }
+
+    #[test]
+    fn a_stopped_update_keeps_the_available_updates() {
+        let report = report(fixture_bytes!("updates-v1/ck-service-and-module.json"));
+        let checked = report.checked_at_ms;
+        assert!(!report.updates.is_empty());
+        let mut status = UpdatesStatus::new(Some(report), false);
+        status.apply = Some(serde_json::json!({
+            "run_id": "r-1", "state": "failed", "result": "stopped",
+            "finished_at_ms": checked + 1, "error": {
+                "code": "stopped", "sentence": "The update was stopped. Nothing was changed."
+            }
+        }));
+        assert!(
+            matches!(Reading::from(&status), Reading::Checked(report) if !report.updates.is_empty())
+        );
+        assert_eq!(running(&status), None);
+        assert_eq!(partly_installed(&status), None);
+        let mut after = AfterUpdate::default();
+        assert!(!after.waiting(&status));
+        // The outcome, not the broad terminal state, says if anything changed.
+        status.apply.as_mut().unwrap()["state"] = "succeeded".into();
+        assert!(!after.waiting(&status));
+    }
+
+    #[test]
+    fn a_partial_terminal_update_is_not_a_power_cut_or_a_declined_update() {
+        let cut = report(fixture_bytes!(
+            "ck-upgrade-run-v1/check-recovery-needed.json"
+        ));
+        let mut status = UpdatesStatus::new(Some(cut), false);
+        assert_eq!(partly_installed(&status), None);
+        let last: Value =
+            serde_json::from_slice(fixture_bytes!("ck-upgrade-run-v1/last-partly.json")).unwrap();
+        status.apply = Some(last["run"].clone());
+        assert_eq!(partly_installed(&status), Some("20261222T160000Z-4f9a"));
+        let mut current = status.clone();
+        current.report = Some(report(fixture_bytes!("updates-v1/ck-current.json")));
+        assert_eq!(partly_installed(&current), None);
+        for key in ["run_id", "state", "result"] {
+            let mut broken = status.clone();
+            broken.apply.as_mut().unwrap()[key] = Value::Null;
+            assert_eq!(partly_installed(&broken), None);
+        }
+        let no: Value =
+            serde_json::from_slice(fixture_bytes!("ck-upgrade-run-v1/last-not-approved.json"))
+                .unwrap();
+        status.apply = Some(no["run"].clone());
+        assert_eq!(partly_installed(&status), None);
     }
 
     /// The code of the reason that a failed check gives.

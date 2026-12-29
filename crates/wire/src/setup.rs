@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::doctor::{ErrorEvent, Fields, Line as AnyLine, envelope, nullable, objects, words};
 
+pub mod hub_move;
 pub mod inputs;
 pub mod join;
 pub mod members;
@@ -285,6 +286,10 @@ pub struct Summary {
 /// The error codes the contract names. Any other code is read by its
 /// sentence and `retry`.
 pub const BAD_COMMAND: &str = "bad_command";
+/// This Mac's macOS is older than CortexKit supports. Nothing is downloaded
+/// or changed and `retry` is false: starting again can't help until macOS
+/// itself is updated. Setup and an update both refuse with this code.
+pub const MACOS_TOO_OLD: &str = "macos_too_old";
 
 /// Bytes received by the small installer before it starts the full setup.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -339,7 +344,20 @@ pub enum Event {
 
 /// Decodes one stdout line of `ck setup --stream`.
 pub fn decode_line(bytes: &[u8]) -> Line {
-    envelope(SCHEMA, bytes, |kind, fields, _| event(kind, fields))
+    let mut can_stop = None;
+    let mut line = envelope(SCHEMA, bytes, |kind, mut fields, unreadable| {
+        can_stop = fields.0.remove("can_stop").map(|value| {
+            value.as_bool().unwrap_or_else(|| {
+                unreadable.push("can_stop");
+                false
+            })
+        });
+        event(kind, fields)
+    });
+    if let Ok(line) = &mut line {
+        line.can_stop = can_stop;
+    }
+    line
 }
 
 pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Event> {

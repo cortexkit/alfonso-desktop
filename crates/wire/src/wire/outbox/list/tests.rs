@@ -9,7 +9,10 @@ use super::super::{NeedsProgram, SavedMessage};
 use super::*;
 use crate::attachments::Staged;
 
+mod model_retry;
 mod orders;
+mod required_check;
+mod selected_turn;
 
 const HARNESS: &str = "opencode";
 const SESSION: &str = "ses_a";
@@ -259,6 +262,7 @@ fn rule_2_waits_and_reasons_keep_their_meaning() {
     assert_eq!(sent.state, SendState::RunnerUnavailable);
     let (sent, _) = refused(json!({"reason": "error", "runnerCode": "harness_broken"}));
     let broken = NeedsProgram {
+        switched_off: false,
         broken: true,
         reason: None,
     };
@@ -480,7 +484,8 @@ fn rule_4_a_message_never_seen_goes_again_in_its_place() {
     assert!(outbox.due_retries_at(0., T0).due.is_empty());
     outbox.ready("c-2");
     assert_eq!(outbox.due_retries_at(5., T0).due, ["c-1"]);
-    assert_eq!(go(&mut outbox), ["c-1", "c-2"]);
+    assert_eq!(go(&mut outbox), ["c-1"], "the later one waits for its turn");
+    assert!(outbox.get("c-2").unwrap().resends());
     // It surely isn't there, so what the next try says of it is believed.
     let busy = CallError::Module(serde_json::from_value(refused_for_now()).unwrap());
     let answer = outbox.get("c-1").unwrap().recorded_delivery(Err(busy));
@@ -512,6 +517,82 @@ fn rule_4_a_message_never_seen_waits_with_the_others_for_a_move() {
     };
     let next = outbox.advance("a", 0., readers, |_| None);
     assert_eq!(next.send.as_deref(), Some("c-1"), "a later one went first");
+}
+
+#[test]
+fn a_direct_outcome_unknown_stays_unconfirmed_without_a_chat_entry() {
+    let answer = json!({
+        "code": "runner_refused",
+        "detail": {"class": "final", "runnerCode": "outcome_unknown"},
+        "message": "the runner answered outcome_unknown: This chat was replaced. The message may already have run.",
+    });
+    for previous in [false, true] {
+        let mut pending = outbox(SendState::Sending);
+        if previous {
+            pending.sent[0].state = lost();
+            pending.sent[0].uncertain = true;
+            pending.asked(&ids(&["c-1"]));
+            assert_eq!(pending.retry("c-1").as_deref(), Some("c-1"));
+        }
+        let error = serde_json::from_value(answer.clone()).unwrap();
+        let delivery = pending.sent[0].recorded_delivery(Err(CallError::Module(error)));
+        pending.apply_delivery_at("c-1", delivery, T0);
+        for opened in [false, true] {
+            if opened {
+                pending = reopened(&pending);
+            }
+            assert_eq!(
+                state(&pending),
+                SendState::Unconfirmed,
+                "previous={previous}, opened={opened}"
+            );
+            let missing = whole(vec![]);
+            settle(&mut pending, &missing);
+            assert!(asks(&pending, &missing).is_empty());
+            assert!(!pending.never_seen(&ids(&["c-1"])));
+            assert_eq!(pending.offers("c-1"), [Choice::Delete]);
+            assert!(pending.retry("c-1").is_none());
+            assert!(go(&mut pending).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_replaced_pending_message_stops_for_both_old_queues() {
+    for id in ["queued", "held"] {
+        let row = json!({
+            "id": id, "kind": "person", "state": "unknown", "rev": 1, "simple": true,
+            "place": "~001767225600000", "atMs": 1767225600000_i64,
+            "content": {
+                "acceptedAtMs": 1767225600000_i64, "endedAtMs": 1767225600000_i64,
+                "effectId": format!("app-{id}"), "parts": [], "state": "unknown", "text": "words",
+            },
+        });
+        let mut pending = with(vec![message(id, SendState::Held)]);
+        settle(&mut pending, &whole(vec![row]));
+        assert_eq!(pending.sent[0].state, SendState::Unconfirmed);
+        assert_eq!(pending.offers(id), [Choice::Delete]);
+        assert!(pending.retry(id).is_none());
+        assert!(go(&mut pending).is_empty());
+    }
+}
+
+#[test]
+fn missing_local_bytes_cannot_turn_uncertainty_into_a_new_send_after_a_restart() {
+    let mut pending = outbox(SendState::Unconfirmed);
+    pending.sent[0].files.push(Staged {
+        name: "diagram.png".into(),
+        mime: "image/png".into(),
+        bytes: Arc::from(vec![]),
+    });
+    pending.sent[0].missing.push((0, "a".repeat(64)));
+    let mut opened = reopened(&pending);
+    assert_eq!(opened.sent[0].missing.len(), 1);
+    assert_eq!(state(&opened), SendState::Unconfirmed);
+    assert!(!opened.never_seen(&ids(&["c-1"])));
+    assert_eq!(opened.offers("c-1"), [Choice::Delete]);
+    assert!(opened.retry("c-1").is_none());
+    assert!(go(&mut opened).is_empty());
 }
 
 /// What was asked before the message moved on says nothing about it now.

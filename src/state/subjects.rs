@@ -101,6 +101,12 @@ impl App {
         }
     }
 
+    /// The time that ages and countdowns are drawn for, in milliseconds. It
+    /// moves once a minute, and what reads it is drawn again then.
+    pub fn shown_now(&self) -> i64 {
+        self.fleet_model().now
+    }
+
     pub(crate) fn fleet_model(&self) -> FleetModel<'_> {
         let model = ShownBy::of(&self.model, &None);
         FleetModel {

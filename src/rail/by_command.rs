@@ -3,8 +3,7 @@
 //! how a person at the keyboard reaches them from there: a new quick session,
 //! and the Sessions list, or the Fonsos again.
 //!
-//! Each is offered only where the rail itself offers it: a new session where
-//! the New menu has its line, the lists where the rail's switch has both.
+//! The new session command is offered when the rail's New menu has its line.
 //! Going to a list opens a collapsed rail, shows the list and gives the
 //! keyboard to its first row, from where the arrows and Return go on. The
 //! Sessions list is often read only once it shows, so until its first row is
@@ -33,19 +32,17 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// The one that starts something new, where window `which` offers it.
-    pub(crate) fn new_session(s: &App, which: impl Which) -> Option<Self> {
-        entry_ready(s, which).then_some(Self::NewSession)
+    /// The one that starts something new, when a computer is ready.
+    pub(crate) fn new_session(s: &App) -> Option<Self> {
+        entry_ready(s).then_some(Self::NewSession)
     }
 
-    /// The one that shows the other of window `which`'s two lists, where the
-    /// rail's switch offers both.
-    pub(crate) fn other_list(s: &App, which: impl Which) -> Option<Self> {
-        let choice = &s.windows.get(which).quick_sessions;
-        if choice.sessions {
-            Some(Self::ShowFonsos)
+    /// The one that shows the other of window `which`'s two lists.
+    pub(crate) fn other_list(s: &App, which: impl Which) -> Self {
+        if s.windows.get(which).quick_sessions.sessions {
+            Self::ShowFonsos
         } else {
-            choice.offered.then_some(Self::ShowSessions)
+            Self::ShowSessions
         }
     }
 
@@ -65,9 +62,8 @@ impl Command {
         }
     }
 
-    /// Does what the row says in the window `tx` runs in. Whether it may is
-    /// asked again: the window can have stopped offering it since the row was
-    /// drawn.
+    /// Does what the row says in the window `tx` runs in. Starting a session
+    /// checks that a computer is still ready.
     pub(crate) fn run(self, s: &mut App, tx: &mut Tx) {
         match self {
             Self::NewSession => super::quick_area::start(s, tx),
@@ -81,9 +77,6 @@ impl Command {
 /// runs in, and gives the list the keyboard.
 fn show(s: &mut App, sessions: bool, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
-    if sessions && !Shown::peek(&s.windows.get(which).quick_sessions).offered {
-        return;
-    }
     let list = &s.windows.get(which).rail_list;
     let fonso = order(&s.model, Some(list))
         .first()

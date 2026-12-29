@@ -24,6 +24,8 @@ const AT_LEAST: &str = "\u{2265}";
 /// How the header opens: a health count or the progress of health checks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lead {
+    /// There is no link, so nothing is known of the modules now.
+    NoLink(&'static str),
     /// A pill counting the modules needing attention, the status bar's
     /// count, then how many are healthy.
     Attention { pill: String, healthy: String },
@@ -40,6 +42,20 @@ pub fn attention(count: usize) -> String {
     } else {
         format!("{count} need attention")
     }
+}
+
+/// The header's opening for `health` as it stands. None before the first
+/// health read has answered.
+pub fn lead_now(
+    health: &Health,
+    disk: Option<&crate::wire::disk::DiskStatus>,
+    hints: usize,
+) -> Option<Lead> {
+    if health.link_dropped() {
+        return Some(Lead::NoLink(crate::wire::reconnect::NO_LINK));
+    }
+    let summary = health.summary()?;
+    Some(lead_with(&summary, health.restarted(), disk, hints))
 }
 
 pub fn lead(summary: &Summary, restarted: bool) -> Lead {
@@ -76,6 +92,16 @@ pub fn version(fields: Option<&ListFields>) -> String {
     fields
         .and_then(|fields| fields.daemon.as_ref()?.version.clone())
         .unwrap_or_else(|| "\u{2014}".into())
+}
+
+/// The words after its version: how long it has run, or that it did as the app
+/// last heard of it.
+pub fn runs_for(health: &Health, now: i64, fields: Option<&ListFields>) -> String {
+    if health.link_dropped() {
+        super::HealthWord::LastSeenRunning.label().to_lowercase()
+    } else {
+        format!("running {}", running(now, fields).text())
+    }
 }
 
 /// How long Subconscious has run, on the model's minute clock `now`.
@@ -286,6 +312,36 @@ mod tests {
         assert_eq!(
             lead(&summary(0, 0, 0), false),
             Lead::Healthy("0 of 0 healthy".into())
+        );
+    }
+
+    #[test]
+    fn without_a_link_the_heading_counts_nothing_and_calls_nothing_running() {
+        use subc_client_rs::ConnectionState;
+        let mut health = Health::default();
+        assert_eq!(lead_now(&health, None, 0), None);
+        let ok = json!([{"module_id": "aft", "status": "ok", "consecutive_failures": 0}]);
+        health.set_entries(Ok(serde_json::from_value(ok).unwrap()));
+        let reading = fields(Vec::new(), Some((1, 1)));
+        let now = 1_000 + 65 * 60_000;
+        let said = |health: &Health| {
+            (
+                lead_now(health, None, 2),
+                runs_for(health, now, Some(&reading)),
+            )
+        };
+        let counted = Lead::Attention {
+            pill: "2 need attention".into(),
+            healthy: "1 of 1 healthy".into(),
+        };
+        assert_eq!(said(&health), (Some(counted), "running 1h 5m".to_owned()));
+        health.connection_changed(ConnectionState::Dropped);
+        assert_eq!(
+            said(&health),
+            (
+                Some(Lead::NoLink("No link to CortexKit")),
+                "last seen running".to_owned()
+            )
         );
     }
 

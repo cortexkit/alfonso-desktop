@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The native smoke check signs an arm64 test program, and a stand-in for the
+# The native smoke check signs a test program, and a stand-in for the
 # PDF reader bundled with it, without credentials.
 # Keep this test compatible with macOS's Bash 3.2.
 set -euo pipefail
@@ -18,21 +18,27 @@ started=$SECONDS
 # for a tag build.
 unset GITHUB_EVENT_NAME
 scripts=$(cd "$(dirname "$0")" && pwd)
+cpu=$(uname -m)
+case "$cpu" in
+    arm64) arch=arm64 ;;
+    x86_64) arch=x64 ;;
+    *) echo "Unsupported Mac processor: $cpu" >&2; exit 1 ;;
+esac
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir "$fixture/build output" "$fixture/no-keychain"
 binary="$fixture/build output/alfonso-desktop"
-cc -arch arm64 -x c -o "$binary" - <<'C'
+cc -arch "$cpu" -x c -o "$binary" - <<'C'
 int main(void) { return 0; }
 C
 # A different program stands in for the PDF reader, which bundle.sh takes
 # from beside the app's executable.
-cc -arch arm64 -x c -o "$fixture/build output/alfonso-desktop-pdf" - <<'C'
+cc -arch "$cpu" -x c -o "$fixture/build output/alfonso-desktop-pdf" - <<'C'
 int main(void) { return 1; }
 C
 # An empty library stands in for the Dock plug-in, whose own test is
 # script/test-dock-tile.sh.
-cc -arch arm64 -dynamiclib -x c -o "$fixture/build output/libalfonso_dock_tile.dylib" - <<'C'
+cc -arch "$cpu" -dynamiclib -x c -o "$fixture/build output/libalfonso_dock_tile.dylib" - <<'C'
 int alfonso_test_plug_in(void) { return 0; }
 C
 
@@ -87,9 +93,10 @@ print(plistlib.load(open(sys.argv[1], "rb"))["files2"]["PlugIns/AlfonsoDockTile.
 ' "$app/Contents/_CodeSignature/CodeResources")
 [[ "CDHash=$sealed" == "$(grep '^CDHash=' <<< "$dock_details")" ]]
 
-bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/rehearsal"
-archive=alfonso-desktop-darwin-arm64.zip
+bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal"
+archive="alfonso-desktop-darwin-$arch.zip"
 (cd "$fixture/rehearsal" && shasum -a 256 -c "$archive.sha256")
+python3 "$scripts/check-macos-binary.py" --libraries "$archive" "$app"
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/MacOS/alfonso-desktop* ]]
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/Helpers/alfonso-desktop-pdf* ]]
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile* ]]
@@ -103,22 +110,37 @@ mkdir "$fixture/setup ck"
 ck="$fixture/setup ck/ck"
 ck_notices="$fixture/setup ck/ck-THIRD-PARTY-NOTICES.md"
 printf 'ck license texts fixture\n' > "$ck_notices"
-cc -arch arm64 -x c -o "$ck" - <<'C'
+cc -arch "$cpu" -x c -o "$ck" - <<'C'
 int main(void) { return 2; }
 C
 codesign --force --sign - --options runtime --identifier io.cortexkit.test-ck "$ck"
 ck_digest=$(shasum -a 256 < "$ck")
 ck_signature=$(codesign -dv --verbose=4 "$ck" 2>&1 | grep -E '^(Identifier|CDHash|CodeDirectory|Signature)')
+setup_binary="$fixture/build output/alfonso-setup"
+cp "$binary" "$setup_binary"
+if "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
+    --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"; then
+    echo 'Accepted two bundles with the same main executable UUID' >&2
+    exit 1
+fi
+if ! grep -Fq 'Alfonso and Alfonso Setup share a build UUID' "$fixture/error"; then
+    printf 'Unexpected result from signing the duplicate fixture: %s\n' "$(<"$fixture/error")" >&2
+    exit 1
+fi
+cc -arch "$cpu" -x c -o "$setup_binary" - <<'C'
+int main(void) { return 3; }
+C
 "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
-    --setup-ck "$ck" "$binary" > "$fixture/setup result"
+    --setup-ck "$ck" "$setup_binary" > "$fixture/setup result"
 setup_app="$fixture/build output/Alfonso Setup.app"
 codesign --verify --deep --strict "$setup_app"
 setup_details=$(codesign -dv --verbose=4 "$setup_app" 2>&1)
 grep -Fxq 'Identifier=io.cortexkit.alfonso.setup' <<< "$setup_details"
 [[ ! -e "$setup_app/Contents/embedded.provisionprofile" ]]
-bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/rehearsal" "$ck"
-archive=alfonso-setup-darwin-arm64.zip
+bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal" "$ck"
+archive="alfonso-setup-darwin-$arch.zip"
 (cd "$fixture/rehearsal" && shasum -a 256 -c "$archive.sha256")
+python3 "$scripts/check-macos-binary.py" --libraries "$archive" "$setup_app"
 ditto -x -k "$fixture/rehearsal/$archive" "$fixture/unpacked"
 packed="$fixture/unpacked/Alfonso Setup.app/Contents/Helpers/ck"
 [[ "$(ls "$fixture/unpacked")" == 'Alfonso Setup.app' && "$(ls "${packed%/*}")" == ck && -x "$packed" ]]
@@ -141,7 +163,7 @@ fi
 refuse_setup_archive() {
     local missing="$setup_app/Contents/Resources/$1" message=$2
     mv "$missing" "$fixture/aside"
-    if bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/no-texts" "$ck" 2> "$fixture/error"; then
+    if bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/no-texts" "$ck" 2> "$fixture/error"; then
         echo "Packaged Alfonso Setup for macOS without $1" >&2
         exit 1
     fi
@@ -156,16 +178,16 @@ echo 'Passed: Alfonso Setup bundle and archive, its ck unchanged, the license te
 # rehearsal goes on.
 rm "$ck_notices"
 if GITHUB_EVENT_NAME=push "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" \
-    --dist "$fixture/dist" --setup-ck "$ck" "$binary" > /dev/null 2> "$fixture/error"; then
+    --dist "$fixture/dist" --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"; then
     echo 'A tag build made Alfonso Setup without the license texts of its ck' >&2
     exit 1
 fi
 grep -Fxq "A tag build of Alfonso Setup needs the license texts of its ck: $ck_notices" "$fixture/error"
 "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
-    --setup-ck "$ck" "$binary" > /dev/null 2> "$fixture/error"
+    --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"
 grep -Fxq "Alfonso Setup is packed without the license texts of its ck: $ck_notices" "$fixture/error"
 [[ ! -e "$setup_app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md" ]]
-bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/rehearsal" "$ck"
+bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal" "$ck"
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" != *ck-THIRD-PARTY-NOTICES.md* ]]
 echo 'Passed: Alfonso Setup without the license texts of its ck, refused on a tag build only'
 
@@ -228,15 +250,16 @@ expect_broken_reader --strict
 # A changed byte inside the reader's code leaves its signature, and the app's
 # record of that signature, as they were: only a deep check, which the release
 # script makes, hashes the reader's pages again.
-python3 - "$helper" <<'PY'
+text_offset=$(otool -l "$helper" | awk '$1 == "sectname" { code = $2 == "__text" } code && $1 == "offset" { print $2; code = 0 }')
+python3 - "$helper" "$text_offset" <<'PY'
 from pathlib import Path
 import sys
 
 reader = Path(sys.argv[1])
 code = bytearray(reader.read_bytes())
-ret = code.find(bytes.fromhex('c0035fd6'))  # arm64 `ret`
-assert ret > 0
-code[ret] ^= 1
+offset = int(sys.argv[2])
+assert 0 < offset < len(code)
+code[offset] ^= 1
 reader.write_bytes(bytes(code))
 PY
 expect_broken_reader --deep --strict
@@ -251,7 +274,7 @@ expect_failure 'Bundle signature verification failed'
 cp "$scripts/../../assets/icon/macos/colors/night.icns" "$dock_plug_in/Contents/Resources/night.icns"
 verify_signature "$app" - "$scripts" > /dev/null
 mv "$dock_plug_in" "$fixture/plug-in aside"
-if bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/no-plug-in" 2> "$fixture/error"; then
+if bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/no-plug-in" 2> "$fixture/error"; then
     echo 'Packaged a macOS archive without its Dock plug-in' >&2
     exit 1
 fi
@@ -266,7 +289,7 @@ printf 'changed after signing\n' >> "$notices"
 expect_failure 'Bundle signature verification failed'
 rm "$notices"
 expect_failure 'Bundle signature verification failed'
-if bash "$scripts/package-unix-archives.sh" darwin arm64 "$fixture/build output" "$fixture/no-notices" 2> "$fixture/error"; then
+if bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/no-notices" 2> "$fixture/error"; then
     echo 'Packaged a macOS archive without its license texts' >&2
     exit 1
 fi

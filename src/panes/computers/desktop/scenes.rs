@@ -1,7 +1,7 @@
 //! Named account-card pictures hold only display facts, never a connection.
 
 use alfonso_core::panes::computers::desktop::{
-    Joining, KeyStore, NotOpened, PairState, Unpaired, Way, cant_ask,
+    Joining, KeyStore, NotOpened, PairState, Unpaired, WaitReason, Way, cant_ask,
 };
 use alfonso_core::panes::device_approvals::OwnRequest;
 
@@ -47,6 +47,12 @@ pub(crate) const APPROVED_KEY_UNPROVEN: crate::Scene = ("desktop-approved-key-un
     light(s, Step::ApprovedKeyUnproven)
 });
 pub(crate) const HAS_ACCOUNT: crate::Scene = ("desktop-has-account", |s| show(s, Step::HasAccount));
+pub(crate) const COOLDOWN: crate::Scene = ("desktop-join-cooldown", |s| {
+    light(s, Step::Cooldown { tomorrow: false })
+});
+pub(crate) const COOLDOWN_TOMORROW: crate::Scene = ("desktop-join-cooldown-tomorrow", |s| {
+    light(s, Step::Cooldown { tomorrow: true })
+});
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
@@ -65,6 +71,9 @@ pub(crate) enum Step {
     TypeCode,
     Sending,
     Failed,
+    Cooldown {
+        tomorrow: bool,
+    },
     KeyUnproven,
     ApprovedKeyUnproven,
     /// The address already has an account reached by two ways.
@@ -211,6 +220,7 @@ pub(crate) fn show(s: &mut App, step: Step) {
             code: "WDJB-MJHT".into(),
             opened: matches!(step, Step::BrowserWaiting),
             notice: None,
+            silent: false,
         },
         Step::TypeCode => Joining::TypeCode {
             way: Way::Passkey,
@@ -220,16 +230,37 @@ pub(crate) fn show(s: &mut App, step: Step) {
         Step::Failed => Joining::Failed(
             "The sign-in provider had a problem. Try again, or choose another way.".into(),
         ),
+        Step::Cooldown { tomorrow } => {
+            // The sample day at noon UTC, with the longer wait ending at 09:10.
+            let noon = 1_800_014_400_000;
+            s.clock.pin_sample_at(noon);
+            s.model.now = noon;
+            let minutes = if tomorrow { 12 * 60 + 9 * 60 + 10 } else { 12 };
+            Joining::Cooldown {
+                received: noon,
+                until: noon + minutes * 60_000,
+                reason: WaitReason::Other(alfonso_fed::desktop::refusal_words(
+                    &alfonso_fed::RuntimeError::EnrollmentRefused,
+                )),
+            }
+        }
         Step::KeyUnproven => Joining::Failed(unproven_words()),
         Step::ApprovedKeyUnproven => Joining::Unproven(unproven_words()),
         Step::HasAccount => Joining::HasAccount {
             ways: vec![Way::GitHub, Way::Passkey],
             tried: Way::Email,
         },
-        Step::Approving => Joining::Approving {
-            code: Some("418207963551".into()),
-            own: None,
-        },
+        Step::Approving => {
+            let now = 1_798_654_620_000;
+            s.clock.pin_sample_at(now);
+            s.model.now = now;
+            Joining::Approving {
+                code: Some("418207963551".into()),
+                activate_after_ms: Some(1_798_741_020_000),
+                terminal_here: false,
+                own: None,
+            }
+        }
         Step::ApprovingHere => {
             let code = "4182-0796-3551";
             let card = s
@@ -241,6 +272,8 @@ pub(crate) fn show(s: &mut App, step: Step) {
                 .expect("the pinned join, named as this app");
             Joining::Approving {
                 code: Some(code.into()),
+                activate_after_ms: card.due_at,
+                terminal_here: false,
                 own: OwnRequest::new(&card.id, OWN_FINGERPRINT, Some(code)),
             }
         }
@@ -289,12 +322,40 @@ pub(crate) fn row_tells_why(s: &mut App, joined: bool) {
     let Some(id) = preview.and_then(|preview| preview.target.clone()) else {
         return;
     };
+    open_row_of(s, &id);
+}
+
+fn open_row_of(s: &mut App, id: &str) {
     let root = &s.view_of(crate::state::SCENE).root;
     let mut panes = root.panes().into_iter();
     let shown = panes.find(|(_, kind)| *kind == Component::Computers);
     if let Some((pane, _)) = shown {
-        super::super::open_row(s, crate::state::SCENE, pane, &id);
+        super::super::open_row(s, crate::state::SCENE, pane, id);
     }
+}
+
+/// Where the notice in the chat of a Fonso that moved to Birch leads: Birch's
+/// open row, while this app isn't paired with that computer.
+pub(crate) fn moved_to_birch(s: &mut App) {
+    super::super::storyboard(s, super::super::Storyboard::Rest);
+    // Of its example only the computers stay. The app is in the account here.
+    s.panes.computers.storyboard = None;
+    let name = crate::source::moved_away::BIRCH[2];
+    let mut target = None;
+    if let Some(Ok(list)) = &mut s.data.computers.read
+        && let Some(birch) = list.devices.first_mut()
+    {
+        birch.name = name.into();
+        target = Some(birch.fingerprint.clone());
+    }
+    if let Some(inventory) = &mut s.data.computers.inventory
+        && let Some(birch) = inventory.devices.first_mut()
+    {
+        birch.name = Some(name.into());
+    }
+    let id = target.expect("the example's computer");
+    with(s, Step::Joined, &id);
+    open_row_of(s, &id);
 }
 
 /// The account at `step`, with the app's own pairing about the computer
@@ -353,5 +414,5 @@ fn own_request_listed(s: &mut App) {
     if let Some(join) = cards.first_mut() {
         join.device_name = OWN_NAME.into();
     }
-    held.landed(Ok((cards, vec![])));
+    held.landed(Ok((cards.into(), vec![])));
 }

@@ -93,7 +93,7 @@ fn every_doctor_scene_draws_the_recordings_words_and_right_number_of_cards() {
             &[
                 "1 thing needs attention",
                 "The CortexKit service didn't answer.",
-                "Called from the notice that Fonso can't reach CortexKit on this computer.",
+                "Called from the notice that Alfonso can't reach CortexKit on this computer.",
             ],
             1,
         ),
@@ -127,7 +127,7 @@ fn every_doctor_scene_draws_the_recordings_words_and_right_number_of_cards() {
         (
             "doctor-no-ck",
             &[
-                "CortexKit's `ck` program isn't on this computer where Alfonso looks for it.",
+                "CortexKit's ck program isn't on this computer where Alfonso looks for it.",
                 "~/.local/share/cortexkit/cmd/ck",
             ],
             0,
@@ -135,7 +135,7 @@ fn every_doctor_scene_draws_the_recordings_words_and_right_number_of_cards() {
         (
             "doctor-cant-start",
             &[
-                "CortexKit's `ck` program is on this computer but couldn't be started.",
+                "CortexKit's ck program is on this computer but couldn't be started.",
                 "~/.local/share/cortexkit/cmd/ck",
             ],
             0,

@@ -1,0 +1,53 @@
+[package]
+# The program people start, `alfonso-desktop`. The window is a library at the
+# root of the repository, so that a large area of it can move into a crate of
+# its own between the two.
+name = "alfonso-program"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+# The workspace has other programs (the launcher, the design check), so
+# `cargo run` needs to be told which one is the app.
+default-run = "alfonso-desktop"
+
+[[bin]]
+name = "alfonso-desktop"
+path = "src/main.rs"
+
+# macOS attributes local network prompts by the linked executable’s UUID
+# as well as its bundle ID. Only the Mac packaging job needs this link.
+[[bin]]
+name = "alfonso-setup"
+path = "src/setup.rs"
+required-features = ["mac-setup"]
+
+[features]
+default = ["tooling"]
+mac-setup = []
+tooling = ["alfonso-desktop/tooling", "alfonso-ui-backup/tooling"]
+permissions-preview = ["alfonso-desktop/permissions-preview"]
+chat-probe = ["alfonso-desktop/chat-probe"]
+
+[dependencies]
+alfonso-desktop = { path = "../..", default-features = false }
+alfonso-ui-backup = { path = "../ui-backup", default-features = false }
+
+[dev-dependencies]
+alfonso-core = { path = "../core", features = ["test-support"] }
+# Windows of the sample fleet, and what a test does in one.
+alfonso-desktop = { path = "../..", default-features = false, features = ["test-support"] }
+alfonso-open-with = { path = "../open-with" }
+rune.workspace = true
+serde_json.workspace = true
+subc-client-rs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Keeps the program startable on systems with an older glibc.
+alfonso-older-glibc = { path = "../older-glibc" }
+
+[target.'cfg(windows)'.build-dependencies]
+# Resource ID 1 is both the program's first icon and the one Rune gives its windows.
+# The optional Cargo.toml metadata parser is not used; leaving it out avoids a
+# parser dependency tree in this small build helper.
+winresource = { version = "0.1.34", default-features = false }

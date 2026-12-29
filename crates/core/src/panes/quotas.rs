@@ -111,6 +111,8 @@ fn window_name(window: &Window) -> String {
         _ => {}
     }
     match window.minutes {
+        Some(1) => "1 minute".into(),
+        Some(60) => "1 hour".into(),
         Some(1_440) => "Day".into(),
         Some(10_080) => "Week".into(),
         Some(m) if m > 0 && m % 1_440 == 0 => format!("{} days", m / 1_440),
@@ -137,7 +139,8 @@ fn capacity_key(window: &Window) -> String {
 }
 
 /// The same limit summed across a provider's accounts, as `ck quota`'s
-/// capacity line does: "Week · 2.2 of 5 left".
+/// capacity line does, told by what is used, as every figure and bar of the
+/// page is: "Week · 2.8 of 5 used".
 #[derive(Clone, Debug, PartialEq)]
 struct Pooled {
     name: String,
@@ -147,6 +150,8 @@ struct Pooled {
     used: f64,
     /// Each account's used fraction, most used first, for a segmented bar.
     segments: Vec<f64>,
+    /// When each account's limit starts over, for those that say.
+    resets: Vec<i64>,
 }
 
 impl Pooled {
@@ -172,23 +177,54 @@ impl Pooled {
         }
     }
 
-    /// "Week · 2.2 of 5 left", or for one account "Week · 38% left". Like
-    /// [`percent`], a little left never reads as none: "<0.1 of 3 left".
+    fn used_fraction(&self) -> f64 {
+        if self.accounts == 0 {
+            1.
+        } else {
+            (self.used / self.accounts as f64).clamp(0., 1.)
+        }
+    }
+
+    /// "Week · 2.8 of 5 used", or for one account "Week · 62% used". Like
+    /// [`percent`], a figure short of either end never reads as that end:
+    /// "<0.1 of 3 used", ">2.9 of 3 used".
     fn line(&self) -> String {
         if self.accounts == 1 {
-            format!(
-                "{} \u{b7} {} left",
-                self.name,
-                percent(self.left_fraction())
-            )
+            return format!("{} \u{b7} {}", self.name, self.figure());
+        }
+        let (used, all) = (self.used, self.accounts as f64);
+        let used = if used > 0. && used < 0.05 {
+            "<0.1".to_string()
+        } else if used < all && used >= all - 0.05 {
+            format!(">{:.1}", all - 0.1)
         } else {
-            let left = self.left();
-            let left = if left > 0. && left < 0.05 {
-                "<0.1".to_string()
-            } else {
-                format!("{left:.1}")
-            };
-            format!("{} \u{b7} {left} of {} left", self.name, self.accounts)
+            format!("{used:.1}")
+        };
+        format!("{} \u{b7} {used} of {} used", self.name, self.accounts)
+    }
+
+    /// "62% used".
+    fn figure(&self) -> String {
+        format!("{} used", percent(self.used_fraction()))
+    }
+
+    /// The line under the figure on a tile: "Week · resets in 3d 4h". Where
+    /// the accounts start over at different times, the first of those is the
+    /// next reset. While no account says when, what is used of all of them.
+    fn tile_line(&self, now: i64) -> String {
+        let mut ahead: Vec<String> = Vec::new();
+        let mut resets = self.resets.clone();
+        resets.sort_unstable();
+        for when in resets.into_iter().filter_map(|at| countdown(at, now)) {
+            if !ahead.contains(&when) {
+                ahead.push(when);
+            }
+        }
+        match ahead.as_slice() {
+            [when] => format!("{} \u{b7} resets {when}", self.name),
+            [first, ..] => format!("{} \u{b7} next reset {first}", self.name),
+            [] if self.accounts == 1 => self.name.clone(),
+            [] => self.line(),
         }
     }
 }
@@ -241,6 +277,8 @@ fn order_accounts(accounts: &mut [&Entry]) {
             .then_with(|| name(a).cmp(&name(b)))
             .then_with(|| a.account.cmp(&b.account))
             .then_with(|| a.person_id.cmp(&b.person_id))
+            .then_with(|| a.key_label.cmp(&b.key_label))
+            .then_with(|| a.credential_ref.cmp(&b.credential_ref))
     });
 }
 
@@ -248,7 +286,7 @@ fn order_accounts(accounts: &mut [&Entry]) {
 /// [`pooled`] shows them.
 fn pooled_keys(accounts: &[&Entry]) -> Vec<String> {
     let mut keys: Vec<(String, usize)> = Vec::new();
-    for entry in accounts {
+    for entry in accounts.iter().filter(|e| e.account.is_some()) {
         let mut mine: Vec<String> = Vec::new();
         for key in windows(entry).iter().map(capacity_key) {
             if !mine.contains(&key) {
@@ -286,7 +324,10 @@ fn used_in(entry: &Entry, key: &str) -> Option<f64> {
 fn pooled(accounts: &[&Entry]) -> Vec<Pooled> {
     let mut order: Vec<(String, String)> = Vec::new();
     let mut fractions: Vec<Vec<f64>> = Vec::new();
-    for entry in accounts {
+    let mut resets: Vec<Vec<i64>> = Vec::new();
+    // Two keys can read one account. Without an account identity, even
+    // identical windows are no evidence of two separate allowances.
+    for entry in accounts.iter().filter(|e| e.account.is_some()) {
         let mut mine: Vec<(String, f64)> = Vec::new();
         for window in windows(entry) {
             let key = capacity_key(&window);
@@ -295,10 +336,14 @@ fn pooled(accounts: &[&Entry]) -> Vec<Pooled> {
                 Some((_, held)) => *held = held.max(fraction),
                 None => mine.push((key.clone(), fraction)),
             }
-            if !order.iter().any(|(k, _)| *k == key) {
+            let at = order.iter().position(|(k, _)| *k == key);
+            let at = at.unwrap_or_else(|| {
                 order.push((key, window_name(&window)));
                 fractions.push(Vec::new());
-            }
+                resets.push(Vec::new());
+                order.len() - 1
+            });
+            resets[at].extend(window.resets_at);
         }
         for (key, fraction) in mine {
             if let Some(at) = order.iter().position(|(k, _)| *k == key) {
@@ -309,14 +354,16 @@ fn pooled(accounts: &[&Entry]) -> Vec<Pooled> {
     order
         .into_iter()
         .zip(fractions)
-        .filter(|(_, values)| values.len() >= 2)
-        .map(|((_, name), mut values)| {
+        .zip(resets)
+        .filter(|((_, values), _)| values.len() >= 2)
+        .map(|(((_, name), mut values), resets)| {
             values.sort_by(|a, b| b.total_cmp(a));
             Pooled {
                 name,
                 accounts: values.len(),
                 used: values.iter().sum(),
                 segments: values,
+                resets,
             }
         })
         .collect()
@@ -343,6 +390,7 @@ fn headline(accounts: &[&Entry]) -> Option<Pooled> {
                 accounts: 1,
                 used,
                 segments: vec![used],
+                resets: w.resets_at.into_iter().collect(),
             }
         })
 }
@@ -402,6 +450,40 @@ fn account_name(entry: &Entry) -> Option<String> {
         account.to_string()
     })
 }
+
+/// A label belongs to the key even when it is the only one. Older readings
+/// without a label use the name from Sign-ins & keys to distinguish siblings.
+fn key_name(entry: &Entry, beside: &[&Entry]) -> Option<String> {
+    if let Some(label) = &entry.key_label {
+        return Some(format!("{} · {label}", provider_name(&entry.provider)));
+    }
+    let key = entry.credential_ref.as_deref()?;
+    is_one_of_several_keys(entry, beside)
+        .then(|| crate::sign_ins::names::of_id(key))
+        .flatten()
+}
+
+fn is_one_of_several_keys(entry: &Entry, beside: &[&Entry]) -> bool {
+    entry.account.is_none()
+        && entry.credential_ref.is_some()
+        && beside.iter().any(|other| {
+            other.account.is_none()
+                && other.credential_ref.is_some()
+                && other.credential_ref != entry.credential_ref
+        })
+}
+
+fn key_count(entries: &[&Entry]) -> Option<usize> {
+    (entries.len() > 1
+        && entries
+            .iter()
+            .all(|e| e.account.is_none() && e.credential_ref.is_some()))
+    .then_some(entries.len())
+}
+
+/// Said once in a card whose keys may all belong to one account: most providers
+/// don't say whose a key is.
+const MAY_BE_ONE_ACCOUNT: &str = "This key may belong to the same account as the one above, so their balances aren\u{2019}t added up.";
 
 /// "in 4d 15h", "in 3h 53m", "in 7m", "in under a minute". None once the time
 /// has passed: the next reading shows the new window.
@@ -475,13 +557,16 @@ fn funding(funding: PoolFunding) -> Option<&'static str> {
     }
 }
 
-/// Why insula cannot read an account, or why its refreshes fail, in words.
+/// Older readings only classify the failure. Their diagnostic text is for
+/// logs, and an unusable credential may mean several keys, not a missing one.
 fn reason(class: &str) -> String {
     match class {
         "upstream_failed" => "the provider isn\u{2019}t answering".into(),
         "auth_failed" | "credential_rejected" => "the sign-in was refused".into(),
+        "credential_unusable" => "the saved sign-in or key can’t be used".into(),
+        "network" => "the connection failed".into(),
         "rate_limited" => "the provider is limiting reads".into(),
-        other => other.replace('_', " "),
+        _ => "the usage figures aren’t available".into(),
     }
 }
 
@@ -563,7 +648,7 @@ fn card_lines(accounts: &[&Entry]) -> usize {
         + accounts
             .iter()
             .map(|entry| {
-                1 + usize::from(entry.stale.is_some())
+                1 + usize::from(entry.stale.is_some() || entry.earlier_key)
                     + usize::from(entry.usage.is_none() && entry.error_class.is_some())
                     + windows(entry).len()
                     + entry.unmetered.len()
@@ -576,13 +661,18 @@ fn card_lines(accounts: &[&Entry]) -> usize {
 /// amount, to show: how many accounts or pools hold credit, which the card
 /// below spells out; that a pool's amount isn't reported; why a reading
 /// failed; or that nothing was reported.
-fn quiet_line(accounts: &[&Entry], pools: usize) -> String {
+fn quiet_line(accounts: &[&Entry], pools: usize, now: i64, zone: Zone) -> String {
     let with_credit = accounts
         .iter()
         .filter(|e| e.spend.as_ref().is_some_and(|p| !p.is_empty()))
         .count();
     if with_credit > 1 {
-        return format!("Credit on {with_credit} accounts");
+        // Keys without an account may all belong to one.
+        let keys = accounts
+            .iter()
+            .any(|entry| is_one_of_several_keys(entry, accounts));
+        let what = if keys { "keys" } else { "accounts" };
+        return format!("Credit on {with_credit} {what}");
     }
     if pools > 1 {
         return format!("{pools} credit pools");
@@ -590,8 +680,13 @@ fn quiet_line(accounts: &[&Entry], pools: usize) -> String {
     if pools == 1 {
         return "Credit, amount not reported".into();
     }
-    match accounts.iter().find_map(|e| e.error_class.as_deref()) {
-        Some(class) => format!("No reading: {}", reason(class)),
+    match accounts
+        .iter()
+        .find_map(|e| Some((e, e.error_class.as_deref()?)))
+    {
+        Some((entry, class)) => entry
+            .explanation(now, zone, false)
+            .unwrap_or_else(|| format!("No reading: {}", reason(class))),
         None => "Nothing reported".into(),
     }
 }
@@ -764,7 +859,7 @@ pub struct Tile {
     /// A headline figure, omitted when there is no single figure to show.
     pub figure: Option<String>,
     pub line: String,
-    /// Fills with capacity left, unlike the bars in the detail cards.
+    /// Fills with what is used, as the bars in the detail cards do.
     pub bar: Option<Bar>,
 }
 
@@ -784,7 +879,7 @@ pub struct Card {
     /// The daemon's provider identifier, stable across readings.
     pub provider: String,
     pub name: String,
-    /// Text beside the provider name, blank unless more than one account is named.
+    /// Text beside the provider name for multiple accounts or stored keys.
     pub count: String,
     pub shared: Vec<SharedLimit>,
     pub accounts: Vec<Account>,
@@ -1147,17 +1242,26 @@ pub fn view(quotas: &Quotas, now: i64, [width, height]: [f32; 2], gutter: f32, z
                 .into_iter()
                 .map(|(provider, accounts)| {
                     let name = provider_name(&provider);
+                    if let Some(n) = key_count(&accounts) {
+                        return StripItem {
+                            text: format!("{name} · {n} keys"),
+                            tone: None,
+                        };
+                    }
                     let credit = accounts
                         .iter()
                         .any(|e| e.spend.as_ref().is_some_and(|p| !p.is_empty()));
                     match headline(&accounts) {
                         Some(top) => StripItem {
-                            text: format!("{name} {} left", percent(top.left_fraction())),
+                            text: format!("{name} {}", top.figure()),
                             tone: Some(top.tone()),
                         },
                         None => StripItem {
                             text: match unmetered_line(&accounts).filter(|_| !credit) {
                                 Some(line) => format!("{name} {}", line.to_lowercase()),
+                                None if !credit => {
+                                    format!("{name} · {}", quiet_line(&accounts, 0, now, zone))
+                                }
                                 None => format!("{name} credit"),
                             },
                             tone: None,
@@ -1185,7 +1289,7 @@ pub fn view(quotas: &Quotas, now: i64, [width, height]: [f32; 2], gutter: f32, z
             .min_by_key(|(lines, _)| *lines)
             .expect("at least one column");
         *lines += card_lines(&accounts);
-        tiles.push(tile(&provider, &accounts));
+        tiles.push(tile(&provider, &accounts, now, zone));
         stack.push(card(provider, &accounts, now, zone));
     }
     View::Cards(Cards {
@@ -1202,17 +1306,27 @@ pub fn view(quotas: &Quotas, now: i64, [width, height]: [f32; 2], gutter: f32, z
     })
 }
 
-fn tile(provider: &str, accounts: &[&Entry]) -> Tile {
+fn tile(provider: &str, accounts: &[&Entry], now: i64, zone: Zone) -> Tile {
+    if let Some(n) = key_count(accounts)
+        && accounts.iter().any(|entry| entry.usage.is_some())
+    {
+        return Tile {
+            name: provider_name(provider),
+            figure: None,
+            line: format!("{n} keys"),
+            bar: None,
+        };
+    }
     let pools: Vec<_> = accounts
         .iter()
         .flat_map(|e| e.spend.iter().flatten())
         .collect();
     let (figure, line, bar) = match headline(accounts) {
         Some(top) => (
-            Some(format!("{} left", percent(top.left_fraction()))),
-            top.line(),
+            Some(top.figure()),
+            top.tile_line(now),
             Some(Bar {
-                fraction: top.left_fraction(),
+                fraction: top.used_fraction(),
                 tone: top.tone(),
             }),
         ),
@@ -1224,7 +1338,7 @@ fn tile(provider: &str, accounts: &[&Entry]) -> Tile {
             }
             // No figure and no bar: an unmetered pool is never 0% or 100%.
             ([], Some(line)) => (None, line.into(), None),
-            _ => (None, quiet_line(accounts, pools.len()), None),
+            _ => (None, quiet_line(accounts, pools.len(), now, zone), None),
         },
     };
     Tile {
@@ -1237,7 +1351,10 @@ fn tile(provider: &str, accounts: &[&Entry]) -> Tile {
 
 fn card(provider: String, accounts: &[&Entry], now: i64, zone: Zone) -> Card {
     let count = match accounts.iter().filter(|e| e.account.is_some()).count() {
-        0 | 1 => String::new(),
+        0 => key_count(accounts)
+            .map(|n| format!("{n} keys"))
+            .unwrap_or_default(),
+        1 => String::new(),
         n => format!("{n} accounts"),
     };
     let shared = pooled(accounts)
@@ -1259,10 +1376,24 @@ fn card(provider: String, accounts: &[&Entry], now: i64, zone: Zone) -> Card {
         name: provider_name(&provider),
         count,
         shared,
-        accounts: accounts
-            .iter()
-            .map(|entry| account(&provider, entry, now, zone))
-            .collect(),
+        accounts: {
+            let has_balance = |entry: &Entry| entry.spend.as_ref().is_some_and(|p| !p.is_empty());
+            let mut seen = false;
+            let rows = accounts.iter().map(|entry| {
+                let mut row = account(&provider, entry, now, zone);
+                if let Some(name) = key_name(entry, accounts) {
+                    row.name = name;
+                }
+                if is_one_of_several_keys(entry, accounts)
+                    && has_balance(entry)
+                    && std::mem::replace(&mut seen, true)
+                {
+                    row.notes.push(MAY_BE_ONE_ACCOUNT.into());
+                }
+                row
+            });
+            rows.collect()
+        },
         provider,
     }
 }
@@ -1333,19 +1464,26 @@ fn account(provider: &str, entry: &Entry, now: i64, zone: Zone) -> Account {
     if let Some(stale) = &entry.stale {
         let since =
             millis(&entry.fetched_at.clone().unwrap_or_default()).or_else(|| millis(&stale.since));
-        let why = stale.class.as_deref().map(reason);
+        let why = entry
+            .explanation(now, zone, false)
+            .or_else(|| stale.class.as_deref().map(reason));
         notes.push(match (since, why) {
             (Some(at), Some(why)) => format!("Reading from {}: {why}", age(at, now)),
             (Some(at), None) => format!("Reading from {}", age(at, now)),
             (None, Some(why)) => format!("Old reading: {why}"),
             (None, None) => "Old reading".into(),
         });
+    } else if entry.earlier_key {
+        notes.push("Older reading".into());
     }
-    if entry.usage.is_none() && entry.error_class.is_some() {
-        notes.push(format!(
-            "No reading: {}",
-            reason(entry.error_class.as_deref().unwrap_or_default())
-        ));
+    if entry.usage.is_none()
+        && let Some(class) = entry.error_class.as_deref()
+    {
+        notes.push(
+            entry
+                .explanation(now, zone, false)
+                .unwrap_or_else(|| format!("No reading: {}", reason(class))),
+        );
     }
     let limits = windows(entry);
     Account {
@@ -1380,8 +1518,17 @@ pub fn account_dialog(
         return split_into_seats(quotas, id, attempts);
     };
     let provider = provider_name(&id.provider);
-    let name = account_name(entry).unwrap_or_else(|| provider.clone());
+    let beside = quotas.entries.iter();
+    let beside: Vec<&Entry> = beside
+        .filter(|other| shows_account(other) && other.provider == id.provider)
+        .collect();
+    let name = key_name(entry, &beside)
+        .or_else(|| account_name(entry))
+        .unwrap_or_else(|| provider.clone());
     let note = missing_reading(entry).then(|| {
+        if let Some(words) = entry.explanation(now, zone, true) {
+            return words;
+        }
         let class = entry.error_class.as_deref().unwrap_or_default();
         let why = if class == "credential_unusable" {
             format!("this computer’s {provider} login can’t be used.")
@@ -1427,9 +1574,14 @@ pub fn account_dialog(
             |since| format!("failing since {}", age(since, now)),
         );
         dialog.reading.push(("Refresh", refresh));
-        if let Some(class) = stale.class.as_deref() {
-            dialog.reading.push(("Why", reason(class)));
+        if let Some(why) = entry
+            .explanation(now, zone, true)
+            .or_else(|| stale.class.as_deref().map(reason))
+        {
+            dialog.reading.push(("Why", why));
         }
+    } else if entry.earlier_key {
+        dialog.reading.push(("Refresh", "Older reading".into()));
     }
     Some(dialog)
 }
@@ -1914,6 +2066,59 @@ mod tests {
     }
 
     #[test]
+    fn a_web_sign_in_stored_like_a_key_never_asks_for_a_new_key() {
+        for (code, main, help) in [
+            ("web_login_ended", "web sign-in", "Sign in on its website"),
+            ("key_refused", "doesn’t accept this key", "Save a new key."),
+        ] {
+            let row = serde_json::json!({
+                "provider":"openai-platform", "credentialRef":"apikey:openai-platform:example",
+                "errorClass":"credential_rejected", "error":"for the log only",
+                "causes":[{"code":code,"group":"sign_in","values":{"provider":{"id":"openai-platform"}}}]
+            });
+            let note = dialog_for(row.clone(), HashMap::new()).note.unwrap();
+            assert!(note.contains(main) && note.contains(help), "{note}");
+            assert_eq!(note.contains("Save a new key"), code == "key_refused");
+            let entry: Entry = serde_json::from_value(row).unwrap();
+            let small = tile("openai-platform", &[&entry], 0, Zone::Utc);
+            assert!(
+                small.line.contains(main) && !small.line.contains(help),
+                "{}",
+                small.line
+            );
+            let details = account("openai-platform", &entry, 0, Zone::Utc);
+            assert_eq!(details.notes, [small.line]);
+            let held = Quotas {
+                entries: vec![entry],
+                state: QuotaState::Live,
+            };
+            let View::Strip(strip) = view(&held, 0, [800., 60.], 0., Zone::Utc) else {
+                panic!("expected a usage strip")
+            };
+            assert!(strip[0].text.contains(main) && !strip[0].text.contains("credit"));
+        }
+    }
+
+    #[test]
+    fn the_latest_refresh_failure_explains_the_old_figures_without_replacing_them() {
+        let mut held = Quotas::default();
+        let reply =
+            crate::wire::quota::reply(fixture_bytes!("quota-wire-v7/usage-get.json")).unwrap();
+        held.apply(crate::wire::quota::Event::Read(reply));
+        let entry = held.entries.iter().find(|row| row.stale.is_some()).unwrap();
+        let shown = account("claude", entry, 0, Zone::Utc);
+        assert!(!shown.limits.is_empty());
+        assert!(
+            shown
+                .notes
+                .iter()
+                .any(|note| note.ends_with("Claude has a problem at the moment.")),
+            "{:?}",
+            shown.notes
+        );
+    }
+
+    #[test]
     fn account_dialog_explains_stale_or_missing_readings() {
         let shown = dialog_for(
             serde_json::json!({
@@ -1948,6 +2153,25 @@ mod tests {
             Some("No reading: this computer’s Codex login can’t be used.")
         );
         assert!(shown.limits.is_empty() && shown.saved.is_empty() && shown.reading.is_empty());
+    }
+
+    #[test]
+    fn an_older_row_with_no_account_does_not_repeat_the_log_or_suggest_adding_a_third_key() {
+        let row = serde_json::json!({"provider": "codex", "errorClass": "credential_unusable",
+                                     "error": "Two keys are stored for this provider. Keep one."});
+        let shown = dialog_for(row.clone(), HashMap::new());
+        assert_eq!(
+            shown.note.as_deref(),
+            Some("No reading: this computer’s Codex login can’t be used.")
+        );
+        let entry: Entry = serde_json::from_value(row).unwrap();
+        let note = "No reading: the saved sign-in or key can’t be used";
+        assert_eq!(account("codex", &entry, 0, Zone::Utc).notes, [note]);
+        assert_eq!(tile("codex", &[&entry], 0, Zone::Utc).line, note);
+        assert_eq!(
+            reason("unknown_class"),
+            "the usage figures aren’t available"
+        );
     }
 
     fn sample() -> Vec<Entry> {
@@ -1986,7 +2210,7 @@ mod tests {
         let lines: Vec<String> = shared.iter().map(Pooled::line).collect();
         assert_eq!(
             lines,
-            ["5 hours \u{b7} 0.6 of 2 left", "Week \u{b7} 0.8 of 2 left"]
+            ["5 hours \u{b7} 1.4 of 2 used", "Week \u{b7} 1.2 of 2 used"]
         );
         // The tightest shared limit heads the tile.
         assert_eq!(
@@ -2086,7 +2310,7 @@ mod tests {
                 .iter()
                 .flat_map(|e| e.spend.iter().flatten())
                 .count();
-            quiet_line(&accounts, pools)
+            quiet_line(&accounts, pools, 0, Zone::Utc)
         };
         let credit = |id: &str| serde_json::json!({"id": id, "label": "Credit", "basis": "reported", "funding": "unknown"});
         assert_eq!(
@@ -2117,6 +2341,153 @@ mod tests {
     }
 
     #[test]
+    fn two_stored_keys_are_never_one_shared_limit() {
+        use crate::wire::quota::{Event, reply};
+        let mut here = Quotas::default();
+        let read = |q: &mut Quotas, current: &str, bytes: &[u8]| {
+            assert!(q.apply(Event::Read(reply(bytes).unwrap())));
+            let (provider, entries) = groups(&q.entries)
+                .into_iter()
+                .find(|(p, _)| p == current)
+                .unwrap();
+            card(provider, &entries, 0, Zone::Utc)
+        };
+        let both = read(
+            &mut here,
+            "deepseek",
+            fixture_bytes!("quota-wire-v6/usage-get-two-keys.json"),
+        );
+        assert_eq!(both.accounts.len(), 2);
+        assert_eq!(both.count, "2 keys");
+        assert!(both.shared.is_empty());
+        let [bare, named] = &both.accounts[..] else {
+            panic!()
+        };
+        assert_ne!(bare.id, named.id);
+        assert_eq!(bare.name, "DeepSeek");
+        assert_eq!(named.name, "DeepSeek · server");
+        assert_eq!(bare.limits[0].name, "1 hour");
+        assert_eq!(bare.limits[0].share, "10% used");
+        assert_eq!(named.limits[0].share, "70% used");
+        let entries = groups(&here.entries).pop().unwrap().1;
+        assert!(pooled_keys(&entries).is_empty());
+        let tile = tile("deepseek", &entries, 0, Zone::Utc);
+        assert_eq!(tile.line, "2 keys");
+        assert!(tile.bar.is_none() && tile.figure.is_none());
+        let View::Strip(items) = view(&here, 0, [900., 60.], 0., Zone::Utc) else {
+            panic!()
+        };
+        assert_eq!(items[0].text, "DeepSeek · 2 keys");
+        let failed = read(
+            &mut here,
+            "deepseek",
+            fixture_bytes!("quota-wire-v6/usage-get-one-failing.json"),
+        );
+        assert_eq!(failed.accounts.len(), 2);
+        assert_eq!(failed.accounts[0].id, bare.id);
+        assert_eq!(failed.accounts[0].limits, bare.limits);
+        assert_eq!(failed.accounts[1].id, named.id);
+        assert!(failed.accounts[1].limits.is_empty() && !failed.accounts[1].notes.is_empty());
+        let dialog = account_dialog(&here, &named.id, &HashMap::new(), 0, Zone::Utc).unwrap();
+        assert_eq!(dialog.name, named.name);
+        assert!(dialog.note.is_some());
+
+        // Usage reads one computer. Never carry the first computer's name
+        // or reading to a differently named key from another computer.
+        let mut there = Quotas::default();
+        let remote = read(
+            &mut there,
+            "deepseek",
+            fixture_bytes!("quota-wire-v6/usage-get-other-computer.json"),
+        );
+        assert_eq!(remote.accounts.len(), 1);
+        assert_eq!(remote.accounts[0].name, "DeepSeek · desktop-copy");
+        assert!(!bare.id.exists(&there));
+        let unresolved = read(
+            &mut here,
+            "claude",
+            fixture_bytes!("quota-wire-v6/usage-get-unnamed-sign-in.json"),
+        );
+        assert_eq!(unresolved.accounts.len(), 1);
+        assert!(unresolved.accounts[0].id.account.is_none());
+        assert_eq!(unresolved.provider, "claude");
+        // This read says nothing about DeepSeek. Both of its rows stay,
+        // marked as older, rather than taking the Claude row's place.
+        let (_, prior) = groups(&here.entries)
+            .into_iter()
+            .find(|(p, _)| p == "deepseek")
+            .unwrap();
+        let prior = card("deepseek".to_owned(), &prior, 0, Zone::Utc);
+        assert_eq!(prior.accounts.len(), 2);
+        assert!(
+            prior
+                .accounts
+                .iter()
+                .all(|row| row.notes.iter().any(|note| note == "Older reading"))
+        );
+    }
+
+    #[test]
+    fn a_key_label_comes_from_the_reading_not_the_reference() {
+        let mut rows: Vec<Entry> = serde_json::from_value(serde_json::json!([
+            {"provider":"deepseek", "credentialRef":"opaque", "label":"Office"},
+            {"provider":"deepseek", "label":"hidden"},
+            {"provider":"deepseek", "account":"a", "credentialRef":"opaque", "label":"unrelated"},
+            {"provider":"deepseek", "credentialRef":"opaque", "label":"ä".repeat(257)},
+            {"provider":"deepseek", "credentialRef":"opaque", "label":"ä".repeat(256)},
+        ]))
+        .unwrap();
+        assert!(rows[1].key_label.is_none());
+        assert!(rows[2].key_label.is_none());
+        assert!(rows[3].key_label.is_none());
+        assert_eq!(rows[4].key_label.as_ref().unwrap().len(), 512);
+        let first = rows.remove(0);
+        assert_eq!(
+            key_name(&first, &[&first]).as_deref(),
+            Some("DeepSeek · Office")
+        );
+    }
+
+    /// Usage Limits reads each key a person stored. Most providers don't say whose
+    /// it is, so two keys can be one account with one balance.
+    #[test]
+    fn two_keys_of_one_provider_have_names_of_their_own_and_are_never_added_up() {
+        let balance = serde_json::json!([{
+            "id": "balance", "label": "Balance", "basis": "reported", "funding": "unknown",
+        }]);
+        let key = |name: &str| {
+            serde_json::json!({
+                "provider": "deepseek", "credentialRef": name, "source": "vault", "spend": balance,
+            })
+        };
+        let rows = |keys: serde_json::Value| {
+            let entries: Vec<Entry> = serde_json::from_value(keys).unwrap();
+            let accounts: Vec<&Entry> = entries.iter().collect();
+            let shown = card("deepseek".into(), &accounts, 0, Zone::Utc);
+            let tile = tile("deepseek", &accounts, 0, Zone::Utc).line;
+            let rows = shown.accounts.into_iter().map(|row| (row.name, row.notes));
+            (rows.collect::<Vec<_>>(), tile)
+        };
+        let (one, _) = rows(serde_json::json!([key("apikey:deepseek:server")]));
+        assert_eq!(one, [("DeepSeek".to_owned(), vec![])]);
+        let (two, tile) = rows(serde_json::json!([
+            key("apikey:deepseek"),
+            key("apikey:deepseek:server"),
+        ]));
+        assert_eq!(
+            two,
+            [
+                ("DeepSeek".to_owned(), vec![]),
+                (
+                    "DeepSeek (server)".to_owned(),
+                    vec![MAY_BE_ONE_ACCOUNT.to_owned()]
+                ),
+            ]
+        );
+        assert_eq!(tile, "Credit on 2 keys");
+    }
+
+    #[test]
     fn a_used_up_limit_is_the_most_pressing() {
         assert!(tone(100.) > tone(85.) && tone(85.) > tone(10.));
         let used_up = Pooled {
@@ -2124,6 +2495,7 @@ mod tests {
             accounts: 2,
             used: 2.,
             segments: vec![1., 1.],
+            resets: Vec::new(),
         };
         assert_eq!(used_up.tone(), Tone::UsedUp);
     }
@@ -2135,16 +2507,45 @@ mod tests {
             accounts: 3,
             used,
             segments: Vec::new(),
+            resets: Vec::new(),
         };
-        assert_eq!(almost(2.996).line(), "Week \u{b7} <0.1 of 3 left");
-        assert_eq!(almost(3.).line(), "Week \u{b7} 0.0 of 3 left");
-        assert_eq!(almost(0.8).line(), "Week \u{b7} 2.2 of 3 left");
+        assert_eq!(almost(2.996).line(), "Week \u{b7} >2.9 of 3 used");
+        assert_eq!(almost(3.).line(), "Week \u{b7} 3.0 of 3 used");
+        assert_eq!(almost(0.004).line(), "Week \u{b7} <0.1 of 3 used");
+        assert_eq!(almost(0.).line(), "Week \u{b7} 0.0 of 3 used");
+        assert_eq!(almost(0.8).line(), "Week \u{b7} 0.8 of 3 used");
         let one = Pooled {
             accounts: 1,
             used: 0.997,
             ..almost(0.)
         };
-        assert_eq!(one.line(), "Week \u{b7} <1% left");
+        assert_eq!(one.line(), "Week \u{b7} >99% used");
+    }
+
+    /// A tile says when its limit starts over. Accounts that start over at
+    /// different times have a next reset, and a time gone by says nothing.
+    #[test]
+    fn a_tile_says_when_its_limit_starts_over() {
+        const HOUR: i64 = 3_600_000;
+        let now = 1_000 * HOUR;
+        let pool = |accounts: usize, resets: &[i64]| Pooled {
+            name: "5 hours".into(),
+            accounts,
+            used: 0.69 * accounts as f64,
+            segments: Vec::new(),
+            resets: resets.iter().map(|hours| now + hours * HOUR).collect(),
+        };
+        for (accounts, resets, line) in [
+            (1, &[3][..], "5 hours \u{b7} resets in 3h"),
+            (2, &[3, 3], "5 hours \u{b7} resets in 3h"),
+            (2, &[4, 3], "5 hours \u{b7} next reset in 3h"),
+            (2, &[4, -1], "5 hours \u{b7} resets in 4h"),
+            (2, &[], "5 hours \u{b7} 1.4 of 2 used"),
+            (1, &[], "5 hours"),
+        ] {
+            assert_eq!(pool(accounts, resets).tile_line(now), line);
+        }
+        assert_eq!(pool(2, &[]).figure(), "69% used");
     }
 
     #[test]

@@ -10,7 +10,6 @@ use crate::chat::served::Served;
 type ChatKey = transcript::Key;
 
 const PANE: u64 = 2;
-const VIEWPORT: &str = "chat-2";
 
 fn opening() -> (Runtime<App>, String, ChatKey) {
     let mut rt = window_of((1200., 900.));
@@ -196,7 +195,7 @@ fn read_on(rt: &mut Runtime<App>, served: &Served) -> usize {
 }
 
 fn turn_upwards(rt: &mut Runtime<App>) {
-    let [x, y, w, h] = rect_of(rt, VIEWPORT).unwrap();
+    let [x, y, w, h] = rect_of(rt, &chat_area(&rt.state, 2)).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + w / 2., y + h / 2.));
 }
 

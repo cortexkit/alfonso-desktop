@@ -91,6 +91,9 @@ pub(crate) fn open_review(s: &mut App, window: WindowId, token: OpeningToken) {
     // drops what the editor read before a review can rest on it.
     source::follow_connection(s);
     source::give_installed(s, window, token);
+    if editor_of(s, window, token).is_some_and(|editor| editor.duplicate_name(s)) {
+        return;
+    }
     let Some(title) = editor_of(s, window, token).map(editor_title) else {
         return;
     };
@@ -205,6 +208,9 @@ pub(super) fn send_now(
     let Some(editor) = editor_of(s, window, token) else {
         return;
     };
+    if editor.duplicate_name(s) {
+        return;
+    }
     let (title, computer_name) = (editor_title(editor), editor.computer.clone());
     let computer = editor.entry.computer.clone();
     if !source::can_send(s, &computer) {
@@ -218,11 +224,18 @@ pub(super) fn send_now(
         let key = fresh_key();
         let reserved = match (&editor.entry.start.clone(), asked) {
             (Start::New, _) => match flat(editor) {
-                Ok(draft) => editor.opening.reserve_create(owner, draft, key),
+                Ok(mut draft) => {
+                    let Some(slug) = editor.save_slug() else {
+                        return Some(Err(Err(rules::NO_NAME)));
+                    };
+                    draft.slug = slug;
+                    draft.title = draft.title.trim().to_owned();
+                    editor.opening.reserve_create(owner, draft, key)
+                }
                 Err(said) => return Some(Err(Err(said))),
             },
             (Start::ForkCatalog { release, .. }, _) => {
-                let Some(slug) = editor.draft().slug() else {
+                let Some(slug) = editor.save_slug() else {
                     return Some(Err(Err(rules::NO_NAME)));
                 };
                 let retitle = editor.draft().retitled().map(str::to_owned);
@@ -238,7 +251,7 @@ pub(super) fn send_now(
                 )
             }
             (Start::ForkPrivate { slot, .. }, _) => {
-                let Some(slug) = editor.draft().slug() else {
+                let Some(slug) = editor.save_slug() else {
                     return Some(Err(Err(rules::NO_NAME)));
                 };
                 let retitle = editor.draft().retitled().map(str::to_owned);

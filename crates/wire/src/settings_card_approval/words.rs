@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 
-use crate::wire::settings::{ChangedField, safety::Direction};
+use crate::wire::settings::{ChangedField, authors::Writers, safety::Direction};
 
 /// One changed setting in words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct Words {
 pub struct Said {
     pub words: Option<Words>,
     pub direction: Option<Direction>,
+    /// About the file, not proof of who changed this particular value.
+    pub writers: Option<Writers>,
 }
 
 /// What `card` says of each of `changes`, its plan's, in their order; empty
@@ -33,7 +35,10 @@ pub struct Said {
 pub(crate) fn read(card: &Value, changes: &[ChangedField]) -> Vec<Said> {
     let rows = |name: &str| card.get(name).and_then(Value::as_array);
     let (texts, directions) = (rows("fieldTexts"), rows("fieldDirections"));
-    if texts.is_none() && directions.is_none() {
+    let writers = (card["kind"] == super::KIND)
+        .then(|| rows("changedBy"))
+        .flatten();
+    if texts.is_none() && directions.is_none() && writers.is_none() {
         return Vec::new();
     }
     changes
@@ -49,6 +54,7 @@ pub(crate) fn read(card: &Value, changes: &[ChangedField]) -> Vec<Said> {
                 direction: of(directions, change)
                     .and_then(|row| row.get("direction")?.as_str())
                     .map(Direction::of),
+                writers: of(writers, change).and_then(Writers::from_card),
             }
         })
         .collect()

@@ -96,7 +96,7 @@ fn agent_move_paired_requests_and_replies_match_the_recording() {
 #[test]
 fn every_agent_move_sample_reads_through_the_app_reader_for_its_operation() {
     let cases = cases();
-    assert_eq!(cases.len(), 75, "the tag's cases");
+    assert_eq!(cases.len(), 82, "the recorded cases");
     let mut read = 0;
     for case in &cases {
         let name = case["case"].as_str().unwrap();
@@ -157,6 +157,16 @@ fn every_agent_move_sample_reads_through_the_app_reader_for_its_operation() {
                     "{name}"
                 );
             }
+            "agent.where_many" => {
+                let bytes = answer(case).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let agents = body["result"]["agents"].as_array().unwrap().clone();
+                let places = super::super::places::rows(agents);
+                assert_eq!(places.len(), 1, "{name}");
+                let moving = places[0].moving.as_ref().unwrap();
+                assert_eq!(moving.side, SOURCE);
+                assert_eq!(moving.peer_name.as_deref(), Some("Computer B"));
+            }
             "agent.where_watch" => {
                 // Each notice leads the places reader to read again, and the
                 // dialog following a move to read the move again.
@@ -176,6 +186,16 @@ fn every_agent_move_sample_reads_through_the_app_reader_for_its_operation() {
         read += 1;
     }
     assert_eq!(read, cases.len());
+}
+
+#[test]
+fn a_full_disk_on_the_receiver_holds_the_move_only_until_the_receiver_retries() {
+    for name in ["moves-receiver-held", "status-receiver-held"] {
+        let hold = record(name).hold.unwrap();
+        assert_eq!(hold.code, "receiver_disk_full");
+        assert_eq!(hold.module_id.as_deref(), Some("entorhinal"));
+    }
+    assert!(record("moves-receiver-cleared").hold.is_none());
 }
 
 #[test]

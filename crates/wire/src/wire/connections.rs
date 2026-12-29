@@ -21,17 +21,16 @@
 //!
 //! An overview may also list programs in the settings of the adapter that
 //! runs local servers which no connection uses yet (`state: "not_added"`,
-//! pinned by `fixtures/connections-local-mcp-v1.4`). Such a row is no
-//! connection: it is left out of [`Overview::connections`] with a log line,
-//! and read into [`Overview::not_added`] instead, which the Catalog offers
-//! to add.
+//! pinned by `fixtures/connections-local-mcp-v1.6`). [`Overview::not_added`]
+//! lists these programs separately. They have no connection ID.
 //!
 //! Which GitHub repositories a project's Fonsos hear about is read in
 //! [`coverage`].
 //!
 //! The tools a plugin's server lists through one connection are read and
 //! changed in [`tools`]. A server the person names by its address is added
-//! in [`add_mcp`].
+//! in [`add_mcp`]. Removing an added server, and accepting a local one whose
+//! program changed, are in [`local_server`].
 
 use std::collections::HashMap;
 
@@ -47,7 +46,9 @@ use super::{
 
 pub mod add_mcp;
 pub mod ask_for_access;
+pub mod bot;
 pub mod coverage;
+pub mod local_server;
 pub mod sign_in_scopes;
 pub mod tools;
 
@@ -84,10 +85,10 @@ pub enum Health {
     Active,
     /// Not checked yet.
     Pending,
-    /// The service answers, but its last checks failed. Service Connections
-    /// checks it again by itself.
+    /// The last check failed, possibly because the service couldn't be
+    /// reached. Service Connections checks it again by itself.
     Degraded,
-    /// The service refused the sign-in.
+    /// There is no usable sign-in, which can also be true on first install.
     AuthRequired,
     /// Switched off for good.
     Revoked,
@@ -150,6 +151,10 @@ pub struct Connection {
     pub command: Option<String>,
     #[serde(default, deserialize_with = "texts_or_none")]
     pub args: Vec<String>,
+    /// For a local server whose settings entry isn't the one the person
+    /// accepted, what is known of the difference. None for any other.
+    #[serde(default, deserialize_with = "local_server::change_or_none")]
+    pub change: Option<local_server::Change>,
     /// How many Fonsos can use the server. Absent, or not a whole number,
     /// when Service Connections doesn't say: then no count is shown, never
     /// a zero.
@@ -247,6 +252,30 @@ pub struct ToolCounts {
     /// Tools no Fonso can use until the person approves them. Tools that an
     /// approval can't release aren't counted.
     pub held: u64,
+    /// The newest change that the server made to its list. Absent while the
+    /// list is still the one first found, and from an older module. A value of
+    /// another shape reads as none, too: then nothing is said of a change, and
+    /// the two counts above still stand.
+    #[serde(default, deserialize_with = "list_change_or_none")]
+    pub last_change: Option<ToolListChange>,
+}
+
+/// One change of a server's list of tools: when Service Connections found it,
+/// and how many tools it touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ToolListChange {
+    /// Without its time a change can't be told, so this has no default.
+    pub at_ms: i64,
+    /// A count that isn't sent reads as 0, because both are left unsaid: the
+    /// line about a change names only what there was.
+    #[serde(default)]
+    pub added: u64,
+    /// As `added`.
+    #[serde(default)]
+    pub changed: u64,
+    /// As `added`.
+    #[serde(default)]
+    pub removed: u64,
 }
 
 /// What runs a connection's server, as far as this app tells it apart.
@@ -337,6 +366,19 @@ fn tool_counts_or_none<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ToolCounts>, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// The change, or none when its value has another shape, so that it never
+/// takes the counts beside it away.
+fn list_change_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ToolListChange>, D::Error> {
+    let change = Value::deserialize(deserializer)?;
+    // A list of numbers would be read as the members in their order.
+    Ok(change
+        .is_object()
+        .then(|| serde_json::from_value(change).ok())
+        .flatten())
 }
 
 /// How a connection came to be, as far as this app tells it apart.
@@ -511,8 +553,11 @@ impl ToolTargets {
             if let Some(plugin) = plugin {
                 *plugins.entry(plugin).or_default() += 1;
             }
+            if not_added(row) {
+                continue;
+            }
             if Connection::deserialize(row).is_err() {
-                if plugin.is_none() && !not_added(row) {
+                if plugin.is_none() {
                     return Self::default();
                 }
                 continue;
@@ -552,24 +597,33 @@ fn rows<T: serde::de::DeserializeOwned>(
     name: &str,
     log_errors: bool,
 ) -> Result<Vec<T>, String> {
+    Ok(take_rows(value, name)?
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, row)| read_row(row, name, index, log_errors))
+        .collect())
+}
+
+fn take_rows(value: &mut Value, name: &str) -> Result<Vec<Value>, String> {
     let Some(Value::Array(rows)) = value.get_mut(name).map(Value::take) else {
         return Err(format!("the answer has no `{name}` list"));
     };
-    Ok(rows
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, row)| match serde_json::from_value(row) {
-            Ok(row) => Some(row),
-            Err(error) => {
-                if log_errors {
-                    crate::log_line!(
-                        "connections.overview: unreadable {name} row {index}: {error}"
-                    );
-                }
-                None
+    Ok(rows)
+}
+
+fn read_row<T: serde::de::DeserializeOwned>(
+    row: Value,
+    name: &str,
+    index: usize,
+    log_errors: bool,
+) -> Option<T> {
+    serde_json::from_value(row)
+        .inspect_err(|error| {
+            if log_errors {
+                crate::log_line!("connections.overview: unreadable {name} row {index}: {error}");
             }
         })
-        .collect())
+        .ok()
 }
 
 /// An overview's body, or why it can't be shown, for the log.
@@ -584,7 +638,7 @@ fn read_overview(body: &[u8]) -> Result<(Overview, ToolTargets), String> {
     if let Some((code, message, _)) = body_refusal(&value) {
         return Err(read_refusal(MODULE_ID, WHAT, code, message, false, None));
     }
-    // Read before `rows` leaves out the rows this app can't read.
+    // An unreadable connection may still make another row's target ambiguous.
     let targets = match value.get("connections") {
         Some(Value::Array(rows)) => ToolTargets::read(rows),
         _ => ToolTargets::default(),
@@ -599,33 +653,40 @@ fn read_overview_value(mut value: Value, log_errors: bool) -> Result<Overview, S
         .filter(|digest| !digest.is_empty())
         .ok_or("the answer has no digest")?
         .to_owned();
-    // A program no connection uses yet is no connection and names none, so
-    // only the other rows count when checking that every connection read.
-    let listed = value["connections"]
-        .as_array()
-        .map_or(0, |rows| rows.iter().filter(|row| !not_added(row)).count());
-    let programs = match value.get("connections") {
-        Some(Value::Array(rows)) => rows.iter().filter_map(NotAdded::read).collect(),
-        _ => Vec::new(),
-    };
-    if log_errors {
-        for (index, row) in value["connections"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            if row
-                .get(MISSING_SCOPES)
-                .is_some_and(|missing| sign_in_scopes::distinct(missing).is_none())
-            {
+    // Both kinds share a list. Classify each row before decoding so valid
+    // programs don't warn about a missing ID, and errors keep the original index.
+    let mut connections = Vec::<Connection>::new();
+    let mut programs = Vec::new();
+    let mut connections_complete = true;
+    for (index, row) in take_rows(&mut value, "connections")?
+        .into_iter()
+        .enumerate()
+    {
+        if not_added(&row) {
+            if let Some(program) = NotAdded::read(&row) {
+                programs.push(program);
+            } else if log_errors {
                 crate::log_line!(
-                    "connections.overview: unreadable {MISSING_SCOPES} on connections row {index}"
+                    "connections.overview: unreadable local program on connections row {index}"
                 );
             }
+            continue;
+        }
+        if log_errors
+            && row
+                .get(MISSING_SCOPES)
+                .is_some_and(|missing| sign_in_scopes::distinct(missing).is_none())
+        {
+            crate::log_line!(
+                "connections.overview: unreadable {MISSING_SCOPES} on connections row {index}"
+            );
+        }
+        if let Some(connection) = read_row(row, "connections", index, log_errors) {
+            connections.push(connection);
+        } else {
+            connections_complete = false;
         }
     }
-    let connections: Vec<Connection> = rows(&mut value, "connections", log_errors)?;
     if log_errors {
         for row in connections.iter().filter(|row| !row.missing_is_worded()) {
             crate::log_line!(
@@ -636,7 +697,7 @@ fn read_overview_value(mut value: Value, log_errors: bool) -> Result<Overview, S
     }
     Ok(Overview {
         digest,
-        connections_complete: connections.len() == listed,
+        connections_complete,
         connections,
         not_added: programs,
         bots: rows(&mut value, "bots", log_errors)?,

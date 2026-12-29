@@ -517,7 +517,7 @@ fn open(
         Goal::Control(control) => {
             go(s, pane, Page::Appearance, tx);
             let key = super::appearance::control_key(s, pane, *control);
-            tx.scroll_into_view_in(scroll(pane, "page"), key.clone());
+            places::reveal_control(s, window, pane, key.clone(), tx);
             crate::ui::focus_when_shown(tx, key);
         }
         Goal::Setting { module, path } => setting(s, pane, window, module, path, tx),
@@ -592,7 +592,8 @@ pub(super) fn setting(
         let own = views_mut(s, window);
         own.picked = Some(at);
         own.anchor = Some(anchor);
-        tx.scroll_into_view_in(scroll(pane, "page"), pick_key(pane, at));
+        // Usually another page is still drawn, on which the row has no place.
+        places::reveal(s, window, pane, false, tx);
     }
     if control {
         crate::ui::focus_when_shown(tx, fields::control_key(pane, path));

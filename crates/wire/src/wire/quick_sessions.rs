@@ -11,16 +11,16 @@ mod outcomes;
 mod replies;
 mod selectors;
 
-pub use model::{ModelFailure, ModelWords, set_model, set_model_outcome};
+pub use model::{ModelFailure, ModelWords, set_model, set_model_at, set_model_outcome};
 pub use outcomes::{
     Failure, Refusal, RefusalCode, RefusalSlot, delete_outcome, list_outcome, open_outcome,
     personas_outcome, set_personas_outcome,
 };
 pub use replies::{
-    Activity, Candidate, Computer, Cursor, DroppedRow, MalformedNotice, Notice, Page,
-    PersonaChoices, PersonaReason, Row, RowError, SET_MODEL, Slot, SlotState, WITHOUT_PROJECT,
-    decode_delete, decode_list, decode_notice, decode_open, decode_personas, decode_set_model,
-    decode_set_personas,
+    Activity, Candidate, Computer, Cursor, DroppedRow, Host, HostState, MalformedNotice, Notice,
+    Page, PersonaChoices, PersonaReason, Row, RowError, SET_MODEL, Slot, SlotState,
+    WITHOUT_PROJECT, decode_delete, decode_hosts, decode_list, decode_notice, decode_open,
+    decode_personas, decode_set_model, decode_set_personas,
 };
 pub use selectors::{Selector, classify_selector};
 
@@ -125,6 +125,12 @@ pub fn delete(id: &str, request_key: &str) -> Request {
 /// their replacement candidates.
 pub fn personas() -> Request {
     Request::new(Op::CoreSessionPersonas, json!({}))
+}
+
+/// Both new-chat forms read the chosen computer's program list. The read is
+/// optional, not part of the operations required for existing sessions.
+pub fn hosts() -> Request {
+    Request::new(Op::CoreChatHosts, json!({}))
 }
 
 /// Build `session.set_personas` to replace the three choices in picker order.

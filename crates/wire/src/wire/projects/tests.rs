@@ -40,6 +40,40 @@ fn response(record: &Value) -> Result<Vec<u8>, CallError> {
 }
 
 #[test]
+fn listing_reads_each_root_identity_with_or_without_approval() {
+    for (identity, expected) in [
+        (Some("bound"), Some(RootIdentity::Bound)),
+        (Some("unbound"), Some(RootIdentity::Unbound)),
+        (Some("replaced"), Some(RootIdentity::Replaced)),
+        (Some("retired"), Some(RootIdentity::Retired)),
+        (Some("unverifiable"), Some(RootIdentity::Unverifiable)),
+        (Some("later-value"), None),
+        (None, None),
+    ] {
+        for (state, approval) in [
+            (Some("approved"), Some(ApprovalState::Approved)),
+            (Some("unapproved"), Some(ApprovalState::Unapproved)),
+            (Some("later-value"), Some(ApprovalState::Unknown)),
+            (None, None),
+        ] {
+            let mut root = json!({"root": "/fixture/a"});
+            if let Some(identity) = identity {
+                root["identity"] = json!(identity);
+            }
+            if let Some(state) = state {
+                root["approval"] = json!({"state": state});
+            }
+            let body = json!({"result":{"projects":[{"projectId":"a", "name":"A",
+                "roots":["/fixture/a"], "rootRecords":[root]}], "workspaces":[]}});
+            let list = listing(&serde_json::to_vec(&body).unwrap()).unwrap();
+            let record = &list.project("a").unwrap().root_records.as_ref().unwrap()[0];
+            assert_eq!(record.identity, expected);
+            assert_eq!(record.approval.as_ref().map(|one| one.state), approval);
+        }
+    }
+}
+
+#[test]
 fn listing_keeps_paired_folder_identity_when_present_without_requiring_it() {
     let mut recorded = samples(fixture!("projects-place-v1/paired-folder-approval.json"))
         .find(|(row, _)| row["case"] == "desktop-check-lost-approval")
@@ -805,13 +839,18 @@ fn projects_every_sampled_refusal_has_its_own_sentence() {
         ),
         (
             "root_replaced",
-            "This folder was replaced and wasn't approved.",
+            "This folder was replaced or turned into a Git repository. It has to be approved again.",
         ),
         (
             "name_conflict",
             "A Fonso's name is already in use in that workspace.",
         ),
         ("not_found", "The project or workspace couldn't be found."),
+        (
+            "invalid_supervisor",
+            "The project's head reports to a workspace head here, so nothing was changed. \
+             Change that first, at Place in the head's details.",
+        ),
         (
             "workspace_required",
             "Move or retire the project's Fonsos first, so nothing was changed.",

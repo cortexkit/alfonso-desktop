@@ -27,12 +27,12 @@ mod removal;
 mod setup;
 mod writes;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use alfonso_core::panes::backup::attempt::{Call, Read, Standing};
 use alfonso_core::panes::backup::jobs::{self, Action, Job};
-use alfonso_core::panes::backup::setup::{Setup, offered};
+use alfonso_core::panes::backup::setup::{self as setup_rules, Setup};
 use alfonso_core::wire::backup::{
     self, Child, Computer, Entry, Failure, JobKind, Overview, Page, PauseAnswer, Place, Plan,
     QuotaAnswer, Restore, RestorePoint, ResumeAnswer, Run, Started, Status, Usage, checked_options,
@@ -40,26 +40,30 @@ use alfonso_core::wire::backup::{
 use alfonso_core::wire::{REOPEN_AFTER, ask_again::AskAgain, conn::Conn, outbox, retry_wait};
 use subc_client_rs::{CallError, CallOptions, SubscribeOptions};
 
-pub(crate) use recovery::{Moving, recovery_move};
-pub(crate) use removal::{Finishing, finish_removal, under_way as finishing};
-#[cfg(test)]
-pub(crate) use setup::notice;
-pub(crate) use setup::{Peer, Peers, can_reach, setup_press};
-pub(crate) use writes::{Deleting, delete, export, export_about, preview, set_limit};
+pub use recovery::{Moving, recovery_move};
+pub use removal::{Finishing, finish_removal, under_way as finishing};
+#[cfg(any(test, feature = "test-support"))]
+pub use setup::notice;
+pub use setup::{Peer, Peers, can_reach, setup_press};
+pub use writes::{Deleting, delete, export, export_about, preview, set_limit};
 
 use super::{Data, Out};
 use crate::shown::Shown;
 use crate::state::App;
 
+/// What the service last said of whether this computer can ask the person to
+/// verify it's them.
+type Prompt<'a> = Option<&'a alfonso_core::wire::settings::lifecycle::OperatorPrompt>;
+
 /// Stands in for engram in a test: answers a request at once.
-#[cfg(test)]
-pub(crate) type Calls = std::sync::Arc<
+#[cfg(any(test, feature = "test-support"))]
+pub type Calls = std::sync::Arc<
     dyn Fn(alfonso_core::wire::Op, &serde_json::Value) -> Result<Vec<u8>, CallError> + Send + Sync,
 >;
 
 /// What a restore point, or a folder in one, holds as far as it was read.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Listing {
+pub struct Listing {
     /// The parts at a restore point's top.
     pub entries: Vec<Entry>,
     /// The files and folders inside a part.
@@ -85,7 +89,7 @@ pub(crate) struct Listing {
 /// went through; an export's start, a deletion and a limit are kept, neither
 /// out nor refused, so the box that sent them knows to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Writing {
+pub struct Writing {
     pub action: Action,
     /// The request key a press of the same control sends again under, kept
     /// while engram may have taken it.
@@ -95,16 +99,27 @@ pub(crate) struct Writing {
     pub out: bool,
     /// Why it didn't go through.
     pub failure: Option<String>,
+    /// It was refused because this computer couldn't ask the person to verify
+    /// it's them. The page then offers to set that up.
+    pub cannot_ask: bool,
 }
 
 impl Writing {
+    /// It was refused, or its answer was lost: `first` says so in the app's
+    /// own words, which the service's advice in `prompt` follows where this
+    /// computer couldn't ask the person.
+    fn refuse(&mut self, first: String, failure: &Failure, prompt: Prompt) {
+        self.failure = Some(jobs::with_prompt(first, failure, prompt));
+        self.cannot_ask = jobs::cannot_ask(failure);
+    }
+
     /// Whether it went through: answered, and not refused.
-    pub(crate) fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
         !self.out && self.failure.is_none()
     }
 }
 
-pub(crate) enum Event {
+pub enum Event {
     Overview(Overview),
     /// The overview's watch ended with a failure, in plain words.
     OverviewFailed(String),
@@ -117,7 +132,7 @@ pub(crate) enum Event {
     /// A pause or resume answered.
     Toggled(Action, String, Result<(), Failure>),
     /// A restore's start answered.
-    Started(Restore, String, String, Result<Started, Failure>),
+    Started(Place, Restore, String, String, Result<Started, Failure>),
     /// A job's status, from its watch or a cancel.
     Status(String, Status),
     /// engram doesn't know the job.
@@ -129,7 +144,7 @@ pub(crate) enum Event {
     /// A deletion answered, under its key.
     Deleted(String, Result<Plan, Failure>),
     /// An export's start answered, under its key, for the folder it named.
-    Exported(String, String, Result<Started, Failure>),
+    Exported(Place, String, String, Result<Started, Failure>),
     /// A storage limit's change answered.
     Limited(String, Result<QuotaAnswer, Failure>),
     /// The recovery copy's move answered, under the key it went out with.
@@ -171,7 +186,9 @@ impl Again {
 
 /// What the place has read and sent, shared by every window.
 #[derive(Default)]
-pub(crate) struct Held {
+pub struct Held {
+    opening_out: u8,
+    opening_calls: u8,
     /// How backups stand, as the watch last said; none before it has.
     pub overview: Option<Overview>,
     /// Why the overview can't be shown, while the watch fails.
@@ -185,6 +202,10 @@ pub(crate) struct Held {
     /// The points read are the whole list: one that isn't there is gone.
     pub points_whole: bool,
     points_out: bool,
+    points_reread: bool,
+    /// Points engram refused because the manifest was replaced. An old dialog
+    /// or box cannot send another write while the new list is on its way.
+    pub changed_points: HashSet<Place>,
     /// The reads that failed, and when each goes again, on the clock all
     /// windows share.
     again: AskAgain<Again, f64>,
@@ -236,19 +257,19 @@ pub(crate) struct Held {
     /// The job whose watch is open.
     following: Option<String>,
     events: Vec<Event>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) calls: Option<Calls>,
 }
 
 impl Held {
     /// The listing of `place`, as read so far.
-    pub(crate) fn listing(&self, place: &Place) -> Option<&Listing> {
+    pub fn listing(&self, place: &Place) -> Option<&Listing> {
         self.listings.get(place)
     }
 
     /// Whether the restore points go on past those shown, and reading them
     /// failed.
-    pub(crate) fn older_unread(&self) -> bool {
+    pub fn older_unread(&self) -> bool {
         self.points_next.is_some() && self.again.has_failed(&Again::OlderPoints)
     }
 
@@ -290,14 +311,42 @@ impl Held {
         }
     }
 
+    /// Puts away what said that this computer couldn't ask the person to
+    /// verify it's them; true when something did.
+    fn put_away_cannot_ask(&mut self) -> bool {
+        let refused = |writing: &mut Writing| writing.cannot_ask;
+        let mut changed = self.setup.put_away_could_not_ask();
+        for held in [
+            &mut self.toggle,
+            &mut self.start,
+            &mut self.export,
+            &mut self.limit,
+        ] {
+            changed |= held.take_if(refused).is_some();
+        }
+        if let Some(deleting) = &mut self.delete {
+            changed |= deleting.write.take_if(refused).is_some();
+        }
+        if self.cancel.take_if(refused).is_some() {
+            changed = true;
+            if let Some(job) = &mut self.job {
+                job.cancel_refused = None;
+            }
+        }
+        let moving = |moving: &mut Moving| moving.cannot_ask;
+        changed |= self.recovery.take_if(moving).is_some();
+        let finishing = |finishing: &mut Finishing| finishing.cannot_ask;
+        changed | self.removal.take_if(finishing).is_some()
+    }
+
     /// Seeds a next page of restore points that couldn't be read, for a scene.
-    pub(crate) fn seed_older_unread(&mut self) {
+    pub fn seed_older_unread(&mut self) {
         self.points_next = Some("next".into());
         self.again.failed(Again::OlderPoints, 0.);
     }
 
     /// Seeds what the place shows, for a scene drawn with no daemon.
-    pub(crate) fn seed(
+    pub fn seed(
         &mut self,
         overview: Overview,
         usage: Usage,
@@ -314,7 +363,7 @@ impl Held {
     }
 
     /// Seeds what `place` holds, for a scene.
-    pub(crate) fn seed_listing(&mut self, place: Place, listing: Listing) {
+    pub fn seed_listing(&mut self, place: Place, listing: Listing) {
         self.listings.insert(place, listing);
     }
 }
@@ -327,8 +376,8 @@ fn conn(s: &App) -> Option<(Conn, Out, &tokio::runtime::Runtime)> {
 
 /// Whether calls can go out: the app has its link to the daemon, or a test
 /// stands in for engram.
-pub(crate) fn can_call(s: &App) -> bool {
-    #[cfg(test)]
+pub fn can_call(s: &App) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
     if Shown::peek(&s.data.backup).calls.is_some() {
         return true;
     }
@@ -338,8 +387,14 @@ pub(crate) fn can_call(s: &App) -> bool {
 }
 
 /// Hands `event` to the next poll, as the place's own tasks do.
-#[cfg(test)]
-pub(crate) fn deliver_for_test(s: &mut App, event: Event) {
+/// Has `calls` answer in place of the service.
+#[cfg(any(test, feature = "test-support"))]
+pub fn stand_in(s: &mut App, calls: Calls) {
+    Shown::quiet(&mut s.data.backup).calls = Some(calls);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deliver_for_test(s: &mut App, event: Event) {
     Shown::quiet(&mut s.data.backup).events.push(event);
     s.wake_for_poll();
 }
@@ -367,7 +422,7 @@ fn call_with(
     options: CallOptions,
     answer: impl FnOnce(Result<Vec<u8>, CallError>) -> Event + Send + 'static,
 ) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = Shown::peek(&s.data.backup).calls.clone() {
         let event = answer(calls(op, &params));
         Shown::quiet(&mut s.data.backup).events.push(event);
@@ -396,25 +451,27 @@ fn read_once(s: &mut App, read: Again) {
 }
 
 fn read_usage(s: &mut App) {
-    Shown::quiet(&mut s.data.backup).again.begin(&Again::Usage);
+    let held = Shown::quiet(&mut s.data.backup);
+    held.opening_calls |= 1;
+    held.again.begin(&Again::Usage);
     call(s, backup::usage(), |result| {
         Event::Usage(backup::answer(result, "storage"))
     });
 }
 
 fn read_computers(s: &mut App) {
-    Shown::quiet(&mut s.data.backup)
-        .again
-        .begin(&Again::Computers);
+    let held = Shown::quiet(&mut s.data.backup);
+    held.opening_calls |= 2;
+    held.again.begin(&Again::Computers);
     call(s, backup::computers(), |result| {
         Event::Computers(backup::page(result, "computer"))
     });
 }
 
 fn read_history(s: &mut App) {
-    Shown::quiet(&mut s.data.backup)
-        .again
-        .begin(&Again::History);
+    let held = Shown::quiet(&mut s.data.backup);
+    held.opening_calls |= 4;
+    held.again.begin(&Again::History);
     call(s, backup::history(None), |result| {
         Event::History(backup::page(result, "run"))
     });
@@ -423,6 +480,10 @@ fn read_history(s: &mut App) {
 fn read_points(s: &mut App, cursor: Option<String>) {
     let held = Shown::quiet(&mut s.data.backup);
     held.points_out = true;
+    if cursor.is_none() {
+        held.points_reread = false;
+        held.opening_calls |= 8;
+    }
     held.again.begin(match cursor {
         Some(_) => &Again::OlderPoints,
         None => &Again::Points,
@@ -435,7 +496,7 @@ fn read_points(s: &mut App, cursor: Option<String>) {
 
 /// A press on Try again under the restore points: the next page is read now,
 /// and the line goes until that fails, too.
-pub(crate) fn older_points_again(s: &mut App) {
+pub fn older_points_again(s: &mut App) {
     if !can_call(s) {
         return;
     }
@@ -454,7 +515,7 @@ pub(crate) fn older_points_again(s: &mut App) {
 
 /// What `place` holds opens in a window. A page of it that couldn't be read
 /// is asked for again.
-pub(crate) fn opens(s: &mut App, place: &Place) {
+pub fn opens(s: &mut App, place: &Place) {
     Shown::apply(&mut s.data.backup, |held| {
         let listing = held.listings.get_mut(place);
         listing.is_some_and(|listing| listing.failure.take().is_some())
@@ -464,7 +525,7 @@ pub(crate) fn opens(s: &mut App, place: &Place) {
 /// A press on Try again where a page of what `place` holds couldn't be read:
 /// that page is read now, and the reason beside the button goes until this
 /// read fails, too.
-pub(crate) fn listing_again(s: &mut App, place: &Place) {
+pub fn listing_again(s: &mut App, place: &Place) {
     if !can_call(s) {
         return;
     }
@@ -500,9 +561,19 @@ fn read_listing(s: &mut App, place: Place, cursor: Option<String>) {
     let request = backup::browse(&place, cursor.as_deref());
     call(s, request, move |result| {
         if place.entry.is_none() {
-            Event::Entries(place, cursor, backup::page(result, "part"))
+            let page = backup::page::<Entry>(result, "part").inspect(|page| {
+                for entry in &page.items {
+                    entry.check_restore_option(&place);
+                }
+            });
+            Event::Entries(place, cursor, page)
         } else {
-            Event::Children(place, cursor, backup::page(result, "file"))
+            let page = backup::page::<Child>(result, "file").inspect(|page| {
+                for child in &page.items {
+                    child.check_restore_option(&place);
+                }
+            });
+            Event::Children(place, cursor, page)
         }
     });
 }
@@ -511,7 +582,7 @@ fn read_listing(s: &mut App, place: Place, cursor: Option<String>) {
 /// sight. A watch refused or broken is opened again after a growing pause;
 /// one that ended cleanly after a moment.
 fn open_watch(s: &mut App) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = Shown::peek(&s.data.backup).calls.clone() {
         let (op, params) = backup::overview_watch();
         let event = match calls(op, &params).map_err(backup::failure_of) {
@@ -575,7 +646,7 @@ async fn watch_overview(conn: Conn, out: Out) {
 /// opens again; engram saying it doesn't know the job ends the following.
 fn follow(s: &mut App, id: String) {
     Shown::quiet(&mut s.data.backup).following = Some(id.clone());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = Shown::peek(&s.data.backup).calls.clone() {
         let (op, params) = backup::job_watch(&id);
         let event = match calls(op, &params).map_err(backup::failure_of) {
@@ -646,7 +717,7 @@ fn key_for(held: Option<&Writing>, action: Action, about: &str) -> String {
 
 /// Sends a pause or resume. The caller has let the person's press through
 /// the input gate.
-pub(crate) fn toggle(s: &mut App, action: Action) {
+pub fn toggle(s: &mut App, action: Action) {
     let held = Shown::peek(&s.data.backup);
     if held.toggle.as_ref().is_some_and(|writing| writing.out) {
         return;
@@ -658,6 +729,7 @@ pub(crate) fn toggle(s: &mut App, action: Action) {
         about: "backups".into(),
         out: true,
         failure: None,
+        cannot_ask: false,
     });
     let request = match action {
         Action::Resume => backup::resume(&key),
@@ -677,12 +749,12 @@ pub(crate) fn toggle(s: &mut App, action: Action) {
 /// gate. engram asks for the computer's check before it answers, so the
 /// start waits for the person as long as engram asks callers to. Returns the
 /// request key it went out under, or none while another start is out.
-pub(crate) fn start_restore(s: &mut App, restore: Restore, name: String) -> Option<String> {
+pub fn start_restore(s: &mut App, point: Place, restore: Restore, name: String) -> Option<String> {
     let held = Shown::peek(&s.data.backup);
     if held.start.as_ref().is_some_and(|writing| writing.out) {
         return None;
     }
-    let about = restore.operation().target + "/" + &restore.target;
+    let about = restore.retry_identity();
     let key = key_for(held.start.as_ref(), Action::Restore, &about);
     s.data.backup.start = Some(Writing {
         action: Action::Restore,
@@ -690,18 +762,25 @@ pub(crate) fn start_restore(s: &mut App, restore: Restore, name: String) -> Opti
         about,
         out: true,
         failure: None,
+        cannot_ask: false,
     });
     let request = restore.start(&key);
     let sent = key.clone();
     call_with(s, request, checked_options(), move |result| {
-        Event::Started(restore, name, key, backup::answer(result, "restore start"))
+        Event::Started(
+            point,
+            restore,
+            name,
+            key,
+            backup::answer(result, "restore start"),
+        )
     });
     Some(sent)
 }
 
 /// Asks engram to stop the job followed. The caller has let the person's
 /// press on Cancel through the input gate.
-pub(crate) fn cancel(s: &mut App) {
+pub fn cancel(s: &mut App) {
     let held = Shown::peek(&s.data.backup);
     let Some(job) = held.job.as_ref().filter(|job| !job.ended()) else {
         return;
@@ -717,14 +796,27 @@ pub(crate) fn cancel(s: &mut App) {
         about: id.clone(),
         out: true,
         failure: None,
+        cannot_ask: false,
     });
     call(s, kind.cancel(&id, &key), move |result| {
         Event::Cancelled(id, key, backup::answer(result, "job status"))
     });
 }
 
+/// Puts away every refusal that said this computer couldn't ask the person to
+/// verify it's them, now that it can. Nothing is sent again: each control
+/// stands as before its press. True when there was one.
+pub fn put_away_cannot_ask(s: &mut App) -> bool {
+    let mut changed = false;
+    Shown::apply(&mut s.data.backup, |held| {
+        changed = held.put_away_cannot_ask();
+        changed
+    });
+    changed
+}
+
 /// Puts the ended job's line away.
-pub(crate) fn dismiss(s: &mut App) {
+pub fn dismiss(s: &mut App) {
     if s.data.backup.job.as_ref().is_some_and(Job::ended) {
         let held = &mut s.data.backup;
         held.job = None;
@@ -763,6 +855,14 @@ fn arrivals(s: &mut App, now: f64) -> bool {
     let mut removal_answered = false;
     let on_before = setup::turned_on(Shown::peek(&s.data.backup));
     for event in events {
+        let opening = match &event {
+            Event::Usage(_) => 1,
+            Event::Computers(_) => 2,
+            Event::History(_) => 4,
+            Event::Points(None, _) => 8,
+            Event::Reread(_) => 16,
+            _ => 0,
+        };
         let held = Shown::quiet(&mut s.data.backup);
         reread |= recovery::answers_move(held, &event);
         removal_answered |= removal::answers(held, &event);
@@ -778,10 +878,10 @@ fn arrivals(s: &mut App, now: f64) -> bool {
                     || was.used_bytes != overview.used_bytes
             });
         }
-        if let Event::Started(_, _, _, Ok(started)) = &event {
+        if let Event::Started(_, _, _, _, Ok(started)) = &event {
             follow_job = Some(started.job_id.clone());
         }
-        if let Event::Started(_, _, _, Err(Failure::Refused(refusal))) = &event
+        if let Event::Started(_, _, _, _, Err(Failure::Refused(refusal))) = &event
             && refusal.code == "busy"
             && let Some(id) = refusal.job_id()
             && held.job.as_ref().is_none_or(|job| job.id != id)
@@ -790,10 +890,10 @@ fn arrivals(s: &mut App, now: f64) -> bool {
         }
         let cannot_ask = match &event {
             Event::Toggled(_, _, Err(failure))
-            | Event::Started(_, _, _, Err(failure))
+            | Event::Started(_, _, _, _, Err(failure))
             | Event::Cancelled(_, _, Err(failure))
             | Event::Deleted(_, Err(failure))
-            | Event::Exported(_, _, Err(failure))
+            | Event::Exported(_, _, _, Err(failure))
             | Event::Limited(_, Err(failure))
             | Event::Moved(_, Err(failure))
             | Event::Removed(_, Err(failure)) => jobs::cannot_ask(failure),
@@ -810,9 +910,21 @@ fn arrivals(s: &mut App, now: f64) -> bool {
             changed |= differs;
             differs
         });
+        let held = Shown::quiet(&mut s.data.backup);
+        let was_out = held.opening_out != 0;
+        held.opening_calls &= !opening;
+        held.opening_out &= !opening;
+        let whole = opening_reads(held) == 0;
+        if whole || (was_out && held.opening_out == 0) {
+            s.data
+                .first_reads
+                .answered(super::first_reads::Place::Backup, whole);
+        }
     }
     if std::mem::take(&mut Shown::quiet(&mut s.data.backup).link_new) {
         Shown::apply(&mut s.data.backup, |held| {
+            held.opening_out = 0;
+            held.opening_calls = 0;
             let unread = held.older_unread();
             held.again.all_at_once();
             changed |= unread;
@@ -841,7 +953,7 @@ fn arrivals(s: &mut App, now: f64) -> bool {
         read_usage(s);
         read_computers(s);
         read_history(s);
-        read_points(s, None);
+        Shown::quiet(&mut s.data.backup).points_reread = true;
     } else if limit_set && s.data.backup.visible {
         read_usage(s);
     }
@@ -858,16 +970,11 @@ fn replace<T: PartialEq>(held: &mut Option<T>, value: T) -> bool {
 }
 
 /// Applies one event to `held`; true when what a window draws changed.
-fn apply(
-    held: &mut Held,
-    event: Event,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
-    now: Instant,
-) -> bool {
+fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
     match event {
         Event::Overview(overview) => {
             let cleared = held.overview_failure.take().is_some();
-            let setup = overview.setup.clone().filter(|_| offered());
+            let setup = setup_rules::shown(overview.setup.clone());
             let turned = held.setup.notice_at(setup, now);
             replace(&mut held.overview, overview) || cleared || turned
         }
@@ -930,16 +1037,12 @@ fn apply(
                         // new attempt under a new key.
                         writing.key = outbox::new_id();
                     }
-                    writing.failure = Some(jobs::with_prompt(
-                        jobs::failure(action, &failure),
-                        &failure,
-                        prompt,
-                    ));
+                    writing.refuse(jobs::failure(action, &failure), &failure, prompt);
                 }
             }
             true
         }
-        Event::Started(restore, name, key, result) => {
+        Event::Started(point, restore, name, key, result) => {
             let Some(writing) = held.start.as_mut().filter(|writing| writing.key == key) else {
                 return false;
             };
@@ -957,14 +1060,14 @@ fn apply(
                     );
                 }
                 Err(failure) => {
+                    if failure.code() == Some("restore_point_changed") {
+                        held.changed_points.insert(point);
+                        held.points_reread = true;
+                    }
                     if !failure.may_have_landed() {
                         writing.key = outbox::new_id();
                     }
-                    writing.failure = Some(jobs::with_prompt(
-                        jobs::failure(Action::Restore, &failure),
-                        &failure,
-                        prompt,
-                    ));
+                    writing.refuse(jobs::failure(Action::Restore, &failure), &failure, prompt);
                     // Another job holds the run slot: the place follows it.
                     if let Some(refusal) = failure.refusal()
                         && let Some(id) = refusal.job_id()
@@ -1007,14 +1110,9 @@ fn apply(
                     if !failure.may_have_landed() {
                         writing.key = outbox::new_id();
                     }
-                    let words = jobs::with_prompt(
-                        jobs::failure(Action::Cancel, &failure),
-                        &failure,
-                        prompt,
-                    );
-                    writing.failure = Some(words.clone());
+                    writing.refuse(jobs::failure(Action::Cancel, &failure), &failure, prompt);
                     if let Some(job) = held.job.as_mut().filter(|job| job.id == id) {
-                        job.cancel_refused = Some(words);
+                        job.cancel_refused.clone_from(&writing.failure);
                     }
                 }
             }
@@ -1022,7 +1120,9 @@ fn apply(
         }
         Event::Previewed(key, result) => writes::previewed(held, key, result),
         Event::Deleted(key, result) => writes::deleted(held, key, result, prompt),
-        Event::Exported(key, dir, result) => writes::exported(held, key, dir, result, prompt),
+        Event::Exported(point, key, dir, result) => {
+            writes::exported(held, point, key, dir, result, prompt)
+        }
         Event::Limited(key, result) => writes::limited(held, key, result, prompt),
         Event::Moved(key, result) => recovery::moved(held, key, result, prompt),
         Event::Removed(key, result) => removal::answered(held, key, result, prompt),
@@ -1085,7 +1185,7 @@ fn listed<T: PartialEq>(
 
 /// What every window wants of the place.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Wanted {
+pub struct Wanted {
     /// Some window shows the place.
     pub visible: bool,
     /// Some window shows the dialog that turns on backup for a paired
@@ -1103,7 +1203,7 @@ pub(crate) struct Wanted {
 /// ended, marks the backup state written so every pane drawing the card
 /// builds again with the button back. True when the pause's active flag
 /// changed (so the window draws even before the pane pass).
-pub(crate) fn decline_pause_poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+pub fn decline_pause_poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let now = crate::gate::now(s);
     let left = Shown::peek(&s.data.backup).setup.decline_pause_left(now);
     if let Some(left) = left {
@@ -1127,9 +1227,8 @@ pub(crate) fn decline_pause_poll(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// windows share.
 /// Whether a window draws something new, and when a read that failed goes
 /// again.
-pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
-    let changed =
-        arrivals(s, now) | setup::follow(s, offered() && (wanted.visible || wanted.dialog));
+pub fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
+    let changed = arrivals(s, now) | setup::follow(s, wanted.visible || wanted.dialog);
     if !can_call(s) {
         return (changed, None);
     }
@@ -1175,13 +1274,19 @@ pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>)
         }
     }
     if !wanted.visible {
+        read_opening(s);
         return (changed, None);
     }
     if arriving {
         open_watch(s);
-        for read in Again::ON_ARRIVING {
-            read_once(s, read);
+        for (index, read) in Again::ON_ARRIVING.into_iter().enumerate() {
+            if Shown::peek(&s.data.backup).opening_out & (1 << index) == 0 {
+                read_once(s, read);
+            }
         }
+    }
+    if s.data.backup.points_reread && !s.data.backup.points_out {
+        read_points(s, None);
     }
     for read in Again::ON_ARRIVING {
         let held = Shown::peek(&s.data.backup);
@@ -1189,6 +1294,7 @@ pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>)
             read_once(s, read);
         }
     }
+    read_opening(s);
     let held = &s.data.backup;
     if wanted.more_points
         && !held.points_out
@@ -1218,4 +1324,38 @@ pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>)
         .filter_map(|read| again.pause_ends(read))
         .reduce(f64::min);
     (changed, due)
+}
+
+/// Bits for the opening reads not yet answered. Keep the answers that did
+/// arrive so a retry only asks for the missing ones.
+fn opening_reads(held: &Held) -> u8 {
+    u8::from(held.usage.is_none())
+        | (u8::from(held.computers.is_none()) << 1)
+        | (u8::from(held.history.is_none()) << 2)
+        | (u8::from(held.points.is_none()) << 3)
+        | (u8::from(held.overview.is_none()) << 4)
+}
+
+fn read_opening(s: &mut App) {
+    use super::first_reads::Place::Backup;
+    if !s.data.first_reads.needs_call(Backup) {
+        return;
+    }
+    let held = Shown::quiet(&mut s.data.backup);
+    let missing = opening_reads(held);
+    if missing == 0 {
+        s.data.first_reads.answered(Backup, true);
+        return;
+    }
+    held.opening_out = missing;
+    let send = missing & !held.opening_calls;
+    s.data.first_reads.asked(Backup);
+    for (index, read) in Again::ON_ARRIVING.into_iter().enumerate() {
+        if send & (1 << index) != 0 {
+            read_once(s, read);
+        }
+    }
+    if missing & 16 != 0 {
+        recovery::read_overview(s);
+    }
 }

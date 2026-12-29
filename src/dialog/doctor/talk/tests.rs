@@ -288,7 +288,11 @@ fn doctor_talk_suggestion_fills_the_box_without_sending_and_escape_leaves_it() {
     press(&mut rt, Key::Escape, false);
     assert_eq!(focused(&rt).as_deref(), Some(SURFACE));
     assert_eq!(draft(&rt), "What is wrong with this computer?");
+    // The words stand unsent in the box, so closing asks first.
     press(&mut rt, Key::Escape, false);
+    let discard = rect_of(&rt, crate::dialog::discard::DISCARD).expect("the question");
+    click(&mut rt, discard);
+    settle(&mut rt, 2);
     assert!(rt.state.windows.first().dialog.is_none());
 }
 

@@ -25,7 +25,7 @@ fn step_log_exact_request_matches_the_recorded_bytes() {
 fn assert_sample(key: Key, ordinal: u64, id: &str, expected: &[u8], reply: &[u8], failed: bool) {
     let (_, _, body) = request(Op::OccipitalTranscriptPage, &exact_params(&key, ordinal));
     assert_eq!(body, expected);
-    let read = exact_message(reply, id).unwrap();
+    let read = exact_message(reply, id, sentences::Language::English).unwrap();
     assert_eq!(read.unavailable, None);
     let Part::Tool {
         arguments: Some(args),
@@ -123,7 +123,12 @@ fn step_log_unavailable_read_preserves_the_reason_and_page_arguments() {
     let key = ("broca".into(), "alfonso:worker".into());
     let (_, _, body) = request(Op::OccipitalTranscriptPage, &exact_params(&key, 5));
     assert_eq!(body, exact_sample!("07-broca-no-output-yet.request"));
-    let read = exact_message(exact_sample!("07-broca-no-output-yet"), "m5").unwrap();
+    let read = exact_message(
+        exact_sample!("07-broca-no-output-yet"),
+        "m5",
+        sentences::Language::English,
+    )
+    .unwrap();
     assert_eq!(
         read.unavailable.as_deref(),
         Some("matching tool result not retained or not yet recorded for bash")

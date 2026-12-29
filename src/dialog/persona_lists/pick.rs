@@ -12,52 +12,49 @@ use rune::{Color, El, TextStyle, Tx, col, row, text, text_input};
 use super::{Opened, key, picker_mut};
 use crate::dialog::persona_editor::{Opened as Editor, held_mut};
 use crate::dialog::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Hint};
-use crate::icons;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{BODY, RADIUS_CONTROL, S10};
-use crate::ui::{REGULAR, SEMIBOLD, icon};
+use crate::ui::tick::tick_box;
+use crate::ui::{REGULAR, SEMIBOLD};
 
 /// The picker's width: 500 points, and the 24 points a dialog standing over
 /// another gives up on each side (`dialog::stack`).
-const WIDTH: f32 = 548.;
+pub(super) const WIDTH: f32 = 548.;
 /// The body's height and insets.
-const BODY_HEIGHT: f32 = 310.;
-const INSET: f32 = 22.;
+pub(super) const BODY_HEIGHT: f32 = 310.;
+pub(super) const INSET: f32 = 22.;
 const FIELD_HEIGHT: f32 = 31.;
 /// The room between the search field and the first entry, and each
 /// entry's height.
-const LIST_ABOVE: f32 = 21.;
-const ENTRY_HEIGHT: f32 = 54.;
-/// The tick box, the room above it and beside it.
-const CHECK: f32 = 16.;
+pub(super) const LIST_ABOVE: f32 = 21.;
+pub(super) const ENTRY_HEIGHT: f32 = 54.;
+/// The room above the tick box and beside it.
 const CHECK_ABOVE: f32 = 5.;
-const CHECK_RADIUS: f32 = 4.;
-const CHECK_GLYPH: f32 = 12.;
 const CHECK_GAP: f32 = 11.;
-const CHECK_RULE: f32 = 1.;
 /// An entry's name and what it does.
 const NAME_ABOVE: f32 = 2.;
 const NAME_GAP: f32 = 2.;
 const NAME_SIZE: f32 = 13.;
 const NAME_LINE: f32 = 17.;
-const NAME: TextStyle = TextStyle::new(NAME_SIZE, SEMIBOLD).lh(NAME_LINE);
+pub(super) const NAME: TextStyle = TextStyle::new(NAME_SIZE, SEMIBOLD).lh(NAME_LINE);
 const SUMMARY_SIZE: f32 = 12.;
 const SUMMARY_LINE: f32 = 16.;
-const SUMMARY: TextStyle = TextStyle::new(SUMMARY_SIZE, REGULAR).lh(SUMMARY_LINE);
+pub(super) const SUMMARY: TextStyle = TextStyle::new(SUMMARY_SIZE, REGULAR).lh(SUMMARY_LINE);
 /// The room between the line saying the list couldn't be read and Try
 /// again under it.
 const UNREAD_GAP: f32 = S10;
 /// The widest a foot button may draw.
-const BUTTON_MAX: f32 = 240.;
+pub(super) const BUTTON_MAX: f32 = 240.;
 
-fn words(words: impl Into<String>, style: TextStyle, color: Color) -> El {
+pub(super) fn words(words: impl Into<String>, style: TextStyle, color: Color) -> El {
     text(words.into()).font(style).color(color)
 }
 
 /// The editor of opening `token`, under the picker in window `s`.
-fn editor<'a>(s: &'a InWindow, token: OpeningToken) -> Option<&'a Editor> {
-    s.window()
+pub(super) fn editor(s: &App, window: WindowId, token: OpeningToken) -> Option<&Editor> {
+    s.windows
+        .get(window)
         .covered_dialogs
         .iter()
         .rev()
@@ -68,15 +65,18 @@ fn editor<'a>(s: &'a InWindow, token: OpeningToken) -> Option<&'a Editor> {
 }
 
 pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+    if opened.kind == Kind::Skills {
+        return super::skills::draw(s, opened);
+    }
     let p = &s.palette;
     let (kind, token) = (opened.kind, opened.token);
     let window = s.id();
     // Whether what may be added couldn't be read, and if so whether it may
     // be asked for again now (not while that read is out again).
-    let unread = editor(s, token)
+    let unread = editor(s, window, token)
         .filter(|editor| editor.inputs_read.failed())
         .map(|editor| editor.inputs_read.can_retry());
-    let offered: Vec<Served> = editor(s, token)
+    let offered: Vec<Served> = editor(s, window, token)
         .map(|editor| {
             let offer = editor.lists.offered(kind, &editor.inputs.offered);
             matching(&offer, &opened.query)
@@ -85,37 +85,6 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .collect()
         })
         .unwrap_or_default();
-    let field = row()
-        .w_full()
-        .min_w(0.)
-        .h(FIELD_HEIGHT)
-        .center_y()
-        .px(S10)
-        .radius(RADIUS_CONTROL)
-        .fill(p.raised)
-        .border(1., p.control_rule)
-        .border_layout()
-        .focus_visible_within_ring(2., 0., p.control_ring)
-        .child(
-            text_input(&opened.search, BODY)
-                .key(key(token, kind, "search"))
-                .label(kind.search())
-                .placeholder(kind.search(), p.ink_3)
-                .single_line()
-                .color(p.ink)
-                .caret(p.ink, p.text_selection)
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .no_focus_ring()
-                .tab_index(BODY_TAB)
-                .on_edit(move |s: &mut App| {
-                    s.editor_or_spare(move |s| {
-                        picker_mut(s, window, token, kind).map(|picker| &mut picker.search)
-                    })
-                })
-                .on_input_change(move |s: &mut App, _: &mut Tx| searched(s, window, token, kind)),
-        );
     let list = col()
         .key(key(token, kind, "offer"))
         .w_full()
@@ -162,10 +131,47 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .h(BODY_HEIGHT)
             .px(INSET)
             .pt(INSET)
-            .child(field)
+            .child(search_field(s, opened))
             .child(list),
         foot,
     }
+}
+
+pub(super) fn search_field(s: &InWindow, opened: &Opened) -> El {
+    let p = &s.palette;
+    let (kind, token) = (opened.kind, opened.token);
+    let window = s.id();
+    row()
+        .w_full()
+        .min_w(0.)
+        .h(FIELD_HEIGHT)
+        .center_y()
+        .px(S10)
+        .radius(RADIUS_CONTROL)
+        .fill(p.raised)
+        .border(1., p.control_rule)
+        .border_layout()
+        .focus_visible_within_ring(2., 0., p.control_ring)
+        .child(
+            text_input(&opened.search, BODY)
+                .key(key(token, kind, "search"))
+                .label(kind.search())
+                .placeholder(kind.search(), p.ink_3)
+                .single_line()
+                .color(p.ink)
+                .caret(p.ink, p.text_selection)
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .no_focus_ring()
+                .tab_index(BODY_TAB)
+                .on_edit(move |s: &mut App| {
+                    s.editor_or_spare(move |s| {
+                        picker_mut(s, window, token, kind).map(|picker| &mut picker.search)
+                    })
+                })
+                .on_input_change(move |s: &mut App, _: &mut Tx| searched(s, window, token, kind)),
+        )
 }
 
 /// One entry the picker offers: its tick box, its name and what it does.
@@ -176,19 +182,6 @@ fn entry(s: &InWindow, opened: &Opened, served: &Served, ticked: bool) -> El {
     let window = s.id();
     let (kind, token) = (opened.kind, opened.token);
     let id = served.id.clone();
-    let tick = row()
-        .size(CHECK, CHECK)
-        .center()
-        .radius(CHECK_RADIUS)
-        .a11y_hidden();
-    let tick = if ticked {
-        tick.fill(p.ink)
-            .child(icon(&icons::CHECK, CHECK_GLYPH, p.sheet))
-    } else {
-        tick.fill(p.raised)
-            .border(CHECK_RULE, p.control_rule)
-            .border_layout()
-    };
     crate::ui::pressable(
         row()
             .key(key(token, kind, &format!("pick-{}", served.id)))
@@ -205,7 +198,7 @@ fn entry(s: &InWindow, opened: &Opened, served: &Served, ticked: bool) -> El {
             .tab_index(BODY_TAB)
             .cursor(rune::Cursor::Pointer)
             .focus_visible_within_ring(2., 0., p.control_ring)
-            .child(row().pt(CHECK_ABOVE).child(tick))
+            .child(row().pt(CHECK_ABOVE).child(tick_box(p, ticked, true)))
             .child(
                 col()
                     .min_w(0.)
@@ -233,7 +226,7 @@ fn entry(s: &InWindow, opened: &Opened, served: &Served, ticked: bool) -> El {
 
 /// What the picker says while it has nothing to offer.
 fn empty_words(s: &InWindow, opened: &Opened) -> &'static str {
-    let Some(editor) = editor(s, opened.token) else {
+    let Some(editor) = editor(s, s.id(), opened.token) else {
         return "";
     };
     if editor.inputs_read.reading() {
@@ -256,7 +249,7 @@ fn unread_line(s: &InWindow, opened: &Opened) -> El {
 
 /// Try again, under the line: asks for the read once more. It waits while
 /// that read is out.
-fn try_again(s: &InWindow, opened: &Opened, enabled: bool) -> El {
+pub(super) fn try_again(s: &InWindow, opened: &Opened, enabled: bool) -> El {
     let window = s.id();
     let token = opened.token;
     let button = action::button(&s.palette, TRY_AGAIN, Weight::Plain, Size::Form, enabled)
@@ -351,7 +344,7 @@ fn add_selected(s: &mut App, window: WindowId, token: OpeningToken, kind: Kind, 
     };
     let offered = editor.inputs.offered.clone();
     editor.lists.add(kind, &chosen, &offered);
-    crate::dialog::close(s, tx);
+    crate::dialog::close_now(s, tx);
 }
 
 #[cfg(test)]

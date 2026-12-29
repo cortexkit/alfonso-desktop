@@ -255,7 +255,8 @@ fn the_served_cedar_header_and_sending_computer_come_from_the_card_and_route() {
         let mut w = window(name, there);
         assert_eq!(w.opens(), 1);
         assert_eq!(w.call(0).place.computer(), there);
-        assert!(w.shows("Cedar asks"));
+        assert_eq!(w.shows("Cedar asks"), there.is_none());
+        assert_eq!(w.shows("Cedar on Studio asks"), there.is_some());
         assert!(w.shows("Send this email with Apple Mail?"));
         assert!(!w.allow_answerable());
         w.land_sample(name, 0);
@@ -283,7 +284,8 @@ fn the_served_mail_card_keeps_the_filer_and_the_route_separate_from_the_question
         let mut w = window(name, there);
         assert_eq!(w.opens(), 1);
         assert_eq!(w.call(0).place.computer(), there);
-        assert!(w.shows("ALF asks"));
+        assert_eq!(w.shows("ALF asks"), there.is_none());
+        assert_eq!(w.shows("ALF on another computer asks"), there.is_some());
         assert!(w.shows("Allow fixture-alfonso to send this email with Apple Mail?"));
         assert!(!w.allow_answerable());
         w.land_sample(name, 0);

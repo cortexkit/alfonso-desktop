@@ -14,6 +14,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("sandbox-approval-lookalike", |s| {
         show(s, Picture::Lookalike)
     }),
+    ("sandbox-approval-note", |s| show(s, Picture::Note)),
     ("sandbox-approval-not-here", |s| show(s, Picture::NotHere)),
     ("sandbox-approval-long", |s| show(s, Picture::Long)),
     ("sandbox-approval-30-lines", |s| {
@@ -39,6 +40,8 @@ enum Picture {
     Checking,
     Refused,
     Lookalike,
+    /// Agent Foundational Toolkit couldn't read every part of the command.
+    Note,
     NotHere,
     Long,
     /// A command of more lines than the card has room for.
@@ -71,6 +74,18 @@ pub(crate) fn vector(now: i64, lookalike: bool) -> Value {
             "printf '%s\\n' 'Garden\u{200b} inventory'\nprintf '%s\\n' 'https://exаmple.test/orchard'"
         );
     }
+    record
+}
+
+/// A command that Agent Foundational Toolkit couldn't read in full, with the warning from Approvals.
+pub(crate) fn partly_read(now: i64) -> Value {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/sandbox-escape-v1/partly-read.json"
+    ))
+    .expect("pinned approval vectors");
+    let mut record = samples["desktop-get"]["reply"]["result"].clone();
+    record["createdAtMs"] = json!(now);
+    record["expiresAtMs"] = json!(now + 600_000);
     record
 }
 
@@ -159,6 +174,7 @@ fn show(s: &mut App, picture: Picture) {
         | Picture::AlwaysChecking
         | Picture::AlwaysLongNames => always_vector(s.model.now, true),
         Picture::ThirtyLines => thirty_lines(s.model.now),
+        Picture::Note => partly_read(s.model.now),
         _ => vector(s.model.now, matches!(picture, Picture::Lookalike)),
     };
     if matches!(picture, Picture::AlwaysLong) {

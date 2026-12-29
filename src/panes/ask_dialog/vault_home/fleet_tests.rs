@@ -35,8 +35,10 @@ use crate::state::App;
 
 mod choice_tests;
 mod commit_tests;
+mod day_tests;
 mod decline_tests;
 mod recovery_tests;
+mod sign_in_tests;
 mod two_window_tests;
 mod under_way_tests;
 
@@ -1069,11 +1071,12 @@ fn pressed_as(w: &mut Fleet, index: usize, how: Press) {
 }
 
 /// Once a press reaches the option handler, whatever kind of press it was, it
-/// goes through the window's gate: one on Allow hands on one commit, and on
-/// Decline the first readies it and the next sends it, each only once the
-/// person confirmed an assistive press to the computer. A held key's repeat acts
-/// on nothing and asks the gate nothing. With fleet cards switched off, no
-/// Allow is drawn and a press hands nothing on.
+/// goes through the window's gate: one on Allow hands on one commit once the
+/// person confirmed an assistive press to the computer and pressed again, and
+/// on Decline the first readies it, the next has the computer ask, and the
+/// answer sends it. A held key's repeat acts on nothing and asks the gate
+/// nothing. With fleet cards switched off, no Allow is drawn and a press hands
+/// nothing on.
 #[test]
 fn an_assistive_press_acts_through_the_gate_and_a_repeat_does_nothing() {
     let card = card_of(&served(V4));
@@ -1107,14 +1110,23 @@ fn an_assistive_press_acts_through_the_gate_and_a_repeat_does_nothing() {
     pressed_as(&mut w, 1, Press::Refused);
     assert!(w.sent().is_empty() && crate::gate::take_authorized().is_empty());
     // The first press readies it, and at the second the computer asks the
-    // person. After their answer it is readied and pressed again.
-    crate::source::screen_reader::played::person_agrees(&mut w.rt);
-    for _ in 0..3 {
+    // person. Their answer sends exactly this Decline, with no third press.
+    use crate::source::screen_reader::played;
+    w.rt.update(|s, _| {
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 4,
+            ready: 4,
+        }
+    });
+    played::begin_on_its_link(&mut w.rt);
+    for asked in [0, 1] {
         pressed_as(&mut w, 1, Press::Assistive);
+        assert_eq!(played::questions(&w.rt).len(), asked);
         assert!(w.sent().is_empty());
         assert!(crate::gate::take_authorized().is_empty());
     }
-    pressed_as(&mut w, 1, Press::Assistive);
+    assert_eq!(played::questions(&w.rt), ["Decline the request"]);
+    played::answer(&mut w.rt, true);
     assert_eq!(w.sent().len(), 1);
     assert_eq!(
         crate::gate::take_authorized(),

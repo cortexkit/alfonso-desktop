@@ -200,11 +200,17 @@ fn without_the_fonso(rt: &Runtime<App>, agent: &str, fonso: Vec<Drawn>) -> Vec<D
         let picture = picture.as_ref().map(|path| format!("{path}/"));
         picture.is_some_and(|path| part.path.starts_with(&path))
     };
+    // Its message box stands in a column with the line that says when the Fonso
+    // moves to another program, whose place is always there. A session never
+    // moves.
+    let up = |path: &str| path.rsplit_once('/').map(|(over, _)| over.to_owned());
+    let moves = fonso
+        .iter()
+        .find(|part| part.key.starts_with("prompt-") && part.key != "prompt-words")
+        .and_then(|part| up(&up(&part.path)?));
     fonso
         .into_iter()
-        // Its box is measured, for the notice that takes its place when the
-        // Fonso moves out of reach. A session never moves.
-        .filter(|part| !on_it(part) && part.key != crate::chat::pane::MEASURED_BOX)
+        .filter(|part| !on_it(part) && Some(&part.path) != moves.as_ref())
         .map(|mut part| {
             if Some(&part.path) == picture.as_ref() {
                 part.fill = Some(crate::chat::draw::Tones::of(p).hover);
@@ -242,12 +248,12 @@ fn stops(drawn: &[Drawn]) -> Vec<(&'static str, &str)> {
         .collect()
 }
 
-/// Puts the clock the chat's last line counts by at `at`, for `agent`'s
-/// chat, or the session's.
+/// Has the clock the chat's last line counts by stand still at `at`, for
+/// `agent`'s chat, or the session's.
 fn arrived(rig: &mut Rig, at: i64, agent: Option<&str>) {
     let of_a_fonso = agent.is_some();
     rig.rt.update(move |s, _| {
-        *s.arrival_clock = at;
+        s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(at)));
         if of_a_fonso {
             s.draw_chat_lists();
         }

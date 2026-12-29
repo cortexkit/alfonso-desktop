@@ -94,6 +94,84 @@ fn a_reordered_list_reads_whole_on_both_sides_under_its_parents() {
     assert!(card.readers.is_empty());
 }
 
+fn interval(project: Option<&str>) -> Value {
+    row(
+        "demo",
+        project,
+        "/interval",
+        (Some(json!("45m")), "user"),
+        (Some(json!("40m")), "user"),
+    )
+}
+
+#[test]
+fn an_everywhere_edit_names_each_inheriting_project_once_under_its_setting() {
+    let plan = Synthetic::everywhere()
+        .fields(json!([
+            interval(Some("A")),
+            interval(None),
+            row(
+                "demo",
+                None,
+                "/limit",
+                (Some(json!(4)), "user"),
+                (Some(json!(5)), "user")
+            ),
+            interval(Some("B")),
+            row(
+                "demo",
+                Some("B"),
+                "/limit",
+                (Some(json!(4)), "user"),
+                (Some(json!(5)), "user")
+            ),
+        ]))
+        .set("/affected_projects", json!(["B", "C"]))
+        .plan("inherited");
+    let shown = card_in(&SettingsState::default(), Level::User, &plan);
+    assert_eq!(shown.changes.len(), 2);
+    assert_eq!(shown.changes[0].inherited_by, ["A", "B"]);
+    assert_eq!(shown.changes[1].inherited_by, ["B"]);
+    assert_eq!(shown.readers, ["A", "B", "C"]);
+    assert_eq!(plan.fields.len(), 5);
+}
+
+#[test]
+fn differences_in_the_actual_effect_keep_the_project_row() {
+    let plan = Synthetic::everywhere()
+        .fields(json!([interval(None), interval(Some("A"))]))
+        .plan("different");
+    for (field, value) in [
+        ("old", json!({"kind":"value", "value":"35m"})),
+        ("new", json!({"kind":"value", "value":"55m"})),
+        ("old_source", json!("project")),
+        ("new_source", json!("workspace")),
+        ("module_id", json!("different")),
+        ("path", json!("/other")),
+        ("apply", json!("restart")),
+        ("reasons", json!(["A project-specific limit applies."])),
+    ] {
+        let mut project = interval(Some("A"));
+        project[field] = value;
+        let different = Synthetic::everywhere()
+            .fields(json!([interval(None), project]))
+            .plan("different");
+        let shown = card_in(&SettingsState::default(), Level::User, &different);
+        assert_eq!(shown.changes.len(), 2, "{field}");
+        assert!(shown.changes[0].inherited_by.is_empty());
+        assert_eq!(shown.changes[1].reader.as_deref(), Some("A"));
+    }
+    assert_eq!(
+        shown::effects(&plan, &Level::Workspace("W".into())).count(),
+        2
+    );
+    let mut warned = plan;
+    warned.fields[0]
+        .reasons
+        .push("Only for new sessions.".into());
+    assert_eq!(shown::effects(&warned, &Level::User).count(), 2);
+}
+
 /// A workspace removing its own value: the project row says the value it
 /// would inherit and that it comes from Everywhere, and an absent side
 /// reads "Not set" with no source, never a literal null.

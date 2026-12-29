@@ -105,6 +105,27 @@ pub(super) struct Picker {
     pub(super) warned: bool,
 }
 
+/// Whether Add holds something the person typed that no key or sign-in was
+/// made of. A row picked in its list only leads on, and a sign-in that is in
+/// the browser goes on without the dialog.
+pub(crate) fn holds_changes(s: &App) -> bool {
+    let state = &s.panes.sign_ins;
+    let panel = add_panel(&state.vault);
+    if panel.is_some_and(Panel::in_browser) {
+        return false;
+    }
+    let typed = |edit: &TextEdit| !edit.text.trim().is_empty();
+    let named = |picker: &Picker| {
+        typed(&picker.account)
+            || typed(&picker.name) && picker.suggested.as_deref() != Some(&*picker.name.text)
+    };
+    typed(&state.secret.text)
+        // A sign-in that has started took the account and the name along.
+        || (panel.is_none() && state.add.as_ref().is_some_and(named))
+        || create::holds_changes(s)
+        || (state.setup.as_ref()).is_some_and(|setup| setup.form.holds_changes())
+}
+
 impl Picker {
     /// The list opened on one catalog entry, searched for by `query` so the
     /// entry is in sight, with the reason above it.
@@ -265,7 +286,23 @@ pub(super) fn continue_as_drawn(s: &App) -> Option<Press> {
 /// Whether `panel` is the sign-in this flow started, rather than a row's
 /// Sign in again or an install card's.
 pub(super) fn is_add(panel: &Panel) -> bool {
-    panel.row_id().is_none() && panel.connect().is_none()
+    panel.row_id().is_none() && panel.connect().is_none() && !panel.restores_lost_login()
+}
+
+/// Only offer a shortcut to Add if its exact entry can take a second name.
+pub(super) fn named_account<'a>(
+    s: &'a App,
+    row: &alfonso_core::wire::connectors::Connector,
+) -> Option<&'a Provider> {
+    let vault = &s.panes.sign_ins.vault;
+    let entry =
+        alfonso_core::sign_ins::other_computers::account_entry(&row.id, vault.providers()?)?;
+    (row.kind == alfonso_core::wire::connectors::Kind::Account
+        && matches!(entry.mode, ProviderMode::Browser | ProviderMode::Device)
+        && entry.account_id != AccountId::Unknown
+        && takes_name(s, entry)
+        && vault.add_entries("").any(|offered| offered.id == entry.id))
+    .then_some(entry)
 }
 
 fn add_panel(vault: &Vault) -> Option<&Panel> {
@@ -596,8 +633,9 @@ fn cancel_button(s: &App, label: &str) -> FootAction {
 }
 
 fn cancel(s: &mut App, tx: &mut Tx) {
-    if end_sign_in(s, tx) {
-        crate::dialog::close(s, tx);
+    // Asked before the sign-in ends: ending it clears what was typed.
+    if !crate::dialog::discard::ask(s, tx) && end_sign_in(s, tx) {
+        crate::dialog::close_now(s, tx);
     }
 }
 

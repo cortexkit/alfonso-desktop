@@ -304,7 +304,7 @@ pub struct Reviewed {
 
 impl Reviewed {
     /// `review`, the answer `answered` brought to `opening`, checked.
-    /// Nothing is read until a disclosure is opened.
+    /// The caller can request a summary before opening any file disclosure.
     pub fn new(opening: Opening, answered: &Answered, review: Review) -> Self {
         let assessment = assess(&opening, answered, &review);
         let picked = picks::started(&assessment.picks);

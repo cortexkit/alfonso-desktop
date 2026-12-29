@@ -12,6 +12,108 @@ fn changed(change: impl FnOnce(&mut Value)) -> Planned {
 }
 
 #[test]
+fn stop_replies_confirm_the_named_run_or_give_a_refusal() {
+    let id = "20261222T160000Z-4f9a";
+    assert_eq!(stop_args(id).unwrap(), ["--json", "upgrade", "--stop", id]);
+    for bad in ["", "--last", "x y", "a/b"] {
+        assert_eq!(stop_args(bad), None);
+    }
+    assert_eq!(
+        read_stop(br#"{"stopped":true,"run_id":"20261222T160000Z-4f9a"}"#, id),
+        Some(StopReply::Stopped)
+    );
+    assert_eq!(
+        read_stop(
+            br#"{"stopped":false,"accepted":true,"run_id":"20261222T160000Z-4f9a"}"#,
+            id
+        ),
+        Some(StopReply::Accepted)
+    );
+    for (code, cause, text, reply) in [
+        (
+            "too_late",
+            "applying",
+            "The update is already installing.",
+            StopReply::TooLate,
+        ),
+        (
+            "already_ended",
+            "ended",
+            "The update already ended.",
+            StopReply::AlreadyEnded,
+        ),
+        (
+            "run_not_found",
+            "missing",
+            "There is no update with that ID.",
+            StopReply::RunNotFound,
+        ),
+    ] {
+        let refusal = serde_json::json!({"error":{"code":code,"cause":cause,"sentence":text}});
+        assert_eq!(read_stop(refusal.to_string().as_bytes(), id), Some(reply));
+    }
+    for unknown in [
+        "",
+        "{}",
+        r#"{"stopped":true,"run_id":"another"}"#,
+        r#"{"stopped":false,"accepted":true,"run_id":"another"}"#,
+        r#"{"stopped":false,"run_id":"20261222T160000Z-4f9a"}"#,
+        r#"{"stopped":true}"#,
+    ] {
+        assert_eq!(read_stop(unknown.as_bytes(), id), None, "{unknown}");
+    }
+}
+
+#[test]
+fn stop_permission_is_optional_on_all_stream_lines_and_in_the_running_record() {
+    use crate::setup::state::SetupState;
+    let mut state = SetupState::default();
+    for (line, expected) in [
+        (RUN.lines().next().unwrap(), None),
+        (
+            r#"{"schema":"ck.setup.event/v1","seq":2,"type":"notice","text":"Downloading.","can_stop":true}"#,
+            Some(true),
+        ),
+        (
+            r#"{"schema":"ck.setup.event/v1","seq":3,"type":"progress","can_stop":false}"#,
+            Some(false),
+        ),
+        (
+            r#"{"schema":"ck.setup.event/v1","seq":4,"type":"phase","phase":"install","text":"Installing."}"#,
+            Some(false),
+        ),
+    ] {
+        assert!(state.apply(decode_line(line.as_bytes())));
+        assert_eq!(state.can_stop, expected);
+    }
+    let last = fixture!("ck-upgrade-run-v1/last-running.json");
+    assert!(!read_last(last.as_bytes()).unwrap().can_stop);
+    let running = br#"{"schema":"ck.upgrade.last/v1","app_placement":null,"run":{"state":"running","run_id":"r-1","can_stop":true}}"#;
+    assert!(read_last(running).unwrap().can_stop);
+    let stopped = br#"{"schema":"ck.upgrade.last/v1","app_placement":null,"run":{"state":"failed","run_id":"r-1","can_stop":false,"result":"stopped","error":{"code":"stopped","sentence":"The update was stopped. Nothing was changed."}}}"#;
+    let last = read_last(stopped).unwrap();
+    assert!(!last.can_stop);
+    assert_eq!(last.result, Some(Outcome::Stopped));
+    assert_eq!(
+        last.sentence.as_deref(),
+        Some("The update was stopped. Nothing was changed.")
+    );
+
+    let end = br#"{"schema":"ck.setup.event/v1","seq":5,"type":"end","exit_code":0,"upgrade":{"result":"stopped","sentence":"The update was stopped. Nothing was changed."}}"#;
+    assert!(state.apply(decode_line(end)));
+    assert_eq!(
+        state.outcome(),
+        Some(crate::setup::state::Outcome::NothingChanged)
+    );
+    let end = state.upgrade.unwrap();
+    assert_eq!(end.result, Outcome::Stopped);
+    assert_eq!(
+        end.sentence.as_deref(),
+        Some("The update was stopped. Nothing was changed.")
+    );
+}
+
+#[test]
 fn the_drafted_plan_reads_whole() {
     let Planned::Ready(plan) = read_plan(PLAN.as_bytes()) else {
         panic!("the draft has a plan")
@@ -217,4 +319,227 @@ fn recorded_last_answers_keep_result_and_reason_beside_state() {
             .as_deref()
             .is_some_and(|s| s.contains("still have the old version"))
     );
+}
+
+/// Every recorded `.jsonl` stream of `ck-upgrade-run-v1` runs through the
+/// app's line reader whole: every line a known event with its members read,
+/// and an `end` at the close. Each failure names its file and line.
+#[test]
+fn upgrade_reads_every_line_of_the_tagged_samples() {
+    use crate::doctor::Completion;
+    use crate::setup::state::SetupState;
+
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/ck-upgrade-run-v1"
+    );
+    let mut paths: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "jsonl"))
+        .collect();
+    paths.sort();
+    assert_eq!(paths.len(), 37, "{folder}");
+    for path in paths {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut state = SetupState::default();
+        let mut exit = None;
+        for (i, line) in text.lines().enumerate() {
+            let decoded = decode_line(line.as_bytes())
+                .unwrap_or_else(|error| panic!("{name} line {}: {error:?}", i + 1));
+            assert!(
+                !matches!(decoded.event, Event::Unknown { .. }),
+                "{name} line {} has an event type the reader doesn't know",
+                i + 1
+            );
+            assert!(
+                decoded.unreadable_fields.is_empty(),
+                "{name} line {} has unreadable fields {:?}",
+                i + 1,
+                decoded.unreadable_fields
+            );
+            if let Event::End { exit_code, .. } = &decoded.event {
+                exit = Some(*exit_code);
+            }
+            state.apply(Ok(decoded));
+        }
+        state.process_ended(exit);
+        assert!(state.run.health.unreadable.is_empty(), "{name}");
+        assert!(
+            matches!(state.run.completion, Completion::Ended { .. }),
+            "{name} has no ended completion: {:?}",
+            state.run.completion
+        );
+        // `second-start.jsonl` opens with a refusal line numbered `seq` 0
+        // before the followed run's `seq` 1; every other stream runs 1..=N.
+        let expected_mismatches = u64::from(name == "second-start.jsonl");
+        assert_eq!(
+            state.run.health.sequence_mismatches, expected_mismatches,
+            "{name}"
+        );
+    }
+}
+
+/// Every `.json` document of `ck-upgrade-run-v1` reads through the reader
+/// Alfonso uses for that kind of answer, and names its file on failure.
+#[test]
+fn every_tagged_upgrade_document_reads() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/ck-upgrade-run-v1"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 27);
+    for name in names {
+        let bytes = std::fs::read(format!("{folder}/{name}"))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        if let Some(rest) = name.strip_prefix("last-") {
+            assert_eq!(
+                read_last(&bytes).is_some(),
+                rest != "none.json",
+                "{name}: read_last disagreed with run null-ness"
+            );
+        } else if name.starts_with("review") {
+            let planned = read_plan(&bytes);
+            assert!(
+                !matches!(planned, Planned::Unreadable | Planned::TooOld),
+                "{name}: read as {planned:?}"
+            );
+        } else if name == "check-recovery-needed.json" {
+            let report: subc_control::UpgradeCheckReport =
+                serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                report
+                    .index
+                    .reason
+                    .as_ref()
+                    .map(|reason| reason.code.as_str()),
+                Some(RECOVERY_NEEDED),
+                "{name}"
+            );
+        } else if name == "running.json" {
+            // Bare `ck --json upgrade` has no `plan` member; Alfonso reads
+            // plans from `--dry-run` and runs from `--stream`/`--follow`.
+            let answer: Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                answer["error"]["code"].as_str(),
+                Some("upgrade_running"),
+                "{name}"
+            );
+        } else {
+            panic!("unclassified upgrade document {name}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_says_when_the_service_hands_over_in_place() {
+    let read = |bytes: &[u8]| match read_plan(bytes) {
+        Planned::Ready(plan) => *plan,
+        other => panic!("expected a ready plan, got {other:?}"),
+    };
+    assert!(read(fixture!("ck-upgrade-run-v1/review-in-place.json").as_bytes()).in_place);
+    assert!(
+        !read(fixture!("ck-upgrade-run-v1/review.json").as_bytes()).in_place,
+        "absent in_place keeps a usual restart"
+    );
+
+    let mut answer: Value =
+        serde_json::from_str(fixture!("ck-upgrade-run-v1/review-in-place.json")).unwrap();
+    for member in [None, Some(Value::Bool(false))] {
+        match member {
+            Some(value) => answer["plan"]["in_place"] = value,
+            None => {
+                answer["plan"].as_object_mut().unwrap().remove("in_place");
+            }
+        }
+        assert!(!read(answer.to_string().as_bytes()).in_place);
+    }
+}
+
+#[test]
+fn an_ended_update_reads_not_running_and_settings_protection() {
+    use crate::setup::Protection;
+
+    let end_upgrade = |stream: &str| {
+        let line = stream.lines().last().unwrap();
+        match decode_line(line.as_bytes()).unwrap().event {
+            Event::End { upgrade, .. } => upgrade.unwrap(),
+            other => panic!("expected end, got {other:?}"),
+        }
+    };
+
+    let not_running = end_upgrade(fixture!("ck-upgrade-run-v1/updated-one-not-running.jsonl"));
+    assert_eq!(not_running.result, Outcome::Updated);
+    assert_eq!(not_running.not_running.len(), 1);
+    assert_eq!(not_running.not_running[0].module_id, "magic-context");
+    assert_eq!(
+        not_running.not_running[0].name,
+        "Context and Memory Manager"
+    );
+    assert_eq!(
+        not_running.not_running[0].sentence,
+        "Context and Memory Manager still isn't running, as before the update."
+    );
+    assert_eq!(not_running.settings_protection, None);
+
+    let protection = end_upgrade(fixture!("ck-upgrade-run-v1/updated-protection-on.jsonl"));
+    assert_eq!(protection.settings_protection, Some(Protection::On));
+    assert!(protection.not_running.is_empty());
+
+    let plain = end_upgrade(fixture!("ck-upgrade-run-v1/updated.jsonl"));
+    assert!(plain.not_running.is_empty());
+    assert_eq!(plain.settings_protection, None);
+
+    // An optional member the reader doesn't know falls away alone and never
+    // costs the run's result.
+    let half = Ended::read(serde_json::json!({
+        "result": "updated",
+        "settings_protection": {"state": "half"},
+        "not_running": "not a list",
+    }))
+    .unwrap();
+    assert_eq!(half.result, Outcome::Updated);
+    assert_eq!(half.settings_protection, None);
+    assert!(half.not_running.is_empty());
+}
+
+#[test]
+fn macos_too_old_reads_in_plan_and_stream_by_its_code() {
+    use crate::setup::MACOS_TOO_OLD;
+
+    const SENTENCE: &str = "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then update CortexKit again.";
+    assert_eq!(
+        read_plan(fixture!("ck-upgrade-run-v1/review-macos-too-old.json").as_bytes()),
+        Planned::MacosTooOld(SENTENCE.into())
+    );
+
+    let stream = fixture!("ck-upgrade-run-v1/refused-macos-too-old.jsonl");
+    let lines: Vec<_> = stream
+        .lines()
+        .map(|line| decode_line(line.as_bytes()).unwrap().event)
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(matches!(
+        &lines[1],
+        Event::Error(error)
+            if error.code.as_deref() == Some(MACOS_TOO_OLD)
+                && error.retry == Some(false)
+                && error.sentence == SENTENCE
+    ));
+    assert!(matches!(
+        &lines[2],
+        Event::End {
+            exit_code: 2,
+            upgrade: None,
+            ..
+        }
+    ));
 }

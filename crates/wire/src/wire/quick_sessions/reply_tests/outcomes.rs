@@ -5,6 +5,40 @@ use subc_protocol::ErrorBody;
 const OWNER: &str = "example-computer";
 const KEY: &str = "open-chat";
 
+#[test]
+fn quick_spending_refusal_is_distinct_from_a_check_still_in_progress() {
+    let rows = recording("quick-sessions-v1-0.1.3", "refusals.json");
+    let mut cases = Vec::new();
+    for row in rows.as_array().unwrap() {
+        let reply = &row["reply"];
+        let code = reply["code"].as_str().unwrap();
+        let error = module_error(reply);
+        let result = open_outcome(Err(&error), OWNER, KEY).unwrap_err();
+        match code {
+            "spend_check_unavailable" => {
+                assert_eq!(reply["detail"]["causes"][0]["started"], "no");
+                assert!(
+                    matches!(result,Failure::Refused(r) if r.code == RefusalCode::SpendingNotChecked)
+                );
+                cases.push("refused");
+            }
+            "session_open_unconfirmed" => {
+                assert_eq!(result, Failure::Ambiguous);
+                cases.push(
+                    if reply["detail"]["send_awaits"]["reason"] == "spend_check" {
+                        "waiting"
+                    } else {
+                        "unknown"
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    cases.sort_unstable();
+    assert_eq!(cases, ["refused", "unknown", "waiting"]);
+}
+
 fn module_error(reply: &Value) -> CallError {
     let mut error = ErrorBody::new(
         reply["code"].as_str().unwrap(),
@@ -56,6 +90,28 @@ fn recorded_open_refusals_map_to_distinct_codes_without_slots() {
                 vector["reply"]["detail"]["capability"].as_str()
             ))
         );
+    }
+}
+
+/// What the computer answers when it lost sight of the message itself, and any
+/// code this app doesn't know, say nothing of whether the message arrived. An
+/// operation it doesn't have, and a store that was busy, wrote nothing.
+#[test]
+fn an_open_that_ended_in_a_code_that_proves_nothing_is_no_refusal() {
+    let outcome = |code: &str| {
+        let error = CallError::Module(ErrorBody::new(code, "Try again."));
+        open_outcome(Err(&error), OWNER, KEY).unwrap_err()
+    };
+    for code in [
+        "session_store_unavailable",
+        "session_open_unconfirmed",
+        "change_unconfirmed",
+        "new_code",
+    ] {
+        assert_eq!(outcome(code), Failure::Ambiguous, "{code}");
+    }
+    for code in ["unknown_method", "store_busy", "persona_unavailable"] {
+        assert!(matches!(outcome(code), Failure::Refused(_)), "{code}");
     }
 }
 

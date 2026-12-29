@@ -107,13 +107,12 @@ impl PairedCatalogView for View {
     }
 }
 
-fn actions() -> [Action; 22] {
+fn actions() -> [Action; 21] {
     use Action::*;
     [
         OpenMove,
         ConfirmMove,
         Stop,
-        TryAgain,
         OpenArchive,
         ConfirmArchive,
         Cancel,
@@ -203,12 +202,36 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
     // The form of a quick session offers a paired computer only while it
     // serves all of these.
     let sessions = [
+        ("chat.hosts", CatalogKind::Query),
         ("session.list", CatalogKind::Query),
         ("session.personas", CatalogKind::Query),
         ("session.open", CatalogKind::Mutate),
         ("session.set_personas", CatalogKind::Mutate),
         ("session.delete", CatalogKind::Mutate),
         ("session.watch", CatalogKind::Watch),
+    ]
+    .map(|(method, kind)| CatalogOp {
+        module: "prefrontal",
+        method,
+        kind,
+    });
+    // The page with one Fonso's instructions offers them on a paired computer
+    // only while it serves all of these.
+    let instructions = [
+        ("persona.list", CatalogKind::Query),
+        ("persona.read", CatalogKind::Query),
+        ("persona.request_status", CatalogKind::Query),
+        ("persona.save", CatalogKind::Mutate),
+        ("persona.save_for_agent", CatalogKind::Mutate),
+    ]
+    .map(|(method, kind)| CatalogOp {
+        module: "prefrontal",
+        method,
+        kind,
+    });
+    let workers = [
+        ("worker.control_state", CatalogKind::Query),
+        ("worker.control", CatalogKind::Mutate),
     ]
     .map(|(method, kind)| CatalogOp {
         module: "prefrontal",
@@ -233,6 +256,8 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
             + configuration.len()
             + hire.len()
             + sessions.len()
+            + workers.len()
+            + instructions.len()
     );
     for offer in transfers
         .into_iter()
@@ -241,6 +266,8 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
         .chain(configuration)
         .chain(hire)
         .chain(sessions)
+        .chain(workers)
+        .chain(instructions)
     {
         assert!(other.contains(&offer), "missing {offer:?}");
     }
@@ -354,10 +381,9 @@ async fn catalog_bridge_only_dispatches_the_operation_that_the_action_confirms()
     ];
     let add = ent("add_root", Mutate);
     let add_offers = [ent("enumerate", Query), core("folder.browse"), add];
-    let allowed: [(Action, Op, CatalogOp, &[CatalogOp]); 7] = [
+    let allowed: [(Action, Op, CatalogOp, &[CatalogOp]); 6] = [
         (ConfirmMove, Op::AgentMove, start_move, &move_offers),
         (Stop, Op::AgentMoveAbort, abort, &[abort]),
-        (TryAgain, Op::AgentMoveAbort, abort, &[abort]),
         (
             ConfirmArchive,
             Op::AgentArchive,

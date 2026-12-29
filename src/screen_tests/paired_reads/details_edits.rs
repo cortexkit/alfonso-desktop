@@ -40,6 +40,10 @@ const STORED: &str = "Triage new GitHub issues for this project.";
 const PERSONA: &str = "@example/persona";
 const CHANGE_NOW: &str = "details-change-now";
 const THERE: &str = "Change this on Workshop";
+const INSTRUCTIONS: &str = "details-change-instructions";
+const INSTRUCTIONS_FIELD: &str = "fonso-instructions-text";
+const SAVE_INSTRUCTIONS: &str = "fonso-instructions-save";
+const RETRY_INSTRUCTIONS: &str = "fonso-instructions-try-again";
 
 /// Prefrontal's pinned list of personas named `case`.
 fn choices(case: &str) -> Value {
@@ -291,11 +295,33 @@ fn a_persona_is_listed_and_changed_on_the_holder_once() {
     assert!(drawn(&w.rt, "ON WORKSHOP"));
     press(&mut w, "details-persona-choice-1");
     w.until("Change now", |rt| enabled(rt, CHANGE_NOW) == Some(true));
+    // The change confirms the choice. Only a later details read can say
+    // that the runner is using it.
+    let mut details = naming_a_model(
+        json_of(include_str!(
+            "../../../fixtures/agent-details-v2/broca-work.json"
+        ))["reply"]
+            .clone(),
+    );
+    details["result"]["persona"] = choices("local")["result"]["choices"][1].clone();
+    workshop.replace_reply_when("agent.details", json!({}), &bytes(&details));
+    let resume = workshop.pause_reply("agent.details");
     authorized();
     // The keyboard presses Change now.
     key_press(&mut w, CHANGE_NOW);
     w.until("the workshop's answer", |rt| {
         workshop.answered(SET_PERSONA) == 1 && rect_of(rt, details::SEARCH).is_none()
+    });
+    let waiting = &w.rt.state.data.details.by_agent[&agent];
+    assert!(waiting.persona.is_none());
+    assert_eq!(
+        waiting.persona_pending.as_ref().map(|p| p.id.as_str()),
+        Some(PERSONA)
+    );
+    resume.send(()).unwrap();
+    w.until("the workshop confirms the active persona", |rt| {
+        let current = &rt.state.data.details.by_agent[&agent];
+        current.persona.is_some() && current.persona_pending.is_none()
     });
     w.idle();
     assert_eq!(
@@ -315,6 +341,208 @@ fn a_persona_is_listed_and_changed_on_the_holder_once() {
     });
     assert_eq!(reads(&workshop, CHOICES).len(), 2);
     nothing_here(&w);
+}
+
+fn authoring_workshop(agent: &str, atomic: bool) -> (Arc<Recorder>, Value) {
+    let mut offers = OFFERS.to_vec();
+    offers.extend([
+        Op::CorePersonaRead,
+        Op::CorePersonaList,
+        Op::CorePersonaRequestStatus,
+        Op::CorePersonaSave,
+    ]);
+    if atomic {
+        offers.push(Op::CorePersonaSaveForAgent);
+    }
+    let workshop = holder(agent, "local", Some(&offers));
+    let samples = json_of(include_str!(
+        "../../../fixtures/persona-authoring-v1.6/save-for-agent.json"
+    ));
+    let samples = &samples["samples"];
+    let copy = &samples["copy-catalog-persona"];
+    let p = &copy["request"]["params"];
+    let mut details = naming_a_model(
+        json_of(include_str!(
+            "../../../fixtures/agent-details-v2/broca-work.json"
+        ))["reply"]
+            .clone(),
+    );
+    details["result"]["persona"] = json!({
+        "id": p["from"]["name"], "title": "Assistant",
+        "source": {"kind": "catalog", "package": p["from"]["name"], "version": p["from"]["version"]},
+    });
+    workshop.replace_reply_when("agent.details", json!({}), &bytes(&details));
+    workshop.reply("persona.read", bytes(&json!({"result": {
+        "name": p["from"]["name"], "version": p["from"]["version"], "title": "Assistant",
+        "body": p["body"], "requires": p["requires"], "summary": p["summary"], "prompt": "Before",
+    }})));
+    workshop.reply(
+        "persona.list",
+        bytes(&samples["list-after-refusal"]["reply"]),
+    );
+    (workshop, copy["reply"].clone())
+}
+
+fn edit_instructions(w: &mut Paired) {
+    let agent = w.agent.clone();
+    w.rt.update(|s, _| {
+        s.model
+            .agents
+            .iter_mut()
+            .find(|one| one.id == agent)
+            .unwrap()
+            .name = "Mira".into();
+        super::live_sample_fleet(s);
+    });
+    w.until("the instructions button offered by the workshop", |rt| {
+        enabled(rt, INSTRUCTIONS) == Some(true)
+    });
+    key_press(w, INSTRUCTIONS);
+    w.until("the text from the workshop", |rt| {
+        rect_of(rt, INSTRUCTIONS_FIELD).is_some()
+    });
+    w.rt.update(|_, tx| tx.focus(INSTRUCTIONS_FIELD, true));
+    settle(&mut w.rt, 2);
+    w.rt.paste_content(rune::ClipboardContent::new("After"));
+    w.until("Save for the Fonso enabled", |rt| {
+        enabled(rt, SAVE_INSTRUCTIONS) == Some(true)
+    });
+    w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+}
+
+#[test]
+fn persona_for_fonso_fallback_retries_only_the_assignment() {
+    let agent = focus_agent();
+    let (workshop, copy) = authoring_workshop(&agent, false);
+    let name = "local:persona-assistant-for-mira";
+    let digest = &copy["result"]["digest"];
+    workshop.reply(
+        "persona.save",
+        bytes(&json!({"result": {"name": name, "digest": digest, "version": 1}})),
+    );
+    workshop.replace_with_refusal(
+        SET_PERSONA,
+        json!({}),
+        br#"{"code":"agent_not_head","message":"The assignment was refused."}"#,
+    );
+    let mut w = open_on(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
+    edit_instructions(&mut w);
+    crate::gate::take_authorized();
+    key_press(&mut w, SAVE_INSTRUCTIONS);
+    w.until("the copy was saved without being given", |rt| {
+        enabled(rt, RETRY_INSTRUCTIONS) == Some(true)
+    });
+    let saved = writes(&workshop, "persona.save");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["slug"], "assistant-for-mira");
+    let requested = json!({"agent_id": agent, "apply": "next_refresh", "persona": {"package": name, "version": digest}});
+    assert_eq!(
+        writes(&workshop, SET_PERSONA),
+        std::slice::from_ref(&requested)
+    );
+    let pressed = crate::gate::take_authorized();
+    assert_eq!(pressed.len(), 1);
+    assert_eq!(pressed[0].kind, "persona.save_for_agent");
+    assert!(pressed[0].target.contains(WORKSHOP));
+    workshop.replace_reply_when(
+        SET_PERSONA,
+        json!({}),
+        &bytes(&json!({"result": {
+            "agent_id": agent, "persona": requested["persona"], "plan_sent": false,
+        }})),
+    );
+    key_press(&mut w, RETRY_INSTRUCTIONS);
+    w.until("back on About", |rt| rect_of(rt, INSTRUCTIONS).is_some());
+    assert_eq!(
+        writes(&workshop, SET_PERSONA),
+        [requested.clone(), requested]
+    );
+    assert_eq!(writes(&workshop, "persona.save"), saved);
+    assert!(writes(&workshop, "persona.save_for_agent").is_empty());
+    assert_eq!(
+        authorized().iter().map(|one| one.0).collect::<Vec<_>>(),
+        [SET_PERSONA]
+    );
+}
+
+#[test]
+fn persona_for_fonso_looks_up_the_exact_atomic_save_without_sending_again() {
+    let agent = focus_agent();
+    let (workshop, mut copy) = authoring_workshop(&agent, true);
+    let name = "local:persona-assistant-for-mira";
+    copy["result"]["name"] = json!(name);
+    copy["result"]["agent"]["agent_id"] = json!(agent);
+    copy["result"]["agent"]["persona"]["package"] = json!(name);
+    workshop.reply("persona.save_for_agent", b"{}".to_vec());
+    workshop.reply(
+        "persona.request_status",
+        bytes(&json!({"result": {
+            "state": "done", "reply": copy["result"],
+        }})),
+    );
+    let mut w = open_on(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
+    edit_instructions(&mut w);
+    key_press(&mut w, SAVE_INSTRUCTIONS);
+    w.until("the receipt and return to About", |rt| {
+        workshop.answered("persona.request_status") == 1 && rect_of(rt, INSTRUCTIONS).is_some()
+    });
+    let saved = writes(&workshop, "persona.save_for_agent");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["agent_id"], agent);
+    assert_eq!(saved[0]["apply"], "next_refresh");
+    assert_eq!(
+        reads(&workshop, "persona.request_status"),
+        [json!({
+            "operation": "persona.save_for_agent", "params": saved[0],
+        })]
+    );
+    assert!(writes(&workshop, "persona.save").is_empty());
+    assert!(writes(&workshop, SET_PERSONA).is_empty());
+}
+
+#[test]
+fn persona_for_fonso_keeps_the_receipt_lookup_after_discarding_the_draft() {
+    let agent = focus_agent();
+    let (workshop, mut copy) = authoring_workshop(&agent, true);
+    let name = "local:persona-assistant-for-mira";
+    copy["result"]["name"] = json!(name);
+    copy["result"]["agent"]["agent_id"] = json!(agent);
+    copy["result"]["agent"]["persona"]["package"] = json!(name);
+    workshop.reply("persona.save_for_agent", b"{}".to_vec());
+    workshop.reply(
+        "persona.request_status",
+        bytes(&json!({"result": {"state": "not_recorded"}})),
+    );
+    let mut w = open_on(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
+    edit_instructions(&mut w);
+    key_press(&mut w, SAVE_INSTRUCTIONS);
+    w.until("uncertain save", |rt| {
+        enabled(rt, "fonso-instructions-check-again") == Some(true)
+    });
+    w.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    w.until("the unsaved changes question", |rt| {
+        rect_of(rt, "discard-discard").is_some()
+    });
+    key_press(&mut w, "discard-discard");
+    w.until("back on About", |rt| rect_of(rt, INSTRUCTIONS).is_some());
+    workshop.replace_reply_when(
+        "persona.request_status",
+        json!({}),
+        &bytes(&json!({"result": {
+            "state": "done", "reply": copy["result"],
+        }})),
+    );
+    key_press(&mut w, INSTRUCTIONS);
+    w.until("the recovered receipt", |rt| {
+        workshop.answered("persona.request_status") == 2 && rect_of(rt, INSTRUCTIONS).is_some()
+    });
+    let status = reads(&workshop, "persona.request_status");
+    assert_eq!(status.len(), 2);
+    assert_eq!(status[0], status[1]);
+    assert_eq!(writes(&workshop, "persona.save_for_agent").len(), 1);
 }
 
 /// A workshop whose catalog leaves out a change, or the personas the

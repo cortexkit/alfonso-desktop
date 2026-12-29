@@ -348,6 +348,10 @@ fn a_context_menu_at_the_bottom_right_stays_inside_the_window() {
 fn a_script_can_pick_stop_everything_but_cannot_send_even_with_the_dialogs_hold() {
     let (mut rt, id, name) = rail_window();
     rt.update(|s, _| {
+        let chat = s.data.chat_of(&id).unwrap();
+        let mut page = crate::chat::scenes::running_page();
+        page["sender"]["stopAll"] = true.into();
+        crate::chat::scenes::hold_page(s, &chat, &page);
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
         s.windows.first_mut().gate.look_only();
         s.data.agent_dialogs.calls = Some(Box::new(|op, _| {

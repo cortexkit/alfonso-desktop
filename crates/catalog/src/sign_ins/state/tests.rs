@@ -13,6 +13,8 @@ struct Route {
     session: Option<SessionWatch>,
     pages: Vec<String>,
     clipboard: Vec<String>,
+    /// The calls to other computers' vaults.
+    homes: Vec<(HomeLink, HomeCall)>,
     gate: Gate,
     now: Instant,
 }
@@ -29,6 +31,7 @@ impl Route {
             session: None,
             pages: Vec::new(),
             clipboard: Vec::new(),
+            homes: Vec::new(),
             gate: Gate::settled(now),
             now,
         };
@@ -52,7 +55,9 @@ impl Route {
                         ReadKind::List => ("method", "connectors.list"),
                         ReadKind::Providers => ("method", "login.providers"),
                         ReadKind::Prices(_) => ("name", "plan.prices"),
-                        ReadKind::ProviderName(_) => ("name", "catalog.get"),
+                        ReadKind::ProviderName(_) | ReadKind::GatewayModels(_) => {
+                            ("name", "catalog.get")
+                        }
                         ReadKind::NeededScopes(_) => ("method", "connections.sign_in_scopes"),
                         ReadKind::FlowServices(_) | ReadKind::KeyIds => {
                             unreachable!("only Flows asks for these")
@@ -73,6 +78,7 @@ impl Route {
                 }
                 Effect::OpenPage(page) => self.pages.push(page.as_str().into()),
                 Effect::CopyText(text) => self.clipboard.push(text),
+                Effect::AtHome { to, call } => self.homes.push((to, call)),
             }
         }
     }
@@ -227,6 +233,98 @@ fn freshness_rejects_older_list_success_and_failure() {
     assert!(route.state.rows_writable());
 }
 
+fn quiet_opening() -> (Route, actions::RowKey) {
+    let mut route = Route::new();
+    let saved = suspension("needs_sign_in");
+    let id = saved["id"].as_str().unwrap().to_owned();
+    route.list(vec![saved]);
+    route.action(Press::Refused, |state, input| {
+        state.close(Close::Place, input)
+    });
+    route.effects.extend(route.state.open_list());
+    route.flush();
+    assert!(route.state.open_row(&id));
+    let key = route.state.row_key(&id).unwrap();
+    assert!(route.state.list_under_way());
+    (route, key)
+}
+
+#[test]
+fn quiet_opening_keeps_exact_row_controls_live() {
+    let (mut route, key) = quiet_opening();
+    assert!(route.state.takes_change(&key));
+    assert!(!route.state.rows_writable(), "the full list remains held");
+    assert!(
+        route
+            .action(Press::Direct, |s, i| s.press_row(
+                &key,
+                RowWrite::ClearCondition,
+                i
+            ))
+            .is_some()
+    );
+    assert_eq!(route.writes[0].2["params"]["credential_id"], key.id());
+}
+
+#[test]
+fn quiet_opening_notice_holds_controls_until_its_own_answer() {
+    let (mut route, key) = quiet_opening();
+    let earlier = route.read(ReadKind::List);
+    route.notice();
+    assert!(!route.state.takes_change(&key));
+    route.reply(&earlier, json!({"rows": [suspension("needs_sign_in")]}));
+    assert!(!route.state.takes_change(&key));
+    route.list(vec![suspension("needs_sign_in")]);
+    assert!(route.state.takes_change(&key));
+}
+
+#[test]
+fn quiet_opening_that_changed_the_drawn_row_sends_nothing() {
+    let (mut route, key) = quiet_opening();
+    let mut changed = suspension("needs_sign_in");
+    changed["incarnation"] = json!("00000000000000000000000000000007");
+    route.list(vec![changed]);
+    assert!(route.state.rows_writable());
+    assert!(
+        route
+            .action(Press::Direct, |s, i| s.press_row(
+                &key,
+                RowWrite::ClearCondition,
+                i
+            ))
+            .is_none()
+    );
+    assert!(route.writes.is_empty());
+}
+
+#[test]
+fn quiet_opening_refusal_holds_controls() {
+    let (mut route, key) = quiet_opening();
+    route.reply(&route.read(ReadKind::List), refusal("unavailable"));
+    assert!(!route.state.takes_change(&key));
+}
+
+#[test]
+fn quiet_opening_list_can_answer_without_opening_a_watch() {
+    let mut route = Route::new();
+    route.action(Press::Refused, |state, input| {
+        state.close(Close::Place, input)
+    });
+    route.reconnect();
+    route.watch = None;
+    route.effects.extend(route.state.read_before_opening());
+    route.flush();
+    route.list(vec![row("recorded-account", "ok")]);
+    assert!(route.watch.is_none());
+    assert_eq!(route.state.rows().unwrap()[0].id, "recorded-account");
+    assert!(!route.state.rows_writable(), "the route is still closed");
+    route.effects.extend(route.state.open_list());
+    route.flush();
+    assert!(route.watch.is_some());
+    let key = route.state.row_key("recorded-account").unwrap();
+    assert!(route.state.takes_change(&key));
+}
+
 #[test]
 fn freshness_rejects_previous_generation_for_every_read_kind() {
     let mut route = Route::new();
@@ -246,6 +344,7 @@ fn freshness_rejects_previous_generation_for_every_read_kind() {
                 ReadKind::Prices(_) => prices("one", true),
                 ReadKind::ProviderName(_) => catalog("Stale"),
                 ReadKind::NeededScopes(_) => unreachable!("no listed sign-in needs any"),
+                ReadKind::GatewayModels(_) => unreachable!("no gateway's form is open"),
                 ReadKind::FlowServices(_) | ReadKind::KeyIds => {
                     unreachable!("only Flows asks for these")
                 }
@@ -588,6 +687,177 @@ fn done_waits_for_the_named_row_and_preserves_known_notes() {
     );
     route.action(Press::Direct, |s, i| s.close(Close::Row, i));
     assert!(route.state.done_notes("saved").is_empty());
+}
+
+/// A replaced key can stop automations. The line about it stands with the
+/// others; a count that can't be read takes nothing from the saved key.
+#[test]
+fn a_replaced_key_names_the_automations_it_stopped() {
+    for (count, line) in [
+        (
+            json!(1),
+            Some(
+                "1 automation used the old key and needs your approval again. Ask the Fonso that set it up to install a new version.",
+            ),
+        ),
+        (
+            json!(3),
+            Some(
+                "3 automations used the old key and need your approval again. Ask the Fonsos that set them up to install new versions.",
+            ),
+        ),
+        (json!("many"), None),
+    ] {
+        let mut route = Route::new();
+        route.providers();
+        route.list(vec![row("other", "ok")]);
+        let id = route.start_add();
+        route.start_reply(
+            id,
+            json!({"session":"one","mode":"device","user_code":"CODE"}),
+        );
+        route.session_event(json!({
+            "event": "done", "id": "saved", "identity": {}, "notes": [], "automations_waiting": count
+        }));
+        let lines = route.state.done_notes("saved");
+        assert_eq!(lines[0], "Saved.");
+        assert_eq!(lines.get(1).map(|line| line.as_ref()), line);
+    }
+}
+
+#[test]
+fn other_computers_replacement_shows_the_number_of_automations_kept() {
+    for (count, line) in [
+        (json!(1), Some("1 automation goes on with the new key.")),
+        (json!(3), Some("3 automations go on with the new key.")),
+        (json!("many"), None),
+    ] {
+        let mut route = Route::new();
+        route.providers();
+        route.list(vec![row("other", "ok")]);
+        let id = route.start_add();
+        route.start_reply(id, json!({"session":"one","mode":"key"}));
+        route.session_event(json!({
+            "event":"done", "id":"saved", "identity":{}, "notes":[], "automations_kept":count
+        }));
+        let lines = route.state.done_notes("saved");
+        assert_eq!(lines[0], "Saved.");
+        assert_eq!(lines.get(1).map(|line| line.as_ref()), line);
+    }
+}
+
+#[test]
+fn other_computers_restore_preserves_the_id_and_uses_only_the_current_list() {
+    let mut route = Route::new();
+    let body: Value = serde_json::from_slice(fixture_bytes!(
+        "connectors-v2-other-computers-pretag/other-computers.json"
+    ))
+    .unwrap();
+    route.reply(&route.read(ReadKind::List), body.clone());
+    let lost = route.state.lost_logins().to_vec();
+    assert_eq!(route.state.hidden_logins()[0].id, "oauth:anthropic");
+    assert!(
+        route
+            .action(Press::Direct, |state, input| state
+                .start_lost_login(&lost[1], input))
+            .is_none()
+    );
+    assert!(
+        route
+            .action(Press::Refused, |state, input| state
+                .start_lost_login(&lost[0], input))
+            .is_none()
+    );
+    let mut changed = body;
+    changed["result"]["lost_logins"][0]["sign_in"]["provider"] = json!("different");
+    route.notice();
+    assert!(
+        route
+            .action(Press::Direct, |state, input| state
+                .start_lost_login(&lost[2], input))
+            .is_none()
+    );
+    route.reply(&route.read(ReadKind::List), changed);
+    assert!(
+        route
+            .action(Press::Direct, |state, input| state
+                .start_lost_login(&lost[0], input))
+            .is_none()
+    );
+    let id = route
+        .action(Press::Direct, |state, input| {
+            state.start_lost_login(&lost[2], input)
+        })
+        .unwrap();
+    assert_eq!(route.writes.len(), 1);
+    assert_eq!(
+        route.writes[0].2,
+        json!({"method":"login.start","params":{
+            "id":"oauth:mcp:tools", "provider":"mcp", "resource":"https://tools.example.test/mcp", "replace":false
+        }})
+    );
+    route.start_reply(
+        id,
+        json!({"session":"one","mode":"device","user_code":"CODE"}),
+    );
+    route.session_event(json!({"event":"done","id":"oauth:mcp:tools","identity":{},"notes":[]}));
+    assert_eq!(route.state.done_notes("oauth:mcp:tools")[0], "Saved.");
+    route.notice();
+    route.list(vec![row("oauth:mcp:tools", "ok")]);
+    assert!(route.state.lost_logins().is_empty() && route.state.hidden_logins().is_empty());
+}
+
+#[test]
+fn other_computers_dismiss_never_requests_removal_of_a_credential() {
+    // Both write answers are written by hand from the vault's contract.
+    for (answer, dropped) in [
+        (json!({"result":{"dropped":true}}), true),
+        (
+            json!({"result":{"error":{"code":"not_found","class":"permanent","message":"gone"}}}),
+            false,
+        ),
+    ] {
+        let mut route = Route::new();
+        let body: Value = serde_json::from_slice(fixture_bytes!(
+            "connectors-v2-other-computers-pretag/other-computers.json"
+        ))
+        .unwrap();
+        route.reply(&route.read(ReadKind::List), body);
+        let lost = route.state.lost_logins()[1].clone();
+        assert!(
+            route
+                .action(Press::Refused, |state, input| state
+                    .dismiss_lost(&lost, input))
+                .is_none()
+        );
+        let id = route
+            .action(Press::Direct, |state, input| {
+                state.dismiss_lost(&lost, input)
+            })
+            .unwrap();
+        assert!(
+            route
+                .action(Press::Direct, |state, input| state
+                    .dismiss_lost(&lost, input))
+                .is_none()
+        );
+        assert_eq!(route.writes.len(), 1);
+        assert_eq!(
+            route.writes[0].2,
+            json!({"method":"operator.op","params":{
+                "op":"admin.lost_login_drop","v":1,"credential_id":"oauth:cursor"
+            }})
+        );
+        let last = route.read(ReadKind::List);
+        route.operator_reply(id, answer);
+        assert_eq!(!route.state.lost_logins().contains(&lost), dropped);
+        assert_eq!(route.read(ReadKind::List) == last, dropped);
+        if !dropped {
+            route.list(vec![row("oauth:cursor", "ok")]);
+            assert!(route.state.lost_logins().is_empty());
+        }
+        assert_eq!(route.writes.len(), 1);
+    }
 }
 
 fn safety_samples() -> Value {
@@ -1599,6 +1869,7 @@ fn a_look_only_window_sends_no_clear_for_a_suspension() {
     assert!(route.writes.is_empty());
 }
 
+mod at_home;
 mod outlast;
 mod rewatch;
 mod versions;
@@ -1608,6 +1879,8 @@ mod withdrawn;
 mod second_key;
 
 mod access_card;
+mod gateway_models;
+mod moving;
 mod needed_scopes;
 mod rescope;
 

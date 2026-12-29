@@ -1,14 +1,14 @@
 //! Deleting restore points: why an opened restore point can't be deleted,
 //! the box that confirms deleting it, the box under a computer's heading
-//! that deletes every restore point older than a span, and engram's
-//! refusals in plain words.
+//! that deletes every restore point older than a span or, for a computer that
+//! was removed, all of them, and engram's refusals in plain words.
 //!
 //! engram previews a deletion before it is sent, and asks this computer's
 //! check (Touch ID, Windows Hello or the password) for every deletion, even
 //! one from this app.
 
 use crate::clock::Zone;
-use crate::wire::backup::{Failure, Kept, Plan, RestorePoint};
+use crate::wire::backup::{Computer, Failure, Kept, Plan, RestorePoint};
 
 use super::jobs::{self, Action};
 use super::{count, date, size, taken_at};
@@ -31,14 +31,24 @@ pub const OLDER: &str = "Delete older\u{2026}";
 /// The head of the box that action opens, above the spans to pick.
 pub const OLDER_HEAD: &str = "Delete restore points older than";
 
+/// The quiet action after [`OLDER`] on the heading of a computer that was
+/// removed.
+/// The last points that hold the only copy of some files go only when all that
+/// are left are chosen together, which no span is sure to do.
+pub const ALL: &str = "Delete all\u{2026}";
+
+/// The reasons engram gives for keeping a point that this file looks for.
+const IN_USE: &str = "in_use";
+const LAST_COPY: &str = "holds_last_copy";
+
 /// Why an opened restore point can't be deleted, said where its Delete…
 /// would stand. None for a point already being removed, whose row says so,
 /// and none where engram couldn't tell.
 pub fn blocker(reason: &str) -> Option<&'static str> {
     match reason {
         "newest" => Some("The newest restore point can\u{2019}t be deleted."),
-        "in_use" => Some("A restore or export is using it."),
-        "holds_last_copy" => Some("It holds the only copy of some files."),
+        IN_USE => Some("A restore or export is using it."),
+        LAST_COPY => Some("It holds the only copy of some files."),
         _ => None,
     }
 }
@@ -63,6 +73,25 @@ pub fn deletable(point: &RestorePoint) -> Deletable {
         }
         _ => Deletable::Silent,
     }
+}
+
+/// The quiet line for `why` the opened `point` can't be deleted. `removed` is
+/// its computer if that was removed: then the last copies of its files can
+/// still go, with everything else it left.
+pub fn blocked(point: &RestorePoint, why: &'static str, removed: Option<&Computer>) -> String {
+    match removed {
+        Some(computer) if point.deletable_reason.as_deref() == Some(LAST_COPY) => {
+            let name = name_of(computer);
+            format!("{why} It goes only together with all others of {name}.")
+        }
+        _ => why.into(),
+    }
+}
+
+fn name_of(computer: &Computer) -> &str {
+    let name = computer.name.as_deref();
+    name.filter(|name| !name.trim().is_empty())
+        .unwrap_or(UNNAMED)
 }
 
 /// Whether a computer's heading offers to delete its older restore points:
@@ -93,12 +122,12 @@ pub fn one_title(point: &RestorePoint, now: i64, zone: Zone) -> String {
     )
 }
 
-/// What deleting one restore point means, with how much it frees when
-/// engram knows. `name` is the name of the point's computer, where known.
+/// What deleting one restore point means, with how much it frees at most
+/// when engram knows. `name` is the name of the point's computer, where known.
 pub fn one_says(plan: &Plan, name: Option<&str>) -> String {
     let frees = plan.frees_about_bytes.map_or_else(String::new, |bytes| {
         format!(
-            " This frees about {} once the nightly cleanup runs.",
+            " This frees up to {} once the nightly cleanup runs.",
             size(bytes)
         )
     });
@@ -198,13 +227,88 @@ fn clause(sentence: &str) -> String {
     })
 }
 
-/// What the older-than box says once its preview is read, and the words of
+/// What the box under a heading says once its preview is read, and the words of
 /// its delete button; no button when there is nothing to delete, and the
 /// box then offers only Close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Older {
     pub lines: Vec<String>,
     pub button: Option<String>,
+}
+
+/// "Delete all restore points of Attic laptop?"
+pub fn all_title(name: Option<&str>) -> String {
+    format!("Delete all restore points of {}?", name.unwrap_or(UNNAMED))
+}
+
+/// What the box says that deletes all restore points of a computer that was
+/// removed. `name` is the computer's, where known.
+///
+/// engram takes the oldest 256 at a time. While more are left it keeps the last
+/// copies among those out as well, without counting them in `remaining`: they
+/// go with the next deletion. While a restore or export reads one of the
+/// points, they wait for that instead, so deleting again wouldn't take them.
+pub fn all(plan: &Plan, name: Option<&str>) -> Older {
+    let name = name.unwrap_or(UNNAMED);
+    let in_use = plan.keep.iter().any(|kept| kept.reason == IN_USE);
+    let why = |keep: &[Kept]| {
+        let reason = if in_use {
+            Some(IN_USE)
+        } else {
+            most_common(keep)
+        };
+        reason.map(|reason| clause(kept_sentence(reason)))
+    };
+    if plan.delete.is_empty() {
+        let line = match why(&plan.keep) {
+            Some(reason) => format!("No restore point of {name} can be deleted: {reason}."),
+            None => format!("No restore point of {name} is left."),
+        };
+        return Older {
+            lines: vec![line],
+            button: None,
+        };
+    }
+    let next = |kept: &Kept| kept.reason == LAST_COPY && !in_use;
+    let (next, stays): (Vec<Kept>, Vec<Kept>) = plan.keep.iter().cloned().partition(next);
+    let left = plan.remaining.unwrap_or(0) + next.len() as u64;
+    let n = plan.delete.len() as u64;
+    let mut lines = Vec::new();
+    if plan.removes_last && plan.keep.is_empty() && left == 0 {
+        let are = if n == 1 { "is" } else { "are" };
+        lines.push(format!(
+            "Deletes {}, all that {are} left of {name}.",
+            points(n)
+        ));
+        lines.push(format!(
+            "Nothing of {name} is left in your backups afterwards."
+        ));
+    } else {
+        lines.push(format!("Deletes {} of {name}.", points(n)));
+    }
+    if let Some(bytes) = plan.frees_about_bytes {
+        lines.push(format!(
+            "Frees up to {} once the nightly cleanup runs.",
+            size(bytes)
+        ));
+    }
+    if let Some(reason) = why(&stays).filter(|_| !stays.is_empty()) {
+        let k = stays.len() as u64;
+        let stay = if k == 1 { "stays" } else { "stay" };
+        lines.push(format!("{} of them {stay}: {reason}.", count(k)));
+    }
+    match left {
+        0 => {}
+        1 => lines.push("1 more is left. Delete again to remove it.".into()),
+        more => lines.push(format!(
+            "{} more are left. Delete again to remove them.",
+            count(more)
+        )),
+    }
+    Older {
+        lines,
+        button: Some(format!("Delete {}", points(n))),
+    }
 }
 
 /// `name` is the name of the points' computer, where known.
@@ -227,7 +331,7 @@ pub fn older(plan: &Plan, name: Option<&str>, before: i64, now: i64, zone: Zone)
     let mut first = format!("Deletes {} from before {day}.", points(n));
     if let Some(bytes) = plan.frees_about_bytes {
         first.push_str(&format!(
-            " Frees about {} once the nightly cleanup runs.",
+            " Frees up to {} once the nightly cleanup runs.",
             size(bytes)
         ));
     }

@@ -12,8 +12,41 @@ fn refusal(body: &str) -> Result<Vec<u8>, CallError> {
 const MISSING: &str = fixture!("harness-install-made-up/send-refused-not-installed.reply.json");
 const BROKEN: &str = fixture!("harness-install-made-up/send-refused-broken.reply.json");
 
+#[test]
+fn a_program_switched_off_while_waiting_does_not_trigger_a_retry() {
+    let entry =
+        serde_json::from_str(fixture!("chat-list-queued-refusals-v1-pretag/off.json")).unwrap();
+    let mut queued = QueuedSend::of_entry(&entry).unwrap();
+    let mut sent = Sent::for_test("hello", SendState::Taken);
+    assert_eq!(end_queued(&mut sent, &queued, 5), None);
+    assert!(matches!(sent.state, SendState::NeedsProgram(ref needs) if needs.switched_off));
+    assert!(sent.waiting.is_none());
+    queued.cause = None;
+    assert!(NeedsProgram::queued(&queued).is_none());
+    queued.cause = Some("switched_off".into());
+    queued.reason = Some("error".into());
+    assert!(NeedsProgram::queued(&queued).is_none());
+}
+
+#[test]
+fn a_switched_off_program_is_not_a_broken_installation() {
+    let mut body: serde_json::Value = serde_json::from_str(BROKEN).unwrap();
+    body["detail"]["cause"] = "switched_off".into();
+    let direct = outcome(refusal(&body.to_string()));
+    assert!(matches!(direct, SendState::NeedsProgram(ref needs) if needs.switched_off));
+    let entry = serde_json::from_value(serde_json::json!({
+        "clientMessageId": "client-1", "state": "unsent", "reason": "error",
+        "runnerCode": "harness_broken", "cause": "switched_off"
+    }))
+    .unwrap();
+    let mut sent = Sent::for_test("Look at the doc", SendState::Held);
+    assert_eq!(end_queued(&mut sent, &entry, 5), None);
+    assert!(matches!(sent.state, SendState::NeedsProgram(ref needs) if needs.switched_off));
+}
+
 fn needs(broken: bool, reason: &str) -> SendState {
     SendState::NeedsProgram(NeedsProgram {
+        switched_off: false,
         broken,
         reason: Some(reason.into()),
     })
@@ -76,6 +109,7 @@ fn a_message_held_during_a_restart_can_end_the_same_way() {
         assert_eq!(
             sent.state,
             SendState::NeedsProgram(NeedsProgram {
+                switched_off: false,
                 broken,
                 reason: None
             })

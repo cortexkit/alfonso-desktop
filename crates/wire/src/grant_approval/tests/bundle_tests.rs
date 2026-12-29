@@ -55,12 +55,12 @@ fn b64(value: &Value) -> Vec<u8> {
 /// One card of the recordings of the one-signature answer, by its file's name.
 fn sample(card: &str) -> Value {
     let text = match card {
-        "two-records" => fixture!("grant-card-batch-v2.3-pretag/two-records.json"),
-        "six-records" => fixture!("grant-card-batch-v2.3-pretag/six-records.json"),
-        "plugins" => fixture!("grant-card-batch-v2.3-pretag/plugins.json"),
-        "signing-input" => fixture!("grant-card-batch-v2.3-pretag/signing-input.json"),
-        "rsa-answer" => fixture!("grant-card-batch-v2.3-pretag/rsa-answer.json"),
-        "refusals" => fixture!("grant-card-batch-v2.3-pretag/refusals.json"),
+        "two-records" => fixture!("grant-card-batch-v2.3/two-records.json"),
+        "six-records" => fixture!("grant-card-batch-v2.3/six-records.json"),
+        "plugins" => fixture!("grant-card-batch-v2.3/plugins.json"),
+        "signing-input" => fixture!("grant-card-batch-v2.3/signing-input.json"),
+        "rsa-answer" => fixture!("grant-card-batch-v2.3/rsa-answer.json"),
+        "refusals" => fixture!("grant-card-batch-v2.3/refusals.json"),
         _ => unreachable!("no recording {card}"),
     };
     serde_json::from_str(text).unwrap()

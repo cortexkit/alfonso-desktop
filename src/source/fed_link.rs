@@ -27,7 +27,10 @@ impl PairedLink for FedLink {
     }
 
     fn question_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
-        let operations = vec![fed_operation(CatalogOp::checked_dismiss())];
+        let operations = CatalogOp::question_writes()
+            .into_iter()
+            .map(fed_operation)
+            .collect();
         Some(Box::new(Offers(self.0.catalog(operations))))
     }
 
@@ -258,6 +261,11 @@ impl NextEvent for LinkWatch {
             Some(alfonso_fed::PresenceWatchMode::Reviews) => PresenceWatchMode::Reviews,
             Some(alfonso_fed::PresenceWatchMode::Targeted) => PresenceWatchMode::Targeted,
             Some(alfonso_fed::PresenceWatchMode::Shared) | None => PresenceWatchMode::Shared,
+            Some(alfonso_fed::PresenceWatchMode::TargetedResults) => {
+                PresenceWatchMode::TargetedResults
+            }
+            Some(alfonso_fed::PresenceWatchMode::SharedResults) => PresenceWatchMode::SharedResults,
+            Some(alfonso_fed::PresenceWatchMode::ReviewResults) => PresenceWatchMode::ReviewResults,
         }
     }
 
@@ -306,6 +314,7 @@ pub(super) fn paired_error(error: LinkError) -> PairedError {
         LinkError::OperationNotShared => PairedError::OperationNotShared,
         LinkError::AppTooOld => PairedError::NotSent(PairedFailure::AppTooOld),
         LinkError::ComputerTooOld => PairedError::NotSent(PairedFailure::ComputerTooOld),
+        LinkError::NotSentRestoring => PairedError::NotSent(PairedFailure::Restoring),
         LinkError::NotSent { timed_out } => PairedError::NotSent(if timed_out {
             PairedFailure::TimedOut
         } else {

@@ -96,6 +96,58 @@ fn the_new_recorded_plugin_is_read_beside_every_existing_row_and_watch_frame() {
     assert_eq!(old.search, next.search);
 }
 
+/// A change this app can't read says nothing of the list, and takes neither
+/// the counts beside it nor the row away.
+#[test]
+fn the_newest_change_of_a_tool_list_is_read_or_left_out_alone() {
+    let mut body = sample(include_bytes!(
+        "../../../../../fixtures/connections-app-v1.17/overview-tools-changed.json"
+    ));
+    let tools = |body: &Value| {
+        let bytes = serde_json::to_vec(body).unwrap();
+        decode_overview(&bytes).unwrap().connections[0]
+            .tools
+            .expect("the counts")
+    };
+    let recorded = ToolListChange {
+        at_ms: 1_797_854_400_000,
+        added: 135,
+        changed: 0,
+        removed: 81,
+    };
+    let read = tools(&body);
+    assert_eq!((read.usable, read.held), (135, 0));
+    assert_eq!(read.last_change, Some(recorded));
+
+    let mut with = |change: Value| {
+        body["connections"][0]["tools"]["last_change"] = change;
+        let read = tools(&body);
+        assert_eq!((read.usable, read.held), (135, 0));
+        read.last_change
+    };
+    assert_eq!(
+        with(json!({"at_ms": 5, "changed": 2, "renamed": 7})),
+        Some(ToolListChange {
+            at_ms: 5,
+            added: 0,
+            changed: 2,
+            removed: 0
+        }),
+        "a count that isn't sent is left unsaid, as 0 is"
+    );
+    for unknown in [
+        json!(null),
+        json!("yesterday"),
+        json!([1, 2]),
+        json!({"added": 135, "changed": 0, "removed": 81}),
+        json!({"at_ms": "2026-12-21", "added": 135}),
+        json!({"at_ms": 5, "added": -1}),
+        json!({"at_ms": 5, "added": {"count": 1}}),
+    ] {
+        assert_eq!(with(unknown.clone()), None, "{unknown}");
+    }
+}
+
 #[test]
 fn a_server_address_is_part_of_the_decoded_connection() {
     let bytes = include_bytes!("../../../../../fixtures/connections-app-v1.17/overview.json");

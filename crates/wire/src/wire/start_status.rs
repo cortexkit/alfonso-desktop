@@ -1,4 +1,4 @@
-//! Prefrontal's account of a hired Fonso whose chat has not started yet.
+//! Prefrontal's account of a chat that cannot start or resume here.
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -14,13 +14,79 @@ pub enum StartStatus {
         card_id: Option<String>,
         detail: Option<String>,
         retrying: Option<bool>,
+        #[serde(default)]
+        causes: StartCauses,
     },
     Failed {
         code: String,
         text: String,
         detail: Option<String>,
         retrying: Option<bool>,
+        #[serde(default)]
+        causes: StartCauses,
     },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum StartCauses {
+    #[default]
+    Missing,
+    Other,
+    FirstHire,
+    Admission(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for StartCauses {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let causes = Value::deserialize(d)?;
+        let Some([cause]) = causes.as_array().map(Vec::as_slice) else {
+            return Ok(Self::Other);
+        };
+        let code = cause["code"].as_str().unwrap_or_default();
+        Ok(if code == "fonso_admission_wait" {
+            Self::Admission(cause["values"]["reason"].as_str().map(str::to_owned))
+        } else if code
+            .strip_prefix("hire_")
+            .is_some_and(|kind| !kind.is_empty())
+        {
+            Self::FirstHire
+        } else {
+            Self::Other
+        })
+    }
+}
+
+impl StartStatus {
+    /// Admission holds are distinct from a chat's first start failing.
+    pub fn admission_reason(&self) -> Option<&str> {
+        let (code, causes) = match self {
+            Self::Waiting { code, causes, .. } => (code.as_deref(), causes),
+            Self::Failed { code, causes, .. } => (Some(code.as_str()), causes),
+        };
+        match causes {
+            StartCauses::Admission(reason) => Some(reason.as_deref().unwrap_or("")),
+            StartCauses::Missing => code.filter(|code| {
+                matches!(
+                    *code,
+                    "computer_replaced"
+                        | "residence_pending"
+                        | "restored_chat_pending"
+                        | "restored_chat_missing"
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn first_hire(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                causes: StartCauses::FirstHire,
+                ..
+            }
+        )
+    }
 }
 
 pub(super) fn read(value: &Value) -> Result<Option<StartStatus>, serde_json::Error> {
@@ -35,6 +101,7 @@ pub(super) fn read(value: &Value) -> Result<Option<StartStatus>, serde_json::Err
                 card_id: None,
                 detail: None,
                 retrying: None,
+                causes: StartCauses::Missing,
             })),
             _ => Err(error),
         }
@@ -81,6 +148,31 @@ mod tests {
     use super::*;
     use crate::wire::{details, hire, residence};
     use serde_json::json;
+
+    #[test]
+    fn not_confirmed_here_recorded_fleet_and_details_replies_read() {
+        let samples: Value =
+            serde_json::from_str(fixture!("not-confirmed-here-v1/samples.json")).unwrap();
+        for (name, sample) in samples.as_object().unwrap() {
+            let reply = &sample["reply"];
+            if name.starts_with("fleet-") {
+                for raw in reply["result"]["agents"].as_array().unwrap() {
+                    let row: residence::Residence = serde_json::from_value(raw.clone()).unwrap();
+                    assert_eq!(row.status, read(&raw["status"]).unwrap(), "{name}");
+                }
+            } else {
+                let (detail, skipped) =
+                    details::details(&serde_json::to_vec(reply).unwrap()).unwrap();
+                assert!(skipped.is_empty(), "{name}: {skipped:?}");
+                assert_eq!(
+                    detail.status,
+                    read(&reply["result"]["status"]).unwrap(),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(samples.as_object().unwrap().len(), 10);
+    }
 
     #[test]
     fn chat_start_status_fleet_and_details_report_the_same_failure() {

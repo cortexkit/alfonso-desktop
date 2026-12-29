@@ -60,16 +60,20 @@ async fn a_join_whose_key_is_gone_is_given_up_and_says_so() {
     secrets
         .write_transition(half_saved.to_string().as_bytes())
         .unwrap();
+    let keys = crate::signing_keys::tests::test_service_keys();
     let client = EnrollmentClient::new(
         secrets.clone(),
         secrets.clone(),
         key.clone(),
         key,
         Some(Arc::new(Empty)),
-    );
+    )
+    .with_signing_keys(keys.clone());
     let shared = Shared {
+        app_version: None,
         state: watch::Sender::new(RuntimeState::Installing),
         deleted: watch::Sender::new(false),
+        ended: watch::Sender::new(None),
         deletion_notices: watch::Sender::new(0),
         too_old: watch::Sender::new(None),
         proxy_fault: watch::Sender::new(None),
@@ -81,7 +85,7 @@ async fn a_join_whose_key_is_gone_is_given_up_and_says_so() {
     let runner = Runner {
         control_url: "https://service.invalid",
         client: &client,
-        checking: None,
+        keys: &keys,
         secrets: &secrets,
         shared: &shared,
     };

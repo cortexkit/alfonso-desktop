@@ -59,9 +59,7 @@ fn after_the_revoke(answered: bool) -> (Runtime<App>, String, Calls, Listing) {
         }));
     });
     open_page(&mut rt);
-    wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Work \u{b7} 1")
-    });
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     space(&mut rt, ability_key(CALENDAR, "check"));
     wait_for(&mut rt, "one change", |rt| {
         note(rt).as_deref() == Some("1 change")

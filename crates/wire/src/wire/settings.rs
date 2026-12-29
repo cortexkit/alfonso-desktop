@@ -63,12 +63,52 @@ pub struct ModuleRow {
     pub pending_plan: Option<String>,
     /// Why the module's settings file can't be read now, while it can't.
     pub file_error: Option<FileError>,
+    /// The service can name an invalid setting without saying which rule it broke.
+    pub view_problems: Option<Vec<ViewProblem>>,
     /// The project this row's settings file belongs to. A row without one is
     /// the module's own row, for the person's settings; a watch that asks
     /// for projects also sends one row per project that has a file.
     pub project_id: Option<String>,
     /// The workspace that project belongs to, where Subconscious knows it.
     pub workspace_id: Option<String>,
+}
+
+/// A problem with the effective settings need not name one particular file
+/// or setting. Neither can be inferred from the project open in the app.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ViewProblem {
+    code: String,
+    scope: Option<String>,
+    rule: Option<String>,
+    file: Option<String>,
+    pointer: Option<String>,
+}
+
+impl ModuleRow {
+    /// A wrong value and an unknown setting both give `value_invalid`.
+    /// Use the rule from this same file and setting to tell them apart.
+    pub fn unknown_user_setting(&self) -> Option<(&str, &str)> {
+        let error = self.file_error.as_ref()?;
+        if self.project_id.is_some() || error.layer.is_some() || error.code != "value_invalid" {
+            return None;
+        }
+        let file = error.path.as_deref().filter(|s| !s.trim().is_empty())?;
+        let pointer = error
+            .pointer
+            .as_deref()
+            .filter(|s| s.starts_with('/') && s.len() > 1)?;
+        self.view_problems
+            .as_ref()?
+            .iter()
+            .any(|problem| {
+                problem.scope.as_deref() == Some("user")
+                    && problem.code == error.code
+                    && problem.rule.as_deref() == Some("undeclared")
+                    && problem.file.as_deref() == Some(file)
+                    && problem.pointer.as_deref() == Some(pointer)
+            })
+            .then_some((file, pointer))
+    }
 }
 
 /// A settings file Subconscious couldn't read, as it words it. The settings
@@ -218,6 +258,9 @@ pub struct Field {
     /// Optional descriptions from constant branches, in the order of `choices`.
     /// An `enum` gives no descriptions.
     pub choice_descriptions: Vec<Option<String>>,
+    /// What the setting has to do with models, where it is known by its
+    /// place ([`Field::models`]).
+    known_models: Option<Models>,
     pub pattern: Option<String>,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
@@ -380,9 +423,11 @@ pub fn decode_schema(body: &[u8]) -> Result<Schema, serde_json::Error> {
     if !raw.is_object() {
         return Err(invalid("schema must be an object"));
     }
-    let fields = properties(&raw, None)?;
+    let mut fields = properties(&raw, None)?;
+    let module_id: String = member(&reply, "module_id")?;
+    models::note_known(&module_id, &mut fields);
     Ok(Schema {
-        module_id: member(&reply, "module_id")?,
+        module_id,
         schema_digest: member(&reply, "schema_digest")?,
         raw,
         fields,
@@ -500,6 +545,7 @@ fn field(schema: &Value, pointer: String) -> Result<Field, serde_json::Error> {
         choices,
         choice_titles,
         choice_descriptions,
+        known_models: None,
         pattern: optional(&selected, "pattern")?,
         minimum: optional(&selected, "minimum")?,
         maximum: optional(&selected, "maximum")?,
@@ -778,6 +824,7 @@ pub enum WatchEvent {
         pending_plan: Option<String>,
         // Boxed: with a file's path it is far larger than the other fields.
         file_error: Option<Box<FileError>>,
+        view_problems: Option<Vec<ViewProblem>>,
     },
 }
 
@@ -798,6 +845,7 @@ pub fn decode_watch(body: &[u8]) -> Result<Option<WatchEvent>, serde_json::Error
             schema_digest: optional(&value, "schema_digest")?,
             pending_plan: optional(&value, "pending_plan")?,
             file_error: optional(&value, "file_error")?,
+            view_problems: optional(&value, "view_problems")?,
         })),
         _ => {
             crate::log_line!("config.watch: skipping unknown event {event}");
@@ -827,6 +875,7 @@ impl Modules {
                 schema_digest,
                 pending_plan,
                 file_error,
+                view_problems,
             } => {
                 // A project's change is for that project's row alone, never
                 // the module's own.
@@ -854,6 +903,7 @@ impl Modules {
                     pending_plan,
                     // A change without it says the file reads again.
                     file_error: file_error.map(|error| *error),
+                    view_problems,
                     ..row.clone()
                 };
                 if *row == next {
@@ -976,11 +1026,8 @@ pub fn show_of(reply: ConfigShowResponse) -> Result<Show, serde_json::Error> {
 
 /// The review of a plan from `config.plan` or `config.plan_get`.
 ///
-/// `subc-control` `ConfigPlanView` before 0.52.23 has neither `waiting_modules`
-/// nor `nothing_to_approve`, so re-encoding it leaves both out and they read
-/// here as empty and `false`. Once `ConfigPlanView` serializes them (0.52.23),
-/// this re-encoding passes both on to [`decode_plan`] with nothing to change
-/// here.
+/// A typed reply can lose optional fields before this conversion. Tests
+/// decode the same saved service replies both ways and compare the authors.
 pub fn plan_of(view: ConfigPlanView) -> Result<PlanView, serde_json::Error> {
     decode_plan(&reencoded(&ConfigControlResponse::Plan { view }))
 }
@@ -1172,7 +1219,10 @@ impl PlanView {
 /// Reads the daemon's canonical review, shared by plan and plan_get replies.
 pub fn decode_plan(body: &[u8]) -> Result<PlanView, serde_json::Error> {
     let reply: Value = serde_json::from_slice(body)?;
-    let mut raw: serde_json::Map<String, Value> = member(&reply, "view")?;
+    plan_view(member(&reply, "view")?)
+}
+
+fn plan_view(mut raw: serde_json::Map<String, Value>) -> Result<PlanView, serde_json::Error> {
     // Keep the retained view in the same form as the typed reply, which
     // serializes a missing unstamped flag as false.
     raw.entry("unstamped").or_insert(Value::Bool(false));
@@ -1381,9 +1431,13 @@ pub mod apply;
 /// Whether settings and program files need approval before they are used,
 /// and what an update brought meanwhile.
 pub mod approval;
+pub mod authors;
 /// A change made in a module's settings file outside this app, which waits
 /// for approval.
 pub mod file_change;
+/// What a setting has to do with models.
+pub mod models;
+pub use models::Models;
 /// When Settings follows the daemon and reads the page on screen.
 pub mod lifecycle;
 /// The safety levels and the settings each one sets.
@@ -1672,6 +1726,52 @@ mod tests {
     }
 
     #[test]
+    fn settings_only_name_an_unknown_setting_for_the_same_file_pointer_and_rule() {
+        let ConfigControlResponse::Modules { modules, stamped } =
+            serde_json::from_value(sample("modules.view-problems.reply.json")).unwrap()
+        else {
+            panic!("expected a list")
+        };
+        let listed = modules_of(modules, stamped).unwrap();
+        let reply: ConfigWatchResponse =
+            serde_json::from_value(sample("watch.view-problems.resync.json")).unwrap();
+        let WatchEvent::Resync(mut held) = watch_of(reply.event).unwrap().unwrap() else {
+            panic!("expected the current list")
+        };
+        for list in [&listed, &held] {
+            let row = list
+                .modules
+                .iter()
+                .find(|r| r.module_id == "sample-rename")
+                .unwrap();
+            assert_eq!(
+                row.unknown_user_setting(),
+                Some(("/config/cortexkit/sample-rename.jsonc", "/old_key"))
+            );
+        }
+        let mut change = sample("watch.view-problems.resync.json")["modules"][0].clone();
+        change["event"] = json!("change");
+        let event = |value: &Value| decode_watch(&bytes(value)).unwrap().unwrap();
+        for (field, other) in [
+            ("scope", "workspace"),
+            ("file", "/other"),
+            ("pointer", "/other"),
+            ("rule", "type"),
+            ("code", "other"),
+        ] {
+            let mut unrelated = change.clone();
+            unrelated["view_problems"][0][field] = json!(other);
+            assert!(held.apply(event(&unrelated)));
+            assert_eq!(held.modules[0].unknown_user_setting(), None, "{field}");
+        }
+        assert!(held.apply(event(&change)));
+        assert!(held.modules[0].unknown_user_setting().is_some());
+        change.as_object_mut().unwrap().remove("view_problems");
+        assert!(held.apply(event(&change)));
+        assert_eq!(held.modules[0].unknown_user_setting(), None);
+    }
+
+    #[test]
     fn settings_watch_places_the_refusal_by_pointer_not_message() {
         let watch = |body| {
             let reply: ConfigWatchResponse = serde_json::from_value(body).unwrap();
@@ -1878,7 +1978,7 @@ mod tests {
         let manifest = fs::read(root().join("SHA256SUMS")).unwrap();
         assert_eq!(
             format!("{:x}", Sha256::digest(&manifest)),
-            "ef0ea249bde5289c00f7f01b6b6ddbe02cffe06f2685c0f717403536a57f48da"
+            "42caf86cb717b53452633f8609af7ba2f3bc5ffc8cdc4290e1f77dee36fa3776"
         );
         let mut names = BTreeSet::new();
         for line in std::str::from_utf8(&manifest).unwrap().lines() {
@@ -1893,16 +1993,16 @@ mod tests {
         let actual: BTreeSet<_> = fs::read_dir(root())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".json"))
+            .filter(|name| name.ends_with(".json") || name.ends_with(".jsonl"))
             .collect();
         assert_eq!(names, actual);
-        assert_eq!(names.len(), 220);
+        assert_eq!(names.len(), 250);
         assert_eq!(
             format!(
                 "{:x}",
                 Sha256::digest(fs::read(root().join("README.md")).unwrap())
             ),
-            "faf3b56b5f7cf2f63194e84bfd243d21b1cc2b03db14fecd3c7d48ad79da49da"
+            "4de89585555838788e2c4b06c57906431814385dbd8216ce952c3d3253efc5b2"
         );
     }
 
@@ -1915,6 +2015,29 @@ mod tests {
             .unwrap()
     }
 
+    /// An installed service can have one proposal but no device to send its
+    /// card to. Exercise the client type as well as the raw JSON reader: the
+    /// window only receives fields the client kept.
+    #[test]
+    fn typed_status_preserves_a_wait_without_an_approving_device() {
+        let mut status = stamp_sample("status-stamped")["reply"]["status"].clone();
+        status
+            .as_object_mut()
+            .unwrap()
+            .remove("pending_settings_card");
+        status["pending_settings_card_reason"] = "no approving device to send the card to".into();
+        status["pending_proposals"] = 1.into();
+        status["missing_approval_surfaces"] =
+            serde_json::json!(["desktop (required for stamp)", "phone"]);
+        let seen = |status: Value| {
+            let typed: subc_control::config::ConfigStatus = serde_json::from_value(status).unwrap();
+            approval::approval_of(typed).unwrap().waiting_without_card
+        };
+        assert_eq!(seen(status.clone()), Some(1));
+        status["pending_proposals"] = 0.into();
+        assert_eq!(seen(status), None);
+    }
+
     /// The stamp and unstamp set records `config.status`, `config.stamp`,
     /// `config.unstamp`, `config.plan_get` and `config.apply` replies from the
     /// real handlers. The app reads those operations' replies on its settings
@@ -1923,8 +2046,8 @@ mod tests {
     fn config_stamp_status_and_plan_replies_decode_with_app_readers() {
         let statuses = [
             ("status-unstamped", "unstamped", 0),
-            ("status-stamped", "stamped", 0),
-            ("status-hand-edited", "stamped", 1),
+            ("status-stamped", "stamped", 1),
+            ("status-hand-edited", "stamped", 2),
             ("status-after-unstamp", "unstamped", 0),
         ];
         for (name, state, pending) in statuses {
@@ -1934,6 +2057,17 @@ mod tests {
                 serde_json::from_value(reply["status"].clone()).unwrap();
             assert_eq!(typed.state, state, "{name}");
             assert_eq!(typed.pending_proposals, pending, "{name}");
+            // Both stamped samples capture the project's file while it still waits.
+            let waiting = if state == "stamped" {
+                vec![file_change::WaitingProjectFile {
+                    project_id: "project-one".into(),
+                    module_id: "a".into(),
+                    path: "/home/example/repos/project/.cortexkit/a.jsonc".into(),
+                }]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(raw.waiting_project_files, waiting, "{name}");
             assert_eq!(file_change::status_of(typed).unwrap(), raw, "{name}");
             assert_eq!(raw.card, None, "{name}");
         }
@@ -2169,14 +2303,12 @@ mod tests {
         }
     }
 
-    /// What CortexKit service 0.25.37 says of the modules and their settings
-    /// reads through the same decoders, and brings one more marked setting.
+    /// What CortexKit service 0.25.37 said of modules and their settings is
+    /// now part of the tagged `config-settings-v1` set itself: its module
+    /// reads, watch states, safety marks and plans read through the same
+    /// decoders.
     #[test]
-    fn the_0_25_37_samples_read_as_the_older_ones() {
-        let newer = |name: &str| {
-            let folder = root().with_file_name("config-settings-v1-0.25.37-pretag");
-            fs::read(folder.join(name)).unwrap()
-        };
+    fn the_service_0_25_37_forms_read_through_the_settings_readers() {
         for name in [
             "modules.reply.json",
             "modules.declaration-error.reply.json",
@@ -2185,12 +2317,9 @@ mod tests {
             "pending-capture-modules.reply.json",
             "pending-edit-modules.reply.json",
         ] {
-            let mut rows = decode_modules(&newer(name)).unwrap();
-            let mut older = decode_modules(&bytes(&sample(name))).unwrap();
-            for row in rows.modules.iter_mut().chain(&mut older.modules) {
-                row.schema_digest = None;
-            }
-            assert_eq!(rows, older, "{name}");
+            let rows = decode_modules(&bytes(&sample(name)))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(!rows.modules.is_empty(), "{name}");
         }
         for name in [
             "project-watch.drop.resync.json",
@@ -2199,22 +2328,26 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    decode_watch(&newer(name)).unwrap(),
+                    decode_watch(&bytes(&sample(name))).unwrap(),
                     Some(WatchEvent::Resync(_))
                 ),
                 "{name}"
             );
         }
-        let schema = decode_schema(&newer("schema-safety-marks.reply.json")).unwrap();
-        let older = decode_schema(&bytes(&sample("schema-safety-marks.reply.json"))).unwrap();
-        assert_eq!(schema.fields.len(), older.fields.len() + 1);
+        let schema = decode_schema(&bytes(&sample("schema-safety-marks.reply.json"))).unwrap();
+        let marked = schema
+            .fields
+            .iter()
+            .filter(|field| field.annotations.contains_key("x-ck-safety"))
+            .count();
+        assert_eq!(marked, 6, "the daemon's six safety-marked settings");
         // Plans of the new kinds are plans, also with words for each change.
         for name in ["plan-edit-ordinary.json", "plan-field-texts.json"] {
-            let plan: Value = serde_json::from_slice(&newer(name)).unwrap();
+            let plan: Value = sample(name);
             assert!(decode_plan(&bytes(&plan["reply"])).is_ok(), "{name}");
         }
         // A project whose file has lines this version doesn't use still shows.
-        let shown: Value = serde_json::from_slice(&newer("project-show-left-out.json")).unwrap();
+        let shown: Value = sample("project-show-left-out.json");
         let shown = decode_show(&bytes(&shown["reply"])).unwrap();
         assert!(!shown.notes.is_empty());
     }
@@ -2296,9 +2429,17 @@ mod tests {
         let daemon = &modules.modules[0];
         assert_eq!(schema.module_id, daemon.module_id);
         assert_eq!(Some(&schema.schema_digest), daemon.schema_digest.as_ref());
+        // Six settings carry the `x-ck-safety` mark. The daemon schema also
+        // holds unmarked settings (such as `proxy` and `question_details`),
+        // which decode beside them as ordinary settings.
+        let marked: Vec<_> = schema
+            .fields
+            .iter()
+            .filter(|field| field.annotations.contains_key("x-ck-safety"))
+            .collect();
+        assert_eq!(marked.len(), 6);
         assert_eq!(
-            schema
-                .fields
+            marked
                 .iter()
                 .map(|field| field.pointer.as_str())
                 .collect::<Vec<_>>(),
@@ -2311,7 +2452,7 @@ mod tests {
                 "/settings_changes"
             ]
         );
-        for field in &schema.fields {
+        for field in marked {
             assert_eq!(field.apply.as_deref(), Some("live"));
             assert!(field.children.is_empty());
             assert!(!matches!(field.kind, FieldKind::Unknown(_)));
@@ -3569,6 +3710,19 @@ mod tests {
         assert!(none.nothing_to_approve);
         assert!(none.fields.is_empty());
         assert_eq!(none.waiting_modules, waiting.waiting_modules);
+
+        for (file, expected) in [
+            ("plan-waiting-module.json", &waiting),
+            ("plan-nothing-to-approve.json", &none),
+        ] {
+            let view = sample(file)["reply"]["view"].take();
+            let typed = plan_of(serde_json::from_value(view).unwrap()).unwrap();
+            assert_eq!(typed.waiting_modules, expected.waiting_modules, "{file}");
+            assert_eq!(
+                typed.nothing_to_approve, expected.nothing_to_approve,
+                "{file}"
+            );
+        }
 
         // An older service sends neither member.
         let older = decode_plan(&bytes(&sample("plan-edit.json")["reply"])).unwrap();

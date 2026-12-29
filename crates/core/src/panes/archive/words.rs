@@ -15,6 +15,7 @@ pub const ARCHIVE_OFFER: &str = "It stops and is saved to one file. You can brin
 pub const FINISH_FIRST: &str = "Finish or cancel these first";
 pub const OPEN: &str = "Open";
 pub const CHAT_OPEN: &str = "Its chat is open. Archiving closes it and saves its conversation.";
+pub const AUTOMATIONS_REST: &str = "Its automations rest until it’s back. A reminder whose time passes meanwhile comes then, unless it’s more than a week late.";
 pub const IN_THE_FILE: (&str, &[&str]) = (
     "In the file",
     &[
@@ -44,7 +45,7 @@ pub const COMES_BACK: (&str, &[&str]) = (
 pub const PROJECT_MEMORIES: &str =
     "Project memories come from the project on this computer, not from the file.";
 pub const BRING_BACK_WHERE_FILE_IS: &str =
-    "Bring it back from the app on a computer that holds its file.";
+    "Use Alfonso on the computer with the file, or open a saved copy here.";
 pub const BRING_BACK: &str = "Bring back…";
 pub const BRING_BACK_FROM_FILE: &str = "Bring back a Fonso from a file…";
 pub const RETIRE: &str = "Retire…";
@@ -68,6 +69,10 @@ pub const FILE_IN_USE: &str =
     "This file is in use by an archive or a bring-back. Try again when that ends.";
 pub const DELETE_UNNAMED_WARNING: &str = "This may be the only copy. Deleting it can’t be undone.";
 pub const REFUSED: &str = "This was refused, and nothing was changed.";
+/// A request can still be in transit. Alfonso cannot tell whether the
+/// computer is asking the person to verify their identity.
+pub const RESTORE_REQUESTED: &str =
+    "Waiting for a response. This computer may ask you to verify your identity.";
 pub const RESTORE_UNCONFIRMED: &str =
     "Alfonso couldn’t confirm whether the restore started. Check Fleet before trying again.";
 pub const RESTORE_ACCEPTED: &str =
@@ -213,7 +218,9 @@ pub fn copy_note(name: &str) -> String {
     )
 }
 pub fn delete_warning(name: &str) -> String {
-    format!("This may be the only copy of {name}. Deleting it can’t be undone.")
+    format!(
+        "This may be the only copy of {name}. An older file can’t bring {name} back. Deleting it can’t be undone."
+    )
 }
 
 pub struct ModuleWords<'a> {
@@ -355,18 +362,37 @@ pub fn refusal_words(refusal: &Refusal, facts: &Facts<'_>) -> String {
             Some(holder) => format!("This file is older than {name} is now, so it can’t replace it. {name} runs on {holder}."),
             None => format!("This file is older than {name} is now, so it can’t replace it."),
         },
-        "receiver_disk_full" => format!("{computer} doesn’t have enough free disk space for this file."),
+        "receiver_disk_full" | "disk_full" => format!("{computer} doesn’t have enough free disk space for this file."),
+        "verify_failed" => "The finished file didn’t pass its check. Try again.".into(),
+        "interrupted" => "It was interrupted before the file was finished. Try again.".into(),
+        // Backup & Restore says itself which part of the chat is gone, or can't
+        // be trusted, and what helps.
+        "cut_history_lost" | "cut_history_untrusted" => module("message")
+            .map(str::trim)
+            .filter(|said| !said.is_empty())
+            .unwrap_or(REFUSED)
+            .into(),
         "archive_in_use" => FILE_IN_USE.into(),
         // Files left by an interrupted archive can't be cleaned up yet.
         "unavailable" => "This computer can’t work with archives right now. Nothing was changed. Try again in a minute.".into(),
         "agent_archived" => format!("{name} is already archived."),
-        "agent_busy" => format!("{name} is in the middle of a turn. Try again when it ends."),
+        "agent_busy" => {
+            let busy = crate::wire::agent_move::Busy::of(&refusal.code, refusal.detail.as_ref());
+            busy.and_then(|busy| busy.yours_to_settle(name, "try again"))
+                .unwrap_or_else(|| format!("{name} is in the middle of a turn. Try again when it ends."))
+        }
         "delegated_work_open" => FINISH_FIRST.into(),
         "held_elsewhere" => {
             let holder = module("holder_name").or(facts.holder_name).unwrap_or("another computer");
             format!("{name} lives on {holder}. Archive it from there.")
         }
         "move_in_progress" => format!("{name} is moving between computers. Try again when that ends."),
+        "archive_format_unconfirmed" => {
+            let service = module("module_id")
+                .and_then(|id| facts.modules.iter().find(|row| row.id == id).map(|row| row.display).or_else(|| crate::module_names::plain(id)))
+                .unwrap_or("A part of CortexKit");
+            format!("{service} couldn’t confirm the archive format. Check for updates before trying again.")
+        }
         "archive_runner_unready" | "participant_unavailable" => match module("module") {
             Some(id) => format!("{} can’t archive Fonsos yet, so {name} can’t be archived.", facts.module(id)),
             None => "A part of CortexKit on this computer can’t archive Fonsos yet.".into(),

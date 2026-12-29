@@ -9,9 +9,12 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use subc_client_rs::{ConfigSafetyLevelsResponse, ConfigSafetyQuestionResponse};
-use subc_control::config::ConfigControlResponse;
+use subc_control::config::{ConfigControlResponse, ConfigPlanView};
 
-use super::{member, optional, reencoded};
+use super::{PlanView, member, optional, plan_of, plan_view, reencoded};
+
+/// A service with this capability plans writes for matching defaults as well.
+pub const PLAN_LEVEL_ALL: &str = "config-level-all/v1";
 
 /// A safety level, loosest first. Subconscious names four; a level a newer
 /// daemon adds is left out, as the page has no card for it.
@@ -268,6 +271,19 @@ pub fn decode_question(body: &[u8]) -> Result<Question, serde_json::Error> {
         default: level_named(optional(&reply, "default")?),
         never_changes: optional(&reply, "never_changes")?,
     })
+}
+
+/// `config.plan_level_all` sends the ordinary views in the order they apply.
+/// Keep the complete views so the review can use both their fields and titles.
+pub fn decode_level_plans(body: &[u8]) -> Result<Vec<PlanView>, serde_json::Error> {
+    let reply = unwrapped(serde_json::from_slice(body)?);
+    let plans: Vec<serde_json::Map<String, Value>> = member(&reply, "plans")?;
+    plans.into_iter().map(plan_view).collect()
+}
+
+/// The typed client reads the same plan views as the recorded reply bodies.
+pub fn level_plans_of(views: Vec<ConfigPlanView>) -> Result<Vec<PlanView>, serde_json::Error> {
+    views.into_iter().map(plan_of).collect()
 }
 
 /// A reply's body: the `result` member of one that wraps it, else the reply.

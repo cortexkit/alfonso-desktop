@@ -1,5 +1,5 @@
 //! One plugin that is switched on by the press alone, over Service Connections'
-//! recorded exchanges (`shared-permissions-by-tap-v1`), and everything
+//! recorded exchanges (`shared-permissions-by-tap-v1.1`), and everything
 //! that asks for the check instead.
 
 use p256::ecdsa::SigningKey as Secret;

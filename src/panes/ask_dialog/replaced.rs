@@ -90,6 +90,8 @@ impl Change {
 impl Opened {
     /// An answer to the open approval goes out.
     pub(super) fn answer_starts(&mut self) {
+        self.settings_sent = None;
+        self.spoken_wait.set(false);
         self.exchange.start(true);
         self.change.answer = Answer::OnItsWay;
     }

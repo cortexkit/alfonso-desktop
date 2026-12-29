@@ -64,11 +64,36 @@ pub(super) fn link(
         return None;
     }
     let url = url?.to_owned();
+    let link = page_link(
+        s,
+        key,
+        GET_A_KEY_WORDS,
+        spoken_name(provider_name),
+        url,
+        still_open,
+    );
+    Some(match tab {
+        Some(tab) => link.tab_index(tab),
+        None => link,
+    })
+}
+
+/// A quiet link to a provider's page at `url`, spoken as `label`, with the
+/// mark for opening in the browser. A press opens only `url`, once, while
+/// what the link was drawn for is `still_open`.
+pub(super) fn page_link(
+    s: &App,
+    key: String,
+    words: &'static str,
+    label: String,
+    url: String,
+    still_open: impl Fn(&App) -> bool + Clone + 'static,
+) -> El {
     let p = &s.palette;
     let link = row()
         .key(key)
         .role("link")
-        .label(spoken_name(provider_name))
+        .label(label)
         .focusable(true)
         .keyboard_focus_only()
         .center_y()
@@ -78,26 +103,19 @@ pub(super) fn link(
         .shrink_by(0.)
         .cursor(Cursor::Pointer)
         .child(
-            text(GET_A_KEY_WORDS)
+            text(words)
                 .font(LABEL)
                 .color(p.link_ink)
                 .nowrap()
                 .a11y_hidden(),
         )
         .child(icon(&EXTERNAL_LINK, LINK_ICON, p.link_ink).a11y_hidden());
-    let link = match tab {
-        Some(tab) => link.tab_index(tab),
-        None => link,
-    };
-    Some(crate::ui::pressable(
-        link,
-        move |s: &mut App, tx: &mut rune::Tx| {
-            if tx.key_repeat() || !still_open(s) {
-                return;
-            }
-            crate::panes::document::outside::web(s, url.clone(), tx);
-        },
-    ))
+    crate::ui::pressable(link, move |s: &mut App, tx: &mut rune::Tx| {
+        if tx.key_repeat() || !still_open(s) {
+            return;
+        }
+        crate::panes::document::outside::web(s, url.clone(), tx);
+    })
 }
 
 /// One value per field the vault lists, the optional name and, where the

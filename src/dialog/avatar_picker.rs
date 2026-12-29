@@ -445,11 +445,11 @@ pub(in crate::dialog) fn key(
 /// Random bytes for a new genome. A test fills them with `seed`, so each
 /// run makes the same creatures.
 pub(in crate::dialog) fn fill(bytes: &mut [u8], _seed: u8) -> io::Result<()> {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         rules::avatar_os_bytes(bytes)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         bytes.fill(_seed);
         Ok(())

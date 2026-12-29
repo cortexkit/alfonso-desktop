@@ -178,6 +178,7 @@ fn not_accepted(s: &mut App) {
     let refusal = words::Refusal {
         words: "Test VM couldn\u{2019}t check this computer\u{2019}s answer.".into(),
         code: Some("fed_presence_bad_statement".into()),
+        waits: false,
     };
     dialog(s, on_view(false), Phase::Open, Some(refusal), true);
 }
@@ -186,6 +187,7 @@ fn not_sent(s: &mut App) {
     let refusal = words::Refusal {
         words: words::UNSENT.into(),
         code: Some("fed_peer_unreachable".into()),
+        waits: false,
     };
     dialog(s, on_view(false), Phase::Open, Some(refusal), false);
 }

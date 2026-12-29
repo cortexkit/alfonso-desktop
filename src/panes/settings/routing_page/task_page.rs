@@ -18,8 +18,8 @@ use rune::{El, Tx, col, el, row, text};
 
 use super::super::Fit;
 use super::{
-    CARD_GAP, STRONG, card, go_to_task, go_to_tasks, heading, leave_for, link, part_key, sub,
-    wrapping,
+    CARD_GAP, LINK_PAD_X, STRONG, card, go_to_task, go_to_tasks, heading, leave_for, link,
+    part_key, sub, wrapping,
 };
 use crate::icons;
 use crate::palette::Palette;
@@ -36,8 +36,10 @@ mod models;
 mod order;
 mod panel;
 mod picker;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+
+pub(crate) use picker::{add_to_order, order_joins};
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 /// The columns of the models' names and rules, either side of their tracks,
 /// and the room between two columns.
@@ -154,9 +156,16 @@ pub(super) fn page(s: &InWindow, pane: u64, fit: Fit, names: &Names, task: &Task
         .min_w(0.)
         .gap(CARD_GAP)
         .child(
-            row().child(link(pane, ALL_TASKS, words::ALL_TASKS, p, move |s, tx| {
-                go_to_tasks(s, pane, tx);
-            })),
+            // Its words start where the cards start; its own room hangs over.
+            row().ml(-LINK_PAD_X).child(link(
+                pane,
+                ALL_TASKS,
+                words::ALL_TASKS,
+                p,
+                move |s, tx| {
+                    go_to_tasks(s, pane, tx);
+                },
+            )),
         )
         .child(head)
         .children(body)

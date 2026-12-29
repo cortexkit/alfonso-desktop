@@ -6,7 +6,7 @@ use alfonso_core::{
     history::Shown,
     panes::{
         ask_dialog::fit_centered,
-        words::{Body, COPY_HINT, Page},
+        words::{Body, Page},
     },
 };
 use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
@@ -20,6 +20,8 @@ use crate::{
     state::App,
     ui::{MEDIUM, REGULAR, icon, pressable},
 };
+
+pub(crate) const COPY_HINT: &str = "Copy";
 
 pub struct Opened {
     pub(in crate::dialog) page: Arc<Page>,
@@ -169,7 +171,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
         meta = meta.child(quiet(reason, s));
     }
     if let Body::Text(words) = &page.body
-        && let Some(note) = words.others_note()
+        && let Some(note) = words.others_note(sentences::Language::English)
     {
         meta = meta.child(quiet(&note, s));
     }
@@ -184,14 +186,22 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
             } else {
                 markdown(s, &words.text, opened.seek.clone())
             }))
-            .children(words.cut_note().map(|note| quiet(note, s))),
+            .children(
+                words
+                    .cut_note(sentences::Language::English)
+                    .map(|note| quiet(&note, s)),
+            ),
         Body::Command(command) => reading
             .child(code(s, "words-command", &command.command))
             .child(quiet(&command.standing, s))
             .children(
                 (!command.output.is_empty()).then(|| code(s, "words-output", &command.output)),
             )
-            .children(command.cut_note().map(|note| quiet(note, s))),
+            .children(
+                command
+                    .cut_note(sentences::Language::English)
+                    .map(|note| quiet(&note, s)),
+            ),
     };
     let mut foot = Foot::new([alfonso_core::history::HISTORY_HINT, (&["c"], COPY_HINT)]);
     foot.fill = Some(p.sheet);
@@ -252,27 +262,9 @@ fn code(s: &InWindow, key: &'static str, code: &str) -> El {
 
 fn markdown(s: &InWindow, words: &str, seek: Option<std::ops::Range<usize>>) -> El {
     let window = s.id();
+    use crate::ui::tables;
     use rune_kit::markdown::Highlight;
-    let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
-        .html_as_text(true)
-        .style(
-            crate::ui::markdown_fonts(crate::ui::markdown_style(s), face(13., REGULAR))
-                .table_fade(0.),
-        )
-        .tasks_read_only()
-        .scroll_wide(true)
-        // Rune locates a rendered source range with a highlight key; its
-        // transparent paint keeps the opening position from marking the text.
-        .highlights(seek.map(|range| {
-            (
-                range,
-                Highlight::new()
-                    .bg(s.palette.sheet.alpha(0.))
-                    .key("words-item-start"),
-            )
-        }))
-        .wrap_anywhere(true)
-        .selectable(!s.windows.get(window).gate.looks_only());
+    let style = crate::ui::markdown_fonts(crate::ui::markdown_style(s), face(13., REGULAR));
     let open = |s: &mut App, href: &str, tx: &mut rune::Tx| {
         let origin = match &*s.windows.get(tx.window_key()).dialog {
             Some(Dialog::Words(opened)) => opened.page.origin.clone(),
@@ -280,8 +272,31 @@ fn markdown(s: &InWindow, words: &str, seek: Option<std::ops::Range<usize>>) -> 
         };
         crate::panes::document::open_link(s, href, origin, None, tx)
     };
-    crate::ui::links::linked_alone(s, markdown, words, None, open)
-        .build(&s.kit)
-        .w_full()
-        .min_w(0.)
+    tables::with_tables_and_wide_code(
+        s,
+        words,
+        || tables::id_of(words),
+        style,
+        |style| {
+            let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
+                .html_as_text(true)
+                .style(style)
+                .tasks_read_only()
+                // Rune locates a rendered source range with a highlight key; its
+                // transparent paint keeps the opening position from marking the text.
+                .highlights(seek.map(|range| {
+                    (
+                        range,
+                        Highlight::new()
+                            .bg(s.palette.sheet.alpha(0.))
+                            .key("words-item-start"),
+                    )
+                }))
+                .wrap_anywhere(true)
+                .selectable(!s.windows.get(window).gate.looks_only());
+            crate::ui::links::linked_alone(s, markdown, words, None, open)
+        },
+    )
+    .w_full()
+    .min_w(0.)
 }

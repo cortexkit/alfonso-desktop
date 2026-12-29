@@ -203,6 +203,7 @@ fn locked(s: &InWindow, pane: u64, chat: &QuickChatKey, draft: Option<&QuickDraf
 fn note(p: &Palette, draft: Option<&QuickDraft>) -> Option<El> {
     let words = match draft?.outcome.as_ref()? {
         Outcome::Refused(reason) => format!("Not sent: {reason}"),
+        Outcome::TooLong(over) => over.not_sent(),
         Outcome::NotSent => NOT_SENT.to_owned(),
         Outcome::PossiblyReceived => MAY_HAVE_ARRIVED.to_owned(),
     };

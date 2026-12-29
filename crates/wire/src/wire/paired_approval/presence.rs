@@ -28,9 +28,23 @@ pub enum PresenceWatchMode {
     Targeted,
     Shared,
     Reviews,
+    TargetedResults,
+    SharedResults,
+    ReviewResults,
 }
 
 impl PresenceWatchMode {
+    pub fn reviews(self) -> bool {
+        matches!(self, Self::Reviews | Self::ReviewResults)
+    }
+
+    pub fn results(self) -> bool {
+        matches!(
+            self,
+            Self::TargetedResults | Self::SharedResults | Self::ReviewResults
+        )
+    }
+
     /// Decide at open on the authenticated session. Pass `None` when the peer's
     /// own hello is not readable; a local catalog or negotiated intersection
     /// cannot stand in for that one-sided announcement.
@@ -39,13 +53,15 @@ impl PresenceWatchMode {
         peer_hello_features: Option<&[&str]>,
         receive_budget: usize,
     ) -> Self {
-        if ready
+        let features = peer_hello_features.unwrap_or_default();
+        let reviews = ready
             && receive_budget >= REVIEW_RECEIVE_BUDGET
-            && peer_hello_features.is_some_and(|features| features.contains(&"presence-review-v1"))
-        {
-            Self::Reviews
-        } else {
-            Self::Shared
+            && features.contains(&"presence-review-v1");
+        match (reviews, features.contains(&"presence-result-v1")) {
+            (true, true) => Self::ReviewResults,
+            (true, false) => Self::Reviews,
+            (false, true) => Self::SharedResults,
+            (false, false) => Self::Shared,
         }
     }
 
@@ -54,6 +70,11 @@ impl PresenceWatchMode {
             Self::Targeted => json!({}),
             Self::Shared => json!({"any_device": true}),
             Self::Reviews => json!({"any_device": true, "reviews": true}),
+            Self::TargetedResults => json!({"marks": true, "results": true}),
+            Self::SharedResults => json!({"any_device": true, "marks": true, "results": true}),
+            Self::ReviewResults => {
+                json!({"any_device": true, "marks": true, "results": true, "reviews": true})
+            }
         };
         Plan::new(fingerprint, Op::CallosumPresenceWatch, params)
     }
@@ -245,24 +266,35 @@ pub enum Notice {
 pub struct MalformedNotice;
 
 pub fn decode_notice(bytes: &[u8]) -> Result<Notice, MalformedNotice> {
-    match decode_watch_notice(bytes, None)? {
+    match decode_watch_notice(bytes, None, false)? {
         WatchNotice::Short(request, _) => Ok(Notice::Request(request)),
         WatchNotice::End {
             request_id, reason, ..
         } => Ok(Notice::Ended { request_id, reason }),
-        WatchNotice::Full(_) => Err(MalformedNotice),
+        WatchNotice::Full(_) | WatchNotice::Result(_) | WatchNotice::Replayed => {
+            Err(MalformedNotice)
+        }
     }
 }
 
 pub(crate) enum WatchNotice {
     Short(PresenceRequest, Option<String>),
     Full(FullNotice),
+    Result(AnswerResult),
+    Replayed,
     End {
         request_id: String,
         request_ref: Option<String>,
         reason: EndReason,
         full_end_shape: bool,
     },
+}
+
+pub(crate) struct AnswerResult {
+    pub request_id: String,
+    pub digest: [u8; 32],
+    pub counted: bool,
+    pub causes: Vec<String>,
 }
 
 // Only verified facts leave the decoder; neither the encoded body nor an SDK
@@ -284,24 +316,80 @@ fn text<'a>(fields: &'a Map<String, Value>, key: &str) -> Result<&'a str, Malfor
 pub(crate) fn decode_watch_notice(
     bytes: &[u8],
     review_peer: Option<&str>,
+    results: bool,
 ) -> Result<WatchNotice, MalformedNotice> {
-    let value = unique_result_or_bare(bytes).ok_or(MalformedNotice)?;
+    let UniqueJson(mut value) = serde_json::from_slice(bytes).map_err(|_| MalformedNotice)?;
+    let outer = value.as_object_mut().ok_or(MalformedNotice)?;
+    // A reply envelope has no siblings. In an end notice, `result` is
+    // instead part of the body and must never be treated as an ordinary end.
+    if outer.len() == 1
+        && let Some(result) = outer.remove("result")
+    {
+        value = result;
+    }
     let fields = value.as_object().ok_or(MalformedNotice)?;
+    if let Some(replayed) = fields.get("replayed") {
+        return if fields.len() == 1 && replayed.as_bool() == Some(true) {
+            Ok(WatchNotice::Replayed)
+        } else {
+            Err(MalformedNotice)
+        };
+    }
+    if let Some(result) = fields.get("result") {
+        if text(fields, "ended")? != "answered"
+            || !fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "ended" | "request_id" | "request_ref" | "result"
+                )
+            })
+        {
+            return Err(MalformedNotice);
+        }
+        let result = result.as_object().ok_or(MalformedNotice)?;
+        let mut digest = [0; 32];
+        hex::decode_to_slice(text(result, "answer_sha256")?, &mut digest)
+            .map_err(|_| MalformedNotice)?;
+        let causes = result.get("causes").map_or_else(
+            || Ok(Vec::new()),
+            |causes| {
+                causes
+                    .as_array()
+                    .ok_or(MalformedNotice)?
+                    .iter()
+                    .map(|cause| {
+                        text(cause.as_object().ok_or(MalformedNotice)?, "code").map(str::to_owned)
+                    })
+                    .collect()
+            },
+        )?;
+        return Ok(WatchNotice::Result(AnswerResult {
+            request_id: text(fields, "request_id")?.into(),
+            digest,
+            counted: result
+                .get("counted")
+                .and_then(Value::as_bool)
+                .ok_or(MalformedNotice)?,
+            causes,
+        }));
+    }
     let request_ref = fields
         .contains_key("request_ref")
         .then(|| text(fields, "request_ref").map(str::to_owned))
         .transpose()?;
-    let full = [
-        "review",
-        "review_digest",
-        "scope",
-        "opened_by",
-        "remaining_ms",
-    ]
-    .iter()
-    .any(|key| fields.contains_key(*key));
+    let remaining = fields.get("remaining_ms");
+    // A results watch includes a remaining time on short requests as well as
+    // reviews. A review's own fields still require the full review decoder.
+    let full = ["review", "review_digest", "scope", "opened_by"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+        || (!results && remaining.is_some());
     if fields.contains_key("ended") {
-        if full || fields.contains_key("summary") || fields.contains_key("summary_sha256") {
+        if full
+            || remaining.is_some()
+            || fields.contains_key("summary")
+            || fields.contains_key("summary_sha256")
+        {
             return Err(MalformedNotice);
         }
         let reason = match text(fields, "ended")? {
@@ -320,6 +408,9 @@ pub(crate) fn decode_watch_notice(
         });
     }
     if !full {
+        if remaining.is_some_and(|remaining| remaining.as_u64().is_none()) {
+            return Err(MalformedNotice);
+        }
         return serde_json::from_value(value)
             .map(|request| WatchNotice::Short(request, request_ref))
             .map_err(|_| MalformedNotice);

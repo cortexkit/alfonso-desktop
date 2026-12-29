@@ -2,10 +2,31 @@
 
 - Repository: `subconscious`
 - Producer path: `vectors/config-settings-v1`
-- Tag: `config-settings-v1-v1.36`, commit `0bbd2c2f96f2ba3463eb9edc75284392812bd28d`. v1.36 adds what an update of a
-  module brought while settings approval is on: `notes` in `config.show` (`show-update.*`),
-  `setting_notes` in `config.status` (`status-update.reply.json`) and in a generation of
-  `config.history` (`history-update.generation.json`). The 213 JSON samples of v1.35 are unchanged.
+- Tag: `config-settings-v1-v1.48`, commit `6051dd9cf1b39d5d3868bcf5eb5507a9817b84d7`.
+  The 250 examples include plan and field authors, project approval cards,
+  a service file change and the sequence of a waiting change by an agent.
+- Earlier tag: `config-settings-v1-v1.44`, commit
+  `94352e0e6cdcb0d139fa250c90d54cd5ab5886e8`. From v1.36 to v1.44 the set gains
+  `apply-waiting.json`, `apply-unstamped.json` and `unstamp-person-only.json`,
+  `plan-program.*` (`config.plan_program`), `plan-edit-ordinary.json` and
+  `plan-field-texts.json` (`field_directions` and `field_texts` on the plan
+  view), `plan-waiting-module.json` and `plan-nothing-to-approve.json`
+  (`waiting_modules` and `nothing_to_approve`, also handed over earlier in
+  `core-0.25.40-pretag`), `fleet-renew.json` (`config.fleet_renew`),
+  `consent-request-field-texts.json`, and `project-get-left-out.json`,
+  `project-show-left-out.json` and `project-status-left-out.json`. The daemon's
+  schema gains `/proxy` and `/question_details` beside its six safety-marked
+  settings, so its `schema_digest` and the `modules` and `watch` samples that
+  carry it change, and `fleet-bound-k-local-raise-plan.json` moves to base
+  revision 13. That version had 234 JSON samples. Our `.gitattributes` stays
+  beside the set.
+
+  Earlier tag notes, kept as written:
+
+  v1.36 added what an update of a module brought while settings approval is on:
+  `notes` in `config.show` (`show-update.*`), `setting_notes` in `config.status`
+  (`status-update.reply.json`) and in a generation of `config.history`
+  (`history-update.generation.json`). The 213 JSON samples of v1.35 were unchanged.
   In v1.35 (`9a48e2df0b0358ed9bf2443429734fb8ecb2a26e`) the
   daemon's settings display name is "CortexKit service", the safety
   lines and description for screen-reader actions say "the Alfonso app on
@@ -111,8 +132,10 @@
   the project watch samples and in two `config.status` samples. Tag v1.3
   added project settings: project rows on a watch that opts in with
   `projects: true`, project and workspace show, plan and apply samples.
-- SHA-256 of the producer's `SHA256SUMS` file (220 entries):
-  `ef0ea249bde5289c00f7f01b6b6ddbe02cffe06f2685c0f717403536a57f48da`
+- SHA-256 of the producer's `SHA256SUMS` file (250 entries):
+  `42caf86cb717b53452633f8609af7ba2f3bc5ffc8cdc4290e1f77dee36fa3776`
+- SHA-256 of `README.md` (not listed in `SHA256SUMS`):
+  `4de89585555838788e2c4b06c57906431814385dbd8216ce952c3d3253efc5b2`
 
 The JSON samples, README and checksum manifest are copied byte for byte from
 the producer at the tag. `crates/wire/src/wire/settings.rs` verifies the

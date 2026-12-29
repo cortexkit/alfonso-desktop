@@ -673,6 +673,75 @@ fn reversing_a_chat_choice_never_restores_its_counts_or_record_choices() {
 }
 
 #[test]
+fn provider_unavailable_retries_the_same_record_count_with_its_ticks_held() {
+    let mut editor = select_chats_before_retry(A);
+    let read = editor.reads().pop().unwrap();
+    let refused_at = RETRY_START + 15_000;
+    let refusal =
+        || refused(json!({"code": "provider_unavailable", "message": "ask again shortly"}));
+    assert_eq!(
+        editor.answer(read.ticket, Err(refusal()), refused_at),
+        Answered::Accepted
+    );
+    assert!(editor.checked(A, GroupId::QuickSessions));
+    assert_eq!(
+        records_of(&editor, "Studio · This computer"),
+        Records::Checking(CHECKING_RECORDS)
+    );
+    assert!(!footer(&editor).enabled);
+    assert_eq!(editor.next_read_ms(), Some(refused_at + 2_000));
+    editor.tick(refused_at + 1_999);
+    assert!(editor.reads().is_empty());
+
+    editor.tick(refused_at + 2_000);
+    let again = editor.reads().pop().unwrap();
+    assert_eq!(again.request.params(), read.request.params());
+    assert_eq!(again.request.op(), read.request.op());
+    assert_eq!(again.computer, A);
+    let bytes = counted(&again, 1, 0, 0, 0);
+    assert_eq!(
+        editor.answer(again.ticket, Ok(bytes), refused_at + 2_001),
+        Answered::Accepted
+    );
+    assert!(matches!(
+        records_of(&editor, "Studio · This computer"),
+        Records::Counted { .. }
+    ));
+    assert!(editor.checked(A, GroupId::QuickSessions));
+}
+
+#[test]
+fn the_record_retry_budget_includes_the_first_read_and_an_unanswered_retry() {
+    let mut editor = select_chats_before_retry(B);
+    let first = editor.reads().pop().unwrap();
+    let first_answer = RETRY_START + 15_000;
+    let error = refused(json!({"code": "provider_unavailable", "message": "ask again shortly"}));
+    editor.answer(first.ticket, Err(error), first_answer);
+    editor.tick(first_answer + 2_000);
+    let again = editor.reads().pop().unwrap();
+    let deadline = RETRY_START + 120_000;
+    assert_eq!(editor.next_read_ms(), Some(deadline));
+    editor.tick(deadline);
+    assert_eq!(stopped(&editor).as_deref(), Some(WORKSHOP_REFUSED));
+    let bytes = counted(&again, 1, 0, 0, 0);
+    assert_eq!(
+        editor.answer(again.ticket, Ok(bytes), deadline + 1),
+        Answered::Stale
+    );
+    assert!(editor.reads().is_empty());
+    assert_eq!(editor.next_read_ms(), None);
+}
+
+fn select_chats_before_retry(computer: &str) -> Editor {
+    let mut editor = pair();
+    let reads = editor.reads();
+    answer_all(&mut editor, reads, RETRY_START);
+    let select = press(&editor, computer, GroupId::QuickSessions, true);
+    assert_eq!(editor.toggle(select, RETRY_START), Pressed::Changed);
+    editor
+}
+
+#[test]
 fn a_count_that_fails_stops_the_whole_review() {
     type Answer = fn(&Read) -> Result<Vec<u8>, CallError>;
     let cases: [(Answer, &str); 3] = [

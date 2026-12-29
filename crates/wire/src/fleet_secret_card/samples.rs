@@ -22,6 +22,28 @@ pub const V18: &str = "secret-use-fleet-statements-v1.8";
 /// A separate member fingerprint and machine id, including an unmatched issuer.
 pub const V19: &str = "secret-use-fleet-statements-v1.9";
 
+/// The Approvals 0.87.0 recordings of an hour from the yes.
+pub const HOUR: &str = "secret-hour-v1-pretag";
+
+pub const DAY: &str = "secret-card-day-v1-pretag";
+
+/// A pending Approvals record around the vault's recorded filing. The fixture
+/// records the filing, not Approvals' own wrapper or assigned card id.
+pub fn day_record(case: &Value) -> Value {
+    let filing = &case["filing"];
+    let statement = &case["statement"];
+    let mut record = with_statement(&record("v4-get.json"), statement);
+    record["elicitationId"] = statement["request_id"].clone();
+    record["dedupKey"] = filing["params"]["dedup_key"].clone();
+    record["kind"] = filing["params"]["kind"].clone();
+    record["requesterLabel"] = filing["caller"].clone();
+    record["createdAtMs"] = filing["at_ms"].clone();
+    record["subject"]["headAgentId"] = statement["agent_id"].clone();
+    record["secretUse"]["items"] = filing["params"]["secret_use"]["items"].clone();
+    assert_eq!(self::statement(&record), *statement);
+    record
+}
+
 /// A recording of `set`, by its file name.
 pub fn recording(set: &str, name: &str) -> Value {
     let path = format!("{}/../../fixtures/{set}/{name}", env!("CARGO_MANIFEST_DIR"));

@@ -4,6 +4,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use cortexkit_fed_client::AppVersion;
 use cortexkit_fed_client::{
     OlderSide,
     enrollment::{EnrollmentStore, PendingEnrollment, StartEnrollment},
@@ -43,9 +44,8 @@ pub(super) struct Runtime {
     store: Arc<FedStore>,
     custody: OnceLock<Custody>,
     marker: leave::Marker,
-    /// What a join checks the account's signing key with; none where it
-    /// doesn't check it.
-    keys: Option<Arc<SigningKeys>>,
+    /// Every enrollment, including a resumed one, needs the same proof.
+    keys: Arc<SigningKeys>,
     shared: Arc<Shared>,
     /// Held while a stopped join comes to its end. A new join waits for it,
     /// so that the two never have a request with the service at once.
@@ -64,9 +64,11 @@ struct Custody {
 type CancelReply = oneshot::Sender<Result<CancelEnrollment, RuntimeError>>;
 
 struct Shared {
+    app_version: Option<AppVersion>,
     state: watch::Sender<RuntimeState>,
     /// Set when the service says the joined account was deleted.
     deleted: watch::Sender<bool>,
+    ended: watch::Sender<Option<super::AccountEnded>>,
     /// Counts the account's deletion notices on the control connection.
     deletion_notices: watch::Sender<u64>,
     /// Set while the service and this app share no version of their protocol.
@@ -151,6 +153,7 @@ impl Shared {
             // A new activation is a new account connection: an earlier
             // account's deletion says nothing about it.
             self.deleted.send_replace(false);
+            self.ended.send_replace(None);
             self.set_too_old(None);
             self.set_proxy_fault(None);
             Arc::new(activation::Activation::spawn(
@@ -158,9 +161,11 @@ impl Shared {
                 store,
                 secrets,
                 key,
+                self.app_version.clone(),
                 activation::Reports {
                     state: self.state.clone(),
                     deleted: self.deleted.clone(),
+                    ended: self.ended.clone(),
                     notices: self.deletion_notices.clone(),
                     too_old: self.too_old.clone(),
                     proxy_fault: self.proxy_fault.clone(),
@@ -204,16 +209,24 @@ impl Runtime {
     pub(super) fn new(
         control_url: String,
         store: Arc<FedStore>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
+        app_version: Option<AppVersion>,
     ) -> Self {
-        Self::open(control_url, store, leave::Marker::System, None, keys)
+        Self::open(
+            control_url,
+            store,
+            leave::Marker::System,
+            None,
+            keys,
+            app_version,
+        )
     }
 
     #[cfg(test)]
     pub(super) fn with_custody(
         control_url: String,
         store: Arc<FedStore>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
         factory: impl FnOnce() -> crate::store::Result<crate::secrets::CustodyItems>,
     ) -> Self {
         let (marker, custody) = match Secrets::with_custody(store.clone(), factory) {
@@ -226,7 +239,7 @@ impl Runtime {
             ),
             Err(_) => (leave::Marker::Mock(None), None),
         };
-        Self::open(control_url, store, marker, custody, keys)
+        Self::open(control_url, store, marker, custody, keys, None)
     }
 
     fn open(
@@ -234,10 +247,11 @@ impl Runtime {
         store: Arc<FedStore>,
         marker: leave::Marker,
         mut custody: Option<Custody>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
+        app_version: Option<AppVersion>,
     ) -> Self {
         let boot = Saved::read(&store, &marker, &mut custody).settle(&store);
-        Self::boot(control_url, store, marker, custody, keys, boot)
+        Self::boot(control_url, store, marker, custody, keys, boot, app_version)
     }
 
     fn boot(
@@ -245,8 +259,9 @@ impl Runtime {
         store: Arc<FedStore>,
         marker: leave::Marker,
         custody: Option<Custody>,
-        keys: Option<Arc<SigningKeys>>,
+        keys: Arc<SigningKeys>,
         boot: Boot,
+        app_version: Option<AppVersion>,
     ) -> Self {
         let runtime = Self {
             control_url,
@@ -255,8 +270,10 @@ impl Runtime {
             marker,
             keys,
             shared: Arc::new(Shared {
+                app_version,
                 state: watch::Sender::new(boot.state()),
                 deleted: watch::Sender::new(false),
+                ended: watch::Sender::new(None),
                 deletion_notices: watch::Sender::new(0),
                 too_old: watch::Sender::new(None),
                 proxy_fault: watch::Sender::new(None),
@@ -348,6 +365,10 @@ impl Runtime {
         self.shared.deleted.subscribe()
     }
 
+    pub(super) fn account_ended(&self) -> watch::Receiver<Option<super::AccountEnded>> {
+        self.shared.ended.subscribe()
+    }
+
     pub(super) fn deletion_notices(&self) -> watch::Receiver<u64> {
         self.shared.deletion_notices.subscribe()
     }
@@ -378,8 +399,35 @@ impl Runtime {
     ) -> Result<Option<crate::deletion::DeletionView>, crate::deletion::DeviceCallError> {
         use crate::deletion::DeviceCallError::NoCredential;
         let active = self.activation().map_err(|_| NoCredential)?;
-        let token = active.device_token().await.ok_or(NoCredential)?;
+        let token = active.device_token(None).await.ok_or(NoCredential)?;
         crate::deletion::device_call(&token, cancel).await
+    }
+
+    pub(super) async fn name_host(
+        &self,
+        account: &str,
+        host: &str,
+    ) -> Result<crate::device_host::Outcome, crate::device_host::Failure> {
+        use crate::device_host::Failure;
+        let active = self.activation().map_err(|_| Failure::NoCredential)?;
+        crate::device_host::check_host(host, &active.public_key_hex())?;
+        active
+            .until_stopped(tokio::time::timeout(crate::device_host::TIMEOUT, async {
+                let token = active
+                    .device_token(Some(account.to_owned()))
+                    .await
+                    .ok_or(Failure::NoCredential)?;
+                // Reading saved credentials waits off-thread. The account may
+                // have begun leaving while its key store was answering.
+                let current = self.activation().map_err(|_| Failure::NoCredential)?;
+                if !Arc::ptr_eq(&active, &current) {
+                    return Err(Failure::NoCredential);
+                }
+                crate::device_host::send(&token, host).await
+            }))
+            .await
+            .ok_or(Failure::NoCredential)?
+            .map_err(|_| Failure::Transport)?
     }
 
     pub(super) async fn start(&self, input: JoinInput) -> Result<(), RuntimeError> {

@@ -3,6 +3,7 @@
 pub mod delete;
 mod fleet;
 pub mod put;
+pub mod there;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +16,7 @@ pub use fleet::{
     Computer, Copied, Fleet, FleetGrant, GrantState, Holder, Listing, LocalTarget, LocalUse, SshKey,
 };
 pub use put::{HostRule, Put, PutBody, PutRequest, PutScope, PutValues};
+pub use there::There;
 
 pub fn home_request() -> Request {
     request(Op::VaultSecretHome, &json!({}))
@@ -122,6 +124,9 @@ pub struct Entry {
 pub enum Unusable {
     /// The vault no longer allows a key for the address its rule names.
     AddressRefused,
+    /// A sudo password that was kept on another computer alone, and came here
+    /// with that computer's vault. It works only there.
+    OtherComputer,
     #[serde(other)]
     Unknown,
 }
@@ -201,6 +206,12 @@ pub enum KeyUnusable {
 }
 
 impl Failure {
+    /// When saving or deleting a secret, a storage error can mean the vault
+    /// lost the result after the write. A delete preview makes no write.
+    pub fn write_uncertain(&self) -> bool {
+        matches!(self, Self::Unreadable | Self::Unanswered) || self.code() == Some("store_error")
+    }
+
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Refused { code, .. } => Some(code),
@@ -289,6 +300,7 @@ pub fn decode_list(body: &[u8]) -> Result<Listing, Failure> {
     struct List {
         secrets: Vec<Entry>,
         rule_ports: Option<Value>,
+        programs_elsewhere: Option<Value>,
         #[serde(flatten)]
         fleet: fleet::Members,
     }
@@ -296,6 +308,7 @@ pub fn decode_list(body: &[u8]) -> Result<Listing, Failure> {
     Ok(Listing {
         secrets: list.secrets,
         rule_ports: list.rule_ports == Some(Value::Bool(true)),
+        there: there::decode(list.programs_elsewhere),
         fleet: list.fleet.decode()?,
     })
 }

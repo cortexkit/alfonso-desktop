@@ -1,6 +1,7 @@
 //! The keys each pane names in the status bar and the palette.
 
 pub use crate::input::Hint;
+use crate::sign_ins::words::SIGN_IN_AGAIN;
 
 /// The ordered hints for a pane.
 pub type Hints = &'static [Hint];
@@ -53,12 +54,13 @@ pub const COMPUTERS: Hints = &[
     ("Enter", "Open or close"),
     ("\u{2192}\u{2190}", "Open or close"),
     ("Space", "Turn use on or off"),
-    ("Return", "Save when ready"),
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
     ("e", "Removed computers"),
 ];
+
+pub const COMPUTERS_SAVE: Hint = ("Return", "Save when ready");
 
 /// The keys for Computers while the open row shows a pairing id, which `y`
 /// copies.
@@ -67,7 +69,6 @@ pub const COMPUTERS_WITH_ID: Hints = &[
     ("Enter", "Open or close"),
     ("\u{2192}\u{2190}", "Open or close"),
     ("Space", "Turn use on or off"),
-    ("Return", "Save when ready"),
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
@@ -82,7 +83,6 @@ pub const COMPUTERS_RENAMEABLE: Hints = &[
     ("Enter", "Open or close"),
     ("\u{2192}\u{2190}", "Open or close"),
     ("Space", "Turn use on or off"),
-    ("Return", "Save when ready"),
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
@@ -208,6 +208,21 @@ pub fn reader(shows_review: bool, undo: bool, send: bool) -> Hints {
     }
 }
 
+/// Whether `key`, as a hint names it, types a character in a text field:
+/// every key it names is a single letter, digit or sign (`q`, `1–4`), with
+/// Shift or without, or Space. Another key's name (`Enter`), an arrow and a
+/// shortcut are none.
+pub fn types(key: &str) -> bool {
+    key.split([' ', '\u{2013}']).all(|key| {
+        let key = key.strip_prefix("Shift+").unwrap_or(key);
+        if key == "Space" {
+            return true;
+        }
+        let mut signs = key.chars();
+        signs.next().is_some_and(|sign| sign.is_ascii_graphic()) && signs.next().is_none()
+    })
+}
+
 /// The keys for Room.
 pub const ROOM: Hints = &[
     ("\u{2191}\u{2193}", "Scroll"),
@@ -299,6 +314,25 @@ pub const SIGN_INS: Hints = &[
     ("Esc", "Back"),
 ];
 
+/// The keys for Sign-ins & keys while a login that went with a removed
+/// computer is picked. It has nothing to open; letters press its buttons.
+pub const SIGN_INS_LOST: Hints = &[
+    ("\u{2191}\u{2193}", "Sign-in or key"),
+    ("s", SIGN_IN_AGAIN),
+    ("i", "Dismiss"),
+    CONTROLS,
+    ("Esc", "Back"),
+];
+
+/// The same keys for a lost login that can only be dismissed: the app can't
+/// sign in to it again.
+pub const SIGN_INS_LOST_FOR_GOOD: Hints = &[
+    ("\u{2191}\u{2193}", "Sign-in or key"),
+    ("i", "Dismiss"),
+    CONTROLS,
+    ("Esc", "Back"),
+];
+
 /// The keys for Settings.
 pub const SETTINGS: Hints = &[
     ("\u{2191}\u{2193}", "Setting"),
@@ -383,7 +417,7 @@ pub const ANALYTICS: Hints = &[
 
 /// The keys for Flows.
 pub const FLOWS: Hints = &[
-    ("\u{2191}\u{2193}", "Flow"),
+    ("\u{2191}\u{2193}", "Automation"),
     ("t", "Tabs"),
     ("/", "Search"),
     ("a", "Fonsos"),
@@ -522,6 +556,26 @@ pub const STATUS_PAGE: Hints = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hints_key_types_only_where_it_names_letters_digits_or_signs() {
+        for key in ["q", "1–4", "m n", "/", "Shift+f", "Space"] {
+            assert!(super::types(key), "{key}");
+        }
+        for key in [
+            "Enter",
+            "↑↓",
+            "←",
+            "Tab",
+            "Home End",
+            "Shift+Enter",
+            "⌘K",
+            "Ctrl+K",
+            "Page Up",
+        ] {
+            assert!(!super::types(key), "{key}");
+        }
+    }
+
     #[test]
     fn return_opens_a_runs_details_and_is_not_named_while_they_cannot_open() {
         assert_eq!(super::RUNS_TAB[1], ("Return", "Open details"));

@@ -44,14 +44,14 @@ pub const TOOLS_CHANGED: &str = "Tools changed";
 pub const TITLE_CHANGED: &str = "New title";
 pub const SUMMARY_CHANGED: &str = "New summary";
 pub const SKILLS_CHANGED: &str = "Skills changed";
-pub const FLOWS_CHANGED: &str = "Flows changed";
+pub const FLOWS_CHANGED: &str = "Automations changed";
 pub const OPTIONS_CHANGED: &str = "Options changed";
 /// What the review says when the new version is the same as the one edited.
 pub const NOTHING_CHANGED: &str = "Nothing is changed yet.";
 /// How many sentences a section quotes before it only counts the rest.
 const QUOTED_MOST: usize = 3;
 /// Why a save can't go yet: the name typed isn't one a persona may have.
-pub const NO_NAME: &str = "Give the persona a name in Overview to save it.";
+pub const NO_NAME: &str = "Give the persona a name to save it.";
 /// Why a save can't go yet: parts of the persona haven't been read.
 pub const NOT_READ: &str =
     "Parts of this persona haven\u{2019}t been read yet, so it can\u{2019}t be saved.";
@@ -358,6 +358,40 @@ pub fn who_changes(used_by: Option<&UsedBy>, version: u64, title: &str) -> Strin
         return format!("No Fonso or quick session uses this version of {title}.");
     }
     said.join(" ")
+}
+
+/// A saved edit reaches only the Fonsos that used the version it replaced.
+pub fn saved_edit(used_by: Option<&UsedBy>, replaces: u64) -> String {
+    let Some(used_by) = used_by else {
+        return "Saved.".into();
+    };
+    let mut users = used_by
+        .agents()
+        .iter()
+        .filter(|agent| agent.version() == replaces);
+    let first = users.next();
+    let others = users.count();
+    match (first, others) {
+        (None, _) => "Saved.".into(),
+        (Some(agent), 0) => match agent.name().map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => format!("Saved. {name} uses it from its next refresh."),
+            None => "Saved. One Fonso uses it from its next refresh.".into(),
+        },
+        (Some(agent), others) => {
+            match agent.name().map(str::trim).filter(|name| !name.is_empty()) {
+                Some(name) if others == 1 => {
+                    format!("Saved. {name} and 1 other use it from their next refresh.")
+                }
+                Some(name) => {
+                    format!("Saved. {name} and {others} others use it from their next refresh.")
+                }
+                None => format!(
+                    "Saved. {} Fonsos use it from their next refresh.",
+                    others + 1
+                ),
+            }
+        }
+    }
 }
 
 // --- The review of a new version ---------------------------------------------------
@@ -795,18 +829,13 @@ impl Stage {
 pub fn refused(refusal: &Refusal, asked: Asked, title: &str, computer: Option<&str>) -> String {
     let at = computer_words(computer);
     match refusal {
-        Refusal::InvalidField { field } if field == "slug" => {
-            "That name can\u{2019}t be used. Choose another in Overview.".into()
-        }
-        Refusal::InvalidField { field } if field == "title" => {
-            "That title can\u{2019}t be used. Change it in Overview.".into()
+        Refusal::InvalidField { field } if matches!(field.as_str(), "slug" | "title") => {
+            "That name can’t be used.".into()
         }
         Refusal::InvalidField { .. } | Refusal::InvalidUnclassified { .. } => {
             format!("Part of {title} can\u{2019}t be {} as it is.", asked.done())
         }
-        Refusal::NameTaken { .. } => {
-            "Another private persona already has that name. Choose another in Overview.".into()
-        }
+        Refusal::NameTaken { .. } => super::names::DUPLICATE.into(),
         Refusal::EditStale { .. } | Refusal::VersionExists { .. } => format!(
             "{title} changed since it was opened. Close the editor and open its newest version."
         ),
@@ -841,6 +870,36 @@ pub fn refused(refusal: &Refusal, asked: Asked, title: &str, computer: Option<&s
     }
 }
 
+/// A refusal the person can resolve at a field, rather than in a separate dialog.
+pub fn refusal_field(refusal: &Refusal) -> Option<(super::Tab, &'static str)> {
+    use super::Tab;
+    Some(match refusal {
+        Refusal::NameTaken { .. } => (Tab::Persona, "title"),
+        Refusal::InvalidField { field } => match field
+            .strip_prefix("body.")
+            .unwrap_or(field)
+            .split(['.', '['])
+            .next()?
+        {
+            "slug" | "title" => (Tab::Persona, "title"),
+            "summary" => (Tab::Persona, "summary"),
+            "extends" => (Tab::Advanced, "extends"),
+            "prompt" => (Tab::Advanced, "prompt"),
+            "options" => (Tab::Advanced, "options"),
+            "capabilities" => (Tab::Tools, "capabilities"),
+            "skills" => (Tab::Skills, "skills"),
+            "flows" => (Tab::Flows, "flows"),
+            _ => return None,
+        },
+        Refusal::BaseUnsupported { .. } | Refusal::ChainTooDeep { .. } => {
+            (Tab::Advanced, "extends")
+        }
+        Refusal::TemplateInvalid { .. } => (Tab::Advanced, "prompt"),
+        Refusal::OptionChanged { .. } | Refusal::MessageToolOption => (Tab::Advanced, "options"),
+        _ => return None,
+    })
+}
+
 /// Why nothing was sent for a write of `title`, in plain words: what the
 /// editor holds can't back it, or the computer is busy with another write.
 pub fn not_sent(reason: &NotReserved, title: &str, computer: Option<&str>) -> String {
@@ -873,15 +932,12 @@ pub fn not_sent(reason: &NotReserved, title: &str, computer: Option<&str>) -> St
     }
 }
 
-/// What a sentence calls the persona an earlier write changed, which may
-/// not be the one in front of the person: a new one by its title, a copy
-/// or a new version by its name, a deletion by no name.
+/// The earlier write may belong to a different editor. Its hidden identifier
+/// does not stand in for the display name.
 pub fn written(write: &Write) -> String {
     match write {
         Write::Create(create) => create.draft().title.clone(),
-        Write::Fork(fork) => fork.slug().as_str().to_owned(),
-        Write::Edit(edit) => edit.base_slot().slug.as_str().to_owned(),
-        Write::Delete(_) => "a private persona".to_owned(),
+        Write::Fork(_) | Write::Edit(_) | Write::Delete(_) => "a private persona".to_owned(),
     }
 }
 

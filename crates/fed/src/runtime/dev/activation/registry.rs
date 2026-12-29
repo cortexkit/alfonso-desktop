@@ -127,6 +127,10 @@ impl ClientStore for Store {
         self.store.peer_machine_id(peer)
     }
 
+    fn keep_first_machine_id(&self, peer: PublicKey, id: &MachineId) -> Result<()> {
+        self.store.keep_first_machine_id(peer, id)
+    }
+
     fn is_tombstoned(&self, peer: PublicKey) -> Result<bool> {
         self.store.is_tombstoned(peer)
     }
@@ -163,6 +167,7 @@ mod tests {
                     key.clone(),
                     Arc::new(ClientCoordinator::new(store.clone())),
                     (relay, key),
+                    None,
                 )),
                 store,
                 state: watch::Sender::new(RuntimeState::joined()),

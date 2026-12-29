@@ -20,14 +20,15 @@
 //! - `rules.prepare`, with the parameters of an allowing `rules.add`: what the
 //!   person would sign so that the rule counts on all of their computers.
 //!   `rules.add` then takes the signed permission as `container_b64url` and
-//!   asks for no check. Pinned by `fixtures/rules-prepare-v1.1-pretag`; what is
+//!   asks for no check. Pinned by `fixtures/rules-prepare-v1.1`; what is
 //!   signed is checked in [`crate::permission_sign::rules`].
 //! - `permissions.revoke {id}`: removes a rule. It only narrows, so it needs
 //!   no check.
 //!
 //! The requests and every answer read here are checked against Service
 //! Connections' recorded requests and replies, refusals included, pinned in
-//! `fixtures/person-action-rules-v1.10`. A declined check is an
+//! `fixtures/person-action-rules-v1.10`, and those of its next version in
+//! `fixtures/person-action-rules-v1.13`. A declined check is an
 //! answer (`{"outcome": "declined"}`); a check that couldn't be shown, and
 //! every other refusal, comes as an error frame, or as `{"error": …}` in the
 //! body as Service Connections' other operations send it. A body is read
@@ -448,6 +449,12 @@ pub struct Entry {
     /// `alfonso_core::panes::connection_rules`); none when not recorded.
     #[serde(default)]
     pub reason_code: Option<String>,
+    /// The same as the service writes it. For a card that ended without an
+    /// answer (`consent_expired`) or was withdrawn (`consent_withdrawn`) it is
+    /// a finished sentence, which the row shows; other reasons aren't written
+    /// for the person.
+    #[serde(default)]
+    pub reason: Option<String>,
     /// The rule that decided it, whether it let the call through or refused
     /// it.
     #[serde(default)]

@@ -100,7 +100,7 @@ pub(in crate::panes) fn delivery(
         // Several refused posts and notices can stand at once: each button goes
         // on with the post's words, or with what the notice says.
         let about = edit.clone().unwrap_or(line);
-        let named = |words: &str| spoken::about_text(words, &about);
+        let named = |words: &str| spoken::about_text(words, &about, sentences::Language::English);
         let remove_id = stops::remove_key(scope, pane, &key.send_id);
         let act = if remove == rules::DELETE {
             checks::Act::Delete

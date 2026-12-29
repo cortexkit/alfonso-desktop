@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use alfonso_core::panes::autonomy_level::{Change, Draft, Level, STOPS};
+use alfonso_core::panes::autonomy_level::{Change, Draft, Level};
 use alfonso_core::panes::settings::autonomy as settings;
 use alfonso_core::wire::agent_configuration::{Autonomy, Refused, configure_autonomy};
 use alfonso_core::wire::agent_details::Request;
@@ -77,6 +77,21 @@ impl Questions {
         self.editor
             .as_ref()
             .is_some_and(|editor| editor.draft() != Draft::Untouched)
+    }
+
+    /// Once Save is on its way, only a new edit can still be lost by closing.
+    pub(super) fn unsent(&self) -> bool {
+        self.changed()
+            && !(self.attempts.sending.is_some()
+                && self
+                    .attempts
+                    .last
+                    .as_ref()
+                    .zip(self.editor.as_ref())
+                    .is_some_and(|(sent, editor)| {
+                        (sent.editor, sent.version) == (editor.number, editor.version)
+                            && editor.field.text == editor.own_text
+                    }))
     }
 }
 
@@ -712,6 +727,21 @@ fn number_box(
                     .map(|editor| &mut editor.field)
             })
         })
+        .on_focus_change(move |s: &mut App, focused, _| {
+            if !focused
+                && let Some(editor) = opened_mut(s, window)
+                    .and_then(|opened| opened.questions.editor.as_mut())
+                    .filter(|editor| Some(editor.number) == drawn_for)
+                && let Some(level) = Level::parse_text(&editor.field.text)
+                && editor.field.text.contains(',')
+            {
+                let already_counted = editor.own_text == editor.field.text;
+                crate::ui::number_edit::settle(&mut editor.field, &level.to_string());
+                if already_counted {
+                    editor.own_text.clone_from(&editor.field.text);
+                }
+            }
+        })
         .on_input_key(move |s: &mut App, ev, tx| {
             if ev.key != Key::Enter || ev.mods != Mods::default() {
                 return false;
@@ -832,8 +862,8 @@ pub(super) fn settings_say(s: &mut App, window: impl crate::state::Which, level:
     Driver::sample_shows(&mut s.data, &key, shown, above);
 }
 
-/// The level moved to Hands off and waiting for its Save, for a picture.
-pub(super) fn stage_for_scene(s: &mut App, window: impl crate::state::Which) {
+/// A newly chosen level waiting for Save, for a picture.
+pub(super) fn stage_for_scene(s: &mut App, window: impl crate::state::Which, level: Level) {
     if let Some(opened) = opened_mut(s, window) {
         let mut editor = Editor {
             number: 1,
@@ -845,10 +875,10 @@ pub(super) fn stage_for_scene(s: &mut App, window: impl crate::state::Which) {
             preview: None,
             version: 0,
         };
-        editor.set(STOPS[2]);
+        editor.set(level);
         opened.questions.editor = Some(editor);
     }
 }
 
-#[cfg(all(test, tests_in = "details"))]
-mod tests;
+#[cfg(test)]
+tests_in! { details: mod tests; }

@@ -14,6 +14,86 @@ fn scope() -> Scope {
     }
 }
 
+#[test]
+fn shared_credit_records_replace_the_billed_total_and_its_warnings_together() {
+    let prior_params = |ask: &ScopedListRequest| {
+        ListRequest {
+            query: ask.query.clone(),
+            limit: ask.limit,
+            after: ask.after.as_ref().map(|after| after.cursor.clone()),
+        }
+        .params()
+        .unwrap()
+    };
+    for (name, disputed) in [("disputed-runs", true), ("paged-runs", false)] {
+        let body: Value = serde_json::from_slice(
+            &std::fs::read(format!(
+                "{}/../../fixtures/shared-credit-history-v1/{name}.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let pages = body["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 2);
+        let mut scope = scope();
+        scope.query.range = Range {
+            from_ms: 1_736_942_400_000,
+            to_ms: 1_736_942_400_010,
+        };
+        let mut listing = Listing::new_with_credit_history(scope.clone(), Computers::All, true);
+        let mut legacy = Listing::new_scoped(scope.clone(), Computers::All);
+        let mut local = Listing::new_with_credit_history(scope, Computers::This, true);
+        for (index, page) in pages.iter().enumerate() {
+            let mut read = scoped_page_read(&mut listing);
+            let mut legacy_read = scoped_page_read(&mut legacy);
+            read.1.limit = 1;
+            legacy_read.1.limit = 1;
+            let mut expected = page["params"].clone();
+            expected["include_unmanaged"] = json!(false);
+            assert_eq!(read.1.params().unwrap(), expected);
+            let reply = serde_json::to_vec(&json!({"result":page["result"]})).unwrap();
+            scoped_answer(&mut listing, read, &reply);
+            assert!(listing.failure().is_none());
+            let warnings = listing.coverage().unwrap().credit_warnings().unwrap();
+            assert_eq!(warnings.len(), usize::from(disputed));
+            if disputed {
+                assert_eq!(warnings[0].month, "2025-01");
+                assert_eq!(warnings[0].keys.get(), 1);
+                assert_eq!(listing.totals().unwrap().cost[0].nanos, 12_000_000);
+            }
+            listing.in_sight(0..index + 1);
+
+            expected.as_object_mut().unwrap().remove("credit_history");
+            assert_eq!(legacy_read.1.params().unwrap(), expected);
+            let mut prior = prior_params(&legacy_read.1);
+            prior["computers"] = "fleet".into();
+            assert_eq!(
+                legacy_read.1.params().unwrap().to_string(),
+                prior.to_string()
+            );
+            let mut result = page["result"].clone();
+            result.as_object_mut().unwrap().remove("credit_warnings");
+            let legacy_reply = serde_json::to_vec(&json!({"result": result})).unwrap();
+            scoped_answer(&mut legacy, legacy_read, &legacy_reply);
+            assert!(legacy.coverage().unwrap().credit_warnings().is_none());
+            legacy.in_sight(0..index + 1);
+
+            if index == 0 {
+                let (_, mut local_request) = scoped_page_read(&mut local);
+                local_request.limit = 1;
+                expected.as_object_mut().unwrap().remove("computers");
+                assert_eq!(local_request.params().unwrap(), expected);
+                assert_eq!(
+                    local_request.params().unwrap().to_string(),
+                    prior_params(&local_request).to_string()
+                );
+            }
+        }
+        assert!(listing.next_scoped_read().is_none());
+    }
+}
+
 fn runs(prefix: &str, count: usize, top: i64) -> Vec<(ExecutionKey, i64)> {
     (0..count)
         .map(|index| (broca(&format!("{prefix}{index}")), top - 10 * index as i64))

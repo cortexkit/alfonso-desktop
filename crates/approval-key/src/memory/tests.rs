@@ -438,12 +438,13 @@ fn synthetic_absence_of_a_store_makes_no_key() {
     );
 }
 
-/// One check covers a second text, but on a system that asks at every
-/// signature, where that text comes back unsigned rather than asked about.
+/// One check covers further texts, but not on a system that asks at every
+/// signature, where they come back unsigned rather than asked about.
 #[test]
-fn one_check_covers_two_texts_or_leaves_the_second_unsigned() {
-    let slot = Slot::new("approval-key-test", "two-texts", None);
-    for (form, guard, both) in [
+fn one_check_covers_several_texts_or_leaves_the_others_unsigned() {
+    let slot = Slot::new("approval-key-test", "several-texts", None);
+    let others: [&[u8]; 2] = [b"two", b"three"];
+    for (form, guard, all) in [
         (KeyForm::P256, GuardKind::BiometryOrPassword, true),
         (KeyForm::P256, GuardKind::PasswordOnly, true),
         (KeyForm::Rsa2048, GuardKind::WindowsHello, false),
@@ -451,20 +452,22 @@ fn one_check_covers_two_texts_or_leaves_the_second_unsigned() {
         let store = MemoryStore::default().open(form, guard);
         let key = store.make_approval_if_absent(&slot).unwrap();
         let mut asked = 0;
-        let (own, second) =
-            sign_desktop_approval_texts(&store, &key, b"one", Some(b"two"), "both", |_| {
+        let (own, signed) =
+            sign_desktop_approval_texts(&store, &key, b"one", &others, "all", |_| {
                 asked += 1;
                 CheckOutcome::Approved
             })
             .unwrap();
         assert_eq!(asked, 1);
         assert!(key.public().verify(b"one", &own));
-        assert_eq!(second.is_some(), both, "{guard:?}");
-        assert!(second.is_none_or(|second| key.public().verify(b"two", &second)));
-        let declined =
-            sign_desktop_approval_texts(&store, &key, b"one", Some(b"two"), "both", |_| {
-                CheckOutcome::CancelledOrDeclined
-            });
+        assert_eq!(signed.len(), others.len());
+        for (text, signature) in others.iter().zip(signed) {
+            assert_eq!(signature.is_some(), all, "{guard:?}");
+            assert!(signature.is_none_or(|signature| key.public().verify(text, &signature)));
+        }
+        let declined = sign_desktop_approval_texts(&store, &key, b"one", &others, "all", |_| {
+            CheckOutcome::CancelledOrDeclined
+        });
         assert_eq!(declined, Err(KeyError::CancelledOrDeclined));
     }
 }

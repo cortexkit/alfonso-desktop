@@ -294,6 +294,12 @@ impl Rig {
     /// the list of them, and the question is opened again.
     fn revise(&mut self, change: impl FnOnce(&mut Vec<Attachment>) + 'static) {
         self.close();
+        self.revise_open(change);
+        self.open();
+    }
+
+    /// The same while the question stays open.
+    fn revise_open(&mut self, change: impl FnOnce(&mut Vec<Attachment>) + 'static) {
         let id = self.id.clone();
         self.rt.update(move |s, _| {
             let ask = s.model.asks.iter_mut().find(|ask| ask.id == id).unwrap();
@@ -302,7 +308,7 @@ impl Rig {
             ask.thread.clear();
             list_asks(s);
         });
-        self.open();
+        settle(&mut self.rt, 3);
     }
 
     /// The stored copy of the file shown beside the question.
@@ -772,6 +778,20 @@ fn an_option_names_the_notes_on_its_second_press_and_moves_nothing() {
     assert_eq!(rig.answer().unwrap()["answer"], label);
 }
 
+/// Both facts stand on the readied option: the notes go, the typed answer
+/// doesn't. Neither is lost.
+#[test]
+fn an_option_names_the_notes_that_go_and_the_text_that_stays() {
+    let mut rig = Rig::plain(vec![taken()], vec![]);
+    physical(&mut rig.rt, Key::Text("1".into()));
+    assert!(rig.says("Press again to answer with 2 notes, not your text"));
+    physical(&mut rig.rt, Key::Text("1".into()));
+    settle(&mut rig.rt, 3);
+    assert_eq!(rig.order(), "a!");
+    let kept = rig.rt.state.drafts.ask_writing(&rig.id);
+    assert_eq!(kept.as_deref(), Some("Yes, print it."));
+}
+
 /// The line comes and goes under everything that answers.
 #[test]
 fn the_line_moves_neither_the_options_nor_the_box() {
@@ -831,7 +851,7 @@ fn a_press_the_gate_refuses_leaves_the_notes_as_they_were() {
 
 const NEWER: &str = "art_first_newer";
 const ONE_EARLIER: &str = "1 note is on an earlier version";
-const ONE_TAKEN_OUT: &str =
+const ONE_LEFT_BEHIND: &str =
     "1 note is on an earlier version of a document. Your answer goes without these notes.";
 const EARLIER: &str = "attachment-0-notes-earlier";
 
@@ -860,7 +880,7 @@ fn a_note_on_a_replaced_copy_is_named_on_the_row_and_stays_there() {
     assert!(rig.says(ONE_EARLIER));
     assert!(rect_of(&rig.rt, "attachment-0-notes").is_none());
     assert!(rect_of(&rig.rt, notes_line::LINE).is_none());
-    assert!(rect_of(&rig.rt, notes_line::TAKEN_OUT).is_none());
+    assert!(rect_of(&rig.rt, notes_line::BEHIND).is_none());
     assert!(rig.named(&format!(
         "Show the earlier version of art_first.md \u{b7} {ONE_EARLIER}"
     )));
@@ -871,6 +891,9 @@ fn a_note_on_a_replaced_copy_is_named_on_the_row_and_stays_there() {
         Some(FILES[0]),
         "the copy that holds the note"
     );
+    // The open file stands in the place of the row that said it.
+    assert!(rect_of(&rig.rt, EARLIER).is_none());
+    assert!(rig.says(ONE_LEFT_BEHIND));
     rig.close();
     rig.open();
     // The rest of the row opens the file the question carries now.
@@ -901,16 +924,32 @@ fn a_note_on_a_replaced_copy_is_named_on_the_row_and_stays_there() {
     assert_eq!(rig.notes(0).unwrap().drafts[0].text, "One.");
 }
 
+/// The file is replaced while the person reads it and has a note on it: the
+/// line that said the note goes gives way to one that says it doesn't.
+#[test]
+fn a_file_replaced_while_it_is_open_says_that_its_note_stays_behind() {
+    let mut rig = Rig::new(AskScene::Plain, [&["One."], &[]], vec![], vec![]);
+    let [x, y, ..] = rect_of(&rig.rt, "attachment-0").unwrap();
+    click(&mut rig.rt, [x, y, 40., 16.]);
+    settle(&mut rig.rt, 3);
+    assert_eq!(rig.reading(), Some(FILES[0]));
+    assert!(rig.says("1 note goes with your answer"));
+    rig.revise_open(|attachments| replaced(attachments));
+    assert_eq!(rig.reading(), Some(FILES[0]), "it stays open");
+    assert!(!rig.says("1 note goes with your answer"));
+    assert!(rig.says(ONE_LEFT_BEHIND));
+}
+
 #[test]
 fn a_note_on_a_document_taken_out_is_named_under_the_answer() {
     let mut rig = Rig::new(AskScene::Plain, [&["One."], &[]], vec![], vec![]);
     rig.revise(|attachments| {
         attachments.remove(0);
     });
-    assert!(rig.says(ONE_TAKEN_OUT));
+    assert!(rig.says(ONE_LEFT_BEHIND));
     assert!(rect_of(&rig.rt, EARLIER).is_none());
     let (line, send) = (
-        rect_of(&rig.rt, notes_line::TAKEN_OUT).unwrap(),
+        rect_of(&rig.rt, notes_line::BEHIND).unwrap(),
         rect_of(&rig.rt, &format!("{OWN_WORDS}-send")).unwrap(),
     );
     assert!(line[1] > send[1] + send[3], "it stands under the box");
@@ -943,7 +982,7 @@ fn notes_left_behind_on_both_stay_while_a_newer_one_goes() {
         replaced(attachments);
         attachments.remove(1);
     });
-    assert!(rig.says(ONE_EARLIER) && rig.says(ONE_TAKEN_OUT));
+    assert!(rig.says(ONE_EARLIER) && rig.says(ONE_LEFT_BEHIND));
     rig.rt.update(move |s, _| {
         assert!(documents::change_drafts(s, FIRST, &kept, &newer, |notes| {
             let id = notes.add(Kind::Comment, None);
@@ -952,10 +991,10 @@ fn notes_left_behind_on_both_stay_while_a_newer_one_goes() {
     });
     settle(&mut rig.rt, 2);
     assert!(rig.says("1 note goes with your answer"));
-    assert!(rig.says(ONE_EARLIER) && rig.says(ONE_TAKEN_OUT));
+    assert!(rig.says(ONE_EARLIER) && rig.says(ONE_LEFT_BEHIND));
     let (line, taken_out) = (
         rect_of(&rig.rt, notes_line::LINE).unwrap(),
-        rect_of(&rig.rt, notes_line::TAKEN_OUT).unwrap(),
+        rect_of(&rig.rt, notes_line::BEHIND).unwrap(),
     );
     assert!(line[1] + line[3] <= taken_out[1]);
     write(&mut rig.rt, ANSWER, "Yes, print it.");

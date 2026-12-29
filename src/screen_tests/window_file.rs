@@ -247,6 +247,47 @@ impl Drop for Folder {
 }
 
 #[test]
+fn a_look_only_window_with_a_saved_settings_page_writes_no_window_file() {
+    let folder = Folder::new("look-only-settings-page");
+    let mut records = fixture();
+    records[0] = serde_json::from_value(serde_json::json!({
+        "page": "Settings",
+        "settings_page": "updates",
+        "focus": "kept"
+    }))
+    .unwrap();
+    WindowRecords { windows: records }.write(&folder.0).unwrap();
+    let before = folder.read(alfonso_core::placement::FILE_NAME);
+
+    let run = crate::instance::Run::classify(true, true, false, true, false);
+    assert!(run.looks_only());
+    let options = sample();
+    let config = folder.0.clone();
+    let mut rt = crate::app()
+        .init(move || {
+            let file = WindowFile::open(Some(&config), run.looks_only(), false, |line| {
+                panic!("{line}")
+            });
+            App::with_windows(options, Some(&config), run, run.clock(true), file)
+        })
+        .headless_runtime((1440., 900.), Env::new(false, 1.));
+    rt.frame(0.);
+    assert!(rt.state.windows.first().gate.looks_only());
+    rt.update(|s, tx| {
+        s.open_view(crate::views::SETTINGS_PLACE, tx);
+        crate::panes::settings::open(s, alfonso_core::panes::settings::Page::Safety, tx);
+        s.save_window_place(Save::Minute);
+        let _ = crate::placement::close_requested(s, tx);
+        crate::placement::close_or_quit(s, tx);
+    });
+    assert_eq!(
+        folder.read(alfonso_core::placement::FILE_NAME),
+        before,
+        "a run that may only look never writes the window file"
+    );
+}
+
+#[test]
 fn an_alone_run_with_two_saved_windows_opens_one_and_changes_neither_file() {
     let folder = Folder::new("alone");
     WindowRecords { windows: fixture() }
@@ -704,4 +745,185 @@ fn an_earlier_builds_window_file_opens_each_list_and_is_written_back_with_rail_l
     // With no record at all, the first window takes the views file's list.
     std::fs::remove_file(&file).unwrap();
     assert_eq!(lists(&opened_from(&folder)), [views_list()]);
+}
+
+/// Alfonso closes to be opened again after CortexKit restarted, and the next
+/// copy starts from what it left in `folder`.
+fn opens_again(folder: &Folder, mut rt: Runtime<App>) -> Runtime<App> {
+    use crate::module_health::recovery::restarted::tests::{quits, restart, rests, state};
+    let asked = restart(&mut rt);
+    rests(&mut rt);
+    asked.answer(Some(&state("nothing")));
+    // No time passes, so no frame comes after the one that quits.
+    for _ in 0..4 {
+        rt.frame(0.);
+    }
+    assert!(quits(&rt));
+    rt.update(crate::placement::quit);
+    drop(rt);
+    let mut rt = started_from(folder);
+    rt.window_focus(true);
+    crate::screen_tests::settle(&mut rt, 4);
+    rt
+}
+
+/// The person is in the window, as the system says once it is in front.
+fn in_front(folder: &Folder) -> Runtime<App> {
+    let mut rt = started_from(folder);
+    rt.window_focus(true);
+    crate::screen_tests::settle(&mut rt, 2);
+    rt
+}
+
+fn draft(rt: &Runtime<App>, agent: &str) -> String {
+    rt.state.composer(agent).unwrap().draft.text.clone()
+}
+
+/// Whoever writes on after a pause doesn't see that the window is a new one.
+#[test]
+fn the_message_box_has_the_keyboard_again_with_its_caret_after_alfonso_reopened_itself() {
+    use crate::screen_tests::{focus_message_box, press_key, press_text};
+    let folder = Folder::new("keyboard-back");
+    let mut rt = in_front(&folder);
+    let agent = focus_message_box(&mut rt);
+    press_text(&mut rt, "Dear Ada, our club");
+    for _ in 0..4 {
+        press_key(&mut rt, Key::Left);
+    }
+    let mut rt = opens_again(&folder, rt);
+    press_text(&mut rt, "garden ");
+    assert_eq!(draft(&rt, &agent), "Dear Ada, our garden club");
+    assert!(rt.state.windows.first().reopened.is_none());
+
+    // Only that one start does so.
+    rt.update(|s, _| s.save_window_place(Save::Minute));
+    rt.update(|s, _| s.window_place.finish_writes());
+    let text = String::from_utf8(folder.read(alfonso_core::placement::FILE_NAME)).unwrap();
+    assert!(!text.contains("keyboard"), "{text}");
+}
+
+/// With no box to go back to, nothing has the keyboard. Letters typed on
+/// blindly do nothing, though they are the window's commands once the person
+/// has turned to it.
+#[test]
+fn letters_typed_into_the_window_that_just_opened_run_no_command() {
+    use crate::screen_tests::{click, focus_message_box, keyboard_at, press_key, press_text};
+    let letters_shown = |rt: &Runtime<App>| *rt.state.windows.first().pane_letters;
+    // The box is gone, or its window wasn't the one the person was in.
+    for gone in [true, false] {
+        for way in ["a key that moves the keyboard", "a press"] {
+            let folder = Folder::new(&format!("blind-{gone}-{}", way.len()));
+            let mut rt = in_front(&folder);
+            focus_message_box(&mut rt);
+            if gone {
+                rt.update(|s, tx| s.open_view("Fleet", tx));
+            } else {
+                rt.window_focus(false);
+            }
+            let mut rt = opens_again(&folder, rt);
+            assert_eq!(keyboard_at(&rt), None, "{way}");
+            let page = rt.state.windows.first().pages.shown.clone();
+            for letter in ["]", "s", "?", " ", "k"] {
+                press_text(&mut rt, letter);
+                press_key(&mut rt, Key::Enter);
+                crate::screen_tests::settle(&mut rt, 1);
+                let window = rt.state.windows.first();
+                assert_eq!(window.pages.shown, page, "{letter:?} left the page");
+                assert!(window.dialog.is_none(), "{letter:?} opened a dialog");
+                assert!(!letters_shown(&rt), "{letter:?} showed the panes' letters");
+                assert_eq!(keyboard_at(&rt), None, "{letter:?} moved the keyboard");
+            }
+            if way == "a press" {
+                // On bare ground, where it does nothing else.
+                let bar = crate::screen_tests::rect_of(&rt, "status").unwrap();
+                click(&mut rt, bar);
+            } else {
+                press_key(&mut rt, Key::Tab);
+            }
+            crate::screen_tests::settle(&mut rt, 1);
+            assert!(rt.state.windows.first().reopened.is_none(), "{way}");
+            press_text(&mut rt, "]");
+            crate::screen_tests::settle(&mut rt, 1);
+            let now = &rt.state.windows.first().pages.shown;
+            assert_ne!(*now, page, "after {way} letters mean something again");
+        }
+    }
+}
+
+/// A new version opens after a press on Restart in a dialog, so the keyboard
+/// goes back to where it was before that dialog.
+#[test]
+fn a_restart_the_person_pressed_gives_the_keyboard_back_past_its_dialog() {
+    use crate::module_health::recovery::restarted::tests::{Asked, quits, state};
+    use crate::screen_tests::{click, focus_message_box, press_text, rect_of, settle};
+    let folder = Folder::new("restart-pressed");
+    let mut rt = in_front(&folder);
+    let mut asked = None;
+    rt.update(|s, tx| {
+        crate::panes::settings::restart_page(s);
+        s.open_view("Focus", tx);
+        asked = Some(Asked::stand_in(s));
+        let now = crate::gate::now(s);
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(now);
+    });
+    let asked = asked.unwrap();
+    settle(&mut rt, 3);
+    let agent = focus_message_box(&mut rt);
+    press_text(&mut rt, "Half a sen");
+    settle(&mut rt, 2);
+    rt.update(crate::dialog::restart::open);
+    settle(&mut rt, 3);
+    let restart = rect_of(&rt, crate::dialog::restart::RESTART).expect("the question");
+    click(&mut rt, restart);
+    settle(&mut rt, 3);
+    let mut started = state("started");
+    started["version"] = "0.1.1".into();
+    asked.answer(Some(&started));
+    settle(&mut rt, 3);
+    assert!(quits(&rt));
+    rt.update(crate::placement::quit);
+    drop(rt);
+    let mut rt = in_front(&folder);
+    settle(&mut rt, 2);
+    press_text(&mut rt, "tence");
+    assert_eq!(draft(&rt, &agent), "Half a sentence");
+}
+
+/// The system gives the keyboard to the window the person was in, also where
+/// another one opens first.
+#[test]
+fn the_window_the_person_was_in_is_the_one_used_last_after_alfonso_reopened() {
+    let folder = Folder::new("window-back");
+    let mut records = fixture();
+    records[1].keyboard = Some(alfonso_core::placement::KeyboardLeft {
+        active: true,
+        field: None,
+    });
+    let rt = started(&folder, records);
+    assert_eq!(rt.state.window_place.last_used(), Some(2));
+    assert!(rt.state.windows.get(Some(SECOND)).reopened.is_some());
+    assert!(rt.state.windows.first().reopened.is_none());
+}
+
+/// Rune opens no window minimized, so one that was is minimized as soon as it
+/// is there, and only where Alfonso opens behind the person's program.
+#[test]
+fn a_window_that_was_minimized_is_again_where_alfonso_opens_behind() {
+    sample();
+    for active in [false, true] {
+        let note = serde_json::json!({"at_ms": 0, "active": active, "minimized": [1]});
+        let left = serde_json::from_value(note).unwrap();
+        let file = WindowFile::chosen(None, fixture()).follows(Some(left));
+        let app = crate::placement::start(crate::app(), file, &[], false);
+        let mut rt = app.headless_runtime((1440., 900.), Env::new(false, 1.));
+        rt.frame(0.);
+        let waits = |rt: &Runtime<App>, number| rt.state.window_place.is_to_minimize(number);
+        assert!(!waits(&rt, 1));
+        assert_eq!(waits(&rt, 2), !active);
+        rt.with_window(SECOND, |window| {
+            window.frame(0.);
+        })
+        .expect("the second window is open");
+        assert!(!waits(&rt, 2), "it is asked for once");
+    }
 }

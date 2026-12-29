@@ -1,12 +1,15 @@
 //! What the Sign-ins and quota tab shows: each plan's sign-ins and how much
-//! automatic work may use of them, and how a plan with several sign-ins
-//! uses them.
+//! of the week automatic work may use of them, and how a plan with several
+//! sign-ins uses them.
 
+use super::super::routing::order_words::Direction;
+use super::super::routing::{ORDER, provider_order};
 use super::tasks::{Step, whole};
 use super::words::{self, Names};
 use crate::clock::Zone;
 use crate::wire::routing_page::{
-    Account, AccountState, Change, Number, Page, PaidKey, Plan, Setting, SourceKind, Strategy,
+    Account, AccountOrder, AccountState, Change, Number, Page, PaidKey, Plan, Setting, SourceKind,
+    Strategy,
 };
 
 /// One plan's card.
@@ -83,12 +86,13 @@ impl SignIn {
 
 /* ------------------------------------------------------------ automatic work */
 
-/// The slider that says up to how much of each sign-in automatic work may
-/// use. Routing keeps the other side of it: the part that stays free.
+/// The slider that says how much of a plan's quota for the week automatic
+/// work may use. Routing keeps the other side of it: the part that stays
+/// free. It keeps nothing free of a shorter limit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutomaticWork {
     plan: String,
-    /// The percentage used at which automatic work stops.
+    /// The percentage of the week used at which automatic work stops.
     pub stops_at: f64,
     /// The lowest and highest point the slider reaches. None where routing
     /// serves no limits, and the slider then doesn't move.
@@ -245,6 +249,11 @@ impl StrategyCard {
                 .filter(|way| asked.iter().all(|plan| plan.strategy.options.contains(way)))
                 .filter_map(|way| {
                     let (title, about) = words::strategy(&way)?;
+                    let about = if way == Strategy::Ordered && page.ordered_keeps_account {
+                        words::FIXED_ORDER_KEEPS_ACCOUNT
+                    } else {
+                        about
+                    };
                     Some(Way {
                         title,
                         about,
@@ -265,6 +274,119 @@ impl StrategyCard {
                 .map(|plan| words::own_strategy(&names.plan(&plan.id), &plan.strategy.value))
                 .collect(),
         })
+    }
+}
+
+/// What the way "Fixed order" shows under its words: the sign-ins of every
+/// plan the card sets, in the order routing takes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedOrder {
+    pub lines: Vec<String>,
+    /// Whether the lines may be shown. An order can be read from either end,
+    /// and which one is a setting that is read apart from the page, as the
+    /// names of some sign-ins are. Until both are here the lines only keep
+    /// their room: a wrong order is worse than none.
+    pub known: bool,
+    /// The setting where the order is changed. None where it can't be
+    /// changed on this computer.
+    pub change_at: Option<String>,
+}
+
+impl FixedOrder {
+    /// None while no plan the card sets has several sign-ins, or routing
+    /// doesn't say in which order it takes them. `direction` gives the end
+    /// from which a plan's order is read, or none while that isn't known.
+    pub fn of(
+        page: &Page,
+        names: &Names,
+        direction: impl Fn(&str) -> Option<Direction>,
+    ) -> Option<Self> {
+        let plans: Vec<(&Plan, &AccountOrder)> = page
+            .plans
+            .iter()
+            .filter(|plan| plan.strategy.source.from != SourceKind::Own)
+            .filter(|plan| plan.accounts.len() > 1)
+            .map(|plan| Some((plan, plan.account_order.as_ref()?)))
+            .collect::<Option<_>>()?;
+        let ranked: Vec<Ranked> = plans
+            .iter()
+            .map(|(plan, order)| Ranked::of(plan, order, direction(&plan.id)))
+            .collect();
+        let none_set = ranked.iter().all(|ranked| ranked.listed == 0);
+        let name = |account: &Account| names.account(&account.account_id, &account.label);
+        let line = |((plan, _), ranked): (&(&Plan, &AccountOrder), &Ranked)| {
+            let said = ranked.accounts.iter().map(|account| {
+                name(account).unwrap_or_else(|| words::unnamed(&account.account_id).to_owned())
+            });
+            let in_order = words::in_order(&said.collect::<Vec<_>>());
+            if plans.len() == 1 {
+                return in_order;
+            }
+            let unset = ranked.listed == 0 && !none_set;
+            words::plan_in_order(&names.plan(&plan.id), unset, &in_order)
+        };
+        let change_at = match plans.as_slice() {
+            [] => return None,
+            [(plan, order)] if order.source.from == SourceKind::Own => provider_order(&plan.id),
+            _ => ORDER.to_owned(),
+        };
+        Some(Self {
+            lines: none_set
+                .then(|| words::NO_ORDER_YET.to_owned())
+                .into_iter()
+                .chain(plans.iter().zip(&ranked).map(line))
+                .collect(),
+            known: ranked.iter().all(|ranked| {
+                ranked.known
+                    && ranked
+                        .accounts
+                        .iter()
+                        .all(|account| name(account).is_some())
+            }),
+            change_at: plans
+                .iter()
+                .any(|(_, order)| order.locked.is_none())
+                .then_some(change_at),
+        })
+    }
+
+    /// The lines after `about`, as a screen reader reads them.
+    pub fn spoken(&self, about: &str) -> String {
+        format!("{about} {}", self.lines.join(" "))
+    }
+}
+
+/// A plan's sign-ins in the order routing takes them.
+struct Ranked<'a> {
+    accounts: Vec<&'a Account>,
+    /// How many of them the person's order names.
+    listed: usize,
+    known: bool,
+}
+
+impl<'a> Ranked<'a> {
+    /// The ones the order names come first, from the end it is read from.
+    /// The rest follow by their id, whichever end that is.
+    fn of(plan: &'a Plan, order: &AccountOrder, direction: Option<Direction>) -> Self {
+        let place = |account: &Account| {
+            let mut ids = order.account_ids.iter();
+            ids.position(|id| *id == account.account_id)
+        };
+        let (mut listed, mut rest): (Vec<_>, Vec<_>) = plan
+            .accounts
+            .iter()
+            .partition(|account| place(account).is_some());
+        listed.sort_by_key(|account| place(account));
+        if direction == Some(Direction::FallbackFirst) {
+            listed.reverse();
+        }
+        rest.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        Self {
+            // One name reads the same from both ends.
+            known: direction.is_some() || listed.len() < 2,
+            listed: listed.len(),
+            accounts: listed.into_iter().chain(rest).collect(),
+        }
     }
 }
 
@@ -436,8 +558,18 @@ mod tests {
         let claude = work(json!({}));
         assert_eq!(claude.stops_at, 70.);
         assert_eq!(
-            words::automatic_work(claude.stops_at),
-            "Automatic work stops at 70% used"
+            [
+                words::automatic_work(claude.stops_at),
+                words::automatic_work_stops(claude.stops_at),
+                words::kept(100. - claude.stops_at),
+                claude.spoken.clone(),
+            ],
+            [
+                "Automatic work stops when 70% of the week is used",
+                "Stops when 70% of the week is used",
+                "30% of the week kept for your chats",
+                "How much of Anthropic’s week automatic work may use",
+            ]
         );
         assert_eq!(claude.limits, Some((0.into(), 100.into())));
         for (stops_at, kept) in [(70, 30), (0, 100), (100, 0), (45, 55)] {
@@ -448,6 +580,10 @@ mod tests {
         }
         let none = work(json!({"value": 100}));
         assert_eq!(words::automatic_work(none.stops_at), "No automatic work");
+        assert_eq!(
+            words::automatic_work_stops(none.stops_at),
+            "No automatic work"
+        );
         // The API key keeps nothing free, because it has no such setting.
         assert_eq!(cards_of(&page(SAVED))[3].automatic_work, None);
     }
@@ -533,7 +669,7 @@ mod tests {
             [
                 (
                     "Keep conversations on their account",
-                    "Best for long chats. New ones start where there is most quota."
+                    "Best for long chats. New ones start where unused quota would expire first."
                 ),
                 (
                     "Keep conversations, spread new ones",
@@ -674,6 +810,193 @@ mod tests {
             plan["accounts"].as_array_mut().unwrap().truncate(1);
         });
         assert_eq!(one_each, None);
+    }
+
+    /* The order behind "Fixed order". */
+
+    use Direction::{FallbackFirst, MainFirst};
+
+    /// What the way shows after `change` was made to each plan.
+    fn fixed(
+        direction: Option<Direction>,
+        change: impl Fn(&str, &mut Value),
+    ) -> Option<FixedOrder> {
+        let page = built(SAVED, |reply| {
+            for plan in reply["plans"].as_array_mut().unwrap() {
+                let id = plan["id"].as_str().unwrap().to_owned();
+                change(&id, plan);
+            }
+        });
+        FixedOrder::of(&page, &Names::of(&page), |_| direction)
+    }
+
+    /// Gives a plan these sign-ins, each as its id and its name.
+    fn sign_ins(plan: &mut Value, all: &[(&str, &str)]) {
+        let one = plan["accounts"][0].clone();
+        let row = |(id, name): &(&str, &str)| {
+            let mut row = one.clone();
+            row["account_id"] = json!(id);
+            row["label"] = json!(name);
+            row
+        };
+        plan["accounts"] = all.iter().map(row).collect::<Vec<_>>().into();
+    }
+
+    fn put_in_order(plan: &mut Value, from: &str, ids: &[&str]) {
+        plan["account_order"] =
+            json!({"source": {"from": from}, "locked": null, "account_ids": ids});
+    }
+
+    /// Only Anthropic has several sign-ins, and its order is `ids`.
+    fn only_claude(from: &str, ids: &[&str], direction: Option<Direction>) -> FixedOrder {
+        fixed(direction, |id, plan| match id {
+            "anthropic" => {
+                sign_ins(
+                    plan,
+                    &[("c", "Home"), ("a", "Work"), ("d", "Lab"), ("b", "Club")],
+                );
+                put_in_order(plan, from, ids);
+            }
+            _ => plan["accounts"].as_array_mut().unwrap().truncate(1),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn sign_ins_without_an_order_go_by_their_id() {
+        for direction in [MainFirst, FallbackFirst] {
+            let order = only_claude("built_in", &[], Some(direction));
+            assert_eq!(
+                order.lines,
+                [
+                    "No order set yet, so for now:",
+                    "1.\u{a0}Work · 2.\u{a0}Club · 3.\u{a0}Home and 1 more"
+                ],
+                "{direction:?}"
+            );
+            assert_eq!(order.change_at.as_deref(), Some("/accounts/order"));
+        }
+        // The order for every plan names none of this one's.
+        let order = only_claude("all", &["acct-openai-2"], Some(MainFirst));
+        assert_eq!(order.lines[0], "No order set yet, so for now:");
+    }
+
+    /// The sign-ins an order leaves out come after it, by their id, from
+    /// whichever end the order itself is read.
+    #[test]
+    fn an_order_is_shown_from_the_end_it_is_read_from() {
+        let ids = ["d", "elsewhere", "c"];
+        for (direction, line) in [
+            (
+                MainFirst,
+                "1.\u{a0}Lab · 2.\u{a0}Home · 3.\u{a0}Work and 1 more",
+            ),
+            (
+                FallbackFirst,
+                "1.\u{a0}Home · 2.\u{a0}Lab · 3.\u{a0}Work and 1 more",
+            ),
+        ] {
+            let order = only_claude("own", &ids, Some(direction));
+            assert_eq!(order.lines, [line], "{direction:?}");
+            assert!(order.known);
+            // The plan's own order is changed where it stands.
+            assert_eq!(
+                order.change_at.as_deref(),
+                Some("/providers/anthropic/accounts/order")
+            );
+        }
+        let shared = only_claude("all", &ids, Some(MainFirst));
+        assert_eq!(shared.change_at.as_deref(), Some("/accounts/order"));
+        assert_eq!(
+            shared.spoken("Uses the first."),
+            "Uses the first. 1.\u{a0}Lab · 2.\u{a0}Home · 3.\u{a0}Work and 1 more"
+        );
+    }
+
+    #[test]
+    fn an_order_waits_for_its_direction_and_its_names() {
+        assert!(!only_claude("own", &["d", "c"], None).known);
+        // From either end these read the same.
+        assert!(only_claude("own", &["d"], None).known);
+        assert!(only_claude("built_in", &[], None).known);
+        // Routing gave one no label, and the vault's list hasn't come.
+        let page = built(SAVED, |reply| {
+            row(reply, "plans", "openai")["accounts"][1]["label"] = Value::Null;
+        });
+        let of = |names: Names| FixedOrder::of(&page, &names, |_| Some(MainFirst)).unwrap();
+        assert!(!of(Names::of(&page)).known);
+        let listed = [("acct-openai-2".to_owned(), "Studio".to_owned())].into();
+        let named = of(Names::of(&page).with_accounts(Some(listed)));
+        assert!(named.known);
+        assert_eq!(named.lines[2], "OpenAI: 1.\u{a0}Personal · 2.\u{a0}Studio");
+    }
+
+    #[test]
+    fn several_plans_have_a_line_each_that_says_whose_it_is() {
+        let order = |claude: &'static [&str], openai: &'static [&str]| {
+            fixed(Some(MainFirst), move |id, plan| match id {
+                "anthropic" => put_in_order(plan, "own", claude),
+                "openai" => put_in_order(plan, "own", openai),
+                _ => {}
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            order(&[], &[]).lines,
+            [
+                "No order set yet, so for now:",
+                "Anthropic: 1.\u{a0}Personal · 2.\u{a0}Work",
+                "OpenAI: 1.\u{a0}Personal · 2.\u{a0}Work"
+            ]
+        );
+        let one_set = order(&["acct-claude-2", "acct-claude-1"], &[]);
+        assert_eq!(
+            one_set.lines,
+            [
+                "Anthropic: 1.\u{a0}Work · 2.\u{a0}Personal",
+                "OpenAI, no order set yet: 1.\u{a0}Personal · 2.\u{a0}Work"
+            ]
+        );
+        // One link for all of them leads to the order for every plan.
+        assert_eq!(one_set.change_at.as_deref(), Some("/accounts/order"));
+    }
+
+    #[test]
+    fn only_plans_the_card_sets_with_several_sign_ins_show_an_order() {
+        let one_each = fixed(Some(MainFirst), |_, plan| {
+            plan["accounts"].as_array_mut().unwrap().truncate(1);
+        });
+        assert_eq!(one_each, None);
+        let one_left = fixed(Some(MainFirst), |id, plan| {
+            if id == "openai" {
+                own(plan, "ordered");
+            }
+        });
+        assert_eq!(
+            one_left.unwrap().lines[1..],
+            ["1.\u{a0}Personal · 2.\u{a0}Work"]
+        );
+        assert_eq!(fixed(Some(MainFirst), |_, plan| own(plan, "ordered")), None);
+        // A routing that doesn't say in which order it takes them.
+        let unsaid = fixed(Some(MainFirst), |_, plan| {
+            plan.as_object_mut().unwrap().remove("account_order");
+        });
+        assert_eq!(unsaid, None);
+    }
+
+    #[test]
+    fn an_order_set_for_all_computers_has_no_way_to_change_it_here() {
+        let lock = |plan: &mut Value| {
+            plan["account_order"]["locked"] = json!("set_for_all_computers");
+        };
+        let all = fixed(Some(MainFirst), |_, plan| lock(plan)).unwrap();
+        assert_eq!(all.change_at, None);
+        let one = fixed(Some(MainFirst), |id, plan| {
+            if id == "openai" {
+                lock(plan);
+            }
+        });
+        assert!(one.unwrap().change_at.is_some());
     }
 
     /* When to use a paid key. */

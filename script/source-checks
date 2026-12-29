@@ -3,11 +3,13 @@
 # palette, sizes from the scale, avatars are drawn at the sizes they are
 # rendered at, the wall clock is read only where it is listed, the approval
 # key signs only for the listed jobs, every recorded sample a test names
-# is there, and HTTPS clients use the app's certificate check.
+# is there, HTTPS clients use the app's certificate check, and nothing that is
+# shipped is built with what only tests use.
 #
 #   script/source-checks
 #
-# All but the last are ordinary tests of the app (src/palette/fence.rs,
+# The first ones look at the window's library and at every area above it
+# (`src/` and `crates/ui-*/src/`). They are ordinary tests of the app (src/palette/fence.rs,
 # src/ui/scale/fence.rs, src/creatures/size_fence.rs, src/wall_clock_sites.rs)
 # and of the approval key (crates/approval-key/tests/sign_entry_inventory.rs),
 # and still run with the rest of the suite. Those files use only the standard
@@ -65,17 +67,55 @@ else
     [[ "$?" == 1 ]] || exit 1
 fi
 
-# With `test-support` a page that waits for approval counts as switched on, so
-# the app as people get it must not have it, by whatever way a feature turns
-# another one on.
-shipped=$(cargo tree --locked --offline -p alfonso-desktop -e features,no-dev --target all \
-    -f '{p} {f}' --prefix none 2>/dev/null || true)
-if [[ -z "$shipped" ]]; then
-    shipped=$(cargo tree --locked -p alfonso-desktop -e features,no-dev --target all \
-        -f '{p} {f}' --prefix none)
-fi
-if found=$(grep -E '^alfonso-.*test-support' <<<"$shipped" | sort -u); then
-    echo "a shipped build turns test-support on:" >&2
-    echo "$found" >&2
+# With `test-support` a page that waits for approval counts as switched on, and
+# the window's library acts as in a test, whose clock stands still. So what
+# people get must not have it, by whatever way a feature turns another one on:
+# neither the program alone, nor any crate of the workspace, because Cargo gives
+# one build the features of all the packages it was started for.
+# `tree` works them out for a build without tests, as the packages are built.
+features() {
+    cargo tree --locked "$@" -e features,no-dev --target all -f '{p} {f}' --prefix none
+}
+for packages in '-p alfonso-program' '--workspace'; do
+    # shellcheck disable=SC2086 # two words
+    shipped=$(features --offline $packages 2>/dev/null || true)
+    # shellcheck disable=SC2086
+    [[ -n "$shipped" ]] || shipped=$(features $packages)
+    if found=$(grep -E '^alfonso-.*test-support' <<<"$shipped" | sort -u); then
+        echo "a shipped build turns test-support on (cargo tree $packages):" >&2
+        echo "$found" >&2
+        exit 1
+    fi
+done
+
+# Nor may a script or a workflow ask Cargo for it, or build a program together
+# with tests, which would bring it along. Two lines do and are known: they make
+# the PDF client's stand-in renderer and the documents that a finished renderer
+# is tried with, and neither goes into a package.
+if asked=$(git grep -nE --untracked -- \
+    'test-support|--all-features|cargo (build|rustc|install).*(--all-targets|--tests|--examples|--benches)' \
+    script .github .cargo ':!script/source-checks' |
+    grep -vE -e 'cargo build --locked -p alfonso-pdf-client --features test-support --bin alfonso-pdf-fake-renderer( &&)?$' \
+        -e "--cfg 'feature=\"test-support\"' crates/pdf-wire/src/lib.rs"); then
+    echo "a script or a workflow builds with test-support, or could:" >&2
+    echo "$asked" >&2
     exit 1
 fi
+
+# A key without a physical code counts as the person's only in a window that a
+# test's helper made. One line sets that, in src/test_support.rs; everywhere
+# else the name may only be declared and read.
+said='codeless_test_window'
+if set_elsewhere=$(git grep -nE --untracked -- "$said" 'src/*.rs' 'crates/*.rs' | sed -E 's/:[0-9]+:[[:space:]]*/: /' |
+    grep -vE "^[^:]+: //" |
+    grep -vxF -e "src/source/screen_reader.rs: pub(crate) $said: bool," \
+        -e "src/source/screen_reader.rs: let key = key || _s.screen_reader.$said;" \
+        -e "src/test_support.rs: rt.state.screen_reader.$said = true;"); then
+    echo "only src/test_support.rs may say that a window is a test's own ($said):" >&2
+    echo "$set_elsewhere" >&2
+    exit 1
+fi
+[[ $(grep -cF "$said = true;" src/test_support.rs) == 1 ]] || {
+    echo "src/test_support.rs sets $said in one place" >&2
+    exit 1
+}

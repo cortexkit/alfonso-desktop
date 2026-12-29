@@ -183,9 +183,14 @@ fn a_look_only_survivor_keeps_the_listing_but_not_its_balance_demand() {
     });
 
     in_window(&mut rt, &b, |s, tx| s.press_view(place_key(TITLE), tx));
+    // A window that comes back to the list reads it once more, because no watch
+    // tells of the logins that another computer hides.
+    let sequence = sequence + 1;
     rt.update(|s, tx| {
         route::poll(s, tx);
         assert_eq!(list_sequence(s), sequence);
+        list(s, vec![listed_key()]);
+        route::poll(s, tx);
         answer_status(s, tx);
         late = Some(transport(s).take_request("allowance.left", json!({"credentials": [KEY]})));
     });

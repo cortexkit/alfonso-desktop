@@ -1671,7 +1671,7 @@ fn a_local_readiness_notice_updates_both_kept_panes_without_changing_the_package
         s.windows.first_mut().panes.catalog.pick = Some(Pick::Package(PACKAGE.into()));
     });
     let wait = |rt: &mut rune::Runtime<App>, label: &str, updating: bool| {
-        let line = format!("Flow · {label}");
+        let line = format!("Automation · {label}");
         let deadline = Instant::now() + std::time::Duration::from_secs(3);
         while top_of(rt, label).is_none()
             || top_of(rt, &line).is_none()

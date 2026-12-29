@@ -323,6 +323,14 @@ impl Here {
             Op::CatalogReviewPrepare if params["change"].get("update").is_some() => Ok(
                 scenes::compared_update(scenes::IN_USE, "app-prepare-two-users"),
             ),
+            Op::CatalogReviewCompare
+                if params["package"] == FLOW && params["review_id"] == "<review-1>" =>
+            {
+                super::recorded(
+                    include_str!("../../../fixtures/catalog-review-v2/phone.json"),
+                    "phone-compare-board-tidy-update",
+                )
+            }
             Op::CatalogReviewPrepare if params["change"]["add"]["name"] == PERSONA => {
                 super::recorded(scenes::CTO, "prepare-cto")
             }

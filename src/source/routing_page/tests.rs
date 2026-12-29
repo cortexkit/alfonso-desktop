@@ -24,6 +24,12 @@ mod orders;
 pub(crate) mod saves;
 mod travel;
 
+/// Another window answered a request while this one still shows the old list.
+pub(crate) fn refresh_keys(s: &mut App) {
+    keys_answered(&mut s.data);
+    s.wake_for_poll();
+}
+
 pub(crate) const PAGE: &str =
     include_str!("../../../fixtures/route-settings-draft-3/page.reply.json");
 pub(crate) const PAGE_CHANGE: &str =

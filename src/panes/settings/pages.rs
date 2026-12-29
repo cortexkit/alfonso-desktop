@@ -12,6 +12,7 @@ use alfonso_core::panes::settings::project_rows::{self, Item, Project};
 use alfonso_core::panes::settings::{
     self as rules, Page, dependencies, editing, media_limits, rows, setup as features, words,
 };
+use alfonso_core::wire::mcp_adapter;
 use alfonso_core::wire::settings::{DraftKey, Field, Level, Schema};
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, row};
 
@@ -29,6 +30,8 @@ use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
 pub(super) mod personal;
 
+/// The setting that holds the local MCP servers.
+const MCP_SERVERS: &str = "/servers";
 /// The rounding of the white cards rows sit on.
 pub(super) const CARD_RADIUS: f32 = 12.;
 /// The room between one section and the next.
@@ -163,12 +166,35 @@ pub(super) fn page_for(s: &App, window: WindowId) -> Page {
         .page
         .module()
         .and_then(|module| proven_project(s, module, &own.level));
-    navigation::shown_page(
+    let page = navigation::shown_page(
         schema,
         &own.page,
         project.map(|project| project.id),
         super::depth(s),
-    )
+    );
+    // Another page would let go of the match that the person is at.
+    if query(s, window).is_some() {
+        return page;
+    }
+    opened(s, window, page)
+}
+
+/// The page that opens when window `window` goes to `page`: a module whose
+/// one setting has a page of its own opens on that setting's page
+/// ([`navigation::opens_on`]). Third-Party Harnesses' page keeps its place,
+/// because it lists the programs of this computer above its settings.
+pub(super) fn opened(s: &App, window: WindowId, page: Page) -> Page {
+    let Page::Module(id) = &page else {
+        return page;
+    };
+    if id == alfonso_core::wire::harness_programs::MODULE_ID {
+        return page;
+    }
+    let level = &views(s, window).level;
+    match schema(s, id).and_then(|schema| navigation::opens_on(schema, level, super::depth(s))) {
+        Some(path) => Page::Values(id.clone(), path.to_owned()),
+        None => page,
+    }
 }
 
 /// The project whose personal settings window `s`'s pages of `module` at
@@ -188,7 +214,6 @@ fn proven_project<'a>(s: &'a App, module: &str, level: &'a Level) -> Option<Proj
 fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Option<El> {
     let p = &s.palette;
     let own = views(s, s.id());
-    let state = &s.data.settings;
     let (trail, title, scope) = if searching {
         (Vec::new(), words::SEARCH_RESULTS.to_owned(), false)
     } else {
@@ -203,8 +228,8 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
             Page::Updates => (Vec::new(), rules::updates::TITLE.to_owned(), false),
             Page::Safety => (Vec::new(), rules::safety::TITLE.to_owned(), false),
             Page::Approval => (Vec::new(), rules::approval::TITLE.to_owned(), false),
-            Page::Licenses => (Vec::new(), rules::licenses::TITLE.to_owned(), false),
-            Page::License { name, .. } => (navigation::trail(None, "", shown), name.clone(), false),
+            Page::Licenses => (Vec::new(), rules::about::TITLE.to_owned(), false),
+            Page::License { name, .. } => (navigation::licenses_trail(), name.clone(), false),
             Page::Spending => (
                 Vec::new(),
                 alfonso_core::panes::spending::TITLE.to_owned(),
@@ -212,25 +237,21 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
             ),
             // The page keeps its title with its tabs once its module has gone.
             Page::Module(id)
-                if rules::module_row(state, id).is_none()
+                if display_module(s, id).is_none()
                     && super::routing_page::shown(s, s.id()).is_some() =>
             {
                 (Vec::new(), super::routing_page::title(s), false)
             }
             Page::Module(id) => {
-                let module = rules::module_row(state, id)?;
+                let module = display_module(s, id)?;
                 let settings = schema(s, id).is_some_and(|schema| !schema.fields.is_empty());
-                (
-                    Vec::new(),
-                    rules::module_title(module, &s.data.module_names),
-                    module.gated && settings,
-                )
+                (Vec::new(), module.title, module.gated && settings)
             }
             Page::Values(id, path) => {
-                let module = rules::module_row(state, id)?;
+                let module = display_module(s, id)?;
                 let schema = schema(s, id)?;
                 let field = editing::known_field(schema, path)?;
-                let title = rules::module_title(module, &s.data.module_names);
+                let title = module.title;
                 // On a project's page, a personal setting's own page names
                 // the project in place of the map that holds it.
                 let trail = match proven_project(s, id, &own.level) {
@@ -239,16 +260,17 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
                     }
                     None => navigation::trail(Some(schema), &title, shown),
                 };
-                (
-                    trail,
-                    super::routing::page_title(s, id, path, field),
-                    module.gated,
-                )
+                let title = if navigation::only_page(schema) == Some(path.as_str()) {
+                    title
+                } else {
+                    super::routing::page_title(s, id, path, field)
+                };
+                (trail, title, module.gated)
             }
             Page::Check(id) => {
-                let title = rules::module_row(state, id).map_or_else(
+                let title = display_module(s, id).map_or_else(
                     || s.data.module_names.name(id).to_owned(),
-                    |module| rules::module_title(module, &s.data.module_names),
+                    |module| module.title,
                 );
                 (
                     navigation::trail(None, &title, shown),
@@ -268,7 +290,8 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
         .then(|| super::approval_page::standing(s))
         .flatten();
     let title = heading(&title, p).max_lines(2).shrink();
-    let title = match standing {
+    let help = (!searching).then(|| help_link(s, pane, shown)).flatten();
+    let title = match standing.or(help) {
         Some(standing) => row()
             .min_w(0.)
             .shrink()
@@ -287,11 +310,15 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
         // a screen reader still hears all of it.
         .child(title)
         .children(scope.then(|| super::scope_picker::button(s, pane, fit.folded)))
-        .children(updates.then(|| super::updates_page::refresh(s, pane)))
+        .children(updates.then(|| super::updates_page::check_again(s, pane)))
         .children(permissions.then(|| super::computer_permissions::check_again(s, pane)));
-    let checked = updates.then(|| super::updates_page::checked(s)).flatten();
-    let name = match checked {
-        Some(checked) => col().w_full().min_w(0.).gap(S6).child(name).child(checked),
+    let caption = if updates {
+        super::updates_page::checked(s)
+    } else {
+        (!searching && *shown == Page::Licenses).then(|| super::about_page::version(s))
+    };
+    let name = match caption {
+        Some(caption) => col().w_full().min_w(0.).gap(S6).child(name).child(caption),
         None => name,
     };
     Some(
@@ -305,6 +332,44 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
     )
 }
 
+fn help_link(s: &InWindow, pane: u64, page: &Page) -> Option<El> {
+    let url = rules::documentation::link(page, schema(s, page.module()?))?;
+    let key = format!("settings-help-{pane}-{url}");
+    let face = row()
+        .key(key)
+        .role("link")
+        .label("Open documentation in the browser")
+        .help(url.clone())
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .keyboard_focus_only()
+        .press_on_return()
+        .h(CONTROL_REGULAR)
+        .center_y()
+        .px(S6)
+        .gap(S4)
+        .hover_fill(s.palette.sheet_2)
+        .child(
+            super::toolbar::styled("Help", LABEL, s.palette.ink_2)
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .child(icon(&crate::icons::EXTERNAL_LINK, 13., s.palette.ink_3).a11y_hidden());
+    Some(crate::ui::pressable(
+        face,
+        move |s: &mut App, tx: &mut Tx| {
+            let window = s.windows.id_of(tx.window_key());
+            let now = page_for(s, window);
+            if query(s, window).is_none()
+                && let Some(id) = now.module()
+                && rules::documentation::link(&now, schema(s, id)).as_ref() == Some(&url)
+            {
+                crate::panes::document::web(s, url.clone(), tx);
+            }
+        },
+    ))
+}
+
 /// What a page says under its title, scrolling with its rows: what the
 /// setting is for, and why it can't be changed on this computer.
 fn about(about: Option<String>, needs: &[String], p: &crate::palette::Palette) -> Option<El> {
@@ -314,17 +379,15 @@ fn about(about: Option<String>, needs: &[String], p: &crate::palette::Palette) -
             .min_w(0.)
             .gap(S4)
             .children(about.map(|about| {
-                line(about, 13., REGULAR, p.ink_2)
-                    .min_w(0.)
-                    .max_w(520.)
-                    .wrap_anywhere()
+                crate::ui::refusal_text(&about, false, |plain| {
+                    line(plain, 13., REGULAR, p.ink_2).min_w(0.).wrap_anywhere()
+                })
             }))
-            .children(needs.iter().map(|why| {
-                line(why, 12., REGULAR, p.ink_3)
-                    .min_w(0.)
-                    .max_w(520.)
-                    .wrap_anywhere()
-            }))
+            .children(
+                needs
+                    .iter()
+                    .map(|why| line(why, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()),
+            )
     })
 }
 
@@ -372,6 +435,10 @@ fn schema<'a>(s: &'a App, id: &str) -> Option<&'a Schema> {
     s.data.settings.schemas.get(id)?.as_ref().ok()
 }
 
+fn display_module(s: &App, id: &str) -> Option<rules::ModuleEntry> {
+    rules::displayed_module(&s.data.settings, &s.data.module_names, id)
+}
+
 /// A module's schema as its page lays out rows, without what the Remote
 /// Builds rule hides now. Edits, plans and comparisons keep the schema as
 /// read.
@@ -394,6 +461,11 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
     let status = reads.status(key);
     let module = rules::module_row(state, id);
     let mut notes = Vec::new();
+    // The form still draws the values it read. Say they are not current
+    // even if a fresh read hasn't failed with a reason of its own yet.
+    if module.is_none() && shown.is_some() && status.retry_reason().is_none() {
+        notes.push(note(reading(s), p));
+    }
     notes.extend(super::routing_page::controls_off(s, key, p));
     notes.extend(super::file_change::banner(s, id));
     notes.extend(super::file_change::project_banner(s, key));
@@ -403,6 +475,12 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
             .map(|why| note(why, p)),
     );
     notes.extend(refused.summary.as_deref().map(|why| note(why, p)));
+    // A refused user file can prevent both level reads from returning any
+    // values. The separate list of modules can still identify the setting.
+    let file = module.and_then(|row| rules::file_warning(row, shown));
+    if let Some(why) = &file {
+        notes.push(note_with(why, p, !s.window().gate.looks_only()));
+    }
     if let Some(why) = status.retry_reason() {
         // After a conflict the draft's footer already offers the same read.
         let in_foot = state.drafts.get(key).is_some_and(|draft| {
@@ -416,7 +494,9 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
                     super::visibility(s),
                 ) == Err(rules::review::Waiting::RereadFailed)
         });
-        if !in_foot || status != rules::levels::Status::GenerationMismatch {
+        if !(in_foot && status == rules::levels::Status::GenerationMismatch
+            || file.is_some() && status == rules::levels::Status::Failed)
+        {
             notes.push(note(why, p));
         }
         if !in_foot {
@@ -431,17 +511,31 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
             .filter(|why| *why != words::REVIEW_DRAFT_CHANGED)
             .map(|why| note(why, p)),
     );
-    if let (Some(module), Some(show)) = (module, shown) {
-        notes.extend(rules::file_warning(module, show).map(|why| note(&why, p)));
-    }
     notes
+}
+
+/// What stands in place of a module's settings before they were read. Nothing
+/// answers without a link, so nothing is being read then.
+fn reading(s: &App) -> &'static str {
+    if s.data.health.link_dropped() {
+        alfonso_core::wire::reconnect::THERE_IS_NO_LINK
+    } else {
+        rules::MODULE_READING
+    }
 }
 
 pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
     let p = &s.palette;
     let state = &s.data.settings;
-    let Some(module) = rules::module_row(state, id) else {
-        return col().child(notice(s, pane, rules::MODULE_GONE));
+    let Some(module) = display_module(s, id) else {
+        // Until Subconscious lists its modules, a module page is still
+        // loading, as one whose schema hasn't been read is; it isn't gone.
+        let words = if rules::module_list(state).is_ok() {
+            rules::MODULE_GONE
+        } else {
+            rules::MODULE_READING
+        };
+        return col().child(notice(s, pane, words));
     };
     let page = col()
         .w_full()
@@ -449,16 +543,21 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
         .gap(S16)
         .children(super::programs::part(s, pane, id, width));
     if !module.gated {
-        return page.child(note(rules::MODULE_NOT_MANAGED, p)).children(
-            (id == rules::MAGIC_CONTEXT).then(|| {
+        return page
+            .children(
+                rules::module_row(state, id)
+                    .is_none()
+                    .then(|| note(reading(s), p)),
+            )
+            .child(note(rules::MODULE_NOT_MANAGED, p))
+            .children((id == rules::MAGIC_CONTEXT).then(|| {
                 row().child(
                     fields::button(rules::DASHBOARD_LABEL, false, p)
                         .key("settings-dashboard")
                         .role("button")
                         .label(rules::DASHBOARD_LABEL),
                 )
-            }),
-        );
+            }));
     }
     let key = DraftKey::new(id, views(s, s.id()).level.clone());
     let reads = Driver::level_reads(&s.data);
@@ -467,7 +566,7 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
     let refused = rules::project_refusals(state, id, &|project| project_name(s, project));
     let mut page = page.children(notes(s, pane, &key));
     page = match state.schemas.get(id) {
-        None => page.child(notice(s, pane, rules::MODULE_READING)),
+        None => page.child(notice(s, pane, reading(s))),
         // Where the settings themselves couldn't be read either, the notes
         // above offer to read both again.
         Some(Err(why)) => {
@@ -483,7 +582,7 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
             } else if status.retry_reason().is_some() {
                 page
             } else {
-                page.child(notice(s, pane, rules::MODULE_READING))
+                page.child(notice(s, pane, reading(s)))
             }
         }
     };
@@ -524,6 +623,9 @@ pub(super) enum FormLine {
     Feature {
         section: String,
     },
+    /// The space over a card whose rows stand for their whole sections and so
+    /// have no heading above them, by the key of the first of those sections.
+    Gap(String),
     Row {
         key: DraftKey,
         field: Box<Field>,
@@ -559,7 +661,7 @@ impl FormLine {
     /// gives the page.
     pub(super) fn identity(&self) -> depth::Line {
         match self {
-            Self::Heading { key, .. } => depth::Line::Heading(key.clone()),
+            Self::Heading { key, .. } | Self::Gap(key) => depth::Line::Heading(key.clone()),
             Self::Feature { section } => depth::Line::Feature(section.clone()),
             Self::Row { field, .. } => depth::Line::Field(field.pointer.clone()),
             Self::More(_) => depth::Line::More,
@@ -684,6 +786,15 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
                 .unwrap_or_default()
         })
         .collect();
+    // What is wrong with a group as a whole stands under its heading.
+    let faulty: Vec<bool> = {
+        let draft = s.data.settings.drafts.get(key);
+        let issues = draft.map(|draft| draft.issues());
+        let at = |path: &str| {
+            (issues.as_ref()).is_some_and(|all| all.values().any(|issue| issue.path == path))
+        };
+        sections.iter().map(|section| at(&section.key)).collect()
+    };
     let folds: Vec<bool> = sections
         .iter()
         .map(|section| folded(s, window, &section.key))
@@ -694,7 +805,7 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
     let shows = super::visibility(s).cache_key(&key.module_id);
     let proof = super::drawn_proof(s, &key.module_id);
     let version = format!(
-        "module#{}#{}#{at:?}#{:?}#{folds:?}#{hidden:?}#{needed:?}#{reveal:?}#{routing_page}#{fallback:?}#{project:?}#{stranded}#{shows}#{proof:?}",
+        "module#{}#{}#{at:?}#{:?}#{folds:?}#{faulty:?}#{hidden:?}#{needed:?}#{reveal:?}#{routing_page}#{fallback:?}#{project:?}#{stranded}#{shows}#{proof:?}",
         key.module_id, schema.schema_digest, key.level
     );
     cached(s, version, || {
@@ -703,20 +814,47 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
         if let Some(value) = fallback {
             lines.push(FormLine::Fallback(value));
         }
-        for ((section, folded), needed) in sections.iter().zip(&folds).zip(needed) {
+        // Rows that stand for their whole section share a card without a
+        // heading while they follow each other.
+        let mut lone: Vec<(DraftKey, Field)> = Vec::new();
+        // Voice and Media's privacy page has two of its settings beside it, so
+        // it is never its section's only row.
+        let brings_shortcuts = |field: &Field| {
+            key.module_id == "colliculus" && field.pointer == "/privacy" && rows::opens_page(field)
+        };
+        let marks = folds.iter().zip(&faulty);
+        for ((section, (folded, faulty)), needed) in sections.iter().zip(marks).zip(needed) {
             let items = project_rows::section(schema, section, project, at, reveal);
             let feature = features::group_features(&schema.fields)
                 .any(|feature| feature.group == section.key);
             if items.is_empty() {
                 continue;
             }
+            let only = match &items[..] {
+                [Item::Setting(only)] if !brings_shortcuts(only) => Some(*only),
+                _ => None,
+            };
+            let bare = !feature && !folded && !faulty && needed.is_empty();
+            if let Some(row) = only
+                .filter(|_| bare)
+                .and_then(|only| section.lone_row(only))
+            {
+                if lone.is_empty() && !lines.is_empty() {
+                    lines.push(FormLine::Gap(section.key.clone()));
+                }
+                lone.push((key.clone(), row));
+                continue;
+            }
+            card_rows(&mut lines, &mut lone, &mut pick);
             lines.push(FormLine::Heading {
                 key: section.key.clone(),
                 title: section.title.clone(),
-                // Help that only repeats the heading says nothing.
+                // Help that only repeats the heading says nothing, and a
+                // section's only setting says itself what it does.
                 help: section
                     .help
-                    .filter(|help| !feature && !repeats(help, &section.title))
+                    .filter(|help| !feature && !rules::repeats(help, &section.title))
+                    .filter(|_| only.is_none_or(|only| only.description.is_none()))
                     .map(str::to_owned),
                 note: None,
                 needs: needed,
@@ -736,6 +874,21 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
             let mut notes = 0;
             for item in items {
                 match item {
+                    Item::Setting(field) if brings_shortcuts(field) => {
+                        let value_of = |at: &str| level.as_ref().and_then(|rows| rows.value(at));
+                        let sight = rows::Sight {
+                            at,
+                            reveal,
+                            value_of: &value_of,
+                        };
+                        run.extend(
+                            rows::voice_privacy::shortcuts(schema, &key.level, &sight)
+                                .map(|row| (key.clone(), row)),
+                        );
+                        let mut other = field.clone();
+                        other.title = Some("More privacy settings".into());
+                        run.push((key.clone(), other));
+                    }
                     Item::Setting(field) => run.push((key.clone(), field.clone())),
                     Item::Personal(row) => {
                         if let Some(personal) = &personal_key {
@@ -766,6 +919,7 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
             }
             card_rows(&mut lines, &mut run, &mut pick);
         }
+        card_rows(&mut lines, &mut lone, &mut pick);
         if links {
             // Simple leaves the rules for tasks, providers and models out:
             // the page links to them, and to Spending.
@@ -815,14 +969,6 @@ fn card_rows(lines: &mut Vec<FormLine>, run: &mut Vec<(DraftKey, Field)>, pick: 
 /// The key of the line over a run of a project's own rows.
 pub(super) fn note_key(pane: u64, key: &str) -> String {
     format!("settings-personal-note-{pane}-{key}")
-}
-
-/// Whether a section's help says no more than its heading ("Context
-/// management." under "Context management").
-fn repeats(help: &str, title: &str) -> bool {
-    help.trim()
-        .trim_end_matches('.')
-        .eq_ignore_ascii_case(title.trim())
 }
 
 /// A setting the keyboard can pick on the page: its module and level, and
@@ -946,7 +1092,7 @@ pub(super) fn list_key(pane: u64, list: &str) -> String {
 
 pub(super) fn line_key(pane: u64, line: &FormLine) -> String {
     match line {
-        FormLine::Heading { key, .. } => fields::row_key(pane, key),
+        FormLine::Heading { key, .. } | FormLine::Gap(key) => fields::row_key(pane, key),
         FormLine::Feature { section } => format!("settings-feature-line-{pane}-{section}"),
         FormLine::Row { pick, .. } => pick_key(pane, *pick),
         FormLine::More(_) => format!("settings-more-{pane}"),
@@ -1004,7 +1150,6 @@ fn draw_line(
                 .min_w(0.)
                 .pt(if *first { S4 } else { SECTION_GAP })
                 .pb(S10)
-                .px(S4)
                 .gap(S2)
                 .child(
                     row()
@@ -1038,6 +1183,7 @@ fn draw_line(
                 heading.description(needs.join(" "))
             }
         }
+        FormLine::Gap(_) => rune::el().w_full().h(SECTION_GAP),
         FormLine::Feature { section } => key_for(s, window)
             .and_then(|key| {
                 let card = feature_card(s, window, &key, section)?;
@@ -1072,10 +1218,9 @@ fn draw_line(
             frame(controls, *edge, p).focus_selected(picked)
         }
         // The section's help line, under the rows above it.
-        FormLine::Note { text, .. } => help_line(text, p).w_full().px(S4).pt(S2).pb(S10),
+        FormLine::Note { text, .. } => help_line(text, p).w_full().pt(S2).pb(S10),
         FormLine::More(more) => super::line(more, 12., REGULAR, p.ink_3)
             .pt(SECTION_GAP)
-            .px(S4)
             .min_w(0.)
             .wrap_anywhere()
             .no_scroll_anchor(),
@@ -1117,7 +1262,6 @@ fn everywhere_line(s: &App, pane: u64) -> El {
         .w_full()
         .min_w(0.)
         .pt(S12)
-        .px(S4)
         .gap(S8)
         .items_start()
         .no_scroll_anchor()
@@ -1149,7 +1293,7 @@ fn form(s: &InWindow, pane: u64, key: &DraftKey, schema: &Schema, width: f32) ->
 /// The link under a note that says a level's settings couldn't be read,
 /// which reads that module's settings at that scope again.
 fn read_again(s: &InWindow, pane: u64, key: &DraftKey) -> El {
-    row().min_w(0.).px(S4).child(read_again_link(s, pane, key))
+    row().min_w(0.).child(read_again_link(s, pane, key))
 }
 
 fn read_again_link(s: &InWindow, pane: u64, key: &DraftKey) -> El {
@@ -1158,8 +1302,8 @@ fn read_again_link(s: &InWindow, pane: u64, key: &DraftKey) -> El {
 }
 
 fn module_title(s: &App, id: &str) -> String {
-    rules::module_row(&s.data.settings, id)
-        .map(|row| rules::module_title(row, &s.data.module_names))
+    display_module(s, id)
+        .map(|module| module.title)
         .unwrap_or_default()
 }
 
@@ -1190,14 +1334,21 @@ fn undescribed(s: &InWindow, pane: u64, key: &DraftKey, why: &str, again: bool) 
 fn values_page(s: &InWindow, pane: u64, id: &str, path: &str, width: f32) -> El {
     let p = &s.palette;
     let state = &s.data.settings;
-    if rules::module_row(state, id).is_none() {
-        return col().child(notice(s, pane, rules::MODULE_GONE));
+    if display_module(s, id).is_none() {
+        // Not yet listed because the module list hasn't answered is loading,
+        // not gone, as on a module's page ([`module_page`]).
+        let words = if rules::module_list(state).is_err() {
+            rules::MODULE_READING
+        } else {
+            rules::MODULE_GONE
+        };
+        return col().child(notice(s, pane, words));
     }
     // While the module's settings are being read the page says so; a read
     // that failed says why; settings read in full without this one say it
     // is gone. Each stays this page and offers no other setting's controls.
     let field = match state.schemas.get(id) {
-        None => return col().child(notice(s, pane, rules::MODULE_READING)),
+        None => return col().child(notice(s, pane, reading(s))),
         Some(Err(why)) => {
             let key = DraftKey::new(id, views(s, s.id()).level.clone());
             return undescribed(s, pane, &key, why, true);
@@ -1237,6 +1388,9 @@ fn values_page(s: &InWindow, pane: u64, id: &str, path: &str, width: f32) -> El 
     // about account ids.
     let sentence = if media_limits::is_limits(id, path) {
         Some(media_limits::words::LEAD.to_owned())
+    } else if (id, path) == (mcp_adapter::MODULE_ID, MCP_SERVERS) {
+        // The schema's own sentence is about the program that runs them.
+        Some(words::MCP_SERVERS_ABOUT.to_owned())
     } else {
         schema(s, id)
             .and_then(|schema| super::routing::order_about(s, &key, schema, path))
@@ -1352,11 +1506,7 @@ fn feature_card(s: &App, window: WindowId, key: &DraftKey, section: &str) -> Opt
                             )
                             .child(control),
                     )
-                    .children(
-                        help.map(|help| {
-                            line(help, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()
-                        }),
-                    )
+                    .children(help.map(|help| fields::described(help, p)))
                     .children(
                         why.map(|why| line(why, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()),
                     )

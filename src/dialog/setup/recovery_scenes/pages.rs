@@ -165,7 +165,7 @@ pub(super) fn of(mode: &str) -> Page {
                     "Sign in to the CortexKit account you used for backups. You\u{2019}ll also need your recovery file and its password or passkey, or your 24 words.",
                 ),
                 Para(
-                    "This brings back the vault\u{2019}s saved sign-ins and keys. It does not bring back your Alfonsos, chats, memories, notes, summaries, projects or files.",
+                    "This brings back the vault\u{2019}s saved sign-ins and keys. It does not bring back your Fonsos, chats, memories, notes, summaries, projects or files.",
                 ),
                 Hint(
                     "This computer starts a new fleet. You\u{2019}ll need to pair your devices again.",
@@ -420,7 +420,7 @@ fn later(mode: &str) -> Page {
                 ),
                 Para("Sign in again to Claude. Reconnect your plugins and pair your devices again."),
                 Hint(
-                    "Your Alfonsos, chats, memories, notes, summaries, projects and files were not restored.",
+                    "Your Fonsos, chats, memories, notes, summaries, projects and files were not restored.",
                 ),
             ],
             "Continue",

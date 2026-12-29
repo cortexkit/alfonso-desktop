@@ -80,6 +80,12 @@ pub struct Opened {
 }
 
 impl Opened {
+    pub(super) fn holds_changes(&self) -> bool {
+        self.talk.holds_changes()
+    }
+}
+
+impl Opened {
     fn new(
         from: CalledFrom,
         recording: Option<(Recording, i64)>,

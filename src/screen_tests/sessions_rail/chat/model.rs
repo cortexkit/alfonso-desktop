@@ -167,6 +167,40 @@ fn still_writing(rig: &mut Rig, chat: &QuickChatKey) {
 }
 
 #[test]
+fn model_moment_a_quick_session_uses_its_own_cost_read_and_next_step_basis() {
+    let Chat { mut rig, a, chat } = writing();
+    running(&mut rig, &a, &chat, "quick-run");
+    a.script.queue_made(
+        "session.model_change_costs",
+        json!({"result": {
+            "id":"qs_a", "current":{"provider":"example","model":"example-model"},
+            "model":picked(), "run_id":"quick-run", "ask":true, "basis":"quick-basis",
+            "next_step":[{"code":"reasoning_lost"}], "next_run":[],
+        }}),
+    );
+    a.script
+        .queue_made(SET, described::model_changed(&row_with(&picked()), true));
+    opens(&mut rig);
+    picks(&mut rig);
+    uses(&mut rig);
+    rig.until("the cost and timing choices", |rig| {
+        element(&rig.rt, "model-time-now").is_some()
+    });
+    assert!(sent(&a).is_empty());
+    click_key(&mut rig.rt, "model-time-now");
+    rig.until("the model chosen for the quick session", |rig| {
+        !open_in(rig)
+    });
+    assert_eq!(
+        sent(&a),
+        [
+            json!({"id":"qs_a","model":picked(),"model_from":"next_step","model_basis":"quick-basis"})
+        ]
+    );
+    assert_eq!(box_words(&rig, &chat).as_deref(), Some("One more thing"));
+}
+
+#[test]
 fn a_computer_that_changes_no_model_keeps_the_plain_words() {
     for says in [None, Some(false)] {
         let Chat { mut rig, a, .. } = showing(Runner::ModelRunner, says);
@@ -376,6 +410,30 @@ fn an_unclear_answer_reads_the_row_and_sends_nothing() {
             assert_eq!(sent(&a).len(), 1, "changed {changed}, lost {lost}");
         }
     }
+}
+
+/// While the computer itself doesn't know whether a change arrived, the picker
+/// says so and the session's line keeps its model. Once the computer finds the
+/// change there, the line follows and the picker closes. Nothing goes again.
+#[test]
+fn an_unconfirmed_change_stands_until_the_computer_finds_it() {
+    const SAID: &str = "It isn't known yet whether the change arrived. The next answer may already come from the new model. Look again in a minute.";
+    let Chat { mut rig, a, chat } = writing();
+    opens(&mut rig);
+    picks(&mut rig);
+    a.script
+        .queue_refused(SET, json!({"code": "change_unconfirmed", "message": SAID}));
+    uses(&mut rig);
+    until_drawn(&mut rig, SAID);
+    assert!(open_in(&rig));
+    assert_eq!(line_says(&rig), "Example Model");
+    a.script.set_rows(vec![row_with(&picked())]);
+    a.notice(&json!({"version": 1, "changed": ["qs_a"]}));
+    rig.until("the picker closed", |rig| !open_in(rig));
+    settle(&mut rig.rt, 2);
+    assert_eq!(line_says(&rig), "Example Other \u{b7} low \u{b7} fast");
+    still_writing(&mut rig, &chat);
+    assert_eq!(sent(&a).len(), 1);
 }
 
 /// The picker is the session's as it was opened: it closes with nothing sent

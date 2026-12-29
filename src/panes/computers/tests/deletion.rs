@@ -356,6 +356,24 @@ fn the_apple_step_comes_after_the_request_when_its_reply_offers_it() {
 }
 
 #[test]
+fn signing_in_with_apple_cannot_restart_a_cancelled_deletion() {
+    let mut normal = service("device-read-null", pending);
+    let mut rt = deletion_window(move |call| match call {
+        Call::AttachApple => Answer::Reply(Reply::Attached(Err(DeletionError::DeletionNotPending))),
+        _ => normal(call),
+    });
+    to_hold(&mut rt);
+    hold(&mut rt);
+    wait_for(&mut rt, "Also remove CortexKit from your Apple ID?");
+    press_button(&mut rt, "Sign in with Apple");
+    type_code(&mut rt);
+    wait_for(&mut rt, "Deletion cancelled.");
+    assert!(!shown(&rt, "Your account will be deleted"));
+    assert_eq!(sent(&rt).iter().filter(|c| **c == Call::Request).count(), 1);
+    assert_eq!(sent(&rt).last(), Some(&Call::AttachApple));
+}
+
+#[test]
 fn without_the_offer_the_request_goes_straight_to_the_waiting_card() {
     let mut rt = deletion_window(service("device-read-null", || {
         samples::request("request-apple-second-call")
@@ -629,6 +647,7 @@ fn a_deletion_sign_in_refused_for_an_existing_account_offers_ways_and_no_second_
         &mut rt,
         "This address already has a CortexKit account. Sign in with GitHub or a passkey, as you did before.",
     );
+    assert!(shown(&rt, "Nothing was deleted."));
     assert!(shown(&rt, rules::CONFIRM_TITLE));
     assert!(shown(&rt, "Passkey"));
     assert!(shown(&rt, "Cancel"));

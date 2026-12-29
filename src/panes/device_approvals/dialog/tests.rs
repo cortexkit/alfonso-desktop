@@ -18,7 +18,7 @@ fn approvals(s: &mut App, tx: &mut Tx) {
     let mut pending = held.pending();
     pending[0].code = Some("111122223333".into());
     held.begin_read();
-    held.landed(Ok((pending, vec![])));
+    held.landed(Ok((pending.into(), vec![])));
     crate::pane_alone(s, Component::DeviceApprovals);
     tx.focus(pane_key(2), false);
 }
@@ -193,13 +193,13 @@ fn join_approval_rejects_a_short_code_and_return_or_the_button_gates_only_the_di
 #[test]
 fn a_device_approval_answer_and_its_retry_use_the_revision_shown_in_the_dialog() {
     let mut rt = window();
-    let (mut pair, unreadable) = cards(&case("pair_read_marks_a_computer")["reply"]).unwrap();
+    let (mut list, unreadable) = cards(&case("pair_read_marks_a_computer")["reply"]).unwrap();
     assert!(unreadable.is_empty());
-    let shown = pair.remove(2);
+    let shown = list.cards.remove(2);
     rt.update(|s, _| {
         s.data
             .device_approvals
-            .landed(Ok((vec![shown.clone()], vec![])));
+            .landed(Ok((vec![shown.clone()].into(), vec![])));
     });
     rt.frame(0.);
     tap(&mut rt, "device-approve-2-0");
@@ -209,7 +209,9 @@ fn a_device_approval_answer_and_its_retry_use_the_revision_shown_in_the_dialog()
     let mut newer = shown;
     newer.revision = Some("2".into());
     rt.update(|s, _| {
-        s.data.device_approvals.landed(Ok((vec![newer], vec![])));
+        s.data
+            .device_approvals
+            .landed(Ok((vec![newer].into(), vec![])));
     });
     let recorded = case("pair_approve_matching_revision")["request"].clone();
     type_code(&mut rt, recorded["params"]["code"].as_str().unwrap());
@@ -344,6 +346,64 @@ fn taken_closes_the_dialog_and_the_read_shows_the_answered_card() {
     );
     assert!(rect_of(&rt, "device-2-0").is_none());
     assert_eq!(requests(&rt).len(), 2);
+}
+
+#[test]
+fn callosum_recordings_unconfirmed_removal_rereads_before_offering_another_answer() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/device-approval-ops-v1.7-pretag/cases.json"
+    ))
+    .unwrap();
+    let recorded = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "removal_approve_unconfirmed")
+        .unwrap();
+    let waiting = case("read_each_answerable_kind")["reply"].clone();
+
+    for still_waiting in [true, false] {
+        let mut rt = window();
+        tap(&mut rt, "device-approve-2-1");
+        type_code(
+            &mut rt,
+            recorded["request"]["params"]["code"].as_str().unwrap(),
+        );
+        tap(&mut rt, SEND);
+        land(
+            &mut rt,
+            Err(CallError::Module(
+                serde_json::from_value(recorded["error"].clone()).unwrap(),
+            )),
+        );
+        assert!(closed(&rt));
+        let words = "The answer went out, but nobody confirmed it. It may have counted.";
+        assert!(top_of(&rt, words).is_some());
+        assert!(rect_of(&rt, "device-approve-2-1").is_none());
+        assert_eq!(
+            requests(&rt),
+            [
+                (
+                    Op::CallosumDeviceApprovalAnswer,
+                    recorded["request"].clone()
+                ),
+                read_request()
+            ]
+        );
+
+        let mut fresh = waiting.clone();
+        if !still_waiting {
+            fresh["approvals"].as_array_mut().unwrap().remove(1);
+        }
+        land(&mut rt, Ok(serde_json::to_vec(&fresh).unwrap()));
+        assert!(top_of(&rt, words).is_none());
+        assert_eq!(rect_of(&rt, "device-approve-2-1").is_some(), still_waiting);
+        assert!(
+            top_of(&rt, "ANSWERED HERE").is_none(),
+            "the read does not prove who removed a request"
+        );
+        assert_eq!(requests(&rt).len(), 2, "nothing was sent a second time");
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@
 
 use alfonso_core::sign_ins::cost::Choice;
 use alfonso_core::sign_ins::cost::face::{self, AmountNote, Face};
+use alfonso_core::sign_ins::cost::words;
 use alfonso_core::wire::connectors::cost::Unit;
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text, text_input};
 
@@ -16,41 +17,33 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Painted, Size, Weight};
 use crate::ui::icon;
 use crate::ui::scale::{
-    BODY, CONTROL_REGULAR, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S6, S12, S16, TEXT, TITLE,
-    TOOL_CHOICE,
+    BODY, CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S6, S12, S16, TEXT, TITLE, TOOL_CHOICE,
 };
+use crate::ui::tick::{MARK, round_mark, tick_box};
 
 /// The dialog's width.
 const WIDTH: f32 = 506.;
 /// A row's room above and below its words, and between its mark and them.
 const ROW_Y: f32 = 9.;
 const ROW_GAP: f32 = 9.;
-/// The round mark beside each choice, the ring a chosen one keeps, and how
-/// far it stands below the row's top to sit on the title's first line.
-const MARK: f32 = 15.;
-const MARK_RING: f32 = 4.5;
-const MARK_TOP: f32 = 2.;
-const MARK_RADIUS: f32 = MARK / 2.;
-/// The light centre a chosen mark's ring leaves.
-const DOT: f32 = MARK - 2. * MARK_RING;
-const DOT_RADIUS: f32 = MARK_RADIUS - MARK_RING;
 /// A title's and a description's line heights.
 const TITLE_LINE: f32 = 18.;
+/// How far the round mark beside a choice stands below the row's top to sit
+/// on the title's first line.
+const MARK_TOP: f32 = (TITLE_LINE - MARK) / 2.;
 const NOTE_LINE: f32 = 17.;
 /// The allowance under Pay per use: its room at the left, where the
 /// choice's words start, and below it.
-const EXTRA_LEFT: f32 = 36.;
+const EXTRA_LEFT: f32 = S12 + MARK + ROW_GAP;
 const EXTRA_BOTTOM: f32 = 11.;
-/// The tick box and the room between it and its words.
-const CHECK: f32 = 14.;
-const CHECK_GLYPH: f32 = 12.;
+/// The room between the tick box and its words.
 const CHECK_GAP: f32 = 7.;
 /// The amount and unit under the tick box: their room above and below,
 /// how far in they stand, where the tick box's words start, and their
 /// widths.
 const AMOUNT_TOP: f32 = 9.;
 const AMOUNT_BOTTOM: f32 = 5.;
-const INDENT: f32 = 21.;
+const INDENT: f32 = MARK + CHECK_GAP;
 const FIELD_WIDTH: f32 = 106.;
 const UNIT_WIDTH: f32 = 125.;
 const FIELD_X: f32 = 9.;
@@ -71,6 +64,9 @@ pub(crate) const UNIT: &str = "key-cost-unit";
 pub(crate) const AMOUNT_NOTE: &str = "key-cost-amount-note";
 pub(crate) const AFTER: &str = "key-cost-after";
 pub(crate) const APPLIES: &str = "key-cost-applies";
+pub(crate) const EVERYWHERE: &str = "key-cost-everywhere";
+/// What the calls of the key asked about do to the spending limits.
+pub(crate) const LIMITS: &str = "key-cost-limits";
 pub(crate) const CANCEL: &str = "key-cost-cancel";
 
 const PICKS: [Pick; 3] = [Pick::Default, Pick::PayPerUse, Pick::Covered];
@@ -90,7 +86,7 @@ fn picks(opened: &Opened) -> &'static [Pick] {
     if opened.asks() { &PICKS[1..] } else { &PICKS }
 }
 
-fn words(pick: Pick, opened: &Opened) -> (&'static str, &'static str) {
+fn choice_words(pick: Pick, opened: &Opened) -> (&'static str, &'static str) {
     let face = &opened.drawn;
     match pick {
         Pick::PayPerUse if opened.asks() => (face::PAY_PER_USE, face::ASKED_PAY_PER_USE),
@@ -146,7 +142,8 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Draws the dialog: the title with Close; a notice once the vault answered
 /// or the key changed, or else while the model list is withdrawn; the three
 /// choices with the allowance under Pay per use; what saving drops or how an
-/// allowance is counted; where the setting applies; and Cancel and Save.
+/// allowance is counted; that a synced key's setting travels with it; where
+/// the setting applies; and Cancel and Save.
 pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
     let face = &opened.drawn;
@@ -158,11 +155,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         face.title.clone()
     };
     let withdrawn = face.withdrawn.filter(|_| !asks);
-    let notice = opened.notice.or(withdrawn).map(|words| {
+    let notice = opened.said().or(withdrawn).map(|words| {
         row()
             .key(NOTICE)
             .role("status")
-            .label(words)
+            .label(words.to_owned())
             .w_full()
             .min_w(0.)
             .padding(NOTICE_PAD)
@@ -170,7 +167,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .radius(NOTICE_RADIUS)
             .fill(p.ask_wash)
             .child(
-                text(words)
+                text(words.to_owned())
                     .font(BODY)
                     .color(p.page_warning)
                     .min_w(0.)
@@ -190,13 +187,22 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .filter(|_| !asks)
         .map(|(words, ink)| note(words, ink).key(AFTER));
     let intro = opened.company.as_deref().map(|company| {
-        text(face::asked(company))
-            .font(BODY)
-            .color(p.ink_2)
+        let line = |words: String| {
+            text(words)
+                .font(BODY)
+                .color(p.ink_2)
+                .w_full()
+                .min_w(0.)
+                .wrap()
+        };
+        let limits = words::unsaid(super::limits(s), opened.key());
+        col()
             .w_full()
             .min_w(0.)
             .mb(S12)
-            .wrap()
+            .gap(S6)
+            .child(line(face::asked(company)))
+            .child(super::unsaid_line(limits, LIMITS, line))
     });
     let body = col()
         .w_full()
@@ -215,6 +221,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .child(choices(s, opened, editing)),
         )
         .children(after)
+        .children(
+            face.everywhere
+                .filter(|_| !asks)
+                .map(|words| note(words, p.page_note).key(EVERYWHERE).mt(APPLIES_TOP)),
+        )
         .children((!asks).then(|| {
             note(face.applies.clone(), p.page_note)
                 .key(APPLIES)
@@ -259,7 +270,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 /// was drawn for alone.
 fn save_button(s: &InWindow, opened: &Opened) -> FootAction {
     let ready = opened.phase == Phase::Editing && opened.ready;
-    let label = if opened.phase == Phase::Saving {
+    let label = if matches!(opened.phase, Phase::Saving | Phase::Rereading) {
         face::SAVING
     } else {
         face::SAVE
@@ -331,7 +342,7 @@ fn choices(s: &InWindow, opened: &Opened, editing: bool) -> El {
     let mut after_row = false;
     for &pick in picks(opened) {
         let picked = pick == chosen;
-        let words = words(pick, opened);
+        let words = choice_words(pick, opened);
         list = list.child(choice_row(s, pick, words, picked, after_row, editing));
         after_row = true;
         if picked && pick == Pick::PayPerUse && !opened.asks() {
@@ -367,7 +378,7 @@ fn choice_row(
         .fill(if picked { p.sheet_2 } else { p.raised })
         .border_sides([if ruled { 1. } else { 0. }, 0., 0., 0.], p.rule)
         .border_layout()
-        .child(el().pt(MARK_TOP).child(mark(s, picked)).a11y_hidden())
+        .child(el().pt(MARK_TOP).child(round_mark(p, picked, true)))
         .child(
             col()
                 .grow(1.)
@@ -398,42 +409,12 @@ fn choice_row(
     }
 }
 
-/// A choice's round mark: a thick dark ring while it is chosen, an outline
-/// otherwise.
-fn mark(s: &App, chosen: bool) -> El {
-    let p = &s.palette;
-    let mark = el().size(MARK, MARK).radius(MARK_RADIUS).center();
-    if chosen {
-        mark.fill(p.ink)
-            .child(el().size(DOT, DOT).radius(DOT_RADIUS).fill(p.raised))
-    } else {
-        mark.fill(p.raised)
-            .border(1., p.control_rule)
-            .border_layout()
-    }
-}
-
 /// The monthly free allowance under Pay per use: its tick box, and while it
 /// is ticked the amount, the unit and the line under them.
 fn allowance(s: &InWindow, opened: &Opened, editing: bool) -> El {
     let p = &s.palette;
     let face = &opened.drawn;
     let ticked = matches!(face.choice, Choice::PayPerUse(Some(_)));
-    let tick = if ticked {
-        row()
-            .size(CHECK, CHECK)
-            .radius(RADIUS_CHIP)
-            .fill(p.ink)
-            .center()
-            .child(icon(&icons::CHECK, CHECK_GLYPH, p.sheet))
-    } else {
-        row()
-            .size(CHECK, CHECK)
-            .radius(RADIUS_CHIP)
-            .fill(p.raised)
-            .border(1., p.control_rule)
-            .border_layout()
-    };
     let check = row()
         .key(ALLOWANCE)
         .role("checkbox")
@@ -443,7 +424,7 @@ fn allowance(s: &InWindow, opened: &Opened, editing: bool) -> El {
         .tab_index(BODY_TAB)
         .center_y()
         .gap(CHECK_GAP)
-        .child(tick.a11y_hidden())
+        .child(tick_box(p, ticked, true))
         .child(
             text(face::ALLOWANCE)
                 .font(TOOL_CHOICE.lh(TITLE_LINE))

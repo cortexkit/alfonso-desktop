@@ -89,13 +89,12 @@ pub struct Provider {
     pub name: String,
 }
 
-pub fn provider_name(id: &str) -> &str {
-    match id {
-        "anthropic" => "Anthropic",
-        "openai" | "openai-codex" => "OpenAI",
-        "github-copilot" => "GitHub Copilot",
-        _ => id,
-    }
+/// A provider the doctor can work with, by the name it has everywhere, or by its id
+/// where the app has none: the person picks among them. The doctor signs in to
+/// OpenAI under an id of its own.
+pub fn provider_name(id: &str) -> String {
+    let listed = if id == "openai-codex" { "openai" } else { id };
+    crate::provider_names::known(listed).unwrap_or_else(|| id.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -530,7 +529,7 @@ impl Talk {
                     .iter()
                     .map(|id| Provider {
                         id: id.clone(),
-                        name: provider_name(id).into(),
+                        name: provider_name(id),
                     })
                     .collect(),
                 refusal: signin.sentence.clone(),

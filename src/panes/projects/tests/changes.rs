@@ -43,6 +43,11 @@ fn projects_rename_from_the_keyboard_sends_the_new_name_alone() {
         (op == Op::ProjectRegister).then(|| pin(WRITES, "rename-project"))
     });
     press(&mut rt, "projects-project:pj-atlas");
+    // The opening check is separate from the read after the rename.
+    until(&mut rt, |rt| {
+        reads(&calls) == 2 && rt.state.data.projects.list_pending.is_none()
+    });
+    let before = reads(&calls);
     tab_to(&mut rt, &more());
     key(&mut rt, Key::Enter);
     until(&mut rt, |rt| top_of(rt, rules::RENAME).is_some());
@@ -63,7 +68,7 @@ fn projects_rename_from_the_keyboard_sends_the_new_name_alone() {
     crate::gate::take_authorized();
     key(&mut rt, Key::Enter);
     until(&mut rt, |rt| {
-        rt.state.panes.projects.renaming.is_none() && reads(&calls) == 2
+        rt.state.panes.projects.renaming.is_none() && reads(&calls) == before + 1
     });
     let writes = calls.writes();
     assert_eq!(writes.len(), 1);
@@ -125,6 +130,11 @@ fn projects_rename_lost_reply_tries_again_with_the_same_key() {
         _ => None,
     });
     press(&mut rt, "projects-project:pj-atlas");
+    // Count the read caused by the lost answer, not the opening check.
+    until(&mut rt, |rt| {
+        reads(&calls) == 2 && rt.state.data.projects.list_pending.is_none()
+    });
+    let before = reads(&calls);
     press(&mut rt, &more());
     press(&mut rt, "menu-item-0");
     until(&mut rt, |rt| focused(rt).as_deref() == Some(RENAME_FIELD));
@@ -138,7 +148,7 @@ fn projects_rename_lost_reply_tries_again_with_the_same_key() {
         let list = rt.state.data.projects.registry.as_ref().unwrap();
         list.project("pj-atlas").unwrap().name == "Atlas2"
     });
-    assert_eq!(reads(&calls), 2, "the list is read once more");
+    assert_eq!(reads(&calls), before + 1, "the list is read once more");
     assert!(top_of(&rt, lost).is_some());
     press(
         &mut rt,
@@ -191,6 +201,52 @@ fn projects_move_refused_by_a_name_clash_names_the_alfonso_and_workspace() {
         rect_of(&rt, &Action::Retry(Target::Move("pj-atlas".into())).id()).is_none(),
         "a refusal is no reply that went missing"
     );
+}
+
+#[test]
+fn projects_ways_out_workspace_move_names_the_blocking_heads() {
+    let calls = Calls::default();
+    let mut list = two_workspaces("/fixture/studio");
+    list["result"]["workspaces"][1]["name"] = json!("Annex");
+    let fleet = pin(SAMPLE, "fleet");
+    let head = fleet["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["displayName"] == "Mira")
+        .unwrap()["agentId"]
+        .clone();
+    let mut rt = window((1440., 900.), &calls, move |op, _| match op {
+        Op::ProjectsEnumerate => Some(list.clone()),
+        // Written by hand from the project's move check in the registry service.
+        Op::ProjectAssignWorkspace => Some(
+            json!({"code":"invalid_supervisor", "message":"project move would leave a supervisor in another workspace",
+            "detail":{"reason":"supervisor_link_crosses_workspace", "links":[head,"not-in-list-1","not-in-list-2"]}}),
+        ),
+        _ => None,
+    });
+    press(&mut rt, "projects-project:pj-atlas");
+    press(&mut rt, &more());
+    until(&mut rt, |rt| top_of(rt, "Move to Annex").is_some());
+    press(&mut rt, "menu-item-1");
+    until(&mut rt, |rt| {
+        rt.state
+            .panes
+            .projects
+            .feedback
+            .get(&Target::Move("pj-atlas".into()))
+            .is_some_and(|feedback| {
+                feedback
+                    .words
+                    .contains("Mira reports to a Fonso outside this workspace.")
+                    && feedback.words.contains("at Place in Mira’s details.")
+                    && feedback
+                        .words
+                        .contains("1 more Fonso has a reporting link to change.")
+                    && !feedback.words.contains("not-in-list")
+            })
+    });
+    assert_eq!(calls.writes().len(), 1);
 }
 
 /// "Choose a folder…" sets the folder the picker answers as soon as it

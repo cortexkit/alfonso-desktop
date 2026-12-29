@@ -59,7 +59,8 @@ impl Ready {
                 "This computer isn\u{2019}t set up to approve on {there}."
             )),
             Self::Early => Some(words::filed_before_ready(there)),
-            Self::Lost => Some(words::not_allowed(there, here)),
+            // Its command is drawn as code, without the marks around it.
+            Self::Lost => Some(words::not_allowed(there, here).replace('`', "")),
         }
     }
 

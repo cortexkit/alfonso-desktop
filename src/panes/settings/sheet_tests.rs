@@ -427,8 +427,9 @@ fn a_refusal_found_only_on_add_is_said_above_the_footer_until_the_input_changes(
     type_in(&mut rt, &value, "2");
     assert!(!shows(&rt, &said), "a change of the input clears it");
     assert!(add_enabled(&rt));
-    // Cancel closes the sheet and changes nothing.
+    // Discard closes the sheet and changes nothing.
     key_press(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(opened(&rt, FIRST).is_none());
     assert_eq!(draft(&rt), None);
     assert_eq!(sheets_left(&rt), 0);
@@ -455,6 +456,7 @@ fn a_change_under_the_sheet_ends_its_add_and_reopening_starts_over() {
     assert_eq!(draft(&rt), None, "a changed setting takes no Add");
     assert_eq!(text_in(&rt, FIRST, Typing::Slot(0)), "b", "the input stays");
     key_press(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert_eq!(sheets_left(&rt), 0);
     assert!(open(&mut rt, FIRST, "/hosts", Spot::List("/hosts".into())));
     assert!(!shows(&rt, latch::CHANGED));
@@ -563,7 +565,7 @@ fn a_press_on_a_sheet_replaced_by_another_at_the_same_place_does_nothing() {
     rt.pointer_down(x, y);
     rt.frame(0.);
     // The sheet goes and another opens at the same list, already complete.
-    rt.update(crate::dialog::close);
+    rt.update(crate::dialog::close_now);
     settle(&mut rt, 2);
     assert!(open(&mut rt, FIRST, "/hosts", Spot::List("/hosts".into())));
     put_text(&mut rt, FIRST, Typing::Slot(0), "c");
@@ -621,7 +623,7 @@ fn each_window_keeps_its_own_sheet_and_a_closed_one_leaves_nothing() {
     assert_eq!(sheets_left(&rt), 2);
     // A's sheet is cancelled: B's keeps its text and its watch.
     rt.update(crate::dialog::close);
-    settle(&mut rt, 3);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(opened(&rt, FIRST).is_none());
     assert_eq!(text_in(&rt, B, Typing::Slot(0)), "from-b");
     assert_eq!(sheets_left(&rt), 1);

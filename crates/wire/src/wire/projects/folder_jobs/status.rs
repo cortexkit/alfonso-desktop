@@ -71,9 +71,8 @@ pub struct Added {
     pub path: String,
 }
 
-/// Why a job failed. A reason this app doesn't know makes the status
-/// unreadable instead, as it has no words for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A failed job is over even when this version doesn't know its reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailReason {
     /// `clone_failed`: Git couldn't copy the repository.
     CloneFailed,
@@ -89,6 +88,25 @@ pub enum FailReason {
     /// a wait but does not always have one to pass on.
     RateLimited {
         retry_after: Option<std::time::Duration>,
+    },
+    RootKeyExists {
+        project_id: Option<String>,
+    },
+    DiskFull,
+    RepositoryNotInInstallation,
+    PermissionNotAccepted,
+    InstallationSuspended,
+    AccountSignInRequired,
+    GithubUnavailable,
+    HubNotReady,
+    HubUnavailable,
+    ProjectNotFound,
+    /// The checkout survived but registration didn't create a project.
+    CopyLeft {
+        path: String,
+    },
+    Other {
+        message: Option<String>,
     },
 }
 
@@ -116,9 +134,9 @@ struct Raw {
     // Only a rate-limited GitHub clone can include the vault's delay.
     #[serde(default, deserialize_with = "omitted_or")]
     retry_after_ms: Option<u64>,
-    // The service's own words, which the app never shows, matches or logs.
-    #[serde(rename = "message", default, deserialize_with = "omitted_or")]
-    _message: Option<String>,
+    // Older and otherwise unclassified failures may have no further explanation.
+    #[serde(default, deserialize_with = "omitted_or")]
+    message: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -135,10 +153,9 @@ enum RawState {
 
 /// The status of job `job_id` in a success body, `{"result": …}`; `None`
 /// when the body isn't one whole status of that job. Besides the shape:
-/// the project added (`project_id` and `path`) appears only on `done`,
-/// where it is required; the two content flags appear together or not at
-/// all, and are required on `registering` and `done`; a reason appears
-/// only on `failed`, where it is required, and on `registering`.
+/// `done` requires a project and path, while `failed` can report a surviving
+/// checkout or identify an existing project. The two content flags appear
+/// together or not at all, and are required on `registering` and `done`.
 pub fn job_status(body: &[u8], job_id: &str) -> Option<JobStatus> {
     let raw: Raw = decode(body).ok()?;
     if raw.job_id.is_empty() || raw.job_id != job_id {
@@ -152,6 +169,45 @@ pub fn job_status(body: &[u8], job_id: &str) -> Option<JobStatus> {
         }),
         _ => return None,
     };
+    if matches!(raw.state, RawState::Failed) {
+        let project_id = raw.project_id.filter(|id| !id.is_empty());
+        let path = raw.path.filter(|path| !path.is_empty());
+        let reason = match (raw.reason.as_deref(), path) {
+            (_, Some(path)) if project_id.is_none() => FailReason::CopyLeft { path },
+            (Some("root_key_exists"), _) => FailReason::RootKeyExists {
+                project_id: project_id.or_else(|| duplicate_owner(raw.message.as_deref()?)),
+            },
+            (Some("clone_failed"), _) => FailReason::CloneFailed,
+            (Some("interrupted"), _) => FailReason::Interrupted,
+            (Some("url_not_public"), _) => FailReason::UrlNotPublic,
+            (Some("installation_not_bound"), _) => FailReason::InstallationNotBound,
+            (Some("rate_limited"), _) => FailReason::RateLimited {
+                retry_after: raw.retry_after_ms.map(std::time::Duration::from_millis),
+            },
+            (Some("disk_full"), _) => FailReason::DiskFull,
+            (Some("repository_not_in_installation"), _) => FailReason::RepositoryNotInInstallation,
+            (Some("permission_not_accepted"), _) => FailReason::PermissionNotAccepted,
+            (Some("installation_suspended"), _) => FailReason::InstallationSuspended,
+            (Some("account_sign_in_required"), _) => FailReason::AccountSignInRequired,
+            (Some("github_unavailable"), _) => FailReason::GithubUnavailable,
+            (Some("hub_not_ready"), _) => FailReason::HubNotReady,
+            (Some("hub_unavailable"), _) => FailReason::HubUnavailable,
+            (Some("project_not_found"), _) => FailReason::ProjectNotFound,
+            _ => FailReason::Other {
+                message: raw.message,
+            },
+        };
+        return Some(JobStatus {
+            job_id: raw.job_id,
+            state: JobState::Failed(reason),
+            counts: Counts {
+                received_bytes: raw.received_bytes,
+                objects: raw.objects,
+                total_objects: raw.total_objects,
+            },
+            contents,
+        });
+    }
     let added = match (raw.project_id, raw.path) {
         (None, None) => None,
         (Some(project_id), Some(path)) if !project_id.is_empty() && !path.is_empty() => {
@@ -166,16 +222,6 @@ pub fn job_status(body: &[u8], job_id: &str) -> Option<JobStatus> {
     let state = match (raw.state, added, raw.reason.as_deref()) {
         (RawState::Done, Some(added), None) if checked_out => JobState::Done(added),
         (_, Some(_), _) | (RawState::Done, None, _) => return None,
-        (RawState::Failed, None, Some(reason)) => JobState::Failed(match reason {
-            "clone_failed" => FailReason::CloneFailed,
-            "interrupted" => FailReason::Interrupted,
-            "url_not_public" => FailReason::UrlNotPublic,
-            "installation_not_bound" => FailReason::InstallationNotBound,
-            "rate_limited" => FailReason::RateLimited {
-                retry_after: raw.retry_after_ms.map(std::time::Duration::from_millis),
-            },
-            _ => return None,
-        }),
         (RawState::Registering, None, None) if checked_out => {
             JobState::Registering { unsettled: false }
         }
@@ -199,4 +245,12 @@ pub fn job_status(body: &[u8], job_id: &str) -> Option<JobStatus> {
         },
         contents,
     })
+}
+
+fn duplicate_owner(message: &str) -> Option<String> {
+    // Older services name the owning project in the registry's refusal text.
+    let (_, owner) = message
+        .strip_suffix("; use attach_root")?
+        .rsplit_once(" belongs to project_id ")?;
+    (!owner.is_empty() && !owner.contains(char::is_whitespace)).then(|| owner.to_owned())
 }

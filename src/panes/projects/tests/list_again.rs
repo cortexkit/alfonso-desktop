@@ -7,6 +7,8 @@ use subc_client_rs::ConnectionState;
 
 use super::*;
 
+mod locate_folder;
+
 const UNREAD: &str = "The list of projects can't be read right now.";
 
 fn unavailable() -> Value {
@@ -103,7 +105,8 @@ fn a_projects_kind_and_pack_that_failed_are_read_again_after_their_pause() {
     rt.frame(700.);
     settle(&mut rt, 3);
     assert_eq!(asked(&calls), (2, 2), "what was read has no pause");
-    assert_eq!(lists(&calls), 1);
+    // Opening the project checks its list once, independently of the facts.
+    assert_eq!(lists(&calls), 2);
 }
 
 /// A new connection has a list that failed read at once, and one that is
@@ -140,12 +143,12 @@ fn a_new_connection_has_the_projects_read_again_and_nothing_goes_meanwhile() {
         let ops = calls.ops();
         ops.iter().filter(|op| **op == Op::ProjectContext).count()
     };
-    assert_eq!((lists(&calls), kinds(&calls)), (1, 1));
+    assert_eq!((lists(&calls), kinds(&calls)), (2, 1));
     for _ in 0..8 {
         rt.frame(1. / 60.);
         assert!(top_of(&rt, KIND).is_some(), "the project's kind went");
     }
-    assert_eq!((lists(&calls), kinds(&calls)), (2, 2), "each once more");
+    assert_eq!((lists(&calls), kinds(&calls)), (3, 2), "each once more");
 }
 
 /// What Entorhinal lists, which a test changes as another program would.
@@ -158,6 +161,201 @@ fn listed() -> Listed {
 fn answer(listed: &Listed) -> impl FnMut(Op, Value) -> Option<Value> + Send + use<> {
     let listed = listed.clone();
     move |op, _| (op == Op::ProjectsEnumerate).then(|| listed.lock().unwrap().clone())
+}
+
+const ATLAS: &str = "projects-project:pj-atlas";
+const APPROVE_ATLAS: &str = "projects-button-approve:/fixture/atlas";
+const CHECK_ATLAS: &str = "projects-button-check:/fixture/atlas";
+
+fn atlas_unavailable(listed: &Listed) {
+    let root = &mut listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0];
+    assert_eq!(root["root"], "/fixture/atlas");
+    root["identity"] = json!("unverifiable");
+    root["approval"] = json!({"state":"unapproved"});
+}
+
+fn atlas_is_drawn(rt: &Runtime<App>) -> bool {
+    rect_of(rt, CHECK_ATLAS).is_some()
+}
+
+#[test]
+fn projects_missing_opening_the_page_checks_once_and_updates_the_card_and_row() {
+    let calls = Calls::default();
+    let listed = listed();
+    let mut rt = window((1400., 1000.), &calls, answer(&listed));
+    assert_eq!(lists(&calls), 1);
+    assert!(top_of(&rt, rules::FOLDER_MISSING).is_none());
+    atlas_unavailable(&listed);
+    press(&mut rt, ATLAS);
+    until(&mut rt, atlas_is_drawn);
+    assert_eq!(lists(&calls), 2);
+    assert!(rect_of(&rt, APPROVE_ATLAS).is_none());
+    assert!(top_of(&rt, rules::FIND_FOLDER).is_some());
+    assert!(top_of(&rt, "/fixture/atlas").is_some());
+    // Both the card and the folder row say what the new list found.
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|el| { !el.exiting && el.text.as_deref() == Some(rules::FOLDER_MISSING) })
+            .count(),
+        2
+    );
+    rt.frame(8.);
+    settle(&mut rt, 3);
+    assert_eq!(lists(&calls), 2, "an untouched page does not keep checking");
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
+fn projects_missing_check_again_reads_only_the_list_by_pointer_and_keyboard() {
+    let calls = Calls::default();
+    let listed = listed();
+    atlas_unavailable(&listed);
+    let mut rt = window((1400., 1000.), &calls, answer(&listed));
+    press(&mut rt, ATLAS);
+    until(&mut rt, |rt| {
+        atlas_is_drawn(rt) && rt.state.data.projects.list_pending.is_none()
+    });
+    let mut before = calls.ops().len();
+    let reason = "This computer can’t read the folder right now.";
+    listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0]["reason"] = json!(reason);
+    press(&mut rt, CHECK_ATLAS);
+    until(&mut rt, |rt| top_of(rt, reason).is_some());
+    assert_eq!(&calls.ops()[before..], &[Op::ProjectsEnumerate]);
+    assert!(top_of(&rt, rules::FIND_FOLDER).is_none());
+
+    // Tab can reach the same control and Return takes the same read path.
+    press(&mut rt, ATLAS);
+    let on_check = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .any(|el| el.focused && el.key.as_deref() == Some(CHECK_ATLAS))
+    };
+    for _ in 0..24 {
+        if on_check(&rt) {
+            break;
+        }
+        key(&mut rt, Key::Tab);
+    }
+    assert!(on_check(&rt), "Tab reaches Check again");
+    before = calls.ops().len();
+    *listed.lock().unwrap() = pin(SAMPLE, "list");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |rt| {
+        rect_of(rt, CHECK_ATLAS).is_none() && top_of(rt, "Approved").is_some()
+    });
+    assert_eq!(&calls.ops()[before..], &[Op::ProjectsEnumerate]);
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
+fn projects_missing_window_return_checks_once_and_a_failure_keeps_the_last_list() {
+    let calls = Calls::default();
+    let listed = listed();
+    let mut rt = window((1400., 1000.), &calls, answer(&listed));
+    rt.window_focus(true);
+    settle(&mut rt, 3);
+    press(&mut rt, ATLAS);
+    until(&mut rt, |rt| {
+        lists(&calls) >= 2 && top_of(rt, "Approved").is_some()
+    });
+    let before = lists(&calls);
+    atlas_unavailable(&listed);
+    leave_and_return(&mut rt);
+    until(&mut rt, atlas_is_drawn);
+    assert_eq!(lists(&calls), before + 1);
+
+    *listed.lock().unwrap() = unavailable();
+    leave_and_return(&mut rt);
+    until(&mut rt, |rt| rt.state.data.projects.failed);
+    assert_eq!(lists(&calls), before + 2);
+    assert!(atlas_is_drawn(&rt));
+    assert!(top_of(&rt, rules::FIND_FOLDER).is_some());
+    assert!(top_of(&rt, UNREAD).is_none());
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
+fn projects_missing_approval_refusal_keeps_its_words_and_checks_the_folder_again() {
+    let calls = Calls::default();
+    let listed = listed();
+    listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0]["approval"] =
+        json!({"state":"unapproved"});
+    let mut list_answer = answer(&listed);
+    let mut rt = window((1400., 1000.), &calls, move |op, params| {
+        if op == Op::ProjectApproveRoot {
+            atlas_unavailable(&listed);
+            return Some(
+                json!({"code":"root_not_bound", "message":"folder unavailable",
+                "detail":{"reason":"folder_missing", "root":params["root"]}}),
+            );
+        }
+        list_answer(op, params)
+    });
+    press(&mut rt, ATLAS);
+    until(&mut rt, |rt| {
+        rect_of(rt, APPROVE_ATLAS).is_some() && rt.state.data.projects.list_pending.is_none()
+    });
+    let before = lists(&calls);
+    press(&mut rt, APPROVE_ATLAS);
+    until(&mut rt, atlas_is_drawn);
+    assert_eq!(lists(&calls), before + 1);
+    assert_eq!(calls.writes().len(), 1);
+    assert!(top_of(&rt, "The folder is missing. Nothing was approved.").is_some());
+}
+
+#[test]
+fn projects_ways_out_rebinds_replaced_folders_without_approving_them() {
+    let calls = Calls::default();
+    let listed = listed();
+    let record = |identity, epoch| {
+        // Written by hand from the folder registry's enumerate serializer.
+        json!({"root":"/fixture/atlas", "identity":identity,
+            "registrationEpoch":epoch, "approval":{"state":"unapproved"}})
+    };
+    listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0] = record("replaced", "old");
+    let mut list_answer = answer(&listed);
+    let mut rt = window((1440., 900.), &calls, move |op, params| {
+        if op == Op::ProjectRebindRoot {
+            assert_eq!(params, json!({"root":"/fixture/atlas"}));
+            listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0] =
+                record("bound", "new");
+            // Written by hand from the folder service's rebind reply.
+            return Some(
+                json!({"result":{"projectId":"pj-atlas", "canonicalRoot":"/fixture/atlas",
+                "registrationEpoch":"new", "oldIdentity":"replaced", "identity":"bound",
+                "approval":{"state":"unapproved"}, "noop":false}}),
+            );
+        }
+        list_answer(op, params)
+    });
+    let use_folder = "projects-use-folder:/fixture/atlas";
+    press(&mut rt, ATLAS);
+    until(&mut rt, |rt| {
+        rect_of(rt, use_folder).is_some() && rt.state.data.projects.list_pending.is_none()
+    });
+    assert!(
+        top_of(
+            &rt,
+            "This folder was replaced or turned into a Git repository."
+        )
+        .is_some()
+    );
+    assert!(rect_of(&rt, APPROVE_ATLAS).is_none());
+    press(&mut rt, use_folder);
+    assert!(calls.writes().is_empty());
+    assert!(top_of(&rt, super::super::rebind::QUESTION).is_some());
+    crate::gate::take_authorized();
+    press(&mut rt, &Action::RebindConfirm(0).id());
+    until(&mut rt, |rt| rect_of(rt, APPROVE_ATLAS).is_some());
+    assert_eq!(
+        calls.writes().iter().map(|(op, _)| *op).collect::<Vec<_>>(),
+        [Op::ProjectRebindRoot]
+    );
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0].kind, Op::ProjectRebindRoot.name());
+    assert_eq!(passed[0].target, "pj-atlas");
 }
 
 /// `ck workspaces assign` in a terminal: Field Notes goes into Studio.

@@ -2,8 +2,10 @@
 //! route and runs each returned effect once, on the generation that issued it.
 
 mod actions;
+mod at_home;
 mod create;
 mod flow_key;
+mod moving;
 mod reads;
 mod sessions;
 mod versions;
@@ -21,8 +23,10 @@ use crate::wire::sealed::LoginCompleteRequest;
 use super::PageLink;
 use super::names::{Names, Sources};
 pub use actions::{Grant, GrantOrigin, RowKey, RowWrite};
+pub use at_home::{Changes, CopyFace, HomeCall, HomeLink, Reach, buttons as home_buttons};
 pub use create::{AddKey, Creation, Owner, Turn};
 pub use flow_key::{FlowEnding, FlowKey, FlowKeyPress, FlowStep, NameSuggestion};
+pub use moving::{Said as MoveSaid, Step as MoveStep};
 pub use reads::{InventoryWatch, Read, ReadKind};
 pub use sessions::{
     Close, ConnectMethod, ConnectTarget, Ending as CardEnding, Finished, NameRefused, Panel,
@@ -55,6 +59,8 @@ pub enum WriteKind {
     Remove,
     /// Keeping a key on this computer alone, or letting it sync again.
     Mark,
+    /// Letting another computer keep a sign-in.
+    Move,
     Start,
     Complete,
     Cancel,
@@ -71,6 +77,12 @@ pub enum Effect {
         id: WriteId,
         kind: WriteKind,
         body: WriteBody,
+    },
+    /// A call to the vault of another computer, which keeps a login that is
+    /// only a copy here.
+    AtHome {
+        to: HomeLink,
+        call: HomeCall,
     },
     OpenPage(PageLink),
     CopyText(String),
@@ -91,6 +103,8 @@ pub struct State {
     open: bool,
     reads: reads::Reads,
     actions: actions::Actions,
+    homes: at_home::Homes,
+    moves: moving::Moves,
     sessions: sessions::Sessions,
     versions: versions::Versions,
     create: Option<create::Creation>,
@@ -115,6 +129,7 @@ impl State {
     /// over any form, confirmation or pending action.
     pub fn listing_is_passive(&self) -> bool {
         self.actions.is_passive()
+            && self.moves.is_passive()
             && self.sessions.is_passive()
             && self.versions.is_passive()
             && self.create.is_none()
@@ -123,11 +138,20 @@ impl State {
     }
 
     pub fn open(&mut self) -> Vec<Effect> {
+        self.open_place(false)
+    }
+
+    /// Browsing the list again can look quietly at rows already read here.
+    pub fn open_list(&mut self) -> Vec<Effect> {
+        self.open_place(true)
+    }
+
+    fn open_place(&mut self, quiet: bool) -> Vec<Effect> {
         if self.open {
             return Vec::new();
         }
         self.open = true;
-        self.open_reads()
+        self.open_reads(quiet)
     }
 
     /// Also used when the first route becomes available.
@@ -135,7 +159,7 @@ impl State {
         self.route_lost();
         self.generation.0 += 1;
         self.connected = true;
-        self.open_reads()
+        self.open_reads(false)
     }
 
     pub fn route_lost(&mut self) {
@@ -144,9 +168,12 @@ impl State {
         self.lose_create();
         self.lose_flow_key();
         self.drop_confirmations();
-        self.actions.pending.clear();
+        self.lose_moves();
+        self.actions.clear_pending();
         self.lose_versions();
         self.reads.watch = None;
+        self.reads.quiet_list = None;
+        self.reads.opening_list = None;
     }
 
     pub fn opened_row(&self) -> Option<&str> {
@@ -172,7 +199,9 @@ impl State {
         }
         if self.opened_row() != Some(id) {
             self.drop_confirmations();
-            self.opened_row = Some(id.into());
+            if let Some(closed) = self.opened_row.replace(id.into()) {
+                self.moves.row_closed(&closed);
+            }
         }
         true
     }

@@ -199,7 +199,7 @@ fn answers_as_shed(shed: &Recorder) {
 /// Shed's computer as a new link reaches it, listing `list` and answering
 /// as Shed does.
 fn shed_again(list: &Value) -> Arc<Recorder> {
-    let shed = computer(&[]);
+    let shed = hiring_computer();
     takes_writes(&shed);
     lists_asks(&shed, list);
     answers_as_shed(&shed);
@@ -236,8 +236,9 @@ pub(super) fn named(shed: &str) -> Inventory {
 }
 
 /// The reads and writes of a proposal's card and its form, by method.
-fn proposal_methods() -> [&'static str; 7] {
+fn proposal_methods() -> [&'static str; 8] {
     [
+        Op::CoreChatHosts.name(),
         Op::ProjectsEnumerate.name(),
         Op::CoreAgentPersonaChoices.name(),
         Op::RoutingHeadChoices.name(),
@@ -462,7 +463,7 @@ struct Filed {
 fn filed(decision: Value) -> Filed {
     let list = listing(decision);
     let id = ids(&list)[0].clone();
-    let (mut w, workshop, shed) = two_computers(&nothing_listed(), &list);
+    let (mut w, workshop, shed) = with_shed(&nothing_listed(), &list, hiring_computer());
     answers_as_shed(&shed);
     let local = Local::default();
     let calls = local.clone();

@@ -27,6 +27,7 @@ mod one_draw;
 mod own_row;
 mod page_parts;
 mod pictures;
+mod read_markdown;
 mod rest;
 mod selection;
 mod shells;
@@ -955,6 +956,7 @@ fn list_action_destinations(rt: &mut Runtime<App>) {
         s.model.closed_asks.entry(agent).or_default().push(alfonso_core::model::ClosedAsk {
             id: VIEW_ASK.into(), question: "Check the sample readings?".into(), outcome: "answered".into(),
             answer: Some("Yes".into()), closed_at: 60_000,
+            ..alfonso_core::model::ClosedAsk::default()
         });
     });
 }
@@ -1191,7 +1193,7 @@ fn chat_not_readable_exact_reply_releases_the_open_calls_contents() {
     exact.send(Err(ReadError::NotReadable(refusal))).unwrap();
 
     reached(&mut rt, |rt| {
-        top_of(rt, "This chat can't be shown in the app.").is_some()
+        top_of(rt, "This chat can’t be shown in the app.").is_some()
     });
     assert!(!opened(&rt).holds_read_content());
     assert!(rt.state.data.exact_steps.of(&chat, "dialog-step").is_none());

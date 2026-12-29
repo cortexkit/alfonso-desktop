@@ -78,6 +78,17 @@ pub(in crate::dialog) fn glyph(s: &App, sign: &'static Icon) -> El {
         .a11y_hidden()
 }
 
+pub(in crate::dialog) fn picture(s: &App, mark: El) -> El {
+    row()
+        .size(ART, ART)
+        .shrink_by(0.)
+        .center()
+        .radius(crate::ui::scale::RADIUS_CONTROL)
+        .fill(s.palette.sheet_2)
+        .child(mark)
+        .a11y_hidden()
+}
+
 /// The mark of a harness, or a terminal for one without a mark.
 pub(in crate::dialog::details) fn harness_mark(harness: &str) -> &'static Icon {
     let provider = match harness {
@@ -100,7 +111,7 @@ pub(in crate::dialog) fn title(s: &App, words: impl Into<String>) -> El {
 }
 
 /// The quieter words under a row's title.
-pub(in crate::dialog::details) fn under(s: &App, words: impl Into<String>) -> El {
+pub(in crate::dialog) fn under(s: &App, words: impl Into<String>) -> El {
     text(words.into())
         .font(TEXT)
         .color(s.palette.ink_3)

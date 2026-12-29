@@ -6,7 +6,7 @@ use alfonso_core::panes::room::quote_box::{Remove, chat_source};
 use rune::{El, KeyEvent, Tx};
 use std::rc::Rc;
 
-use super::closed_draft::ToChat;
+use super::closed_draft::{Slot, ToChat};
 use super::{ASKED, Dialog, QUESTION, field_editor, photos, send};
 use crate::quote_box::{Draft, KeyUse, Keys};
 use crate::state::{App, InWindow, Which};
@@ -84,15 +84,24 @@ pub(super) fn quote_hit(s: &mut App, tx: &mut Tx, key: &str, whole: &str) {
     }
 }
 
-/// The ordinary text of a question or an option is literal, not Markdown.
-/// Its primary click and drag still go through Rune's selectable-text gesture.
+/// A literal passage, such as a person's earlier answer.
 pub(super) fn words(s: &App, key: impl Into<String>, words: &str) -> El {
+    shown(s, key, words.to_owned(), words)
+}
+
+/// A question's words without its Markdown. Whole-passage actions keep the source.
+pub(super) fn question_words(s: &App, key: impl Into<String>, source: &str) -> El {
+    let words = alfonso_core::panes::notices_panel::words_with_lines(source);
+    shown(s, key, words, source)
+}
+
+fn shown(s: &App, key: impl Into<String>, words: String, source: &str) -> El {
     // Plain selectable text otherwise uses Rune's faint default highlight.
     // Use the same colour as Markdown, including on a picked option's wash.
-    let text = rune::text(words.to_owned())
+    let text = rune::text(words)
         .selectable(true)
         .selection_color(s.kit.selection());
-    passage(text, key, words)
+    passage(text, key, source)
 }
 
 /// The words on the face of a control that a press acts on, such as an
@@ -106,7 +115,7 @@ pub(super) fn face(key: impl Into<String>, words: &str) -> El {
     let key = key.into();
     let whole = Rc::<str>::from(words);
     let (middle, middle_words) = (key.clone(), whole.clone());
-    rune::text(words.to_owned())
+    rune::text(alfonso_core::panes::notices_panel::words_with_lines(words))
         .key(key)
         .on_middle_press(move |s: &mut App, tx: &mut Tx| quote_hit(s, tx, &middle, &middle_words))
         .on_secondary_press(move |s: &mut App, point, tx| {
@@ -243,19 +252,18 @@ pub(super) fn tray(
         strip,
         |index, area| {
             let (edit, save) = (edit.clone(), save.clone());
-            let (keys, submit) = (to_chat.cloned(), to_chat.cloned());
-            area.on_edit(move |s: &mut App| field_editor(s, window, &edit, ASKED).field(index))
-                .on_key(move |s: &mut App, ev, tx| {
-                    super::kept_key(s, keys.as_deref(), Some(index), ev, tx)
-                })
+            let area = area
+                .on_edit(move |s: &mut App| field_editor(s, window, &edit, ASKED).field(index))
                 .on_change(move |s, tx| {
-                    super::keep_reading_position(s, tx.window_key(), &save);
-                    keep(s, &save, tx);
-                })
-                .on_submit(move |s, tx| match &submit {
-                    Some(drawn) => super::closed_draft::submit(s, drawn, Some(index), tx),
-                    None => send::question(s, QUESTION, tx),
-                })
+                    super::parts::field_changed(s, tx.window_key(), &save, ASKED, None)
+                });
+            super::parts::message_field(
+                area,
+                ask.into(),
+                Slot::Question,
+                Some(index),
+                to_chat.cloned(),
+            )
         },
         move |s, focused| {
             if s.windows.has(window) {

@@ -11,12 +11,15 @@
 //!
 //! The older Add, which stages a blank first and leaves the person to fill
 //! it in on the page, stays only for picking a model as a map's key
-//! (`DraftForms::add_key`).
+//! (`DraftForms::add_key`). Where such a map holds an object under each
+//! model, the model chosen comes to this Add as the new key's name.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use super::super::models::kinds::takes_level;
+use super::model_keys::level_value;
 use super::{
     AddRefusal, CopyKind, Draft, DraftForms, DraftIssue, ListEdit, allowed_field, budgets, covers,
     field_allows, forms, initial_value, inside_list, join, known_field, map_name_rule, members,
@@ -179,6 +182,13 @@ pub fn opener(schema: &Schema, key: &DraftKey, path: &str) -> Opener {
         return Opener::Unavailable;
     };
     match forms::form(field, forms::Position::Row) {
+        // What also takes a model's thinking level can be typed. The model
+        // dialog leads to the sheet for that.
+        forms::Form::List(forms::Scalar::Model)
+            if field.items.as_deref().is_some_and(takes_level) =>
+        {
+            Opener::List(forms::Scalar::Text)
+        }
         forms::Form::List(forms::Scalar::Model | forms::Scalar::Path(_)) => Opener::Specialist,
         forms::Form::List(item)
             if field
@@ -213,7 +223,7 @@ fn map_opener(
     map: forms::Map<'_>,
     path: &str,
 ) -> Opener {
-    if map.model_keys {
+    if map.model_keys && !matches!(map.entry(), forms::Form::Object | forms::Form::Switches) {
         return Opener::Specialist;
     }
     if !field_allows(map.value, level) {
@@ -268,15 +278,17 @@ pub fn row_columns<'c>(
 }
 
 /// Whether a setting is edited only through a chooser of its own: JSON, a
-/// sign-in, a model, a file or folder, or a list of models or paths.
+/// sign-in, a model, a file or folder, or a list of models or paths. A model
+/// that can have a thinking level is typed as well.
 fn specialist(field: &Field) -> bool {
-    matches!(
-        forms::form(field, forms::Position::Row),
-        forms::Form::Json
-            | forms::Form::Key
-            | forms::Form::Scalar(forms::Scalar::Model | forms::Scalar::Path(_))
-            | forms::Form::List(forms::Scalar::Model | forms::Scalar::Path(_))
-    )
+    !takes_level(field)
+        && matches!(
+            forms::form(field, forms::Position::Row),
+            forms::Form::Json
+                | forms::Form::Key
+                | forms::Form::Scalar(forms::Scalar::Model | forms::Scalar::Path(_))
+                | forms::Form::List(forms::Scalar::Model | forms::Scalar::Path(_))
+        )
 }
 
 /// Where a new object entry starts: the defaults this level may set, with
@@ -416,8 +428,8 @@ pub fn ready(
 }
 
 /// What the person typed into a sheet field, read as the field's kind.
-/// The text is never trimmed; a number may carry digit groups, as the
-/// page's number boxes take them.
+/// A number may carry digit groups or a decimal comma, as in the page's
+/// number boxes. Text fields keep their input verbatim.
 pub fn typed_input(field: &Field, text: &str) -> Result<Value, String> {
     typed_value(field, text)
 }
@@ -512,7 +524,14 @@ impl Reading<'_> {
             return Err(Refused::Name(AddRefusal::NamedMember));
         }
         let path = join(map, name);
-        if self.preview(&path).is_some() {
+        // A model a level above already has settings for can be given its own
+        // here, as in every map keyed by models.
+        let held = if form.model_keys {
+            level_value(self.key, self.pair, self.draft, &path).is_some()
+        } else {
+            self.preview(&path).is_some()
+        };
+        if held {
             return Err(Refused::Name(AddRefusal::Duplicate));
         }
         if !form.accepts_key(name) {
@@ -684,7 +703,7 @@ impl DraftForms<'_> {
     }
 
     /// The new key's pointer ([`Reading::new_name`]).
-    fn new_name(&self, map: &str, name: &str) -> Result<String, Refused> {
+    pub(super) fn new_name(&self, map: &str, name: &str) -> Result<String, Refused> {
         self.reading().new_name(map, name)
     }
 

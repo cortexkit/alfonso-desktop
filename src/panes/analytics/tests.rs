@@ -284,6 +284,41 @@ fn explore_window(size: (f32, f32)) -> Runtime<App> {
     rt
 }
 
+#[test]
+fn explore_usage_switch_drops_the_old_table_and_never_opens_runs_for_an_outside_total() {
+    let mut rt = explore_window((1400., 820.));
+    let pane = pane_id(&rt);
+    let origin = format!("analytics-{pane}-origin");
+    assert!(rect_of(&rt, &origin).is_none());
+    rt.update(|s, _| {
+        let now = super::at(s);
+        let held = &mut s.data.analytics;
+        let key = held.wanted().pop().unwrap();
+        let example = held.reports.get(&key).unwrap().as_ref().unwrap().clone();
+        held.set_separates_usage(true);
+        let key = held.wanted().pop().unwrap();
+        let ask = held.reports.begin(&key, now, "UTC").unwrap();
+        held.reports.apply(&ask, Ok(example));
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "≈ $0.65").is_some());
+    let stale = super::runs_entry::Figure::of(&rt.state, Vec::new());
+    click_control(&mut rt, &origin);
+    assert!(rt.state.data.analytics.unmanaged());
+    assert!(top_of(&rt, "Unmanaged").is_some());
+    assert!(top_of(&rt, "≈ $0.65").is_none());
+    assert!(rect_of(&rt, &super::explore::show_runs_key(pane)).is_none());
+    rt.update(move |s, tx| super::runs_entry::show_runs(s, s.windows.first_id(), pane, &stale, tx));
+    assert_eq!(rt.state.data.analytics.tab, Tab::Explore);
+    for label in ["At API list price", "Tokens", "Model calls"] {
+        assert!(top_of(&rt, label).is_some(), "{label}");
+        press(&mut rt, Key::Text("m".into()));
+    }
+    press(&mut rt, Key::Text("u".into()));
+    assert!(!rt.state.data.analytics.unmanaged());
+    assert!(top_of(&rt, "beta").is_some());
+}
+
 fn click_control(rt: &mut Runtime<App>, key: &str) {
     let rect = rect_of(rt, key).unwrap_or_else(|| panic!("missing control {key}"));
     click(rt, rect);
@@ -860,7 +895,7 @@ fn pinned_plans_draw_the_fee_trend_and_three_quota_plots() {
 /// Reasons for unavailable multiples open on entry without a timed frame.
 #[test]
 fn plans_show_low_resolution_and_explain_an_unestablished_multiple() {
-    use alfonso_core::wire::analytics::multiplier::report;
+    use alfonso_core::wire::analytics::multiplier::full_table as report;
 
     let mut rt = window_of((1400., 820.));
     rt.update(|s, _| {
@@ -913,7 +948,7 @@ fn plans_show_low_resolution_and_explain_an_unestablished_multiple() {
 /// rest on its line; the pointer resting on the line names them all.
 #[test]
 fn a_limits_models_take_their_catalog_names_and_many_are_counted() {
-    use alfonso_core::wire::analytics::multiplier::report;
+    use alfonso_core::wire::analytics::multiplier::full_table as report;
     use alfonso_core::wire::model_names::ModelName;
 
     let models = [
@@ -1177,6 +1212,72 @@ fn recorded_reply(name: &str) -> Vec<u8> {
         .find(|row| row["name"] == name)
         .unwrap();
     serde_json::to_vec(&case["exchanges"][0]["reply"]).unwrap()
+}
+
+#[test]
+fn shared_credit_note_is_spoken_once_and_leaves_with_the_all_computers_total() {
+    use crate::analytics_scenes::{SHARED_CREDIT_REPORT, shared_credit_report};
+    use alfonso_core::wire::analytics::computers::Computers;
+    use serde_json::{Value, json};
+
+    fn wait_for_note(rt: &mut Runtime<App>, note: &str, present: bool) {
+        for _ in 0..10 {
+            if top_of(rt, note).is_some() == present {
+                return;
+            }
+            settle(rt, 1);
+        }
+        assert_eq!(top_of(rt, note).is_some(), present, "{note}");
+    }
+
+    let mut reply: Value = serde_json::from_slice(SHARED_CREDIT_REPORT).unwrap();
+    reply["result"]["computers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "computer": "ffffffffffffffffffffffffffffffff", "name": "Workshop",
+            "included": false, "reason": "offline"
+        }));
+    let reply = serde_json::to_vec(&reply).unwrap();
+    let missing = "Not included: Workshop is offline.";
+    for tab in [Tab::Overview, Tab::Explore, Tab::Runs] {
+        let mut rt = window_of((1440., 900.));
+        rt.update(|s, _| {
+            if tab == Tab::Runs {
+                super::runs_scenes::shared_credit(s);
+            } else {
+                shared_credit_report(s, tab, &reply);
+            }
+        });
+        let note = if tab == Tab::Runs {
+            "The monthly credit for January 2025 isn’t taken off, because your computers have different settings for 1 key."
+        } else {
+            "The monthly credit for January and February 2025 isn’t taken off, because your computers have different settings for 2 keys."
+        };
+        wait_for_note(&mut rt, note, true);
+        if tab != Tab::Runs {
+            assert!(top_of(&rt, missing).unwrap() < top_of(&rt, note).unwrap());
+        }
+        assert_eq!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(note))
+                .count(),
+            1,
+            "{tab:?}"
+        );
+        let button = rect_of(&rt, &format!("analytics-{}-computers-This", pane_id(&rt))).unwrap();
+        click(&mut rt, button);
+        wait_for_note(&mut rt, note, false);
+        assert_eq!(rt.state.data.analytics.computers(), Computers::This);
+        assert!(
+            !rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(note))
+        );
+    }
 }
 
 #[test]

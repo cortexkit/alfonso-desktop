@@ -4,9 +4,10 @@ mod check;
 #[cfg(test)]
 pub(crate) mod check_support;
 mod draw;
+mod quote;
 pub(super) mod scene;
-#[cfg(all(test, tests_in = "document"))]
-mod tests;
+#[cfg(test)]
+tests_in! { document: mod tests; }
 pub(crate) mod with_answer;
 pub(crate) use check::{DrawnSend, Origin};
 pub(super) use draw::{frame_footer, panels};
@@ -82,6 +83,8 @@ struct SentTo {
 pub(super) struct View {
     subject: Subject,
     key: String,
+    /// The answer selected from a question; no lookup by file is needed.
+    known_review: Option<String>,
     /// The opening of the document these notes are on ([`super::Opened`]).
     serial: u64,
     /// The chat session a file came from, which names whom its notes go
@@ -213,13 +216,44 @@ impl View {
                 &data.owners,
             )
         })?;
-        Some(Self {
-            key: drafts.notes_key_of(&subject, data.reviews_computer(&subject).as_deref()),
+        let from = match document {
+            Document::File { from, .. } => from.clone(),
+            _ => None,
+        };
+        Some(Self::for_subject(
+            subject,
             serial,
-            from: match document {
-                Document::File { from, .. } => from.clone(),
-                _ => None,
-            },
+            from,
+            None,
+            (data, drafts),
+            model,
+        ))
+    }
+
+    pub(super) fn for_question(
+        (ask, artifact, review): (&str, &str, &str),
+        serial: u64,
+        bytes: &[u8],
+        data: (&Data, &DraftsFile),
+        model: &Model,
+    ) -> Self {
+        let subject = rules::artifact_subject(ask, artifact, bytes);
+        Self::for_subject(subject, serial, None, Some(review.to_owned()), data, model)
+    }
+
+    fn for_subject(
+        subject: Subject,
+        serial: u64,
+        from: Option<(String, String)>,
+        known_review: Option<String>,
+        (data, drafts): (&Data, &DraftsFile),
+        model: &Model,
+    ) -> Self {
+        Self {
+            key: drafts.notes_key_of(&subject, data.reviews_computer(&subject).as_deref()),
+            known_review,
+            serial,
+            from,
             root: format!("document-note-markdown-{serial}"),
             addressee: rules::addressee(&subject, model),
             subject,
@@ -235,7 +269,13 @@ impl View {
             sample_notes: None,
             sample_scroll: false,
             replying: None,
-        })
+        }
+    }
+
+    fn review<'a>(&'a self, activity: &'a sending::Activity) -> Option<&'a str> {
+        self.known_review
+            .as_deref()
+            .or_else(|| activity.review(&self.key))
     }
 
     fn selection(
@@ -296,7 +336,7 @@ fn shown(s: &App, which: impl Which) -> Option<(&View, &str)> {
 /// does a review in the reader.
 pub(crate) fn review_in_sight(s: &App, which: impl Which) -> Option<&str> {
     let (view, _) = shown(s, which)?;
-    s.documents.notes.activity.review(&view.key)
+    view.review(&s.documents.notes.activity)
 }
 
 fn shown_mut(s: &mut App, which: impl Which) -> Option<&mut View> {
@@ -384,7 +424,11 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     let Some((view, source)) = shown(s, which).filter(|(view, _)| !view.opened) else {
         return false;
     };
-    let (key, subject) = (view.key.clone(), view.subject.clone());
+    let (key, subject, known) = (
+        view.key.clone(),
+        view.subject.clone(),
+        view.known_review.clone(),
+    );
     let moved = if let Some(mut notes) = s.drafts.notes(&key).cloned()
         && notes.rebase(&subject, source)
     {
@@ -397,10 +441,10 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
         return moved;
     }
     let sending::Opening { read, find } = s.documents.notes.activity.opening(&key);
-    if let Some(id) = read {
+    if let Some(id) = known.as_deref().or(read) {
         live.read_document_review(&mut s.data, id.to_owned(), false);
     }
-    if find && live.find_document_review(&s.data, key.clone(), subject, None) {
+    if known.is_none() && find && live.find_document_review(&s.data, key.clone(), subject, None) {
         s.documents.notes.activity.looking(&key);
     }
     if let Some(view) = shown_mut(s, which) {

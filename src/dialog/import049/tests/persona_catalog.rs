@@ -1,7 +1,9 @@
 //! The "Open the Catalog" button on a run row whose persona package couldn't
-//! be installed: drawn left of Try again in the plain look, spoken with the
-//! row's name, reached by Tab between the row and Try again, and opening the
-//! Catalog with the package picked under Personas without passing the gate.
+//! be installed: drawn left of Try again in the plain look, both in a line of
+//! their own under what the row says, spoken with the row's name, reached by
+//! Tab between the row and Try again, and opening the Catalog with the package
+//! picked under Personas. Opening it only changes the page: it asks the
+//! computer for nothing, so the input gate has nothing to let through.
 
 use alfonso_core::panes::catalog::{Chip, Pick};
 use alfonso_core::wire::cloud_catalog::browse::{Kind, Package};
@@ -142,17 +144,17 @@ fn assert_catalog_shows_package(rt: &mut Runtime<App>) {
             .any(|(_, component)| matches!(component, crate::views::Component::Package)),
         "the Catalog's side pane is shown"
     );
-    let title = rt
+    let named = rt
         .elements()
         .into_iter()
         .find(|element| !element.exiting && element.key.as_deref() == Some("catalog-side-name"))
-        .expect("the side's persona card has a title");
-    assert_eq!(title.text.as_deref(), Some("Software head"), "{title:?}");
+        .expect("the side's persona card names its package");
+    assert_eq!(named.text.as_deref(), Some(PACKAGE), "{named:?}");
     assert!(
-        rt.elements()
-            .iter()
-            .any(|element| !element.exiting && element.text.as_deref() == Some(PACKAGE)),
-        "the side card names the package that was opened"
+        rt.elements().iter().any(|element| !element.exiting
+            && element.text.as_deref() == Some("Software head")
+            && element.rect[0] >= named.rect[0]),
+        "the side card is headed with the persona's title"
     );
     let pane = rt
         .state
@@ -226,11 +228,18 @@ fn open_catalog_by_pointer_picks_the_package_and_leaves_try_again() {
     );
     assert_eq!(catalog_button.fill, retry_button.fill);
     assert_eq!(catalog_button.border_color, retry_button.border_color);
-    // The sentence under the row stays the service's own.
+    // The app's own sentence, which names no package.
     assert_eq!(
         words_of(&rt, &format!("import049-why-{ROW}")).as_deref(),
-        Some(MESSAGE)
+        Some(alfonso_core::panes::import049::run::UNTRUSTED_PERSONA)
     );
+    assert!(!rt.elements().iter().any(|element| {
+        !element.exiting
+            && [&element.text, &element.label]
+                .into_iter()
+                .flatten()
+                .any(|words| words.contains(PACKAGE))
+    }));
     // Another row of the run has no such button.
     assert!(rect_of(&rt, &row_catalog_key("r-ledger")).is_none());
 

@@ -20,6 +20,9 @@
 //!   the start; a row's Try again sends its retry. None is sent again on its
 //!   own. A launch whose step failed keeps the steps that went through, so
 //!   the next press sends only what remains, with the same bytes.
+//! - **After a Try again whose answer got lost**, or that was refused because
+//!   the row isn't stopped: the import is read again, since its watch ended
+//!   when the import did and nothing else tells that the row goes on.
 //!
 //! In a test, `calls` stands in for the modules and answers at once.
 
@@ -31,6 +34,7 @@ use alfonso_core::panes::import049::launch::{Launch, Refusal};
 use alfonso_core::panes::import049::no_model::{FRESH, look_again};
 use alfonso_core::panes::import049::programs::became_ready;
 use alfonso_core::panes::import049::setup::{Listing, Models};
+use alfonso_core::wire::ask_again::AskAgain;
 use alfonso_core::wire::harness_switch::choices_reply;
 use alfonso_core::wire::head_model::{Billing, Choice};
 use alfonso_core::wire::import_run::{
@@ -73,7 +77,11 @@ pub(crate) enum Event {
     /// The run's watch can't follow it: Prefrontal doesn't know it.
     Lost(String),
     Launched(Box<Launch>, Result<Started, Refusal>),
-    Retried(String, Result<Box<Row>, RetryFailure>),
+    /// A row's Try again, by the import and the row.
+    Retried(String, String, Result<Box<Row>, RetryFailure>),
+    /// An import as the read after an uncertain Try again gave it, by its id
+    /// and the number of the read.
+    Checked(String, u64, Result<Box<Run>, agent_details::Failure>),
     /// The folders looked for on this computer, each with whether it is gone.
     Folders(Vec<(String, bool)>),
 }
@@ -82,6 +90,32 @@ pub(crate) enum Event {
 pub(crate) enum Answer {
     Launched(Box<Launch>, Result<Started, Refusal>),
     Retried(String, Result<(), RetryFailure>),
+}
+
+/// How long a read of an import that failed waits before it goes again, while
+/// the person waits to hear whether a Try again went through.
+const CHECK_AGAIN: Duration = Duration::from_secs(5);
+
+/// The rows whose Try again may have gone through although no answer says so,
+/// by their import, and the reads that find out.
+struct Checks {
+    rows: BTreeMap<String, BTreeSet<String>>,
+    /// How many reads were sent. Only the newest one's answer counts.
+    reads: u64,
+    /// The import that one is on its way for.
+    reading: Option<String>,
+    again: AskAgain<String, Instant>,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            reads: 0,
+            reading: None,
+            again: AskAgain::pausing_at_most(CHECK_AGAIN),
+        }
+    }
 }
 
 /// The reads of one of routing's model lists.
@@ -168,6 +202,7 @@ pub(crate) struct Held {
     /// watch ended with it, and by a connection that came back: the run a
     /// sheet shows is watched anew.
     rewatch: bool,
+    checks: Checks,
     /// Whether the list was asked for since a place that offers the sheet
     /// came into sight, so a list that fails isn't asked for again and again.
     listed: bool,
@@ -296,6 +331,87 @@ impl Held {
         run_in(&self.followed, self.runs.as_deref(), id)
     }
 
+    /// Whether a read is still to say if the Try again of row `row` of import
+    /// `id` went through.
+    pub(crate) fn checking(&self, id: &str, row: &str) -> bool {
+        self.checks
+            .rows
+            .get(id)
+            .is_some_and(|rows| rows.contains(row))
+    }
+
+    /// Notes that the Try again of `row` may have gone through. A read sent
+    /// before it says nothing of it, so another one goes.
+    fn check(&mut self, id: String, row: String) {
+        if self.checks.reading.as_ref() == Some(&id) {
+            self.checks.reading = None;
+        }
+        self.checks.again.answered(&id);
+        self.checks.rows.entry(id).or_default().insert(row);
+    }
+
+    /// Takes the read that says what became of each Try again of import `id`.
+    fn checked(
+        &mut self,
+        id: String,
+        number: u64,
+        reply: Result<Box<Run>, agent_details::Failure>,
+        now: Instant,
+    ) -> bool {
+        if number != self.checks.reads || self.checks.reading.as_ref() != Some(&id) {
+            return false;
+        }
+        self.checks.reading = None;
+        let (run, refused) = match reply {
+            Ok(run) if run.import_id == id => (Some(*run), None),
+            Err(agent_details::Failure::Refused(code)) if code == "import_not_found" => {
+                (None, Some(code))
+            }
+            _ => {
+                self.checks.again.failed(id, now);
+                return false;
+            }
+        };
+        self.checks.again.answered(&id);
+        let mut through = false;
+        for row in self.checks.rows.remove(&id).unwrap_or_default() {
+            let went = run
+                .as_ref()
+                .is_some_and(|run| run::retry_went_through(run, &row));
+            through |= went;
+            let result = match &refused {
+                _ if went => Ok(()),
+                Some(code) => Err(RetryFailure::Refused {
+                    code: code.clone(),
+                    message: String::new(),
+                    cannot_ask: false,
+                }),
+                None => Err(RetryFailure::Unanswered),
+            };
+            self.answers.push(Answer::Retried(row, result));
+        }
+        let followed = self.following.as_ref() == Some(&id)
+            || (self.followed.run.as_ref()).is_some_and(|held| held.import_id == id);
+        if let Some(run) = run.filter(|_| followed) {
+            let had_ended = self.run_ended();
+            let ended = run.state.ended();
+            self.followed.take(run);
+            self.rewatch |= !ended;
+            if had_ended && ended && through {
+                // The row started and finished while nothing followed it.
+                self.import_ended();
+            }
+        }
+        true
+    }
+
+    /// An import ended, so what was read before it is old.
+    fn import_ended(&mut self) {
+        self.outdated();
+        self.keep_scan_if_no_chat_came();
+        self.projects_due = true;
+    }
+
     /// Seeds what a scene shows, with no daemon.
     pub(crate) fn seed(&mut self, scan: Scan, models: Models, run: Option<Run>) {
         self.scan = Some(Ok(scan));
@@ -382,6 +498,7 @@ pub(super) fn connection_changed(data: &mut super::Data, restored: bool) {
     }
     Shown::apply(&mut data.import049, |held| {
         held.rewatch = true;
+        held.checks.again.all_at_once();
         held.revisit();
         let before = held.models.len();
         held.models
@@ -603,22 +720,67 @@ pub(crate) fn launch(s: &mut App, launch: Launch) {
 }
 
 /// Sends a row's Try again, which one press authorised.
-pub(crate) fn retry(s: &mut App, request: agent_details::Request, row: String) {
+pub(crate) fn retry(s: &mut App, request: agent_details::Request, import: String, row: String) {
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
         let event = Event::Retried(
+            import,
             row,
             run::retry_reply(calls(request.op(), request.params())).map(Box::new),
         );
         return recorded(s, event);
     }
-    let unsent = Event::Retried(row.clone(), run::retry_reply(Err(no_link())).map(Box::new));
+    let unsent = Event::Retried(
+        import.clone(),
+        row.clone(),
+        run::retry_reply(Err(no_link())).map(Box::new),
+    );
     spawn(s, unsent, move |consumer| async move {
         Event::Retried(
+            import,
             row,
             run::retry_reply(request.call(&consumer).await).map(Box::new),
         )
     });
+}
+
+/// Reads the import a sheet shows, `id`, when one of its rows was tried again
+/// and no answer says whether that went through. The read alone decides it: the
+/// retry is never sent a second time.
+fn check(s: &mut App, id: &str) {
+    let now = crate::gate::now(s);
+    let checks = &mut Shown::quiet(&mut s.data.import049).checks;
+    if !checks.rows.contains_key(id)
+        || checks.reading.as_deref() == Some(id)
+        || !checks.again.may_ask(id, now)
+    {
+        return;
+    }
+    checks.again.begin(id);
+    checks.reads += 1;
+    checks.reading = Some(id.to_owned());
+    let (id, number) = (id.to_owned(), checks.reads);
+    let request = run::status(&id);
+    #[cfg(test)]
+    if let Some(calls) = test_calls(s) {
+        let reply = run::status_reply(calls(request.op(), request.params()));
+        return recorded(s, Event::Checked(id, number, reply.map(Box::new)));
+    }
+    let unsent = Event::Checked(id.clone(), number, Err(agent_details::Failure::Unanswered));
+    spawn(s, unsent, move |consumer| async move {
+        let reply = run::status_reply(request.call(&consumer).await);
+        Event::Checked(id, number, reply.map(Box::new))
+    });
+}
+
+/// How long until that read goes again after it failed, for the window to look
+/// again. `follow` names the import a sheet shows. None without a connection
+/// to CortexKit: its coming back has every window look by itself.
+pub(crate) fn check_due(s: &App, follow: impl FnOnce() -> Option<String>) -> Option<Duration> {
+    let again = &Shown::peek(&s.data.import049).checks.again;
+    again.next().filter(|_| can_call(s))?;
+    let at = again.pause_ends(&follow()?)?;
+    Some(at.saturating_duration_since(crate::gate::now(s)))
 }
 
 /// Only the opening that asked for a stopped import can take this reply.
@@ -791,6 +953,7 @@ fn arrivals(s: &mut App) -> bool {
     }
     let events = std::mem::take(&mut Shown::quiet(&mut s.data.import049).events);
     let mut changed = false;
+    let now = crate::gate::now(s);
     for event in events {
         // An import registers projects and workspaces before it starts, and
         // some of them stand also when the rest or the start was refused.
@@ -799,11 +962,9 @@ fn arrivals(s: &mut App) -> bool {
         }
         Shown::apply(&mut s.data.import049, |held| {
             let ended = held.run_ended();
-            let mut differs = apply(held, event);
+            let mut differs = apply(held, event, now);
             if !ended && held.run_ended() {
-                held.outdated();
-                held.keep_scan_if_no_chat_came();
-                held.projects_due = true;
+                held.import_ended();
                 differs = true;
             }
             changed |= differs;
@@ -813,7 +974,7 @@ fn arrivals(s: &mut App) -> bool {
     changed
 }
 
-fn apply(held: &mut Held, event: Event) -> bool {
+fn apply(held: &mut Held, event: Event, now: Instant) -> bool {
     match event {
         Event::Scanned(result) => {
             held.scanning = false;
@@ -948,18 +1109,23 @@ fn apply(held: &mut Held, event: Event) -> bool {
             held.answers.push(Answer::Launched(launch, result));
             true
         }
-        Event::Retried(row, result) => {
+        Event::Retried(import, row, result) => {
             let answer = match result {
                 Ok(fresh) => {
                     held.followed.take_row(*fresh);
                     held.rewatch = true;
                     Ok(())
                 }
+                Err(failure) if failure.may_go_on() => {
+                    held.check(import, row);
+                    return true;
+                }
                 Err(failure) => Err(failure),
             };
             held.answers.push(Answer::Retried(row, answer));
             true
         }
+        Event::Checked(import, number, reply) => held.checked(import, number, reply, now),
     }
 }
 
@@ -1084,6 +1250,17 @@ pub(crate) fn look_again_now(s: &mut App) {
     }
 }
 
+/// Marks the lists to be read again at once that are empty because routing may
+/// not see some keys: the person answered the request to let it.
+pub(super) fn keys_answered(s: &mut App) {
+    let held = Shown::quiet(&mut s.data.import049);
+    for (harness, read) in &mut held.model_reads {
+        let list = held.models.get(*harness);
+        read.old |=
+            !read.sending && matches!(list, Some(Listing::Read(rows)) if rows.keys_withheld());
+    }
+}
+
 /// Reads again the lists that leave a page in sight without a model, a while
 /// after their last answer: soon after an empty one ([`look_again`]), and
 /// later after each one that failed.
@@ -1164,6 +1341,9 @@ pub(crate) fn poll(s: &mut App, mut wanted: Wanted) -> bool {
         }
     }
     read_unmet(s, &wanted.unmet);
+    if let Some(id) = wanted.follow.as_deref() {
+        check(s, id);
+    }
     let held = &s.data.import049;
     let rewatch = held.rewatch && wanted.follow.is_some();
     if held.following != wanted.follow || rewatch {

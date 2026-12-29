@@ -269,18 +269,11 @@ impl Subject {
         }
     }
 
-    /// The scroll viewport's key: switching runs mounts a different reader,
-    /// and switching quick chats a different chat.
+    /// The name of the scroll area. Each chat has its own: Rune keeps how far an
+    /// area is scrolled for as long as one of that name is drawn, so with one name
+    /// for all chats of a pane the next one would stand where the last one did.
     pub fn viewport(&self, pane: u64) -> String {
-        match self {
-            Self::Alfonso(_) => format!("chat-{pane}"),
-            Self::Quick(QuickSubject { id, .. })
-            | Self::Run { key: id, .. }
-            | Self::Step { key: id, .. }
-            | Self::Work { id, .. } => {
-                format!("chat-{pane}-{id}")
-            }
-        }
+        format!("chat-{pane}-{}", self.key())
     }
 }
 

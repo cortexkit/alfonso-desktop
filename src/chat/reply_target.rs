@@ -3,14 +3,14 @@
 
 use super::items::AskReplyCard;
 
-/// The ask this reply can open and what is already known about its ending.
+/// The ask this reply can open, and how it stands as far as was read.
 pub(super) fn reply_target<'a>(
     reply: &'a AskReplyCard,
     has_alfonso: bool,
     calls: &'a alfonso_core::wire::ask_calls::AskCalls,
-) -> Option<(&'a str, Option<&'a alfonso_core::wire::ask_calls::Ended>)> {
-    use alfonso_core::wire::ask_calls::Ended;
+) -> Option<(&'a str, alfonso_core::wire::ask_calls::Standing)> {
+    use alfonso_core::wire::ask_calls::{Ended, Standing};
     let id = reply.ask.as_deref()?;
-    let ending = calls.ending(id);
-    (has_alfonso && !matches!(ending, Some(Ended::Pruned))).then_some((id, ending))
+    let standing = calls.standing(id).unwrap_or(Standing::Checking);
+    (has_alfonso && standing != Standing::Ended(Ended::Pruned)).then_some((id, standing))
 }

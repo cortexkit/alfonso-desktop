@@ -32,6 +32,7 @@ use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::places::PairedComputer;
 use alfonso_core::wire::quick_sessions::Activity;
 use alfonso_core::wire::quick_sessions::driver::{Binding, Driver, Event, Sink};
+use alfonso_core::wire::residence::LastTurnFailed;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -52,6 +53,7 @@ pub(crate) mod models;
 mod proof;
 pub(crate) mod readers;
 pub(crate) mod readiness;
+pub(crate) mod restore;
 pub(crate) mod saves;
 pub(crate) mod scene;
 
@@ -80,6 +82,7 @@ pub(crate) struct Host {
     /// Quick sessions' chats: their transcripts, each window's unsent words
     /// and what was pressed for, each under the chat's whole key.
     pub(crate) chats: chats::Chats,
+    pub(crate) restore: Shown<restore::Choices>,
     /// What the panes beside a session's Chat read of it.
     pub(crate) readers: readers::Readers,
     /// The deletes asked for, and what each window has yet to do of those
@@ -160,6 +163,7 @@ impl Default for Host {
             bindings: Vec::new(),
             interactions: readiness::Readiness::default(),
             chats: chats::Chats::default(),
+            restore: Default::default(),
             readers: readers::Readers::default(),
             deletes: deletes::Deletes::default(),
             models: models::Models::default(),
@@ -226,6 +230,18 @@ impl Host {
         self.engine.row(row)?.title.clone()
     }
 
+    pub(crate) fn project_id(&self, row: &RowKey) -> Option<&str> {
+        self.engine.row(row)?.project_id.as_deref()
+    }
+
+    pub(crate) fn last_failure_at(&self, row: &RowKey) -> Option<i64> {
+        Some(self.engine.row(row)?.last_turn_failed.as_ref()?.at_ms)
+    }
+
+    pub(crate) fn confirmed_absent(&self, row: &RowKey) -> bool {
+        self.engine.confirmed_absent(row)
+    }
+
     fn now(&self) -> Instant {
         #[cfg(test)]
         return Instant::now() + self.ahead;
@@ -258,9 +274,8 @@ pub(crate) struct Rail {
     /// computers, so keeping a copy per window costs nothing.
     pub(crate) rows: Arc<Vec<Line>>,
     /// Whether some computer was ready for new quick sessions when the pass
-    /// last looked ([`readiness::entry_ready`] before the window's own
-    /// offer). A draw reads this, never the links themselves; a press
-    /// checks readiness again.
+    /// last looked ([`readiness::entry_ready`]). A draw reads this, never the
+    /// links themselves; a press checks readiness again.
     pub(crate) ready: bool,
 }
 
@@ -288,6 +303,7 @@ pub(crate) struct Line {
     pub(crate) created_at_ms: u64,
     pub(crate) activity: Option<Activity>,
     pub(crate) last_activity_at_ms: Option<u64>,
+    pub(crate) last_turn_failed: Option<LastTurnFailed>,
 }
 
 /// A window's hold on one listed computer's sessions.
@@ -298,25 +314,20 @@ pub(crate) struct Held {
     /// as they were, out of date.
     pub(crate) bound: bool,
     pub(crate) status: Option<ScopeStatus>,
+    /// This computer's service did not recognize the list or watch operation.
+    pub(crate) needs_update: bool,
 }
 
 /// Each window's own Sessions state, which no saved record holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WindowChoice {
-    /// Whether the rail lists sessions rather than Fonsos. Only a window
-    /// that offers the Sessions list ([`WindowChoice::offered`]) turns it on.
+    /// Whether the rail lists sessions rather than Fonsos.
     pub(crate) sessions: bool,
     /// The order the Sessions list is drawn in.
     pub(crate) sort: Sort,
     /// The session row the window selected, kept while its computer is
     /// listed, even while it has no link.
     pub(crate) selection: Option<RowKey>,
-    /// Whether the rail's list switch lets this window choose Sessions.
-    /// Sessions can't open a chat yet, so an ordinary build never sets it.
-    /// A build made with the `sessions-preview` feature sets it in every
-    /// window as the window opens (`WindowState::new`), and a test may set
-    /// it in one window ([`WindowChoice::offered`]).
-    pub(crate) offered: bool,
     /// The places the sessions keep while the person is in the list.
     pub(crate) activity_hold: activity::Hold,
     /// What the viewport last reported, so a reorder at its start doesn't
@@ -331,17 +342,6 @@ pub(crate) struct WindowChoice {
     /// Set while a person who asked for the Sessions list by a command waits
     /// for its first row, which then takes the keyboard. No draw reads it.
     pub(crate) to_first_row: Option<crate::rail::by_command::Waiting>,
-}
-
-#[cfg(test)]
-impl WindowChoice {
-    /// A window whose list switch offers Sessions, still showing Fonsos.
-    pub(crate) fn offered() -> Self {
-        Self {
-            offered: true,
-            ..Self::default()
-        }
-    }
 }
 
 /// The order of a window's Sessions list.
@@ -393,8 +393,8 @@ pub(crate) fn account_changed(data: &mut Data, computers: &[alfonso_fed::PairedC
 /// driver stops any watch no other window holds, without waiting for a
 /// frame.
 pub(crate) fn window_closed(s: &mut App, number: u64) {
-    // Its unsent words for quick sessions' chats go with it: they belong to
-    // that window alone and are never saved. So do the forms it opened.
+    // Keep edits even when the close preceded the next frame.
+    chats::keep_drafts(s);
     s.data.quick_sessions.chats.window_closed(number);
     s.data.quick_sessions.deletes.window_closed(number);
     s.data.quick_sessions.saves.window_closed(number);
@@ -501,6 +501,7 @@ fn project(engine: &Sessions, consumers: &[ConsumerId], owners: &Owners) -> Vec<
             created_at_ms: shown.row.created_at_ms,
             activity: shown.row.activity,
             last_activity_at_ms: shown.row.last_activity_at_ms,
+            last_turn_failed: shown.row.last_turn_failed.clone(),
             key: shown.key,
         })
         .collect()
@@ -589,6 +590,7 @@ fn witness(data: &mut Data) {
 /// chat's Stop held there moves on. Returns whether what a window shows may
 /// have changed.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+    chats::speak_sends(s, tx);
     let shared = pass(s, tx) | area::refocus(s, tx);
     let followed = forms::send::follow(s, tx) | saves::follow(s, tx) | deletes::follow(s, tx);
     let held = chats::poll_window(s, tx);
@@ -770,6 +772,7 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
                     consumer,
                     bound: false,
                     status: None,
+                    needs_update: false,
                 },
             );
             touched.insert(*number);
@@ -848,6 +851,14 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     // Rows are listed again only when the driver changed some or a window's
     // computers changed, never on a steady poll. Windows holding the same
     // computers share one list.
+    let needs_update = host.bindings.iter().find_map(|binding| {
+        (matches!(binding.conn, Conn::Here(_))
+            && host
+                .driver
+                .as_ref()
+                .is_some_and(|driver| driver.list_unsupported(&binding.owner)))
+        .then_some(&binding.owner)
+    });
     let mut lists: BTreeMap<Vec<OwnerKey>, Arc<Vec<Line>>> = BTreeMap::new();
     for (number, rail) in &mut rails {
         if rail.identified != identified {
@@ -857,9 +868,12 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
         for (owner, held) in &mut rail.owners {
             let status = host.engine.status(held.consumer);
             let is_bound = outcome.standings.get(owner) == Some(&Standing::Bound);
-            if held.status != status || held.bound != is_bound {
+            let needs_update = is_bound && needs_update == Some(owner);
+            if held.status != status || held.bound != is_bound || held.needs_update != needs_update
+            {
                 held.status = status;
                 held.bound = is_bound;
+                held.needs_update = needs_update;
                 touched.insert(*number);
             }
         }

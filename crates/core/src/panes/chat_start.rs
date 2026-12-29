@@ -3,15 +3,9 @@
 use crate::phrases::capitalized;
 use crate::wire::start_status::StartStatus;
 
-// Keep the notices out of the shipped app until their wording and layout are approved.
-const OFFERED: bool = false;
-
-/// Whether chat start notices are offered to the person or enabled for tests.
-pub fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
-
 pub const RETIRE: &str = "Retire…";
+/// Opens the form that hires a Fonso, in the same project or workspace.
+pub const HIRE_AGAIN: &str = "Hire again…";
 pub const OPEN_CARD: &str = "Open the card";
 
 /// Whether the chat waits because the persona needs a module that the person
@@ -23,9 +17,13 @@ fn needs_a_permission(status: &StartStatus) -> bool {
 
 pub fn short(status: &StartStatus) -> &'static str {
     match status {
+        _ if status.admission_reason() == Some("computer_replaced") => "On another computer",
+        _ if status.admission_reason() == Some("restored_chat_missing") => "No chat here",
+        StartStatus::Waiting { .. } if status.admission_reason().is_some() => "Not ready yet",
+        StartStatus::Failed { .. } if status.admission_reason().is_some() => "No messages here",
         _ if needs_a_permission(status) => "Waits for a permission",
         StartStatus::Waiting { .. } => "Starting…",
-        StartStatus::Failed { .. } => "Didn't start",
+        StartStatus::Failed { .. } => "Didn\u{2019}t start",
     }
 }
 
@@ -33,7 +31,13 @@ pub fn failed(status: &StartStatus) -> bool {
     matches!(status, StartStatus::Failed { .. })
 }
 
-pub fn can_retire(status: &StartStatus) -> bool {
+/// A Fonso working on another computer is not an error on either computer.
+pub fn danger(status: &StartStatus) -> bool {
+    failed(status) && status.admission_reason() != Some("computer_replaced")
+}
+
+/// A stopped chat cannot take messages here. It can still work elsewhere.
+pub fn cannot_start_here(status: &StartStatus) -> bool {
     matches!(
         status,
         StartStatus::Failed {
@@ -41,6 +45,11 @@ pub fn can_retire(status: &StartStatus) -> bool {
             ..
         }
     )
+}
+
+/// The shortcuts to retire and rehire belong only to a failed first start.
+pub fn can_retire(status: &StartStatus) -> bool {
+    cannot_start_here(status) && status.first_hire()
 }
 
 /// The approval card whose answer lets it start, while that card is open.
@@ -53,9 +62,21 @@ pub fn card(status: &StartStatus) -> Option<&str> {
 
 pub fn title(status: &StartStatus, name: &str) -> String {
     match status {
+        _ if status.admission_reason() == Some("computer_replaced") => {
+            format!("{name} works on another computer now")
+        }
+        _ if status.admission_reason() == Some("restored_chat_missing") => {
+            format!("{name} has no chat on this computer")
+        }
+        StartStatus::Waiting { .. } if status.admission_reason().is_some() => {
+            format!("{name} can’t take messages yet")
+        }
+        StartStatus::Failed { .. } if status.admission_reason().is_some() => {
+            format!("{name} can’t take messages here")
+        }
         _ if needs_a_permission(status) => format!("{name} waits for a permission"),
-        StartStatus::Waiting { .. } => format!("Starting {name}'s chat…"),
-        StartStatus::Failed { .. } => format!("{name}'s chat didn't start"),
+        StartStatus::Waiting { .. } => format!("Starting {name}’s chat…"),
+        StartStatus::Failed { .. } => format!("{name}\u{2019}s chat didn\u{2019}t start"),
     }
 }
 
@@ -81,26 +102,146 @@ pub fn explanation(status: &StartStatus) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
-    fn chat_start_status_is_offered_in_tests() {
-        assert!(offered());
+    fn not_confirmed_here_recorded_status_words_and_actions() {
+        let samples: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/not-confirmed-here-v1/samples.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for (name, sample) in samples.as_object().unwrap() {
+            let result = &sample["reply"]["result"];
+            let rows: Vec<&Value> = if name.starts_with("fleet-") {
+                result["agents"].as_array().unwrap().iter().collect()
+            } else {
+                vec![result]
+            };
+            for row in rows {
+                let raw = &row["status"];
+                if raw.is_null() {
+                    continue;
+                }
+                let status: StartStatus = serde_json::from_value(raw.clone()).unwrap();
+                let code = raw["code"].as_str().unwrap();
+                let (heading, short_words, retire) = match code {
+                    "computer_replaced" => (
+                        "Cedar works on another computer now",
+                        "On another computer",
+                        false,
+                    ),
+                    "restored_chat_missing" => {
+                        ("Cedar has no chat on this computer", "No chat here", false)
+                    }
+                    "residence_pending" => {
+                        ("Cedar can’t take messages yet", "Not ready yet", false)
+                    }
+                    "runner_unsupported" => ("Cedar’s chat didn’t start", "Didn’t start", true),
+                    other => panic!("{name}: {other}"),
+                };
+                assert_eq!(title(&status, "Cedar"), heading, "{name}");
+                assert_eq!(short(&status), short_words, "{name}");
+                assert_eq!(text(&status), raw["text"].as_str(), "{name}");
+                assert_eq!(can_retire(&status), retire, "{name}");
+                assert_eq!(
+                    danger(&status),
+                    code != "computer_replaced" && code != "residence_pending",
+                    "{name}"
+                );
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 8);
+    }
+
+    #[test]
+    fn admission_reasons_require_a_single_cause_or_an_old_unambiguous_code() {
+        for (code, old_admission) in [
+            ("computer_replaced", true),
+            ("residence_pending", true),
+            ("restored_chat_pending", true),
+            ("restored_chat_missing", true),
+            ("folder_not_approved", false),
+            ("replacement_summary_pending", false),
+        ] {
+            let bare = json!({"state":"waiting", "code":code, "text":"Waiting."});
+            let status: StartStatus = serde_json::from_value(bare.clone()).unwrap();
+            assert_eq!(status.admission_reason().is_some(), old_admission, "{code}");
+            for causes in [
+                json!([]),
+                json!(null),
+                json!([{"code":"other"}]),
+                json!([{"code":"fonso_admission_wait"}, {"code":"other"}]),
+            ] {
+                let mut value = bare.clone();
+                value["causes"] = causes;
+                let status: StartStatus = serde_json::from_value(value).unwrap();
+                assert_eq!(status.admission_reason(), None, "{code}");
+            }
+            let mut value = bare;
+            value["causes"] =
+                json!([{"code":"fonso_admission_wait", "values":{"reason":"different"}}]);
+            let status: StartStatus = serde_json::from_value(value).unwrap();
+            assert_eq!(title(&status, "Cedar"), "Cedar can’t take messages yet");
+            assert_eq!(short(&status), "Not ready yet");
+            assert!(!can_retire(&status));
+        }
+        let status: StartStatus = serde_json::from_value(json!({"state":"failed", "code":"new", "text":"Stopped.", "retrying":false, "causes":[{"code":"fonso_admission_wait", "values":{"reason":"new"}}]})).unwrap();
+        assert_eq!(title(&status, "Cedar"), "Cedar can’t take messages here");
+        assert_eq!(short(&status), "No messages here");
+        assert!(!can_retire(&status));
+    }
+
+    #[test]
+    fn a_replaced_computer_is_not_a_failed_hire() {
+        // A missing folder can mean either a failed hire or a restored chat
+        // waiting for its folder. Only the cause distinguishes those cases.
+        for code in [
+            "computer_replaced",
+            "folder_not_approved",
+            "restored_chat_missing",
+        ] {
+            let status = serde_json::from_value(json!({
+                "state":"failed", "retrying":false,"text":"No messages here.", "code":code,
+                "causes":[{"code":"fonso_admission_wait","values":{"reason":code}}]
+            }))
+            .unwrap();
+            assert!(!can_retire(&status), "{code} is not a hire");
+        }
+        let failed = json!({"state":"failed","code":"runner_unsupported","text":"Cannot start.","retrying":false});
+        for causes in [
+            json!([]),
+            Value::Null,
+            json!(false),
+            json!([{}]),
+            json!([{"code":"hire_program_too_old"},{"code":"fonso_admission_wait"}]),
+        ] {
+            let mut row = failed.clone();
+            row["causes"] = causes;
+            let status = serde_json::from_value(row).unwrap();
+            assert!(!can_retire(&status));
+        }
+        assert!(!can_retire(&serde_json::from_value(failed).unwrap()));
     }
 
     #[test]
     fn chat_start_status_retire_only_for_a_failed_start_not_being_retried() {
         for (retrying, retire) in [(Some(true), false), (Some(false), true), (None, false)] {
             let status = serde_json::from_value(json!({
-                "state":"failed", "code":"missing_folder", "text":"Its folder is gone.", "retrying":retrying
+                "state":"failed", "code":"runner_unsupported", "text":"The program is too old.", "retrying":retrying,
+                "causes":[{"code":"hire_program_too_old"}]
             })).unwrap();
             assert_eq!(can_retire(&status), retire);
-            assert_eq!(title(&status, "Cedar"), "Cedar's chat didn't start");
-            assert_eq!(short(&status), "Didn't start");
+            assert_eq!(
+                title(&status, "Cedar"),
+                "Cedar\u{2019}s chat didn\u{2019}t start"
+            );
+            assert_eq!(short(&status), "Didn\u{2019}t start");
         }
         let waiting = serde_json::from_value(json!({"state":"waiting"})).unwrap();
         assert!(!can_retire(&waiting));
-        assert_eq!(title(&waiting, "Cedar"), "Starting Cedar's chat…");
+        assert_eq!(title(&waiting, "Cedar"), "Starting Cedar’s chat…");
         assert_eq!(short(&waiting), "Starting…");
         assert_eq!(explanation(&waiting), None);
     }

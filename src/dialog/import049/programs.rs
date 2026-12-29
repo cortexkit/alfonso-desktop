@@ -77,6 +77,10 @@ pub(super) fn stands<'a>(s: &'a App, opened: &'a Opened) -> rules::Stands<'a> {
         programs: &s.data.harness_programs.programs,
         missing: &opened.missing,
         fresh: &s.data.import049.fresh,
+        routing: s
+            .data
+            .module_names
+            .running_version(alfonso_core::wire::Op::RoutingSettingsPage.module()),
     }
 }
 
@@ -254,6 +258,17 @@ pub(super) fn steps(s: &App, opened: &Opened) -> Vec<Line> {
 
 fn kept_out_line(s: &InWindow, program: &str) -> El {
     let p = &s.palette;
+    let why = if s
+        .data
+        .harness_programs
+        .programs
+        .row(program)
+        .is_some_and(|row| row.switched_off)
+    {
+        rules::switched_off_words(program)
+    } else {
+        rules::kept_out_words(program)
+    };
     draw::card(s)
         .key(kept_out_key(program))
         .role("status")
@@ -266,7 +281,7 @@ fn kept_out_line(s: &InWindow, program: &str) -> El {
                 .gap(S12)
                 .child(icon(&icons::INFO, MARK, p.ink_3).a11y_hidden())
                 .child(
-                    text(rules::kept_out_words(program))
+                    text(why)
                         .font(BODY)
                         .color(p.ink)
                         .grow(1.)

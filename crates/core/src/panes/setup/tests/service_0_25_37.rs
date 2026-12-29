@@ -2,12 +2,9 @@
 
 use super::*;
 
-const ALL_THREE: &str =
-    fixture!("ck-setup-stream-v1-0.25.37-pretag/operator-prompt-all-three.jsonl");
-const NOT_NOW: &str =
-    fixture!("ck-setup-stream-v1-0.25.37-pretag/operator-prompt-saved-keys-not-now.jsonl");
-const NOBODY_TO_ASK: &str =
-    fixture!("ck-setup-stream-v1-0.25.37-pretag/protection-nobody-to-ask.jsonl");
+const ALL_THREE: &str = fixture!("ck-setup-stream-v1/operator-prompt-all-three.jsonl");
+const NOT_NOW: &str = fixture!("ck-setup-stream-v1/operator-prompt-saved-keys-not-now.jsonl");
+const NOBODY_TO_ASK: &str = fixture!("ck-setup-stream-v1/protection-nobody-to-ask.jsonl");
 
 /// The administrator's question of a recorded run.
 fn asked(stdout: &str) -> Question {
@@ -58,12 +55,17 @@ fn the_administrators_question_keeps_each_text_under_its_heading() {
         headings(&one),
         [None, Some("Let commands use your saved keys")]
     );
-    // An older service has none, and no other question is guessed at.
-    let older = asked(fixture!("ck-setup-stream-v1/operator-prompt-done.jsonl"));
+    // The tagged `operator-prompt-done` marks its one heading now too.
+    let done = asked(fixture!("ck-setup-stream-v1/operator-prompt-done.jsonl"));
+    assert_eq!(headings(&done), [None, Some("Ask whether it's you")]);
+    // A service that sends no `headings` and only sentence-ended lines has
+    // none guessed, and another question kind is never guessed at.
+    let mut older = done;
+    older.headings = None;
+    older.body = vec!["Intro.".into(), "Details.".into()];
     assert_eq!(headings(&older), [None]);
-    question.headings = None;
-    question.kind = QuestionKind::Computer;
-    assert_eq!(headings(&question), [None]);
+    older.kind = QuestionKind::Computer;
+    assert_eq!(headings(&older), [None]);
 }
 
 fn row(component: &str, name: &str) -> Unfinished {
@@ -110,10 +112,7 @@ fn the_last_page_names_each_missing_thing_once() {
 fn the_last_page_says_how_settings_protection_stands() {
     let line = |stdout: &str| protection_line(&replay(stdout, usize::MAX));
     assert_eq!(
-        line(fixture!(
-            "ck-setup-stream-v1-0.25.37-pretag/protection-on.jsonl"
-        ))
-        .as_deref(),
+        line(fixture!("ck-setup-stream-v1/protection-on.jsonl")).as_deref(),
         Some("Settings protection is on: changes to important settings ask you first.")
     );
     assert_eq!(
@@ -125,7 +124,7 @@ fn the_last_page_says_how_settings_protection_stands() {
 
 #[test]
 fn an_old_part_is_updated_first_and_a_failed_update_says_why() {
-    const FIRST: &str = fixture!("ck-setup-stream-v1-0.25.37-pretag/update-first.jsonl");
+    const FIRST: &str = fixture!("ck-setup-stream-v1/update-first.jsonl");
     let plan = replay(FIRST, 3);
     let Step::Plan { question, .. } = step(&plan, None) else {
         panic!("the plan comes first")
@@ -140,16 +139,16 @@ fn an_old_part_is_updated_first_and_a_failed_update_says_why() {
     let vault = |lines: usize| {
         let state = replay(FIRST, lines);
         let part = state.parts.iter().find(|p| p.plan.component == "claustrum");
-        part_line(part.unwrap(), under_way(&state))
+        part_line(part.unwrap(), standing(&state))
     };
     assert_eq!(vault(3), "Would update 0.4.0 → 0.8.0");
     let said: Vec<String> = (4..FIRST.lines().count()).map(vault).collect();
-    assert!(said.contains(&"Checking that every part works.".to_owned()));
+    assert!(said.contains(&"Checking that every part works".to_owned()));
     assert!(said.contains(&"Updated".to_owned()));
     assert_eq!(step(&replay(FIRST, usize::MAX), None), Step::Done);
 
     let failed = replay(
-        fixture!("ck-setup-stream-v1-0.25.37-pretag/update-first-failed.jsonl"),
+        fixture!("ck-setup-stream-v1/update-first-failed.jsonl"),
         usize::MAX,
     );
     let shown = step(&failed, None);

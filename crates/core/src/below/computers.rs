@@ -116,19 +116,15 @@ fn recorded_app_version_reads_into_the_phone_row_words() {
     assert!(unreadable.is_empty());
 
     let names = Names::default();
-    let known_row = &device_rows(&known.devices, &names, None, true)
-        .unwrap()
-        .rows[0];
+    let known_row = &device_rows(&known.devices, &names, None).unwrap().rows[0];
     assert_eq!(known_row.summary, "Phone · Waiting for it to connect");
-    assert_eq!(known_row.version.as_deref(), Some("1.1 (553)"));
+    assert_eq!(known_row.version.as_deref(), Some("Alfonso 1.1 (553)"));
     assert_eq!(
         summary_with_version(&known_row.summary, known_row.version.as_deref()),
-        "Phone · Waiting for it to connect · 1.1 (553)"
+        "Phone · Waiting for it to connect · Alfonso 1.1 (553)"
     );
 
-    let unknown_row = &device_rows(&unknown.devices, &names, None, true)
-        .unwrap()
-        .rows[0];
+    let unknown_row = &device_rows(&unknown.devices, &names, None).unwrap().rows[0];
     assert_eq!(unknown_row.version, None);
     assert_eq!(unknown_row.summary, known_row.summary);
     assert_eq!(
@@ -136,12 +132,5 @@ fn recorded_app_version_reads_into_the_phone_row_words() {
         unknown_row.summary
     );
 
-    let off = &device_rows(&known.devices, &names, None, false)
-        .unwrap()
-        .rows[0];
-    assert_eq!(
-        off.version, None,
-        "nothing stands there while the switch is off"
-    );
     assert_eq!(VERSION, "Version");
 }

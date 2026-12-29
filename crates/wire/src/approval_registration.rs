@@ -385,9 +385,11 @@ enum Start {
     Work,
     Token(Ticket),
     ReadOnly,
+    VaultRetry(u64),
 }
 
 /// Pure preparation for a setup press. It carries no token and reserves nothing.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PreparedSetup {
     pairing: Pairing,
     keys: Keys,
@@ -652,6 +654,9 @@ fn vault_advertises(catalog: Option<&subc_client_rs::CatalogList>, capability: &
 pub struct LocalVault {
     link: Option<u64>,
     binds_connect_refs: bool,
+    moves_sign_ins: bool,
+    deletes_elsewhere: bool,
+    takes_access_requests: bool,
 }
 
 impl LocalVault {
@@ -665,6 +670,14 @@ impl LocalVault {
             Self {
                 link: Some(link),
                 binds_connect_refs: vault_advertises(catalog, "connect-ref-bound/v1"),
+                moves_sign_ins: vault_advertises(catalog, "login-move/v1"),
+                deletes_elsewhere: vault_advertises(catalog, "secret-delete-elsewhere/v1")
+                    && catalog.is_some_and(|catalog| {
+                        crate::wire::served::serves(catalog, Op::VaultSecretDelete)
+                    }),
+                takes_access_requests: catalog.is_some_and(|catalog| {
+                    crate::wire::served::serves(catalog, Op::VaultAccessRequest)
+                }),
             },
         );
         *self != before
@@ -675,6 +688,33 @@ impl LocalVault {
     /// False while its catalog hasn't been read on that connection.
     pub fn binds_connect_refs(&self, link: Option<u64>) -> bool {
         link.is_some() && self.link == link && self.binds_connect_refs
+    }
+
+    /// Whether the vault reached over the current connection `link` can let
+    /// another of the person's computers keep a sign-in that it keeps.
+    /// False while its catalog hasn't been read on that connection.
+    pub fn moves_sign_ins(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.moves_sign_ins
+    }
+
+    /// Older vaults also offer secret.delete, but only for their own secrets.
+    pub fn deletes_elsewhere(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.deletes_elsewhere
+    }
+
+    /// The same by the vault's last word, on whichever connection that came:
+    /// for what stays on the screen while a connection comes back. Nothing is
+    /// sent on it.
+    pub fn moved_sign_ins(&self) -> bool {
+        self.moves_sign_ins
+    }
+
+    /// Whether the vault reached over the current connection `link` takes a
+    /// request to give a part of CortexKit a permission
+    /// ([`crate::wire::access_request`]). It has no capability for that: its
+    /// entry in the module catalog lists the operation.
+    pub fn takes_access_requests(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.takes_access_requests
     }
 }
 
@@ -945,6 +985,32 @@ impl Rules {
         })
     }
 
+    /// A retry uses the registered approval key as it stands. It cannot
+    /// make keys, confirm them again or go on to the vault from a later read.
+    pub fn prepare_vault_retry(&self, computer: &str) -> Option<PreparedSetup> {
+        let record = self.records.get(computer)?;
+        self.presence_binding(computer)?;
+        self.keys.deposit.found()?;
+        if record.pending.is_some()
+            || record.waiting_for_store
+            || record.needs_status
+            || record.challenge.is_some()
+            || record.revouch.is_some()
+            || self.deleting()
+            || !matches!(
+                record.vault,
+                Vault::None | Vault::OutcomeUnknown | Vault::Conflict | Vault::Failed(_)
+            )
+        {
+            return None;
+        }
+        Some(PreparedSetup {
+            pairing: record.pairing.clone(),
+            keys: self.keys.clone(),
+            start: Start::VaultRetry(record.version),
+        })
+    }
+
     /// Validate and consume the press before reserving any new action. Reject a
     /// prepared challenge even if a fresh confirm would have the same operation.
     pub fn start_setup(
@@ -955,7 +1021,11 @@ impl Rules {
     ) -> Result<Option<Action>, SetupError> {
         self.expire_tokens(now);
         let computer = prepared.pairing.computer.as_str();
-        let current = self.prepare_setup(computer);
+        let current = if matches!(prepared.start, Start::VaultRetry(_)) {
+            self.prepare_vault_retry(computer)
+        } else {
+            self.prepare_setup(computer)
+        };
         let operation = current.as_ref().unwrap_or(&prepared).operation();
         gate.consume(&operation, now).map_err(SetupError::Gate)?;
         let Some(current) = current.filter(|current| {
@@ -967,6 +1037,9 @@ impl Rules {
         };
         if current.start == Start::ReadOnly {
             return Ok(self.read_status(computer));
+        }
+        if matches!(current.start, Start::VaultRetry(_)) {
+            return Ok(self.register_vault_with_retry(computer, true));
         }
         if let Some(error) = self.slot_failure(computer) {
             self.records.get_mut(computer).unwrap().setup_failure = Some(error);
@@ -1205,14 +1278,19 @@ impl Rules {
     }
 
     fn register_vault(&mut self, computer: &str) -> Option<Action> {
+        self.register_vault_with_retry(computer, false)
+    }
+
+    fn register_vault_with_retry(&mut self, computer: &str, retry: bool) -> Option<Action> {
         let binding = self.presence_binding(computer)?;
         let deposit = self.keys.deposit.found()?;
         let record = self.records.get_mut(computer)?;
-        if record.conflict
-            || !matches!(
-                record.vault,
-                Vault::None | Vault::OutcomeUnknown | Vault::Held | Vault::Failed(_)
-            )
+        if !(retry && record.vault == Vault::Conflict)
+            && ((!retry && record.conflict)
+                || !matches!(
+                    record.vault,
+                    Vault::None | Vault::OutcomeUnknown | Vault::Held | Vault::Failed(_)
+                ))
         {
             return None;
         }
@@ -1457,7 +1535,10 @@ impl Rules {
         record.vault = match result {
             Ok(
                 PhoneKeysReply::Stored | PhoneKeysReply::AlreadyStored | PhoneKeysReply::Replaced,
-            ) => Vault::Ready,
+            ) => {
+                record.conflict = false;
+                Vault::Ready
+            }
             Err(Failure::Refused(PhoneKeysRefusal::PhoneKeyConflict)) => {
                 record.conflict = true;
                 Vault::Conflict

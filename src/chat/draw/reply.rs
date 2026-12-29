@@ -6,12 +6,13 @@ use rune::{Color, Cursor, El, TextStyle, Tx, col, el, text};
 use rune_kit::markdown::Highlight;
 
 use super::{Around, Said};
+use crate::icons;
 use crate::palette::Palette;
 use crate::panes::document;
 use crate::state::App;
 use crate::ui::{
     self,
-    scale::{RADIUS_CARD, RADIUS_CHIP, S2, S4, S6, S10, S12, TEXT, TITLE},
+    scale::{RADIUS_CARD, RADIUS_CHIP, S2, S4, S6, S10, S12, S16, TEXT, TITLE},
 };
 
 pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
@@ -22,10 +23,16 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
         document::open_link(s, href, origin, None, tx)
     };
     let live = said.rich.as_ref().is_some_and(|(_, live)| *live);
-    let markdown = |source: String, block: usize, room: f32| {
+    let markdown = |source: String, block: usize, room: f32, more: More<'_>| {
         let style = ui::markdown_fonts(ui::markdown_style(s), body);
-        let id = format!("chat-diagram-{}-{}-{block}", a.pane, said.id);
-        ui::with_diagrams(ui::reply_prose(s, source, link.clone()), style, room, id)
+        let passage = format!("{}-{}-{block}", a.pane, said.id);
+        let tables = || format!("reply-{passage}");
+        let words = source.clone();
+        ui::tables::with_tables(s, &words, tables, style, |style| {
+            let id = format!("chat-diagram-{passage}");
+            let prose = ui::reply_prose(s, source, link.clone());
+            more(ui::with_diagrams(prose, style, room, id))
+        })
     };
     let Some(blocks) = said.rich.as_ref().and_then(|(stamp, _)| {
         if live {
@@ -34,8 +41,52 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
             reply_text::display(&said.markdown, stamp)
         }
     }) else {
-        return markdown(said.markdown.clone(), 0, width).build(&s.kit);
+        return markdown(said.markdown.clone(), 0, width, Box::new(|words| words));
     };
+    let of = Shown {
+        s,
+        id: &said.id,
+        body,
+        width,
+        live,
+        selectable: true,
+    };
+    draw_blocks(&of, blocks, link.clone(), markdown)
+}
+
+/// What each part's Markdown takes on beside its own style.
+pub(crate) type More<'a> = Box<dyn FnOnce(rune_kit::Markdown) -> rune_kit::Markdown + 'a>;
+
+/// The text whose blocks are drawn.
+pub(crate) struct Shown<'a> {
+    pub(crate) s: &'a App,
+    /// Names the text, so that each of its blocks keeps its place.
+    pub(crate) id: &'a str,
+    pub(crate) body: TextStyle,
+    pub(crate) width: f32,
+    /// More of it is still arriving.
+    pub(crate) live: bool,
+    pub(crate) selectable: bool,
+}
+
+/// `blocks` of one text below each other: its cards and callouts, and
+/// `markdown` for the prose between them, which gets the source, the block's
+/// place, the room it has and its highlights. `link` follows a web address.
+pub(crate) fn draw_blocks(
+    of: &Shown<'_>,
+    blocks: Vec<Block>,
+    link: impl Fn(&mut App, &str, &mut Tx) + Clone + 'static,
+    markdown: impl Fn(String, usize, f32, More<'_>) -> El,
+) -> El {
+    let &Shown {
+        s,
+        id,
+        body,
+        width,
+        live,
+        selectable,
+    } = of;
+    let line = |words: String, font, ink| line(words, font, ink, selectable);
     let p = &s.palette;
     let prose = |part: Markdown, index, room| {
         let marks = part.decorations.into_iter().map(|style| {
@@ -52,13 +103,16 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
             };
             (style.bytes, highlight)
         });
-        markdown(part.source, index, room)
-            .link_targets(move |_| !live)
-            .highlights(marks)
-            .build(&s.kit)
-            .selection_group(false)
+        let more = Box::new(|words: rune_kit::Markdown| {
+            words.link_targets(move |_| !live).highlights(marks)
+        });
+        markdown(part.source, index, room, more).selection_group(false)
     };
-    let mut column = col().w_full().min_w(0.).gap(S12).selection_group(true);
+    let mut column = col()
+        .w_full()
+        .min_w(0.)
+        .gap(S12)
+        .selection_group(selectable);
     for (index, block) in blocks.into_iter().enumerate() {
         let child = match block {
             Block::Prose(part) => prose(part, index, width),
@@ -67,8 +121,8 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                 aspect,
                 caption,
             } => {
-                use crate::ui::scale::{S16, S24};
-                use crate::{icons, ui::icon};
+                use crate::ui::icon;
+                use crate::ui::scale::S24;
                 let name = kind.name();
                 let (glyph, waiting) = match kind {
                     Media::Map => (&icons::GLOBE, "Waiting for map details"),
@@ -144,24 +198,36 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                 href,
             } => {
                 // Never promote a card URL to a local document or app action.
-                let active = matches!(
+                let web = matches!(
                     alfonso_core::links::target(&href),
                     alfonso_core::links::Target::Web(_)
-                ) && !live;
+                );
+                let active = web && !live;
                 let address = alfonso_core::visible_text::confirmation(&href);
-                let mut card = col()
+                let sign = |glyph, size| web.then(|| ui::icon(glyph, size, p.ink_3));
+                let mut card = rune::row()
                     .w_full()
                     .min_w(0.)
                     .px(S12)
                     .py(S10)
-                    .gap(S4)
+                    .gap(S12)
+                    .items_center()
                     .radius(RADIUS_CARD)
                     .fill(p.sheet)
                     .border(1., p.rule)
                     .label(format!("{title}, {address}"))
-                    .children(line(title.clone(), TITLE, p.link_ink))
-                    .children(line(description, body, p.ink_2))
-                    .children(line(address, TEXT, p.ink_3));
+                    .children(sign(&icons::LINK, S16))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .shrink()
+                            .min_w(0.)
+                            .gap(S4)
+                            .children(line(title.clone(), TITLE, p.link_ink))
+                            .children(line(description, body, p.ink_2))
+                            .children(line(address, TEXT, p.ink_3)),
+                    )
+                    .children(sign(&icons::EXTERNAL_LINK, S12));
                 if active {
                     let link = link.clone();
                     card = card
@@ -184,12 +250,12 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
         // no such key. A callout keeps its place from the moment its opening
         // tag's line ends until the saved message takes over, so its card is
         // kept while its words grow, when it closes and once it is saved.
-        column = column.child(child.key(format!("reply-{}-{index}", said.id)));
+        column = column.child(child.key(format!("reply-{id}-{index}")));
     }
     column
 }
 
-fn line(words: String, font: TextStyle, ink: Color) -> Option<El> {
+fn line(words: String, font: TextStyle, ink: Color, selectable: bool) -> Option<El> {
     (!words.is_empty()).then(|| {
         text(words)
             .font(font)
@@ -197,7 +263,7 @@ fn line(words: String, font: TextStyle, ink: Color) -> Option<El> {
             .min_w(0.)
             .w_full()
             .wrap_anywhere()
-            .selectable(true)
+            .selectable(selectable)
     })
 }
 

@@ -199,7 +199,7 @@ fn tool_row(s: &App, at: &actions::At, row_: &Drawn, owner: &str, narrow: bool) 
     col()
         .key(row_key(at.pane, at.id))
         .role("group")
-        .label(spoken(tool, face))
+        .label(spoken(tool, face, open))
         .w_full()
         .min_w(0.)
         .child(line(s, at, row_, open, narrow))
@@ -349,6 +349,13 @@ fn details(s: &App, at: &actions::At, row_: &Drawn, owner: &str, narrow: bool) -
         .pb(GUTTER)
         .gap(S8)
         .child(meta)
+        .children(face.detail_note.map(|note| {
+            words(note, TEXT, p.ink_3)
+                .w_full()
+                .min_w(0.)
+                .wrap()
+                .a11y_hidden()
+        }))
         .children(tool.description.as_ref().map(|description| {
             col()
                 .key(actions::control_key(at.pane, at.id, "about"))
@@ -425,7 +432,7 @@ fn description_box(s: &App, at: &actions::At, description: &str, from: &str, nar
 /// What assistive technology says for a row: the tool's title and name,
 /// its state, label and who gave it, its tags, its description and the
 /// row's notes.
-fn spoken(tool: &Tool, face: &Face) -> String {
+fn spoken(tool: &Tool, face: &Face, open: bool) -> String {
     let mut said = format!(
         "{} ({}). {}. {}, {}.",
         tool.title, tool.name, face.status, face.label, face.source
@@ -437,6 +444,9 @@ fn spoken(tool: &Tool, face: &Face) -> String {
         sentence(&mut said, description);
     }
     for note in &face.notes {
+        sentence(&mut said, note);
+    }
+    if let Some(note) = face.detail_note.filter(|_| open) {
         sentence(&mut said, note);
     }
     said

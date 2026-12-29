@@ -186,7 +186,7 @@ pub use alfonso_core::views::drag_gap;
 
 /// Titles a button or card uses to open a place.
 pub const NEEDS_PLACE: &str = alfonso_core::panes::needs::TITLE;
-pub const SETTINGS_PLACE: &str = "Settings";
+pub const SETTINGS_PLACE: &str = alfonso_core::views::SETTINGS_PLACE;
 pub const COMPUTERS_PLACE: &str = "Computers";
 
 /// The saved identity stays the same for window placement and history: the

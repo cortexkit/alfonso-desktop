@@ -97,6 +97,8 @@ pub enum Action {
     InstallServer,
     /// Open the import from Magic Context 0.49.
     Import049,
+    /// Choose or download a speech model on the computer running the app.
+    SpeechModel,
     /// Open a module's command sheet on this chat.
     Command {
         /// The software that runs the chat and its session id. The sheet
@@ -122,6 +124,9 @@ impl Action {
                 ..
             } => Some("sleep wake hold"),
             Self::View(place) => place_words(place),
+            Self::SpeechModel => {
+                Some("voice messages dictation microphone transcribe Parakeet Qwen")
+            }
             _ => None,
         }
     }
@@ -137,14 +142,14 @@ fn place_words(place: &str) -> Option<&'static str> {
         "Artifacts" => "files documents reports pages",
         "Backup & Restore" => "recovery key cloud copy",
         "Catalog" => "plugins skills personas mcp servers install apps",
-        // The list of standing permissions has no page of its own.
-        "Computers" => "permissions phones apps account pair a phone sign in",
+        "Computers" => "phones apps account pair a phone sign in",
+        "Permissions" => "allowed now access revoke history answers approvals",
         "Flows" => "automations schedules reminders",
         "Memories" => "memory notes magic context dreamer",
         "Projects & Workspaces" => "folders repositories github",
         "Rooms" => "channels group chats",
         "Sign-ins & keys" => {
-            "sign in api keys passwords secrets subscriptions providers recovery key passkey"
+            "sign in api keys passwords secrets sudo subscriptions providers recovery key passkey"
         }
         "Usage" => "plans quota limits reset tokens",
         crate::wire::health::STATUS_PAGE_PLACE => "health modules services errors",
@@ -796,6 +801,7 @@ mod tests {
             vec![
                 row("Catalog"),
                 row("Computers"),
+                row("Permissions"),
                 row("Analytics"),
                 row("Memories"),
                 row("Flows"),
@@ -803,7 +809,8 @@ mod tests {
             ],
         )];
         for (query, place) in [
-            ("permission", "Computers"),
+            ("permission", "Permissions"),
+            ("revoke", "Permissions"),
             ("pair a phone", "Computers"),
             ("budgets", "Analytics"),
             ("Spending", "Analytics"),
@@ -812,6 +819,7 @@ mod tests {
             ("automations", "Flows"),
             ("api key", "Sign-ins & keys"),
             ("password", "Sign-ins & keys"),
+            ("sudo", "Sign-ins & keys"),
         ] {
             let found = filter(&places, query, |row| (&row.label, row.action.aliases()));
             let [section] = &found[..] else {

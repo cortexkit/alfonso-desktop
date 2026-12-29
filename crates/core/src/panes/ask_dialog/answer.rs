@@ -117,6 +117,18 @@ pub fn keeping(id: &str, keep: &crate::wire::ask_keep::Keep) -> Operation {
     }
 }
 
+pub fn keeping_at(
+    id: &str,
+    keep: &crate::wire::ask_keep::Keep,
+    revision: Option<u64>,
+) -> Operation {
+    let mut operation = keeping(id, keep);
+    if let Some(revision) = revision {
+        operation.choice = serde_json::json!([revision, operation.choice]).to_string();
+    }
+    operation
+}
+
 // ---------------------------------------------------------------------------
 // A form's answers.
 
@@ -174,6 +186,18 @@ pub fn first_entered(question: &Question) -> Entered {
         }
         QuestionKind::Text | QuestionKind::LongText => Entered::Text(value),
         QuestionKind::Number { .. } => Entered::Number(value),
+        QuestionKind::Unknown(_) => Entered::Unknown,
+    }
+}
+
+/// A reopened form starts a fresh round without taking the recommendations
+/// for the person. The dialog may still put their unsent draft back.
+pub fn unpicked(question: &Question) -> Entered {
+    match question.kind {
+        QuestionKind::Single(_) => Entered::Choice(None, String::new()),
+        QuestionKind::Multi(_) => Entered::Choices(Vec::new(), String::new()),
+        QuestionKind::Text | QuestionKind::LongText => Entered::Text(String::new()),
+        QuestionKind::Number { .. } => Entered::Number(String::new()),
         QuestionKind::Unknown(_) => Entered::Unknown,
     }
 }

@@ -157,6 +157,44 @@ fn an_unclear_answer_reads_the_row_once_and_sends_nothing_again() {
     }
 }
 
+/// The computer asks its runner on after it couldn't confirm a change. Its
+/// sentence stands until the row comes with the new model, however often the
+/// row is read with the old one before. Nothing is asked for or sent again by
+/// the app itself.
+#[test]
+fn an_unconfirmed_change_ends_when_the_row_has_the_model() {
+    const SAID: &str = "It isn't known yet whether the change arrived.";
+    let unconfirmed = CallError::Module(subc_protocol::ErrorBody::new("change_unconfirmed", SAID));
+    let stands = Some(ModelState::Unconfirmed(Some(SAID.into())));
+    let (mut s, watch, row) = listed();
+    says_changed(&mut s.sessions, &watch, "qs_chat");
+    let early = next_page(&mut s.sessions);
+    let (old, to) = (model_of(&s, &row), fast(NEW));
+    let (ticket, _) = s.sessions.press_model(&row, &to).unwrap();
+    assert!(s.sessions.model_reply(&ticket, Err(&unconfirmed)));
+    assert_eq!(state(&s, &row), stands);
+    page(&mut s.sessions, &early, &[chat_row()], None).unwrap();
+    assert_eq!(s.sessions.list_demand().count(), 0, "a read by itself");
+    for (now, ended) in [
+        (chat_row(), stands),
+        (with_model(&to), Some(ModelState::Changed)),
+    ] {
+        assert_eq!(model_of(&s, &row), old);
+        says_changed(&mut s.sessions, &watch, "qs_chat");
+        let reading = next_page(&mut s.sessions);
+        page(&mut s.sessions, &reading, &[now], None).unwrap();
+        assert_eq!(state(&s, &row), ended);
+    }
+    assert_eq!(model_of(&s, &row), to);
+
+    let (mut s, _, row) = listed();
+    let (ticket, _) = s.sessions.press_model(&row, &to).unwrap();
+    s.sessions.model_reply(&ticket, Err(&unconfirmed));
+    s.sessions
+        .press_model(&row, &to)
+        .expect("the person may press again");
+}
+
 #[test]
 fn a_page_already_on_its_way_doesnt_settle_an_unclear_answer() {
     let (mut s, watch, row) = listed();

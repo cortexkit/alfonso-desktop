@@ -63,11 +63,40 @@ pub(crate) fn change_out(s: &App) -> bool {
 /// What the answer to the last change said, while the Catalog's discovery
 /// of updates is still in the round it was answered in.
 pub(crate) fn message(s: &App) -> Option<&str> {
+    Some(current_feedback(s)?.text.as_ref())
+}
+
+pub(super) struct Feedback {
+    generation: u64,
+    text: std::borrow::Cow<'static, str>,
+    cannot_ask: bool,
+}
+
+fn current_feedback(s: &App) -> Option<&Feedback> {
     let held = &*s.data.cloud_catalog;
     held.switch_note
         .as_ref()
-        .filter(|(generation, _)| *generation == held.discovery.generation())
-        .map(|(_, text)| text.as_ref())
+        .filter(|note| note.generation == held.discovery.generation())
+}
+
+pub(crate) fn cannot_ask(s: &App) -> bool {
+    current_feedback(s).is_some_and(|note| note.cannot_ask)
+}
+
+pub(crate) fn clear_cannot_ask(s: &mut App) -> bool {
+    let before = crate::shown::write_stamp();
+    Shown::apply(&mut s.data.cloud_catalog, |held| {
+        if !held
+            .switch_note
+            .as_ref()
+            .is_some_and(|note| note.cannot_ask)
+        {
+            return false;
+        }
+        held.switch_note = None;
+        true
+    });
+    crate::shown::write_stamp() != before
 }
 
 /// A press on the switch drawn for `token`. The gate authorises exactly the
@@ -150,7 +179,11 @@ pub(super) fn answered(
     let Some(ReadDemand) = held.auto_updates.outcome(&attempt, &answer, route.as_ref()) else {
         return false;
     };
-    held.switch_note = feedback(&answer, prompt).map(|text| (held.discovery.generation(), text));
+    held.switch_note = feedback(&answer, prompt).map(|text| Feedback {
+        generation: held.discovery.generation(),
+        text,
+        cannot_ask: answer == Answer::Unavailable,
+    });
     held.switch_answered = match answer {
         Answer::Recorded(_) => Some(Waiting::Saving),
         Answer::Declined => None,

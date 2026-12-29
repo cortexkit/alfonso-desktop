@@ -44,6 +44,32 @@ pub(super) fn made() -> Value {
 }
 
 #[test]
+fn a_failed_spending_check_only_repeats_on_a_new_press() {
+    let mut desk = written();
+    desk.next_ids(&["open-folder", "message-example"]);
+    desk.a
+        .script
+        .queue_refusal("session.open", "spend_check_unavailable");
+    desk.send();
+    desk.until_says("The chat didn’t start because your spending couldn’t be checked. Try again in a few minutes.");
+    let first = desk.sent();
+    assert_eq!(first.len(), 1);
+    assert_eq!(desk.box_words(), "Hello");
+    desk.rig.settle();
+    assert!(desk.sent().is_empty());
+    assert!(desk.sends());
+    desk.a
+        .script
+        .queue_refusal("session.open", "session_open_unconfirmed");
+    desk.rig.rt.frame(1.);
+    settle_gate(&mut desk.rig.rt);
+    desk.send();
+    desk.until_says(&unanswered_words(STUDIO));
+    assert_eq!(desk.sent(), first);
+    assert!(!desk.sends());
+}
+
+#[test]
 fn a_refused_choice_is_named_and_the_next_message_goes_under_fresh_ids() {
     let other = "Studio refused this session: refused in a test";
     for (code, says, fixes) in [
@@ -67,7 +93,6 @@ fn a_refused_choice_is_named_and_the_next_message_goes_under_fresh_ids() {
             &[(RUNNER, "Model Runner")],
         ),
         ("request_key_reused", other.into(), &[(FOLDER, SECOND_FOLDER)]),
-        ("a_code_of_tomorrow", other.into(), &[(FOLDER, SECOND_FOLDER)]),
     ] {
         let mut desk = written();
         desk.a.script.queue_refusal("session.open", code);
@@ -311,13 +336,28 @@ fn a_session_deleted_before_its_chat_opened_leaves_the_words_and_says_so() {
     assert_eq!(desk.sent().len(), 1);
 }
 
-/// An answer that never came, one that is no receipt, and a receipt for
-/// another computer's session or for another request: none says what became
-/// of the message, so nothing more is sent, whatever the person presses or
+/// An answer that never came, one that is no receipt, a receipt for another
+/// computer's session or for another request, and an error that can come after
+/// the runner took the message: none says what became of the message, so nothing more is sent, whatever the person presses or
 /// changes.
 #[test]
 fn an_answer_that_settles_nothing_locks_send_and_no_second_message_goes() {
-    let cases: [Case; 4] = [
+    let cases: [Case; 8] = [
+        ("spending check still pending", |desk| {
+            desk.a.script.queue_refused("session.open", json!({
+                "code":"session_open_unconfirmed", "message":"pending",
+                "detail":{"send_awaits":{"reason":"spend_check","since_ms":123,"deadline_ms":987}}
+            }));
+        }),
+        ("the computer's store failed", |desk| {
+            (desk.a.script).queue_refusal("session.open", "session_store_unavailable");
+        }),
+        ("the runner didn't say", |desk| {
+            (desk.a.script).queue_refusal("session.open", "session_open_unconfirmed");
+        }),
+        ("a code of tomorrow", |desk| {
+            (desk.a.script).queue_refusal("session.open", "a_code_of_tomorrow");
+        }),
         ("lost", |desk| {
             desk.a
                 .script
@@ -369,6 +409,26 @@ fn an_answer_that_settles_nothing_locks_send_and_no_second_message_goes() {
         assert_eq!(chat_shown(&desk.rig), None, "{case}");
         assert_eq!(shown(&desk.rig), Some(desk.id), "{case}");
     }
+}
+
+/// The runner had the message although its computer answered with an error of
+/// its own. Check again finds the session by the ids the message went with, and
+/// its chat opens: one message, one session.
+#[test]
+fn a_message_that_arrived_behind_an_error_is_found_by_its_first_ids() {
+    let mut desk = written();
+    desk.next_ids(&["open-folder", "message-example"]);
+    (desk.a.script).queue_refusal("session.open", "session_store_unavailable");
+    desk.send();
+    desk.until_says(&unanswered_words(STUDIO));
+    let sent = desk.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["request_key"], "open-folder");
+    queue_chat(&desk.a, Runner::ModelRunner, Archive::ChatV1);
+    desk.a.script.set_rows(vec![made()]);
+    desk.clicks(AGAIN);
+    desk.rig.until("the chat", |rig| chat_shown(rig).is_some());
+    assert!(desk.sent().is_empty(), "sent again");
 }
 
 #[test]

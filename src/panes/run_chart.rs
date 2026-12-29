@@ -134,6 +134,24 @@ pub(crate) fn side_in_sight(s: &App, which: impl Which) -> Option<(SideTab, Work
     Some((opened.side.wanted(&s.work_side, &worker)?, worker))
 }
 
+/// The ids of the models that the chart open in window `which` names, each
+/// once.
+pub(crate) fn model_ids(s: &App, which: impl Which) -> Vec<String> {
+    let Some(Dialog::RunChart(opened)) = &*s.windows.get(which).dialog else {
+        return Vec::new();
+    };
+    let graph = runs(s, opened).and_then(|runs| runs.read.as_ref()?.as_ref().ok());
+    let mut ids: Vec<String> = Vec::new();
+    for node in graph.into_iter().flat_map(|graph| &graph.nodes) {
+        if let Some(model) = &node.model
+            && !ids.contains(model)
+        {
+            ids.push(model.clone());
+        }
+    }
+    ids
+}
+
 /// Opens the run, leaving the chart ready for keyboard navigation.
 pub(crate) fn open(s: &mut App, run: &str, agent: &str, title: &str, tx: &mut Tx) {
     install(s, tx.window_key(), run, agent, title);
@@ -289,7 +307,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
             .wanted(&s.work_side, worker)
             .map(|_| work_side::draw(s, READER_PANE, &opened.side, Some(worker), room))
     });
-    let side = rules::side(runs, s.fleet_model().now, s.zone());
+    let side = rules::side(runs, &s.data.model_names, s.fleet_model().now, s.zone());
     let has_transcript = matches!(side, Side::Transcript(_));
     let side = match side {
         Side::Empty => el(),
@@ -388,7 +406,7 @@ fn transcript(s: &InWindow, opened: &Opened, runs: &Runs, details_fit: bool) -> 
         super::transcript_notice(
             s,
             READER_PANE,
-            alfonso_core::wire::transcript::NotReadable::WORDS,
+            &alfonso_core::wire::transcript::NotReadable::words(sentences::Language::English),
         )
         .body
     } else {

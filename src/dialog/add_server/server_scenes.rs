@@ -7,16 +7,20 @@
 //! What the adapter says is its recorded list (`fixtures/
 //! connectors-local-mcp-v1`), with the pictures' program in place of a recorded
 //! one. The overview's row and the tools are the recorded ones of
-//! `fixtures/connections-local-mcp-v1.4`, under its name. The settings and
+//! `fixtures/connections-local-mcp-v1.6`, under its name. The settings and
 //! plans are written here in the recorded shapes. Core's own presses bring each
 //! state about, and nothing is sent.
 
 use alfonso_core::panes::catalog::add_server::stdio::side::{Request, Sides};
 use alfonso_core::panes::catalog::{Chip, Pick};
 use alfonso_core::panes::settings::safety::{Answer, Planned};
+use alfonso_core::wire::connection_rules::decode_policies;
+use alfonso_core::wire::connections::Connection;
+use alfonso_core::wire::connections::local_server::Answer as Answered;
 use alfonso_core::wire::connections::overview_and_targets;
 use alfonso_core::wire::connections::tools::list_reply;
 use alfonso_core::wire::mcp_adapter::{Access, decode_list};
+use alfonso_core::wire::plugin_access::listed;
 use alfonso_core::wire::settings::{EditAction, Show, decode_plan, decode_show};
 use serde_json::{Value, json};
 
@@ -31,8 +35,8 @@ const LIST: &[u8] = include_bytes!("../../../fixtures/connectors-local-mcp-v1/li
 const NO_SANDBOX: &[u8] =
     include_bytes!("../../../fixtures/connectors-local-mcp-v1/list-windows.json");
 const OVERVIEW: &[u8] =
-    include_bytes!("../../../fixtures/connections-local-mcp-v1.4/overview.json");
-const REHOLD: &[u8] = include_bytes!("../../../fixtures/connections-local-mcp-v1.4/rehold.json");
+    include_bytes!("../../../fixtures/connections-local-mcp-v1.6/overview.json");
+const REHOLD: &[u8] = include_bytes!("../../../fixtures/connections-local-mcp-v1.6/rehold.json");
 
 const SLUG: &str = "notes-index";
 const ID: &str = "plugin-added__notes_index";
@@ -46,6 +50,20 @@ const LINK: u64 = 1;
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("catalog-mcp-program", |s| {
         side(s, &Shown::default());
+    }),
+    ("catalog-mcp-program-reading", |s| {
+        side(
+            s,
+            &Shown {
+                state: ("ready", None),
+                ..Shown::default()
+            },
+        );
+        let target = tools::target(s, s.windows.first_id()).expect("the program lists its tools");
+        let shared = &mut s.data.connection_tools.shared;
+        shared.demand(&[]);
+        shared.demand(&[target]);
+        assert_eq!(shared.reads().len(), 1);
     }),
     ("catalog-mcp-program-change", |s| {
         let shown = Shown::default();
@@ -120,6 +138,24 @@ pub(crate) const SCENES: &[crate::Scene] = &[
             },
         );
     }),
+    // A server that Docker keeps apart, and the page that picks its sandbox.
+    ("catalog-mcp-program-docker", |s| side(s, &docker())),
+    // One that its command gives a folder of the computer.
+    ("catalog-mcp-program-docker-opened", |s| {
+        let args = &["run", "-i", "-v", "/home/ada/Notes:/notes", "notes-mcp"];
+        side(
+            s,
+            &Shown {
+                program: ("docker", args),
+                ..docker()
+            },
+        );
+    }),
+    ("catalog-mcp-program-docker-sandbox", |s| {
+        let shown = docker();
+        side(s, &shown);
+        change(s, &shown, Access::Full, &[], Until::Picking);
+    }),
     ("catalog-mcp-program-not-loaded", |s| {
         side(
             s,
@@ -155,6 +191,107 @@ pub(crate) const SCENES: &[crate::Scene] = &[
                 state: ("failed", Some("credential_resolution")),
                 start_error: Some("credential_unavailable"),
                 ..Shown::default()
+            },
+        );
+    }),
+    // The removal: its question, at the end of the page, and what is left
+    // when the settings kept the entry.
+    ("catalog-mcp-program-remove", |s| {
+        side(
+            s,
+            &Shown {
+                enabled: 5,
+                ..Shown::default()
+            },
+        );
+        ask_removal(s);
+    }),
+    ("catalog-mcp-program-entry-left", |s| {
+        side(s, &Shown::default());
+        ask_removal(s);
+        remove_but_leave_the_entry(s);
+    }),
+    ("catalog-mcp-program-missing", |s| {
+        side(
+            s,
+            &Shown {
+                missing: true,
+                start_error: Some("server_not_configured"),
+                ..Shown::default()
+            },
+        );
+    }),
+    ("catalog-mcp-program-missing-remove", |s| {
+        side(
+            s,
+            &Shown {
+                missing: true,
+                start_error: Some("server_not_configured"),
+                ..Shown::default()
+            },
+        );
+        ask_removal(s);
+    }),
+    // A program that waits to be accepted, in the form of the recorded rows
+    // (`accept-change.json` beside the overview).
+    ("catalog-mcp-program-accept", |s| {
+        side(
+            s,
+            &changed(|| {
+                json!({
+                    "reviewed": {
+                        "command": "python3",
+                        "args": ["/home/ada/notes_server.py"],
+                        "env_names": ["NOTES_DIR"],
+                    },
+                    "differs": ["command", "env"],
+                })
+            }),
+        );
+    }),
+    ("catalog-mcp-program-accept-variables", |s| {
+        side(
+            s,
+            &changed(|| {
+                json!({
+                    "reviewed": {
+                        "command": "/usr/bin/python3",
+                        "args": ["/home/ada/notes_server.py"],
+                        "env_names": ["NOTES_DIR"],
+                    },
+                    "differs": ["env"],
+                })
+            }),
+        );
+    }),
+    // With a rule that always allows one of its tools, which accepting ends.
+    ("catalog-mcp-program-accept-rules", |s| {
+        side(s, &changed(|| json!({ "differs": ["cwd"] })));
+        always_allow_one(s);
+    }),
+    ("catalog-mcp-program-accept-reading", |s| {
+        side(s, &changed(|| json!({})));
+        accept(s);
+    }),
+    // Changed before Service Connections kept what was accepted.
+    ("catalog-mcp-program-accept-unknown", |s| {
+        side(s, &changed(|| json!({})));
+    }),
+    ("catalog-mcp-program-accept-long", |s| {
+        side(
+            s,
+            &Shown {
+                long: true,
+                folders: &[LONG_FOLDER],
+                ..changed(|| {
+                    json!({
+                        "reviewed": {
+                            "command": "python33",
+                            "args": [format!("{LONG_FOLDER}/server.py"), "--quiet"],
+                        },
+                        "differs": ["command", "args", "cwd"],
+                    })
+                })
             },
         );
     }),
@@ -196,6 +333,8 @@ const LONG_VARIABLE: &str = "NOTES_INDEX_TOKEN_WITH_A_NAME_LONG_ENOUGH_TO_RUN_PA
 /// What a picture's program is like, as the adapter, the settings and the
 /// overview say it.
 struct Shown {
+    /// The program and its arguments, unless it changed.
+    program: (&'static str, &'static [&'static str]),
     access: Access,
     folders: &'static [&'static str],
     cwd: &'static str,
@@ -206,6 +345,12 @@ struct Shown {
     /// Another app's change to the settings waits for approval.
     pending: bool,
     start_error: Option<&'static str>,
+    /// What the overview says of a program that waits to be accepted.
+    change: Option<fn() -> Value>,
+    /// Neither the settings nor the adapter hold the program any more.
+    missing: bool,
+    /// How many Fonsos can use it.
+    enabled: u64,
     /// Neither the adapter nor the settings could be read.
     unread: bool,
     long: bool,
@@ -216,6 +361,7 @@ struct Shown {
 impl Default for Shown {
     fn default() -> Self {
         Self {
+            program: ("notes-index", &["--local"]),
             access: Access::FoldersOffline,
             folders: &[NOTES],
             cwd: NOTES,
@@ -223,6 +369,9 @@ impl Default for Shown {
             saved: None,
             pending: false,
             start_error: None,
+            change: None,
+            missing: false,
+            enabled: 2,
             unread: false,
             long: false,
             list: LIST,
@@ -238,6 +387,117 @@ fn refused() -> Shown {
         state: ("refused", Some("cwd_outside_folders")),
         ..Shown::default()
     }
+}
+
+/// A server that Docker starts.
+fn docker() -> Shown {
+    Shown {
+        program: (
+            "docker",
+            &["run", "-i", "--rm", "ghcr.io/ada-example/notes-mcp"],
+        ),
+        access: Access::Full,
+        folders: &[],
+        ..Shown::default()
+    }
+}
+
+/// A program that changed as `change` says and waits to be accepted.
+fn changed(change: fn() -> Value) -> Shown {
+    Shown {
+        start_error: Some("server_changed"),
+        change: Some(change),
+        ..Shown::default()
+    }
+}
+
+/// The pictures' program as the overview lists it.
+fn listed_row(s: &App) -> Connection {
+    crate::panes::catalog::local_server(s, ID)
+        .expect("the program is listed")
+        .row()
+        .clone()
+}
+
+fn always_allow_one(s: &mut App) {
+    let row = listed_row(s);
+    let rules = json!({ "policies": [], "rules": [{
+        "id": "1", "action": "read_note", "effect": "allow",
+        "holder": { "kind": "any_local" },
+    }] });
+    let rules = decode_policies(&serde_json::to_vec(&rules).expect("rules encode"))
+        .expect("the rules read");
+    let sides = sides_mut(s);
+    let Some(Request::ReadRules { number, .. }) = sides.ask_rules(&row) else {
+        unreachable!("the rules are read");
+    };
+    sides.rules_answered(number, Some(&rules));
+}
+
+/// Accept the change… pressed and accepted: its tools aren't read yet.
+fn accept(s: &mut App) {
+    let row = listed_row(s);
+    let sides = sides_mut(s);
+    let approval = sides.acceptance(&row).expect("nothing stops it");
+    let Request::Accept { press, .. } = sides.press_acceptance(&approval) else {
+        unreachable!("the press sends the acceptance");
+    };
+    sides.acceptance_answered(press, Answered::Done);
+}
+
+/// Remove… pressed, and every Fonso asked about answered: as many can use the
+/// program as its page says.
+fn ask_removal(s: &mut App) {
+    let row = listed_row(s);
+    let users = usize::try_from(row.enabled_for.unwrap_or_default()).unwrap_or_default();
+    let agents: Vec<String> = s
+        .model
+        .agents
+        .iter()
+        .take(users)
+        .map(|agent| agent.id.clone())
+        .collect();
+    let can_use = listed(
+        &serde_json::to_vec(&json!({ "plugins": [{
+            "package": "@local/plugin-notes-index",
+            "state": "granted",
+            "tag": "plugin:local.notes-index/v1",
+            "title": "Notes index",
+        }] }))
+        .expect("a plugin list encodes"),
+    )
+    .expect("the plugin list reads");
+    let sides = sides_mut(s);
+    for read in sides.ask_removal(&row, agents).expect("it can be removed") {
+        let Request::ReadUses { question, agent } = read else {
+            unreachable!("only who can use it is read");
+        };
+        sides.uses_answered(question, &agent, Some(&can_use));
+    }
+    let window = s.windows.first_id();
+    s.windows.get_mut(window).panes.catalog.open =
+        Some(crate::panes::catalog::Open::RemoveServer(ID.into()));
+}
+
+/// Remove pressed: Service Connections removed the program, and the settings
+/// couldn't be changed.
+fn remove_but_leave_the_entry(s: &mut App) {
+    let row = listed_row(s);
+    let show = settings(&Shown::default());
+    let sides = sides_mut(s);
+    let approval = sides.removal_approval(&row).expect("nothing stops it");
+    let Some(Request::Remove { press, .. }) = sides.press_removal(&approval) else {
+        unreachable!("the press sends the removal");
+    };
+    let next = sides.removed(press, Answered::Done);
+    let Some(Request::Settle { check }) = next.first() else {
+        unreachable!("the settings are read");
+    };
+    let next = sides.removal_settled(*check, Some(&show));
+    let Some(Request::Plan { press, .. }) = next.as_ref().and_then(|next| next.first()) else {
+        unreachable!("the entry is planned out");
+    };
+    sides.planned(*press, Planned::Lost);
 }
 
 /// The folder the program starts in: beside a long folder that very one.
@@ -283,9 +543,18 @@ fn overview(shown: &Shown) -> Value {
     row["plugin"] = json!("@local/plugin-notes-index");
     row["server"] = json!(SLUG);
     row["name"] = json!(if shown.long { LONG_NAME } else { "Notes index" });
-    row["command"] = json!("notes-index");
-    row["args"] = json!(["--local"]);
-    row["enabled_for"] = json!(2);
+    row["command"] = json!(shown.program.0);
+    row["args"] = json!(shown.program.1);
+    row["enabled_for"] = json!(shown.enabled);
+    if let Some(change) = shown.change {
+        row["command"] = json!("/usr/bin/python3");
+        row["args"] = if shown.long {
+            json!([format!("{LONG_FOLDER}/server.py"), "--name", "two words"])
+        } else {
+            json!(["/home/ada/notes_server.py"])
+        };
+        row["change"] = change();
+    }
     if let Some(error) = shown.start_error {
         row["state"] = json!("degraded");
         row["start_error"] = json!(error);
@@ -301,12 +570,18 @@ fn overview(shown: &Shown) -> Value {
 /// The program's tools, as if the side's own read had answered: the recorded
 /// two, both waiting for approval once the program changed.
 fn hold_tools(s: &mut App, shown: &Shown, digest: &str) {
-    let recorded: Value = serde_json::from_slice(REHOLD).expect("the recorded tools");
+    let mut recorded: Value = serde_json::from_slice(REHOLD).expect("the recorded tools");
     let case = if shown.start_error == Some("server_changed") {
         "tools_after"
     } else {
         "tools_before"
     };
+    // The adapter lists nothing for a program that waits to be accepted, or
+    // that the settings don't hold.
+    if shown.change.is_some() || shown.missing {
+        recorded[case]["tools"] = json!([]);
+        recorded[case]["listing"] = json!("failed");
+    }
     let body = serde_json::to_vec(&recorded[case]).expect("a tool list encodes");
     let list = list_reply(Ok(body)).expect("the recorded tool list reads");
     let window = s.windows.first_id();
@@ -329,9 +604,10 @@ fn list(shown: &Shown) -> Vec<u8> {
         .iter_mut()
         .find(|row| row["id"] == "mcp:notes")
         .expect("the recorded program");
-    row["id"] = json!(format!("mcp:{SLUG}"));
-    row["name"] = json!(SLUG);
-    row["settings"]["path"] = json!(format!("/servers/{SLUG}"));
+    let slug = if shown.missing { "another" } else { SLUG };
+    row["id"] = json!(format!("mcp:{slug}"));
+    row["name"] = json!(slug);
+    row["settings"]["path"] = json!(format!("/servers/{slug}"));
     row["status"] = json!({ "state": shown.state.0 });
     if let Some(reason) = shown.state.1 {
         row["status"]["reason"] = json!(reason);
@@ -348,15 +624,19 @@ fn list(shown: &Shown) -> Vec<u8> {
 fn settings(shown: &Shown) -> Show {
     let access = shown.saved.unwrap_or(shown.access);
     let mut entry = json!({
-        "command": "notes-index",
-        "args": ["--local"],
+        "command": shown.program.0,
+        "args": shown.program.1,
         "access": access.word(),
         "cwd": cwd(shown),
     });
     if !shown.folders.is_empty() {
         entry["folders"] = json!(shown.folders);
     }
-    let servers = json!({ SLUG: entry });
+    let servers = if shown.missing {
+        json!({})
+    } else {
+        json!({ SLUG: entry })
+    };
     let mut body = json!({
         "base_generation": 1,
         "effective": { "servers": servers },

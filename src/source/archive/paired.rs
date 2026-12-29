@@ -269,7 +269,7 @@ fn cancel_key(origin: &Origin, agent: &str) -> Option<ConflictKey> {
 
 /// Whether the Cancel last pressed under `held` still holds its conflict
 /// key: on its way, or its answer lost and nothing has settled it since.
-fn cancel_held(data: &Data, agent: &str, origin: &Origin, held: &Accepted) -> bool {
+pub(super) fn cancel_held(data: &Data, agent: &str, origin: &Origin, held: &Accepted) -> bool {
     let (Some(attempt), Some(key)) = (held.cancel_key.as_deref(), cancel_key(origin, agent)) else {
         return false;
     };

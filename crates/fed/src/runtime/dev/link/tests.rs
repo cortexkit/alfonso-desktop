@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use cortexkit_fed_client::{MutationVerdict, OriginCallError, Terminal, UnknownCause, WatchError};
+use cortexkit_fed_client::{
+    AwayReason, LinkStatus, MutationVerdict, OriginCallError, Terminal, UnknownCause, WatchError,
+};
 use fed_core::{
     frame::{CallFrameKind, EffectRef},
     identity::PublicKey,
@@ -15,7 +17,7 @@ use tracing::{
     span::{Attributes, Id, Record},
 };
 
-use super::{answers::*, library_deadline_ms};
+use super::{answers::*, is_removal, library_deadline_ms, session_cutoff_error};
 use crate::LinkError;
 
 fn peer() -> PublicKey {
@@ -34,8 +36,37 @@ fn library_deadline_rounds_up_so_it_never_fires_before_the_cutoff() {
     );
 }
 
-fn unknown() -> OriginCallError {
+#[test]
+fn new_away_reasons_keep_the_unreachable_error_and_have_distinct_diagnostics() {
+    assert_eq!(
+        session_cutoff_error(LinkStatus::Away(AwayReason::RemovedByComputer)),
+        (LinkError::CannotBeReached, Some("removed_by_computer"))
+    );
+    assert_eq!(
+        session_cutoff_error(LinkStatus::Away(AwayReason::AccountUnreachable)),
+        (LinkError::CannotBeReached, Some("account_unreachable"))
+    );
+}
+
+#[test]
+fn computers_only_a_proved_peer_removal_ends_the_link() {
+    assert!(is_removal(&LinkStatus::Away(AwayReason::RemovedByComputer)));
+    for reason in [
+        AwayReason::NotAnswering,
+        AwayReason::AccountUnreachable,
+        AwayReason::NoNetwork,
+        AwayReason::ClosedWithoutAnswer,
+        AwayReason::NotPaired,
+        AwayReason::Failed,
+    ] {
+        assert!(!is_removal(&LinkStatus::Away(reason)), "{reason:?}");
+    }
+    assert!(!is_removal(&LinkStatus::Stopped));
+}
+
+fn unknown(may_have_effects: bool) -> OriginCallError {
     OriginCallError::OutcomeUnknown {
+        may_have_effects,
         effect: EffectRef {
             incarnation: "i".into(),
             seq: 1,
@@ -48,9 +79,12 @@ fn unknown() -> OriginCallError {
 #[test]
 fn a_read_without_its_terminal_maps_as_the_cutoff_says() {
     let peer = peer();
-    assert_eq!(call_error(peer, unknown(), true, "m"), LinkError::TimedOut);
     assert_eq!(
-        call_error(peer, unknown(), false, "m"),
+        call_error(peer, unknown(false), true, "m"),
+        LinkError::TimedOut
+    );
+    assert_eq!(
+        call_error(peer, unknown(false), false, "m"),
         LinkError::CannotBeReached
     );
     assert_eq!(
@@ -89,6 +123,31 @@ fn reply(kind: CallFrameKind, binary: bool, body: &[u8]) -> Terminal {
         binary,
         body: body.to_vec(),
     }
+}
+
+#[test]
+fn a_restore_hint_explains_a_proven_unsent_change_but_cannot_prove_it() {
+    let bytes = br#"{"code":"fed_target_unavailable","message":"unavailable","detail":{"host_reason":"restoring"}}"#;
+    let answer = |verdict| {
+        change_answer(
+            peer(),
+            Ok((reply(CallFrameKind::Error, false, bytes), verdict)),
+            false,
+            "send",
+        )
+    };
+    assert_eq!(
+        answer(MutationVerdict::DidNotRun),
+        Err(LinkError::NotSentRestoring)
+    );
+    assert_eq!(
+        answer(MutationVerdict::Unknown),
+        Err(LinkError::CannotBeReached)
+    );
+    assert!(matches!(
+        answer(MutationVerdict::Ran),
+        Err(LinkError::Refused { .. })
+    ));
 }
 
 #[test]
@@ -148,7 +207,7 @@ fn the_dispatch_verdict_decides_whether_a_lost_reply_is_safe_to_retry() {
         Err(LinkError::NotSent { timed_out: true })
     );
     assert_eq!(
-        change_answer(peer(), Err(unknown()), true, "send"),
+        change_answer(peer(), Err(unknown(true)), true, "send"),
         Err(LinkError::TimedOut)
     );
 }
@@ -335,6 +394,7 @@ fn refusals_without_hold_reason_keep_their_earlier_link_reading() {
 fn a_change_whose_answer_was_too_long_is_unknown_and_its_log_line_says_so() {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let left_out = || OriginCallError::OutcomeUnknown {
+        may_have_effects: true,
         effect: EffectRef {
             incarnation: "i".into(),
             seq: 1,
@@ -371,6 +431,7 @@ fn a_change_whose_stored_answer_is_gone_ran_and_is_never_not_sent() {
         "the change ran, but this device doesn't keep its answer",
     ] {
         let answer_gone = || OriginCallError::OutcomeUnknown {
+            may_have_effects: true,
             effect: EffectRef {
                 incarnation: "i".into(),
                 seq: 7,
@@ -403,6 +464,7 @@ fn a_change_whose_stored_answer_is_gone_ran_and_is_never_not_sent() {
         UnknownCause::DeviceFailed,
     ] {
         let lost = || OriginCallError::OutcomeUnknown {
+            may_have_effects: true,
             effect: EffectRef {
                 incarnation: "i".into(),
                 seq: 8,

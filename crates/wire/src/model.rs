@@ -520,6 +520,9 @@ impl Wait {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Item {
+    /// The note belongs to this item, not its position in a changing lane.
+    /// Older sample boards have no item ids.
+    pub id: Option<String>,
     pub text: String,
     pub state: ItemState,
     pub wait: Option<Wait>,
@@ -650,6 +653,11 @@ pub struct Ask {
     pub id: String,
     pub agent: String,
     pub kind: AskKind,
+    /// The Fonso that the question went to instead of the person, or that had it
+    /// when it ended. The person can read such a question and never answers it.
+    /// Live only.
+    #[serde(skip)]
+    pub recipient: Option<Recipient>,
     pub at: i64,
     /// When an approval lapses unanswered.
     pub expires: Option<i64>,
@@ -677,6 +685,10 @@ pub struct Ask {
     /// have none.
     #[serde(skip)]
     pub attachments: Vec<Attachment>,
+    /// The person's reviews of those files, newest first. Live only, and none
+    /// from a Prefrontal older than naming them on the ask.
+    #[serde(skip)]
+    pub reviews: Vec<AskReview>,
     /// Older Prefrontals omit this capability; absent means false so the app
     /// does not offer a photo send they may refuse.
     #[serde(default)]
@@ -736,6 +748,8 @@ pub struct Ask {
     /// are not kept.
     #[serde(skip)]
     pub kept: Option<KeptForLater>,
+    #[serde(skip)]
+    pub reopening: crate::wire::ask_reopen::History,
 }
 
 /// A question the person kept for later, from Prefrontal's `kept_for_later`.
@@ -805,6 +819,17 @@ pub enum Attached {
         /// A link need not carry an attachment time.
         attached_at_ms: Option<i64>,
     },
+}
+
+/// A review the person wrote on one of an ask's files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskReview {
+    pub id: String,
+    /// The version of the file that the notes are on. Agent Coordination leaves
+    /// it out when the review was filed together with an ask of several files.
+    pub artifact: Option<String>,
+    /// When the asking Fonso last answered a note, if it has.
+    pub answered_at: Option<i64>,
 }
 
 /// A stored file an ask's attachment replaced.
@@ -1009,6 +1034,8 @@ pub struct Work {
     pub at: Option<i64>,
     pub model: Option<String>,
     pub note: Option<String>,
+    /// A reported reason for failure, when the work reply includes one.
+    pub failure: Option<String>,
     /// The id Prefrontal charts how it ran by, for an Athena consult or a spec
     /// campaign. The design sample's work is not a real run, so it has none.
     #[serde(default)]
@@ -1061,7 +1088,20 @@ pub struct SpendLimitPause {
 }
 
 pub use crate::spend_pause::SpendLimit;
-pub use alfonso_chat::ask_calls::{ClosedAsk, Closing};
+pub use alfonso_chat::ask_calls::{Closing, Recipient, WITH_FONSO};
+
+/// A row in the Alfonso’s list of closed questions.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ClosedAsk {
+    pub id: String,
+    pub question: String,
+    pub outcome: String,
+    pub answer: Option<String>,
+    pub closed_at: i64,
+    pub revision: Option<u64>,
+    pub reopenable: Option<bool>,
+    pub reopen_blocked: Option<String>,
+}
 
 /// What an open worker is doing, independently of its lifecycle status.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1077,22 +1117,27 @@ pub struct RunState {
 
 impl RunState {
     pub fn shown_state<'a>(&'a self, fallback: &'a str) -> &'a str {
-        match self.state.as_str() {
-            "running" | "waiting" | "paused" => &self.state,
-            _ => fallback,
+        use crate::work_phase::Phase;
+        // A terminal lifecycle state is newer than evidence that the worker was open.
+        if !Phase::of(fallback).over() && Phase::of(&self.state).session_open() {
+            &self.state
+        } else {
+            fallback
         }
     }
 
     /// Unknown reasons stay plain waiting, rather than exposing wire vocabulary.
     pub fn waiting_words(&self, now_ms: i64, zone: Zone) -> Option<String> {
-        (self.state == "waiting").then(|| {
-            let words = match self.waiting_on.as_deref() {
-                Some("research") => "Waiting on a sidekick",
-                Some("answer") => "Waiting for an answer",
-                _ => "Waiting",
-            };
-            since_words(words, self.since_ms, now_ms, zone)
-        })
+        (crate::work_phase::Phase::of(&self.state) == crate::work_phase::Phase::WorkerWaiting).then(
+            || {
+                let words = match self.waiting_on.as_deref() {
+                    Some("research") => "Waiting on a sidekick",
+                    Some("answer") => "Waiting for an answer",
+                    _ => "Waiting",
+                };
+                since_words(words, self.since_ms, now_ms, zone)
+            },
+        )
     }
 }
 
@@ -2149,14 +2194,18 @@ impl Model {
         let work = self.work.get(&agent.id).map_or(&[][..], Vec::as_slice);
         let count = |kind: &str| {
             work.iter()
-                .filter(|w| w.kind == kind && w.state == "running")
+                .filter(|w| {
+                    w.kind == kind
+                        && crate::work_phase::Phase::of(&w.state)
+                            == crate::work_phase::Phase::Running
+                })
                 .count() as u32
         };
         Some(Running {
-            masons: count("mason"),
-            sidekicks: count("sidekick"),
-            consults: count("consult"),
-            campaigns: count("campaign"),
+            masons: count("Mason"),
+            sidekicks: count("Sidekick"),
+            consults: count("Athena"),
+            campaigns: count("Spec"),
         })
     }
 
@@ -2416,13 +2465,18 @@ pub fn tokens(n: f64) -> String {
 /// a little of the context or a quota with a little left never reads as
 /// none, and 99.6% reads ">99%", not "100%", so a cache hit rate with a miss
 /// in it never reads as perfect. A share past the whole, such as a context
-/// over its window, shows as it is.
+/// over its window, shows as it is, or ">100%" if the excess would round away.
 pub fn percent(share: f64) -> String {
     let value = share * 100.;
     if value > 0. && value < 0.5 {
         "<1%".into()
+    } else if value == 0.5 {
+        // Half-to-even formatting would show zero for this nonzero share.
+        "1%".into()
     } else if (99.5..100.).contains(&value) {
         ">99%".into()
+    } else if share > 1. && value <= 100.5 {
+        ">100%".into()
     } else {
         format!("{value:.0}%")
     }
@@ -2611,12 +2665,7 @@ mod chip_tests {
         let mut sleep = DndLayer::until("move_hold", 8_000_000);
         for (claim, until_ms, chip, words) in [
             ("future", Some(7_200_000), "02:00", "asleep"),
-            (
-                "move",
-                Some(3_600_000),
-                "01:00",
-                "moving to another computer",
-            ),
+            ("move", Some(3_600_000), "01:00", "moving"),
             (
                 "restart",
                 Some(60_000),
@@ -2807,6 +2856,7 @@ mod tests {
             state,
             wait: None,
             eta,
+            id: None,
             eta_from_wait: from_wait,
             follow_up: None,
         };
@@ -2972,6 +3022,7 @@ mod tests {
             state: ItemState::Blocked,
             wait: Some(wait(ask)),
             eta: None,
+            id: None,
             eta_from_wait: false,
             follow_up: None,
         };
@@ -3065,6 +3116,7 @@ mod tests {
             state: ItemState::Blocked,
             wait: Some(wait),
             eta: None,
+            id: None,
             eta_from_wait: false,
             follow_up: None,
         };
@@ -3462,6 +3514,29 @@ mod tests {
         assert_eq!(number(313_000.), "313,000");
         assert_eq!(number(999.), "999");
         assert_eq!(number(1_234_567.), "1,234,567");
+    }
+
+    #[test]
+    fn whole_percent_reserves_zero_and_one_hundred_for_exact_shares() {
+        for (share, expected) in [
+            (0., "0%"),
+            (0.00101010101010101, "<1%"),
+            (0.00499, "<1%"),
+            (0.005, "1%"),
+            (0.0051, "1%"),
+            (0.025, "2%"),
+            (0.32, "32%"),
+            (0.99499, "99%"),
+            (0.995, ">99%"),
+            (0.99999, ">99%"),
+            (1., "100%"),
+            (1.001, ">100%"),
+            (1.005, ">100%"),
+            (1.006, "101%"),
+            (1.2, "120%"),
+        ] {
+            assert_eq!(percent(share), expected, "{share}");
+        }
     }
 
     #[test]

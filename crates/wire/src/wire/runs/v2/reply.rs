@@ -26,6 +26,9 @@ pub struct Money {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Figures {
     pub calls: u64,
+    /// Paid plan extras before adjustments, already counted. Older reports omit them.
+    #[serde(default, deserialize_with = "crate::wire::paid_extras::subset")]
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     /// A role with no exact whole-token count is absent, not zero.
     pub tokens: Tokens,
     /// Recorded charges by currency, in the service's order. Empty means no
@@ -263,6 +266,9 @@ pub struct Retirement {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GroupFigures {
     pub calls: u64,
+    /// Paid plan extras before adjustments, already counted. Older reports omit them.
+    #[serde(default, deserialize_with = "crate::wire::paid_extras::subset")]
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     pub tokens: Tokens,
     pub cost: Vec<Money>,
     pub list_value: ListValue,
@@ -320,6 +326,8 @@ pub struct DeducedCoverage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Totals {
     pub executions: u64,
+    /// A subset of the recorded charges, not another charge to add to them.
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     pub running: u64,
     /// Executions whose status is unknown.
     pub unknown: u64,
@@ -508,6 +516,9 @@ fn totals(value: Value, what: &str) -> Result<Totals, Failure> {
     #[derive(Deserialize)]
     struct Wire {
         executions: u64,
+        // Absent on older services and on totals without paid extras.
+        #[serde(default, deserialize_with = "crate::wire::paid_extras::subset")]
+        paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
         running: u64,
         unknown: u64,
         pending_measurements: u64,
@@ -526,6 +537,7 @@ fn totals(value: Value, what: &str) -> Result<Totals, Failure> {
     let mut skipped = 0;
     Ok(Totals {
         executions: wire.executions,
+        paid_extras: wire.paid_extras,
         running: wire.running,
         unknown: wire.unknown,
         pending_measurements: wire.pending_measurements,
@@ -601,15 +613,16 @@ impl ScopedListPage {
     pub fn decode(body: &[u8], request: &ScopedListRequest) -> Result<Self, ScopedFailure> {
         let mut reply = scoped_reply(body, LIST)?;
         let computers = request.computers;
-        let coverage =
-            Coverage::decode_runs_list(computers, reply.remove("computers")).map_err(|error| {
-                match error {
-                    CoverageError::OutOfOrder if request.after.is_some() => {
-                        ScopedFailure::Inconsistent
-                    }
-                    _ => ScopedFailure::Failure(unreadable_coverage(LIST)),
-                }
+        let mut coverage = Coverage::decode_runs_list(computers, reply.remove("computers"))
+            .map_err(|error| match error {
+                CoverageError::OutOfOrder if request.after.is_some() => ScopedFailure::Inconsistent,
+                _ => ScopedFailure::Failure(unreadable_coverage(LIST)),
             })?;
+        if let Some(coverage) = &mut coverage {
+            coverage
+                .read_credits(reply.remove("credit_warnings"))
+                .map_err(|reason| Failure::Unreadable(reason.into()))?;
+        }
         let ListPage {
             revision,
             rows,

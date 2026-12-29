@@ -27,6 +27,7 @@ fn row(id: &str, name: &str, category: &str, kind: Kind, state: State) -> Connec
         gateway: None,
         sync: None,
         sync_conflict: None,
+        moving: None,
         this_computer_only: false,
         cost: crate::wire::connectors::cost::Metadata::Unknown,
     }

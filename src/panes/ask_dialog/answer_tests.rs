@@ -63,6 +63,16 @@ fn live_with(
     configure: impl FnOnce(&mut App),
 ) -> (Runtime<App>, Shared) {
     let mut rt = window_of(size);
+    let shared = live_in(&mut rt, which, replies, configure);
+    (rt, shared)
+}
+
+fn live_in(
+    rt: &mut Runtime<App>,
+    which: AskScene,
+    replies: Vec<Result<Option<Vec<ThreadEntry>>, Refused>>,
+    configure: impl FnOnce(&mut App),
+) -> Shared {
     let shared = Shared::default();
     let wire = shared.clone();
     let mut replies = replies.into_iter();
@@ -84,13 +94,13 @@ fn live_with(
             reply
         }));
     });
-    settle(&mut rt, 3);
+    settle(rt, 3);
     let form = matches!(&*rt.state.windows.first().dialog, Some(Dialog::Ask(opened))
         if opened.taken.form.is_some());
     if form {
-        crate::screen_tests::read_form(&mut rt);
+        crate::screen_tests::read_form(rt);
     }
-    (rt, shared)
+    shared
 }
 
 /// Lists the window's ordinary asks on this computer, as this computer's
@@ -113,6 +123,7 @@ pub(super) fn list_asks(s: &mut App) {
             revision: 1,
             reply_deliver: Vec::new(),
             revision_deliver: None,
+            review_notice: None,
         })
         .collect();
     s.data.asks.apply(Update::All { rows, at: None });
@@ -467,6 +478,73 @@ fn one_press_readies_an_option_and_a_second_answers_through_the_gate() {
     assert!(!listed(&rt, &id), "the ask is still listed");
 }
 
+/// An option answers without what the person wrote in the box for their own
+/// words. The first press says so, and after the second the words are with the
+/// closed question, where they can be copied or thrown away.
+#[test]
+fn an_option_says_it_leaves_the_typed_answer_and_keeps_it_with_the_question() {
+    const WORDS: &str = "Yes, but only the test page";
+    for by_key in [false, true] {
+        let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None)]);
+        let id = opened(&rt).unwrap();
+        let label = first_option(&rt);
+        let ask = rt.state.model.asks.iter().find(|ask| ask.id == id);
+        let ask = ask.unwrap().clone();
+        write(&mut rt, ANSWER, WORDS);
+        assert_eq!(rt.state.panes.ask_dialog.written(&id, ANSWER), WORDS);
+        let option = rect_of(&rt, "option-1").unwrap();
+        if by_key {
+            physical(&mut rt, Key::Text("1".into()));
+        } else {
+            click_at(&mut rt, option, 0.);
+        }
+        assert!(sent(&wire).is_empty(), "one press answered");
+        assert!(top_of(&rt, "Press again to answer without your text").is_some());
+        assert!(top_of(&rt, READIED).is_none());
+        if by_key {
+            physical(&mut rt, Key::Text("1".into()));
+        } else {
+            click_at(&mut rt, option, 12.);
+        }
+        settle(&mut rt, 2);
+        assert_eq!(sent(&wire).len(), 1);
+        assert_eq!(sent(&wire)[0]["answer"], label.as_str());
+        assert!(opened(&rt).is_none(), "the dialog stayed open");
+        assert_eq!(rt.state.drafts.ask_writing(&id).as_deref(), Some(WORDS));
+
+        let row = alfonso_core::model::ClosedAsk {
+            id: id.clone(),
+            question: ask.q.clone(),
+            outcome: "answered".into(),
+            answer: Some(label),
+            closed_at: rt.state.model.now,
+            ..alfonso_core::model::ClosedAsk::default()
+        };
+        rt.update(move |s, _| {
+            let by = crate::dialog::one_holder::By::Itself(s.windows.first_id());
+            super::open_closed(s, by, &ask.agent, &row).unwrap();
+        });
+        settle(&mut rt, 3);
+        assert_eq!(rt.state.panes.ask_dialog.written(&id, ANSWER), WORDS);
+        for control in ["ask-copy-draft-answer", "ask-discard-draft-answer"] {
+            assert!(rect_of(&rt, control).is_some(), "no {control}");
+        }
+    }
+}
+
+/// The words an answer is made of are done with once it was taken.
+#[test]
+fn an_answer_in_the_persons_own_words_leaves_nothing_behind() {
+    let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None)]);
+    let id = opened(&rt).unwrap();
+    write(&mut rt, ANSWER, "Ship it on Friday");
+    let button = rect_of(&rt, &format!("{OWN_WORDS}-send")).unwrap();
+    click_at(&mut rt, button, 0.);
+    settle(&mut rt, 2);
+    assert_eq!(sent(&wire).len(), 1);
+    assert_eq!(rt.state.drafts.ask_writing(&id), None);
+}
+
 #[test]
 fn the_two_clicks_of_a_double_click_ready_the_option_and_send_nothing() {
     let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None)]);
@@ -571,6 +649,141 @@ fn own_words_send_trimmed_on_return_and_on_the_button_and_an_empty_field_sends_n
     let words = sent(&wire);
     assert_eq!(words.len(), 1);
     assert_eq!(words[0]["answer"], "Next week");
+}
+
+#[test]
+fn multiline_answer_keeps_the_half_answer_and_updates_the_foot_while_open() {
+    const FIRST: &str = "Yes, but only under two conditions:";
+    const SECOND: &str = "Keep the original and make a copy.";
+    let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None)]);
+    press(&mut rt, Key::Enter);
+    assert!(typing_in(&rt, OWN_WORDS));
+    press(&mut rt, Key::Text(FIRST.into()));
+
+    let hints = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.split('/').any(|part| part == "dialog-hints"))
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+    };
+    let enter = alfonso_core::input::RETURN;
+    assert!(
+        hints(&rt)
+            .windows(2)
+            .any(|line| line == [enter, "Send answer"])
+    );
+    rt.update(|s, _| s.input.plain = alfonso_core::input::KeyChoice::NewLine);
+    settle(&mut rt, 2);
+    let changed = hints(&rt);
+    assert!(
+        changed
+            .windows(3)
+            .any(|line| line == ["Shift", enter, "Send answer"]),
+        "{changed:?}"
+    );
+    assert!(
+        changed.windows(2).any(|line| line == [enter, "New line"]),
+        "{changed:?}"
+    );
+
+    let id = opened(&rt).unwrap();
+    physical_return(&mut rt);
+    assert!(sent(&wire).is_empty());
+    assert_eq!(
+        rt.state.panes.ask_dialog.written(&id, ANSWER),
+        format!("{FIRST}\n")
+    );
+    press(&mut rt, Key::Text(SECOND.into()));
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    rt.repeat_key(KeyEvent {
+        key: Key::Enter,
+        mods: shift,
+    });
+    settle(&mut rt, 2);
+    assert!(sent(&wire).is_empty(), "a repeat alone must not send");
+    physical_with(&mut rt, Key::Enter, shift);
+    let answers = sent(&wire);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0]["answer"], format!("{FIRST}\n{SECOND}"));
+}
+
+#[test]
+fn multiline_clarification_sends_both_lines_from_its_box_and_quote_field() {
+    for quote in [false, true] {
+        let (mut rt, wire) = live(AskScene::Plain, vec![]);
+        let id = opened(&rt).unwrap();
+        rt.update(move |s, _| {
+            s.input.plain = alfonso_core::input::KeyChoice::NewLine;
+            if quote {
+                let draft = super::field_editor(s, crate::state::FIRST, &id, ASKED);
+                assert!(draft.add("The original plan."));
+                super::publish_field(s, crate::state::FIRST, &id, ASKED);
+            }
+        });
+        press(&mut rt, Key::Text("q".into()));
+        assert!(typing_in(&rt, QUESTION));
+        if quote {
+            press(&mut rt, Key::Up);
+        }
+        press(&mut rt, Key::Text("Could you confirm".into()));
+        physical_return(&mut rt);
+        assert!(sent(&wire).is_empty());
+        let id = opened(&rt).unwrap();
+        let draft = rt.state.panes.ask_dialog.composer(&id, ASKED).unwrap();
+        let text = if quote {
+            &draft.quotes[0].before
+        } else {
+            &draft.text
+        };
+        assert_eq!(
+            text, "Could you confirm\n",
+            "writing above a quote: {quote}"
+        );
+        press(&mut rt, Key::Text("which copy?".into()));
+        physical_with(
+            &mut rt,
+            Key::Enter,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+        let questions = sent(&wire);
+        assert_eq!(questions.len(), 1);
+        let text = questions[0]["requestText"].as_str().unwrap();
+        assert!(text.contains("Could you confirm\nwhich copy?"), "{text:?}");
+        assert_eq!(text.contains("The original plan."), quote);
+    }
+}
+
+#[test]
+fn multiline_answer_accepts_both_configured_chords_without_interrupting() {
+    for mods in [
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    ] {
+        let (mut rt, wire) = live_with((1400., 900.), AskScene::Plain, vec![Ok(None)], |s| {
+            s.input.plain = alfonso_core::input::KeyChoice::NewLine;
+            s.input.command_return = alfonso_core::input::KeyChoice::Interrupt;
+            s.input.option_return = alfonso_core::input::KeyChoice::Interrupt;
+        });
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Text("Keep both copies.".into()));
+        physical_with(&mut rt, Key::Enter, mods);
+        let answers = sent(&wire);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["answer"], "Keep both copies.");
+    }
 }
 
 #[test]

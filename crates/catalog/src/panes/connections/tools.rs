@@ -19,6 +19,9 @@
 //! them. A value this app doesn't know never shows as written: it reads as
 //! one of the "unavailable" words below, and its row offers nothing.
 
+use crate::clock::Zone;
+use crate::model::number;
+use crate::wire::connections::ToolListChange;
 use crate::wire::connections::tools::{
     HeldReason, Label, LabelSource, NotOffered, Status, Tag, Tool,
 };
@@ -31,10 +34,41 @@ pub mod write;
 
 // ---- Words
 
+/// That the service `owner` changed its own list of tools: "Linear changed its
+/// tools on 21 December: 135 new, 81 gone." The year stands with the day when
+/// it isn't that of `now`. Only the counts there are stand in it. None when
+/// there is no such count, or no such day.
+pub fn list_changed(owner: &str, change: &ToolListChange, now: i64, zone: Zone) -> Option<String> {
+    use chrono::Datelike as _;
+    let counts: Vec<String> = [
+        (change.added, "new"),
+        (change.changed, "changed"),
+        (change.removed, "gone"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{} {what}", number(count as f64)))
+    .collect();
+    if counts.is_empty() {
+        return None;
+    }
+    let at = zone.at(change.at_ms)?;
+    let this_year = zone.at(now).is_some_and(|now| now.year() == at.year());
+    let day = at.format(if this_year { "%-d %B" } else { "%-d %B %Y" });
+    Some(format!(
+        "{owner} changed its tools on {day}: {}.",
+        counts.join(", ")
+    ))
+}
+
 /// A tool Alfonsos may use.
 pub const ON: &str = "On";
 /// A tool held until the person approves the version listed.
 pub const NEEDS_APPROVAL: &str = "Needs approval";
+/// A tool of a program that changed, until the program's own list was read.
+pub const BEING_READ: &str = "Reading\u{2026}";
+/// A tool of a program that changed, while the program's list can't be read.
+pub const NOT_READ: &str = "Not read yet";
 /// A tool held for good: it can return credentials.
 pub const BLOCKED: &str = "Blocked";
 /// A tool the person switched off.
@@ -168,6 +202,8 @@ pub struct Face {
     pub tags: Vec<&'static str>,
     /// Lines under the row's facts, in order.
     pub notes: Vec<&'static str>,
+    /// What switching on would do, shown only in the opened details.
+    pub detail_note: Option<&'static str>,
     pub offer: Offer,
 }
 
@@ -182,6 +218,7 @@ pub struct Face {
 /// | on, no reason | On | Turn off, label editor |
 /// | on, but offered to no Fonso | Can't be used, and why | Turn off, label editor |
 /// | held for a new or changed tool | Needs approval | Review… (to Approve…), Turn off, label editor |
+/// | held until a changed program's list was read | Reading… | Turn off |
 /// | held, returns credentials | Blocked, and why | Turn off |
 /// | off, no reason | Off | Turn on…, label editor |
 /// | off, held for a new or changed tool underneath | Off, and that switching on won't approve it | Turn on…, label editor |
@@ -202,6 +239,7 @@ pub fn face(tool: &Tool) -> Face {
     };
     let none = Offer::default();
     let mut notes = Vec::new();
+    let mut detail_note = None;
     let (status, offer) = match (tool.status, tool.held_reason) {
         (Status::Active, None) => (
             // A switch that stands on would say the tool works.
@@ -211,13 +249,29 @@ pub fn face(tool: &Tool) -> Face {
         (Status::Held, Some(HeldReason::NewTool | HeldReason::Changed)) => {
             (NEEDS_APPROVAL, offers(true, true, false, true))
         }
+        // The list says in a few seconds whether there is anything to approve.
+        (Status::Held, Some(HeldReason::ListUnread)) => {
+            (BEING_READ, offers(false, true, false, false))
+        }
+        // The service reads the list again by itself.
+        (Status::Held, Some(HeldReason::ListFailed)) => {
+            (NOT_READ, offers(false, true, false, false))
+        }
         (Status::Held, Some(HeldReason::ReturnsCredentials)) => {
             notes.push(RETURNS_CREDENTIALS);
             (BLOCKED, offers(false, true, false, false))
         }
         (Status::Off, None) => (OFF, offers(false, false, true, true)),
-        (Status::Off, Some(HeldReason::NewTool | HeldReason::Changed)) => {
-            notes.push(HELD_UNDERNEATH);
+        (
+            Status::Off,
+            Some(
+                HeldReason::NewTool
+                | HeldReason::Changed
+                | HeldReason::ListUnread
+                | HeldReason::ListFailed,
+            ),
+        ) => {
+            detail_note = Some(HELD_UNDERNEATH);
             (OFF, offers(false, false, true, true))
         }
         (Status::Off, Some(HeldReason::ReturnsCredentials)) => {
@@ -251,6 +305,7 @@ pub fn face(tool: &Tool) -> Face {
         source: source_words(tool.label_source),
         tags,
         notes,
+        detail_note,
         offer: if view_only { none } else { offer },
     }
 }

@@ -362,9 +362,11 @@ fn subject_of(id: &str, value: &Value) -> Option<Subject> {
             sha256,
             agent: agent?,
         }),
+        // The question's id stands in the subject. The review's own `askId` is
+        // empty unless the review came with a question of its own.
         Some("artifact") => Some(Subject::Artifact {
             artifact: text(subject, "artifact")?,
-            ask: text(value, "askId")?,
+            ask: text(subject, "ask").or_else(|| text(value, "askId"))?,
             sha256,
         }),
         _ => Some(Subject::Review {
@@ -1954,6 +1956,16 @@ pub mod tests {
             Document::Artifact {
                 artifact: "<artifact-1>".into()
             }
+        );
+        // The review's own `askId` is null. The file's question is in its
+        // subject, and without it nobody could answer a note.
+        assert!(get["reply"]["askId"].is_null());
+        let Some(Subject::Artifact { artifact, ask, .. }) = &review.subject else {
+            panic!("{:?}", review.subject);
+        };
+        assert_eq!(
+            (artifact.as_str(), ask.as_str()),
+            ("<artifact-1>", "ask_attachment_design")
         );
         let first = &review.notes[0];
         assert_eq!(

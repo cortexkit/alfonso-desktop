@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use alfonso_core::history::Document;
-use alfonso_core::panes::words::LinkOrigin;
+use alfonso_core::panes::words::{LinkOrigin, Machine};
 use alfonso_core::wire::quick_chat::listed_computer;
 
 use super::Data;
@@ -35,7 +35,7 @@ impl Data {
         LinkOrigin {
             chat: self.chat_of(agent),
             agent: Some(agent.to_owned()),
-            computer: None,
+            ..LinkOrigin::default()
         }
     }
 
@@ -43,6 +43,11 @@ impl Data {
     /// that is this computer, or when nothing says it is another. The way to
     /// it need not be open: words read from a computer stay that computer's.
     pub(crate) fn words_elsewhere(&self, origin: &LinkOrigin) -> Option<OtherComputer> {
+        if let Some(written_on) = &origin.written_on
+            && let Some(place) = self.machine_elsewhere(written_on)
+        {
+            return place;
+        }
         let listed = origin.computer.as_deref();
         listed
             .map(|computer| self.paired(computer))
@@ -74,6 +79,24 @@ impl Data {
         })
     }
 
+    /// Whether `machine` is another computer than this one, and which: no
+    /// answer at all while nothing tells the two apart.
+    fn machine_elsewhere(&self, machine: &Machine) -> Option<Option<OtherComputer>> {
+        if self.quick_sessions.is_here(&machine.id)
+            || self.project_computers.this_computer() == Some(machine.id.as_str())
+        {
+            return Some(None);
+        }
+        let known = self.machines().id_of(&machine.id).is_some()
+            || self.quick_sessions.knows_here()
+            || self.project_computers.this_computer().is_some();
+        known.then(|| {
+            Some(OtherComputer {
+                name: self.name_of_computer(&machine.id, machine.name.as_deref()),
+            })
+        })
+    }
+
     /// The other computer that has the quick sessions of `owner`, a
     /// computer's id. Before this computer's own id is known, only a paired
     /// computer's id says that it is another.
@@ -86,15 +109,24 @@ impl Data {
         if entry.is_none() && !self.quick_sessions.knows_here() {
             return None;
         }
+        Some(OtherComputer {
+            name: self.name_of_computer(owner, None),
+        })
+    }
+
+    /// What the computer `id` is called: as a paired one, then as `said`
+    /// where its words came with a name, then as its sessions' rows call it.
+    fn name_of_computer(&self, id: &str, said: Option<&str>) -> Option<String> {
+        let mut entries = self.links.paired_entries().into_iter();
+        let entry = entries.find(|entry| entry.box_id == Some(id));
         let paired = entry.and_then(|entry| self.paired(entry.fingerprint).name);
-        // A computer with no name of its own is called what its rows call it.
         let rails = ShownBy::peek(&self.quick_session_rails).values();
         let mut rows = rails.flat_map(|rail| rail.rows.iter());
-        let row = rows.find(|row| row.key.owner.as_str() == owner);
-        let listed = row.map(|row| row.computer.as_str());
-        Some(OtherComputer {
-            name: paired.or_else(|| self.machines().label(owner, listed)),
-        })
+        let listed = || {
+            let row = rows.find(|row| row.key.owner.as_str() == id);
+            row.map(|row| row.computer.as_str())
+        };
+        paired.or_else(|| self.machines().label(id, said.or_else(listed)))
     }
 
     fn paired(&self, fingerprint: &str) -> OtherComputer {
@@ -111,8 +143,8 @@ impl Data {
                 Document::ChatFile { chat, .. } => Some(chat.clone()),
                 _ => None,
             },
-            agent: None,
             computer: self.document_computer(document).map(str::to_owned),
+            ..LinkOrigin::default()
         }
     }
 

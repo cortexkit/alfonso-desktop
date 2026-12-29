@@ -9,6 +9,9 @@ use subc_client_rs::SubcConsumer;
 use super::Failure;
 use crate::wire::{Op, full_read_options, request};
 
+mod table;
+pub use table::{Head, Point, Table, full_table, read_table, table};
+
 /// Selects series interval ends in [from_ms, to_ms), without widening. Latest
 /// heads are independent of this range. Astrocyte refuses negative starts and
 /// ranges whose start is not before their end; there is no timezone member.
@@ -25,6 +28,10 @@ impl Request {
 
     pub fn params(&self) -> Value {
         json!(self)
+    }
+
+    pub fn table_params(&self) -> Value {
+        json!({"from_ms": self.from_ms, "to_ms": self.to_ms, "view": "table"})
     }
 }
 

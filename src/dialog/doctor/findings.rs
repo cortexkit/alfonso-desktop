@@ -450,7 +450,7 @@ fn finding(s: &InWindow, card: &Card, index: usize, picked: bool, state: CardSta
         )
         .children(card.commands.iter().enumerate().map(|(i, advice)| {
             let copy = format!("Copy {}", advice.command);
-            let spoken = spoken::about_text(&copy, &card.sentence);
+            let spoken = spoken::about_text(&copy, &card.sentence, sentences::Language::English);
             command(s, advice, copy_key(index, i), spoken)
         }))
         .children(
@@ -671,7 +671,7 @@ fn action_row(s: &InWindow, card: &Card, action: &Action, preview: Option<f32>, 
                 fix::offer_key(key),
                 label,
                 // Every finding can have this button.
-                &spoken::about_text(spoken, &card.sentence),
+                &spoken::about_text(spoken, &card.sentence, sentences::Language::English),
                 Weight::Primary,
                 Size::Form,
                 !disabled,

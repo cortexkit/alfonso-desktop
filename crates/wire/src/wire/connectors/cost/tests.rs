@@ -253,7 +253,7 @@ fn synced_billing_refusals_do_not_look_like_success_or_an_unknown_error() {
 }
 
 #[test]
-fn duplicate_billing_records_keep_the_earliest_allowance_and_require_a_reviewed_set() {
+fn duplicate_billing_records_keep_the_earliest_allowance_and_name_every_version() {
     let sample = pin(fixture_bytes!("sync-conflict-listing-v1.3/cases.json"));
     let mut key = allowance_row();
     let inventory = &sample["duplicate_merge"]["inventory"];
@@ -269,16 +269,127 @@ fn duplicate_billing_records_keep_the_earliest_allowance_and_require_a_reviewed_
                 allowance: Some(Allowance::new("5.00", Unit::Usd).unwrap())
             }
         );
-        assert_eq!(
-            edit_request(
-                &key,
-                std::slice::from_ref(&key),
+        // However the row orders its versions, the request sorts them.
+        let mut turned = key.clone();
+        turned.sync.as_mut().unwrap().items.reverse();
+        let sent = [&key, &turned].map(|row| {
+            let (_, _, bytes) = edit_request(
+                row,
+                std::slice::from_ref(row),
                 Some(Basis::MeteredApi),
-                None
-            ),
-            Err(InvalidEdit::Conflict)
-        );
+                None,
+            )
+            .unwrap();
+            pin(&bytes)["params"]["items"].clone()
+        });
+        let ids: Vec<_> = sent[0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["item_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.is_sorted());
+        assert_eq!(sent[0], sent[1]);
     }
+}
+
+/// The recorded shared key, whose one version is `1111…` at version 1.
+fn shared_key(id: &str) -> Connector {
+    let versions = pin(fixture_bytes!("sync-change-sets-v1/changes.json"));
+    let mut key = decode_list(&body(&versions["single_version"]["credential"]))
+        .unwrap()
+        .remove(0);
+    id.clone_into(&mut key.id);
+    let items = &mut key.sync.as_mut().unwrap().items;
+    assert_eq!(items.len(), 1);
+    items[0].item_id = "1".repeat(32);
+    items[0].version = 1;
+    key
+}
+
+#[test]
+fn a_shared_key_s_edit_names_its_versions_as_the_vault_recorded_it() {
+    let sample = pin(fixture_bytes!("sync-change-sets-v1.2/billing.json"));
+    let recorded = &sample["allowance"]["not_found"]["request"];
+    let key = shared_key(recorded["params"]["credential_id"].as_str().unwrap());
+    let allowance = Allowance::new("5.00", Unit::Usd).unwrap();
+    let (_, _, sent) = edit_request(
+        &key,
+        std::slice::from_ref(&key),
+        Some(Basis::MeteredApi),
+        Some(&allowance),
+    )
+    .unwrap();
+    assert_eq!(pin(&sent), *recorded);
+    assert_eq!(
+        std::str::from_utf8(&sent).unwrap(),
+        concat!(
+            r#"{"method":"operator.op","params":{"op":"admin.set_charge_basis","v":3,"#,
+            r#""credential_id":"apikey:openai:sync-billing","charge_basis":"metered_api","#,
+            r#""allowance":{"amount":"5.00","unit":"usd"},"#,
+            r#""items":[{"item_id":"11111111111111111111111111111111","version":1}]}}"#,
+        )
+    );
+    // The older operation without an allowance differs in its version alone.
+    let mut plan = sample["basis"]["not_found"]["request"].clone();
+    plan["params"]["v"] = json!(3);
+    let (_, _, sent) = edit_request(
+        &key,
+        std::slice::from_ref(&key),
+        Some(Basis::SubscriptionIncluded),
+        None,
+    )
+    .unwrap();
+    assert_eq!(pin(&sent), plan);
+}
+
+#[test]
+fn a_shared_key_needs_the_versions_that_were_shown() {
+    let shown = shared_key("apikey:openai:work");
+    let edit = |current: &Connector| {
+        edit_request(
+            &shown,
+            std::slice::from_ref(current),
+            Some(Basis::MeteredApi),
+            None,
+        )
+    };
+    let mut later = shown.clone();
+    later.sync.as_mut().unwrap().items[0].version += 1;
+    assert_eq!(edit(&later), Err(InvalidEdit::Changed));
+    let mut unlisted = shown.clone();
+    unlisted.sync.as_mut().unwrap().items.clear();
+    assert_eq!(edit(&unlisted), Err(InvalidEdit::Conflict));
+    assert_eq!(
+        edit_request(&unlisted, std::slice::from_ref(&unlisted), None, None),
+        Err(InvalidEdit::Conflict)
+    );
+}
+
+#[test]
+fn only_a_short_line_of_the_vault_is_shown_as_its_sentence() {
+    let reply = |message: Value| {
+        body(&json!({"result": {"error": {"code": "sync_update_needed", "message": message}}}))
+    };
+    let said = "Update CortexKit on Studio first.";
+    assert_eq!(
+        decode_edit_reply(&reply(json!(said))),
+        Err(Failure::Refused(Refusal::SyncUpdateNeeded))
+    );
+    assert_eq!(refusal_sentence(&reply(json!(said))).as_deref(), Some(said));
+    for unusable in [
+        json!(null),
+        json!("  "),
+        json!("a\nb"),
+        json!("a".repeat(401)),
+    ] {
+        assert_eq!(refusal_sentence(&reply(unusable)), None);
+    }
+    assert_eq!(
+        decode_edit_reply(br#"{"error":{"code":"sync_conflict_unresolved"}}"#),
+        Err(Failure::Refused(Refusal::SyncConflictUnresolved))
+    );
 }
 
 #[test]
@@ -296,14 +407,18 @@ fn a_local_cost_request_cannot_choose_between_synced_versions() {
     let synced = decode_list(&body(&versions["single_version"]["credential"])).unwrap();
     let shared = &synced[0];
     assert_eq!(shared.sync.as_ref().unwrap().items.len(), 1);
-    for (shown, current) in [
-        (single, key),
-        (key, single),
-        (key, key),
-        (single, shared),
-        (shared, single),
-        (shared, shared),
-    ] {
+    // A shared key can be edited, but only over the versions that were shown.
+    let one = std::slice::from_ref(shared);
+    assert!(edit_request(shared, one, Some(Basis::MeteredApi), None).is_ok());
+    let mut unshared = shared.clone();
+    unshared.sync = None;
+    for (shown, current) in [(&unshared, shared), (shared, &unshared)] {
+        assert_eq!(
+            edit_request(shown, std::slice::from_ref(current), None, None),
+            Err(InvalidEdit::Changed)
+        );
+    }
+    for (shown, current) in [(single, key), (key, single), (key, key)] {
         assert_eq!(
             edit_request(
                 shown,

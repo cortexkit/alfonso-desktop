@@ -356,6 +356,7 @@ struct Answer {
 pub struct Listing {
     scope: Scope,
     computers: Computers,
+    shared_credit_history: bool,
     visit: u64,
     /// Whether the window is reading at all: not after it is left.
     active: bool,
@@ -412,9 +413,14 @@ impl Listing {
 
     /// Begins a visit in an explicit computer scope, with its first page due.
     pub fn new_scoped(scope: Scope, computers: Computers) -> Self {
+        Self::new_with_credit_history(scope, computers, false)
+    }
+
+    pub fn new_with_credit_history(scope: Scope, computers: Computers, supported: bool) -> Self {
         Listing {
             scope,
             computers,
+            shared_credit_history: computers == Computers::All && supported,
             visit: next_number(),
             active: true,
             epoch: 1,
@@ -466,8 +472,23 @@ impl Listing {
     /// Begins another visit, forgetting the view if the query, connection
     /// or computer scope changed.
     pub fn visit_scoped(&mut self, scope: Scope, computers: Computers) {
-        if scope != self.scope || computers != self.computers {
-            *self = Self::new_scoped(scope, computers);
+        self.visit_with_credit_history(scope, computers, self.shared_credit_history);
+    }
+
+    /// The credit choice belongs to the whole walk. Changing it retires the
+    /// old cursor and totals together, even if the scope has not changed.
+    pub fn visit_with_credit_history(
+        &mut self,
+        scope: Scope,
+        computers: Computers,
+        supported: bool,
+    ) {
+        let shared_credit_history = computers == Computers::All && supported;
+        if scope != self.scope
+            || computers != self.computers
+            || shared_credit_history != self.shared_credit_history
+        {
+            *self = Self::new_with_credit_history(scope, computers, shared_credit_history);
             return;
         }
         self.visit = next_number();
@@ -859,6 +880,7 @@ impl Listing {
             query: self.scope.query.clone(),
             limit: PAGE,
             computers: self.computers,
+            shared_credit_history: self.shared_credit_history,
             after,
         };
         if let Err(error) = request.params() {

@@ -100,7 +100,7 @@ impl Adding {
     /// Remembers the device once a press has authorized opening its attempt.
     pub fn picked(&mut self, device: &Candidate) {
         self.step = AddStep::Started {
-            device: device.name.clone(),
+            device: candidate_name(device).spoken(),
             class: device.class,
         };
     }
@@ -114,10 +114,19 @@ pub fn class_word(class: Class) -> &'static str {
     }
 }
 
+fn candidate_name(device: &Candidate) -> super::DeviceName {
+    let class = match device.class {
+        Class::Phone => "phone",
+        Class::App => "app",
+    };
+    super::device_name(Some(&device.name), &device.fingerprint, class)
+}
+
 /// The parts of a device row in the chooser, with the keyboard pick marked.
 pub struct Choice<'a> {
     /// The device as the computer reported it.
     pub device: &'a Candidate,
+    pub name: String,
     /// The row's spoken label.
     pub label: String,
     /// Kind, platform and short pairing fingerprint.
@@ -143,17 +152,26 @@ pub fn chooser<'a>(target: &str, at: usize, state: &'a RemotePairing) -> (String
         (Some(list), _) if !list.is_empty() => Choices::List(
             list.iter()
                 .enumerate()
-                .map(|(index, device)| Choice {
-                    device,
-                    index,
-                    picked: index == at,
-                    label: format!("Add {} to {target}", device.name),
-                    summary: format!(
-                        "{} · {} · {}",
-                        class_word(device.class),
-                        platform(&device.platform),
-                        device.short_fingerprint
-                    ),
+                .map(|(index, device)| {
+                    let name = candidate_name(device);
+                    let label = format!("Add {} to {target}", name.spoken());
+                    let system = platform(&device.platform);
+                    let summary = match name.short_id {
+                        Some(id) => format!("{id} · {system}"),
+                        None => format!(
+                            "{} · {system} · {}",
+                            class_word(device.class),
+                            device.short_fingerprint
+                        ),
+                    };
+                    Choice {
+                        device,
+                        index,
+                        picked: index == at,
+                        name: name.title,
+                        label,
+                        summary,
+                    }
                 })
                 .collect(),
         ),

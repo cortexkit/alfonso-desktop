@@ -156,7 +156,7 @@ fn notes_on_a_replaced_copy_are_named_on_its_row_and_neither_go_nor_count() {
         row_words(None, Some(on)).earlier.as_deref(),
         Some("1 note is on an earlier version")
     );
-    assert_eq!(behind.line(), None, "the row says it");
+    assert_eq!(behind.line(false), None, "the row says it");
     // The newest copy that holds notes is the one its words open, in
     // whichever order the notes are held.
     let now = on_copy("ask_1", "art_2", "c", &["Now.", ""]);
@@ -207,7 +207,7 @@ fn notes_on_a_document_taken_out_of_the_question_have_a_line_of_their_own() {
     let behind = Behind::of(&ask, [&gone]);
     assert_eq!(behind.replaced_by(0), None);
     assert_eq!(
-        behind.line().as_deref(),
+        behind.line(false).as_deref(),
         Some(
             "2 notes are on an earlier version of a document. \
              Your answer goes without these notes."
@@ -233,7 +233,7 @@ fn notes_on_a_document_taken_out_of_the_question_have_a_line_of_their_own() {
         on_file,
     ];
     assert_eq!(Behind::of(&ask, &others), Behind::default());
-    assert_eq!(Behind::default().line(), None);
+    assert_eq!(Behind::default().line(true), None);
 }
 
 #[test]
@@ -266,15 +266,27 @@ fn the_line_and_the_controls_name_what_goes() {
         with_notes("Press again to answer", both),
         "Press again to answer with 2 notes"
     );
+    let asks = "Press again to answer";
+    assert_eq!(readied(asks, false, count(0, 0, 0)), asks);
+    assert_eq!(readied(asks, false, both), format!("{asks} with 2 notes"));
+    assert_eq!(
+        readied(asks, true, count(0, 0, 0)),
+        "Press again to answer without your text"
+    );
+    assert_eq!(
+        readied(asks, true, both),
+        "Press again to answer with 2 notes, not your text"
+    );
     let tip = crate::panes::ask_dialog::send_answer_tip;
     let key = crate::input::RETURN;
     assert_eq!(
-        tip(count(0, 0, 0)),
+        tip(count(0, 0, 0), key),
         format!("Send your answer \u{b7} {key}")
     );
+    let shifted = format!("Shift+{key}");
     assert_eq!(
-        tip(both),
-        format!("Send your answer with 2 notes \u{b7} {key}")
+        tip(both, &shifted),
+        format!("Send your answer with 2 notes \u{b7} {shifted}")
     );
 }
 

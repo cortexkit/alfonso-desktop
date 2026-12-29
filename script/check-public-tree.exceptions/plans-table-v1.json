@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/plans-table-v1/full-omitted-view.json",
+    "category": "account-id",
+    "sha256": "663c28869f9d825cdfdbe17d64f308ad75075da58024bbf0156ff4ad9d3d875e",
+    "reason": "Accounts carry invented names such as synthetic-excluded, made by the test program that recorded the sample"
+  }
+]

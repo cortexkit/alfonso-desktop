@@ -57,6 +57,42 @@ impl Data {
         self.take_sample_steps(steps);
     }
 
+    /// A temporary refusal is silent until the watch opened after the
+    /// first pause fails too. Have both watches answer at the times the
+    /// follower asks, without delaying the screenshot for a real timer.
+    pub(crate) fn repeated_chat_refusal(&mut self, chat: &Key, why: Failure) {
+        self.watch_sample(chat);
+        self.show_sample_lists(&[(
+            Screen(u64::MAX - 1),
+            chat.clone(),
+            Sees {
+                view: View::Full,
+                at_end: true,
+                between: None,
+            },
+        )]);
+        let lists = ShownBy::quiet(&mut self.chat_lists);
+        let first = lists.samples[chat];
+        let now = lists.clock.now();
+        let steps = lists
+            .chats
+            .handle(chat, Event::Ended(first, Err(why.clone())), now);
+        let at = steps
+            .iter()
+            .find(|step| &step.chat == chat)
+            .and_then(|step| step.output.wake_at)
+            .expect("the watch will be tried again");
+        self.take_sample_steps(steps);
+        let lists = ShownBy::quiet(&mut self.chat_lists);
+        let steps = lists.chats.handle(chat, Event::Tick, at);
+        self.take_sample_steps(steps);
+        let lists = ShownBy::quiet(&mut self.chat_lists);
+        let second = lists.samples[chat];
+        assert_ne!(first, second, "a new watch was opened");
+        let steps = lists.chats.handle(chat, Event::Ended(second, Err(why)), at);
+        self.take_sample_steps(steps);
+    }
+
     /// Holds only the newest `entries` of what `whole` says.
     #[cfg(test)]
     #[track_caller]
@@ -69,6 +105,30 @@ impl Data {
     pub(crate) fn hold_chat_as(&mut self, chat: &Key, opening: &Answer, at: i64) {
         self.watch_sample(chat);
         self.tell_sample_watch_at(chat, opening, at);
+    }
+
+    /// Has Entorhinal answer that no session of `agent` is open.
+    #[cfg(test)]
+    pub(crate) fn hold_no_open_session(&mut self, agent: &str) {
+        use alfonso_core::wire::{SnapshotEvent, sessions::Notice};
+        let none = Notice::Resync {
+            sessions: Some(Vec::new()),
+        };
+        ShownBy::quiet(&mut self.sessions)
+            .agent(agent)
+            .apply(SnapshotEvent::Notice(none, Vec::new()));
+    }
+
+    /// Has the sample of `chat` stand for the copy kept from when it was last
+    /// read, until this is called with false: its watch has answered then.
+    #[cfg(test)]
+    pub(crate) fn hold_kept_chat(&mut self, chat: &Key, kept: bool) {
+        let lists = ShownBy::quiet(&mut self.chat_lists);
+        if kept {
+            lists.kept_only.insert(chat.clone());
+        } else {
+            lists.kept_only.remove(chat);
+        }
     }
 
     /// Has the follower open a watch of `chat` anew, for a sample to speak on.
@@ -361,6 +421,12 @@ impl Data {
         ShownBy::quiet(&mut self.chat_lists).clock.pause();
     }
 
+    /// Forgets all of `chat`, which no screen shows, as when others took its room.
+    pub(crate) fn forget_chat_list(&mut self, chat: &Key) {
+        ShownBy::quiet(&mut self.chat_lists).chats.forget(chat);
+        self.forget_chat_lists();
+    }
+
     /// Opens the watch of `chat`, which the follower has asked for anew, with the
     /// end of `whole`.
     #[track_caller]
@@ -394,7 +460,7 @@ fn watch(entries: usize) -> What {
 }
 
 /// The part of `whole` that answers `what`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn served(whole: &Answer, what: &What) -> Answer {
     use alfonso_chat::list::shared::{Entry, Kind, Stretch};
 
@@ -452,7 +518,11 @@ pub(crate) fn served(whole: &Answer, what: &What) -> Answer {
         } => Some(before.clone()),
         _ => place(range.end),
     };
+    // A watch on an empty Conversation still covers the end of the chat.
+    // Without that stretch its first live reply falls outside the known
+    // rows, even though the watch delivered it.
     if !range.is_empty()
+        || matches!(what, What::Watch { .. })
         || matches!(
             what,
             What::Read {

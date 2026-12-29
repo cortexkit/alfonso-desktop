@@ -350,7 +350,7 @@ fn work_choices_hold_each_task_under_its_own_kind_of_work() {
 fn runner_choices_are_both_runners_with_the_programs_seen_under_each() {
     let held = held();
     let runners = filters::choices(Group::Runner, &held.sources());
-    assert_eq!(labels(&runners), ["Model Runner", "Thalamus"]);
+    assert_eq!(labels(&runners), ["Model Runner", "Third-Party Harnesses"]);
     // Model Runner's runs name Model Runner itself: no narrower choice.
     assert!(runners[0].children.is_empty());
     assert_eq!(labels(&runners[1].children), ["OpenCode", "Pi"]);
@@ -374,7 +374,7 @@ fn a_chosen_child_names_its_parent_away_from_the_picker() {
     );
     assert_eq!(
         label(Pick::Runner(runner(RunnerKind::Thalamus, Some("pi")))),
-        "Thalamus \u{203a} Pi"
+        "Third-Party Harnesses \u{203a} Pi"
     );
     assert_eq!(
         label(Pick::Runner(runner(RunnerKind::Broca, None))),

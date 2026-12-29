@@ -20,7 +20,7 @@ fn key(key: Key) -> KeyEvent {
 }
 
 fn take_keyboard(rt: &mut Runtime<App>) {
-    rt.update(|_, tx| tx.focus(pane_key(PANE), false));
+    rt.update(|_, tx| tx.focus(pane_key(PANE), true));
     settle(rt, 3);
     assert_eq!(keyboard_at(rt), Some(pane_key(PANE)));
 }
@@ -59,7 +59,7 @@ fn working(draft: bool, scripted: bool) -> (Runtime<App>, String, transcript::Ke
         chat.ring_in_sight("now", PANE),
         "Working is not visible: {:?} in {:?}",
         rect_of(&rt, "now"),
-        rect_of(&rt, "chat-2")
+        rect_of(&rt, &chat_area(&rt.state, 2))
     );
     if !draft {
         assert!(rect_of(&rt, "stop").is_some());
@@ -287,7 +287,7 @@ fn moving_one_ring_rebuilds_at_most_its_two_rows_and_rest_builds_nothing() {
 }
 
 fn sight(rt: &Runtime<App>, element: &str) -> bool {
-    let [_, y, _, height] = rect_of(rt, "chat-2").unwrap();
+    let [_, y, _, height] = rect_of(rt, &chat_area(&rt.state, 2)).unwrap();
     rect_of(rt, element).is_some_and(|[_, top, _, h]| top < y + height && top + h > y)
 }
 
@@ -300,7 +300,7 @@ fn forty_steps_stay_in_sight_and_down_after_a_wheel_move_rings_the_first_visible
         assert_eq!(ring(&rt, &agent), Some(id.as_str()));
         assert!(sight(&rt, &id), "{id} is not in sight");
     }
-    let [x, y, w, h] = rect_of(&rt, "chat-2").unwrap();
+    let [x, y, w, h] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     rt.wheel(x + w / 2., y + h / 2., 2. * h);
     settle(&mut rt, 3);
     assert!(!sight(&rt, "said-ring-message-30"));
@@ -549,6 +549,43 @@ fn enter_on_an_ask_card_opens_the_named_ask() {
         panic!("Enter did not open the ringed ask");
     };
     assert_eq!(opened.id, id);
+}
+
+/// In a narrow chat, what became of an ask reads to its end inside the card,
+/// however long the option is that the Fonso went ahead with.
+#[test]
+fn how_an_ask_ended_stays_inside_its_card() {
+    let sample = crate::chat::sample::named("asks").unwrap();
+    let mut asks = sample.items.into_iter().filter_map(|item| match item {
+        Item::Ask(ask) if !ask.stub && ask.answers.is_empty() => Some(ask),
+        _ => None,
+    });
+    for (open, name) in [(true, "waiting"), (false, "over")] {
+        let mut ask = asks
+            .find(|ask| (ask.open == Some(true)) == open)
+            .unwrap_or_else(|| panic!("the sample has no ask that is {name}"));
+        ask.stands = "No answer \u{b7} went ahead with Keep the shop\u{2019}s green for the \
+                      whole page, and look at the colours again once the season is over"
+            .into();
+        let (stands, key) = (ask.stands.clone(), format!("ask-{}", ask.id));
+        let (rt, _) = chat(vec![Item::Ask(ask)], Level::Activity, (460., 700.));
+        let card = rect_of(&rt, &key).expect("the card is drawn");
+        let words = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_ref() == Some(&stands))
+            .expect("its last line is drawn");
+        let ([x, y, w, h], [left, top, width, height]) = (words.rect, card);
+        assert!(
+            x >= left && x + w <= left + width,
+            "{name}: {x} {w} in {card:?}"
+        );
+        assert!(
+            y >= top && y + h <= top + height,
+            "{name}: {y} {h} in {card:?}"
+        );
+        assert!(h > 30., "{name}: more than one line, {h}");
+    }
 }
 
 #[test]

@@ -236,7 +236,7 @@ fn a_shared_prompt_explains_the_effect_of_decline_and_close() {
     assert!(drawn(&rt, "2:00 left"));
     assert!(drawn(&rt, "on Hosted Computer"));
     assert!(
-        !drawn(&rt, "Only this computer can answer"),
+        !drawn(&rt, words::FOOT),
         "a shared prompt claimed only this computer can answer"
     );
     rt.update(|s, _| s.close_dialog(s.windows.first_id()));
@@ -290,7 +290,7 @@ fn a_confirmation_shows_recorded_folder_prompts_and_distinguishes_literal_codes(
             assert!(drawn(&rt, r"Fonsos\u{000A}and Projects"));
             if shared {
                 assert!(drawn(&rt, r"Field\u{000A}Computer"));
-                assert!(!drawn(&rt, "Only this computer can answer"));
+                assert!(!drawn(&rt, words::FOOT));
             }
             assert!(drawn(&rt, shown), "{shown}, shared={shared}");
             assert_eq!(planned(&rt, "sign"), 0);
@@ -305,7 +305,11 @@ fn only_a_targeted_prompt_claims_exclusive_access() {
         let (mut rt, watch) = window(true);
         rt.update(|s, _| s.data.approval_keys.system = system);
         ask(&mut rt, &watch, "single");
-        assert!(drawn(&rt, "Only this computer can answer"));
+        assert!(drawn(
+            &rt,
+            "You can answer only on the computer showing this window."
+        ));
+        assert!(!drawn(&rt, "Only this computer can answer"));
         assert!(drawn(&rt, "Expires in 2:00."));
         assert!(!drawn(&rt, "all devices"));
         let end = now(&rt) + 120_001;
@@ -322,14 +326,14 @@ fn only_a_targeted_prompt_claims_exclusive_access() {
             &rt,
             "Close hides it here. Decline ends it on all devices."
         ));
-        assert!(!drawn(&rt, "Only this computer can answer"));
+        assert!(!drawn(&rt, words::FOOT));
         let end = now(&rt) + 120_001;
         set_now(&mut rt, end);
         rt.frame(0.);
         // Unlike a targeted request, a shared one closes at expiry.
         assert_eq!(dialog_for(&rt), None);
         assert_eq!(phase(&rt, "broadcast"), None);
-        assert!(!drawn(&rt, "Only this computer can answer"));
+        assert!(!drawn(&rt, words::FOOT));
         assert!(!drawn(&rt, "all devices"));
         assert_eq!(planned(&rt, "sign"), 0);
         assert_eq!(planned(&rt, "answer"), 0);

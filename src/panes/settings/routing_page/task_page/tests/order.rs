@@ -10,24 +10,6 @@ const ROWS: [&str; 3] = [
     "3. example/retired-model, High thinking, Example, Retired",
 ];
 
-/// The page with its order as `values`.
-fn ordered(values: &[&str]) -> Value {
-    page_with(|page| {
-        let entries = &mut row(page, "tasks", SUMMARY)["order"]["entries"];
-        let served = entries.as_array().unwrap().clone();
-        let entry = |value: &&str| {
-            let known = served.iter().find(|entry| entry["value"] == **value);
-            known.cloned().unwrap_or_else(|| {
-                let (model, variant) = value.rsplit_once(':').unwrap_or((*value, ""));
-                let variant = (!variant.is_empty()).then_some(variant);
-                json!({"value": value, "model": model, "variant": variant,
-                       "state": "ready", "reason": null})
-            })
-        };
-        *entries = values.iter().map(entry).collect();
-    })
-}
-
 /// The page of the chat summaries with the models their order can hold.
 fn opened_with_offers() -> Runtime<App> {
     let mut rt = opened(SUMMARY, &sample(PAGE));
@@ -219,33 +201,6 @@ fn a_thinking_level_is_picked_from_the_served_ones() {
     );
     let default = [SONNET_HIGH, SOL, RETIRED_HIGH];
     assert_eq!(answered(&mut rt, &ordered(&default)), order_of(&default));
-}
-
-/// Terra can run as it is, so it joins at once. Grok has named levels only,
-/// and nothing is asked for before one is picked.
-#[test]
-fn a_model_joins_at_its_end_and_one_with_named_levels_asks_for_one_first() {
-    let mut rt = opened_with_offers();
-    press(&mut rt, ADD);
-    click_on(&mut rt, "picker-row-0");
-    assert_eq!(names_in_order(&rt)[3], "4. GPT-6.1 Terra, Default, OpenAI");
-    let more = [SONNET_HIGH, SOL_HIGH, RETIRED_HIGH, TERRA];
-    assert_eq!(answered(&mut rt, &ordered(&more)), order_of(&more));
-
-    press(&mut rt, ADD);
-    click_on(&mut rt, "picker-row-0");
-    assert_eq!(changes(&mut rt), Vec::<Value>::new());
-    assert!(menu_open(&rt, FIRST), "its levels are offered");
-    assert!(labelled(&rt, "Low thinking").is_some());
-    choose(&mut rt, 1);
-    let more = [
-        SONNET_HIGH,
-        SOL_HIGH,
-        RETIRED_HIGH,
-        TERRA,
-        "xai/grok-4.7:high",
-    ];
-    assert_eq!(changes(&mut rt), [order_of(&more)]);
 }
 
 #[test]

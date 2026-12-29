@@ -21,9 +21,11 @@ use alfonso_core::operator_review::{
         LocalStatus, LocalWatchUpdate,
     },
 };
+use alfonso_core::panes::approval_key as words;
 use subc_client_rs::{
     CallError, CatalogList, OperatorReviewAnswerOutcome, OperatorReviewDecision,
-    OperatorReviewSubscription, ReviewWatchEvent, SubcConsumer, VerifiedOperatorReview,
+    OperatorReviewEndReason, OperatorReviewSubscription, ReviewWatchEvent, SubcConsumer,
+    VerifiedOperatorReview,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -48,23 +50,32 @@ impl Readiness {
     }
 }
 
-#[derive(Clone)]
 struct Offer {
     consumer: Arc<SubcConsumer>,
     epoch: u64,
-    report: Report,
 }
 
-impl Offer {
-    fn current(&self) -> bool {
-        self.report.current() && self.consumer.current_epoch() == self.epoch
+#[derive(Default)]
+struct Offered {
+    connection: Option<Arc<Offer>>,
+    // A catalog read can pause answers without ending a working review watch.
+    report: Option<Report>,
+}
+
+impl Offered {
+    fn carries(&self, offer: &Arc<Offer>) -> bool {
+        offer.consumer.current_epoch() == offer.epoch
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, offer))
     }
 }
 
 /// Tells the local reviews which connection offers them. The default tells
 /// nothing: the reviews are switched off.
-#[derive(Default)]
-pub(in crate::source) struct Offers(Option<watch::Sender<Option<Offer>>>);
+#[derive(Clone, Default)]
+pub(in crate::source) struct Offers(Option<watch::Sender<Offered>>);
 
 impl Offers {
     pub(in crate::source) fn publish(
@@ -73,33 +84,40 @@ impl Offers {
         epoch: u64,
         report: Report,
         catalog: &CatalogList,
-    ) {
-        self.publish_ops(consumer, epoch, report, &catalog.subc_ops);
-    }
-
-    fn publish_ops(
-        &self,
-        consumer: &Arc<SubcConsumer>,
-        epoch: u64,
-        report: Report,
-        ops: &[String],
-    ) {
-        let Some(send) = &self.0 else { return };
-        let offer = ["operator.review_watch", "operator.review_answer"]
+    ) -> bool {
+        let Some(send) = &self.0 else { return false };
+        let served = ["operator.review_watch", "operator.review_answer"]
             .iter()
-            .all(|needed| ops.iter().any(|op| op == needed))
-            .then(|| Offer {
+            .all(|needed| catalog.subc_ops.iter().any(|op| op == needed));
+        if !served {
+            return self.clear();
+        }
+        send.send_if_modified(|held| {
+            // Answers use the new report even when the watch stays the same.
+            held.report = Some(report);
+            if held
+                .connection
+                .as_ref()
+                .is_some_and(|offer| offer.epoch == epoch && Arc::ptr_eq(&offer.consumer, consumer))
+            {
+                return false;
+            }
+            held.connection = Some(Arc::new(Offer {
                 consumer: consumer.clone(),
                 epoch,
-                report,
-            });
-        send.send_replace(offer);
+            }));
+            true
+        });
+        false
     }
 
-    pub(in crate::source) fn clear(&self) {
-        if let Some(send) = &self.0 {
-            send.send_replace(None);
-        }
+    pub(in crate::source) fn clear(&self) -> bool {
+        self.0.as_ref().is_some_and(|send| {
+            send.send_if_modified(|held| {
+                held.report = None;
+                held.connection.take().is_some()
+            })
+        })
     }
 }
 
@@ -117,7 +135,7 @@ fn start_if_ready(readiness: Readiness, out: Out, clock: Clock) -> Offers {
     if !readiness.allowed() {
         return Offers::default();
     }
-    let (sender, offers) = watch::channel(None);
+    let (sender, offers) = watch::channel(Offered::default());
     let (send, input) = mpsc::channel(1);
     let verification = Arc::new(AtomicU64::new(0));
     let service = Service {
@@ -230,13 +248,17 @@ enum End {
 }
 
 impl Service {
-    async fn run(mut self, mut offers: watch::Receiver<Option<Offer>>) {
+    async fn run(mut self, mut offers: watch::Receiver<Offered>) {
         let mut pause = FIRST_PAUSE;
         loop {
             if offers.has_changed().is_err() {
                 break;
             }
-            let offer = offers.borrow_and_update().clone().filter(Offer::current);
+            let offer = offers
+                .borrow_and_update()
+                .connection
+                .clone()
+                .filter(|offer| offer.consumer.current_epoch() == offer.epoch);
             let Some(offer) = offer else {
                 if self.without_watch(offers.changed()).await.is_err() {
                     break;
@@ -274,7 +296,7 @@ impl Service {
                 }
                 Err(_) => End::Failed,
             };
-            if matches!(ended, End::Replaced) || !offer.current() {
+            if matches!(ended, End::Replaced) || !offers.borrow().carries(&offer) {
                 pause = FIRST_PAUSE;
                 continue;
             }
@@ -321,20 +343,21 @@ impl Service {
 
     async fn follow(
         &mut self,
-        offer: &Offer,
-        offers: &mut watch::Receiver<Option<Offer>>,
+        offer: &Arc<Offer>,
+        offers: &mut watch::Receiver<Offered>,
         generation: LocalGeneration,
         subscription: &mut OperatorReviewSubscription,
         handles: &mut Handles,
         pause: &mut Duration,
     ) -> End {
+        let mut endings = Vec::new();
         loop {
             // Keep the read across answers so its terminal result cannot be
             // lost to a concurrent press or reply.
             let notice = subscription.next();
             tokio::pin!(notice);
             let event = loop {
-                if !offer.current() {
+                if !offers.borrow().carries(offer) {
                     return End::Replaced;
                 }
                 tokio::select! {
@@ -349,16 +372,16 @@ impl Service {
                         match self.complete(reply) {
                             LocalAnswerUpdate::Refresh => return End::Failed,
                             LocalAnswerUpdate::Applied | LocalAnswerUpdate::Released if self.reviews.snapshot_ready() => {
-                                self.publish(offer, (self.clock)().1);
+                                self.publish(offer, offers, (self.clock)().1, Vec::new());
                             }
                             _ => {},
                         }
                     }
                     Some(press) = self.input.recv() => {
-                        match self.dispatch(offer, handles, press).await {
+                        match self.dispatch(offer, offers, handles, press).await {
                             LocalAnswerUpdate::Refresh => return End::Failed,
                             LocalAnswerUpdate::Applied if self.reviews.snapshot_ready() => {
-                                self.publish(offer, (self.clock)().1);
+                                self.publish(offer, offers, (self.clock)().1, Vec::new());
                             }
                             _ => {},
                         }
@@ -379,18 +402,37 @@ impl Service {
                 ReviewWatchEvent::Open(open) => {
                     handles.insert(open.header().request_id.clone(), Arc::new(open));
                 }
-                ReviewWatchEvent::Ended { request_id, .. } => {
-                    handles.remove(&request_id);
+                ReviewWatchEvent::Ended {
+                    request_id, reason, ..
+                } => {
+                    // Losing this connection's right to answer isn't a
+                    // withdrawal of the request itself.
+                    let words = match reason {
+                        OperatorReviewEndReason::Expired => Some(words::EXPIRED),
+                        OperatorReviewEndReason::Withdrawn => Some(words::WITHDRAWN),
+                        _ => None,
+                    };
+                    if let Some(handle) = handles.remove(&request_id)
+                        && let Some(words) = words
+                    {
+                        endings.push((ReviewFacts::from_local(&handle).identity().clone(), words));
+                    }
                 }
                 _ => {}
             }
             if self.reviews.snapshot_ready() {
-                self.publish(offer, now);
+                self.publish(offer, offers, now, std::mem::take(&mut endings));
             }
         }
     }
 
-    fn publish(&mut self, offer: &Offer, now: Instant) {
+    fn publish(
+        &mut self,
+        offer: &Arc<Offer>,
+        offers: &watch::Receiver<Offered>,
+        now: Instant,
+        endings: Vec<(ReviewIdentity, &'static str)>,
+    ) {
         let rows = self
             .reviews
             .reviews(now)
@@ -405,9 +447,18 @@ impl Service {
             })
             .collect();
         let offer = offer.clone();
+        let offers = offers.clone();
         let endpoint = self.endpoint.clone();
         self.published |= self.out.change(move |data| {
-            if offer.current() {
+            if offers.has_changed().is_ok() && offers.borrow().carries(&offer) {
+                for (identity, words) in endings {
+                    super::presence_ui::review_gate::ended_here(
+                        &mut data.approval_keys,
+                        &identity,
+                        words,
+                        now,
+                    );
+                }
                 data.approval_keys.local_reviews = Some((endpoint, rows));
                 data.approval_keys.changed();
             }
@@ -416,7 +467,8 @@ impl Service {
 
     async fn dispatch(
         &mut self,
-        offer: &Offer,
+        offer: &Arc<Offer>,
+        offers: &watch::Receiver<Offered>,
         handles: &Handles,
         press: Press,
     ) -> LocalAnswerUpdate {
@@ -426,7 +478,12 @@ impl Service {
             .get(press.identity.request_id())
             .filter(|handle| handle.digest() == press.identity.digest());
         let Some(handle) = handle.filter(|_| {
-            offer.current() && (!approve || check.is_multiple_of(2) && check == press.verification)
+            let connected = offers.has_changed().is_ok();
+            let held = offers.borrow();
+            connected
+                && held.carries(offer)
+                && held.report.as_ref().is_some_and(Report::current)
+                && (!approve || check.is_multiple_of(2) && check == press.verification)
         }) else {
             press.refuse();
             return LocalAnswerUpdate::Ignored;
@@ -690,7 +747,14 @@ pub(super) mod tests {
         }
 
         pub(in crate::source::approval_key) async fn next(&mut self) -> Frame {
-            timeout(LIMIT, self.input.recv())
+            self.next_within(LIMIT).await
+        }
+
+        pub(in crate::source::approval_key) async fn next_within(
+            &mut self,
+            limit: Duration,
+        ) -> Frame {
+            timeout(limit, self.input.recv())
                 .await
                 .expect("expected an SDK frame")
                 .expect("offline connection closed")
@@ -737,6 +801,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::source::approval_key) struct Play {
+        out: Out,
         offers: Offers,
         reports: Arc<AtomicU64>,
         pub(in crate::source::approval_key) time: Arc<Mutex<(i64, Instant)>>,
@@ -766,13 +831,14 @@ pub(super) mod tests {
             let (stamp, stamped) = mpsc::unbounded_channel();
             let offers = start_if_ready(
                 readiness,
-                out,
+                out.clone(),
                 Arc::new(move || {
                     let _ = stamp.send(());
                     *clock.lock().unwrap()
                 }),
             );
             Self {
+                out,
                 offers,
                 reports: Arc::default(),
                 time,
@@ -797,6 +863,24 @@ pub(super) mod tests {
                 Report::advance(&self.reports),
                 &catalog,
             );
+        }
+
+        pub(in crate::source::approval_key) fn follow_catalog(
+            &self,
+            wire: &Wire,
+        ) -> mpsc::UnboundedSender<subc_client_rs::ConnectionState> {
+            let (send, states) = mpsc::unbounded_channel();
+            let catalog = serde_json::from_value(catalog_reply(1, &OPS)).unwrap();
+            tokio::spawn(crate::source::module_catalog::follow_offers(
+                wire.consumer.clone(),
+                self.out.clone(),
+                states,
+                wire.consumer.current_epoch(),
+                catalog,
+                self.offers.clone(),
+                None,
+            ));
+            send
         }
 
         fn suspend(&self) {
@@ -855,6 +939,21 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+
+    pub(in crate::source::approval_key) fn catalog_reply(generation: u64, ops: &[&str]) -> Value {
+        json!({"op":"catalog.list", "generation": generation, "subc_ops": ops, "modules": [{
+            "module_id":"example", "display_name":format!("Example {generation}"),
+            "ready":true, "nonce_verified":true, "roles":[], "control_ops":[]
+        }]})
+    }
+
+    pub(in crate::source::approval_key) fn operation(frame: &Frame) -> String {
+        assert_eq!(frame.header.ty, FrameType::Request);
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["op"]
+            .as_str()
+            .unwrap()
+            .into()
     }
 
     pub(in crate::source::approval_key) async fn recorded_call(

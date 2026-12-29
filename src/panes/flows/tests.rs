@@ -74,6 +74,30 @@ fn pane_id(rt: &Runtime<App>, component: Component) -> u64 {
 }
 
 #[test]
+fn flows_automation_ends_at_the_model_clock_without_a_new_reply() {
+    let mut rt = window_of((1440., 900.));
+    let end = super::scenes::END_TIME;
+    let clock = Rc::new(Cell::new(end - 30_000));
+    rt.update(|s, _| {
+        super::scenes::ends_at(s, clock.get(), end);
+        s.model.source = Source::Live;
+        s.test_clock = Some(clock.clone());
+    });
+    crate::screen_tests::quiet_motion(&mut rt);
+    until(&mut rt, |rt| top_of(rt, "Ends").is_some());
+    clock.set(end + 30_000);
+    rt.frame(61.);
+    until(&mut rt, |rt| top_of(rt, "Ended").is_some());
+    assert_eq!(rt.state.model.now, clock.get());
+    assert!(top_of(&rt, "Ends").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|s| s.starts_with("Ended ·")))
+    );
+}
+
+#[test]
 fn flows_show_the_pinned_overview_and_shared_details() {
     let mut rt = window_of((1400., 820.));
     rt.update(|s, _| {
@@ -92,7 +116,9 @@ fn flows_show_the_pinned_overview_and_shared_details() {
     assert!(shown("WHAT IT DOES") < shown("State"));
     assert!(shown("State") < shown("IT MAY CALL"));
     assert!(shown("Mock: 2 operations") < shown("OUTPUT GOES TO"));
-    assert!(shown("Target") < shown("RECENT RUNS"));
+    // The output goes to a Fonso this fleet doesn't list.
+    assert!(shown("OUTPUT GOES TO") < shown("RECENT RUNS"));
+    assert!(top_of(&rt, "A Fonso").is_some());
     assert!(shown("Synthetic failure second line") < shown("INSTALLS"));
     assert!(shown("INSTALLS") < shown("Uninstall"));
     assert!(shown("Uninstall") < shown("It stops running on this computer. Its history stays."));
@@ -106,6 +132,87 @@ fn flows_show_the_pinned_overview_and_shared_details() {
                 && e.role == "button"
                 && e.label.as_deref() == Some("Uninstall"))
     );
+}
+
+/// Where `words` are drawn in the list of flows.
+fn in_list(rt: &Runtime<App>, words: &str) -> [f32; 4] {
+    let list = rect_of(rt, &list_key(pane_id(rt, Component::Flows))).unwrap();
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(words))
+        .map(|e| e.rect)
+        .find(|rect| rect[0] >= list[0] && rect[0] < list[0] + list[2])
+        .unwrap_or_else(|| panic!("{words:?} in the list"))
+}
+
+/// Titles, and the lines under them, start at one edge in every row: a
+/// group's, one of its flows' and that of a flow that stands alone.
+#[test]
+fn every_rows_words_start_at_one_edge() {
+    for size in [(1440., 1100.), (1000., 1100.)] {
+        let rt = crate::screen_tests::buttons::scene("flows-story-persona", size);
+        let group = in_list(&rt, "Tidy this Fonso\u{2019}s board");
+        for words in [
+            "Tidy Mae\u{2019}s board",
+            "Every 6 hours, looks for old work and missed dates on Mae\u{2019}s board.",
+            "Reminders",
+            "Each wakes one Fonso once, at a time it chose.",
+            "word-checks-watch",
+        ] {
+            let at = in_list(&rt, words);
+            assert!(
+                (at[0] - group[0]).abs() <= 0.5,
+                "{words:?} at {at:?}, the group at {group:?}: {size:?}"
+            );
+        }
+        // The count stands on the title's line.
+        let count = in_list(&rt, "2 Fonsos");
+        let middle = |rect: [f32; 4]| rect[1] + rect[3] / 2.;
+        assert!(
+            (middle(count) - middle(group)).abs() <= 1.,
+            "{count:?} {group:?}"
+        );
+    }
+}
+
+/// A list without groups has no arrows, so its rows leave no room for one.
+#[test]
+fn rows_of_a_list_without_groups_start_with_their_mark() {
+    let inset = |scene: &str, words: &str| {
+        let rt = crate::screen_tests::buttons::scene(scene, (1440., 900.));
+        let list = rect_of(&rt, &list_key(pane_id(&rt, Component::Flows))).unwrap();
+        in_list(&rt, words)[0] - list[0]
+    };
+    let alone = inset("flows-live", "Synthetic flow");
+    let beside = inset("flows-story-persona", "word-checks-watch");
+    assert!((beside - alone - 20.).abs() <= 0.5, "{beside} {alone}");
+}
+
+/// Nobody reads an id: a Fonso the fleet doesn't list is one without a name,
+/// and a flow's own id doesn't stand beside its title.
+#[test]
+fn no_id_stands_on_the_page() {
+    for scene in ["flows-live", "flows-managed", "flows-story-persona"] {
+        let rt = crate::screen_tests::buttons::scene(scene, (1440., 900.));
+        for element in rt.elements() {
+            let words = [element.text, element.label];
+            for words in words.iter().flatten() {
+                assert!(
+                    !words.contains("agent_") && !words.contains("Agent_"),
+                    "{words:?} in {scene}"
+                );
+                assert!(!words.contains("workspace workspace"), "{words:?}");
+            }
+        }
+        let details = pane_id(&rt, Component::FlowDetails);
+        let pane = rect_of(&rt, &crate::holder::pane_key(details)).unwrap();
+        assert!(!rt.elements().iter().any(|e| {
+            e.rect[0] >= pane[0]
+                && e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("board-tidy_"))
+        }));
+    }
 }
 
 #[test]
@@ -123,7 +230,8 @@ fn flows_expand_a_group_and_switch_between_templates_and_its_flows() {
         &format!("flow-{pane}-phone-template_1232fc72ba51bed7"),
     );
     until(&mut rt, |rt| {
-        top_of(rt, "phone-template_1232fc72ba51bed7").is_some()
+        let title = |e: &rune::ElementInfo| e.text.as_deref() == Some("Quick for Owner");
+        rt.elements().iter().filter(|e| title(e)).count() == 2
     });
 
     press_control(&mut rt, &format!("flows-{pane}-tab-Templates"));
@@ -131,7 +239,7 @@ fn flows_expand_a_group_and_switch_between_templates_and_its_flows() {
     until(&mut rt, |rt| {
         top_of(rt, "Tone, Limit, When").is_some() && top_of(rt, "MADE FROM IT · 2").is_some()
     });
-    assert!(top_of(&rt, "Every Fonso may make one").is_some());
+    assert!(top_of(&rt, "Who may make one").is_some());
     press_control(&mut rt, &format!("flow-template-{details}-show"));
     until(&mut rt, |rt| top_of(rt, "2 of 2 match").is_some());
     assert_eq!(rt.state.data.flows.tab, Tab::Flows);
@@ -161,16 +269,14 @@ fn flows_persona_title_shows_in_templates_and_the_heading_keeps_the_package() {
     // sample a module keeps the copy, so the group's chip names the module,
     // by words made from its id while the catalog names no modules.
     until(&mut rt, |rt| top_of(rt, "phone-persona").is_some());
-    assert!(top_of(&rt, "Magic context").is_some());
+    assert!(top_of(&rt, "Context and Memory Manager").is_some());
     assert!(top_of(&rt, "Docs Helper").is_none());
     let pane = pane_id(&rt, Component::Flows);
     press_control(&mut rt, &format!("flows-{pane}-tab-Templates"));
-    // The Templates tab names the same title where the persona id was.
-    until(&mut rt, |rt| {
-        top_of(rt, "Every Fonso with the Docs Helper persona may make one").is_some()
-    });
     press_control(&mut rt, &format!("flow-template-{pane}-phone-persona"));
     until(&mut rt, |rt| top_of(rt, "MADE FROM IT · 1").is_some());
+    // A template's details name the same title where the persona id was.
+    assert!(top_of(&rt, "Every Fonso with the Docs Helper persona").is_some());
 }
 
 /// Picks the one flow of a pinned overview, read in full from its own row.
@@ -185,7 +291,7 @@ fn pick_pinned(s: &mut App, bytes: &[u8]) {
 
 #[test]
 fn flows_a_copy_a_module_keeps_says_why_where_uninstall_would_be() {
-    const KEPT: &str = "Magic context keeps this flow in place, so it can’t be uninstalled here.";
+    const KEPT: &str = "Context and Memory Manager keeps this automation in place, so it can’t be uninstalled here.";
     let mut rt = window_of((1400., 820.));
     rt.update(|s, _| {
         pinned_place(s);
@@ -503,7 +609,7 @@ fn flows_persona_turn_off_and_on_send_one_request_per_press() {
     press(&mut rt, Key::Text("t".into()));
     assert_eq!(
         summaries(&mut rt),
-        [("Turn the flow Calendar on".to_owned(), false)]
+        [("Turn the automation Calendar on".to_owned(), false)]
     );
     assert_eq!(prefrontal.sent(), turned(true), "sent before the check");
     assert_eq!(crate::gate::take_attempted(), []);
@@ -623,9 +729,9 @@ fn flow_panes_show_unread_failure_and_answered_empty_separately() {
         });
         settle(&mut rt, 2);
         let words = if component == Component::Flows {
-            "No flows installed"
+            "No automations installed"
         } else {
-            "Pick a flow to see it in full."
+            "Pick an automation to see it in full."
         };
         assert!(top_of(&rt, words).is_some());
     }
@@ -672,7 +778,7 @@ fn flow_details_say_how_to_fill_them_until_a_flow_or_template_is_picked() {
     let pane = pane_id(&rt, Component::Flows);
     until(&mut rt, |rt| {
         top_of(rt, "phone-template").is_some()
-            && top_of(rt, "Pick a flow to see it in full.").is_some()
+            && top_of(rt, "Pick an automation to see it in full.").is_some()
     });
     press_control(&mut rt, &format!("flows-{pane}-tab-Templates"));
     until(&mut rt, |rt| {
@@ -1000,14 +1106,14 @@ fn a_flows_pane_in_a_group_with_no_flows_says_so_in_the_empty_look() {
     };
     let (agent, _, _) = focus_with_flows(&mut rt, none);
     let name = rt.state.agent(&agent).unwrap().name.clone();
-    let line = format!("Flows that run for {name} show here.");
+    let line = format!("Automations that run for {name} show here.");
     // The short pane says the look's one line instead.
-    let short = format!("{name} has no flows.");
+    let short = format!("{name} has no automations.");
     until(&mut rt, |rt| {
         top_of(rt, &line).is_some() && top_of(rt, &short).is_some()
     });
-    assert!(top_of(&rt, "No flows yet").is_some());
-    assert!(top_of(&rt, "No flows installed").is_none());
+    assert!(top_of(&rt, "No automations yet").is_some());
+    assert!(top_of(&rt, "No automations installed").is_none());
 }
 
 #[test]
@@ -1031,7 +1137,7 @@ fn a_shortcut_cannot_reverse_a_persona_switch_before_redraw() {
     press(&mut rt, Key::Text("t".into()));
     assert_eq!(
         summaries(&mut rt),
-        [("Turn the flow Calendar on".to_owned(), false)]
+        [("Turn the automation Calendar on".to_owned(), false)]
     );
     assert!(prefrontal.sent().is_empty());
     assert!(answer(&mut rt, 0, confirmed()));
@@ -1152,7 +1258,7 @@ fn check_held_switch(cases: &[&str]) {
 }
 
 /// What the check says for turning Sage's calendar off.
-const TURN_OFF: &str = "Turn the flow Calendar off";
+const TURN_OFF: &str = "Turn the automation Calendar off";
 
 /// Queues a change from the connection; the window's next poll takes it.
 fn queue(rt: &Runtime<App>, change: impl FnOnce(&mut Data) + Send + 'static) {
@@ -1283,13 +1389,13 @@ fn each_kind_of_press_on_a_persona_switch_asks_one_check_or_turns_it_at_once() {
 fn a_persona_switch_check_names_the_flow_by_its_safe_title_or_as_the_selected_flow() {
     for (case, expected) in [
         ("safe", TURN_OFF),
-        ("a template title", "Turn the flow Team calendar off"),
-        ("runs of spaces", "Turn the flow Morning calendar off"),
-        ("a displayed name", "Turn the flow Standup notes off"),
-        ("a slash", "Turn the selected flow off"),
-        ("a line break", "Turn the selected flow off"),
-        ("only the id", "Turn the selected flow off"),
-        ("off already", "Turn the flow Calendar on"),
+        ("a template title", "Turn the automation Team calendar off"),
+        ("runs of spaces", "Turn the automation Morning calendar off"),
+        ("a displayed name", "Turn the automation Standup notes off"),
+        ("a slash", "Turn the selected automation off"),
+        ("a line break", "Turn the selected automation off"),
+        ("only the id", "Turn the selected automation off"),
+        ("off already", "Turn the automation Calendar on"),
     ] {
         let prefrontal = Prefrontal::default();
         let mut rt = checked_persona_window(&prefrontal, |flow| {
@@ -1359,7 +1465,7 @@ fn a_persona_switch_drawn_before_its_flow_changed_asks_and_sends_nothing() {
         if assistive {
             assistive_switch(&mut rt);
             let summary = if case == "a new title" {
-                "Turn the flow Diary off"
+                "Turn the automation Diary off"
             } else {
                 TURN_OFF
             };
@@ -1551,7 +1657,7 @@ fn a_persona_flow_named_for_a_new_day_while_its_check_waits_still_turns_off() {
     assistive_switch(&mut rt);
     let (summary, _) = summaries(&mut rt).remove(0);
     let title = summary
-        .strip_prefix("Turn the flow ")
+        .strip_prefix("Turn the automation ")
         .and_then(|rest| rest.strip_suffix(" off"))
         .unwrap()
         .to_owned();

@@ -707,7 +707,7 @@ fn totals_line(figures: Figures, ranged: bool, room: f32, p: &Palette) -> El {
     let figure = |value: String, words, colour| {
         row()
             .gap(S4)
-            .items_end()
+            .items_baseline()
             .child(said_as_shown(
                 line(value.clone(), HIT_SIZE, HIT_SIZE, SEMIBOLD, colour),
                 &value,

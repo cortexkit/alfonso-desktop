@@ -1,0 +1,22 @@
+#!/bin/bash
+# Whether every Rust file is formatted.
+#
+#   script/format-check
+#
+# `cargo fmt` follows the `mod` lines from each crate's root. It doesn't look
+# into macros, so it never sees the window's tests, which `tests_in!`
+# declares. The crates of the window's areas (`crates/ui-*`) are looked at in
+# the same way. Those files are given to rustfmt one by one, on its input: given a
+# file, rustfmt would follow that file's own `mod` lines again.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+failed=0
+cargo fmt --all --check || failed=1
+bad=$(git ls-files --cached --others --exclude-standard 'src/*.rs' 'crates/ui-*/src/*.rs' | xargs -P 8 -n 1 sh -c \
+    '[ ! -f "$1" ] || rustfmt --edition 2024 --check <"$1" >/dev/null 2>&1 || echo "$1"' sh | sort)
+if [ -n "$bad" ]; then
+    echo "Not formatted; run rustfmt --edition 2024 on:"
+    echo "$bad"
+    failed=1
+fi
+exit $failed

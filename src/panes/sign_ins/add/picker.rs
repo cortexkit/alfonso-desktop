@@ -361,7 +361,7 @@ fn tile(s: &App, pick: &Pick) -> El {
         Pick::Plain => Some(icon(&KEY_ROUND, GLYPH, p.ink_2)),
         Pick::Provider(id) => entry(s, id).and_then(|entry| match add_tile(entry) {
             Tile::Logo(logo) => {
-                crate::provider_marks::mark(logo).map(|glyph| icon(glyph, LOGO, p.ink))
+                crate::service_marks::mark(logo).map(|glyph| icon(glyph, LOGO, p.ink))
             }
             Tile::Initial(letter) => letter.map(|letter| {
                 text(letter.to_uppercase().collect::<String>())

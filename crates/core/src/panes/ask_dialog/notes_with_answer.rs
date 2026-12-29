@@ -172,9 +172,13 @@ impl Behind {
         Some(on)
     }
 
-    /// The line under the answer for the notes no row can name.
-    pub fn line(&self) -> Option<String> {
-        on_earlier(self.taken_out).map(|words| format!("{words} of a document. {WITHOUT}"))
+    /// The line under the answer for the notes that no row in sight names:
+    /// those on a document that was taken out, and those on a replaced copy
+    /// while an open file stands in the place of the rows (`file_open`).
+    pub fn line(&self, file_open: bool) -> Option<String> {
+        let replaced = self.replaced.iter().filter(|_| file_open);
+        let left = together(replaced.map(|(_, on)| on.waiting).chain([self.taken_out]));
+        on_earlier(left).map(|words| format!("{words} of a document. {WITHOUT}"))
     }
 }
 
@@ -261,6 +265,19 @@ pub fn with_notes(words: &str, going: Waiting) -> String {
         format!("{words} with {}", counts(going))
     } else {
         format!("{words} with your notes")
+    }
+}
+
+/// `asks`, the words of an option that wait for its second press, naming
+/// what that press leaves behind and what it takes along: "… without your
+/// text" while the box for an answer in the person's own words holds some
+/// (`text`), which only that box's button sends, and the notes that go.
+pub fn readied(asks: &str, text: bool, going: Waiting) -> String {
+    let words = with_notes(asks, going);
+    match (text, items(going)) {
+        (false, _) => words,
+        (true, 0) => format!("{words} without your text"),
+        (true, _) => format!("{words}, not your text"),
     }
 }
 

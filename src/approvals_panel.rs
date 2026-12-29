@@ -30,7 +30,7 @@ pub(crate) fn ordered(s: &App) -> Vec<Approval<'_>> {
     rules::ordered(
         &s.model,
         s.data.device_approvals.pending_cards(),
-        s.data.settings_waiting.waiting.approval(),
+        crate::source::settings_waiting::file_request(s),
         crate::panes::settings::invites_to_protect(s),
         &s.data.approval_keys.cells.waiting,
     )
@@ -265,11 +265,7 @@ fn find<'a>(s: &'a App, target: &Target) -> Option<Approval<'a>> {
             .iter()
             .find(|card| card.id == *id)
             .map(Approval::Device),
-        Target::Settings(digest) => s
-            .data
-            .settings_waiting
-            .waiting
-            .approval()
+        Target::Settings(digest) => crate::source::settings_waiting::file_request(s)
             .filter(|row| row.digest == *digest)
             .map(Approval::Settings),
         Target::ProtectSettings => {

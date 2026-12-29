@@ -116,6 +116,7 @@
   "cortexkit_repositories": [
     "aft",
     "alfonso-desktop",
+    "alfonso-rules",
     "astrocyte",
     "avatar",
     "basal",

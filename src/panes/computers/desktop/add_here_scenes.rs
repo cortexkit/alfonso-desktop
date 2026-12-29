@@ -2,7 +2,7 @@
 //! the page's full width and narrow. Each holds only display facts, and the
 //! lines `ck` would have printed are the made-up ones in `fixtures/`.
 
-use alfonso_core::account_login::{JoinRequest, JoinState, Standing, line};
+use alfonso_core::account_login::{JoinRequest, JoinState, Retry, Standing, line};
 use alfonso_core::panes::computers::add_here::Run;
 use alfonso_core::panes::computers::desktop::{Joining, Way};
 use alfonso_core::wire::computers::DeviceEvent;
@@ -37,6 +37,8 @@ macro_rules! scenes {
 scenes! {
     "add-here-offer" => Scene::Offer,
     "add-here-ways" => Scene::Ways,
+    "add-here-email-ways" => Scene::EmailWays,
+    "add-here-email-browser" => Scene::EmailBrowser,
     "add-here-folded" => Scene::Folded,
     "add-here-asking" => Scene::Run("", None),
     "add-here-browser" => Scene::Lines(recorded!("done.jsonl"), 2),
@@ -58,6 +60,7 @@ scenes! {
     "add-here-with-sign-in-silent" => Scene::WithSignIn(Joining::Sending, ""),
     "add-here-not-the-first" => Scene::WithSignIn(IN, recorded!("stopped.jsonl")),
     "add-here-emailed-code-refused" => Scene::EmailedCodeRefused,
+    "add-here-retrying" => Scene::Retrying,
     "add-here-other-account" => Scene::OtherAccount,
     "add-here-deleted" => Scene::Deleted,
     "add-here-long" => Scene::Long,
@@ -77,6 +80,8 @@ const IN: Joining = Joining::Joined { computers: None };
 enum Scene {
     Offer,
     Ways,
+    EmailWays,
+    EmailBrowser,
     Folded,
     /// A run that printed this and ended with this code, if it ended.
     Run(&'static str, Option<i32>),
@@ -91,6 +96,7 @@ enum Scene {
     WithSignIn(Joining, &'static str),
     /// The same with an emailed code, refused.
     EmailedCodeRefused,
+    Retrying,
     OtherAccount,
     Deleted,
     /// This computer asked in a terminal, and the app is in no account.
@@ -108,7 +114,7 @@ fn played(output: &str, lines: usize) -> Run {
 
 fn heard(mut run: Run, output: &str, lines: usize) -> Run {
     for text in output.lines().take(lines) {
-        run.hear(line(text.as_bytes()));
+        run.hear(line(text.as_bytes()), 0);
     }
     run
 }
@@ -116,6 +122,9 @@ fn heard(mut run: Run, output: &str, lines: usize) -> Run {
 fn show(s: &mut App, scene: Scene, narrow: bool) {
     crate::live_computers_scene(s);
     super::scenes::joined(s);
+    if matches!(scene, Scene::EmailWays | Scene::EmailBrowser) {
+        s.pick_theme(alfonso_core::appearance::Theme::Light);
+    }
     if let Some(mut inventory) = s.data.computers.inventory.clone() {
         inventory.name = Some(if matches!(scene, Scene::Long) {
             "Communications and accessibility workstation ".repeat(4)
@@ -143,17 +152,24 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
             Some(run)
         }
         Scene::Lines(output, lines) => Some(played(output, *lines)),
+        Scene::EmailBrowser => Some(heard(
+            Run::new(ACCOUNT, Way::Email),
+            recorded!("stopped.jsonl"),
+            2,
+        )),
         Scene::WithSignIn(_, output) => {
-            let run = Run::with_sign_in(ACCOUNT, Way::GitHub);
+            let run = Run::with_sign_in(ACCOUNT, Way::GitHub, false);
             Some(heard(run, output, usize::MAX))
         }
         Scene::EmailedCodeRefused => {
-            let run = Run::with_sign_in(ACCOUNT, Way::Email);
-            Some(heard(
-                run,
-                recorded!("refused-vault_error.jsonl"),
-                usize::MAX,
-            ))
+            let run = Run::with_sign_in(ACCOUNT, Way::Email, false);
+            let unavailable = r#"{"event":"refused","code":"connected_devices_unavailable","message":"Connected Devices is not available right now (fed_target_unavailable): It may still be starting. Try again in a minute."}"#;
+            Some(heard(run, unavailable, 1))
+        }
+        Scene::Retrying => {
+            let mut run = Run::with_sign_in(ACCOUNT, Way::Email, false);
+            run.wait_to_retry(Retry::Devices);
+            Some(run)
         }
         Scene::ByHand => {
             let mut run = played(recorded!("done.jsonl"), 2);
@@ -200,7 +216,8 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
     };
     let window = s.windows.first_id();
     let mut driver = Driver::pictured(Some(here), run.map(|run| (window, run)));
-    driver.choosing = matches!(scene, Scene::Ways);
+    driver.choosing = matches!(scene, Scene::Ways | Scene::EmailWays);
+    driver.picture_email(matches!(scene, Scene::EmailWays | Scene::EmailBrowser));
     driver.folded = matches!(scene, Scene::Folded);
     s.panes.computers.add_here = driver;
     if matches!(scene, Scene::EmailedCode | Scene::EmailedCodeRefused) {

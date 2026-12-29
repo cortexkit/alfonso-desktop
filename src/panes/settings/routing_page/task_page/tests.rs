@@ -19,6 +19,7 @@ use crate::source::routing_page::tests::{self as wire, DELEGATED, PAGE, SUMMARY,
 use crate::source::routing_page::{Answer, Request, take};
 use crate::state::FIRST;
 
+mod add;
 mod automatic;
 mod order;
 mod others;
@@ -281,8 +282,7 @@ fn choose(rt: &mut Runtime<App>, at: usize) {
 }
 
 fn menu_open(rt: &Runtime<App>, which: Option<&str>) -> bool {
-    let window = rt.state.windows.get(which);
-    window.menu.is_some() || window.picker.is_open()
+    rt.state.windows.get(which).menu.is_some()
 }
 
 fn focus(rt: &mut Runtime<App>, name: &str) {
@@ -307,6 +307,24 @@ fn alt() -> Mods {
 /// The body that sets the whole order.
 fn order_of(values: &[&str]) -> Value {
     json!({"kind": "task_order", "task": SUMMARY, "order": values})
+}
+
+/// The page with its order as `values`.
+fn ordered(values: &[&str]) -> Value {
+    page_with(|page| {
+        let entries = &mut row(page, "tasks", SUMMARY)["order"]["entries"];
+        let served = entries.as_array().unwrap().clone();
+        let entry = |value: &&str| {
+            let known = served.iter().find(|entry| entry["value"] == **value);
+            known.cloned().unwrap_or_else(|| {
+                let (model, variant) = value.rsplit_once(':').unwrap_or((*value, ""));
+                let variant = (!variant.is_empty()).then_some(variant);
+                json!({"value": value, "model": model, "variant": variant,
+                       "state": "ready", "reason": null})
+            })
+        };
+        *entries = values.iter().map(entry).collect();
+    })
 }
 
 /// The names in the order's rows, from the top.

@@ -11,7 +11,7 @@ pub(crate) mod listed;
 pub(crate) mod native_page;
 pub(crate) mod notes;
 pub(crate) mod outside;
-pub(crate) use outside::copy_text;
+pub use outside::copy_text;
 mod paired;
 pub(crate) mod pdf_scenes;
 mod picture;
@@ -22,28 +22,32 @@ pub(crate) mod scenes;
 mod cache_tests;
 #[cfg(test)]
 mod changes_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod comparison_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod diagram_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod elsewhere_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod find_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod front_matter_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod long_line_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod markdown_link_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod menu_tests;
-#[cfg(all(test, tests_in = "document"))]
-mod tests;
+#[cfg(test)]
+tests_in! { document: mod comparison_tests; }
+#[cfg(test)]
+tests_in! { document: mod copy_tests; }
+#[cfg(test)]
+tests_in! { document: mod diagram_tests; }
+#[cfg(test)]
+tests_in! { document: mod elsewhere_tests; }
+#[cfg(test)]
+tests_in! { document: mod find_tests; }
+#[cfg(test)]
+tests_in! { document: mod front_matter_tests; }
+#[cfg(test)]
+tests_in! { document: mod long_line_tests; }
+#[cfg(test)]
+tests_in! { document: mod markdown_link_tests; }
+#[cfg(all(test, not(debug_assertions)))]
+mod markdown_link_timing;
+#[cfg(test)]
+tests_in! { document: mod menu_tests; }
+#[cfg(test)]
+tests_in! { document: mod tests; }
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
 };
@@ -53,8 +57,9 @@ use alfonso_core::wire::artifacts::{Content, Described};
 use alfonso_core::{
     history::Document,
     links::{self, Target},
+    model::{Ask, Attached},
     panes::{
-        ask_dialog::{Edge, WidthChange},
+        ask_dialog::{Edge, WidthChange, file_news::FileNews},
         document::{self as rules, ReaderLayout},
         words::LinkOrigin,
     },
@@ -81,6 +86,8 @@ pub(crate) use outside::web;
 pub(crate) struct State {
     layout: ReaderLayout,
     layout_file: Option<PathBuf>,
+    /// Where [`Self::opened`] is kept; none without a configuration folder.
+    opened_file: Option<PathBuf>,
     pub(super) home: Option<PathBuf>,
     serial: u64,
     /// Which version of each ask's attachments was opened last, as the
@@ -105,6 +112,8 @@ pub(crate) struct State {
     artifact_calls: Option<cache_tests::Calls>,
     #[cfg(test)]
     pub(crate) outside: Option<Vec<outside::Action>>,
+    #[cfg(test)]
+    copy_test: Option<outside::CopyTest>,
 }
 
 /// What the daemon said and what the person hasn't sent, which together say
@@ -119,7 +128,8 @@ impl State {
             layout,
             layout_file,
             home: dirs::home_dir(),
-            opened: read("attachments-opened.json")
+            opened_file: config.map(|dir| dir.join(OPENED_FILE)),
+            opened: read(OPENED_FILE)
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default(),
             ..Self::default()
@@ -132,44 +142,88 @@ impl State {
 }
 
 /// What one window's document reader keeps between its draws: the width it
-/// last drew the reader at, which its keys size from, and which version of
-/// each ask's attachments this window opened. Two windows read on their
-/// own: opening a version in one leaves what the other compares against as
-/// it was.
+/// last drew the reader at, which its keys size from.
 #[derive(Default)]
 pub(crate) struct Seen {
     /// A draw writes it, so it is a `Cell`.
     width: Cell<f32>,
-    opened: HashMap<String, HashMap<usize, String>>,
 }
 
-impl Seen {
-    fn remember(&mut self, document: &Document) {
-        if let Document::Attachment {
-            ask,
-            index,
-            artifact,
-            ..
-        } = document
-        {
-            self.opened
-                .entry(ask.clone())
-                .or_default()
-                .insert(*index, artifact.clone());
-        }
+/// Notes that the person opened `document`, in whichever window, when an ask
+/// carries it: in a record that outlasts the app, so that a version that comes
+/// later is marked as new after a restart, too. Going back to a version that
+/// was replaced leaves the newest one the last opened.
+fn remember(s: &mut App, document: &Document) {
+    let Document::Attachment {
+        ask,
+        index,
+        artifact,
+        ..
+    } = document
+    else {
+        return;
+    };
+    let is_current = |id: &str| {
+        let held = s.model.asks.iter().find(|held| held.id == *ask);
+        let files = held.into_iter().flat_map(|held| &held.attachments);
+        files
+            .filter(|file| file.index == *index)
+            .any(|file| matches!(&file.what, Attached::File { artifact, .. } if artifact == id))
+    };
+    if last(s, ask, *index).is_some_and(|last| last == artifact || is_current(last)) {
+        return;
+    }
+    let looks_only = s.windows.iter().any(|window| window.gate.looks_only());
+    let is_open = |id: &String| s.model.asks.iter().any(|ask| ask.id == *id);
+    let closed = s.model.closed_asks.values().flatten();
+    let closed: HashSet<_> = (closed.map(|ask| ask.id.clone()))
+        .filter(|id| !is_open(id))
+        .collect();
+    let documents = &mut *s.documents;
+    // A question can leave the list while its computer reconnects. Only a
+    // closed one loses its record.
+    documents
+        .opened
+        .retain(|id, _| id == ask || !closed.contains(id));
+    let kept = documents.opened.entry(ask.clone()).or_default();
+    kept.insert(*index, artifact.clone());
+    if let Some(file) = documents.opened_file.as_ref().filter(|_| !looks_only) {
+        let bytes = serde_json::to_vec_pretty(&documents.opened).expect("the ids serialize");
+        s.saves.save(file, bytes);
     }
 }
 
-/// Which version of attachment `index` of ask `ask` the window `which`
-/// opened last: one it opened itself, or else the one the saved record
-/// names.
-pub(crate) fn last<'a>(s: &'a App, which: impl Which, ask: &str, index: usize) -> Option<&'a str> {
-    let own = s
-        .windows
-        .find(which)
-        .and_then(|window| window.boxes.document.opened.get(ask)?.get(&index));
-    own.map(String::as_str)
-        .or_else(|| s.documents.last(ask, index))
+const OPENED_FILE: &str = "attachments-opened.json";
+
+/// Which version of attachment `index` of ask `ask` the person opened last.
+pub(crate) fn last<'a>(s: &'a App, ask: &str, index: usize) -> Option<&'a str> {
+    s.documents.last(ask, index)
+}
+
+/// The reviews whose answers the person has before them in a document that is
+/// open in the window they are in, each with the time of its newest answer:
+/// those with an answer that isn't marked as seen yet.
+pub(super) fn reviews_read(s: &App) -> Vec<(String, i64)> {
+    (s.windows.ids().into_iter())
+        .filter(|&id| (s.windows.find(id)).is_some_and(|window| *window.window_active))
+        .filter_map(|id| {
+            let review = notes::review_in_sight(s, id)?;
+            let detail = s.data.reviews.by_id.get(review)?.detail.as_ref()?;
+            let replies = detail.notes.iter().flat_map(|note| &note.replies);
+            let at = replies
+                .filter(|reply| reply.agent)
+                .map(|reply| reply.at)
+                .max()?;
+            let is_new = s.data.seen_reviews.is_new(review, at);
+            is_new.then(|| (review.to_owned(), at))
+        })
+        .collect()
+}
+
+/// What the Fonso of `ask` did with its files that the person hasn't seen.
+pub(super) fn file_news<'a>(s: &App, ask: &'a Ask) -> FileNews<'a> {
+    let last = |index| last(s, &ask.id, index);
+    FileNews::of_ask(ask, last, &s.data.seen_reviews)
 }
 
 /// The width the window `which` last drew its document reader at.
@@ -192,7 +246,7 @@ enum Body {
     Link(String),
     Markdown(String),
     Source {
-        text: String,
+        text: std::rc::Rc<str>,
         lines: Arc<[String]>,
         /// How `lines` are drawn.
         rows: std::rc::Rc<rules::source_rows::SourceRows>,
@@ -214,12 +268,12 @@ impl Body {
         let (text, note) = rules::source_text(bytes, line);
         let lines: Arc<[String]> = text
             .split('\n')
-            .map(|line| line.trim_end_matches('\r').to_string())
+            .map(|line| rules::source_rows::drawn_line(line).to_owned())
             .collect();
         Self::Source {
-            rows: rules::source_rows::SourceRows::new(&lines).into(),
+            rows: rules::source_rows::SourceRows::new(&text).into(),
             lines,
-            text,
+            text: text.into(),
             note,
             row: rules::source_row(line),
             syntax: OnceCell::new(),
@@ -234,6 +288,30 @@ struct MarkdownFace {
     formatted: Option<String>,
     line: Option<u32>,
     link: Option<find::LinkedLines>,
+}
+
+/// Keep the rendered text and its source map for both Find and note quotes.
+/// The reader clears the map when it replaces the Markdown text, not when
+/// the person switches between the formatted view and source.
+#[derive(Default)]
+struct MarkdownCache {
+    value: OnceCell<rune_kit::markdown::Rendered>,
+    #[cfg(test)]
+    builds: Cell<usize>,
+}
+
+impl MarkdownCache {
+    fn get(&self, formatted: &str) -> &rune_kit::markdown::Rendered {
+        self.value.get_or_init(|| {
+            #[cfg(test)]
+            self.builds.set(self.builds.get() + 1);
+            rune_kit::markdown::Rendered::new_with(formatted, crate::ui::MARKDOWN_DIALECT)
+        })
+    }
+
+    fn clear(&mut self) {
+        self.value.take();
+    }
 }
 
 /// The document and the transient state of its view.
@@ -259,15 +337,18 @@ pub struct Opened {
     folder: Option<folder::Opened>,
     probe_folder: bool,
     find: crate::shown::Shown<Option<find::Find>>,
-    rendered: Option<rune_kit::markdown::Rendered>,
+    rendered: MarkdownCache,
     notes: Option<notes::View>,
+    /// An older document opened from a question that no longer lists it.
+    question_notes: Option<(String, String)>,
     shape: Option<rules::Shape>,
     stored_path: Option<String>,
     source_face: bool,
     picture: picture::State,
     action_error: Option<String>,
     copied: bool,
-    file_job: Option<mpsc::Receiver<outside::Finished>>,
+    file_job: Option<mpsc::Receiver<outside::FileJob>>,
+    copy: outside::CopyNotice,
     last_opened: Option<String>,
     compare_from: Option<String>,
     comparison: Option<(ReadSide, ReadSide)>,
@@ -277,6 +358,9 @@ pub struct Opened {
     pub(crate) listed: Option<listed::Listed>,
     /// The type of the file shown, once a read or a description says it.
     mime: Option<String>,
+    /// Another Fonso has or had the question that the file is from
+    /// ([`asked_apart`]).
+    apart: bool,
 }
 
 #[derive(Default)]
@@ -322,6 +406,14 @@ struct ReadSide {
     reply: Option<Reply>,
 }
 
+#[cfg(test)]
+impl Opened {
+    /// The document it shows.
+    pub(super) fn document(&self) -> &Document {
+        &self.document
+    }
+}
+
 impl Opened {
     pub(super) fn notes_escape(&self) -> Option<&'static str> {
         if self.compare_from.is_none() && matches!(self.body, Body::Markdown(_)) {
@@ -331,22 +423,37 @@ impl Opened {
         }
     }
 
-    pub(crate) fn new(s: &mut App, which: impl Which, document: Document) -> Self {
-        Self::new_with_held_id(s, which, document, None)
+    pub(crate) fn new(s: &mut App, document: Document) -> Self {
+        Self::new_with_held_id(s, document, None)
     }
 
-    fn new_with_held_id(
+    pub(super) fn with_question_notes(
         s: &mut App,
-        which: impl Which,
+        id: String,
+        ask: String,
+        review: String,
+    ) -> Self {
+        Self::new_document(s, Document::Artifact { id }, None, Some((ask, review)))
+    }
+
+    fn new_with_held_id(s: &mut App, document: Document, held_id: Option<String>) -> Self {
+        Self::new_document(s, document, held_id, None)
+    }
+
+    fn new_document(
+        s: &mut App,
         document: Document,
         held_id: Option<String>,
+        question_notes: Option<(String, String)>,
     ) -> Self {
         // A file that a chat on another computer named is never read here,
         // whichever way the reader was asked for it.
         let origin = s.data.document_origin(&document);
         let document = s.data.readable_here(document, &origin);
         let mut view = Self::with_serial(&mut s.documents, document.clone());
-        let address = read::address(&document, &s.model.asks);
+        view.apart = asked_apart(&s.data, &document);
+        view.question_notes = question_notes;
+        let address = read::address(&document, &s.model.asks, view.apart);
         if let Some(id) = held_id.or_else(|| {
             address
                 .as_ref()
@@ -394,20 +501,20 @@ impl Opened {
         if let Document::Attachment { ask, index, .. } = &document
             && let Some(history) = rules::attachment_history(&document, &s.model.asks)
         {
-            view.last_opened = history.initially_compare(&document, last(s, which, ask, *index));
+            view.last_opened = history.initially_compare(&document, last(s, ask, *index));
             // A revised picture opens as the picture: it has no changes to show.
             view.compare_from = view
                 .last_opened
                 .clone()
                 .filter(|_| rules::compares_as_text(&document));
         }
-        if let Some(reply) = cached(&mut s.data, address.as_ref()) {
+        if let Some(reply) = cached(&mut s.data, address.as_ref(), &document, &s.model.asks) {
             view.started = true;
             view.needs_description = matches!(document, Document::Artifact { .. })
-                && matches!(reply, Reply::Stored(None, _));
+                && matches!(reply.preview(), Reply::Stored(None, _));
             view.show(reply, (&s.data, &s.drafts), &s.model);
         }
-        s.windows.get_mut(which).boxes.document.remember(&document);
+        remember(s, &document);
         view
     }
 
@@ -433,8 +540,9 @@ impl Opened {
             folder: None,
             probe_folder: true,
             find: Default::default(),
-            rendered: None,
+            rendered: MarkdownCache::default(),
             notes: None,
+            question_notes: None,
             shape: None,
             stored_path: None,
             source_face: false,
@@ -442,17 +550,25 @@ impl Opened {
             action_error: None,
             copied: false,
             file_job: None,
+            copy: outside::CopyNotice::default(),
             last_opened: None,
             compare_from: None,
             comparison: None,
             markdown_changes: None,
             listed: None,
             mime: None,
+            apart: false,
         }
     }
 
+    /// Whether the person can write notes on the text it shows.
+    #[cfg(test)]
+    pub(in crate::panes) fn takes_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
     fn time_open(&mut self, asks: &[alfonso_core::model::Ask]) {
-        if let Some(address) = read::address(&self.document, asks) {
+        if let Some(address) = read::address(&self.document, asks, self.apart) {
             self.time_artifact(address.artifact_id().to_owned());
         }
     }
@@ -474,9 +590,22 @@ impl Opened {
             *source_path = described.source_path.clone();
         }
         self.stored_path = described.source_path;
+        // A prefetch with no name can still draw the text before we learn
+        // its extension. Only the colours depend on it, not the reading place.
+        if self.title != described.title
+            && let Body::Source { syntax, .. } = &mut self.body
+        {
+            syntax.take();
+        }
         self.title = described.title;
         self.mime = Some(described.mime.clone());
-        self.detail = rules::stored_detail(described.mime, described.byte_count);
+        self.detail = rules::stored_detail(
+            &described.kind,
+            &self.title,
+            &described.mime,
+            described.byte_count,
+        );
+        self.copy.check = true;
     }
 
     /// Whether the file is on another computer, so that nothing but its path
@@ -489,7 +618,9 @@ impl Opened {
     /// HTML page: a question's attachment, a page a chat links to, or an
     /// artifact whose name or type says it is one.
     pub(super) fn page_source(&self) -> Option<alfonso_core::wire::page::Source> {
-        if self.is_paired_persona() {
+        // A page is asked for by its question, which the module that keeps the file
+        // refuses for one that another Fonso has. The reader shows its source.
+        if self.is_paired_persona() || self.apart {
             return None;
         }
         rules::page_source_named(&self.document, &self.title, self.mime.as_deref())
@@ -497,6 +628,11 @@ impl Opened {
 
     fn show(&mut self, reply: Reply, data: Held<'_>, model: &alfonso_core::model::Model) {
         match reply {
+            Reply::Sourced(original, reply) => {
+                self.copy.original = Some(original);
+                self.copy.check = true;
+                self.show(*reply, data, model);
+            }
             Reply::Failed(words, retry) => self.set_body(Body::Say(words, retry)),
             Reply::Folder => {
                 if let Document::File { path, .. } = &self.document {
@@ -527,8 +663,16 @@ impl Opened {
                 self.show_bytes(Some(&mime), &bytes, Some(&bytes), None, data, model);
             }
             Reply::Stored(described, content) => {
-                if let Some(described) = described {
+                let size = match &content {
+                    Content::Bytes { bytes, .. } => Some(bytes.len() as u64),
+                    Content::TooLarge { size, .. } => Some(*size),
+                    _ => None,
+                };
+                if let Some(mut described) = described {
+                    described.byte_count = described.byte_count.or(size);
                     self.describe(described);
+                } else if let Content::Bytes { mime, .. } = &content {
+                    self.detail = rules::stored_detail("file", &self.title, mime, size);
                 }
                 match content {
                     Content::Bytes { mime, bytes, .. } => {
@@ -576,39 +720,26 @@ impl Opened {
         if let Some(mime) = mime {
             self.mime = Some(mime.to_owned());
         }
-        self.notes = if shape == rules::Shape::Markdown && !self.is_paired_persona() {
-            notes::View::new(&self.document, self.serial, bytes, data, model)
+        self.notes = if shape == rules::Shape::Markdown && !self.is_paired_persona() && !self.apart
+        {
+            match (&self.document, &self.question_notes) {
+                (Document::Artifact { id }, Some((ask, review))) => Some(
+                    notes::View::for_question((ask, id, review), self.serial, bytes, data, model),
+                ),
+                _ => notes::View::new(&self.document, self.serial, bytes, data, model),
+            }
         } else {
             None
         };
-        self.markdown = None;
-        let mut rendered = None;
         let body = match &shape {
             rules::Shape::Image(_) => Body::Picture {
                 bytes: Arc::from(bytes),
                 size: alfonso_core::attachments::pixel_size(bytes),
             },
             rules::Shape::Markdown => {
-                let source = String::from_utf8_lossy(bytes).into_owned();
-                let last = match &self.document {
-                    Document::File { last_line, .. } => *last_line,
-                    _ => None,
-                };
-                let link = line
-                    .and_then(|first| find::LinkedLines::new(&source, first, last, &mut rendered));
-                let mut markdown = MarkdownFace {
-                    line,
-                    link,
-                    ..MarkdownFace::default()
-                };
-                let body = if line.is_some() && markdown.link.is_none() {
-                    markdown.formatted = Some(source);
-                    Body::source(bytes, line)
-                } else {
-                    Body::Markdown(source)
-                };
-                self.markdown = Some(markdown);
-                body
+                self.show_markdown(bytes, line);
+                self.shape = Some(shape);
+                return;
             }
             rules::Shape::Source => Body::source(bytes, line),
             rules::Shape::Unknown(words) => Body::Say(words.clone(), false),
@@ -622,11 +753,50 @@ impl Opened {
                 true,
             ))),
         };
-        self.set_body(body);
-        if rendered.is_some() {
-            self.rendered = rendered;
+        if self.markdown.take().is_some() {
+            self.rendered.clear();
         }
+        self.set_body(body);
         self.shape = Some(shape);
+    }
+
+    fn show_markdown(&mut self, bytes: &[u8], line: Option<u32>) {
+        let source = String::from_utf8_lossy(bytes).into_owned();
+        let previous = match &self.body {
+            Body::Markdown(text) => Some(text.as_str()),
+            Body::Source { .. } => self
+                .markdown
+                .as_ref()
+                .and_then(|face| face.formatted.as_deref()),
+            _ => None,
+        };
+        let changed = previous != Some(source.as_str());
+        if changed {
+            self.rendered.clear();
+        }
+        let last = match &self.document {
+            Document::File { last_line, .. } => *last_line,
+            _ => None,
+        };
+        let mut markdown = MarkdownFace {
+            line,
+            link: line
+                .and_then(|first| find::LinkedLines::new(&source, first, last, &self.rendered)),
+            ..MarkdownFace::default()
+        };
+        let body = if line.is_some() && markdown.link.is_none() {
+            markdown.formatted = Some(source);
+            Body::source(bytes, line)
+        } else {
+            Body::Markdown(source)
+        };
+        let switched_face =
+            matches!(self.body, Body::Markdown(_)) != matches!(body, Body::Markdown(_));
+        self.markdown = Some(markdown);
+        self.body = body;
+        if changed || switched_face {
+            self.refresh_find();
+        }
     }
 
     fn markdown_source(&self) -> Option<bool> {
@@ -659,7 +829,7 @@ impl Opened {
         if self.find.is_some() {
             *self.find = None;
         }
-        self.set_body(body);
+        self.body = body;
         self.reveal_find(tx);
     }
 
@@ -671,7 +841,7 @@ impl Opened {
         };
         self.body = body;
         if !same_text {
-            self.rendered = None;
+            self.rendered.clear();
             self.refresh_find();
         }
     }
@@ -845,7 +1015,7 @@ fn open_with_artifact(s: &mut App, document: Document, id: Option<String>, tx: O
         Some(tx) => s.windows.id_of(tx.window_key()),
         None => s.windows.first_id(),
     };
-    let view = Opened::new_with_held_id(s, window, document, id);
+    let view = Opened::new_with_held_id(s, document, id);
     s.cover_with_reader(
         window,
         Dialog::Document(Box::new(view)),
@@ -978,11 +1148,39 @@ pub(crate) fn sample_artifact(s: &mut App, id: &str, described: Described, conte
 fn cached(
     data: &mut crate::source::Data,
     address: Option<&alfonso_core::wire::artifacts::Address>,
+    document: &Document,
+    asks: &[alfonso_core::model::Ask],
 ) -> Option<Reply> {
-    let (content, described) = crate::shown::Shown::quiet(&mut data.artifacts)
-        .content
-        .open(address?.artifact_id())?;
-    Some(Reply::Stored(described, content))
+    let id = address?.artifact_id();
+    let files = &mut crate::shown::Shown::quiet(&mut data.artifacts).content;
+    let (content, mut described) = files.open(id)?;
+    // A read ahead can populate the cache before the question is opened.
+    // Match the exact file, never the position of a possibly revised attachment.
+    if described.is_none()
+        && let Some(file) = files.original(id)
+    {
+        described = match document {
+            Document::Artifact { .. } => asks.iter().find_map(|ask| {
+                let index = ask.attachments.iter().position(|a| {
+                    matches!(&a.what,
+                    alfonso_core::model::Attached::File { artifact, .. } if artifact == id)
+                })?;
+                read::attachment_description(&rules::attachment_at(ask, index)?, file)
+            }),
+            _ => read::attachment_description(document, file),
+        };
+        if let Some(description) = described.as_ref() {
+            files.describe(id, description.clone());
+        }
+    }
+    let original = files.original(id).cloned().map(read::Original::Stored);
+    Some(Reply::Stored(described, content).with_original(original))
+}
+
+/// Whether `document` is a file of a question that another Fonso has or had. The
+/// person reads it, and has nobody to send a note on it to.
+fn asked_apart(data: &crate::source::Data, document: &Document) -> bool {
+    matches!(document, Document::Attachment { ask, .. } if data.ask_is_apart(ask))
 }
 
 fn request(
@@ -993,8 +1191,8 @@ fn request(
     document: &Document,
     probe_folder: bool,
 ) -> ReadSide {
-    let address = read::address(document, asks);
-    if let Some(reply) = cached(data, address.as_ref()) {
+    let address = read::address(document, asks, asked_apart(data, document));
+    if let Some(reply) = cached(data, address.as_ref(), document, asks) {
         return ReadSide {
             pending: None,
             reply: Some(reply),
@@ -1010,7 +1208,7 @@ fn request(
     state.reads.push(document.clone());
     #[cfg(test)]
     if let (Some(calls), Some(address)) = (&mut state.artifact_calls, &address) {
-        let reply = read::stored_reply(calls.read(address), None, |read, description| {
+        let reply = read::stored_reply(calls.read(address), None, document, |read, description| {
             data.keep_document_content(&read, description);
         });
         return ReadSide {
@@ -1066,6 +1264,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if active(s, tx.window_key()).is_some_and(Opened::is_paired_persona) {
         return paired::poll(s, tx) || notes_landed || covered_changed;
     }
+    let wake = s.poll_waker();
     // Receivers and pending requests are private. Only a change to the
     // reading should rebuild the dialog and the views that depend on it.
     let Some(view) = active_mut(crate::shown::Shown::quiet(
@@ -1099,7 +1298,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         if let Some(reply) = read.reply {
             view.needs_description = matches!(view.document, Document::Artifact { .. })
-                && matches!(reply, Reply::Stored(None, Content::Bytes { .. }));
+                && matches!(reply.preview(), Reply::Stored(None, Content::Bytes { .. }));
             view.show(reply, (&s.data, &s.drafts), &s.model);
             view.reveal_find(tx);
             changed = true;
@@ -1117,6 +1316,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             s.chat_files.reader_picture(sha256, bytes);
         }
         changed = true;
+    }
+    if let (Document::Artifact { id }, Body::Picture { bytes, .. }) = (&view.document, &view.body) {
+        let mime = view.mime.as_deref().unwrap_or_default();
+        crate::shown::Shown::quiet(&mut s.chat_files)
+            .by_artifact
+            .opened(id, mime, bytes, wake);
     }
     if let Document::Artifact { id } = &view.document {
         if view.screen.get_mut().visible && std::mem::take(&mut view.needs_description) {
@@ -1320,6 +1525,7 @@ fn select(s: &mut App, which: impl Which, document: Document, compare: Option<St
     if view.is_paired_persona() {
         return;
     }
+    let mut opened = None;
     if view.document != document {
         let mut next = Opened::with_serial(&mut s.documents, document);
         next.time_open(&s.model.asks);
@@ -1328,7 +1534,7 @@ fn select(s: &mut App, which: impl Which, document: Document, compare: Option<St
         if compare.is_none() {
             next.find = std::mem::take(&mut view.find);
         }
-        window.boxes.document.remember(&next.document);
+        opened = Some(next.document.clone());
         *view = next;
     }
     if view.compare_from != compare {
@@ -1337,6 +1543,9 @@ fn select(s: &mut App, which: impl Which, document: Document, compare: Option<St
     view.compare_from = compare;
     if view.compare_from.is_some() && view.find.is_some() {
         *view.find = None;
+    }
+    if let Some(document) = opened {
+        remember(s, &document);
     }
 }
 

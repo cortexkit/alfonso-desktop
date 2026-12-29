@@ -23,6 +23,10 @@ pub struct Page {
     /// Every top-level task, in the order the page shows them.
     pub tasks: Vec<Task>,
     pub plans: Vec<Plan>,
+    /// Older versions apply the order on every turn. Only a page that says
+    /// otherwise can promise that a chat keeps its current account.
+    #[serde(default)]
+    pub ordered_keeps_account: bool,
     pub models: Vec<Model>,
     /// What deserves attention, the most important first.
     pub notices: Vec<Notice>,
@@ -36,6 +40,11 @@ pub struct Page {
     /// When a key with a price per use takes a job by itself. Left out by a
     /// routing that doesn't serve this setting yet.
     pub paid_keys: Option<Setting<PaidKey>>,
+    /// The groups of keys the vault keeps from routing, by the vault's names,
+    /// also beside plans that work. Left out while there are none, and by a
+    /// routing that doesn't say.
+    #[serde(default, deserialize_with = "list")]
+    pub keys_withheld: Vec<String>,
 }
 
 /// The open question whether tasks may use a paid key by themselves.
@@ -121,6 +130,25 @@ pub struct Setting<T> {
     /// The limits of a number.
     pub min: Option<Number>,
     pub max: Option<Number>,
+    /// Where another value holds for one plan or one model. Only a task's
+    /// speed has them, and older versions of routing leave them out.
+    #[serde(default = "Vec::new", deserialize_with = "list")]
+    pub exceptions: Vec<Exception<T>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+pub struct Exception<T> {
+    pub target: OnlyFor,
+    pub value: T,
+}
+
+/// The one plan or the one model an [`Exception`] is about. One about
+/// anything else names neither, and the page says nothing of it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct OnlyFor {
+    pub plan: Option<String>,
+    pub model: Option<String>,
 }
 
 /// Where a value comes from.
@@ -294,14 +322,31 @@ pub struct Plan {
     pub id: String,
     pub billing: Billing,
     pub accounts: Vec<Account>,
-    /// How much of each sign-in automatic work leaves for the person.
+    /// How much of the week's quota automatic work leaves for the person.
+    /// Shorter limits have no part that is left free.
     pub keep_free_percent: Option<Setting<Number>>,
     pub strategy: Setting<Strategy>,
+    /// The order the person put the sign-ins in. None where routing doesn't
+    /// say.
+    pub account_order: Option<AccountOrder>,
     /// Whether automatic work may use a plan that charges for every call.
     /// None for one that doesn't.
     pub paid_automatic: Option<Setting<bool>>,
     /// The plan's rule for each task, by task id.
     pub tasks: BTreeMap<String, Cell>,
+}
+
+/// A plan's own order of sign-ins, or the one for every plan where it has
+/// none. Which end routing reads it from is another setting, which this reply
+/// doesn't carry.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AccountOrder {
+    pub source: Source,
+    pub locked: Option<Locked>,
+    /// Empty while nobody set an order. The order for every plan names the
+    /// accounts of all of them, so some may not be this plan's.
+    #[serde(default, deserialize_with = "list")]
+    pub account_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

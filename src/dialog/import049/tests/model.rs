@@ -74,7 +74,8 @@ fn a_cards_model_is_chosen_by_keys_over_the_sheet() {
     assert_eq!(first_card(&rt), (name.clone(), "gpt-6-luna".into()));
     assert_eq!(focused(&rt), Some(model_key(0)));
 
-    // Esc empties the search and then closes; Cancel closes at once.
+    // Esc empties the search and then closes. A model picked and not taken is
+    // asked about before Cancel closes.
     open_by_key(&mut rt);
     tap(&mut rt, Key::Text("opus".into()));
     tap(&mut rt, Key::Escape);
@@ -90,6 +91,8 @@ fn a_cards_model_is_chosen_by_keys_over_the_sheet() {
     );
     rt.frame(1.);
     press(&mut rt, CANCEL);
+    assert!(dialog_open(&rt));
+    press(&mut rt, crate::dialog::discard::DISCARD);
     assert!(!dialog_open(&rt));
     assert_eq!(first_card(&rt), (name, "gpt-6-luna".into()));
     assert!(sent_of(&sent, Op::CoreImportStart).is_empty());

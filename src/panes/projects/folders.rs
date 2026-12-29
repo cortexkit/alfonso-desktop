@@ -99,6 +99,8 @@ pub(super) struct New {
     waiting: Option<Waiting>,
     /// What the last answer left to say: a refusal, or a job that failed.
     pub(super) note: Option<Note>,
+    pub(super) failure_project: Option<String>,
+    pub(super) check_clone_access: bool,
     /// The key of the last Add this form sent, which its answer names.
     sent: Option<String>,
     /// Who the GitHub choice last read for.
@@ -843,7 +845,7 @@ fn failed_job(s: &mut App) -> bool {
     let Some(JobState::Failed(reason)) = job.status.map(|status| &status.state) else {
         return false;
     };
-    let reason = *reason;
+    let reason = reason.clone();
     let installation = view.attempt.source().installation();
     let Some(job) = jobs.owner.job_ref(&principal, &computer.machine, workspace) else {
         return false;
@@ -852,7 +854,17 @@ fn failed_job(s: &mut App) -> bool {
     let state = &mut *s.panes.projects;
     state.folders.owner.dismiss(&principal, &job);
     let form = state.form.as_mut().expect("checked the form");
-    form.new.draft.failed(reason);
+    form.new.failure_project = match &reason {
+        FailReason::RootKeyExists { project_id } => project_id.clone(),
+        _ => None,
+    };
+    form.new.check_clone_access = matches!(
+        &reason,
+        FailReason::AccountSignInRequired
+            | FailReason::GithubUnavailable
+            | FailReason::PermissionNotAccepted
+    );
+    form.new.draft.failed(&reason);
     form.new.clone_failure = None;
     form.new.note = match (reason, installation) {
         (FailReason::RateLimited { retry_after }, Some(id)) => {
@@ -860,7 +872,7 @@ fn failed_job(s: &mut App) -> bool {
             form.new.clone_failure = retry_after.is_none().then_some(id);
             None
         }
-        _ => Some(draft::failure(reason, &label)),
+        (reason, _) => Some(draft::failure(reason, &label)),
     };
     super::paired::touch(state);
     true
@@ -1050,6 +1062,8 @@ fn dispatch(s: &mut App, attempt: Attempt, to: To) -> bool {
     if let Some(form) = s.panes.projects.form.as_mut() {
         form.new.sent = Some(key.clone());
         form.new.note = None;
+        form.new.failure_project = None;
+        form.new.check_clone_access = false;
         form.new.clone_failure = None;
     }
     source::add(s, to, computer, key, request);
@@ -1329,6 +1343,21 @@ pub(super) fn check_vault(s: &mut App, pane: u64, review: u64, tx: &mut Tx) {
     }
 }
 
+pub(super) fn failure_project<'a>(s: &App, form: &'a Form) -> Option<&'a str> {
+    let id = form.new.failure_project.as_deref()?;
+    s.data.projects.registry.as_ref()?.project(id)?;
+    Some(id)
+}
+
+pub(super) fn open_failure_project(s: &mut App, pane: u64, review: u64, tx: &mut Tx) {
+    if let Some(id) = drawn(s, pane, review, tx)
+        .and_then(|form| failure_project(s, form))
+        .map(str::to_owned)
+    {
+        show_pick(s, Pick::Project(id), true, pane, tx);
+    }
+}
+
 /// GitHub was connected: the open form reads its accounts again by itself.
 /// Nothing typed in it changes.
 pub(crate) fn github_connected(s: &mut App) {
@@ -1350,11 +1379,18 @@ fn read_vault_again(s: &mut App) {
     let Some(form) = state.form.as_mut() else {
         return;
     };
-    let out = form
-        .new
-        .draft
-        .github
-        .check_again(&caller, &mut state.folders.owner.cooldowns, now);
+    let cooldowns = &mut state.folders.owner.cooldowns;
+    let picker = &mut form.new.draft.github;
+    let out = if form.new.check_clone_access {
+        let out = picker.check_clone_access(&caller, cooldowns, now);
+        if out.is_some() {
+            form.new.check_clone_access = false;
+            form.new.note = None;
+        }
+        out
+    } else {
+        picker.check_again(&caller, cooldowns, now)
+    };
     if let Some(out) = out {
         source::vault(s, out);
     }
@@ -1587,6 +1623,8 @@ pub(super) fn edited(s: &mut App, address: bool) {
         new.draft.edit_name(new.name.text.clone());
     }
     new.note = None;
+    new.failure_project = None;
+    new.check_clone_access = false;
     new.clone_failure = None;
     super::paired::touch(&mut s.panes.projects);
 }
@@ -1633,15 +1671,17 @@ pub(super) fn account_menu(s: &mut App, pane: u64, tx: &mut Tx) {
             })
         })
         .collect();
-    in_column(
-        menu::Opened::new(Action::AccountMenu.id(), "GitHub App", items),
-        form,
-    )
-    .checked(checked)
-    .ends(ends)
-    .warnings(warnings)
-    .highlight_checked()
-    .show(s, tx);
+    let menu = menu::Opened::new(Action::AccountMenu.id(), "GitHub App", items).align_start();
+    let menu = if form.new.column > 0. {
+        menu.fit_chooser(form.new.column)
+    } else {
+        menu
+    };
+    menu.checked(checked)
+        .ends(ends)
+        .warnings(warnings)
+        .highlight_checked()
+        .show(s, tx);
 }
 
 /// The Repository menu: every page read so far, each with whether it is

@@ -71,8 +71,12 @@ impl Installed {
 
     /// The same program as the one of the macOS app `Computer Helper.app`.
     fn in_an_app(name: &str, program: Program) -> Self {
+        Self::named_app(name, program, "Computer Helper")
+    }
+
+    fn named_app(name: &str, program: Program, title: &str) -> Self {
         let mut installed = Self::new(name, program);
-        let programs = installed.1.join("Computer Helper.app/Contents/MacOS");
+        let programs = installed.1.join(format!("{title}.app/Contents/MacOS"));
         fs::create_dir_all(&programs).unwrap();
         let path = programs.join(program.as_str());
         fs::rename(&installed.0, &path).unwrap();
@@ -295,12 +299,93 @@ fn a_press_opens_the_list_and_places_each_part_of_the_card() {
 }
 
 #[test]
+fn mail_and_messages_open_the_folder_list_with_distinct_instructions() {
+    for (feature, expected, other) in [
+        (
+            Feature::Mail,
+            rules::Guide::MailFolders,
+            "~/Library/Messages",
+        ),
+        (
+            Feature::Messages,
+            rules::Guide::MessageFolders,
+            "~/Library/Mail",
+        ),
+    ] {
+        let program = Program::CerebellumFda;
+        let app_name = "Mail and Messages for Fonsos";
+        let file = Installed::named_app("folders", program, app_name);
+        let (mut rt, asked) = app(None);
+        rt.update(|s, _| s.data.permission_setup.show_version((27, 3)));
+        let key = open_card(
+            &mut rt,
+            file.handoff(feature, Permission::FullDiskAccess, program),
+        );
+        assert_eq!(
+            *asked.lists.lock().unwrap(),
+            ["x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"]
+        );
+        in_card(&mut rt, &key, |w| {
+            assert!(says(w, expected.heading(feature)));
+            let name = w
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(app_name))
+                .unwrap();
+            let [x, y, width, height] = name.rect;
+            let [left, top, tile_width, tile_height] = control(w, TILE).rect;
+            assert!(
+                x > left
+                    && y >= top
+                    && x + width <= left + tile_width
+                    && y + height <= top + tile_height,
+                "{:?}",
+                name.rect
+            );
+            assert!(!control(w, TILE).drag_out);
+            assert!(!says(w, "Full Disk Access"));
+            let [_, _, width, height] = control(w, "permission-card").rect;
+            for step in expected.steps() {
+                assert!(!step.contains(other));
+                let part = w
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.text.as_deref() == Some(*step) && !e.exiting)
+                    .unwrap();
+                let [x, y, w, h] = part.rect;
+                assert!(
+                    x > 0. && y > 100. && w > 0. && h > 0. && x + w < width && y + h < height,
+                    "{step}: {:?}",
+                    part.rect
+                );
+            }
+        });
+        assert!(offered(&rt).is_empty());
+    }
+}
+
+#[test]
+fn a_denied_input_switch_needs_no_drag_and_names_the_program_to_reopen() {
+    check_steps(
+        "input-off",
+        Permission::InputMonitoring,
+        rules::Guide::Monitoring,
+    );
+}
+
+#[test]
 fn the_new_mac_guide_keeps_finder_but_never_offers_a_drop() {
+    check_steps(
+        "new-lists",
+        Permission::Accessibility,
+        rules::Guide::Control,
+    );
+}
+
+fn check_steps(name: &str, permission: Permission, expected: rules::Guide) {
     let feature = Feature::ComputerUse;
-    let permission = Permission::Accessibility;
     let program = Program::Cerebellum;
-    let expected = rules::Guide::Control;
-    let file = Installed::in_an_app("new-lists", program);
+    let file = Installed::in_an_app(name, program);
     let (mut rt, asked) = app(None);
     rt.update(|s, _| s.data.permission_setup.show_version((27, 3)));
     let key = open_card(&mut rt, file.handoff(feature, permission, program));
@@ -631,6 +716,60 @@ fn the_card_goes_once_a_check_says_its_permission_is_allowed() {
     rt.update(|s, _| close_card_once_allowed(s, &reading(&usual("granted"))));
     rt.frame(0.);
     assert!(cards(&rt).is_empty(), "allowed, and still open");
+}
+
+/// A newly granted permission can restart the program that reports it.
+/// During that gap the inventory is empty, with no evidence of a grant.
+fn while_restarting(name: &str) -> (Installed, Runtime<App>, u64) {
+    use crate::source::permission_setup::{Answer, Call, tests as checks};
+    use alfonso_core::wire::permission_setup::Gone;
+    let file = Installed::new(name, Program::Cerebellum);
+    let (mut rt, _) = app(None);
+    checks::on_mac(&mut rt);
+    checks::on_page(&mut rt);
+    let mut recording = file.computer_use();
+    recording.permission = Permission::ScreenRecording;
+    open_card(&mut rt, recording);
+    checks::back_from_settings(&mut rt);
+    let (call, n) = checks::only(&mut rt);
+    assert_eq!(call, Call::Check(n));
+    checks::answer(&mut rt, Answer::Read(n, Err(Gone::Empty)));
+    assert_eq!(cards(&rt).len(), 1);
+    (file, rt, n)
+}
+
+#[test]
+fn the_guide_waits_for_a_fresh_status_after_a_temporary_empty_inventory() {
+    use crate::panes::settings::computer_permissions::scenes::{reading, usual};
+    use crate::source::permission_setup::{Answer, Call, tests as checks};
+    let (_file, mut rt, n) = while_restarting("permission-retry");
+    assert!(says(
+        &rt,
+        "The permission list isn’t available yet. Alfonso will check again."
+    ));
+    checks::next_retry(&mut rt);
+    let (call, n2) = checks::only(&mut rt);
+    assert_eq!(call, Call::Check(n2));
+    assert_ne!(n2, n);
+    checks::answer(&mut rt, Answer::Read(n2, Ok(reading(&usual("granted")))));
+    assert!(cards(&rt).is_empty());
+    assert!(checks::calls(&mut rt).is_empty());
+}
+
+#[test]
+fn leaving_the_page_dismisses_the_guide_without_another_permission_read() {
+    use crate::source::permission_setup::{Call, tests as checks};
+    use alfonso_core::panes::settings::Page;
+    let (_file, mut rt, _) = while_restarting("permission-leave");
+    checks::go_to(&mut rt, Page::Appearance);
+    checks::next_retry(&mut rt);
+    assert!(cards(&rt).is_empty());
+    assert!(open_for(&rt.state).is_none());
+    assert!(
+        !checks::calls(&mut rt)
+            .iter()
+            .any(|c| matches!(c, Call::Check(_)))
+    );
 }
 
 /// A window that a script drives runs on a real computer, so it must open and

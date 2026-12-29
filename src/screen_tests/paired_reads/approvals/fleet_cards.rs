@@ -714,6 +714,43 @@ mod signed_allow {
         s.windows.first_id()
     }
 
+    /// Once must authorize the website login shown by the card, not a
+    /// different kind of saved secret with the same name or request ID.
+    #[test]
+    fn a_paired_site_login_goes_once_to_the_computer_that_asked() {
+        let served = json_of(include_str!(
+            "../../../../fixtures/secret-use-fleet-statements-v1.9/v4-flat-login-get.json"
+        ));
+        let recorded = json_of(include_str!(
+            "../../../../fixtures/secret-use-fleet-statements-v1.9/v4-flat-login-answer.json"
+        ));
+        let mut login = served["reply"]["result"].clone();
+        login["elicitationId"] = json!(CARD);
+        let mut f = filed_with(vec![login], &[(F, Some(M))]);
+        ready(&mut f.w);
+        let check = check(&mut f.w);
+        opened_with_allow(&mut f.w);
+        assert!(f.w.rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("login.example.test"))
+        }));
+        press_and_approve(&mut f, &check);
+        f.w.until("the paired website login", |_| allows(&f.vm) == 1);
+        settled(&mut f.w);
+        let writes: Vec<_> = f.vm.asked().into_iter().filter(|a| a.write).collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].method, "consent.answer");
+        let (_, got) = decoded(&writes[0].params["envelope_b64url"]);
+        let (_, want) = decoded(&recorded["params"]["envelope_b64url"]);
+        assert_eq!(got["items"], want["items"]);
+        assert_eq!(got["duration"], "once");
+        assert_eq!(check.asked(), 1);
+        assert!(!f.w.here.asked().iter().any(|r| r.write));
+        no_vault_call(&f);
+    }
+
     /// A ready Allow goes once: one press spends one gate operation naming
     /// the issued envelope's digest, after one check of the person; one
     /// signed change goes to Test VM alone, with both fleet features, its
@@ -1687,7 +1724,7 @@ mod signed_allow {
 
         /// What a list declares while the app answers no fleet card, written
         /// out: such a list hides them.
-        const HIDING: [&str; 18] = [
+        const HIDING: [&str; 20] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1706,10 +1743,12 @@ mod signed_allow {
             "flow-install-fleet-statements",
             "served-time",
             "secret-rule-port",
+            "config-plan",
+            "config-plan-files",
         ];
 
         /// What it declares while the app answers them, written out.
-        const DECLARING: [&str; 20] = [
+        const DECLARING: [&str; 25] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1730,6 +1769,11 @@ mod signed_allow {
             "secret-rule-port",
             "secret-use-envelope",
             "grant-card-alternatives",
+            "secret-hour",
+            "grant-hour",
+            "secret-sign-in",
+            "config-plan",
+            "config-plan-files",
         ];
 
         /// What each read of Test VM's list by `watch` or not asked for, in

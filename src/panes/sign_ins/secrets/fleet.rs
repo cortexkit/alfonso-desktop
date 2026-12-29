@@ -4,11 +4,8 @@
 
 use std::rc::Rc;
 
-use alfonso_core::sign_ins::secrets::{
-    self,
-    fleet::{self, Place, Revoke},
-};
-use alfonso_core::wire::secrets::{Entry, FleetGrant, Holder, SecretState};
+use alfonso_core::sign_ins::secrets::fleet::{self, Place, Revoke};
+use alfonso_core::wire::secrets::{Entry, FleetGrant, Holder};
 use rune::{El, GrowthSpec, Tx, col, row};
 
 use super::{
@@ -76,21 +73,6 @@ fn copy_lines(s: &App, name: &str) -> Vec<Line> {
     lines
 }
 
-/// Whether the person has other computers paired with this one, which may
-/// know of a permission that isn't listed here.
-pub(super) fn paired(s: &App) -> bool {
-    *s.data.has_paired
-}
-
-/// Under an opened secret that no Fonso may use: what happens then.
-pub(super) fn no_access(s: &App) -> El {
-    let nobody = secrets::no_access(paired(s));
-    note(
-        s,
-        &format!("{nobody} A Fonso asks first, and you approve here."),
-    )
-}
-
 /// A secret's permissions in fleet mode, after its facts in `details`.
 pub(super) fn access(s: &App, pane: u64, entry: &Entry, details: El) -> El {
     let book = &s.panes.sign_ins.secrets.book;
@@ -103,9 +85,6 @@ pub(super) fn access(s: &App, pane: u64, entry: &Entry, details: El) -> El {
     let mut lines: Vec<Line> = own.iter().cloned().map(Line::Own).collect();
     let copies = copy_lines(s, &entry.name);
     let mut details = details;
-    if own.is_empty() && book.own_grants(entry).is_some() && entry.state == SecretState::Active {
-        details = details.child(no_access(s));
-    }
     lines.extend(copies);
     if lines.is_empty() {
         return details;
@@ -115,7 +94,7 @@ pub(super) fn access(s: &App, pane: u64, entry: &Entry, details: El) -> El {
     }
     details
         .child(list(pane, &entry.name, lines))
-        .child(note(s, "Revoking works at once on this computer, and on another one when that computer has heard of it. Then the Fonso has to ask again. A flow keeps its use until it is uninstalled."))
+        .child(note(s, "Revoking works at once on this computer, and on another one when that computer has heard of it. A Fonso then has to ask again, and an automation needs a new approval."))
 }
 
 /// What an opened secret that only other computers hold shows: their
@@ -198,11 +177,14 @@ pub(super) fn elsewhere(s: &App, revoke: &Revoke) -> Option<String> {
 }
 
 fn holder(s: &App, grant: &FleetGrant) -> String {
-    let agent = match &grant.holder {
+    fleet::holder(grant, agent_name(s, grant))
+}
+
+fn agent_name<'a>(s: &'a App, grant: &FleetGrant) -> Option<&'a str> {
+    match &grant.holder {
         Holder::Agent { agent_id, .. } => s.agent(agent_id).map(|agent| agent.name.as_str()),
         Holder::Flow(_) => None,
-    };
-    fleet::holder(grant, agent)
+    }
 }
 
 fn grant_row(
@@ -234,54 +216,50 @@ fn grant_row(
         Place::Copy { computer } => is_removing(s, computer, grant),
         Place::Own => false,
     };
-    let timing = fleet::timing(grant, now);
-    let words = grant_words(s, &holder(s, grant), &timing, face)
+    let permission = fleet::permission_line(grant, &place, now);
+    let words = grant_words(s, &holder(s, grant), &permission, face)
         .children(state.as_deref().map(|state| note(s, state)));
-    let control = match (&place, &grant.holder) {
-        // A flow on this computer opens in Flows, as in forwarded mode.
+    // An automation on this computer opens on its page, as in forwarded mode.
+    let open = match (&place, &grant.holder) {
         (Place::Own, Holder::Flow(flow)) => Some(open_flow(s, flow)),
-        _ if removing => None,
-        _ if fleet::revocable(grant, now) && page.book.writable() => {
-            let key = match &place {
-                Place::Own => format!("secrets-revoke-{}", grant.grant_id),
-                Place::Copy { computer } => format!(
-                    "secrets-revoke-{computer}-{}-{}",
-                    grant.grant_id,
-                    grant.record_digest.as_deref().unwrap_or("local")
-                ),
-            };
-            let revoke = Revoke {
-                name: name.to_owned(),
-                place,
-                grant: grant.clone(),
-            };
-            let control = key.clone();
-            // One grant can stand under several computers.
-            let on = match &revoke.place {
-                Place::Own => String::new(),
-                Place::Copy { computer } => computer_name(s, computer)
-                    .map_or_else(String::new, |computer| format!(" on {computer}")),
-            };
-            let who = format!("{}{on}", holder(s, grant));
-            let spoken = super::detail::revoke_name(name, &who, &timing, state.as_deref());
-            Some(
-                command(
-                    s,
-                    "Revoke",
-                    Weight::Plain,
-                    Size::Compact,
-                    !(page.busy
-                        || page.driver.reading
-                        || page.add.is_some()
-                        || page.question.is_some()),
-                    move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &revoke, tx),
-                )
-                .key(key)
-                .label(spoken),
-            )
-        }
         _ => None,
     };
+    let revoke = (!removing && fleet::revocable(grant, now) && page.book.writable()).then(|| {
+        let key = match &place {
+            Place::Own => format!("secrets-revoke-{}", grant.grant_id),
+            Place::Copy { computer } => format!(
+                "secrets-revoke-{computer}-{}-{}",
+                grant.grant_id,
+                grant.record_digest.as_deref().unwrap_or("local")
+            ),
+        };
+        let revoke = Revoke {
+            name: name.to_owned(),
+            place,
+            grant: grant.clone(),
+        };
+        let control = key.clone();
+        // One grant can stand under several computers.
+        let on = match &revoke.place {
+            Place::Own => String::new(),
+            Place::Copy { computer } => computer_name(s, computer)
+                .map_or_else(String::new, |computer| format!(" on {computer}")),
+        };
+        let who = format!("{}{on}", fleet::loses(grant, agent_name(s, grant)));
+        let spoken = super::detail::revoke_name(name, &who, &permission, state.as_deref());
+        command(
+            s,
+            "Revoke",
+            Weight::Plain,
+            Size::Compact,
+            !(page.busy || page.waits() || page.add.is_some() || page.question.is_some()),
+            move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &revoke, tx),
+        )
+        .key(key)
+        .label(spoken)
+    });
+    let control =
+        (open.is_some() || revoke.is_some()).then(|| row().gap(S8).children(open).children(revoke));
     let built = if narrow {
         col()
             .w_full()
@@ -317,7 +295,7 @@ fn ask_revoke(s: &mut App, control: &str, revoke: &Revoke, tx: &mut Tx) {
         true
     });
     if ready == Some(true) {
-        crate::ui::focus(tx, CONFIRM);
+        draw::show_question(s, tx);
     }
 }
 
@@ -327,7 +305,11 @@ pub(super) fn confirm(s: &App, revoke: &Revoke) -> El {
     draw::confirm_panel(
         s,
         &format!("Revoke access to {}?", revoke.name),
-        Some(&fleet::revoke_means(&who, elsewhere(s, revoke).as_deref())),
+        Some(&fleet::revoke_means(
+            &revoke.grant,
+            &who,
+            elsewhere(s, revoke).as_deref(),
+        )),
         "Revoke",
         false,
         send_revoke,

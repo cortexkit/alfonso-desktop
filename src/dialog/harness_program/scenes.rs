@@ -45,6 +45,8 @@ const NO_LIST: &[u8] = reply!("thalamus-harness-install-v1/refusal-no-list");
 const UPDATE: &[u8] = reply!("thalamus-harness-install-v1/refusal-update-required");
 const DAMAGED: &[u8] = reply!("thalamus-harness-install-v1/refusal-install-state-damaged");
 const BUSY: &[u8] = reply!("thalamus-harness-install-v1/refusal-busy");
+/// As Linux answered where the administrator's password was left out of setup.
+const CANNOT_ASK: &[u8] = reply!("harness-install-made-up/refusal-cannot-ask");
 const REFUSED_BROKEN: &[u8] = reply!("thalamus-harness-install-v1/refusal-harness-broken");
 
 pub(crate) const SCENES: &[crate::Scene] = &[
@@ -75,9 +77,29 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("harness-install-failed", |s| {
         dialog(s, FAILED, beside(CLAUDE_CODE, true))
     }),
+    ("harness-install-proxy", |s| {
+        dialog(
+            s,
+            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-refused"),
+            beside(CLAUDE_CODE, true),
+        )
+    }),
+    ("harness-chat-off", |s| {
+        chat(
+            s,
+            reply!("thalamus-harness-switched-off-v1-pretag/ready"),
+            "claude-code",
+            None,
+            true,
+        )
+    }),
     ("harness-install-no-list", |s| refused(s, NO_LIST)),
     ("harness-install-update-first", |s| refused(s, UPDATE)),
     ("harness-install-damaged", |s| refused(s, DAMAGED)),
+    ("harness-install-cannot-ask", |s| {
+        refused(s, CANNOT_ASK);
+        crate::dialog::setup::scenes::service_setup_required(s);
+    }),
     ("harness-install-settings-copy", |s| {
         refused(s, REFUSED_BROKEN)
     }),
@@ -200,7 +222,11 @@ fn refuse(s: &mut App, write: Write, body: &[u8]) {
     assert!(programs.begin(write, CLAUDE_CODE));
     programs.answered(
         CLAUDE_CODE,
-        Answer::Refused(Refusal::of(of("code"), of("message"))),
+        Answer::Refused(Refusal::of(
+            of("code"),
+            of("message"),
+            refusal.get("detail"),
+        )),
     );
 }
 
@@ -236,6 +262,7 @@ fn chat(s: &mut App, body: &[u8], harness: &str, computer: Option<&str>, broken:
     );
     sent.id = "scene-program".into();
     sent.state = SendState::NeedsProgram(NeedsProgram {
+        switched_off: false,
         broken,
         reason: broken.then(|| "Claude Code 2.1.9 stalls before the first reply.".into()),
     });

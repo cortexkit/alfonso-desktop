@@ -1,12 +1,12 @@
 //! Removing a local amount uses the local draft and its ordinary review.
 
-#[cfg(all(test, tests_in = "analytics"))]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics: mod tests; }
 
 use alfonso_core::{
     panes::{
         settings::review::PlanId,
-        spending::{Scope, Span, draft, settings as limits, shared::Amounts},
+        spending::{Scope, Span, day_start::Zones, draft, settings as limits, shared::Amounts},
     },
     wire::settings::{DraftKey, EditAction},
 };
@@ -78,9 +78,37 @@ pub(crate) fn preview(s: &App, scope: &Scope, span: Span) -> Option<Preview> {
     })
 }
 
+/// The value of this computer's own that a restore takes away, beside the
+/// shared one that then counts here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Own {
+    Limit(Preview),
+    /// Its time zone, where a shared one exists.
+    Zone(Zones),
+}
+
+impl Own {
+    fn current(&self, s: &App) -> bool {
+        match self {
+            Self::Limit(preview) => preview.current(s),
+            Self::Zone(zones) => {
+                zones.own().is_some()
+                    && crate::source::settings_reads::shared::zones(s).as_ref() == Some(zones)
+            }
+        }
+    }
+
+    fn path(&self) -> String {
+        match self {
+            Self::Limit(preview) => draft::period_path(preview.scope(), preview.span()),
+            Self::Zone(_) => limits::TIME_ZONE.to_owned(),
+        }
+    }
+}
+
 pub(super) struct Pending {
     plan: PlanId,
-    preview: Preview,
+    preview: Own,
     stale: bool,
 }
 
@@ -111,12 +139,32 @@ pub(crate) fn available(s: &App, window: WindowId) -> bool {
 }
 
 pub(super) fn from_page(s: &mut App, window: WindowId, pane: u64, shown: &Preview, tx: &mut Tx) {
-    if s.windows.id_of(tx.window_key()) == window
+    if on_page(s, window, pane, tx) {
+        open(s, pane, shown, tx);
+    }
+}
+
+fn on_page(s: &App, window: WindowId, pane: u64, tx: &Tx) -> bool {
+    s.windows.id_of(tx.window_key()) == window
         && super::in_pane(s, window, pane)
         && !selected(s, window, pane)
         && s.windows.get(window).dialog.is_none()
+}
+
+/// Reviews taking this computer's own time zone away, as for a limit.
+pub(super) fn zone_from_page(s: &mut App, window: WindowId, pane: u64, shown: &Zones, tx: &mut Tx) {
+    let own = Own::Zone(shown.clone());
+    if !on_page(s, window, pane, tx) || tx.key_repeat() || !available(s, window) || !own.current(s)
     {
-        open(s, pane, shown, tx);
+        return;
+    }
+    let mut staged = false;
+    Shown::apply(&mut s.data.settings, |state| {
+        staged = draft::use_shared_zone(state, shown) == Ok(true);
+        staged
+    });
+    if staged {
+        review(s, pane, own, tx);
     }
 }
 
@@ -144,12 +192,17 @@ pub(crate) fn open(s: &mut App, pane: u64, shown: &Preview, tx: &mut Tx) {
         return;
     }
 
+    review(s, pane, Own::Limit(shown.clone()), tx);
+}
+
+/// Opens the ordinary review of the one removal that the draft now holds.
+fn review(s: &mut App, pane: u64, preview: Own, tx: &mut Tx) {
     budget_edit::draft_changed(s);
     let opened = budget_edit::open_review(s, pane, tx, None, |plan| Opened::Restore { plan, pane });
     if let Some(plan) = s.panes.settings.budget_review.clone().filter(|_| opened) {
         s.data.budget_shared.restore = Some(Pending {
             plan,
-            preview: shown.clone(),
+            preview,
             stale: false,
         });
     } else {
@@ -157,7 +210,7 @@ pub(crate) fn open(s: &mut App, pane: u64, shown: &Preview, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn held<'a>(s: &'a App, plan: &PlanId) -> Option<&'a Preview> {
+pub(crate) fn held<'a>(s: &'a App, plan: &PlanId) -> Option<&'a Own> {
     let held = s.data.budget_shared.restore.as_ref()?;
     (&held.plan == plan).then_some(&held.preview)
 }
@@ -170,7 +223,7 @@ pub(crate) fn can_apply(s: &App, plan: &PlanId) -> bool {
             && shown.current(s)
             && s.data.settings.drafts.get(&plan.key).is_some_and(|draft| {
                 matches!(draft.held(), [edit] if edit.action == EditAction::Remove
-                    && edit.path == draft::period_path(shown.scope(), shown.span()))
+                    && edit.path == shown.path())
             })
     })
 }

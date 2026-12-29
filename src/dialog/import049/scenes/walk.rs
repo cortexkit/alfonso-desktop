@@ -123,7 +123,46 @@ pub(super) fn installing(s: &mut App) {
 
 /// The program is there, and nobody signed in to a service for it.
 pub(super) fn no_model(s: &mut App) {
-    open(s, Stage::Project(2), Models::EMPTY, OPENCODE_READY);
+    open(s, Stage::Project(2), no_login_fits(), OPENCODE_READY);
+    super::super::super::empty_models::sample_routing_version(s, "0.1.2");
+    Shown::quiet(&mut s.data.import049).seed_fresh("opencode2");
+    name_workspace(s, "Home", 2);
+}
+
+pub(super) fn found_no_model(s: &mut App) {
+    open(s, Stage::Found, no_login_fits(), OPENCODE_READY);
+    super::super::super::empty_models::sample_routing_version(s, "0.1.2");
+}
+
+fn no_login_fits() -> Models {
+    use alfonso_core::wire::head_model::{Choices, EmptyReason};
+    let choices = Choices {
+        catalog_version: "41".into(),
+        runner_module: "thalamus-like".into(),
+        models: Vec::new(),
+        empty_reason: Some(EmptyReason::NoLoginFits),
+    };
+    Models::read(choices, false)
+}
+
+/// The program is there, and routing offers no model for it because the vault
+/// keeps the company gateway's key from it.
+pub(super) fn keys_withheld(s: &mut App) {
+    crate::source::vault_access::sample(&mut s.data);
+    let list = alfonso_core::wire::head_model::Choices {
+        catalog_version: "41".into(),
+        runner_module: "thalamus-like".into(),
+        models: Vec::new(),
+        empty_reason: Some(alfonso_core::wire::head_model::EmptyReason::KeysWithheld(
+            vec!["llm-gateway".into()],
+        )),
+    };
+    open(
+        s,
+        Stage::Project(2),
+        Models::read(list, false),
+        OPENCODE_READY,
+    );
     name_workspace(s, "Home", 2);
 }
 
@@ -154,6 +193,31 @@ pub(super) fn review(s: &mut App) {
 pub(super) fn declined(s: &mut App) {
     review(s);
     stop(s);
+}
+
+pub(super) fn cannot_ask(s: &mut App) {
+    use alfonso_core::wire::import_run;
+    use subc_client_rs::CallError;
+
+    review(s);
+    crate::dialog::setup::scenes::service_setup_required(s);
+    let window = s.windows.first_id();
+    let sheet = opened(s, window).expect("the sheet");
+    let launch = reviewed(s, sheet).expect("a review to send");
+    let reply = CallError::Module(
+        serde_json::from_value(json!({
+            "code": "operator_presence_unavailable", "message": "could not ask",
+            "detail": {"reason": "setup_required"}
+        }))
+        .unwrap(),
+    );
+    let failure = import_run::start_reply(Err(reply)).unwrap_err();
+    let refusal = Refusal::of(&failure, &launch.projects);
+    opened_mut(s, window).expect("the sheet").launching = Some(Launching {
+        launch,
+        sending: false,
+        failure: Some(refusal),
+    });
 }
 
 fn stop(s: &mut App) {
@@ -243,6 +307,8 @@ pub(super) fn moved(s: &mut App) {
 
 /// The program was installed a moment ago and hasn't started once yet.
 pub(super) fn starting(s: &mut App) {
-    no_model(s);
+    open(s, Stage::Project(2), Models::EMPTY, OPENCODE_READY);
+    super::super::super::empty_models::sample_routing_version(s, "0.1.2");
     Shown::quiet(&mut s.data.import049).seed_fresh("opencode2");
+    name_workspace(s, "Home", 2);
 }

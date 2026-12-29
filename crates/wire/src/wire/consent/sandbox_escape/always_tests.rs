@@ -66,6 +66,10 @@ fn sandbox_escape_samples_match_cingulates_checksums() {
             "development.json",
             fixture!("sandbox-escape-v1/development.json"),
         ),
+        (
+            "partly-read.json",
+            fixture!("sandbox-escape-v1/partly-read.json"),
+        ),
     ];
     assert_eq!(
         fixture!("sandbox-escape-v1/SHA256SUMS")

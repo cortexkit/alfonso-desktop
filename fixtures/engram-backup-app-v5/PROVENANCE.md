@@ -1,12 +1,18 @@
 # Backup and Restore app operations v5
 
 `replies.json` is Backup and Restore's (engram's) recorded sample set for the
-operations the app's Backup & Restore place calls, copied byte for byte from
-the `engram-backup-app-v10` tag of `cortexkit/engram`, commit `c6602bc7`, file
-`engram-module/contract-samples/engram-backup-app-v5/replies.json`. The tag
-changed, but the folder and `contract` still say v5. `SHA256SUMS` is the
-producer's own, from the same archive. Its SHA-256 is
-`47fab6d64b64cd9c4a1f1ba4a0c40602c94d5db50a27833b9a8f170f23c5acc0`.
+operations the app's Backup & Restore place calls, copied byte for byte on
+26 December 2026 before its tag from `cortexkit/engram`, commit
+`d6262b3c296ec9a00e8fa183073bb075b7145668`, file
+`engram-module/contract-samples/engram-backup-app-v5/replies.json`.
+`SHA256SUMS` is the producer's own, from the same set. Its SHA-256 is
+`221f67c26a5332c511ef31b61aa01e52fd2a0d3ac2f86c1fce4b9925e2389649`.
+
+This set adds six samples of removed computers, their last copies, an old
+entry and removal. It adds `manifestId` to restore points and `entry` and
+`manifestId` to a browse restore recipe. The three samples from commit
+`d82e1a40` previously kept in `engram-backup-app-v5-removed-computer-pretag`
+are unchanged.
 
 v10 adds three samples and changes none. A computer was removed from the
 backup, but the backup keys haven't changed since. The overview says so with the
@@ -94,7 +100,7 @@ The file holds `contract` (the set's name) and `samples`, a map from a
 scenario name to one recorded frame: `method` names the operation, `frame`
 is `response`, `error` or a watch event, and `reply` is the complete wire
 body, either the `result` envelope or the route error. The requests are not
-recorded, except that the limit's scenarios keep theirs in `request`;
+recorded, except that some scenarios keep theirs in `request`;
 engram's `SCHEMAS.stage2.md` at the same commit gives each operation's
 parameters.
 

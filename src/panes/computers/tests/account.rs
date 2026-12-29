@@ -13,6 +13,36 @@ use crate::source::desktop_account::Driver;
 
 mod key_store;
 
+#[test]
+fn computers_ended_account_card_names_both_reasons_and_waits_for_the_hold() {
+    use alfonso_core::panes::computers::desktop as rules;
+    use alfonso_fed::AccountEnded;
+
+    let mut rt = account_window(RuntimeState::Joined {
+        device_list_revision: 0,
+        pairing: None,
+    });
+    assert!(top_of(&rt, rules::ACCOUNT_ENDED).is_none());
+    for (reason, words) in [
+        (AccountEnded::Removed, rules::ACCOUNT_REMOVED_REASON),
+        (AccountEnded::SignInEnded, rules::SIGN_IN_ENDED_REASON),
+    ] {
+        rt.update(|s, _| s.panes.computers.account.ended = Some(reason));
+        settle(&mut rt, 3);
+        assert!(top_of(&rt, rules::ACCOUNT_ENDED).is_some());
+        assert!(top_of(&rt, words).is_some());
+        assert!(top_of(&rt, rules::MEMBER).is_none());
+        let join = labelled(&rt, rules::JOIN_AGAIN).expect("Join again is shown");
+        click(&mut rt, join);
+        settle(&mut rt, 3);
+        assert!(top_of(&rt, rules::REMOVE_BEFORE_JOIN).is_some());
+        assert!(labelled(&rt, "Remove them").is_some());
+        assert!(rt.state.panes.computers.account.requests.is_empty());
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.panes.computers.account.ended, Some(reason));
+    }
+}
+
 fn account_window(state: RuntimeState) -> Runtime<App> {
     account_window_in((1200., 1100.), state)
 }
@@ -66,6 +96,48 @@ fn sign_in_can_only_send_through_the_input_gate() {
 }
 
 #[test]
+fn sign_in_about_links_take_pointer_and_keyboard_without_sending_sign_in() {
+    use crate::panes::document::outside::Action::Web;
+
+    let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+    rt.update(|s, _| {
+        s.documents.outside = Some(Vec::new());
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    press(&mut rt, Key::Text("i".into()));
+    let privacy = "Privacy, opens in your browser";
+    let terms = "Terms, opens in your browser";
+    settle(&mut rt, 3);
+    let pane = pane_id(&rt);
+    let expected = [
+        Web("https://cortexkit.io/privacy".into()),
+        Web("https://cortexkit.io/terms".into()),
+    ];
+    let at = labelled(&rt, privacy).expect("Privacy is offered under the ways");
+    click(&mut rt, at);
+    assert_eq!(
+        rt.state.documents.outside.as_deref().unwrap(),
+        &expected[..1]
+    );
+    rt.update(|_, tx| tx.focus(pane_key(pane), false));
+    settle(&mut rt, 2);
+    for link in ["Privacy", "Terms"] {
+        press(&mut rt, Key::Tab);
+        assert!(has_keyboard(
+            &rt,
+            &format!("computers-{pane}-account-{link}")
+        ));
+    }
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.documents.outside.as_deref().unwrap(), expected);
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    let at = labelled(&rt, terms).expect("link still drawn in look-only");
+    click(&mut rt, at);
+    assert_eq!(rt.state.documents.outside.as_deref().unwrap(), expected);
+    assert!(rt.state.panes.computers.account.requests.is_empty());
+}
+
+#[test]
 fn clicking_cancel_or_send_code_returns_focus_without_a_ring() {
     for control in ["Cancel", "Send code"] {
         let mut rt = account_window(RuntimeState::NotJoined { reason: None });
@@ -99,6 +171,35 @@ fn clicking_cancel_or_send_code_returns_focus_without_a_ring() {
                         alfonso_core::panes::computers::desktop::Asks::Address,
                     ))
             );
+        }
+    }
+}
+
+/// Most often only a letter of an address is wrong, so the person corrects it
+/// and doesn't type it again. A code is never kept.
+#[test]
+fn trying_again_with_an_email_has_the_address_typed_before() {
+    let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    let field = format!("desktop-{}-field-Address", pane_id(&rt));
+    let holds = |rt: &Runtime<App>| {
+        let mut elements = rt.elements().into_iter();
+        elements.any(|e| !e.exiting && e.text.as_deref() == Some("sample@exmaple.test"))
+    };
+    for first in [true, false] {
+        press(&mut rt, Key::Text("i".into()));
+        press(&mut rt, Key::Text(Way::Email.key().into()));
+        settle(&mut rt, 2);
+        assert!(has_keyboard(&rt, &field));
+        assert_eq!(holds(&rt), !first);
+        if first {
+            rt.ime(rune::Ime::Commit("sample@exmaple.test".into()));
+            rt.frame(0.);
+            assert!(holds(&rt));
+            // Nothing stands behind the account here, so this fails at once.
+            press(&mut rt, Key::Enter);
+            settle(&mut rt, 2);
+            assert!(labelled(&rt, "Try again").is_some());
         }
     }
 }
@@ -250,9 +351,11 @@ fn leaving_the_page_ends_the_line_that_the_account_may_still_list_the_app() {
 #[test]
 fn approval_shows_a_spoken_code_and_scripted_cancel_cannot_send() {
     let mut rt = account_window(RuntimeState::Pending(PendingApproval {
+        account_id: "01K00000000000000000000AA1".into(),
         enrollment_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
         fingerprint: "8b5391699779104ad11d3b6f1eac7bd57ff27610650560a3177a3da8b9dc8dd9".into(),
         code: Some("418207963551".into()),
+        activate_after_ms: None,
         expires_at: None,
         next_poll_at: None,
     }));
@@ -274,9 +377,11 @@ fn approval_shows_a_spoken_code_and_scripted_cancel_cannot_send() {
 #[test]
 fn an_approved_request_with_an_unproven_key_says_so_and_can_be_tried_again() {
     let mut rt = account_window(RuntimeState::Pending(PendingApproval {
+        account_id: "01K00000000000000000000AA1".into(),
         enrollment_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
         fingerprint: "8b5391699779104ad11d3b6f1eac7bd57ff27610650560a3177a3da8b9dc8dd9".into(),
         code: Some("418207963551".into()),
+        activate_after_ms: None,
         expires_at: None,
         next_poll_at: None,
     }));
@@ -499,13 +604,15 @@ fn own_request_window() -> (Runtime<App>, Card) {
         cards.insert(1, other);
         // A read has just landed, so none goes out before the test's own.
         held.begin_read();
-        held.landed(Ok((cards.clone(), vec![])));
+        held.landed(Ok((cards.clone().into(), vec![])));
         s.panes.computers.account = Driver::for_test(RuntimeState::Pending(PendingApproval {
+            account_id: "01K00000000000000000000AA1".into(),
             enrollment_id: cards[0].id.clone(),
             // This app knows its fingerprint from its own keys; join cards
             // no longer carry it.
             fingerprint: alfonso_core::wire::device_approvals::tests::OWN_FINGERPRINT.into(),
             code: Some("4182-0796-3551".into()),
+            activate_after_ms: None,
             expires_at: None,
             next_poll_at: None,
         }));
@@ -747,7 +854,7 @@ mod address_has_account {
         }))
     }
 
-    fn email_window(ways: Vec<Way>) -> Runtime<App> {
+    fn email_code_window(ways: Vec<Way>) -> Runtime<App> {
         let mut rt = account_window(RuntimeState::NotJoined { reason: None });
         rt.update(|s, _| {
             s.panes
@@ -777,6 +884,12 @@ mod address_has_account {
         );
         click_desktop(&mut rt, "desktop-email-send");
         settle(&mut rt, 3);
+        rt
+    }
+
+    fn email_window(ways: Vec<Way>) -> Runtime<App> {
+        let mut rt = email_code_window(ways);
+        let pane = pane_id(&rt);
         type_field(&mut rt, &format!("desktop-{pane}-field-Code"), "123456");
         crate::gate::take_authorized();
         click_desktop(&mut rt, "desktop-code-send");
@@ -786,6 +899,49 @@ mod address_has_account {
 
     fn sent(rt: &Runtime<App>) -> Vec<Call> {
         rt.state.panes.computers.account.deletion.sent.clone()
+    }
+
+    #[test]
+    fn email_code_names_its_address_and_only_send_again_requests_another() {
+        let mut rt = email_code_window(Vec::new());
+        let pane = pane_id(&rt);
+        let prompt = "Enter the code for sample@example.test.";
+        assert!(top_of(&rt, prompt).is_some());
+        let old = rt.state.panes.computers.account.email_attempt().unwrap();
+        type_field(&mut rt, &format!("desktop-{pane}-field-Code"), "123456");
+        let before = sent(&rt);
+        crate::gate::take_authorized();
+        for id in ["desktop-change-address", "desktop-send-again"] {
+            let key = format!("computers-{pane}-{id}");
+            for _ in 0..24 {
+                if has_keyboard(&rt, &key) {
+                    break;
+                }
+                press(&mut rt, Key::Tab);
+            }
+            assert!(has_keyboard(&rt, &key), "Tab missed {id}");
+        }
+        press(&mut rt, Key::Enter);
+        settle(&mut rt, 3);
+        assert_eq!(
+            &sent(&rt)[before.len()..],
+            &[Call::Start(Way::Email, Some("sample@example.test".into()))]
+        );
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::SendAgain(old).operation(&old.to_string()).unwrap()]
+        );
+        assert!(top_of(&rt, prompt).is_some());
+        assert_ne!(rt.state.panes.computers.account.email_attempt(), Some(old));
+        assert!(top_of(&rt, "123456").is_none());
+        let calls = sent(&rt);
+        click_desktop(&mut rt, "desktop-change-address");
+        settle(&mut rt, 3);
+        assert!(has_keyboard(&rt, &format!("desktop-{pane}-field-Address")));
+        assert!(top_of(&rt, "sample@example.test").is_some());
+        assert!(rt.state.panes.computers.account.email_attempt().is_none());
+        assert_eq!(sent(&rt), calls);
+        assert!(crate::gate::take_authorized().is_empty());
     }
 
     #[test]
@@ -1083,5 +1239,35 @@ mod address_has_account {
         assert_eq!(passed[0].target, "GitHub");
         assert_eq!(passed[0].choice, "account.sign_in_and_add_computer");
         assert!(rt.state.panes.computers.account.for_computer_too());
+    }
+}
+
+/// Whoever comes from the chat of a Fonso that moved to that computer finds
+/// what this app needs right under the row's head, over everything else.
+#[test]
+fn what_this_app_needs_stands_first_in_a_paired_computers_row() {
+    for size in [(1280., 900.), (1000., 760.)] {
+        let mut rt = window_of(size);
+        rt.update(|s, _| super::desktop::scenes::moved_to_birch(s));
+        settle(&mut rt, 3);
+        let elements = rt.elements();
+        let at = |words: &str| {
+            let found = elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(words));
+            found.unwrap_or_else(|| panic!("{words:?} is drawn")).rect
+        };
+        let needs =
+            at("This app isn't paired with Birch, so it can't show its chats and approvals.");
+        let button = at("Pair this app");
+        let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.;
+        assert!((middle(needs) - middle(button)).abs() < 1., "one line");
+        let (head, next) = (at("Birch"), at("Connection"));
+        assert!(needs[1] >= head[1] + head[3]);
+        assert!(next[1] >= needs[1] + needs[3]);
+        let last = at("Unpair Birch");
+        assert!(last[1] > next[1]);
+        // An app that can be paired is in the account already.
+        assert!(top_of(&rt, "Join your account").is_none());
     }
 }

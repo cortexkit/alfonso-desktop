@@ -71,6 +71,33 @@ fn note(s: &App, words: &str) -> El {
         .wrap_anywhere()
 }
 
+/// The room of `line`, which isn't shown: nothing sees it or reads it out.
+fn room(line: El) -> El {
+    line.opacity(0.).inert().a11y_hidden()
+}
+
+/// The hint under the Models choice, once Model Catalog has said that no
+/// model of the chosen vendor can be used through a gateway.
+pub(in crate::panes::sign_ins) const NO_MODELS: &str = "sign-ins-gateway-no-models";
+
+/// Where that hint stands, under the control it is about, as high with the
+/// hint as without it.
+fn no_models(s: &App, choices: &GatewayChoices, vendor: Option<&str>) -> El {
+    let hint = vendor.map(|name| {
+        note(s, &gateway::no_models_hint(name))
+            .key(NO_MODELS)
+            .role("status")
+            .pin(Some(0.), Some(0.), Some(0.), None)
+    });
+    row().w_full().min_w(0.).pl(LABEL_COLUMN + S12).child(
+        col()
+            .grow(1.)
+            .min_w(0.)
+            .child(room(note(s, &gateway::no_models_room(choices))))
+            .children(hint),
+    )
+}
+
 /// A sample scene shows a refusal without a vault to refuse.
 fn scene_problem(s: &App, shown: KeyForm) -> Option<(Field, String)> {
     (shown == KeyForm::Gateway
@@ -94,10 +121,10 @@ fn gateway_fields(s: &App, form: &GatewayForm, marked: Option<Field>, mut panel:
     let names = gateway::kind_names(choices);
     let kind = form.kind.min(names.len() - 1);
     let other = gateway::kind_at(choices, kind) == gateway::Kind::Other;
-    let vendor = choices
-        .vendors
-        .get(form.vendor)
-        .map_or("", |vendor| vendor.name.as_str());
+    let chosen = choices.vendors.get(form.vendor);
+    let vendor = chosen.map_or("", |vendor| vendor.name.as_str());
+    let unusable =
+        chosen.is_some_and(|vendor| s.panes.sign_ins.vault.no_gateway_models(&vendor.id));
     panel = panel.child(menu(
         s,
         Menu::Kind,
@@ -143,15 +170,22 @@ fn gateway_fields(s: &App, form: &GatewayForm, marked: Option<Field>, mut panel:
             marked == Some(Field::Address),
             |s| gateway_form(s).map(|form| &mut form.address),
         ))
-        .child(menu(
-            s,
-            Menu::Models,
-            gateway::MODELS,
-            &vendors,
-            form.vendor,
-            form.menu,
-            marked == Some(Field::Models),
-        ))
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S4)
+                .child(menu(
+                    s,
+                    Menu::Models,
+                    gateway::MODELS,
+                    &vendors,
+                    form.vendor,
+                    form.menu,
+                    marked == Some(Field::Models),
+                ))
+                .child(no_models(s, choices, unusable.then_some(vendor))),
+        )
         .child(text_field(
             s,
             &form.name,
@@ -203,9 +237,12 @@ fn gateway_fields(s: &App, form: &GatewayForm, marked: Option<Field>, mut panel:
             ),
         );
     }
+    let by_hand = note(s, &gateway::models_note(&form.name.text, vendor));
     panel
         .child(note(s, gateway::ADDRESS_RULE))
-        .child(note(s, &gateway::models_note(&form.name.text, vendor)))
+        // It says that the vendor's models can be picked, so it can't stand
+        // beside the hint that there are none.
+        .child(if unusable { room(by_hand) } else { by_hand })
 }
 
 fn plain_fields(s: &App, form: &PlainForm, marked: Option<Field>, panel: El) -> El {

@@ -15,13 +15,71 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # No debug information in any build here. A panic names its file and line
+  # without it, and compiling the tests that draw the app's window takes
+  # almost all the memory these computers have. It is set for all jobs because
+  # crates built with and without it can't be shared.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+defaults:
+  run:
+    shell: bash
+
+# The jobs run side by side, and one system failing never hides the others'
+# results. GitHub runs 20 jobs at once for an organization, 5 of them on
+# macOS, so a push takes little more than those. Intel Macs, which are about
+# half as fast, get the rule crates on every push, and the window's tests on a
+# release branch.
 jobs:
-  # Every step carries its own guard so that one failure doesn't hide the others.
-  check:
-    name: Check (${{ matrix.os }})
+  # What reads only the files gives the same answer on every system, and within
+  # two minutes. Every step has its own guard so that one failure doesn't hide
+  # the others.
+  files:
+    name: Files
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          components: rustfmt
+
+      - name: Format
+        run: script/format-check
+
+      - name: File sizes
+        if: ${{ !cancelled() }}
+        run: script/file-sizes
+
+      - name: Source checks
+        if: ${{ !cancelled() }}
+        run: script/source-checks
+
+      # Nobody's real name, folder, address or account belongs in the repository,
+      # except the license's and the signing profile's.
+      # The last lines of the step say what to do about a finding.
+      - name: No private data in the files
+        if: ${{ !cancelled() }}
+        run: python3 script/check-public-tree.py --allow-open && python3 script/test-check-public-tree.py
+
+      - name: Local files stay out of git
+        if: ${{ !cancelled() }}
+        run: script/cortexkit-layout && bash script/test-cortexkit-layout.sh
+
+      - name: Check installer and update archives and rehearse publication offline
+        if: ${{ !cancelled() }}
+        run: |
+          bash script/release/test-package-archives.sh
+          bash script/release/test-publish.sh
+
+  clippy:
+    name: Clippy (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     strategy:
-      # One system failing must not hide the others' results.
       fail-fast: false
       matrix:
         include:
@@ -31,59 +89,17 @@ jobs:
             runner: ubuntu-24.04
           - os: Windows
             runner: windows-latest
-    defaults:
-      run:
-        shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - &checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      # The tests draw the app's screens without a window. On Linux that needs a
-      # Vulkan driver, and the software one is enough.
-      - name: Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake pkg-config zip libssl-dev libwebkit2gtk-4.1-dev \
-            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev \
-            mesa-vulkan-drivers
-
-      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      - uses: ./.github/actions/build-setup
         with:
-          components: clippy, rustfmt
-
-      # Rune and the crates it patches resolve to one exact commit from the
-      # lockfile, so their build products are worth caching across runs; a
-      # cold build of them dominates the job.
-      - uses: Swatinem/rust-cache@v2
-
-      # What reads only the files gives the same answer on every system.
-      - name: Format
-        if: runner.os == 'Linux'
-        run: cargo fmt --all --check
-
-      - name: File sizes
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: script/file-sizes
-
-      - name: Source checks
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: script/source-checks
-
-      # Nobody's real name, folder, address or account belongs in the repository,
-      # except the license's and the signing profile's.
-      # The last lines of the step say what to do about a finding.
-      - name: No private data in the files
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: python3 script/check-public-tree.py --allow-open && python3 script/test-check-public-tree.py
-
-      - name: Local files stay out of git
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: script/cortexkit-layout && bash script/test-cortexkit-layout.sh
+          cache: clippy
 
       - name: Clippy
-        if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
 
       # The app also builds without its `tooling` feature, which holds the
@@ -92,48 +108,184 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo clippy --all-targets --no-default-features -- -D warnings
 
+  # Every crate's tests but the app's: its library, the areas above that
+  # (crates/ui-*) and the program are the window tests' below.
+  crates:
+    name: Tests of the crates (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macOS
+            runner: macos-15
+          - os: macOS Intel
+            runner: macos-15-intel
+          - os: Linux
+            runner: ubuntu-24.04
+          - os: Windows
+            runner: windows-latest
+    steps:
+      - *checkout
+
+      - uses: ./.github/actions/build-setup
+        with:
+          cache: crates
+
+      # A cache is written at the end of a job that passes. This one is whole
+      # once everything is built, so a test that fails later must not lose it:
+      # every run would then compile all dependencies again until the test is
+      # mended. The name is rust-cache's own.
+      - name: Build
+        run: |
+          cargo test --locked --no-run --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
+
       - name: Test
-        if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop
+        run: cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
 
-      # All of the window's tests in one program take about 13 GB to build, so
-      # they are built five areas at a time.
+  # The tests of the app itself, which draw its window. script/window-tests
+  # says which part runs what.
+  window:
+    name: Window tests ${{ matrix.part }} (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [Linux, Windows]
+        part: ['1', '2', '3', '4', '5']
+        include:
+          - os: Linux
+            runner: ubuntu-24.04
+          - os: Windows
+            runner: windows-latest
+          # GitHub's Macs have memory for one area at a time, and all of them
+          # would take longer than a job may. So these run only the tests that
+          # belong to no area. The maintainers run every area on a Mac of their
+          # own before a change goes in.
+          - os: macOS
+            runner: macos-15
+            part: '1'
+            areas: none
+          - os: macOS
+            runner: macos-15
+            part: 2-5
+            areas: none
+            renderer: true
+          - part: '5'
+            renderer: true
+    env: &window-env
+      ALFONSO_TESTS: ${{ matrix.areas }}
+    steps: &window-steps
+      - *checkout
+
+      # All of them build the same dependencies. The one that also builds the PDF
+      # renderer has the most to keep.
+      - uses: ./.github/actions/build-setup
+        with:
+          cache: window
+          save-cache: ${{ matrix.renderer || false }}
+
+      - name: Build
+        run: |
+          script/window-tests --list ${{ matrix.part }} "$RUNNER_TEMP/window-tests"
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
+
+      # On a virtual Mac a sleep lasts about four times as long as asked, so
+      # there the tests that talk to a stand-in service mostly wait. Some that
+      # took 375 s on three threads took 157 s on eight, and tests that only
+      # compute took the same on both.
       - name: Window tests
-        if: ${{ !cancelled() && runner.os != 'macOS' }}
-        env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: script/window-tests 5
+        run: |
+          [ "$RUNNER_OS" != macOS ] || export RUST_TEST_THREADS=8
+          script/window-tests --part ${{ matrix.part }}
 
-      # GitHub's Macs have memory for one area at a time, and all of them would
-      # take longer than a job may. So these run only the tests that belong to
-      # no area. The maintainers run every area on a Mac of their own before a
-      # change goes in.
-      - name: Window tests of no area
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          ALFONSO_TESTS: none
-        run: cargo test --locked --no-fail-fast --bin alfonso-desktop
+      # For the job that compares the parts.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: window-tests-${{ matrix.os }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/window-tests
+          retention-days: 1
+          # For a job that is run again.
+          overwrite: true
 
       # The window tests that run the real PDF renderer program, and the
       # stand-in renderer one of them starts and leaves hanging, are ignored
       # by the step above, which builds neither program. Build both in the
-      # same profile. Require at least the long, damaged and stalled cases.
+      # same profile, and the tests with the areas they already have. Require at
+      # least the long, damaged and stalled cases.
       - name: Tests with the real PDF renderer
-        if: ${{ !cancelled() }}
-        shell: bash
+        if: ${{ !cancelled() && matrix.renderer }}
         run: |
           cargo build --locked -p alfonso-pdf-renderer --bin alfonso-desktop-pdf
           cargo build --locked -p alfonso-pdf-client --features test-support --bin alfonso-pdf-fake-renderer
-          ALFONSO_TESTS=none cargo test --locked --bin alfonso-desktop -- --ignored panes::pdf::tests::real_renderer | tee "$RUNNER_TEMP/renderer-tests"
+          export ALFONSO_TESTS="${ALFONSO_TESTS:-$(script/window-tests --areas ${{ matrix.part }})}"
+          cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer | tee "$RUNNER_TEMP/renderer-tests"
           grep -Eq '^test result: ok\. ([3-9]|[1-9][0-9]+) passed' "$RUNNER_TEMP/renderer-tests"
+
+  # The same Mac window parts on Intel, for releases only.
+  intel-window:
+    name: Window tests ${{ matrix.part }} (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/heads/release/v')
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macOS Intel
+            part: '1'
+            areas: none
+          - os: macOS Intel
+            part: 2-5
+            areas: none
+            renderer: true
+    env: *window-env
+    steps: *window-steps
+
+  # Each part above ran some of the tests it was built with. This fails when one
+  # was left to a part that doesn't have it, or when a part is gone.
+  every-window-test:
+    name: Every window test is in a part
+    needs: [window, intel-window]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: window-tests-*
+          path: ${{ runner.temp }}/window-tests
+
+      - name: Compare the lists of tests
+        env:
+          INTEL_WINDOW_RESULT: ${{ needs.intel-window.result }}
+        run: |
+          systems=(Linux Windows macOS)
+          if [[ "$INTEL_WINDOW_RESULT" != skipped ]]; then systems+=('macOS Intel'); fi
+          for system in "${systems[@]}"; do
+            mkdir "$RUNNER_TEMP/$system"
+            cp "$RUNNER_TEMP/window-tests/window-tests-$system"-*/* "$RUNNER_TEMP/$system"
+            echo "$system:"
+            script/window-tests --check "$RUNNER_TEMP/$system"
+          done
+
+  release-build:
+    name: Release build (macOS)
+    runs-on: macos-15
+    steps:
+      - *checkout
+
+      - uses: ./.github/actions/build-setup
+        with:
+          cache: release
 
       # A build that rewrites tracked files is a defect that hides until
       # someone commits the churn. Snapshot before and after and diff, rather
       # than requiring a clean tree: the emptiness form fires on every honest
       # local run with uncommitted work, so it gets ignored within a day.
       - name: Build leaves the tree unchanged
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           git status --porcelain | sort > "$RUNNER_TEMP/before"
           cargo build --release
@@ -144,11 +296,15 @@ jobs:
       # in the product. This calls the real script rather than repeating its
       # steps, because a second copy of them here is the copy that would rot.
       - name: Development bundle builds
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         run: ./script/bundle.sh --release
+
+      - name: Check the Mac app and installer identities with test signatures
+        if: ${{ !cancelled() }}
+        run: bash script/release/native-test-macos-sign-notarize.sh --allow-ad-hoc-signing
 
       # Loads the plug-in for the Dock out of finished bundles, as the Dock
       # does, and checks what it puts on a tile.
       - name: Dock plug-in
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         run: bash script/test-dock-tile.sh

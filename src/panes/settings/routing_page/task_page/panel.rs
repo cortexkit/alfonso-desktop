@@ -5,7 +5,7 @@
 use alfonso_core::panes::settings::routing_page::tasks::{Panel, Seat, Seats};
 use alfonso_core::panes::settings::routing_page::words::{self, Names};
 use alfonso_core::wire::routing_page::{AskedChange, Change, Task};
-use rune::{El, col, el, row};
+use rune::{El, col, row};
 
 use super::super::{
     CARD_GAP, DOT_GAP, SMALL, STRONG, card, dot, heading, part_key, sub, tint, wrapping,
@@ -66,7 +66,7 @@ pub(super) fn body(
                     col()
                         .min_w(0.)
                         .child(heading(words::PANEL, p))
-                        .child(sub(words::PANEL_ABOUT, p)),
+                        .child(sub(panel.about, p)),
                 )
                 .children(groups),
         )
@@ -112,8 +112,10 @@ fn group(s: &InWindow, pane: u64, at: usize, group: &Seats) -> El {
         .or_else(|| other.as_ref().and_then(|change| refused(s, change)));
     let taken = group.taken.iter().enumerate();
     let seats = taken.map(|(at, seat)| taken_seat(s, at, seat));
+    let common = group.common_empty_reason();
+    let seat_reason = group.why_empty.filter(|_| common.is_none());
     let empty = (group.taken.len()..group.taken.len() + group.empty)
-        .map(|at| empty_seat(s, at, group.why_empty));
+        .map(|at| empty_seat(s, at, seat_reason));
     col()
         .key(part_key(pane, &format!("group-{at}")))
         .role("group")
@@ -147,6 +149,7 @@ fn group(s: &InWindow, pane: u64, at: usize, group: &Seats) -> El {
                 .children(seats)
                 .children(empty),
         )
+        .children(common.map(|why| wrapping(why, SMALL, p.ink_3)))
 }
 
 fn seat(s: &App, at: usize) -> El {
@@ -189,5 +192,5 @@ fn empty_seat(s: &App, at: usize, why: Option<&'static str>) -> El {
     seat(s, at)
         .border_dash(DASH, DASH)
         .child(wrapping(words::EMPTY, STRONG, p.ink_3))
-        .child(why.map_or_else(el, |why| wrapping(why, SMALL, p.ink_3)))
+        .children(why.map(|why| wrapping(why, SMALL, p.ink_3)))
 }

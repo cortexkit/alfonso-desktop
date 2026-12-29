@@ -209,7 +209,7 @@ fn backup_attempt_a_reply_older_than_the_notice_before_it_changes_nothing() {
 
 #[test]
 fn backup_attempt_while_a_call_is_out_nothing_else_goes_and_its_button_says_so() {
-    let label = |standing: &Standing, button| standing.label(button, None);
+    let label = |standing: &Standing, button| standing.label(button);
     for (from, sent, button, words) in [
         ("off", FIFTY, Button::TurnOn, "Turning on…"),
         ("failed", FIFTY, Button::TryAgain, "Turning on…"),
@@ -218,20 +218,20 @@ fn backup_attempt_while_a_call_is_out_nothing_else_goes_and_its_button_says_so()
     ] {
         let mut standing = showing(state(from));
         assert!(standing.can_press());
-        assert_eq!(label(&standing, button), button.label(None));
+        assert_eq!(label(&standing, button), button.label());
         let call = press(&mut standing, sent, "a").unwrap();
         assert!(!standing.can_press(), "{from}");
         assert_eq!(label(&standing, button), words);
         assert_eq!(
             label(&standing, Button::UnknownComputer),
-            Button::UnknownComputer.label(None)
+            Button::UnknownComputer.label()
         );
         for again in [FIFTY, join(), Press::Cancel] {
             assert_eq!(press(&mut standing, again, "b"), None, "{from}");
         }
         standing.answered(&call, Err(refused("busy", None)));
         assert!(standing.can_press());
-        assert_eq!(label(&standing, button), button.label(None));
+        assert_eq!(label(&standing, button), button.label());
     }
 }
 
@@ -245,7 +245,7 @@ fn backup_attempt_a_lost_answer_reads_the_overview_once_and_its_state_counts() {
     assert!(read.is_some(), "the overview is read");
     assert_eq!(line(&standing).as_deref(), Some(CHECKING));
     assert!(!standing.can_press());
-    assert_eq!(standing.label(Button::TurnOn, None), "Turn on backup");
+    assert_eq!(standing.label(Button::TurnOn), "Turn on backup");
     // The call's answer can't come a second time.
     assert_eq!(standing.answered(&call, Err(lost())), None);
     standing.read(read.unwrap(), Ok(Some(keyed("setting_up", "a"))));
@@ -391,11 +391,11 @@ fn backup_attempt_a_lost_cancel_is_settled_by_the_overview_and_never_repeated() 
     let mut standing = showing(keyed("waiting_for_person", "a"));
     let call = press(&mut standing, Press::Cancel, "never").unwrap();
     let read = standing.answered(&call, Err(lost())).unwrap();
-    assert_eq!(standing.label(Button::Cancel, None), "Cancelling…");
+    assert_eq!(standing.label(Button::Cancel), "Cancelling…");
     assert_eq!(line(&standing), None);
     standing.read(read, Ok(Some(keyed("waiting_for_person", "a"))));
     assert!(standing.can_press(), "it still runs, so Cancel is back");
-    assert_eq!(standing.label(Button::Cancel, None), "Cancel");
+    assert_eq!(standing.label(Button::Cancel), "Cancel");
 }
 
 // ---- Refusals ----
@@ -813,4 +813,33 @@ fn backup_copied_a_lost_answer_reads_the_overview_once_and_sends_nothing_by_itse
         standing.setup().unwrap().state,
         setup::State::WaitingForPerson
     );
+}
+
+/// Once this computer can ask, the card forgets the try that ended because it
+/// couldn't, though engram repeats that until the next one.
+#[test]
+fn backup_setup_a_try_nobody_could_confirm_is_put_away_until_the_next_one() {
+    for from in ["off", "copied"] {
+        let refused = |key: &str| ended(from, "nobody_can_confirm", key);
+        let mut standing = showing(refused("first"));
+        assert!(standing.could_not_ask(), "{from}");
+        assert!(standing.put_away_could_not_ask(), "{from}");
+        let reason = |standing: &Standing| standing.setup().unwrap().reason;
+        assert_eq!(reason(&standing), None, "{from}");
+        assert!(
+            !standing.notice(Some(refused("first"))),
+            "{from}: engram repeats it"
+        );
+        assert!(!standing.could_not_ask() && !standing.put_away_could_not_ask());
+        // What else that try can say, and the next one's end, stand.
+        assert!(
+            standing.notice(Some(ended(from, "declined", "first"))),
+            "{from}"
+        );
+        standing.notice(Some(refused("second")));
+        assert!(standing.could_not_ask(), "{from}");
+    }
+    // The computer asked for the keys couldn't ask, not this one.
+    let mut standing = showing(ended("needs_approval", "nobody_can_confirm", "first"));
+    assert!(!standing.could_not_ask() && !standing.put_away_could_not_ask());
 }

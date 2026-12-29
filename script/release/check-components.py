@@ -4,7 +4,7 @@
 The shared notices action finds Rust libraries and known bundled C code, but
 not every font, picture or data file a library or this repository compiles in.
 Those parts are written by hand in licenses/components.json. This check
-finds such files in every crate that goes into a download, for all five
+finds such files in every crate that goes into a download, for all
 platforms, and fails when one is new, when one listed here is gone, when a
 crate an entry follows was updated, or when an entry is missing. Each message
 says what to do. Run it from any folder: python3 script/release/check-components.py
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 PROGRAMS = {"alfonso-desktop", "alfonso-bus-helper", "alfonso-dock-tile", "alfonso-pdf-renderer", "alfonso-page-view", "alfonso-launcher"}
 TARGETS = (
     "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
@@ -60,9 +61,9 @@ FILES = {
     "brotli-decompressor */src/bin/*": NONE,
     # The shared action reads the Unicode notice from the crate's component list.
     "cortexkit-occipital-lang */unicode/README.md": NONE,
-    "cortexkit-occipital-lang 0.1.31/licenses/components.json": NONE,
+    "cortexkit-occipital-lang 0.2.0/licenses/components.json": NONE,
     # The shared action includes the Rust library's MIT license in the notices.
-    "cortexkit-tls 0.1.2/LICENSE": NONE,
+    "cortexkit-tls 0.1.4/LICENSE": NONE,
     "hayro-cmap 0.1.2/assets/cmaps.brotli": "Adobe CMap resources",
     "hayro-font 0.6.0/assets/*.pfb": "PDFium standard fonts (Foxit)",
     "hayro-interpret 0.10.0/assets/CGATS001Compat-v2-micro.icc": "Compact ICC Profiles",

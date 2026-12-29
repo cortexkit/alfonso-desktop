@@ -208,6 +208,7 @@ fn presence_reply_transport_rejects_an_ambiguous_applied_offer() {
         modules: vec![AppliedModule {
             module_id: MODULE.to_owned(),
             tools: vec![],
+            provides: vec![],
             operations: vec![answer(OperationKind::Query), answer(OperationKind::Mutate)],
         }],
     };

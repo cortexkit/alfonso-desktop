@@ -36,8 +36,9 @@ impl Level {
         self.0
     }
 
-    /// Only decimal digits and one optional dot belong in the box.
+    /// The box takes a decimal, but not a sign or an exponent.
     pub fn parse_text(text: &str) -> Option<Self> {
+        let text = crate::typed_number::normalize(text)?;
         let mut dot = false;
         let mut digit = false;
         for byte in text.bytes() {
@@ -47,7 +48,7 @@ impl Level {
                 _ => return None,
             }
         }
-        digit.then(|| Self::parse_number(text)).flatten()
+        digit.then(|| Self::parse_number(&text)).flatten()
     }
 
     /// From a raw, syntactically valid JSON value, before any float rounding.
@@ -182,6 +183,9 @@ mod tests {
             ("0.", 0.0),
             (".4", 0.4),
             ("00.3720", 0.372),
+            ("0,350", 0.35),
+            (" 0,4 ", 0.4),
+            ("1,0", 1.0),
             ("1", 1.0),
         ] {
             let draft = Draft::Text(text.to_owned());
@@ -197,10 +201,10 @@ mod tests {
             "-0.1",
             "+0.2",
             "1e-2",
-            "0,4",
+            "0,",
+            "1,001",
+            "1,0001",
             "0. 4",
-            " 0.4",
-            "0.4 ",
             "0_4",
             "０.４",
             "NaN",

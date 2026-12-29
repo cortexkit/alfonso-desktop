@@ -87,11 +87,11 @@ fn pending_updates_list_each_with_its_versions_and_one_update_button() {
         [
             (
                 "Alfonso",
-                "0.1.0 \u{2192} 0.1.1  \u{b7}  Restart Alfonso to finish the update."
+                "0.1.0 \u{2192} 0.1.1 \u{b7} Restart Alfonso to finish the update."
             ),
             (
                 "Voice & Media",
-                "1.2.0 \u{2192} 1.2.1  \u{b7}  This module will restart."
+                "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart."
             ),
         ]
     );
@@ -111,7 +111,7 @@ fn pending_updates_list_each_with_its_versions_and_one_update_button() {
         ))
     );
     assert_eq!(
-        computer.foot,
+        computer.all,
         Some(("Update this computer\u{2026}", Action::UpdateThisComputer))
     );
     let catalog = facts.catalog();
@@ -120,7 +120,7 @@ fn pending_updates_list_each_with_its_versions_and_one_update_button() {
         catalog.rows,
         [Row {
             title: Some("CTO persona".into()),
-            detail: "1.0.0 \u{2192} 1.0.1  \u{b7}  @cortexkit/persona-cto".into(),
+            detail: "1.0.0 \u{2192} 1.0.1".into(),
             action: Some((
                 "Review update\u{2026}",
                 Action::ReviewUpdate {
@@ -152,7 +152,7 @@ fn an_update_waiting_for_a_restart_offers_only_the_restart() {
             action: Some(("Restart Alfonso\u{2026}", Action::RestartAlfonso)),
         }]
     );
-    assert_eq!(computer.foot, None);
+    assert_eq!(computer.all, None);
     assert!(facts.title_entry());
 }
 
@@ -169,7 +169,7 @@ fn up_to_date_sections_say_so_and_leave_the_title_bar_alone() {
             action: None,
         }]
     );
-    assert_eq!(facts.computer().foot, None);
+    assert_eq!(facts.computer().all, None);
     assert_eq!(facts.skipped(), None);
     let catalog = facts.catalog();
     assert_eq!(catalog.caption, None);
@@ -198,7 +198,7 @@ fn an_unread_section_says_so_without_up_to_date_and_the_other_stands() {
             action: None,
         }]
     );
-    assert_eq!(facts.computer().foot, None);
+    assert_eq!(facts.computer().all, None);
     assert_eq!(facts.catalog().rows.len(), 1);
     assert_eq!(facts.catalog().caption, Some(CATALOG_CAPTION));
     // A catalog update alone still shows the title bar's entry.
@@ -313,12 +313,12 @@ fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
             ("Alfonso 0.1.1 is ready", RESTART_LATER, Some(RESTART)),
             (
                 "Voice and Media",
-                "1.2.0 \u{2192} 1.2.1  \u{b7}  This module will restart.",
+                "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart.",
                 Some(RELEASE_NOTES)
             ),
             (
                 "Credential Vault",
-                "1.0.0 \u{2192} 2.0.0  \u{b7}  The service will restart.",
+                "1.0.0 \u{2192} 2.0.0 \u{b7} The service will restart.",
                 None
             ),
             // Nothing is said about restarting, and nothing trails the
@@ -335,7 +335,7 @@ fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
         Action::RestartAlfonso
     );
     assert_eq!(
-        computer.foot,
+        computer.all,
         Some((UPDATE_THIS_COMPUTER, Action::UpdateThisComputer))
     );
     assert_eq!(facts.skipped(), None);
@@ -365,11 +365,11 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
     let computer = facts.computer();
     assert_eq!(computer.heading, THIS_COMPUTER);
     assert!(computer.rows.is_empty(), "{:?}", computer.rows);
-    assert_eq!(computer.foot, None);
+    assert_eq!(computer.all, None);
     let skipped_only = facts.skipped().expect("a skipped section");
     assert_eq!(skipped_only.heading, "Skipped");
     assert_eq!(skipped_only.caption, None);
-    assert_eq!(skipped_only.foot, None);
+    assert_eq!(skipped_only.all, None);
     assert_eq!(
         rows(&skipped_only),
         [
@@ -420,12 +420,12 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
         rows(&computer),
         [(
             "Credential Vault",
-            "1.0.0 \u{2192} 2.0.0  \u{b7}  This module will restart.",
+            "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
             Some(RELEASE_NOTES)
         )]
     );
     assert_eq!(
-        computer.foot,
+        computer.all,
         Some((UPDATE_THIS_COMPUTER, Action::UpdateThisComputer))
     );
     let left_out = partial.skipped().unwrap();
@@ -457,7 +457,7 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
         Section::Known(Vec::new()),
     );
     assert_eq!(staged.computer().rows.len(), 1);
-    assert_eq!(staged.computer().foot, None);
+    assert_eq!(staged.computer().all, None);
     assert_eq!(staged.skipped().unwrap().heading, SKIPPED);
     assert!(staged.title_entry());
 }
@@ -487,13 +487,12 @@ fn an_incomplete_catalog_lists_what_it_confirmed_and_never_reads_as_up_to_date()
     let catalog = facts.catalog();
     assert_eq!(catalog.heading, CATALOG);
     assert_eq!(catalog.caption, Some(CATALOG_CAPTION));
-    assert_eq!(catalog.foot, None);
     assert_eq!(
         catalog.rows,
         [
             Row {
                 title: Some("CTO persona".into()),
-                detail: "1.0.0 \u{2192} 1.0.1  \u{b7}  @cortexkit/persona-cto".into(),
+                detail: "1.0.0 \u{2192} 1.0.1".into(),
                 action: Some((
                     REVIEW_UPDATE,
                     Action::ReviewUpdate {
@@ -560,7 +559,7 @@ fn an_incomplete_computer_section_reads_as_unavailable() {
             action: None,
         }]
     );
-    assert_eq!(computer.foot, None);
+    assert_eq!(computer.all, None);
     assert_eq!(facts.skipped(), None);
     assert!(!facts.title_entry());
 }
@@ -603,9 +602,10 @@ fn update_all_is_offered_for_two_or_more_packages() {
     }
 }
 
-/// A package without a title is named by its exact name, once.
+/// A row says what the package is called and its versions, and never adds its
+/// exact name. One that nothing gives a title is called by that name.
 #[test]
-fn an_untitled_package_says_its_name_once() {
+fn a_package_is_called_by_one_name() {
     let plain = PackageUpdate {
         name: "@cortexkit/flow-board-tidy".into(),
         package: "@cortexkit/flow-board-tidy".into(),

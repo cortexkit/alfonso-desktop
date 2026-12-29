@@ -12,6 +12,7 @@ use sha2::{Digest as _, Sha256};
 use super::*;
 
 mod paired_reviews;
+mod presence_results;
 use crate::{
     approval_registration::{Action, ApprovalKey, Failure, Keys, Pairing, Slot, Ticket, Vault},
     gate::{Gate, Operation, Press},

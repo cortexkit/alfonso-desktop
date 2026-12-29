@@ -71,6 +71,29 @@ fn pairing_window(seen: &CallsSeen, state: &str, own: Option<&str>) -> Runtime<A
     pairing_window_in((1220., 1100.), seen, state, own)
 }
 
+#[test]
+fn computers_pair_again_opens_the_old_steps_without_sending() {
+    use alfonso_core::panes::computers::{PAIR_AGAIN, pairing_ended};
+
+    let seen = CallsSeen::default();
+    let mut rt = pairing_window(&seen, "paired", Some("this-app"));
+    rt.update(|s, _| {
+        s.panes
+            .computers
+            .account
+            .report_missing_pairing_for_test(target_key().fingerprint())
+    });
+    let sentence = pairing_ended(NAME);
+    wait_until(&mut rt, &sentence, |rt| top_of(rt, &sentence).is_some());
+    let button = labelled(&rt, PAIR_AGAIN).expect("Pair again is shown");
+    click(&mut rt, button);
+    wait_until(&mut rt, "pairing steps", |rt| {
+        labelled(rt, "Pair this app").is_some()
+    });
+    assert!(rt.state.panes.computers.account.requests.is_empty());
+    assert!(labelled(&rt, PAIR_AGAIN).is_none());
+}
+
 /// The same in a window as large as `size`.
 fn pairing_window_in(
     size: (f32, f32),
@@ -330,7 +353,7 @@ fn this_computers_refusal_ends_the_apps_attempt_with_the_command_that_allows_it(
     .unwrap();
     watch(&mut rt, &seen, vec![failed], false);
     hit(&mut rt, &format!("Pair with {NAME}"));
-    let command = "run `ck callosum remote-pair allow";
+    let command = "run ck callosum remote-pair allow";
     let has_command = |rt: &Runtime<App>| {
         rt.elements().iter().any(|element| {
             !element.exiting

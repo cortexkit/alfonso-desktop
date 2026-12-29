@@ -49,6 +49,47 @@ fn changed(change: impl FnOnce(&mut Value)) -> Value {
 const ALL: RemovalScope = RemovalScope::AllComputers;
 const HERE: RemovalScope = RemovalScope::ThisComputer;
 
+#[test]
+fn one_target_names_that_computer_and_the_exact_actions_that_end() {
+    let cases: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../../fixtures/permissions-github-links-v1-pretag/cases.json"
+    ))
+    .unwrap();
+    let mut grants = cases[0]["reply"]["result"]["grants"]
+        .as_array()
+        .unwrap()
+        .clone();
+    // The provider lists machine ids. Approvals supplies the current
+    // computer's name and state before the app can review the scope.
+    grants[0]["fleet"]["computers"] = json!([{"machine_id":machine("a"),"name":"Studio","name_source":"paired","state":"applied","this_computer":true}]);
+    grants[0]["fleet"]["revoke_all"] = true.into();
+    let read = |grants: &[Value]| {
+        reviewed(&json!({"version":"v","modules":[{"module":"claustrum","status":"ok","grants":grants}]}),ALL).unwrap()
+    };
+    let first = read(&grants);
+    assert!(first.choices.is_empty());
+    assert_eq!(first.confirm.as_deref(), Some("Revoke on Studio"));
+    assert_eq!(first.operation().unwrap().choice, "all_computers");
+    assert!(
+        first
+            .title
+            .contains("example-one-alfonso in example-org/alpha")
+    );
+    let rows = &first.linked.as_ref().unwrap().rows;
+    for action in &grants[1..] {
+        let scope = action["scope_label"].as_str().unwrap();
+        assert!(
+            rows.also_ends
+                .iter()
+                .any(|(name, shown)| name == scope || shown.as_deref() == Some(scope))
+        );
+    }
+    grants[1]["id"] = "a replacement".into();
+    let next = read(&grants);
+    assert_eq!(first.linked, next.linked);
+    assert_ne!(first, next);
+}
+
 /// A made-up permission, because neither provider list serves a removal note yet.
 fn with_note(note: Option<Value>, scope: RemovalScope) -> Review {
     let mut row = json!({
@@ -129,7 +170,7 @@ fn the_review_names_the_holder_the_permission_its_scope_and_each_computer() {
             "An offline computer may still have access until it reconnects. The removal never expires."
         )
     );
-    assert_eq!(everywhere.footer, "Verify it\u{2019}s you");
+    assert_eq!(everywhere.footer, None, "nobody is asked on this computer");
     assert_eq!(everywhere.cancel, "Cancel");
     assert_eq!(
         everywhere.confirm.as_deref(),
@@ -387,4 +428,38 @@ fn values_that_would_join_alike_frame_to_different_targets() {
         target(&same, &set(&["m1", "m2"]))
     );
     assert!(target(&identity("é", "row", "k"), &one).starts_with("2:é3:row"));
+}
+
+/// A permission that also covers signing in with a saved login is named on its
+/// row and in the question before it is revoked by the words the vault's list
+/// has for it, as one that only fills the login in is. The row is made up: no
+/// sample of such a list exists yet.
+#[test]
+fn a_permission_to_sign_in_keeps_the_lists_words_when_it_is_revoked() {
+    for (words, shown) in [
+        (
+            "sign in to https://login.example.test with example-login",
+            "Sign in to https://login.example.test with example-login",
+        ),
+        (
+            "use example-login on https://login.example.test",
+            "Use example-login on https://login.example.test",
+        ),
+    ] {
+        let reply = changed(|row| {
+            row["scope"] = "site_login".into();
+            row["subject_label"] = "example-login".into();
+            row["scope_label"] = words.into();
+        });
+        let grant = first(&recorded::held(&reply));
+        assert_eq!(super::super::about::covers(&grant), shown);
+        assert_eq!(
+            reviewed(&reply, ALL).unwrap().body,
+            [
+                "For: Ada".to_owned(),
+                "Permission: example-login".to_owned(),
+                format!("Scope: {shown}"),
+            ]
+        );
+    }
 }

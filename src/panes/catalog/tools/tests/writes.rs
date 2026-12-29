@@ -284,6 +284,56 @@ fn each_row_offers_exactly_the_controls_its_state_allows() {
 }
 
 #[test]
+fn an_off_tools_approval_note_is_only_in_its_opened_details() {
+    let reason = "new_tool_requires_approval";
+    let (mut rt, _) = window(
+        |plexus| {
+            plexus.tools = tools_with("search", |row| {
+                row["status"] = json!("off");
+                row["held_reason"] = json!(reason);
+            });
+        },
+        |_| {},
+    );
+    wait(&mut rt, "the off switch shows", |rt| {
+        target(rt).is_some()
+            && listed_tools(rt).len() > SEARCH
+            && enabled(rt, &control(rt, SEARCH, "turn-on"))
+    });
+    let says = |rt: &Runtime<App>, words: &str| {
+        let row = row_at(rt, SEARCH);
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(&row)
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.contains(words))
+        })
+    };
+    assert!(!shows(&rt, rules::HELD_UNDERNEATH) && !says(&rt, rules::HELD_UNDERNEATH));
+    press_at(&mut rt, SEARCH, "open");
+    assert!(shows(&rt, rules::HELD_UNDERNEATH) && says(&rt, rules::HELD_UNDERNEATH));
+    rt.frame(1.);
+    press_at(&mut rt, SEARCH, "open");
+    assert!(!shows(&rt, rules::HELD_UNDERNEATH) && !says(&rt, rules::HELD_UNDERNEATH));
+
+    plexus(|plexus| {
+        plexus.tools = tools_with("search", |row| {
+            row["status"] = json!("held");
+            row["held_reason"] = json!(reason);
+        });
+    });
+    press_at(&mut rt, SEARCH, "turn-on");
+    wait(
+        &mut rt,
+        "the held tool offers review instead of the switch",
+        |rt| enabled(rt, &control(rt, SEARCH, "review")),
+    );
+    assert!(says(&rt, rules::NEEDS_APPROVAL));
+    assert!(!says(&rt, rules::HELD_UNDERNEATH));
+}
+
+#[test]
 fn review_opens_in_the_row_and_cancel_or_escape_change_nothing() {
     let (mut rt, _) = listed();
     crate::gate::take_attempted();
@@ -480,7 +530,8 @@ fn each_change_sends_exactly_its_keys_and_waits_as_long_as_its_check_needs() {
     };
     assert_eq!(
         of("connections.tools.set"),
-        [ordinary, confirmation, ordinary, ordinary, confirmation]
+        // From destructive to write allows more, so it can ask the person.
+        [ordinary, confirmation, ordinary, confirmation, confirmation]
     );
     for read in ["connections.tools", "connections.overview"] {
         assert!(of(read).iter().all(|wait| *wait == ordinary), "{read}");
@@ -901,6 +952,53 @@ fn every_result_says_its_own_line_once_the_list_after_it_answers() {
         }
         frames(&mut rt);
         assert_eq!(writes(), 1, "{case}: never sent again");
+    }
+}
+
+/// A destructive tool labelled "Changes data", for which Service Connections
+/// asks the person first: until they answered the old label stands, a yes
+/// shows the new one, and a declined check leaves the old one and says so.
+#[test]
+fn a_less_strict_label_shows_only_once_the_person_confirmed_it() {
+    const SET: &str = "connections.tools.set";
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/connections-app-v1.26/tools-set-less-strict.json"
+    ))
+    .unwrap();
+    for confirms in [true, false] {
+        let (mut rt, pane) = listed();
+        plexus(|plexus| plexus.hold = vec![SET]);
+        press_at(&mut rt, REMOVE, "change-label");
+        press(&mut rt, &choice_key(pane, Choice::Write));
+        press_draft(&mut rt, "save");
+        let mut asked = recorded["request"]["params"].clone();
+        asked["connection_id"] = json!(CONNECTION);
+        assert_eq!(sets(), [asked]);
+        assert_eq!(count(&rt, rules::DESTRUCTIVE), 1, "nothing is said yet");
+        assert_eq!(count(&rt, rules::CHANGES_DATA), 0);
+        let answer = if confirms {
+            plexus(|plexus| {
+                plexus.tools = tools_with("remove", |row| {
+                    row["label"] = json!("write");
+                    row["label_source"] = json!("you");
+                })
+            });
+            recorded["reply"]["body"].clone()
+        } else {
+            json!({ "outcome": "declined" })
+        };
+        update(&mut rt, move |s| {
+            assert!(answer_held_for_test(s, SET, wrapped(&answer)));
+        });
+        wait(&mut rt, "the list after the answer", |rt| {
+            list_reads().len() == 2 && live(rt, "remove")
+        });
+        let (destructive, changes_data) = if confirms { (0, 1) } else { (1, 0) };
+        assert_eq!(count(&rt, rules::DESTRUCTIVE), destructive);
+        assert_eq!(count(&rt, rules::CHANGES_DATA), changes_data);
+        assert_eq!(notice_shows(&rt, "The change was declined."), !confirms);
+        frames(&mut rt);
+        assert_eq!(writes(), 1, "never sent again");
     }
 }
 

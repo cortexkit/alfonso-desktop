@@ -100,8 +100,8 @@ pub enum OpenState {
     /// The write may have arrived. Only an explicit Check again can settle it.
     Ambiguous,
     /// The service refused the request. The text is kept and the key is
-    /// spent, except where [`RefusalCode::FolderUnavailable`] lets the same
-    /// request go again.
+    /// spent unless a temporary folder or spending check failed before
+    /// the service recorded either id.
     Refused(Refusal),
     /// A decisive receipt or enumeration agrees with the frozen request.
     Confirmed {
@@ -603,7 +603,10 @@ impl Sessions {
 fn repeats(state: &OpenState) -> bool {
     match state {
         OpenState::NotSent => true,
-        OpenState::Refused(refusal) => refusal.code == RefusalCode::FolderUnavailable,
+        OpenState::Refused(refusal) => matches!(
+            refusal.code,
+            RefusalCode::FolderUnavailable | RefusalCode::SpendingNotChecked
+        ),
         _ => false,
     }
 }

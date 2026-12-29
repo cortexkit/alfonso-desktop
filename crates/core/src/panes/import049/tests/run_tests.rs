@@ -368,6 +368,31 @@ fn a_name_in_use_asks_for_another_and_unknown_words_show_as_they_are() {
     assert_eq!(lost.button, None, "Prefrontal says Try again can't help");
 }
 
+#[test]
+fn a_history_mismatch_keeps_the_fonso_and_follows_the_latest_retry_decision() {
+    let file = "status-history-stopped.json";
+    for again in [false, true] {
+        let mut row = status_row(file, 1);
+        row["stopped"] = json!({
+            "code": "list_mismatch", "retryable": again,
+            "message": "The import stopped (list_mismatch) after this chat's Fonso was created."
+        });
+        let run = run_of(file, vec![status_row(file, 0), row]);
+        let view = run::view(&run, &names(), nobody());
+        let lines = &view.groups[0].lines;
+        assert!(lines[0].knowledge && lines[0].why.is_none());
+        let line = lines.iter().find(|line| line.chat.is_some()).unwrap();
+        assert_eq!(line.agent.as_deref(), Some("agent_imported"));
+        let why = line.why.as_deref().expect("the stopped chat has a reason");
+        assert!(why.contains("summaries don't match"));
+        assert!(why.contains("original chat is unchanged. The Fonso stays."));
+        assert_eq!(why.contains("Try again"), again);
+        assert_eq!(why.contains("can't resume"), !again);
+        assert_eq!(line.button == Some(run::Button::TryAgain), again);
+        assert!(!why.contains("list_mismatch"));
+    }
+}
+
 /// A stop that this app has no words for says Prefrontal's own under the row,
 /// unless they only name the code.
 #[test]
@@ -427,8 +452,16 @@ fn a_stop_without_words_of_the_app_says_the_services_own() {
     }
     assert_eq!(
         run::NO_REASON,
-        "Agent Coordination gave no reason. Its log has more."
+        "Alfonso couldn't explain why the import stopped. See the Alfonso log for details."
     );
+    // A chat whose folder is gone went into another one.
+    let message = "This chat's import stopped (session_moving).";
+    let shown = line(fresh, Some(("session_moving", json!(message))));
+    assert_eq!(
+        shown.says,
+        "Couldn't check the chat: the program it runs in still looks for its old folder."
+    );
+    assert_eq!(shown.why, None);
     // Those with the app's own words keep them, and only them.
     for file in [
         "status-stopped.json",
@@ -968,8 +1001,9 @@ fn persona_stop(reason: Value, package: Option<Value>, retryable: Option<bool>) 
 
 /// A row whose persona's package couldn't install, for a reason the Catalog
 /// resolves and with a package named, offers "Open the Catalog" beside Try
-/// again. The sentence under the row stays the service's own, and Return and
-/// the foot's hint still mean Try again.
+/// again, and Return still means Try again, as the footer says. A publisher
+/// that isn't trusted has a sentence of the app's; the others keep the
+/// service's own.
 #[test]
 fn a_persona_install_stop_offers_the_catalog_beside_try_again() {
     for reason in [
@@ -996,10 +1030,36 @@ fn a_persona_install_stop_offers_the_catalog_beside_try_again() {
             assert_eq!(line.button, Some(Button::TryAgain), "{reason}");
             assert_eq!(line.retry_edits, RetryEdits::default(), "{reason}");
             assert_eq!(line.says, "Couldn't make the Fonso.", "{reason}");
-            assert_eq!(line.why.as_deref(), Some(PERSONA_MESSAGE), "{reason}");
+            let why = if reason.starts_with("publisher_") {
+                run::UNTRUSTED_PERSONA
+            } else {
+                PERSONA_MESSAGE
+            };
+            assert_eq!(line.why.as_deref(), Some(why), "{reason}");
             assert_eq!(run::return_does(line), Some("Try again"), "{reason}");
             assert_eq!(run::foot_return(&view), Some("Try again"), "{reason}");
         }
+    }
+}
+
+/// A person knows a persona by its title. No sentence under a stopped row
+/// names its package, whatever the service wrote.
+#[test]
+fn a_stopped_row_never_names_the_personas_package() {
+    for (reason, says) in [
+        ("publisher_trust_required", run::UNTRUSTED_PERSONA),
+        ("pick_invalid", run::PERSONA_NOT_INSTALLED),
+        ("pin_conflict", run::PERSONA_NOT_INSTALLED),
+    ] {
+        let mut stop = persona_stop(json!(reason), Some(json!(PERSONA_PACKAGE)), Some(true));
+        stop["message"] = json!(format!(
+            "Installing \u{201c}{PERSONA_PACKAGE}\u{201d} failed."
+        ));
+        let run = persona_run(stop);
+        let view = run::view(&run, &names(), nobody());
+        let line = &view.groups[0].lines[1];
+        assert_eq!(line.why.as_deref(), Some(says), "{reason}");
+        assert!(!line.says.contains('@'), "{reason}");
     }
 }
 

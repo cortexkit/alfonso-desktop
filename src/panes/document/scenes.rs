@@ -199,6 +199,23 @@ pub(crate) fn open_in_menu(s: &mut App) {
     super::outside::show_menu(s, s.windows.first_id(), Some(Ok(sample_apps())));
 }
 
+pub(crate) fn changed_copy(s: &mut App) {
+    let id = "art_planting_plan";
+    hold_artifact(
+        s,
+        id,
+        "Planting plan.md",
+        "text/markdown",
+        PLAN.as_bytes().to_vec(),
+    );
+    open(s, Document::Artifact { id: id.into() }, None);
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(s.model.now.max(0) as u64);
+    let which = s.windows.first_id();
+    if let Some(view) = super::active_mut(&mut s.windows.get_mut(which).dialog) {
+        view.copy.state = alfonso_core::wire::download::CopyState::Changed(Some(time));
+    }
+}
+
 pub(crate) fn sample_apps() -> Vec<alfonso_open_with::App> {
     // Recorded choices keep the menu the same on systems with different apps.
     [
@@ -440,10 +457,12 @@ pub(super) fn changes_items(
     now: i64,
     zone: alfonso_core::clock::Zone,
 ) -> Vec<crate::chat::items::Item> {
-    use alfonso_chat::list::sample::Sample;
+    use crate::source::chat_list::Sample;
     use alfonso_chat::rows::steps::Thing;
     let page = crate::chat::scenes::reply(page);
-    let things = Sample::of_page(&page).things_at(now, zone).into_iter();
+    let things = Sample::of_page(&page)
+        .things_at(now, zone, sentences::Language::English)
+        .into_iter();
     things
         .filter_map(|thing| match thing {
             Thing::Item(item) => Some((*item).clone()),
@@ -547,8 +566,7 @@ pub(crate) fn changes(s: &mut App, how: ChangesScene) {
         )),
     };
     if matches!(how, ChangesScene::Later | ChangesScene::Reading) {
-        let first = s.windows.first_id();
-        let mut opened = super::Opened::new(s, first, document);
+        let mut opened = super::Opened::new(s, document);
         opened.started = true;
         if let Some(reply) = reply {
             opened.show(reply, (&s.data, &s.drafts), &s.model);

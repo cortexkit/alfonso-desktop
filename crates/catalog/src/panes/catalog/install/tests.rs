@@ -39,13 +39,13 @@ fn each_kind_offers_its_action() {
     assert_eq!(flow.button, REVIEW);
     assert_eq!(
         flow.line,
-        "Installs on your computers that run flows. The flow stays off until you approve it for a Fonso."
+        "Installs on your computers that run automations. It stays off until you approve it for a Fonso."
     );
     let persona = action(&package("@example/persona-cto", "persona", false), false).unwrap();
     assert_eq!(persona.button, REVIEW);
     assert_eq!(
         persona.line,
-        "Use this persona when you hire a Fonso or change an existing Fonso’s persona. Its flows install only on your computers that run flows."
+        "Use this persona when you hire a Fonso or change an existing Fonso’s persona. Its automations install only on your computers that run automations."
     );
     let pack = action(
         &package("@cortexkit/memory-swe", "memory-profile", true),

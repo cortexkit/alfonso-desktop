@@ -127,6 +127,12 @@ pub fn accepting_growth_text(request: Request) -> Request {
     accepting(request, ACCEPTED_GROWTH_TEXT)
 }
 
+/// Requests publisher notes without changing the review or its approval.
+/// Older services that take a feature list ignore an unknown name.
+pub fn accepting_changelog(request: Request) -> Request {
+    accepting(request, "package.changelog")
+}
+
 /// `request` saying that this app also accepts `feature`, where it is one that
 /// hands out a review.
 fn accepting(request: Request, feature: &str) -> Request {

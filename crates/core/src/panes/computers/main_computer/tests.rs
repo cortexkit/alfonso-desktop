@@ -56,6 +56,7 @@ fn device(fingerprint: &str, name: &str, hub: Option<(&str, &str)>) -> Device {
             their_hub_name: Some(name.into()),
         }),
         app_version: None,
+        batch_left_out: None,
     }
 }
 
@@ -101,6 +102,8 @@ impl World {
                 name: Some("laptop".into()),
                 devices,
                 unpaired_hub: None,
+                hub: None,
+                identity_in_use_elsewhere: false,
                 local_network_refused: false,
                 local_network_name: None,
                 missing_links: None,
@@ -352,8 +355,10 @@ fn main_computer_when_both_have_something_the_person_chooses() {
         card.words.as_deref(),
         Some(
             "Your computers share rooms, moves of Fonsos and memories through one main \
-             computer. laptop and server each have their own so far. Nothing is deleted on \
-             either."
+             computer. laptop and server each have their own so far. Fonsos, projects and \
+             chats of both stay. Plugins, personas and other packages that only the computer \
+             that joins has are removed, so install those you want to keep on the main \
+             computer first."
         )
     );
     let (there, here) = boxes(&card);

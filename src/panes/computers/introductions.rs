@@ -12,7 +12,8 @@ use std::collections::HashMap;
 
 use alfonso_core::panes::computers::{
     self as cards,
-    introductions::{self as rules, Confirmation, Review, Row, Rows},
+    introductions::{self as rules, Review, Row, Rows},
+    pairing::UnderCode,
 };
 use alfonso_core::wire::computers::Candidate;
 use rune::{El, Live, Tx, col, row, text};
@@ -41,7 +42,7 @@ pub(super) struct Drawing {
     reviews: Vec<Review>,
     lines: Showing,
     /// What stood under the code of the pairing with the computer named.
-    code: Option<(String, Confirmation)>,
+    code: Option<(String, UnderCode)>,
     under_code: Showing,
 }
 
@@ -96,9 +97,9 @@ fn drawn<T>(s: &App, window: WindowId, pane: u64, read: impl FnOnce(&Drawing) ->
 }
 
 /// Keeps what stands under the code of the pairing with the computer `id`.
-pub(super) fn drew_code(s: &InWindow, pane: u64, id: &str, also: Option<&Confirmation>) -> Showing {
+pub(super) fn drew_code(s: &InWindow, pane: u64, id: &str, under: &UnderCode) -> Showing {
     drew(s, pane, |drawing| {
-        let now = also.map(|also| (id.to_owned(), also.clone()));
+        let now = (*under != UnderCode::default()).then(|| (id.to_owned(), under.clone()));
         if drawing.code != now {
             drawing.code = now;
             drawing.under_code = drawing.under_code.next();
@@ -108,11 +109,13 @@ pub(super) fn drew_code(s: &InWindow, pane: u64, id: &str, also: Option<&Confirm
 }
 
 /// What the person saw under that code, for the key of "They match".
-pub(super) fn drawn_code(s: &App, window: WindowId, pane: u64, id: &str) -> Option<Confirmation> {
+pub(super) fn drawn_code(s: &App, window: WindowId, pane: u64, id: &str) -> UnderCode {
     drawn(s, window, pane, |drawing| {
-        let (computer, also) = drawing.code.as_ref()?;
-        (computer == id && drawing.under_code.painted()).then(|| also.clone())
-    })?
+        let (computer, under) = drawing.code.as_ref()?;
+        (computer == id && drawing.under_code.painted()).then(|| under.clone())
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// Under a computer's facts: the computer it was paired through.
@@ -189,7 +192,6 @@ pub(super) fn lines(s: &InWindow, pane: u64) -> Option<El> {
             .w_full()
             .min_w(0.)
             .gap(S6)
-            .px(S4)
             .pt(S4)
             .children(lines)),
     )
@@ -266,6 +268,11 @@ fn pair_line(s: &InWindow, pane: u64, pair: Row, keyed: bool) -> El {
         .min_w(0.)
         .gap(S4)
         .child(with_controls(s, pair.words, controls))
+        .children(pair.way_out.map(|words| {
+            pairing::quoting(s, &words, |words| {
+                pairing::strip_words(words.to_owned(), p.ink_3)
+            })
+        }))
         .children(pair.failure.map(|reason| {
             let ink = p.write_failure(&reason);
             pairing::strip_words(reason, ink)

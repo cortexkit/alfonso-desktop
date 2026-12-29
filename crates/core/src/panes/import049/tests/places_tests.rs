@@ -281,7 +281,7 @@ fn an_old_folder_goes_into_its_living_project_unless_the_person_says_otherwise()
     // leads to the memories.
     assert_eq!(
         sheet.sent(),
-        [("pj-maple".into(), vec![MAPLE.to_owned(); 3], Value::Null)]
+        [("pj-maple-x".into(), vec![MAPLE.to_owned(); 3], Value::Null)]
     );
     assert_eq!(
         sheet.cards()[0].2,
@@ -404,7 +404,7 @@ fn a_gone_projects_chats_and_memories_wait_for_a_choice() {
     assert_eq!(about(&sheet), "1 chat picked in 1 project");
     assert_eq!(
         sheet.sent(),
-        [("pj-recipes".into(), vec![recipes.to_owned()], Value::Null)]
+        [("pj-recipes-x".into(), vec![recipes.to_owned()], Value::Null)]
     );
 
     sheet.choose(LETTERS, GARDEN);

@@ -32,6 +32,7 @@ use alfonso_core::status_page::figures::Figure;
 use alfonso_core::status_page::fixes;
 use alfonso_core::status_page::header;
 use alfonso_core::status_page::log_buffer::LogRequest;
+use alfonso_core::status_page::logins;
 use alfonso_core::status_page::{AttentionLine, Group, HealthWord, Row, StatusPage};
 use rune::{
     Color, Cursor, Drag, El, Key, KeyEvent, Mods, Phase, Span, TextEdit, TextStyle, Tx, col, el,
@@ -97,8 +98,11 @@ pub struct Views {
     /// Whether the brain was last told to turn at once.
     told_reduced: bool,
     /// Whether the system asks for less motion, as the window's last draw
-    /// found it ([`saw_reduced_motion`]).
+    /// found it ([`saw_drawing`]).
     reduced_motion: Cell<bool>,
+    /// Whether the processor drew the window's last frame, for want of a
+    /// graphics card ([`saw_drawing`]).
+    by_processor: Cell<bool>,
     /// Whether the press on the brain under way has turned it, so letting
     /// go opens nothing.
     dragged: bool,
@@ -256,12 +260,18 @@ fn parts(page: &StatusPage<'_>, p: &Palette) -> Vec<(String, PartStyle)> {
         .collect()
 }
 
-/// Records, from a window's draw, whether the system asks for less motion,
-/// which only a draw can ask Rune. The window's next poll tells the brain.
-pub(crate) fn saw_reduced_motion(s: &InWindow, reduced: bool) {
-    Shown::peek(&s.window().panes.status_page)
-        .reduced_motion
-        .set(reduced);
+/// Records, from a window's draw, whether the processor draws it and whether
+/// the system asks for less motion, which only a draw can ask Rune. The
+/// window's next poll tells the brain and the page's reads.
+pub(crate) fn saw_drawing(s: &InWindow, by_processor: bool, reduced: bool) {
+    let held = Shown::peek(&s.window().panes.status_page);
+    held.by_processor.set(by_processor);
+    held.reduced_motion.set(by_processor || reduced);
+}
+
+/// Whether the processor drew `window`'s last frame.
+pub(crate) fn drawn_by_processor(s: &App, window: WindowId) -> bool {
+    views(s, window).is_some_and(|held| held.by_processor.get())
 }
 
 /// Each frame of a window, after the app's poll: tells the window's brain
@@ -692,7 +702,10 @@ pub(super) fn health_colour(word: HealthWord, p: &Palette) -> Color {
         HealthWord::Healthy => p.ok,
         HealthWord::Degraded => p.warn,
         HealthWord::Failing => p.danger,
-        HealthWord::Checking | HealthWord::NotBackYet | HealthWord::NotReported => p.ink_3,
+        HealthWord::LastSeenRunning
+        | HealthWord::Checking
+        | HealthWord::NotBackYet
+        | HealthWord::NotReported => p.ink_3,
         HealthWord::TurnedOff => p.ink_4,
     }
 }
@@ -704,7 +717,8 @@ pub(super) fn word_ink(word: HealthWord, p: &Palette) -> Color {
         HealthWord::Healthy => p.ok,
         HealthWord::Degraded => p.page_warning,
         HealthWord::Failing => p.danger,
-        HealthWord::Checking
+        HealthWord::LastSeenRunning
+        | HealthWord::Checking
         | HealthWord::NotBackYet
         | HealthWord::NotReported
         | HealthWord::TurnedOff => p.ink_3,
@@ -737,9 +751,22 @@ struct Facts<'a> {
     memory: Figure,
 }
 
+/// The page as it is drawn, with the logins a report means by their names. The
+/// vault is looked at only for a module whose trouble is with its logins, so
+/// a change in Sign-ins & keys doesn't draw every other page again.
+fn named(s: &App) -> StatusPage<'_> {
+    let page = StatusPage::new(&s.data.health, &s.data.module_names);
+    let of_vault = |line: &AttentionLine<'_>| fixes::reads_vault(line.module_id);
+    if !page.attention().iter().any(of_vault) {
+        return page;
+    }
+    let vault = &s.panes.sign_ins.vault;
+    page.worded(|reason| logins::named(reason, vault))
+}
+
 pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let [w, h] = room(pane)?;
-    let page = StatusPage::new(&s.data.health, &s.data.module_names);
+    let page = named(s);
     let Some(rows) = page.rows() else {
         let words = s.data.health.failed.as_deref().unwrap_or(READING);
         let hints = s.data.permission_setup.hints.shown();
@@ -838,6 +865,7 @@ pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .map(|(_, id)| id.as_str())
         .or(current.filter(|_| keyboard));
     let area = brain_area(s, pane, &shown, lit);
+    let tints = p.brain();
     let narrow = w < NARROW_BELOW;
     own.narrow.set(narrow);
     let opened = own
@@ -861,11 +889,20 @@ pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .grow(1.)
                     .min_w(0.)
                     .h_full()
-                    .pl(S6)
-                    .pr(S16)
-                    .pb(14.)
-                    .children(strip)
-                    .child(area),
+                    .children(strip.map(|strip| el().pl(S6).pr(S16).child(strip)))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_h(0.)
+                            .linear_gradient(
+                                std::f32::consts::PI,
+                                [(0., p.sheet), (0.4, tints.glass), (1., p.sheet)],
+                            )
+                            .pl(S6)
+                            .pr(S16)
+                            .pb(14.)
+                            .child(area),
+                    ),
             )
             .children(opened.map(|module| {
                 row()
@@ -905,14 +942,14 @@ fn head(s: &InWindow, pane: u64, narrow: bool) -> El {
         .flex_wrap()
         .center_y()
         .gaps(6., 14.);
-    if let Some(summary) = s.data.health.summary() {
-        line = match header::lead_with(
-            &summary,
-            s.data.health.restarted(),
-            s.data.disk_reading(),
-            s.data.permission_setup.hints.shown().len()
-                + crate::source::routing_page::paid::needs_attention(s),
-        ) {
+    if let Some(lead) = header::lead_now(
+        &s.data.health,
+        s.data.disk_reading(),
+        s.data.permission_setup.hints.shown().len()
+            + crate::source::routing_page::paid::needs_attention(s),
+    ) {
+        line = match lead {
+            header::Lead::NoLink(said) => line.child(head_pill(said.into(), p.danger, false, p)),
             header::Lead::Attention { pill, healthy } => line
                 .child(head_pill(pill, p.warn, true, p))
                 .child(words(healthy, 13., REGULAR, p.ink_2)),
@@ -922,9 +959,9 @@ fn head(s: &InWindow, pane: u64, narrow: bool) -> El {
         .child(rule());
     }
     let daemon = format!(
-        "CortexKit {} \u{b7} running {}",
+        "CortexKit {} \u{b7} {}",
         header::version(fields),
-        header::running(s.fleet_model().now, fields).text(),
+        header::runs_for(&s.data.health, s.fleet_model().now, fields),
     );
     let (memory, last_hour) = fields.map_or_else(
         || ("\u{2014}".to_owned(), "\u{2014}".to_owned()),
@@ -965,7 +1002,8 @@ fn head(s: &InWindow, pane: u64, narrow: bool) -> El {
 }
 
 /// The heading's pill: the modules needing attention on an amber wash with
-/// its sign, or all of them healthy on a green one with a dot.
+/// its sign, or all of them healthy on a green one with a dot. Without a link
+/// it says so on a red one.
 fn head_pill(said: String, ink: Color, attention: bool, p: &Palette) -> El {
     let pill = row()
         .h(CONTROL_CHIP)
@@ -1012,21 +1050,15 @@ fn area_key(pane: u64) -> String {
 /// the list says everything it shows. With no graphics device to draw the
 /// brain, the rectangle stays empty and the list beside it is unchanged.
 fn brain_area(s: &InWindow, pane: u64, shown: &[Facts<'_>], lit: Option<&str>) -> El {
-    let p = &s.palette;
     let key = area_key(pane);
-    let tints = p.brain();
     let area = el()
         .key(key.clone())
         .a11y_hidden()
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .radius(16.)
-        .clip_rounded(16.)
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0., p.sheet), (0.4, tints.glass), (1., p.sheet)],
-        );
+        .radius(S16)
+        .clip_rounded(S16);
     let own = &s.window().panes.status_page;
     if own.no_device {
         return area;
@@ -1287,28 +1319,33 @@ fn tag(
     window: WindowId,
     p: &Palette,
 ) -> El {
+    const INSET: f32 = 5.;
+    const NAME_SIZE: f32 = 11.5;
     let on = lit == Some(module.module_id);
     let mut name = row()
         .key(format!("status-tag-{}", module.module_id))
-        .px(5.)
+        .px(INSET)
         .py(1.)
         .radius(5.)
         .child(words(
             module.name,
-            11.5,
+            NAME_SIZE,
             REGULAR,
             if on { p.ink } else { p.ink_2 },
         ));
     if on {
         name = floating(name, p, 5.);
     }
-    // The name is laid out only after this draw, so its width here is an estimate
-    // of its text.
-    let width = module.name.chars().count() as f32 * 6.3 + 10.;
+    // Both sides leave the same gap from the dot to the label, regardless
+    // of how wide the letters in the name are.
+    let width = rune::text::measure(module.name, &[], TextStyle::new(NAME_SIZE, REGULAR), None)
+        .0
+        .ceil()
+        + 2. * INSET;
     let want = if x < centre[0] {
-        x - 12. - width
+        x - S12 - width
     } else {
-        x + 12.
+        x + S12
     };
     let left = want.min(w - width - 6.).max(6.);
     let middle = if (left - want).abs() > 4. { y - 15. } else { y };

@@ -1,5 +1,6 @@
 //! Reads the Spending Tracker's limits while the Spending page in Settings
-//! or Budgets in Analytics is in sight: its status and events at once, and
+//! or Budgets in Analytics is in sight, or Sign-ins & keys says what the calls
+//! of a key do to them that nobody has said is paid how: its status and events at once, and
 //! again on each notice of its watch, which stays open only while one of
 //! them is in sight, and once when the status's day or month has ended.
 //! The pages share one read: two in sight ask no more than one.

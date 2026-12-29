@@ -14,7 +14,8 @@ use alfonso_core::panes::settings::approval::{
     self as rules, Answer, Approval, Planned, Read, Request, Served,
 };
 use alfonso_core::wire::not_offered;
-use alfonso_core::wire::settings::approval::{Turn, approval_of};
+use alfonso_core::wire::settings::approval::{Turn, approval_of, installation};
+use alfonso_core::wire::settings::safety::levels_of;
 use alfonso_core::wire::settings::{digest, lifecycle, plan_of, said};
 use subc_client_rs::{CallError, SubcConsumer};
 
@@ -118,7 +119,36 @@ impl Driver {
             Request::Plan { review, turn } => {
                 live.runtime.spawn(async move {
                     let answer = plan(&consumer, turn).await;
-                    out.change(move |data| take_planned(data, review, answer));
+                    // The separate safety comparison explains the settings. It
+                    // cannot change the plan or the digest the person approves.
+                    let needs_words = matches!(&answer, Planned::Plan(plan)
+                        if turn == Turn::On && installation(plan).differences.iter()
+                            .any(|row| row.code == "looser_than_balanced"));
+                    let levels = if needs_words {
+                        match consumer.config_safety_levels().await {
+                            Ok(reply) => levels_of(reply)
+                                .map(Box::new)
+                                .map_err(|error| {
+                                    alfonso_core::log_line!(
+                                        "settings: reading the safety comparison: {error}"
+                                    )
+                                })
+                                .ok(),
+                            Err(error) => {
+                                alfonso_core::log_line!(
+                                    "settings: asking for the safety comparison: {error}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    out.change(move |data| {
+                        change(data, |page| {
+                            page.planned_with_levels(review, answer, levels)
+                        })
+                    });
                 });
             }
             Request::Apply { digest: plan } => {
@@ -199,6 +229,7 @@ pub(crate) fn take_read(data: &mut Data, serial: u64, read: Read) {
     });
 }
 
+#[cfg(test)]
 pub(crate) fn take_planned(data: &mut Data, review: u64, answer: Planned) {
     change(data, |page| page.planned(review, answer));
 }

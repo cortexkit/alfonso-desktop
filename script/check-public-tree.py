@@ -32,7 +32,7 @@ ADVICE = (
     "or is a real public site, give it an entry with a reason (script/public-exceptions.py --help, "
     "script/check-public-tree.hosts.json)."
 )
-NAMED = {"LICENSE", "crates/chat-list-draft/LICENSE", "script/release/Alfonso_Desktop_Developer_ID.provisionprofile"}
+NAMED = {"LICENSE", "script/release/Alfonso_Desktop_Developer_ID.provisionprofile"}
 CARRIED = (".cortexkit/internal-docs", ".cortexkit/scripts")
 PUBLIC_LAYOUT = (
     ".cortexkit/WORKER.md", ".cortexkit/module.jsonc", ".cortexkit/rules/control.md",

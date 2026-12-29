@@ -17,8 +17,7 @@ const DISCOVERED: usize = 64;
 
 /// The Connection section's words while the connection needs a sign-in
 /// and names no credential, so no vault row names its service.
-const REFUSED: &str =
-    "Its service refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it.";
+const NEEDS_SIGN_IN: &str = "Linear needs a sign-in. Until then, Fonsos can’t use it.";
 const WORKING: &str = "Working";
 const SIGNED_IN: &str = "Signed in as person@example.com.";
 
@@ -68,7 +67,7 @@ fn before_the_bind() -> Runtime<App> {
         |_| {},
     );
     wait(&mut rt, "the connection needs a sign-in", |rt| {
-        shows(rt, REFUSED) && shows(rt, NO_TOOLS)
+        shows(rt, NEEDS_SIGN_IN) && shows(rt, NO_TOOLS)
     });
     assert!(!shows(&rt, CHECKING) && !shows(&rt, LISTED_NONE));
     rt
@@ -122,7 +121,7 @@ fn a_failed_first_listing_leaves_the_connection_reason_in_view() {
             .view(&target)
             .and_then(|view| view.list())
             .is_some()
-            && shows(rt, REFUSED)
+            && shows(rt, NEEDS_SIGN_IN)
     });
     assert!(!shows(&rt, CHECKING) && !shows(&rt, NO_TOOLS) && !shows(&rt, LISTED_NONE));
     assert!(number_beside_heading(&rt).is_none());
@@ -135,7 +134,7 @@ fn working_with_every_tool(rt: &Runtime<App>) -> bool {
     let row = format!("Connected \u{b7} {DISCOVERED} tools on this computer");
     shows(rt, WORKING)
         && shows(rt, SIGNED_IN)
-        && !shows(rt, REFUSED)
+        && !shows(rt, NEEDS_SIGN_IN)
         && !shows(rt, NO_TOOLS)
         && !shows(rt, CHECKING)
         && !shows(rt, LISTED_NONE)
@@ -263,10 +262,7 @@ fn a_bind_read_while_the_watch_is_down_reads_the_tools_again() {
         |_| {},
     );
     wait(&mut rt, "the connection needs a sign-in", |rt| {
-        shows(
-            rt,
-            "Linear refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it.",
-        ) && shows(rt, NO_TOOLS)
+        shows(rt, NEEDS_SIGN_IN) && shows(rt, NO_TOOLS)
     });
     plexus(|plexus| {
         plexus.overview = bound(STORED);

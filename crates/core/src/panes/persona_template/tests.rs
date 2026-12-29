@@ -155,11 +155,11 @@ fn add_option_defines_the_title_id_choices_and_default() {
     let rows = options.rows().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Answer length");
-    assert_eq!(rows[0].choices, "Brief  \u{b7}  Detailed");
+    assert_eq!(rows[0].choices, "Brief \u{b7} Detailed");
     assert_eq!(rows[0].default, "Default: Detailed");
     assert_eq!(rows[0].used, Use::Unknown, "no preview has said");
     assert_eq!(default_words("Brief"), "Default: Brief");
-    assert_eq!(choices_words(["A", "B", "C"]), "A  \u{b7}  B  \u{b7}  C");
+    assert_eq!(choices_words(["A", "B", "C"]), "A \u{b7} B \u{b7} C");
 }
 
 #[test]
@@ -1527,12 +1527,11 @@ mod preview {
             Err(vec![Unknown::Name])
         );
         assert_eq!(unknown_words(&[Unknown::Name]), NO_NAME);
-        assert!(draft.set_text(Field::Name, "persona-reviewer"));
         assert!(draft.set_text(Field::Title, "Reviewer"));
         assert!(draft.set_builds_on(Some(alfonso_base())));
         assert!(instructions.set_text("Review the changes."));
         let flat = flat_draft(&draft, &lists, &options, &instructions).unwrap();
-        assert_eq!(flat.slug.as_str(), "persona-reviewer");
+        assert_eq!(flat.slug.as_str(), "reviewer");
         assert_eq!(flat.title, "Reviewer");
         assert_eq!(flat.prompt, "Review the changes.");
         assert_eq!(flat.extends, Some(alfonso_base()));
@@ -1563,7 +1562,7 @@ mod preview {
     #[test]
     fn inputs_render_against_the_sample_or_a_named_fonso_with_defaults() {
         let (mut draft, lists, options, instructions) = parts(&Start::New);
-        draft.set_text(Field::Name, "persona-reviewer");
+        draft.set_text(Field::Title, "Reviewer");
         let flat = flat_draft(&draft, &lists, &options, &instructions).unwrap();
         let first = inputs(flat.clone(), None, None).unwrap();
         assert_eq!(first.source, Source::Default(Target::Head));
@@ -1615,7 +1614,7 @@ mod preview {
         assert_eq!(setting(&sample, Setting::Harness), Some("opencode2"));
         assert_eq!(sample.members()["tools"], json!({"web_search": true}));
         let (mut draft, lists, options, instructions) = parts(&Start::New);
-        draft.set_text(Field::Name, "persona-reviewer");
+        draft.set_text(Field::Title, "Reviewer");
         let flat = flat_draft(&draft, &lists, &options, &instructions).unwrap();
         let inputs = inputs(flat, None, Some(&Setup::from_sample(sample.clone()))).unwrap();
         let request = PreviewRequest::new(inputs.draft, inputs.source, None);

@@ -1,6 +1,6 @@
 //! The lists that open from a task's page: a model's rules, an entry's
-//! thinking levels, the models that can join an order, and how many
-//! reviewers there are.
+//! thinking levels, and how many reviewers there are; and what the model
+//! picker ([`crate::dialog::choose_model`]) adds to an order.
 //!
 //! A list is made from the page as it was when it opened, and a change of an
 //! order is the whole order. So the list remembers what it was made from
@@ -10,27 +10,25 @@
 
 use std::rc::Rc;
 
-use alfonso_core::menus::Row;
-use alfonso_core::panes::model_dialog::NO_MATCH;
 use alfonso_core::panes::settings::navigation::Tab;
 use alfonso_core::panes::settings::routing_page::draft::{By, LinkId};
 use alfonso_core::panes::settings::routing_page::tasks::{
-    Body, Control, Level, Models, Offer, Offered, Order, Seats, TaskPage,
+    Body, Control, Level, Models, Offered, Order, Seats, TaskPage,
 };
 use alfonso_core::panes::settings::routing_page::words::{self, Names};
+use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::routing_page::Change;
 use rune::Tx;
 
 use super::super::{open_task, shown};
 use super::control::{Live, asked, live, own};
 use super::order::any_order;
-use crate::icons;
+use crate::dialog::choose_model::{self, Of};
 use crate::menu::{Item, Opened};
 use crate::panes::settings::{views, views_mut};
 use crate::source::routing_page::orders::Choices;
 use crate::source::routing_page::presses;
 use crate::state::{App, WindowId};
-use crate::ui::picker as search;
 
 /// What a list offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,8 +37,6 @@ pub(super) enum What {
     Rule(String),
     /// The thinking levels of the order's entry at this place.
     Level(usize),
-    /// The models that can join the order.
-    Add,
     /// The number of reviewers in the group at this place.
     Reviewers(usize),
 }
@@ -98,7 +94,7 @@ impl Basis {
         let (offers, change) = match (what, view.body) {
             (What::Rule(model), Body::Automatic(automatic)) => rules(automatic.models, model)?,
             (What::Rule(model), Body::Panel(panel)) => rules(panel.models, model)?,
-            (What::Level(_) | What::Add, Body::Order(order)) => {
+            (What::Level(_), Body::Order(order)) => {
                 order.locked.is_none().then_some(())?;
                 (Offers::Order(order), any_order(&task.id))
             }
@@ -141,7 +137,6 @@ fn numbers(group: &Seats) -> impl Iterator<Item = (u32, Option<Change>)> {
 pub(super) fn is_open(s: &App, window: WindowId, anchor: &str) -> bool {
     let menu = &*s.windows.get(window).menu;
     menu.as_ref().is_some_and(|menu| menu.anchored_to(anchor))
-        || search::open_from(s, window, anchor)
 }
 
 /// Opens the list of `what` under the control keyed `anchor`.
@@ -160,18 +155,11 @@ pub(super) fn open(s: &mut App, anchor: &str, what: &What, tx: &mut Tx) {
     };
     match (&on.offers, what) {
         (Offers::Rules(rule), _) => opening.show(rules_menu(&opening, rule), s, tx),
-        (Offers::Order(order), What::Add) => {
-            let opened = models_to_add(s, &opening, order);
-            opening.note(s);
-            search::open(s, opened, tx);
-        }
         (Offers::Order(order), What::Level(at)) => {
             let Some(entry) = order.entries.get(*at) else {
                 return;
             };
-            let menu = levels_menu(&opening, None, &entry.levels, |level| {
-                order.leveled(*at, level)
-            });
+            let menu = levels_menu(&opening, &entry.levels, |level| order.leveled(*at, level));
             opening.show(menu, s, tx);
         }
         (Offers::Order(_), _) => {}
@@ -189,8 +177,8 @@ struct Opening {
 }
 
 impl Opening {
-    /// Notes the list as this window's open one.
-    fn note(&self, s: &mut App) {
+    /// Opens the list as this window's own.
+    fn show(&self, menu: Opened, s: &mut App, tx: &mut Tx) {
         let own = &mut views_mut(s, self.window).routing_page.task_page;
         own.picker = Some(Open {
             anchor: self.anchor.clone(),
@@ -199,10 +187,6 @@ impl Opening {
             picked_rule: None,
             left: false,
         });
-    }
-
-    fn show(&self, menu: Opened, s: &mut App, tx: &mut Tx) {
-        self.note(s);
         menu.show(s, tx);
     }
 
@@ -255,23 +239,17 @@ fn rules_menu(opening: &Opening, rule: &Control) -> Opened {
         )
 }
 
-/// The thinking levels to pick from, under the name of the model they are
-/// for where the control doesn't stand beside it.
+/// The thinking levels to pick from.
 fn levels_menu(
     opening: &Opening,
-    model: Option<&str>,
     levels: &[Level],
     change: impl Fn(&Level) -> Option<Change>,
 ) -> Opened {
-    let title = model.map(|model| Row::Text(model.to_owned()));
-    let rows = title.into_iter().chain(levels.iter().map(Row::Command));
-    let menu = Opened::from_rows(
-        opening.anchor.clone(),
-        words::THINKING_LEVEL,
-        rows,
-        |level: &Level| opening.item(level.words.as_str(), change(level)),
-    );
-    menu.unwrap_or_else(|| Opened::new(opening.anchor.clone(), words::THINKING_LEVEL, Vec::new()))
+    let items = levels
+        .iter()
+        .map(|level| opening.item(level.words.as_str(), change(level)))
+        .collect();
+    Opened::new(opening.anchor.clone(), words::THINKING_LEVEL, items)
         .checked(levels.iter().position(|level| level.chosen))
         .highlight_checked()
 }
@@ -285,66 +263,51 @@ fn numbers_menu(opening: &Opening, group: &Seats) -> Opened {
         .highlight_checked()
 }
 
-/// The words of the list of models that can join an order.
-const MODELS: search::Words = search::Words {
-    list: words::ADD_A_MODEL,
-    find: words::FIND_MODEL,
-    none: NO_MATCH,
-};
-
-/// The models that can join the order, each with its plan. Some have named
-/// thinking levels only, and the person picks one of those next, before
-/// anything is asked for.
-fn models_to_add(s: &App, opening: &Opening, order: &Order) -> search::Opened {
-    let page = s.data.routing_page.draft().page();
-    let names = page.map(|page| Names::of(page));
-    let name = |offer: &Offer| {
-        let names = names.as_ref();
-        names.map_or_else(
-            || offer.name.clone(),
-            // The plan stands beside it, so it isn't named twice.
-            |names| names.model_in_plan(&offer.model),
-        )
-    };
-    let rows = order
-        .add
-        .models
-        .iter()
-        .map(|offer| search::Row {
-            label: format!("{} \u{b7} {}", name(offer), offer.plan),
-            lead: search::Lead::Mark(&icons::CPU),
-            mark: None,
-            line: offer.pays.map(str::to_owned),
-        })
-        .collect();
-    let opening = opening.clone();
-    search::Opened::new(
-        opening.anchor.clone(),
-        MODELS,
-        rows,
-        None,
-        move |s, at, tx| pick_model(s, &opening, at, tx),
-    )
-    .align_start()
+/// Opens the model picker over the order of `task`. The button keyed `field`
+/// has the keyboard again once it closes.
+pub(super) fn add_model(s: &mut App, task: &str, field: String, tx: &mut Tx) {
+    presses::pressed(s, tx.window_key());
+    choose_model::open(s, Of::Order(task.to_owned()), field, tx);
 }
 
-fn pick_model(s: &mut App, opening: &Opening, at: usize, tx: &mut Tx) {
-    let Offers::Order(order) = &opening.on.offers else {
-        return;
-    };
-    let Some(offer) = order.add.models.get(at) else {
-        return;
-    };
-    if offer.direct {
-        if let Some(change) = offer.levels.first().and_then(|level| order.added(level)) {
-            opening.ask(s, &change);
-        }
-    } else if opening.still_stands(s) {
-        let menu = levels_menu(opening, Some(&offer.name), &offer.levels, |level| {
-            order.added(level)
-        });
-        opening.show(menu.align_start(), s, tx);
+/// The order of `task` as window `window` shows it. None once the window
+/// shows something else, or the order can't be changed here.
+fn open_order(s: &App, window: WindowId, task: &str) -> Option<Order> {
+    if !s.windows.has(window) || shown(s, window) != Some(Tab::Tasks) {
+        return None;
     }
+    let open = open_task(s, window).filter(|open| open.id == task)?;
+    let page = s.data.routing_page.draft().page()?;
+    let view = TaskPage::of(page, &Names::of(page), &open.id, offered(s, &open.id))?;
+    match view.body {
+        Body::Order(order) if order.locked.is_none() => Some(order),
+        _ => None,
+    }
+}
+
+/// What can join the order of `task`, for the model picker over it. While the
+/// page takes no change of the order, as before the reply to the last one, the
+/// list counts as still to come: the picker keeps the pick and waits.
+pub(crate) fn order_joins(
+    s: &App,
+    window: WindowId,
+    task: &str,
+) -> Option<choose_model::List<'static>> {
+    let order = open_order(s, window, task)?;
+    Some(if order.add.again {
+        choose_model::List::Failed
+    } else if order.add.note.is_some() || live(s, &any_order(task)) != Live::On {
+        choose_model::List::Reading
+    } else {
+        choose_model::List::Joins(order.add.choices())
+    })
+}
+
+/// Asks for the order of `task` with `pick` at its end. Returns whether the
+/// page took the press.
+pub(crate) fn add_to_order(s: &mut App, window: WindowId, task: &str, pick: &Selection) -> bool {
+    let change = open_order(s, window, task).and_then(|order| order.added(pick));
+    change.is_some_and(|change| presses::press(s, window, &own(&change), By::Press))
 }
 
 /// Closes the list open from this page in `window` once what it was made
@@ -373,8 +336,6 @@ pub(super) fn close_outdated(s: &mut App, window: WindowId) {
     let menu = state.menu.as_ref();
     if menu.is_some_and(|menu| menu.anchored_to(&open.anchor)) {
         *state.menu = None;
-    } else {
-        *state.picker = search::Window::default();
     }
 }
 

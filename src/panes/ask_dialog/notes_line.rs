@@ -1,8 +1,8 @@
 //! What the question says of the person's unsent notes on its documents:
 //! beside each document's name, and in the line under the answer, which
 //! says that they go with it or how the last try to send them ended, and
-//! names those left on a document that was taken out of the question. The
-//! words are core's (`alfonso_core::panes::ask_dialog::notes_with_answer`).
+//! names those that stay behind. The words are core's
+//! (`alfonso_core::panes::ask_dialog::notes_with_answer`).
 
 use alfonso_core::model::{Ask, Attachment};
 use alfonso_core::panes::ask_dialog::notes_with_answer::{self as rules, Behind, RowWords};
@@ -16,8 +16,8 @@ use crate::ui::scale::{CLEAR, LABEL, S4, TEXT};
 
 /// The key of the line under the answer.
 pub(super) const LINE: &str = "ask-notes-line";
-/// The key of the line for the notes on a document that was taken out.
-pub(super) const TAKEN_OUT: &str = "ask-notes-taken-out";
+/// The key of the line for the notes left behind that no row in sight names.
+pub(super) const BEHIND: &str = "ask-notes-behind";
 /// The key of the control that leaves the notes out of the answer.
 pub(super) const WITHOUT: &str = "ask-answer-without-notes";
 
@@ -48,18 +48,18 @@ pub(super) fn row_words(
 
 /// The line at the end of the answer's column, `going` with the answer. It
 /// stands below everything that answers, so it moves none of it when it
-/// comes or goes. The notes on a document that was taken out have a line of
-/// their own under it, while they are kept.
+/// comes or goes. The notes that stay behind and that no row in sight names
+/// have a line of their own under it, while they are kept.
 pub(super) fn draw(s: &InWindow, opened: &Opened, ask: &Ask, going: Waiting) -> Option<El> {
     let going = line(s, opened, ask, going);
-    let Some(words) = behind(s, ask).line() else {
+    let Some(words) = behind(s, ask).line(opened.document.is_some()) else {
         return going;
     };
-    let taken_out = text(words)
+    let behind = text(words)
         .font(TEXT)
         .color(s.palette.ink_2)
         .wrap()
-        .key(TAKEN_OUT)
+        .key(BEHIND)
         .px(S4);
     Some(
         col()
@@ -67,7 +67,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, ask: &Ask, going: Waiting) -> 
             .min_w(0.)
             .gap(CLEAR)
             .children(going)
-            .child(taken_out),
+            .child(behind),
     )
 }
 

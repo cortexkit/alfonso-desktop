@@ -135,9 +135,8 @@ fn two_computers_with_one_pair_and_an_ordinary_chat_stay_apart_and_after_a_resta
         Some("to Desk")
     );
 
-    // The app starts again: no words, nothing pressed for and no route
-    // comes back, nothing is sent again, and each chat is read again only
-    // over its owner's link as it stands now.
+    // Nothing is sent on restart. A draft comes back only when the person
+    // visits the same chat. Its route must be established afresh.
     back(&mut rig.rt);
     rig.rt.update(|s, _| {
         let w2 = s.windows.id(Some("w2")).unwrap();

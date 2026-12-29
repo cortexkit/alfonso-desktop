@@ -165,6 +165,15 @@ impl Draft {
         true
     }
 
+    /// The field that has the keyboard: that of a quote by its place, and the
+    /// last one behind them.
+    pub(crate) fn focused_field(&self) -> Option<usize> {
+        let quotes = self.quotes.iter().map(|part| part.before.focused);
+        quotes
+            .chain([self.after.focused])
+            .position(|focused| focused)
+    }
+
     /// Notes that the box goes from the screen while one of its fields has the
     /// keyboard. A field that still says it has it would take the keyboard as
     /// soon as the box is drawn again, wherever that is by then.
@@ -321,7 +330,11 @@ impl Keys {
                         row()
                             .key(format!("{}-unquote-{index}", self.kind))
                             .role("button")
-                            .label(spoken::about_text(rules::REMOVE_LABEL, &part.quote))
+                            .label(spoken::about_text(
+                                rules::REMOVE_LABEL,
+                                &part.quote,
+                                sentences::Language::English,
+                            ))
                             .focusable(false)
                             .cursor(Cursor::Pointer)
                             .size(22., 22.)

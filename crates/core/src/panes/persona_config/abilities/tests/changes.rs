@@ -81,15 +81,18 @@ fn turning_changes_on_alone_asks_for_the_check() {
     let read = read(&list, &held);
     let mut draft = Abilities::new();
     let before = drawn(&draft, &read, CALENDAR);
-    let tick = before.changes.expect("a tick under Calendar, which is on");
+    let tick = before
+        .changes
+        .as_ref()
+        .expect("a tick under Calendar, which is on");
     assert!(!tick.on && tick.checkable);
-    assert!(before.line.ends_with("It can read."));
+    assert!(before.line().ends_with("Reads your calendars."));
 
     assert!(draft.toggle_changes(&list, CALENDAR));
     let ticked = drawn(&draft, &read, CALENDAR);
-    assert!(ticked.changes.unwrap().on && ticked.changed);
+    assert!(ticked.changes.as_ref().unwrap().on && ticked.changed);
     assert!(
-        ticked.line.ends_with("It can read."),
+        ticked.line().ends_with("Reads your calendars."),
         "the line says what is saved, not what is ticked"
     );
     let save = save("only turns changes on");
@@ -104,9 +107,9 @@ fn turning_changes_on_alone_asks_for_the_check() {
     assert!(finished.done);
     // The list read before the answer still says reading only.
     let after = drawn(&draft, &read, CALENDAR);
-    assert!(after.changes.unwrap().on && !after.changed);
+    assert!(after.changes.as_ref().unwrap().on && !after.changed);
     assert_eq!(after.refused, None);
-    assert!(after.line.ends_with("It can read and make changes."));
+    assert!(after.line().ends_with("Reads and changes your calendars."));
     assert!(draft.changes(&read).is_empty());
     // A list read after the answer is what counts from then on.
     assert!(draft.listed(2));
@@ -118,10 +121,10 @@ fn turning_changes_off_alone_asks_nobody() {
     let (list, held) = (list_of("changes on"), held());
     let read = read(&list, &held);
     let mut draft = Abilities::new();
-    let line = drawn(&draft, &read, CALENDAR).line;
-    assert!(line.ends_with("It can read and make changes."));
+    let line = drawn(&draft, &read, CALENDAR).line();
+    assert!(line.ends_with("Reads and changes your calendars."));
     assert!(draft.toggle_changes(&list, CALENDAR));
-    assert_eq!(drawn(&draft, &read, CALENDAR).line, line, "until saved");
+    assert_eq!(drawn(&draft, &read, CALENDAR).line(), line, "until saved");
     let save = save("only turns changes off");
     let changes = sends(&draft, &read, &save);
     draft.start(&changes);
@@ -247,12 +250,15 @@ fn an_access_saved_without_its_changes_says_so() {
         let finished = draft.granted_after(&changes[0], Some(may), 1).unwrap();
         assert_eq!((finished.done, finished.read_choices), (false, true));
         let row = drawn(&draft, &read, CALENDAR);
-        assert_eq!((row.check, row.changes.unwrap().on), (Check::On, false));
+        assert_eq!(
+            (row.check, row.changes.as_ref().unwrap().on),
+            (Check::On, false)
+        );
         assert_eq!(
             row.refused.as_deref(),
             Some("Calendar is on, but only for reading. Turn changes on again to try once more.")
         );
-        assert!(row.line.ends_with("It can read."));
+        assert!(row.line().ends_with("Reads your calendars."));
         assert!(draft.changes(&read).is_empty(), "nothing is sent again");
         assert!(draft.listed(2));
         let since = list_of("changes on");
@@ -363,7 +369,10 @@ fn a_tick_for_changes_waits_for_the_choices_and_goes_with_its_ability() {
     assert_eq!(pending.waiting, Some(reading("Calendar")));
     let refused = BTreeMap::from([(
         CALENDAR.to_owned(),
-        ChoicesRead::Refused(Refusal::SourceMissing),
+        ChoicesRead::Refused(Refusal::SourceMissing {
+            reader: None,
+            remedy: None,
+        }),
     )]);
     let refused = read(&list, &refused);
     assert_eq!(

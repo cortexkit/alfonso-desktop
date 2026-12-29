@@ -1,9 +1,8 @@
 //! Updating this computer with `ck upgrade`: what the app starts it with,
 //! the plan it gives before anything changes (`ck.upgrade/v1`), how the
 //! newest run stands (`ck.upgrade.last/v1`), and the words an update adds to
-//! setup's stream. The app only reads what `ck` prints. A run belongs to
-//! nobody: `ck` starts a process of its own for it, and every `ck` the app
-//! starts here only prints what that process wrote.
+//! setup's stream, and the reply to a request to stop the update before it
+//! changes anything.
 //!
 //! These commands stay as they are from the first public version on, and
 //! newer ones may add to them, so a word or a member the app doesn't know is
@@ -15,7 +14,7 @@ use serde_json::Value;
 
 use crate::doctor::{nullable, objects, words};
 
-use super::PlanPart;
+use super::{MACOS_TOO_OLD, PlanPart, Protection};
 
 pub const PLAN_SCHEMA: &str = "ck.upgrade/v1";
 pub const LAST_SCHEMA: &str = "ck.upgrade.last/v1";
@@ -55,6 +54,7 @@ words!(Outcome {
     Updated = "updated",
     Partly = "partly",
     NothingChanged = "nothing_changed",
+    Stopped = "stopped",
     Failed = "failed",
     Interrupted = "interrupted",
 });
@@ -107,21 +107,45 @@ impl AppVersion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub result: Outcome,
+    /// What came of the run, when `ck` sends a sentence with the result.
+    pub sentence: Option<String>,
     /// Alfonso's own new version, when the update brought one.
     pub app: Option<AppVersion>,
     /// Parts that stay as they are until the person approves their new file.
     pub needs_approval: Vec<NeedsApproval>,
+    /// Modules whose new version was installed and that still don't run, as
+    /// before the update. No failure: the run still ends `updated`. Empty
+    /// from a `ck` that doesn't send the list.
+    pub not_running: Vec<NotRunning>,
+    /// `Some(Protection::On)` only when this run turned settings protection
+    /// on. Absent otherwise and from a `ck` that doesn't say, and a state the
+    /// app can't read reads as none rather than costing the whole ending.
+    pub settings_protection: Option<Protection>,
+}
+
+/// A module that didn't run before the update and doesn't run after it
+/// either, though its new version is installed. That is no failure.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct NotRunning {
+    pub module_id: String,
+    pub name: String,
+    /// What is still true of it, as a sentence the person reads.
+    pub sentence: String,
 }
 
 impl Ended {
     /// Reads the member of the stream's last line. The result decides
     /// everything the person is told, so without one there is no ending.
-    /// The app's version only adds an offer to restart: one that can't be
-    /// read falls away alone. So does the list of parts that wait for
-    /// approval: each of them has its sentence on its own line, too.
+    /// The app's version, the lists of parts that wait for approval or don't
+    /// run, and settings protection only add notes: one that can't be read
+    /// falls away alone.
     pub(super) fn read(value: Value) -> Option<Self> {
         Some(Self {
             result: serde_json::from_value(value.get("result")?.clone()).ok()?,
+            sentence: value
+                .get("sentence")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             app: value
                 .get("app")
                 .and_then(|app| serde_json::from_value(app.clone()).ok()),
@@ -129,6 +153,13 @@ impl Ended {
                 .get("needs_approval")
                 .and_then(|parts| serde_json::from_value(parts.clone()).ok())
                 .unwrap_or_default(),
+            not_running: value
+                .get("not_running")
+                .and_then(|rows| serde_json::from_value(rows.clone()).ok())
+                .unwrap_or_default(),
+            settings_protection: value
+                .get("settings_protection")
+                .and_then(super::members::protection_of),
         })
     }
 }
@@ -169,16 +200,61 @@ pub fn start_args(digest: &str, backup: bool, parent_window: Option<usize>) -> V
 /// with it to its last. It starts nothing. None for an id that isn't one, so
 /// that no word from a stream ever reaches `ck` as an option.
 pub fn follow_args(run_id: &str) -> Option<Vec<String>> {
+    valid_run_id(run_id).then(|| ["upgrade", "--follow", run_id].map(String::from).into())
+}
+
+/// A run ID must be a plain argument, not an option to `ck`.
+pub fn valid_run_id(run_id: &str) -> bool {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
-    (run_id.starts_with(|first: char| first.is_ascii_alphanumeric())
+    run_id.starts_with(|first: char| first.is_ascii_alphanumeric())
         && run_id.len() <= 128
-        && run_id.bytes().all(plain))
-    .then(|| ["upgrade", "--follow", run_id].map(String::from).into())
+        && run_id.bytes().all(plain)
 }
 
 /// `ck`'s arguments for how the newest run stands.
 pub fn last_args() -> Vec<String> {
     ["--json", "upgrade", "--last"].map(String::from).into()
+}
+
+pub fn stop_args(run_id: &str) -> Option<Vec<String>> {
+    valid_run_id(run_id).then(|| {
+        ["--json", "upgrade", "--stop", run_id]
+            .map(String::from)
+            .into()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReply {
+    Stopped,
+    Accepted,
+    TooLate,
+    AlreadyEnded,
+    RunNotFound,
+}
+
+/// A successful reply must name the requested run. A refusal uses the
+/// command's `error` object; its cause and sentence don't affect the result.
+pub fn read_stop(stdout: &[u8], run_id: &str) -> Option<StopReply> {
+    let reply: Value = serde_json::from_slice(stdout).ok()?;
+    if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
+        return match error.get("code")?.as_str()? {
+            "too_late" => Some(StopReply::TooLate),
+            "already_ended" => Some(StopReply::AlreadyEnded),
+            "run_not_found" => Some(StopReply::RunNotFound),
+            _ => None,
+        };
+    }
+    if reply.get("run_id")?.as_str()? != run_id {
+        return None;
+    }
+    match reply.get("stopped")?.as_bool()? {
+        true => Some(StopReply::Stopped),
+        false if reply.get("accepted").and_then(Value::as_bool) == Some(true) => {
+            Some(StopReply::Accepted)
+        }
+        false => None,
+    }
 }
 
 /// A part named beside the plan: one that stays off, or starts again.
@@ -225,6 +301,9 @@ pub struct Preview {
     /// What this update does before its own work, as a sentence the person
     /// reads: it finishes the last one, which stopped halfway.
     pub note: Option<String>,
+    /// Whether the running service hands over to its new version so that
+    /// chats go on, instead of stopping for a restart.
+    pub in_place: bool,
 }
 
 /// An update or a setup that was cut off, which stands in the way of a plan.
@@ -246,6 +325,9 @@ pub enum Planned {
     Ready(Box<Preview>),
     /// It couldn't plan, and this is its sentence.
     Refused(String),
+    /// This Mac's macOS is older than CortexKit supports. Its sentence says
+    /// what to update; trying again can't help until macOS itself is updated.
+    MacosTooOld(String),
     /// The last update has to be finished first.
     CutOff(CutOff),
     /// A `ck` from before the app could update this computer.
@@ -279,6 +361,12 @@ struct PlanMember {
     /// The same `ck` gives no note, which is the same as having none.
     #[serde(default, deserialize_with = "nullable")]
     note: Option<String>,
+    /// Only sent and true when the running service said it can hand over to
+    /// its new version without ending chats. Without the member the service
+    /// restarts as usual, or doesn't update at all, and an older `ck` never
+    /// sends it, so absent reads as `false`.
+    #[serde(default)]
+    in_place: bool,
 }
 
 /// Reads the one object the plan's command prints.
@@ -293,10 +381,17 @@ pub fn read_plan(stdout: &[u8]) -> Planned {
         None => Planned::TooOld,
         Some(Value::Null) => {
             let error = answer.get("error");
-            cut_off(error).map_or_else(
-                || sentence(error).map_or(Planned::Unreadable, Planned::Refused),
-                Planned::CutOff,
-            )
+            if let Some(last) = cut_off(error) {
+                Planned::CutOff(last)
+            } else if error
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str)
+                == Some(MACOS_TOO_OLD)
+            {
+                sentence(error).map_or(Planned::Unreadable, Planned::MacosTooOld)
+            } else {
+                sentence(error).map_or(Planned::Unreadable, Planned::Refused)
+            }
         }
         Some(plan) => match serde_json::from_value::<PlanMember>(plan.clone()) {
             Ok(plan) if is_digest(&plan.digest) => Planned::Ready(Box::new(Preview {
@@ -310,6 +405,7 @@ pub fn read_plan(stdout: &[u8]) -> Planned {
                 needs_approval: plan.needs_approval,
                 asks_again: plan.asks_again,
                 note: plan.note,
+                in_place: plan.in_place,
             })),
             _ => Planned::Unreadable,
         },
@@ -360,6 +456,8 @@ pub struct Last {
     pub run_id: String,
     pub plan_digest: Option<String>,
     pub state: RunState,
+    /// An older `ck` leaves out the permission and cannot stop a run.
+    pub can_stop: bool,
     /// What the run came to and why nothing changed. Look at these before
     /// `state`: a run the person declined has state `failed` and result
     /// `nothing_changed`, and one that left the app out has state `succeeded`.
@@ -367,6 +465,8 @@ pub struct Last {
     pub reason: Option<NoChange>,
     /// Why it failed, in `ck`'s words.
     pub sentence: Option<String>,
+    /// When it ended, in milliseconds since 1970. None while it runs.
+    pub finished_at_ms: Option<i64>,
     /// Alfonso's own new version, when one waits or was put in place.
     pub app: Option<AppVersion>,
 }
@@ -379,13 +479,16 @@ pub fn read_last(stdout: &[u8]) -> Option<Last> {
         return None;
     }
     let run = answer.get("run")?;
+    let state = serde_json::from_value(run.get("state")?.clone()).ok()?;
     Some(Last {
         run_id: run.get("run_id")?.as_str()?.to_owned(),
         plan_digest: run
             .get("plan_digest")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        state: serde_json::from_value(run.get("state")?.clone()).ok()?,
+        can_stop: state == RunState::Running
+            && run.get("can_stop").and_then(Value::as_bool) == Some(true),
+        state,
         result: run
             .get("result")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
@@ -393,6 +496,7 @@ pub fn read_last(stdout: &[u8]) -> Option<Last> {
             .get("reason")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
         sentence: sentence(run.get("error")),
+        finished_at_ms: run.get("finished_at_ms").and_then(Value::as_i64),
         app: answer
             .get("app_placement")
             .and_then(|app| serde_json::from_value(app.clone()).ok()),

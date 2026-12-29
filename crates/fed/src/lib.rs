@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod deletion;
 pub mod desktop;
+pub mod device_host;
 mod device_key;
 mod key_store;
 pub mod login;
@@ -17,13 +18,13 @@ mod tls;
 
 pub use runtime::BatchRun;
 pub use runtime::{
-    AccountProxyFault, Attempt, CancelEnrollment, CatalogKind, CatalogOp, CatalogView,
-    CatalogWatch, ChangeOrder, EnrollmentEnd, FedRuntime, JoinInput, JoinPlatform, LeaveEnd,
-    LeaveFailures, Left, Link, LinkError, LinkWatch, ListedComputer, NotGrantedReason, OlderSide,
-    PairedComputer, PairingDetails, PairingFailure, PairingOutcome, PairingPrompt, PairingReceipt,
-    PairingResponder, PairingSession, PairingStartError, PairingState, PairingStatus,
-    PairingTarget, PendingApproval, PresenceReplyRoute, PresenceWatchMode, PromptId, ProviderError,
-    PublicKey, RuntimeError, RuntimeState, StoppedJoin,
+    AccountEnded, AccountProxyFault, Attempt, CancelEnrollment, CatalogKind, CatalogOp,
+    CatalogView, CatalogWatch, ChangeOrder, EnrollmentEnd, FedRuntime, JoinInput, JoinPlatform,
+    LeaveEnd, LeaveFailures, Left, Link, LinkError, LinkWatch, ListedComputer, NotGrantedReason,
+    OlderSide, PairedComputer, PairingDetails, PairingFailure, PairingLoss, PairingOutcome,
+    PairingPrompt, PairingReceipt, PairingResponder, PairingSession, PairingStartError,
+    PairingState, PairingStatus, PairingTarget, PendingApproval, PresenceReplyRoute,
+    PresenceWatchMode, PromptId, ProviderError, PublicKey, RuntimeError, RuntimeState, StoppedJoin,
 };
 pub use secrets::Secrets;
 pub use signing_keys::KeyListCall;

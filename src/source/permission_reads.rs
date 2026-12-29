@@ -45,8 +45,8 @@ use crate::state::{App, Which};
 use crate::views::Component;
 
 pub(crate) mod elsewhere;
-#[cfg(all(test, tests_in = "source"))]
-mod email_tests;
+#[cfg(test)]
+tests_in! { source: mod email_tests; }
 pub(crate) mod paired;
 
 #[derive(Default)]
@@ -57,13 +57,22 @@ pub(super) struct Driver {
     paired: Arc<AtomicBool>,
 }
 
+use super::first_reads::Place as First;
+
 /// The active live view, not another tab or the disconnected design sample,
 /// has a pane that can show the inventory at any size.
 pub(crate) fn visible(s: &App, which: impl Which) -> bool {
+    let window = s.windows.id_of(which);
     !s.sample()
-        && s.panes_in_sight(which)
+        && (crate::dialog::details::permissions_in_sight(s, window).is_some_and(|agent| {
+            matches!(
+                s.data.shown_source(agent),
+                alfonso_core::panes::details_dialog::shown_source::ShownSource::Local
+            )
+        }) || s
+            .panes_in_sight(window)
             .iter()
-            .any(|(_, kind)| *kind == Component::Permissions)
+            .any(|(_, kind)| *kind == Component::Permissions))
 }
 
 /// Whether any open window can show the inventory ([`visible`]).
@@ -135,6 +144,10 @@ pub(crate) struct Reads {
     /// The single-target revokes sent and not yet answered, each with the
     /// connection it went out on.
     sending: Vec<(Grant, u64)>,
+    dismissing: Option<permissions::Restored>,
+    // A cached notice can remain visible during reconnect, but a press
+    // must wait for this connection to confirm it still stands.
+    notice_current: bool,
     /// Only sends on the current connection. A disconnect ends every one
     /// as unknown before a new connection can submit a fresh review.
     shared: BTreeSet<Identity>,
@@ -192,7 +205,8 @@ impl Data {
             return None;
         }
         let owed = reads.owed;
-        if !owed && !(shown && (reads.lost || self.permissions.due())) {
+        let first = self.first_reads.needs_call(First::Permissions);
+        if !(owed || first || shown && (reads.lost || self.permissions.due())) {
             return None;
         }
         reads.owed = false;
@@ -206,6 +220,7 @@ impl Data {
             link: reads.link,
         };
         reads.out = Some((ticket, owed));
+        self.first_reads.asked(First::Permissions);
         Some((
             ticket,
             ListCall {
@@ -228,6 +243,7 @@ impl Data {
             return;
         }
         self.permission_reads.out = None;
+        self.first_reads.answered(First::Permissions, read.is_ok());
         self.apply_permission_read(ticket.sequence, read);
     }
 
@@ -240,7 +256,17 @@ impl Data {
         read: Result<(InventoryRead, Vec<String>), String>,
     ) {
         let whole = matches!(read, Ok((InventoryRead::Full(_), _)));
-        Shown::apply(&mut self.permissions, |held| held.apply_read(read));
+        let fresh = read.is_ok() && !self.permission_reads.owed;
+        let changed = self.permission_reads.notice_current != fresh;
+        self.permission_reads.notice_current = fresh;
+        Shown::apply(&mut self.permissions, |held| {
+            held.apply_read(read)
+                || (changed
+                    && held
+                        .inventory
+                        .as_ref()
+                        .is_some_and(|list| list.restored.is_some()))
+        });
         let held: &Permissions = &self.permissions;
         let Some(inventory) = held.inventory.as_ref().filter(|_| whole) else {
             return;
@@ -349,6 +375,15 @@ pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
     let reads = &mut data.permission_reads;
     reads.link += 1;
     reads.down = matches!(state, ConnectionState::Dropped);
+    reads.notice_current = false;
+    reads.lost |= data
+        .permissions
+        .inventory
+        .as_ref()
+        .is_some_and(|list| list.restored.is_some());
+    if reads.dismissing.take().is_some() {
+        reads.owed = true;
+    }
     if let Some((_, owed)) = reads.out.take() {
         // A read owed after a revoke is still owed.
         reads.owed |= owed;
@@ -431,7 +466,9 @@ impl Live {
             let read = read.send(&consumer).await;
             out.change(move |data| data.permission_read_landed(ticket, read));
         });
-        self.wake_after(REREAD, &driver.shown);
+        if shown {
+            self.wake_after(REREAD, &driver.shown);
+        }
     }
 
     /// Wakes the app once `wait` has passed, if `wanted` still holds then,

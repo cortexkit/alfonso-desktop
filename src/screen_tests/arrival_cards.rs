@@ -365,7 +365,7 @@ fn sent_card(to: &str) -> crate::chat::items::Arrival {
         id: "sent-card".into(),
         reading: std::sync::Arc::new(ArrivalReading {
             opens: Opens::Sent {
-                to: to.into(),
+                to: Some(to.into()),
                 message: None,
             },
             body: Some(words::Body::Text(words::Words::whole(words))),
@@ -644,7 +644,7 @@ fn a_work_reply_cannot_open_over_a_dialog_the_person_opened_while_waiting() {
     });
     press_key(&mut rt, Key::Escape);
     press(&mut rt, Card::Flow);
-    assert_eq!(words_page(&rt).title, "Flow · evening-checks");
+    assert_eq!(words_page(&rt).title, "Automation · evening-checks");
 
     send_work(&mut rt, field_notes_reply());
     wait_for(&mut rt, "the work reply cached", |rt| {
@@ -658,7 +658,7 @@ fn a_work_reply_cannot_open_over_a_dialog_the_person_opened_while_waiting() {
         matches!(&*rt.state.windows.first().dialog, Some(Dialog::Words(_))),
         "the work reply must not replace the dialog opened while it was out"
     );
-    assert_eq!(words_page(&rt).title, "Flow · evening-checks");
+    assert_eq!(words_page(&rt).title, "Automation · evening-checks");
 
     press_key(&mut rt, Key::Escape);
     press(&mut rt, Card::Question);
@@ -676,7 +676,7 @@ fn an_approval_card_that_no_longer_waits_opens_its_words() {
     press(&mut rt, Card::ClosedApproval);
     assert_eq!(
         words_page(&rt).reason.as_deref(),
-        Some(words::APPROVAL_CLOSED)
+        Some(words::approval_closed(sentences::Language::English).as_str())
     );
     assert!(crate::gate::take_attempted().is_empty());
 }
@@ -696,7 +696,7 @@ fn an_assistive_press_matches_a_pointer_press_and_escape_restores_the_chat_pane(
         matches!(*rt.state.windows.first().dialog, Some(Dialog::Words(_)))
     });
     let from_assistive = words_page(&rt);
-    assert_eq!(from_assistive.title, "Flow · evening-checks");
+    assert_eq!(from_assistive.title, "Automation · evening-checks");
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
     press_text(&mut rt, "c");

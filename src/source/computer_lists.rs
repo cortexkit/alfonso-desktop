@@ -42,8 +42,8 @@ use super::reach::{ChatAt, WritePlace};
 use super::{Data, Live};
 use crate::shown::Shown;
 
-#[cfg(all(test, tests_in = "source"))]
-mod consent_watch;
+#[cfg(test)]
+tests_in! { source: mod consent_watch; }
 
 /// What each paired computer lists of the artifacts and reviews, by
 /// fingerprint, under the same keys as this computer's lists.
@@ -417,6 +417,7 @@ impl Live {
             let Some(number) = change.new else {
                 continue;
             };
+            data.links_opened += 1;
             // A new link to a computer reads its artifacts again. What was
             // read stays in sight until that answers or the computer is
             // unpaired.
@@ -554,6 +555,22 @@ impl Data {
             .map(|paired| paired.fingerprint)
     }
 
+    /// The paired computer that keeps ask `id` and its files: the one that lists it
+    /// as waiting on the person, or while another Fonso has it, or had it when it
+    /// ended, the one it was read from. None for this computer.
+    pub(crate) fn ask_computer(&self, id: &str) -> Option<&str> {
+        match self.asks.computer_of(id) {
+            Some(computer) => computer,
+            None => self.ask_calls.apart(id).flatten(),
+        }
+    }
+
+    /// Whether another Fonso has ask `id` instead of the person, or had it when it
+    /// ended.
+    pub(crate) fn ask_is_apart(&self, id: &str) -> bool {
+        self.ask_calls.apart(id).is_some() && self.asks.computer_of(id).is_none()
+    }
+
     /// The paired computer a stored file at `address` is read from: an
     /// ask's attachment from the ask's, an artifact from the one that
     /// listed it. None for this computer.
@@ -561,7 +578,7 @@ impl Data {
         match address {
             Address::Artifact(id) => self.artifact_computer(id),
             Address::Attachment { ask, .. } | Address::AskArtifact { ask, .. } => {
-                self.asks.computer_of(ask).flatten()
+                self.ask_computer(ask)
             }
         }
     }
@@ -573,7 +590,7 @@ impl Data {
         match document {
             Document::Artifact { id } => self.artifact_computer(id),
             Document::Changes { media } => self.artifact_computer(media.artifact.as_deref()?),
-            Document::Attachment { ask, .. } => self.asks.computer_of(ask).flatten(),
+            Document::Attachment { ask, .. } => self.ask_computer(ask),
             Document::File { .. }
             | Document::Elsewhere { .. }
             | Document::ChatFile { .. }

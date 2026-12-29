@@ -7,6 +7,7 @@
 use alfonso_core::wire::connectors::cost::Unit;
 use serde_json::{Value, json};
 
+use super::cost::{Limits, hold_limits, synced};
 use super::{Preview, State, TITLE, connector, inventory};
 use crate::dialog::paid_choice::scenes::{self as question, KEY, Keys};
 use crate::panes::sign_ins::cost_edit::{self, Pick};
@@ -33,8 +34,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         place(s, vec![openai(), exa()]);
         question::hold(s, Keys::One);
     }),
-    ("key-paid-how", |s| how(s, false)),
-    ("key-paid-how-picked", |s| how(s, true)),
+    ("key-paid-how", |s| how(s, false, false)),
+    ("key-paid-how-picked", |s| how(s, true, false)),
+    ("key-paid-how-shared", |s| how(s, false, true)),
 ];
 
 fn openai() -> Value {
@@ -75,12 +77,17 @@ fn place(s: &mut App, rows: Vec<Value>) {
     state.cost.accept_scene_list(&state.vault);
 }
 
-/// How a key is paid, right after it was saved.
-fn how(s: &mut App, picked: bool) {
+/// How a key is paid, right after it was saved, on this computer alone or
+/// `shared` with the person's others.
+fn how(s: &mut App, picked: bool, shared: bool) {
     let mut row = connector(NANOGPT, "NanoGPT", "ai_models", "ok", None, true);
     row["groups"] = json!(["llm-provider"]);
     row["incarnation"] = json!("00000000000000000000000000000001");
+    if shared {
+        row["sync"] = synced();
+    }
     place(s, vec![row]);
+    hold_limits(s, Limits::NotUsed);
     let window = s.windows.id_of(SCENE);
     cost_edit::ask(s, window, NANOGPT, "NanoGPT".into());
     if picked {

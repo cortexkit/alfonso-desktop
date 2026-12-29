@@ -157,7 +157,9 @@ pub(super) fn flow(call: &Call<'_>) -> Option<View> {
     let mut parts = Vec::new();
     let mut rows = Vec::new();
     let mut beside = None;
-    let mut title = input.word("title").unwrap_or("Manage a reminder or flow");
+    let mut title = input
+        .word("title")
+        .unwrap_or("Manage a reminder or automation");
     if (action, input.word("template")) == ("instantiate", Some("remind-at")) {
         title = input.word("title").unwrap_or("Set a reminder");
         let params = input.get("params").and_then(Value::as_object);
@@ -185,7 +187,7 @@ pub(super) fn flow(call: &Call<'_>) -> Option<View> {
                 rows.push(row("Will say", note));
                 rows.push(row("Ends by itself", expires));
                 parts.push(Part::Hint {
-                    text: "When it fires, the flow wakes the Fonso with the note.".into(),
+                    text: "When it fires, the automation wakes the Fonso with the note.".into(),
                     style: HintStyle::Info,
                 });
             } else {
@@ -206,7 +208,7 @@ pub(super) fn flow(call: &Call<'_>) -> Option<View> {
         }
     } else {
         if action == "list" {
-            rows.push(row("Action", "List reminders and flows"));
+            rows.push(row("Action", "List reminders and automations"));
         }
         as_written(&mut parts, &status, call);
     }

@@ -126,7 +126,6 @@ fn the_list_parts_stand_at_their_expected_places() {
 #[test]
 fn the_empty_list_says_so_where_the_frame_does() {
     let mut rig = Rig::with_service_sized(SIZE);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("this computer read in full", |rig| {
         notice(&rig.rt).as_deref() == Some(crate::rail::sessions::EMPTY)
@@ -175,10 +174,59 @@ fn capture_the_sessions_rail() {
     shoot(&mut rig.rt, "sort");
     drop(rig);
     let mut rig = Rig::with_service_sized(SIZE);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("empty", |rig| {
         notice(&rig.rt).as_deref() == Some(crate::rail::sessions::EMPTY)
     });
     shoot(&mut rig.rt, "empty");
+}
+
+/// A local daemon without quick sessions explicitly refuses the watch. The
+/// rail shows the update notice, not an empty list or a way to start a session.
+#[test]
+fn the_local_service_refusing_an_unknown_session_operation_needs_an_update() {
+    use crate::rail::sessions::NEEDS_UPDATE;
+    use crate::source::quick_sessions::readiness::entry_ready;
+
+    let mut rig = Rig::with_service_sized(SIZE);
+    rig.service().without_sessions();
+    press_switch(&mut rig, SESSIONS);
+    rig.until("the update notice", |rig| {
+        notice(&rig.rt).as_deref() == Some(NEEDS_UPDATE)
+    });
+    assert!(element(&rig.rt, LIST).is_some());
+    assert!(!entry_ready(&rig.rt.state));
+}
+
+#[test]
+fn the_scene_shows_the_update_notice_in_the_list() {
+    let rt = crate::screen_tests::nothing_touches::scene("rail-sessions-needs-update", SIZE, None);
+    let notice = words_in(&rt, LIST, crate::rail::sessions::NEEDS_UPDATE);
+    assert_eq!(notice.key.as_deref(), Some(NOTICE));
+    assert_eq!(notice.role, "status");
+    assert!(!notice.text_cut);
+}
+
+/// Captures the scene with no paired computers and a local service that
+/// cannot list or start sessions.
+#[test]
+#[ignore = "writes a PNG and needs an off-screen GPU"]
+fn capture_sessions_without_operations() {
+    use rune::render::write_png;
+
+    let out = std::path::PathBuf::from(
+        std::env::var_os("SESSIONS_CAPTURE").expect("set SESSIONS_CAPTURE"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let mut rt =
+        crate::screen_tests::nothing_touches::scene("rail-sessions-needs-update", SIZE, None);
+    let (width, height) = (SIZE.0 as u32, SIZE.1 as u32);
+    let pixels = crate::screen_tests::gpu::Pictures::sized(width, height).capture(&mut rt);
+    write_png(
+        &out.join("sessions-without-operations.png"),
+        width,
+        height,
+        &pixels,
+    )
+    .unwrap();
 }

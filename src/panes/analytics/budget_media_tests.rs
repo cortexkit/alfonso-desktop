@@ -42,14 +42,25 @@ pub(crate) fn published() -> Value {
 /// The Spending Tracker's published declaration, which takes the media
 /// list (`fixtures/settings-declaration-v2`).
 fn declared() -> Schema {
-    let schema: Value = serde_json::from_slice(include_bytes!(
+    schema_of(include_bytes!(
         "../../../fixtures/settings-declaration-v2/schema.json"
     ))
-    .unwrap();
+}
+
+/// The later declaration, in which all computers may share the media list and
+/// what happens at a limit.
+fn shareable() -> Schema {
+    schema_of(include_bytes!(
+        "../../../fixtures/settings-declaration-v4/schema.json"
+    ))
+}
+
+fn schema_of(published: &[u8]) -> Schema {
+    let schema: Value = serde_json::from_slice(published).unwrap();
     decode_schema(
         &serde_json::to_vec(&json!({
             "module_id": limits::MODULE,
-            "schema_digest": "sha256:settings-declaration-v2",
+            "schema_digest": "sha256:settings-declaration",
             "schema": schema
         }))
         .unwrap(),
@@ -446,6 +457,7 @@ fn open_choices_typing_and_cancel_change_nothing_and_done_stages_then_reviews() 
     assert_eq!(bench.plans(), 0);
     // Cancel leaves the draft as it was, and the dialog goes everywhere.
     bench.click(dialog::CANCEL);
+    crate::dialog::discard::let_go(&mut bench.rt);
     assert!(bench.top(a).is_none());
     assert!(
         super::super::budget_edit::editors(bench.state())
@@ -789,6 +801,59 @@ fn done_reviews_and_one_apply_press_saves_once() {
         1,
         "Apply of a rule that asks needs no second plan"
     );
+}
+
+/// All computers may share the list of media rules, and none does here: a rule
+/// for this computer alone is reviewed as it was before lists could be shared
+/// (issue #69).
+#[test]
+fn a_rule_for_one_computer_is_reviewed_where_all_could_share_the_list() {
+    let mut bench = bench(Some(published()), Status::Rules, false);
+    bench.rt.update(|s, _| {
+        let schemas = &mut s.data.settings.schemas;
+        schemas.insert(limits::MODULE.into(), Ok(shareable()));
+    });
+    bench.all();
+    let a = bench.a();
+    let pane = bench.pane(a);
+    bench.click(&add_key(pane));
+    choose(
+        &mut bench,
+        Covers::Only(MediaKind::Image),
+        ModeChoice::Ask,
+        None,
+    );
+    bench.click(dialog::DONE);
+    assert!(matches!(bench.top(a), Some(Opened::Review { .. })));
+    assert_eq!(bench.plans(), 1, "Review asks for its plan");
+}
+
+/// A change that can't be checked opens no review. The bar says so, and the
+/// button stays, for after the next change.
+#[test]
+fn the_bar_says_why_review_opened_nothing() {
+    let mut bench = bench(Some(published()), Status::Rules, false);
+    let a = bench.a();
+    let pane = bench.pane(a);
+    bench.rt.update(|s, _| {
+        let key = limits::key();
+        let month = json!({"month_usd": 90});
+        let set = alfonso_core::wire::settings::EditAction::Set(month);
+        let mut forms = s.data.settings.draft_forms(&key).unwrap();
+        assert!(forms.stage("/spend_limits/overall", set));
+        // From now on its periods are shared one by one, and an edit around
+        // them can't be checked.
+        let schemas = &mut s.data.settings.schemas;
+        schemas.insert(limits::MODULE.into(), Ok(shareable()));
+    });
+    bench.all();
+    let why = alfonso_core::panes::settings::words::PLAN_UNVERIFIED;
+    let says = |bench: &Bench| crate::screen_tests::top_of(&bench.rt, why).is_some();
+    assert!(!says(&bench));
+    bench.click(&super::super::budget_draw::review_key(pane));
+    assert!(bench.top(a).is_none());
+    assert_eq!(bench.plans(), 0);
+    assert!(says(&bench));
 }
 
 /// A rule the draft removes shows Undo in its Edit's place, as an outlined

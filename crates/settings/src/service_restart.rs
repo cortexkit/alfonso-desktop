@@ -18,6 +18,31 @@ use crate::app_update::{FAILED, NOTHING, STARTED, Unfinished, WAITING, read};
 /// open Alfonso each time.
 pub const RECOGNISED_FOR: Duration = Duration::from_secs(60);
 
+/// How long the person has to have pressed no key and no button of the pointer
+/// in any window before this copy closes. What they type goes into the box in
+/// front of them until then, and nowhere once it has closed.
+pub const IDLE_FOR: Duration = Duration::from_secs(5);
+
+/// How long this copy stays open for a person who is in another program, where
+/// only the system decides which window gets the keyboard. Meanwhile it can
+/// tell of nothing that comes, and a question or an approval may run out, so it
+/// waits only for somebody who is about to come back.
+pub const AWAY_FOR: Duration = Duration::from_secs(60);
+
+/// How much longer this copy waits with closing until the person is back in one
+/// of its windows; none once it may close. `behind` says whether the next copy
+/// can open without taking the keyboard, `active` whether the person is in a
+/// window now, and `since` how long ago the service stopped recognising this
+/// copy.
+pub fn waits_for_return(behind: bool, active: bool, since: Duration) -> Option<Duration> {
+    if behind || active {
+        return None;
+    }
+    AWAY_FOR
+        .checked_sub(since)
+        .filter(|remaining| !remaining.is_zero())
+}
+
 /// The notice's title, and the status bar's words while it stands.
 pub const TITLE: &str = "CortexKit restarted";
 const WHEN_DONE: &str = "Alfonso opens again when you\u{2019}re done here.";
@@ -57,7 +82,7 @@ pub fn after(line: Option<&[u8]>) -> Option<Next> {
 pub struct Notice {
     pub line: &'static str,
     /// What closing Alfonso would lose, a line for each.
-    pub unfinished: Vec<&'static str>,
+    pub unfinished: Vec<String>,
     /// Whether the person can have it open again at once. An update and setup
     /// at work are never cut off.
     pub button: bool,
@@ -71,7 +96,7 @@ pub fn notice(unfinished: &[Unfinished]) -> Notice {
             [Unfinished::SetupRuns] => WHEN_SET_UP,
             _ => WHEN_DONE,
         },
-        unfinished: unfinished.iter().map(|one| one.words()).collect(),
+        unfinished: unfinished.iter().map(Unfinished::words).collect(),
         button: !unfinished.is_empty() && !unfinished.iter().any(|one| one.at_work()),
     }
 }
@@ -114,6 +139,19 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    #[test]
+    fn a_copy_that_would_come_in_front_waits_for_the_person_and_a_minute_at_most() {
+        let seconds = Duration::from_secs;
+        let waits = |since| waits_for_return(false, false, since);
+        assert_eq!(waits(Duration::ZERO), Some(seconds(60)));
+        assert_eq!(waits(seconds(50)), Some(seconds(10)));
+        assert_eq!(waits(seconds(60)), None);
+        assert_eq!(waits(seconds(36_000)), None);
+        // The person is there, or the next copy can open behind their program.
+        assert_eq!(waits_for_return(false, true, Duration::ZERO), None);
+        assert_eq!(waits_for_return(true, false, Duration::ZERO), None);
     }
 
     #[test]

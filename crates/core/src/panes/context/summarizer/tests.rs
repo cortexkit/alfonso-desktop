@@ -62,12 +62,11 @@ fn with_run(mut summarizer: Summarizer) -> Summarizer {
 }
 
 fn pane(summarizer: &Summarizer) -> Option<(Tone, String, Option<String>, Option<String>)> {
-    pane_line(summarizer, NOW, Zone::Utc, false)
-        .map(|line| (line.tone, line.words, line.count, line.sub))
+    pane_line(summarizer, NOW, Zone::Utc).map(|line| (line.tone, line.words, line.count, line.sub))
 }
 
 fn chat(summarizer: &Summarizer) -> Option<(Tone, String)> {
-    chat_line(summarizer, NOW, Zone::Utc, false).map(|line| (line.tone, line.words))
+    chat_line(summarizer, NOW, Zone::Utc).map(|line| (line.tone, line.words))
 }
 
 fn some<A: Into<String>>(words: A) -> Option<String> {
@@ -86,7 +85,7 @@ fn the_context_pane_words_every_state() {
             some("Started 07:59 · run 3")
         ))
     );
-    let line = pane_line(&going(), NOW, Zone::Utc, false).unwrap();
+    let line = pane_line(&going(), NOW, Zone::Utc).unwrap();
     assert!((line.share.unwrap() - 40. / 70.).abs() < 1e-6);
     // Summarizing on its own has no total: the line counts what waits.
     assert_eq!(
@@ -179,11 +178,11 @@ fn a_pause_past_its_time_never_reads_as_summarizing() {
     let paused = paused();
     // Before the retry time (08:00:30), and an hour after it.
     for now in [NOW, NOW + 3_600_000] {
-        let line = pane_line(&paused, now, Zone::Utc, false).unwrap();
+        let line = pane_line(&paused, now, Zone::Utc).unwrap();
         assert_eq!(line.tone, Tone::Fail);
         assert_eq!(line.words, "Summarizing history paused after a failed run");
         assert_eq!(line.sub.as_deref(), Some("Tries again at 08:00"));
-        let line = chat_line(&paused, now, Zone::Utc, false).unwrap();
+        let line = chat_line(&paused, now, Zone::Utc).unwrap();
         assert_eq!(
             (line.tone, line.words.as_str()),
             (
@@ -401,13 +400,41 @@ fn scheduled() -> AttemptState {
 }
 
 #[test]
+fn a_changed_spending_approval_is_not_a_failed_run_or_a_scheduled_retry() {
+    let mut read = read(fixture!(
+        "mc-app-read-summarizer-cause-v2-pretag/spending-placement-changed.session-data.reply.json"
+    ));
+    assert_eq!(
+        read.state,
+        State::Paused {
+            until_ms: Some(NOW + 600_000)
+        }
+    );
+    assert_eq!(read.cause, Some(Cause::SpendingPlacementChanged));
+    let pane = pane_line(&read, NOW, Zone::Utc).unwrap();
+    assert_eq!(pane.words, COST_CHANGED);
+    assert_eq!(pane.tone, Tone::Wait);
+    assert_eq!(pane.count.as_deref(), Some("36 waiting"));
+    assert_eq!(pane.sub.as_deref(), Some(NEXT_COST));
+    let chat = chat_line(&read, NOW, Zone::Utc).unwrap();
+    assert!(chat.words.contains("current cost"));
+    assert!(!chat.words.contains("tries again"));
+    assert_eq!(box_line(&read, NOW, Zone::Utc).unwrap().words, COST_CHANGED);
+    let progress = sheet(&read, None).unwrap();
+    assert!(!progress.goes_on);
+    assert_eq!(progress.line, pane.sub);
+    read.state = State::Running;
+    assert_eq!(pane_line(&read, NOW, Zone::Utc).unwrap().tone, Tone::Run);
+}
+
+#[test]
 fn no_model_is_worded_in_the_pane_box_tooltip_and_sheet() {
     let message = "Choose a model for summaries.";
     let mut read = paused();
     read.cause = Some(Cause::NoModel {
         message: Some(message.into()),
     });
-    let pane = pane_line(&read, NOW, Zone::Utc, false).unwrap();
+    let pane = pane_line(&read, NOW, Zone::Utc).unwrap();
     assert_eq!(pane.words, "No model for summaries");
     assert_eq!(pane.count.as_deref(), Some("40 of 70"));
     assert_eq!(pane.no_model.as_ref().unwrap().message, message);
@@ -416,29 +443,41 @@ fn no_model_is_worded_in_the_pane_box_tooltip_and_sheet() {
         Some("Tries again at 08:00")
     );
     assert_eq!(
-        box_line(&read, NOW, Zone::Utc, false).unwrap().words,
+        box_line(&read, NOW, Zone::Utc).unwrap().words,
         "No model for summaries"
     );
     assert_eq!(
-        chat_line(&read, NOW, Zone::Utc, false).unwrap().words,
+        chat_line(&read, NOW, Zone::Utc).unwrap().words,
         "No model for summaries · Choose a model for summaries. · Tries again at 08:00"
     );
     let progress = sheet(&read, None).unwrap();
     assert_eq!(progress.head, pane.words);
     assert_eq!(progress.no_model, pane.no_model);
 
+    // With no run of the person's own, the line says how many messages wait.
+    read.wrapup = None;
+    for (messages, words) in [
+        (Some(36), Some("36 messages wait")),
+        (Some(1), Some("1 message waits")),
+        (None, None),
+    ] {
+        read.unsummarized_messages = messages;
+        let line = pane_line(&read, NOW, Zone::Utc).unwrap();
+        assert_eq!(line.count.as_deref(), words);
+    }
+
     read.state = State::Waiting {
         on: WaitOn::Other,
         until_ms: None,
     };
     read.cause = Some(Cause::NoModel { message: None });
-    let waiting = no_model(&read, NOW, Zone::Utc, false).unwrap();
+    let waiting = no_model(&read, NOW, Zone::Utc).unwrap();
     assert_eq!(
         (waiting.tone, waiting.message.as_str(), waiting.retry),
         (Tone::Wait, CHOOSE_ONE, None)
     );
     read.state = State::Running;
-    assert!(no_model(&read, NOW, Zone::Utc, false).is_none());
+    assert!(no_model(&read, NOW, Zone::Utc).is_none());
 }
 
 fn sheet(summarizer: &Summarizer, earlier: Option<i64>) -> Option<Progress> {
@@ -449,7 +488,6 @@ fn sheet(summarizer: &Summarizer, earlier: Option<i64>) -> Option<Progress> {
         earlier,
         NOW,
         Zone::Utc,
-        false,
     )
 }
 
@@ -478,7 +516,7 @@ fn the_sheet_shows_progress_in_place_of_done_only_for_an_accepted_summarize_hist
     // Another command, another outcome, or no read keep the ordinary words.
     let state = scheduled();
     let at = |module, id, state: Option<&AttemptState>, read: Option<&Summarizer>| {
-        after_run((module, id), state, read, None, NOW, Zone::Utc, false)
+        after_run((module, id), state, read, None, NOW, Zone::Utc)
     };
     assert!(at("magic-context", "flush", Some(&state), Some(&going())).is_none());
     assert!(
@@ -673,7 +711,7 @@ fn the_v33_states_word_their_waits_pauses_and_stops() {
 }
 
 fn in_box(summarizer: &Summarizer) -> Option<(Tone, String)> {
-    box_line(summarizer, NOW, Zone::Utc, false).map(|line| (line.tone, line.words))
+    box_line(summarizer, NOW, Zone::Utc).map(|line| (line.tone, line.words))
 }
 
 /// The few words beside the model in the message box, for each state the
@@ -778,7 +816,7 @@ fn the_message_box_says_its_times_as_the_chat_sentence_does() {
     // As the sentence, the box keeps saying when Magic Context tries again
     // after that time has passed, until a read says it runs.
     assert_eq!(
-        box_line(&paused(), NOW + 3_600_000, Zone::Utc, false).map(|line| line.words),
+        box_line(&paused(), NOW + 3_600_000, Zone::Utc).map(|line| line.words),
         some("Summarizing failed · tries again at 08:00")
     );
 }
@@ -813,8 +851,8 @@ fn the_message_box_words_stand_with_the_chat_sentence_in_its_tone() {
         waiting("capacity"),
         no_time,
     ] {
-        let sentence = chat_line(&summarizer, NOW, Zone::Utc, false);
-        let words = box_line(&summarizer, NOW, Zone::Utc, false);
+        let sentence = chat_line(&summarizer, NOW, Zone::Utc);
+        let words = box_line(&summarizer, NOW, Zone::Utc);
         assert_eq!(
             words.as_ref().map(|line| line.tone),
             sentence.as_ref().map(|line| line.tone),

@@ -139,7 +139,7 @@ fn pointed_wake_window() -> (Runtime<App>, Vec<Shown>) {
     // The newest message's day is today, as when the chat was recorded.
     let times = page["messages"].as_array().into_iter().flatten();
     let now = times.filter_map(|m| m["createdAtMs"].as_i64()).max();
-    let things = chat.things_at(now.unwrap_or(0), Zone::Utc);
+    let things = chat.things_at(now.unwrap_or(0), Zone::Utc, sentences::Language::English);
     let arrivals = things.iter().filter_map(|thing| match thing {
         Thing::Item(item) => match &**item {
             Item::Arrivals(arrivals) => Some(arrivals),

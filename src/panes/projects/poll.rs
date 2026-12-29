@@ -1,10 +1,11 @@
 use alfonso_core::wire::{
     Op,
-    projects::{ApprovalState, Failure, Listing, PackState},
+    projects::{ApprovalState, Failure, FolderProblem, Listing, PackState},
 };
 
 use crate::{
     shown::Shown,
+    source::first_reads::Place as First,
     source::project_files::{self as files, Asked, Event as FilesEvent, Pairing, Step},
     source::projects::{self as source, Domains, Event, ListRead, Owed, Read},
 };
@@ -45,6 +46,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         && s.panes.projects.sending.as_ref() != Some(&Target::Pack(question.project.clone()))
     {
         s.panes.projects.pack_question = None;
+    }
+    if s.panes
+        .projects
+        .rebind_review
+        .as_ref()
+        .is_some_and(|review| {
+            !s.windows.has(review.window) || super::visible(s, review.window) != Some(review.pane)
+        })
+    {
+        s.panes.projects.rebind_review = None;
     }
     // And the pack picker, which sends nothing itself.
     if s.panes
@@ -87,8 +98,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | super::paired::keep_review(s)
         | super::paired::forget_made(s)
         | super::browse::poll(s, tx)
+        | super::locate::settle(s)
         | transfer_settle(s)
-        | super::folders::poll(s, tx);
+        | super::folders::poll(s, tx)
+        // Last, over what the others left.
+        | super::paired::follow_offers(s);
     super::come_back::poll(s);
     if !visible {
         if s.panes.projects.visible {
@@ -129,7 +143,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         // the rail's Filter and sort names the workspaces and projects no
         // Alfonso works in yet. A card that asks to change one project's
         // settings names that project.
-        if (crate::panes::commands::new_alfonso::wants_registry(s)
+        if (s.data.first_reads.needs_call(First::Projects)
+            || crate::panes::commands::new_alfonso::wants_registry(s)
             || crate::panes::analytics::budgets::in_sight(s)
             || crate::panes::analytics::wants_registry(s)
             || crate::dialog::hire::wants_registry(s)
@@ -231,7 +246,9 @@ pub(super) fn read_list(s: &mut App) {
     if held.list_pending.is_some() {
         return;
     }
-    let again = held.outdated || held.again.is_due(&Owed::List, crate::gate::now(s));
+    let again = held.outdated
+        || s.data.first_reads.needs_call(First::Projects)
+        || held.again.is_due(&Owed::List, crate::gate::now(s));
     let next = if held.refresh_due {
         Some(ListRead::Refresh)
     } else if let Some(form) = s.panes.projects.form.as_ref()
@@ -242,16 +259,20 @@ pub(super) fn read_list(s: &mut App) {
         Some(ListRead::Initial)
     } else if again {
         Some(ListRead::Again)
+    } else if held.check_due {
+        Some(ListRead::Check)
     } else {
         None
     };
     if let Some(next) = next {
+        s.data.first_reads.asked(First::Projects);
         let now = crate::gate::now(s);
         Shown::quiet(&mut s.panes.projects).looks.reading();
         let held = Shown::quiet(&mut s.data.projects);
         held.list_begun = Some(now);
         held.list_pending = Some(next);
         held.outdated = false;
+        held.check_due = false;
         held.again.begin(&Owed::List);
         if next == ListRead::Refresh {
             held.refresh_due = false;
@@ -299,6 +320,10 @@ fn arrivals(s: &mut App, tx: &mut Tx) -> bool {
             Event::Removed(number, result) => super::removal::finished(s, number, result),
             Event::Review(event) => super::removal::live::arrived(s, event),
             Event::List(reason, result) => list_arrived(s, reason, result),
+            Event::MayLocate(number, answer) => {
+                let _ = answer.send(super::locate::may_send(s, number));
+            }
+            Event::Located(number, outcome) => super::locate::answered(s, number, outcome),
             Event::Domain(epoch, id, result) => {
                 let reply = result.filter(|reply| reply.project_id == id);
                 if fact_answered(s, epoch, Owed::Domain(id.clone()), reply.is_some())
@@ -422,10 +447,15 @@ fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
         s.data.projects.form_list = Some((read, list.clone().filter(complete)));
     }
     let answered = list.is_some();
+    s.data.first_reads.answered(First::Projects, answered);
     if let Some(list) = list {
-        Shown::quiet(&mut s.data.projects)
-            .again
-            .answered(&Owed::List);
+        let held = Shown::quiet(&mut s.data.projects);
+        held.again.answered(&Owed::List);
+        // An answer to a question from before the link changed, or before
+        // something made the list out of date, says nothing about since.
+        if !held.outdated {
+            held.taken = held.list_begun;
+        }
         if s.data.projects.failed {
             s.data.projects.failed = false;
         }
@@ -437,6 +467,18 @@ fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
                 .keys()
                 .filter(|target| match target {
                     Target::Approval(path) => !approved(old, path) && approved(&list, path),
+                    Target::Rebind(path) => list
+                        .projects
+                        .iter()
+                        .flatten()
+                        .flat_map(rules::folders)
+                        .any(|folder| {
+                            folder.path == path
+                                && folder.record.is_some_and(|record| {
+                                    record.identity
+                                        == Some(alfonso_core::wire::projects::RootIdentity::Bound)
+                                })
+                        }),
                     Target::WorkspaceFolder(id) => {
                         workspace_root(old, id) != workspace_root(&list, id)
                             && workspace_root(&list, id).is_some()
@@ -530,8 +572,14 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
         }
     }
     let succeeded = result.is_ok();
+    let folder_missing = matches!(
+        &result,
+        Err(Failure::FolderNotApproved(FolderProblem::FolderMissing))
+    );
     let cannot_ask_local = result.as_ref().is_err_and(Failure::cannot_ask);
     let unanswered = matches!(result, Err(Failure::Unanswered));
+    let rebind = matches!(&target, Target::Rebind(_));
+    let replaced = matches!(&result, Err(Failure::Refusal(code)) if code == "root_replaced");
     let prompt = s
         .data
         .operator_prompt_after_refusal(cannot_ask_local)
@@ -593,6 +641,7 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
                         Target::WorkspaceFolder(id.clone()),
                         Feedback {
                             words,
+                            detail_agent: None,
                             retry: None,
                             cannot_ask_first,
                         },
@@ -712,7 +761,11 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
     if let Err(failure) = result
         && !(matches!(target, Target::Form(_)) && s.panes.projects.form.is_none())
     {
-        let retry = kind_message.is_none()
+        let detail_agent = matches!(target, Target::Move(_))
+            .then(|| super::changes::first_move_head(s, &failure))
+            .flatten();
+        let retry = !rebind
+            && kind_message.is_none()
             && (matches!(failure, Failure::Unanswered) || case_message.is_some());
         let cannot_ask_first = if cannot_ask_local {
             Some(
@@ -732,12 +785,14 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
                     .or(move_words)
                     .unwrap_or_else(|| failure.words_with_prompt(prompt.as_ref()).into_owned()),
                 retry: retry.then_some(pending),
+                detail_agent,
                 cannot_ask_first,
             },
         );
     }
     let held = Shown::quiet(&mut s.data.projects);
     held.refresh_due |= advanced;
+    held.check_due |= folder_missing || replaced || rebind;
     // A change whose answer was lost may have been made, and its words send
     // the person to the list.
     held.outdated |= unanswered;

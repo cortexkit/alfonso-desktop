@@ -594,14 +594,27 @@ pub(in crate::panes::projects) fn fields(s: &InWindow, pane: u64, form: &Form) -
     }
     rows = rows
         .children(vault_note.as_ref().map(|note| notice(s, note)))
-        .children(note.as_ref().map(|note| notice(s, note)));
+        .children(note.as_ref().map(|note| notice(s, note)))
+        .children(super::failure_project(s, form).map(|_| {
+            row().child(button(
+                s,
+                pane,
+                "Open project",
+                Action::FolderFailureProject(form.review),
+                Tone::Plain,
+                on,
+            ))
+        }));
     // Where the folder goes isn't known until the list is read again.
     if super::super::forms::list_failed(s, form) {
         rows = rows.child(super::super::forms::list_failed_row(s, pane));
     }
-    let check = github
-        .as_ref()
-        .and_then(|github| github.state.check_again());
+    let check = github.as_ref().and_then(|github| {
+        github
+            .state
+            .check_again()
+            .or(form.new.check_clone_access.then_some(true))
+    });
     let primary = match check {
         Some(enabled) => button(
             s,
@@ -841,16 +854,21 @@ pub(super) fn controls(
     if editable && super::super::forms::list_failed(s, form) {
         keys.push(entry(Action::ReadFormAgain));
     }
+    if editable && super::failure_project(s, form).is_some() {
+        keys.push(entry(Action::FolderFailureProject(form.review)));
+    }
     if open {
         keys.push(entry(Action::CancelForm));
     }
     if offer.is_some() {
         return;
     }
-    match github
-        .as_ref()
-        .and_then(|github| github.state.check_again())
-    {
+    match github.as_ref().and_then(|github| {
+        github
+            .state
+            .check_again()
+            .or(form.new.check_clone_access.then_some(true))
+    }) {
         Some(enabled) => {
             if enabled && editable {
                 keys.push(entry(Action::VaultCheckAgain(form.review)));

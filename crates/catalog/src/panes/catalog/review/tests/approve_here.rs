@@ -587,7 +587,7 @@ fn approve_here_receipt_keeps_fleet_result_and_reads_all_reviewed_releases_on_it
     waiting["here"] = json!("active");
     assert_eq!(
         assess(active.clone(), waiting.clone(), Some(studio()), 4).reasons,
-        ["The persona and its flow are ready."]
+        ["The persona and its automation are ready."]
     );
     let wrong = assess(active, waiting, Some(&other), 5);
     assert_eq!(

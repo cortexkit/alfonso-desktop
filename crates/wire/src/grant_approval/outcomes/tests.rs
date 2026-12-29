@@ -3,6 +3,37 @@ use serde_json::json;
 use super::*;
 use crate::grant_approval::tests::{COMPUTER, Fixture, missing_keys, pairing};
 
+#[test]
+fn a_time_refusal_requires_a_fresh_read_and_a_new_press_only_for_the_matching_hour() {
+    let suite: Value = serde_json::from_str(fixture!("grant-hour-v1/time-refusals.json")).unwrap();
+    for reason in ["hour_over", "signed_before_card", "signed_ahead"] {
+        let refused = &suite[reason]["refused"];
+        let reply = &refused["reply"];
+        let card = &reply["result"]["elicitation"];
+        let (carrier, _) = crate::grant_review::GrantReview::inspect(card);
+        let id = refused["params"]["elicitationId"].as_str().unwrap();
+        let hour = refused["params"]["choiceId"].as_str().unwrap();
+        let outcome = |response: &Value, pick| {
+            fold(
+                Ok(serde_json::to_vec(response).unwrap()),
+                id,
+                &carrier,
+                (Decision::Allow, pick),
+                Attribution::Here,
+            )
+            .fold
+        };
+        assert_eq!(outcome(reply, hour), Fold::RecheckTime, "{reason}");
+        assert_eq!(outcome(reply, "approve"), Fold::Unknown);
+        let mut changed = reply.clone();
+        changed["result"]["elicitation"]["grant"]["hour"]["grant_id"] = json!("other");
+        assert_eq!(outcome(&changed, hour), Fold::Unknown);
+        let mut changed = reply.clone();
+        changed["result"]["alreadyAnswered"] = json!(true);
+        assert_eq!(outcome(&changed, hour), Fold::Unknown);
+    }
+}
+
 type Object<'a> = BTreeMap<String, &'a RawValue>;
 
 fn member<'a>(raw: &'a RawValue, path: &[&str]) -> &'a RawValue {

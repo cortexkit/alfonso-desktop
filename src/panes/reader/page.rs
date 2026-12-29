@@ -73,7 +73,7 @@ pub(super) fn pane(s: &InWindow, pane: u64, row: &Row, artifact: &str) -> Drawn 
         .children(reason.map(|line| say(line, p)))
         .child(body)
         .children(reads);
-    drawn(scrolling(s, pane, column))
+    drawn(scrolling(s, pane, &row.id, column))
 }
 
 /// Forgets any page reader pane `pane` showed: it shows something else.

@@ -58,6 +58,7 @@ impl Stop {
                 computer.map_or(Self::Roster, |name| Self::ServiceRefused(vec![name.into()]))
             }
             Failure::InUse(_) => Self::Blocked(fonso),
+            Failure::CannotAsk => Self::Refused(crate::wire::projects::PRESENCE_UNAVAILABLE.into()),
             Failure::Refused(code) => Self::Refused(code),
         }
     }

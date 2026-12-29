@@ -75,6 +75,8 @@ pub enum Standing {
         asks: bool,
     },
     No,
+    /// A "no" listed here that this version cannot lift.
+    NoLocked,
     /// A "no" that only other computers list, and so can only be lifted on
     /// one of them.
     NoThere {
@@ -99,6 +101,8 @@ pub struct ConfirmAll {
 pub const CONFIRM_ROW: &str = "Confirm\u{2026}";
 /// The status line of a "no".
 pub const NOT_ALLOWED: &str = "Not allowed";
+/// A refusal stays in force even when the app can't offer to lift it.
+pub const NOT_ALLOWED_LOCKED: &str = "Not allowed. This version of Alfonso can\u{2019}t change it.";
 /// The button on a "no".
 pub const ALLOW_AGAIN_ROW: &str = "Allow again\u{2026}";
 
@@ -127,20 +131,22 @@ fn stopped_line(by: &Grant) -> String {
 impl Everywhere {
     /// Marks the rows of `list`, which shows `inventory`, with what stands
     /// about them there.
-    pub fn mark(&self, list: &mut List, inventory: &Inventory) {
-        let on = self.computer.as_deref().unwrap_or("this computer");
+    pub fn mark(&self, list: &mut List, inventory: &Inventory, on: Option<&str>, can_sign: bool) {
+        let on = on.or(self.computer.as_deref()).unwrap_or("this computer");
         let shown: BTreeSet<RowId> = groups(list)
             .flat_map(|group| group.rows.iter().map(|row| row.id.clone()))
             .collect();
         let mut waiting = Vec::new();
         for group in groups(list) {
             for row in &mut group.rows {
-                row.service = self.services.get(&row.id).cloned();
+                if row.service.is_none() {
+                    row.service = self.services.get(&row.id).cloned();
+                }
                 let grant = listed(inventory, &row.id).filter(|grant| !grant.flagged());
                 let Some(grant) = grant else { continue };
                 group.everyone |= grant.holder.is_every_fonso();
-                row.standing = self.standing(grant, row, on, &shown, inventory);
-                if row.standing == Some(Standing::No)
+                row.standing = standing(grant, row, on, can_sign, &shown, inventory);
+                if row.standing.as_ref().is_some_and(Standing::is_no)
                     && let Some(line) = &grant.line
                 {
                     // The whole sentence, word for word. It already says what
@@ -167,41 +173,45 @@ impl Everywhere {
             }
         });
     }
+}
 
-    fn standing(
-        &self,
-        grant: &Grant,
-        row: &Row,
-        on: &str,
-        shown: &BTreeSet<RowId>,
-        inventory: &Inventory,
-    ) -> Option<Standing> {
-        if grant.is_shared_no() {
-            return Some(Standing::No);
-        }
-        if grant.waiting
-            && let Some(SharedRow::Card(card)) = &row.shared
-        {
-            return Some(Standing::Waiting {
-                line: format!("Needs your confirmation on {on}"),
-                computers: short_summary(card),
-                asks: Target::of(grant, Asks::Confirm).is_some(),
-            });
-        }
-        // The line leads to the "no", so without that row in the list there
-        // is nothing to say.
-        let by = RowId {
-            module: grant.module.clone(),
-            id: grant.stopped_by.clone()?,
-        };
-        let no = listed(inventory, &by).filter(|no| {
-            grant.effect == Effect::Allow && no.effect == Effect::Deny && shown.contains(&by)
-        })?;
-        Some(Standing::Stopped {
-            line: stopped_line(no),
-            by,
-        })
+fn standing(
+    grant: &Grant,
+    row: &Row,
+    on: &str,
+    can_sign: bool,
+    shown: &BTreeSet<RowId>,
+    inventory: &Inventory,
+) -> Option<Standing> {
+    if grant.is_shared_no() {
+        return Some(if can_sign {
+            Standing::No
+        } else {
+            Standing::NoLocked
+        });
     }
+    if grant.waiting
+        && let Some(SharedRow::Card(card)) = &row.shared
+    {
+        return Some(Standing::Waiting {
+            line: format!("Needs your confirmation on {on}"),
+            computers: short_summary(card),
+            asks: can_sign && Target::of(grant, Asks::Confirm).is_some(),
+        });
+    }
+    // The line leads to the "no", so without that row in the list there
+    // is nothing to say.
+    let by = RowId {
+        module: grant.module.clone(),
+        id: grant.stopped_by.clone()?,
+    };
+    let no = listed(inventory, &by).filter(|no| {
+        grant.effect == Effect::Allow && no.effect == Effect::Deny && shown.contains(&by)
+    })?;
+    Some(Standing::Stopped {
+        line: stopped_line(no),
+        by,
+    })
 }
 
 /// What the line of a waiting row says of its computers. The line has just
@@ -215,7 +225,7 @@ fn short_summary(card: &Card) -> String {
 
 impl Standing {
     pub fn is_no(&self) -> bool {
-        matches!(self, Self::No | Self::NoThere { .. })
+        matches!(self, Self::No | Self::NoLocked | Self::NoThere { .. })
     }
 
     /// The words of a waiting row's line, whose press unfolds the row's

@@ -27,6 +27,53 @@ mod run_tests;
 mod together_tests;
 mod walk_tests;
 
+#[test]
+fn the_first_page_needs_a_definite_empty_answer_for_every_eligible_program() {
+    use crate::wire::head_model::{Choices, EmptyReason};
+
+    let mut scan = scan();
+    scan.chats = vec![
+        chat(OPENCODE2, "First", "/home/ada/work", HOUR),
+        chat(OPENCODE2, "Second", "/home/ada/work", HOUR),
+        chat(OH_MY_PI, "Third", "/home/ada/notes", HOUR),
+        off(
+            chat(PI, "Fourth", "/home/ada/notes", HOUR),
+            Reason::Imported,
+            None,
+        ),
+    ];
+    let harnesses = found::model_harnesses(&scan, &[]);
+    assert_eq!(harnesses, ["opencode2", "broca"]);
+    assert_eq!(found::model_harnesses(&scan, &["opencode"]), ["broca"]);
+
+    let answer = |reason| {
+        ModelList::read(
+            Choices {
+                catalog_version: "41".into(),
+                runner_module: "example-picker".into(),
+                models: Vec::new(),
+                empty_reason: Some(reason),
+            },
+            false,
+        )
+    };
+    let missing = answer(EmptyReason::NoLoginFits);
+    let mut lists = Models::from([("opencode2".into(), missing.clone())]);
+    assert!(!found::needs_sign_ins(&harnesses, &lists));
+    for other in [
+        ModelList::EMPTY,
+        ModelList::InFlight,
+        ModelList::Failed("Unavailable".into()),
+        answer(EmptyReason::ListPending),
+    ] {
+        lists.insert("broca".into(), other);
+        assert!(!found::needs_sign_ins(&harnesses, &lists));
+    }
+    lists.insert("broca".into(), missing);
+    assert!(found::needs_sign_ins(&harnesses, &lists));
+    assert!(!found::needs_sign_ins(&[], &lists));
+}
+
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 
@@ -272,6 +319,7 @@ pub(super) fn missing_in(
         programs: &Default::default(),
         missing: &Default::default(),
         fresh: &Default::default(),
+        routing: None,
     };
     setup::missing(project, group, setup, models, stands)
 }
@@ -377,11 +425,9 @@ fn each_chat_that_cant_come_says_why() {
         .iter()
         .find(|row| row.title.starts_with("Ledger"))
         .unwrap();
-    assert_eq!(ledger.mark, Some(chats::Mark("Can't import yet".into())));
-    assert_eq!(
-        ledger.sub,
-        "Started on an OpenCode release before 2.4. This release can't import it yet."
-    );
+    assert_eq!(ledger.mark, Some(chats::Mark("Can’t import yet".into())));
+    assert_eq!(ledger.sub, "Started on an OpenCode release before 2.4.");
+    assert_eq!(ledger.why, Some(ledger.sub.clone()));
     let notes = chats::rows(&groups[1], &known, &picks, now(), Zone::Utc);
     let photo = notes
         .iter()
@@ -433,6 +479,31 @@ fn each_chat_that_cant_come_says_why() {
         found::off(&other),
         Some(Off::Unsupported(Some("pi_format".into())))
     );
+}
+
+#[test]
+fn imported_chats_do_not_propose_a_new_project_at_an_old_folder() {
+    let imported = off(
+        chat("pi", "Photo import", "/old-notes", DAY),
+        Reason::Imported,
+        None,
+    );
+    let next = chat("pi", "New chat", "/old-notes", DAY);
+    let known = known();
+    let mut group = chats::empty_group("/old-notes", &known);
+    group.chats.push(&imported);
+    assert_eq!(group.says(), "Already imported");
+    group.chats.push(&next);
+    assert_eq!(group.says(), "New project");
+}
+
+#[test]
+fn one_memory_or_one_note_takes_a_singular_verb() {
+    use crate::wire::mc_import::projects::Counts;
+    let line = |memories, notes| counts::going_into(Counts { memories, notes }, "Garden");
+    assert_eq!(line(1, 0), "Its 1 memory goes into Garden, too.");
+    assert_eq!(line(0, 1), "Its 1 note goes into Garden, too.");
+    assert_eq!(line(1, 1), "Its 1 memory and 1 note go into Garden, too.");
 }
 
 /// Chats group under the project their folder lies in, or their own
@@ -506,7 +577,7 @@ fn chats_group_by_project_newest_first() {
             ),
             (
                 "Ledger migration, first try",
-                "Started on an OpenCode release before 2.4. This release can't import it yet.",
+                "Started on an OpenCode release before 2.4.",
                 "OpenCode 2",
                 "12 Nov",
                 "",

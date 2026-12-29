@@ -7,6 +7,9 @@
 //! than this computer can run, and some models Routing lists have no entry
 //! in it, so the catalog is never used to add, remove or stand in for a
 //! choice, not even when Routing can't answer.
+//!
+//! A setting can take fewer models than that: only those its own schema
+//! lists, or only one provider's ([`kinds`]).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +18,10 @@ use serde_json::Value;
 use subc_client_rs::{CallError, SubcConsumer};
 
 use crate::wire::head_model::{self, Billing, Choices, ChoicesError};
+use crate::wire::ladder_choices;
 use crate::wire::{model_names, out_of_reach};
+
+pub mod kinds;
 
 /// The module id of AI Model Routing, which lists the models each runner
 /// may use; [`out_of_reach`] names it by this id.
@@ -48,6 +54,9 @@ pub struct Offer {
     /// Known only when every listing of this exact pair in the attempt says
     /// the same; otherwise [`Billing::Unknown`].
     pub billing: Billing,
+    /// What the setting's own schema calls the model, where that lists it.
+    /// Any other is named by the model catalog.
+    pub title: Option<String>,
 }
 
 impl Offer {
@@ -133,6 +142,7 @@ pub fn settle(runner: &str, read: Result<Choices, ChoicesError>) -> Settled {
             provider: choice.provider,
             model: choice.model,
             billing: choice.billing,
+            title: None,
         })
         .collect();
     if offers.len() < listed {
@@ -202,17 +212,26 @@ pub enum Outcome<'a> {
 /// never repeats, even across two windows or a closed and reopened choice.
 static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
 
-/// One attempt at listing the models: the two requests started together on
-/// opening the choice or on Try again, and their answers. A new attempt
+/// One attempt at listing the models: either both runners or the task's
+/// own list, on opening the choice or on Try again. A new attempt
 /// replaces the old one whole, so nothing an earlier attempt listed comes
 /// back, and an answer carrying an earlier attempt's id is dropped.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Attempt {
     id: u64,
-    settled: [Option<Settled>; 2],
-    /// Worked out once both requests have settled.
+    source: Source,
+    /// Worked out once all requests have settled.
     offers: Vec<Offer>,
     reason: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum Source {
+    Runners([Option<Settled>; 2]),
+    Task {
+        consumer: String,
+        choices: Option<ladder_choices::Choices>,
+    },
 }
 
 impl Attempt {
@@ -221,7 +240,7 @@ impl Attempt {
     pub fn start() -> Self {
         Self {
             id: NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed),
-            settled: [None, None],
+            source: Source::Runners([None, None]),
             offers: Vec::new(),
             reason: None,
         }
@@ -231,6 +250,66 @@ impl Attempt {
         self.id
     }
 
+    /// Only task orders and project pins use Routing's spelling of an
+    /// effort. A global override names a catalog entry, never a task choice.
+    pub fn for_task(consumer: String) -> Self {
+        Self {
+            source: Source::Task {
+                consumer,
+                choices: None,
+            },
+            ..Self::start()
+        }
+    }
+
+    pub fn consumer(&self) -> Option<&str> {
+        match &self.source {
+            Source::Task { consumer, .. } => Some(consumer),
+            Source::Runners(_) => None,
+        }
+    }
+
+    pub fn settle_task(&mut self, id: u64, reply: Option<ladder_choices::Choices>) -> bool {
+        if id != self.id || self.settled() {
+            return false;
+        }
+        let Source::Task { choices, .. } = &mut self.source else {
+            return false;
+        };
+        let Some(mut reply) = reply else {
+            self.reason = Some(UNUSABLE.into());
+            return true;
+        };
+        reply
+            .models
+            .sort_by(|a, b| (&a.provider, &a.model).cmp(&(&b.provider, &b.model)));
+        self.offers = reply
+            .models
+            .iter()
+            .map(|m| Offer {
+                provider: m.provider.clone(),
+                model: m.model.clone(),
+                billing: m.billing,
+                title: None,
+            })
+            .collect();
+        *choices = Some(reply);
+        true
+    }
+
+    /// An effort is saved by its returned value. Neither a colon nor a slash
+    /// in an id is enough to reconstruct one.
+    pub fn efforts(&self, at: usize) -> Option<&[ladder_choices::Choice]> {
+        let Source::Task {
+            choices: Some(list),
+            ..
+        } = &self.source
+        else {
+            return None;
+        };
+        Some(&list.models.get(at)?.choices)
+    }
+
     /// Takes `runner`'s answer for attempt `id`. An answer for another
     /// attempt, for a runner not asked, or for a runner already answered
     /// changes nothing; the return says whether this one counted.
@@ -238,13 +317,16 @@ impl Attempt {
         let Some(at) = RUNNERS.iter().position(|r| *r == runner) else {
             return false;
         };
-        if id != self.id || self.settled[at].is_some() {
+        let Source::Runners(answers) = &mut self.source else {
+            return false;
+        };
+        if id != self.id || answers[at].is_some() {
             return false;
         }
-        self.settled[at] = Some(settled);
-        if self.settled.iter().all(Option::is_some) {
-            self.offers = merge(self.settled.iter().flatten());
-            self.reason = reason(self.settled.iter().flatten()).map(str::to_owned);
+        answers[at] = Some(settled);
+        if answers.iter().all(Option::is_some) {
+            self.offers = merge(answers.iter().flatten());
+            self.reason = reason(answers.iter().flatten()).map(str::to_owned);
         }
         true
     }
@@ -252,7 +334,10 @@ impl Attempt {
     /// Whether every request of the attempt has been answered, refused or
     /// run out of time. Nothing may be picked before.
     pub fn settled(&self) -> bool {
-        self.settled.iter().all(Option::is_some)
+        match &self.source {
+            Source::Runners(answers) => answers.iter().all(Option::is_some),
+            Source::Task { choices, .. } => choices.is_some() || self.reason.is_some(),
+        }
     }
 
     /// The models offered, by provider then model; empty until the attempt
@@ -271,13 +356,48 @@ impl Attempt {
             .map(|at| &self.offers[at])
     }
 
+    /// The offers of `provider` alone, in the same order.
+    pub fn offers_of(&self, provider: &str) -> &[Offer] {
+        let start = self
+            .offers
+            .partition_point(|offer| offer.provider.as_str() < provider);
+        let len = self.offers[start..].partition_point(|offer| offer.provider == provider);
+        &self.offers[start..start + len]
+    }
+
+    /// Every model once, by its id, whichever providers have it: for a
+    /// setting that stores the id alone. How it is paid for is known only
+    /// where all of them say the same.
+    pub fn offers_once(&self) -> Vec<Offer> {
+        let mut once: BTreeMap<&str, Offer> = BTreeMap::new();
+        for offer in &self.offers {
+            once.entry(&offer.model)
+                .and_modify(|held| {
+                    if held.billing != offer.billing {
+                        held.billing = Billing::Unknown;
+                    }
+                })
+                .or_insert_with(|| offer.clone());
+        }
+        once.into_values().collect()
+    }
+
     pub fn outcome(&self) -> Outcome<'_> {
+        self.outcome_over(&self.offers)
+    }
+
+    /// What a choice that shows only `provider`'s models shows.
+    pub fn outcome_of(&self, provider: &str) -> Outcome<'_> {
+        self.outcome_over(self.offers_of(provider))
+    }
+
+    fn outcome_over<'a>(&'a self, offers: &'a [Offer]) -> Outcome<'a> {
         if !self.settled() {
             return Outcome::Loading;
         }
-        match (&self.reason, self.offers.is_empty()) {
-            (None, false) => Outcome::Listed(&self.offers),
-            (Some(_), false) => Outcome::Partial(&self.offers),
+        match (&self.reason, offers.is_empty()) {
+            (None, false) => Outcome::Listed(offers),
+            (Some(_), false) => Outcome::Partial(offers),
             (Some(reason), true) => Outcome::Failed(reason),
             (None, true) => Outcome::NoModels,
         }
@@ -308,6 +428,7 @@ fn merge<'a>(settled: impl Iterator<Item = &'a Settled>) -> Vec<Offer> {
             provider: provider.to_owned(),
             model: model.to_owned(),
             billing,
+            title: None,
         })
         .collect()
 }

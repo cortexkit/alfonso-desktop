@@ -1,0 +1,21 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "backend_unavailable",
+      "details": {
+        "catalog_id": "qwen3-asr-1.7b",
+        "lane_id": null,
+        "backends": [
+          {
+            "backend": "metal",
+            "reason": "device_below_floor"
+          }
+        ]
+      },
+      "message": "made up",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 1
+  }
+}

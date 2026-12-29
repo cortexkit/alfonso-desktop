@@ -1,8 +1,8 @@
 //! Read the proposed Alfonso’s instructions from the Markdown attachment on
 //! the computer that filed the hire proposal, over the link it was read on.
 
-#[cfg(all(test, tests_in = "document"))]
-mod tests;
+#[cfg(test)]
+tests_in! { document: mod tests; }
 
 use alfonso_core::model::Ask;
 use alfonso_core::wire::artifacts::Address;
@@ -161,7 +161,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     else {
         return false;
     };
-    if matches!(&reply, Reply::Stored(_, super::Content::Bytes { mime, bytes, .. })
+    if matches!(reply.preview(), Reply::Stored(_, super::Content::Bytes { mime, bytes, .. })
         if mime != "text/markdown" || view.byte_shape(Some(mime), bytes) != rules::Shape::Markdown)
     {
         view.invalidate_paired(REOPEN);

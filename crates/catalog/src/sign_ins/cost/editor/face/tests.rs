@@ -46,8 +46,10 @@ fn the_face_words_each_approved_dollar_state() {
             removal: None,
             counts_only: true,
             applies: BOTH.into(),
+            everywhere: None,
             withdrawn: None,
             can_save: false,
+            takeovers: 0,
         },
         "the saved setting is drawn as it is and can't be saved again"
     );
@@ -191,6 +193,22 @@ fn a_withdrawn_list_is_worded_by_what_saving_would_do() {
 }
 
 #[test]
+fn a_shared_key_says_that_the_change_travels() {
+    let samples: serde_json::Value =
+        serde_json::from_slice(fixture_bytes!("sync-conflict-listing-v1.3/cases.json")).unwrap();
+    let inventory = samples["duplicate_merge"]["inventory"].clone();
+    let rows = [Connector {
+        sync: Some(serde_json::from_value(inventory).unwrap()),
+        ..key(A)
+    }];
+    let (coordinator, opening) = opened(snapshot(&rows, 1));
+    assert_eq!(
+        face(&coordinator, &opening.token).everywhere,
+        Some("This also changes it on your other computers.")
+    );
+}
+
+#[test]
 fn a_key_with_no_label_is_titled_by_its_name_alone() {
     for label in [None, Some("  ".to_owned())] {
         let rows = [Connector {
@@ -232,6 +250,12 @@ fn each_save_outcome_has_its_words_and_only_a_refused_check_stays_open() {
         (
             Refused(Refusal::Conflict),
             ended("The saved versions changed. Close this window and review the current key."),
+        ),
+        (
+            Refused(Refusal::SyncConflictUnresolved),
+            ended(
+                "This key\u{2019}s copies differ between your computers. Close this window and choose which copy to keep first.",
+            ),
         ),
         (
             Refused(Refusal::InvalidParams),

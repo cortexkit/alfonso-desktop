@@ -34,6 +34,20 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("persona-config-abilities-reading", reading),
     ("persona-config-abilities-declined", declined),
     ("persona-config-abilities-setup", setup),
+    ("abilities-mail-access", |s| mail(s, Refusal::SetupNeeded)),
+    ("abilities-mail-folders", |s| {
+        mail(s, Refusal::SetupNeeded);
+        s.data.permission_setup.show_version((27, 3));
+    }),
+    ("abilities-mail-account", |s| {
+        mail(
+            s,
+            Refusal::SourceMissing {
+                reader: None,
+                remedy: None,
+            },
+        )
+    }),
     ("persona-config-abilities-nothing", nothing),
     ("persona-config-abilities-change", change),
     ("persona-config-abilities-long", long),
@@ -206,6 +220,7 @@ pub(super) fn over<'a>(list: &'a [Ability], held: &'a BTreeMap<String, ChoicesRe
     Read {
         list: Some(list),
         grant_items: ability_access::GrantItems::Absent,
+        separate_folders: false,
         failed: None,
         place: Place::Here,
         choices: held,
@@ -239,17 +254,32 @@ fn nothing(s: &mut App) {
 }
 
 /// Ticking Calendar read its choices, and mac-garden hasn't let it read
-/// calendars yet.
+/// calendars yet: its switch is off again, and its row says why.
 fn setup(s: &mut App) {
     let refused =
         ability_access::chosen(reply("setup_needed").as_bytes()).expect_err("the sample refuses");
     debug_assert_eq!(refused, Refusal::SetupNeeded);
-    let list = page(
-        s,
-        "list.none",
-        BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Refused(refused))]),
-    );
-    draft(s).toggle(&list, CALENDAR);
+    let held = BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Refused(refused))]);
+    let list = page(s, "list.none", held.clone());
+    let draft = draft(s);
+    draft.toggle(&list, CALENDAR);
+    draft.turn_back(&list, &held);
+}
+
+fn mail(s: &mut App, refused: Refusal) {
+    use crate::panes::settings::computer_permissions::scenes::{reading, usual};
+    let mut list = list("list.none");
+    let id = ability_access::Reader::Mail.ability();
+    list[0].ability = id.to_owned();
+    list[0].title = "Mail".into();
+    let held = BTreeMap::from([(id.to_owned(), ChoicesRead::Refused(refused))]);
+    page_with(s, list.clone(), held.clone());
+    draft(s).toggle(&list, id);
+    draft(s).turn_back(&list, &held);
+    open_row(s, &list, id);
+    s.data
+        .permission_setup
+        .hold(Ok(reading(&usual("granted"))), 27);
 }
 
 /// The row of `ability` open, with its lists.

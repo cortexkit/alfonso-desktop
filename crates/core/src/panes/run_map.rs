@@ -5,7 +5,10 @@ use super::viewport::{Limits, fit_scale};
 pub use super::viewport::{STEP, View};
 use crate::clock::Zone;
 use crate::model::written_at;
+use crate::phrases::capitalized;
 use crate::wire::graph::{Graph, Node, Runs, SessionRef};
+use crate::wire::model_names::{self, Names};
+use alfonso_wire::model_options::Options;
 
 /// How far the chart may be zoomed out and in.
 const MIN_ZOOM: f32 = 0.25;
@@ -155,12 +158,13 @@ pub enum StateMark {
 /// Paused and waiting steps are quieter than running ones. Steps that ended without running
 /// their course are hollow, so they cannot look like steps waiting their turn.
 pub fn state_mark(state: &str) -> StateMark {
-    match state {
-        "done" => StateMark::Done,
-        "running" | "delivered" => StateMark::Active,
-        "failed" => StateMark::Failed,
-        "paused" | "waiting" => StateMark::Held,
-        "cancelled" | "skipped" => StateMark::Hollow,
+    use super::work::Phase;
+    match Phase::of(state) {
+        Phase::Done => StateMark::Done,
+        Phase::Running | Phase::Delivered => StateMark::Active,
+        Phase::Failed => StateMark::Failed,
+        Phase::Paused | Phase::WorkerWaiting => StateMark::Held,
+        Phase::Stopped | Phase::Skipped => StateMark::Hollow,
         _ => StateMark::Faint,
     }
 }
@@ -176,17 +180,12 @@ pub fn kind_words(kind: &str) -> &str {
 
 /// The words for a run or step in this state.
 pub fn state_words(state: &str) -> String {
-    match state {
-        "pending" => "Waiting".into(),
-        "running" => "Running".into(),
-        "waiting" => "Waiting".into(),
-        "paused" => "Paused".into(),
-        "delivered" => "Delivered, waiting for review".into(),
-        "done" => "Done".into(),
-        "failed" => "Failed".into(),
-        "cancelled" => "Cancelled".into(),
-        "skipped" => "Skipped".into(),
-        other => other.to_string(),
+    use super::work::Phase;
+    match Phase::of(state) {
+        Phase::Waiting | Phase::WorkerWaiting => "Waiting".into(),
+        Phase::Delivered => "Delivered, waiting for review".into(),
+        Phase::Other => state.into(),
+        _ => super::work::state_words(state),
     }
 }
 
@@ -194,7 +193,9 @@ pub fn state_words(state: &str) -> String {
 pub fn took(node: &Node, now: i64) -> Option<String> {
     let start = node.started?;
     let end = node.ended.or_else(|| {
-        matches!(node.shown_state(), "running" | "waiting" | "paused").then_some(now)
+        super::work::Phase::of(node.shown_state())
+            .session_open()
+            .then_some(now)
     })?;
     let seconds = end
         .saturating_sub(start)
@@ -208,31 +209,33 @@ pub fn took(node: &Node, now: i64) -> Option<String> {
     })
 }
 
-/// A step's model and the effort asked of it, as one line.
-fn model_line(node: &Node) -> Option<String> {
-    match (&node.model, &node.variant) {
-        (Some(model), Some(variant)) => Some(format!("{model} \u{b7} {variant}")),
-        (Some(model), None) => Some(model.clone()),
-        _ => None,
-    }
+/// A step's model and the effort asked of it by name, as one line.
+fn model_line(node: &Node, names: &Names) -> Option<String> {
+    let model = model_names::shown(node.model.as_ref()?, None, names);
+    Some(match &node.variant {
+        Some(effort) => format!("{model} \u{b7} {}", Options::Effort.words(effort)),
+        None => model,
+    })
 }
 
 /// A step's state, with how long it took when known; paused and waiting
 /// workers say when that state began instead.
 pub fn status(node: &Node, now: i64, zone: Zone) -> String {
-    if let Some(paused) = &node.paused {
-        return paused.since(now, zone);
-    }
-    if let Some(words) = node
-        .run_state
-        .as_ref()
-        .and_then(|state| state.waiting_words(now, zone))
-    {
-        return words;
+    if !super::work::Phase::of(node.shown_state()).over() {
+        if let Some(paused) = &node.paused {
+            return paused.since(now, zone);
+        }
+        if let Some(words) = node
+            .run_state
+            .as_ref()
+            .and_then(|state| state.waiting_words(now, zone))
+        {
+            return words;
+        }
     }
     match took(node, now) {
         Some(took) => format!("{} \u{b7} {took}", state_words(node.shown_state())),
-        None if never_ran(node) => "Cancelled before it started".into(),
+        None if never_ran(node) => "Stopped before it started".into(),
         None => state_words(node.shown_state()),
     }
 }
@@ -241,19 +244,20 @@ pub fn status(node: &Node, now: i64, zone: Zone) -> String {
 /// that never ran because the campaign was cancelled. Its card is drawn
 /// faded with a hollow dot, so it never reads as a step still to come.
 pub fn never_ran(node: &Node) -> bool {
-    node.shown_state() == "cancelled" && node.started.is_none()
+    super::work::Phase::of(node.shown_state()) == super::work::Phase::Stopped
+        && node.started.is_none()
 }
 
 /// A step card's lines under its label and state: the model it ran on, and
 /// why it stopped, paused or was retried, each when known. A failed or
 /// retried step shows both, so its model never gives way to the reason.
-pub fn card_lines(node: &Node) -> (Option<String>, Option<String>) {
+pub fn card_lines(node: &Node, names: &Names) -> (Option<String>, Option<String>) {
     let why = node
         .paused
         .as_ref()
         .and_then(|paused| paused.reason.clone())
-        .or_else(|| node.detail.clone());
-    (model_line(node), why)
+        .or_else(|| node.detail.as_deref().map(capitalized));
+    (model_line(node, names), why)
 }
 
 /// What a screen reader says about a step card, including why it is paused if known.
@@ -275,11 +279,14 @@ pub fn step_label(node: &Node, now: i64, zone: Zone) -> String {
 
 /// The state and detail in the head of a box of steps.
 pub fn group_meta(node: &Node, now: i64, zone: Zone) -> String {
-    [Some(status(node, now, zone)), node.detail.clone()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+    [
+        Some(status(node, now, zone)),
+        node.detail.as_deref().map(capitalized),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" \u{b7} ")
 }
 
 /// What a screen reader says about the head of a box of steps.
@@ -324,7 +331,13 @@ pub struct StepFacts<'a> {
 }
 
 /// What is known of a step that ran in no session, including the steps it holds.
-fn step_facts<'a>(graph: &'a Graph, node: &Node, now: i64, zone: Zone) -> StepFacts<'a> {
+fn step_facts<'a>(
+    graph: &'a Graph,
+    node: &Node,
+    names: &Names,
+    now: i64,
+    zone: Zone,
+) -> StepFacts<'a> {
     let mut facts: Vec<(&str, String)> = vec![(
         "State",
         node.run_state
@@ -344,11 +357,11 @@ fn step_facts<'a>(graph: &'a Graph, node: &Node, now: i64, zone: Zone) -> StepFa
     if let Some(start) = node.started {
         facts.push(("Started", written_at(start, now, zone)));
     }
-    if let Some(model) = model_line(node) {
+    if let Some(model) = model_line(node, names) {
         facts.push(("Model", model));
     }
     if let Some(detail) = &node.detail {
-        facts.push(("Detail", detail.clone()));
+        facts.push(("Detail", capitalized(detail)));
     }
     let held: Vec<&Node> = graph
         .nodes
@@ -386,12 +399,12 @@ pub enum Side<'a> {
 }
 
 /// The picked step's transcript if it ran in a session, or what is known of it.
-pub fn side(runs: &Runs, now: i64, zone: Zone) -> Side<'_> {
+pub fn side<'a>(runs: &'a Runs, names: &Names, now: i64, zone: Zone) -> Side<'a> {
     let graph = runs.read.as_ref().and_then(|read| read.as_ref().ok());
     match (graph, runs.picked_step()) {
         (Some(graph), Some(step)) => match &step.session {
             Some(session) => Side::Transcript(session),
-            None => Side::Facts(step_facts(graph, step, now, zone)),
+            None => Side::Facts(step_facts(graph, step, names, now, zone)),
         },
         _ => Side::Empty,
     }
@@ -457,6 +470,24 @@ mod tests {
     use super::*;
     use crate::model::clock;
 
+    #[test]
+    fn step_detail_starts_with_a_capital_in_the_chart_and_beside_it() {
+        let graph = crate::wire::graph::tests::sample("paused-campaign");
+        let mut node = graph.nodes[0].clone();
+        node.paused = None;
+        let names = Names::new();
+        for (detail, expected) in [
+            ("answered", "Answered"),
+            ("Already answered.", "Already answered."),
+        ] {
+            node.detail = Some(detail.into());
+            assert_eq!(card_lines(&node, &names).1.as_deref(), Some(expected));
+            let facts = step_facts(&graph, &node, &names, 0, Zone::Utc);
+            assert!(facts.lines.contains(&("Detail", expected.into())));
+            assert!(group_meta(&node, 0, Zone::Utc).ends_with(expected));
+        }
+    }
+
     /// A step's facts say the day it started when that wasn't today, and
     /// the year when that isn't this one.
     #[test]
@@ -473,7 +504,7 @@ mod tests {
         };
         node.started = Some(utc(2026, 11, 12));
         let started = |now| {
-            step_facts(&graph, &node, now, Zone::Utc)
+            step_facts(&graph, &node, &Names::new(), now, Zone::Utc)
                 .lines
                 .into_iter()
                 .find(|(label, _)| *label == "Started")
@@ -542,11 +573,11 @@ mod tests {
                 n.detail.as_deref() == Some("retried: stopped at its deadline while still writing")
             })
             .expect("the sample retried an attempt at its deadline");
-        let (model, why) = card_lines(seat);
-        assert_eq!(model.as_deref(), Some("openai/gpt-6-astra"));
+        let (model, why) = card_lines(seat, &Names::new());
+        assert_eq!(model.as_deref(), Some("GPT-6 Astra"));
         assert_eq!(
             why.as_deref(),
-            Some("retried: stopped at its deadline while still writing")
+            Some("Retried: stopped at its deadline while still writing")
         );
     }
 
@@ -562,13 +593,13 @@ mod tests {
             .find(|n| n.state == "cancelled")
             .expect("the sample cancels a step")
             .clone();
-        assert!(status(&node, 0, crate::clock::Zone::Local).starts_with("Cancelled \u{b7} "));
+        assert!(status(&node, 0, crate::clock::Zone::Local).starts_with("Stopped \u{b7} "));
         assert!(!never_ran(&node));
         node.started = None;
         node.ended = None;
         assert_eq!(
             status(&node, 0, crate::clock::Zone::Local),
-            "Cancelled before it started"
+            "Stopped before it started"
         );
         assert!(never_ran(&node));
     }

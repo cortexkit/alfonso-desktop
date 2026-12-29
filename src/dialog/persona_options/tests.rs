@@ -19,7 +19,7 @@ use super::edit::{
 use super::list::go_to_instructions_as_drawn;
 use super::{Input, Opened, add_key, answer_length, edit_key, instructions_key, key};
 use crate::dialog::Dialog;
-use crate::dialog::persona_editor::{Opened as Editor, tab_key};
+use crate::dialog::persona_editor::Opened as Editor;
 use crate::panes::catalog::personas::HERE;
 use crate::screen_tests::buttons::scene;
 use crate::screen_tests::settle;
@@ -134,7 +134,7 @@ fn an_unused_option_is_marked_and_leads_to_the_instructions() {
     let mut rt = scene("persona-editor-unused", SIZE);
     for words in [
         "Answer length",
-        "Brief  \u{b7}  Detailed",
+        "Brief \u{b7} Detailed",
         "Default: Brief",
         EDIT,
         NOT_USED,
@@ -151,8 +151,11 @@ fn an_unused_option_is_marked_and_leads_to_the_instructions() {
     assert!(reached.contains(&add_key(token)), "{reached:?}");
     assert!(reached.contains(&edit_key(token, "length")), "{reached:?}");
     press(&mut rt, Key::Enter);
-    assert_eq!(editor(&rt).tab(), Tab::Instructions);
-    assert_eq!(focused(&rt), Some(tab_key(token, Tab::Instructions)));
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
+    assert_eq!(
+        focused(&rt),
+        Some(crate::dialog::persona_instructions::field_key(token))
+    );
 }
 
 /// An edit on Fonso base shows the base's Replies option under its name,
@@ -163,7 +166,7 @@ fn alfonso_bases_options_are_shown_and_left_alone() {
     for words in [
         "From Fonso base",
         "Replies",
-        "Answers while working  \u{b7}  Answers at the end of the turn",
+        "Answers while working \u{b7} Answers at the end of the turn",
         "Default: Answers while working",
         "Fonso base defines these choices. You can add options of your own.",
         ADD_OPTION,
@@ -340,7 +343,7 @@ fn a_copy_says_its_source_is_being_read_and_offers_nothing_to_add() {
             Some("Studio".into()),
             String::new(),
         )
-        .on(Tab::Options);
+        .on(Tab::Advanced);
         s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
     });
     settle(&mut rt, 2);
@@ -379,7 +382,7 @@ fn tab_presses_drawn_for_an_earlier_opening_do_nothing() {
 
     rt.update(move |s, tx| go_to_instructions_as_drawn(s, window, earlier, tx));
     settle(&mut rt, 2);
-    assert_eq!(editor(&rt).tab(), Tab::Options);
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
 
     rt.update(move |s, _| super::open(s, window, earlier, None));
     settle(&mut rt, 2);
@@ -403,7 +406,10 @@ fn tab_presses_drawn_for_an_earlier_opening_do_nothing() {
     let now = reopen(&mut rt, "persona-editor-unused");
     rt.update(move |s, tx| go_to_instructions_as_drawn(s, window, now, tx));
     settle(&mut rt, 2);
-    assert_eq!(editor(&rt).tab(), Tab::Instructions);
+    assert_eq!(
+        focused(&rt),
+        Some(crate::dialog::persona_instructions::field_key(now))
+    );
 }
 
 /// Every press in the dialog acts only on the dialog it was drawn for: a

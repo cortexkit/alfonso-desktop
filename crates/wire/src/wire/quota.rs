@@ -27,6 +27,8 @@ use tokio::sync::mpsc;
 
 use super::{Op, call_options, request};
 
+pub(super) mod explanation;
+
 /// How often an insula without `usage.watch` is read.
 const POLL: Duration = Duration::from_secs(60);
 
@@ -95,6 +97,14 @@ pub enum QuotaState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub reading: ProviderUsage,
+    /// Two different failures can have the same error class. Keep the
+    /// explanation even when there are no figures for this account.
+    explanation: Option<Box<cause_words::Told>>,
+    /// The person's name for a stored key, not an account identifier.
+    pub key_label: Option<String>,
+    /// The last inventory was incomplete for this key's provider. Keep the
+    /// preceding figures, without claiming that the provider refreshed them.
+    pub earlier_key: bool,
     /// In the order insula served them. Empty when it served none.
     pub unmetered: Vec<UnmeteredPool>,
 }
@@ -117,19 +127,58 @@ impl From<ProviderUsage> for Entry {
     fn from(reading: ProviderUsage) -> Self {
         Self {
             reading,
+            explanation: None,
+            key_label: None,
+            earlier_key: false,
             unmetered: Vec::new(),
         }
     }
 }
 
 impl Entry {
+    /// The reason for this reading, not an instruction to retry the read.
+    pub fn explanation(
+        &self,
+        now: i64,
+        zone: crate::clock::Zone,
+        detailed: bool,
+    ) -> Option<String> {
+        explanation::reading(self.explanation.as_deref()?, now, zone, detailed)
+    }
+
     /// Reads one entry of a `usage.get` reply. An entry `ProviderUsage`
     /// cannot read is an error; an unmetered pool this app cannot read is
     /// left out, with a line saying so for the log.
     pub fn read(value: Value) -> Result<(Self, Vec<String>), serde_json::Error> {
         let (unmetered, skipped) = unmetered_pools(&value);
-        let reading = serde_json::from_value(value)?;
-        Ok((Self { reading, unmetered }, skipped))
+        // The label follows the key's visibility. A reply with the key
+        // reference withheld must not reveal it through a display name.
+        let label = value
+            .get("label")
+            .and_then(Value::as_str)
+            .filter(|s| s.len() <= 512)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.contains(char::is_control))
+            .map(str::to_owned);
+        let explanation = explanation::of(&value, false).map(Box::new);
+        let reading: ProviderUsage = serde_json::from_value(value)?;
+        let key_label = label.filter(|_| {
+            reading.account.is_none()
+                && reading
+                    .credential_ref
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+        });
+        Ok((
+            Self {
+                reading,
+                explanation,
+                key_label,
+                earlier_key: false,
+                unmetered,
+            },
+            skipped,
+        ))
     }
 }
 
@@ -258,20 +307,65 @@ pub struct Reply {
     complete: Vec<String>,
     /// A line for each entry this app cannot read.
     skipped: Vec<String>,
+    /// Only direct reads can retire an expired saved reset. Keep those rows
+    /// as sent to distinguish an omitted balance or malformed duplicate.
+    direct_rows: Vec<Value>,
+}
+
+impl Reply {
+    pub(super) fn confirms_reset_balance(
+        &self,
+        target: &super::saved_reset::Target,
+        earliest_ms: Option<i64>,
+    ) -> bool {
+        if !self.complete.contains(&target.provider) {
+            return false;
+        }
+        let person = target.person.as_deref();
+        let account = Some(target.account.as_str());
+        let mut exact = self.direct_rows.iter().filter(|row| {
+            row["provider"].as_str() == Some(target.provider.as_str())
+                && row["account"].as_str() == account
+                && row["personId"].as_str() == person
+        });
+        let Some(row) = exact.next() else {
+            return false;
+        };
+        exact.next().is_none()
+            && (person.is_some() || row["personId"].is_null())
+            && self.entries.iter().any(|entry| {
+                entry.provider == target.provider
+                    && entry.account.as_deref() == account
+                    && entry.person_id.as_deref() == person
+            })
+            && ["stale", "error", "errorClass"]
+                .iter()
+                .all(|field| row[*field].is_null())
+            && row["savedResets"]["availableCount"]
+                .as_u64()
+                .is_some_and(|count| u32::try_from(count).is_ok())
+            && row["fetchedAt"]
+                .as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|at| earliest_ms.is_none_or(|first| at.timestamp_millis() >= first))
+    }
 }
 
 /// The bytes of a `usage.get` reply: `{completeProviders, result: [entry]}`,
 /// sent bare. Each entry is read on its own, so one this build cannot read
 /// leaves the rest.
 pub fn reply(bytes: &[u8]) -> Result<Reply, String> {
-    let value: Value = serde_json::from_slice(bytes)
+    decode_reply(bytes, false)
+}
+
+fn decode_reply(bytes: &[u8], direct: bool) -> Result<Reply, String> {
+    let mut value: Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("a quota reply this app cannot read: {error}"))?;
-    let listed = value
-        .get("result")
-        .and_then(Value::as_array)
-        .ok_or("a quota reply without its accounts")?;
+    let Some(Value::Array(listed)) = value.get_mut("result").map(Value::take) else {
+        return Err("a quota reply without its accounts".into());
+    };
     let mut reply = Reply::default();
-    for entry in listed {
+    for entry in &listed {
         match Entry::read(entry.clone()) {
             Ok((read, skipped)) => {
                 let account = read.account.as_deref().unwrap_or("no account");
@@ -298,6 +392,9 @@ pub fn reply(bytes: &[u8]) -> Result<Reply, String> {
                 .collect()
         })
         .unwrap_or_default();
+    if direct {
+        reply.direct_rows = listed;
+    }
     Ok(reply)
 }
 
@@ -305,9 +402,9 @@ pub fn reply(bytes: &[u8]) -> Result<Reply, String> {
 /// to be read, and says whether any entry changed. An account the reply names
 /// takes its new entry. A named account the reply leaves out stays, aging on
 /// its own `fetchedAt`, unless the reply lists its provider as complete,
-/// which says the provider's whole set is in this reply. An entry with no
-/// account, which stands for a provider's accounts while their identities
-/// settle, is never kept past a reply that leaves it out.
+/// which says the provider's whole set is in this reply. On this computer a
+/// stored key can also be followed by its reference. A provider row with
+/// neither identity goes away as soon as the reply leaves it out.
 ///
 /// A workspace whose people insula knows is one entry per person: the same
 /// account, each with its own `personId`, and each its own allowance. A
@@ -337,17 +434,34 @@ fn merge(held: &mut Vec<Entry>, reply: Reply) -> bool {
             None => named.iter().any(|&(p, a, _)| p == provider && a == account),
         }
     };
+    let keys: HashSet<_> = reply
+        .entries
+        .iter()
+        .filter_map(|entry| Some((entry.provider.as_str(), entry.credential_ref.as_deref()?)))
+        .collect();
     let kept = || {
         held.iter().filter(|old| {
-            old.account.as_deref().is_some_and(|account| {
-                !replaced(old, account) && !reply.complete.contains(&old.provider)
-            })
+            !reply.complete.contains(&old.provider)
+                && match old.account.as_deref() {
+                    Some(account) => !replaced(old, account),
+                    None => old.credential_ref.as_deref().is_some_and(|id| {
+                        !id.is_empty() && !keys.contains(&(old.provider.as_str(), id))
+                    }),
+                }
         })
     };
-    if held.iter().eq(reply.entries.iter().chain(kept())) {
+    if held.iter().eq(reply.entries.iter().chain(kept()))
+        && kept().all(|entry| entry.account.is_some() || entry.earlier_key)
+    {
         return false;
     }
-    let kept: Vec<_> = kept().cloned().collect();
+    let kept: Vec<_> = kept()
+        .cloned()
+        .map(|mut entry| {
+            entry.earlier_key = entry.account.is_none();
+            entry
+        })
+        .collect();
     let mut entries = reply.entries;
     entries.extend(kept);
     *held = entries;
@@ -481,7 +595,7 @@ pub async fn read_once_using(
     call: impl AsyncFnOnce(Op, Value) -> Result<Vec<u8>, CallError>,
 ) -> Event {
     match call(Op::InsulaUsageGet, serde_json::json!({})).await {
-        Ok(bytes) => reply(&bytes).map_or_else(Event::Failed, Event::Read),
+        Ok(bytes) => decode_reply(&bytes, true).map_or_else(Event::Failed, Event::Read),
         Err(error) => Event::Failed(failure(error)),
     }
 }
@@ -753,6 +867,26 @@ mod tests {
                 reading(WORKSPACE, SECOND, 75.)
             ]
         );
+    }
+
+    #[test]
+    fn an_accountless_key_keeps_its_last_reading_only_until_a_complete_inventory() {
+        let both = || reply(fixture_bytes!("quota-wire-v6/usage-get-two-keys.json")).unwrap();
+        let one = || {
+            let mut list = both();
+            list.entries.pop();
+            list
+        };
+        let mut held = both().entries;
+        assert!(merge(&mut held, partial(one())));
+        assert_eq!(held.len(), 2);
+        assert!(!held[0].earlier_key && held[1].earlier_key);
+        assert!(!merge(&mut held, partial(one())));
+        assert!(merge(&mut held, both()));
+        assert!(!held[1].earlier_key);
+        assert!(merge(&mut held, one()));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].credential_ref.as_deref(), Some("apikey:deepseek"));
     }
 
     #[test]

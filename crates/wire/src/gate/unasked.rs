@@ -53,6 +53,7 @@ pub const VERIFIES: &[Unasked] = &[
         why: "Apply on a shared limit signs the limit, and the signer verifies it's the person. \
               Try again sends the earlier signature again, so it asks.",
     },
+    every(crate::setting_renewal::KIND, SIGNS),
     every(
         "account.delete",
         "The finished hold asks the service for the system's check before the one request to \

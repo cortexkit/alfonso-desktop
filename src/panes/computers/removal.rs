@@ -35,8 +35,8 @@ use crate::ui::{icon, key_cap, pressable};
 use crate::views::Component;
 
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 
 /// Wide enough for the sentence about signing in on one line with a service's
 /// name in its menu.
@@ -98,7 +98,7 @@ pub(super) struct Followed {
 /// Whether the app shows any of this: not to people, while the pages aren't
 /// connected ([`rules::OFFERED`]), but in tests and in pictures.
 pub(super) fn offered(s: &App) -> bool {
-    rules::OFFERED || cfg!(test) || s.run().uses_sample_data()
+    rules::OFFERED || cfg!(any(test, feature = "test-support")) || s.run().uses_sample_data()
 }
 
 fn followed<'a>(s: &'a App, id: &str) -> Option<&'a Removal> {
@@ -484,9 +484,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
     let body = col().w_full().min_w(0.).padding(S16).gap(S12);
     let (title, body, buttons) = if opened.asks {
-        let question = rules::question(&opened.device);
+        let question = rules::question(&s.data.computers, &opened.device);
+        let sign_ins = (opened.device.kind == rules::Kind::Computer)
+            .then(|| unpair::sign_ins(s, &opened.device.fingerprint, &opened.device.name))
+            .flatten();
         let body = body
             .child(paragraph(question.lead, p.ink_2))
+            .children(sign_ins.map(|words| paragraph(words, p.ink_2)))
             .children(question.blocks.map(|(words, points)| {
                 col()
                     .w_full()
@@ -495,6 +499,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                     .child(heading(words, p))
                     .children(points.into_iter().map(|words| point(words, p)))
             }))
+            .children(question.main.map(|words| paragraph(words, p.ink_2)))
             .child(sign_in(s, opened.way));
         (question.title, body, rules::ASK.to_vec())
     } else if let Some(removal) = followed(s, opened.device()) {

@@ -199,6 +199,27 @@ fn spoken(rt: &Runtime<App>) -> Vec<(String, String, String)> {
     found
 }
 
+/// The day and the counts of the recorded change stand once, over the search
+/// and the rows, and a list that never changed says nothing of it.
+#[test]
+fn a_plugin_whose_service_changed_its_tools_says_so_over_them() {
+    let changed = |pane: u64| format!("{}-changed", area_key(pane));
+    for size in SIZES {
+        let (mut rt, pane) = scene("server-tools-replaced", size);
+        tools_at_top(&mut rt, pane);
+        assert!(shows(
+            &rt,
+            "Linear changed its tools on 21 December: 135 new, 81 gone."
+        ));
+        let said = rect_of(&rt, &changed(pane)).expect("the line is drawn");
+        let row = rect_of(&rt, &row_at(&rt, pane, 0)).expect("the first tool is drawn");
+        assert!(said[1] + said[3] <= row[1], "{size:?}");
+        assert!(wholly_in_sight(&rt, &changed(pane)), "{size:?}");
+        let (rt, pane) = scene("server-tools", size);
+        assert!(rect_of(&rt, &changed(pane)).is_none(), "{size:?}");
+    }
+}
+
 /// A side too narrow for a column of labels beside the titles (the
 /// smaller window) puts each label under its title, lined up with it, and
 /// keeps the row's switch or Review… whole at the row's end; a wide one
@@ -299,7 +320,7 @@ fn each_reference_scene_draws_its_state_at_both_sizes() {
 
         let (rt, pane) = scene("server-off", size);
         assert!(shows(&rt, rules::OFF));
-        assert!(shows(&rt, rules::HELD_UNDERNEATH));
+        assert!(!shows(&rt, rules::HELD_UNDERNEATH));
         assert!(enabled(&rt, &control_at(&rt, pane, 0, "turn-on")));
         assert!(rect_of(&rt, &control_at(&rt, pane, 0, "review")).is_none());
     }
@@ -493,7 +514,8 @@ fn long_unbroken_words_hide_no_control_and_keep_every_spoken_name() {
                 assert!(covered.is_empty(), "{at}: words drawn over it: {covered:?}");
                 let heard = spoken(&rt);
                 // The tool's title follows the words of its row's buttons.
-                let with_title = alfonso_core::spoken::about(&words, "");
+                let with_title =
+                    alfonso_core::spoken::about(&words, "", sentences::Language::English);
                 assert!(
                     heard.iter().any(|(key, heard_role, name)| *key == control
                         && heard_role == role

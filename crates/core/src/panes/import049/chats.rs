@@ -25,7 +25,7 @@ pub const HISTORY: &str = "0.49 history";
 pub const NONE_PICKED: &str = "No chat picked";
 pub const NEW_PROJECT: &str = "New project";
 pub const MAY_BE_SUBAGENT: &str = "May be a subagent";
-pub const CANT_YET: &str = "Can't import yet";
+pub const CANT_YET: &str = "Can’t import yet";
 /// A chat whose title has no words, once comments and marks are taken out.
 pub const UNTITLED: &str = "Untitled chat";
 
@@ -290,6 +290,17 @@ impl Group<'_> {
                 ),
                 None => already(project),
             },
+            // The folder on the old chat is not necessarily the project the
+            // person chose during import. Only a new import can create one.
+            None if !self.chats.is_empty()
+                && self
+                    .chats
+                    .iter()
+                    .all(|chat| matches!(off(chat), Some(Off::Imported(_))))
+                && self.memories.is_none() =>
+            {
+                "Already imported".into()
+            }
             None => NEW_PROJECT.into(),
         }
     }
@@ -413,12 +424,12 @@ fn off_words(off: &Off, known: &Known) -> (String, String) {
     match off {
         Off::Unsupported(Some(code)) if code == UNPROVEN => (
             CANT_YET.into(),
-            "Started on an OpenCode release before 2.4. This release can't import it yet.".into(),
+            "Started on an OpenCode release before 2.4.".into(),
         ),
         Off::Unsupported(Some(code)) if code == EXTERNAL_ATTACHMENT => {
             (CANT_YET.into(), ATTACHMENT_REASON.into())
         }
-        Off::Unsupported(_) => (CANT_YET.into(), "This release can't import it yet".into()),
+        Off::Unsupported(_) => (CANT_YET.into(), String::new()),
         Off::Imported(agent) => match agent.as_ref().and_then(|id| known.agents.get(id)) {
             Some(name) => (
                 format!("Imported \u{b7} {name}"),
@@ -457,7 +468,8 @@ pub fn rows(group: &Group, known: &Known, picks: &Picks, now: i64, zone: Zone) -
                 Some(off) => {
                     let (mark, sub) = off_words(off, known);
                     let mark = (!mark.is_empty()).then_some(Mark(mark));
-                    (mark, sub.clone(), String::new(), Some(sub))
+                    let why = (!sub.is_empty()).then(|| sub.clone());
+                    (mark, sub, String::new(), why)
                 }
                 None => (
                     (chat.subagent == Subagent::Maybe).then(|| Mark(MAY_BE_SUBAGENT.into())),

@@ -101,6 +101,17 @@ impl Refusal {
         }
     }
 
+    /// For a copy that the service forgot as it restarted on Windows or Linux,
+    /// while it can't open the installed one either. `ck` says why it can't.
+    pub fn after_restart() -> Self {
+        Self {
+            line: "CortexKit restarted and no longer recognises this copy. Close Alfonso, then \
+                   open it in a terminal with:"
+                .into(),
+            command: Some("ck app open alfonso".into()),
+        }
+    }
+
     /// The page's words. `newer_waits` says whether a newer version of
     /// Alfonso waits to be put in place, which is then the way out.
     pub fn notice(&self, newer_waits: bool) -> Notice<'_> {

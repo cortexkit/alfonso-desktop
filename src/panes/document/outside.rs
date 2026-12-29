@@ -6,11 +6,12 @@ use std::{
 };
 
 use alfonso_core::menus::{self, Row};
-use alfonso_core::panes::document::{self as rules, FileCommand};
+use alfonso_core::panes::document::{self as rules, FileCommand, LocalFile};
+use alfonso_core::wire::download::{CopyFile, CopyState};
 use alfonso_open_with::{self as native, Entry};
 use rune::Tx;
 
-use super::{active, active_mut};
+use super::{Body, Opened, active, active_mut, read::Original};
 use crate::state::Which;
 use crate::{menu, state::App};
 
@@ -24,6 +25,71 @@ pub(crate) enum Action {
 pub(crate) enum Finished {
     Apps(Result<Vec<native::App>, String>),
     File(FileCommand, Result<Option<String>, String>),
+}
+
+type CheckedCopy = (CopyFile, CopyState);
+pub(super) type FileJob = (Finished, Option<CheckedCopy>);
+
+pub(super) struct CopyNotice {
+    pub(super) original: Option<Original>,
+    pub(super) check: bool,
+    source: Option<CopyFile>,
+    pending: Option<Receiver<Option<CheckedCopy>>>,
+    pub(super) state: CopyState,
+}
+
+impl Default for CopyNotice {
+    fn default() -> Self {
+        Self {
+            original: None,
+            check: true,
+            source: None,
+            pending: None,
+            state: CopyState::Missing,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(super) struct CopyTest {
+    pub(super) cache: PathBuf,
+    pub(super) opened: std::sync::Arc<std::sync::Mutex<Vec<(FileCommand, PathBuf)>>>,
+}
+
+pub(super) fn has_copy(view: &Opened) -> bool {
+    !view.is_paired_persona()
+        && !matches!(view.body, Body::Link(_))
+        && !matches!(
+            view.document,
+            alfonso_core::history::Document::File { .. }
+                | alfonso_core::history::Document::Elsewhere { .. }
+        )
+        && !matches!(&view.document, alfonso_core::history::Document::Changes { media } if media.artifact.is_none())
+}
+
+fn note(view: &Opened, now: i64, zone: alfonso_core::clock::Zone) -> Option<String> {
+    if !has_copy(view) {
+        return None;
+    }
+    let words = if let CopyState::Changed(modified) = view.copy.state {
+        let when = modified
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|age| i64::try_from(age.as_millis()).ok())
+            .map(|ms| alfonso_core::times::taken_at(ms, now, zone))
+            .filter(|words| !words.is_empty());
+        match when {
+            Some(when) => format!(
+                "“Open in…” opens your copy, changed {when}. Your Fonso doesn’t see those changes."
+            ),
+            None => {
+                "“Open in…” opens your changed copy. Your Fonso doesn’t see those changes.".into()
+            }
+        }
+    } else {
+        "“Open in…” opens a copy. Your Fonso doesn’t see changes you make in it.".into()
+    };
+    Some(words)
 }
 
 fn outside(s: &mut App, action: Action, tx: &mut Tx) {
@@ -66,11 +132,14 @@ fn start_folder(s: &mut App, which: impl Which, path: String) {
     }
     view.action_error = None;
     view.file_job = Some(live.document_task(async move {
-        Finished::File(
-            FileCommand::OpenInDefaultApp,
-            native::open_folder(Path::new(&path))
-                .map(|_| None)
-                .map_err(String::from),
+        (
+            Finished::File(
+                FileCommand::OpenInDefaultApp,
+                native::open_folder(Path::new(&path))
+                    .map(|_| None)
+                    .map_err(String::from),
+            ),
+            None,
         )
     }));
 }
@@ -85,7 +154,7 @@ pub(crate) fn web(s: &mut App, url: String, tx: &mut Tx) {
 /// A window a script drives, a picture drawn with no window, and the review
 /// copy must not replace what the person holds in the system clipboard, so
 /// every copy to the clipboard in the app goes through here.
-pub(crate) fn copy_text(s: &App, text: String, tx: &mut Tx) {
+pub fn copy_text(s: &App, text: String, tx: &mut Tx) {
     guarded_copy(s, &text.clone(), tx, |tx| tx.copy(text));
 }
 
@@ -117,7 +186,7 @@ fn guarded_copy(s: &App, text: &str, tx: &mut Tx, copy: impl FnOnce(&mut Tx)) {
 }
 
 /// Lets a test read back what its presses put on the clipboard.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record(text: &str) {
     COPIES.with_borrow_mut(|copies| {
         if let Some(copies) = copies {
@@ -126,21 +195,21 @@ fn record(text: &str) {
     });
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn record(_: &str) {}
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static COPIES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) fn start_recording_copies() {
+#[cfg(any(test, feature = "test-support"))]
+pub fn start_recording_copies() {
     COPIES.with_borrow_mut(|copies| *copies = Some(Vec::new()));
 }
 
-#[cfg(test)]
-pub(crate) fn finish_recording_copies() -> Vec<String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn finish_recording_copies() -> Vec<String> {
     COPIES.with_borrow_mut(|copies| {
         copies
             .take()
@@ -167,6 +236,14 @@ pub(crate) fn file_cache() -> Option<PathBuf> {
     dirs::cache_dir().map(|folder| folder.join("Alfonso").join("files"))
 }
 
+fn reader_cache(_s: &super::State) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(test) = &_s.copy_test {
+        return Some(test.cache.clone());
+    }
+    file_cache()
+}
+
 fn start(s: &mut App, command: FileCommand, app: Option<native::App>, tx: &mut Tx) {
     let Some(view) = active_mut(&mut s.windows.get_mut(tx.window_key()).dialog) else {
         return;
@@ -180,6 +257,7 @@ fn start(s: &mut App, command: FileCommand, app: Option<native::App>, tx: &mut T
             .or(view.stored_path.as_deref())
             .map(str::to_owned)
     {
+        view.copy.check = true;
         match path_text(command, Path::new(&path)) {
             Ok(text) => {
                 view.copied = true;
@@ -192,17 +270,63 @@ fn start(s: &mut App, command: FileCommand, app: Option<native::App>, tx: &mut T
     let Some(live) = s.live.as_ref() else {
         return;
     };
+    // A check started before the press must not replace the press's newer answer.
+    view.copy.pending = None;
     let stored = live.files_conn(&s.data, s.data.document_computer(&view.document));
     let conn = live.document_conn(&mut s.data, &view.document);
     let document = view.document.clone();
-    let address = rules::attachment_address(&document, &s.model.asks);
-    let cache = file_cache();
-    let copying = command.copies_path();
+    let address = rules::attachment_address(&document, &s.model.asks, view.apart);
+    let cache = reader_cache(&s.documents);
+    let source = view.copy.source.clone();
+    #[cfg(test)]
+    let test = s.documents.copy_test.clone();
     view.file_job = Some(live.document_task(async move {
-        let path =
-            rules::prepare_local_file(document, copying, address, cache.as_deref(), stored, conn)
-                .await;
-        finish(command, path, app.as_ref())
+        let file = match source.as_ref().filter(|_| !command.copies_path()) {
+            Some(source) => match source.existing(command.copy_choice()) {
+                Ok(Some(file)) => Ok(LocalFile::from(file)),
+                Ok(None) => {
+                    rules::prepare_local_file(
+                        document,
+                        command,
+                        address,
+                        cache.as_deref(),
+                        stored,
+                        conn,
+                    )
+                    .await
+                }
+                Err(reason) => Err(reason),
+            },
+            None => {
+                rules::prepare_local_file(
+                    document,
+                    command,
+                    address,
+                    cache.as_deref(),
+                    stored,
+                    conn,
+                )
+                .await
+            }
+        };
+        let source = file
+            .as_ref()
+            .ok()
+            .and_then(|file| file.source.clone())
+            .or(source);
+        let copy = source.and_then(|source| source.state().ok().map(|state| (source, state)));
+        let path = file.map(|file| file.path);
+        #[cfg(test)]
+        if let (Some(test), Ok(path)) = (test, &path) {
+            if command == FileCommand::OpenIn {
+                return (Finished::Apps(Ok(super::scenes::sample_apps())), copy);
+            }
+            if !command.copies_path() {
+                test.opened.lock().unwrap().push((command, path.clone()));
+                return (Finished::File(command, Ok(None)), copy);
+            }
+        }
+        (finish(command, path, app.as_ref()), copy)
     }));
 }
 
@@ -241,7 +365,7 @@ fn run_native(
 ) -> Result<Option<String>, String> {
     match command {
         FileCommand::OpenIn => unreachable!(),
-        FileCommand::OpenInDefaultApp => native::Opener::default()
+        FileCommand::OpenInDefaultApp | FileCommand::OpenOriginal => native::Opener::default()
             .open(&path, app)
             .map(|_| None)
             .map_err(String::from),
@@ -285,7 +409,8 @@ pub(super) fn show_menu(
     let Some(view) = active(s, which) else {
         return;
     };
-    *s.windows.get_mut(which).menu = Some(open_in_menu(menu_anchor(view), apps, file));
+    let copy = note(view, s.model.now, s.zone()).map(|words| (words, view.copy.state.changed()));
+    *s.windows.get_mut(which).menu = Some(file_menu(menu_anchor(view), apps, copy, file));
 }
 
 pub(crate) fn open_in_menu(
@@ -293,11 +418,21 @@ pub(crate) fn open_in_menu(
     apps: Option<Result<Vec<native::App>, String>>,
     pick: impl Fn(&mut App, FileCommand, Option<native::App>, &mut Tx) + Clone + 'static,
 ) -> menu::Opened {
+    file_menu(anchor, apps, None, pick)
+}
+
+fn file_menu(
+    anchor: String,
+    apps: Option<Result<Vec<native::App>, String>>,
+    copy: Option<(String, bool)>,
+    pick: impl Fn(&mut App, FileCommand, Option<native::App>, &mut Tx) + Clone + 'static,
+) -> menu::Opened {
     let command = |label: String, command, app| {
         let pick = pick.clone();
         menu::Item::action(label, move |s, tx| pick(s, command, app, tx))
     };
     let mut items = Vec::new();
+    let loaded = apps.is_some();
     let has_apps = matches!(&apps, Some(Ok(apps)) if !apps.is_empty());
     match apps {
         None => items.push(disabled(rules::FINDING_APPS.into())),
@@ -331,19 +466,33 @@ pub(crate) fn open_in_menu(
             _ => unreachable!("file commands are plain menu items"),
         }
     }
-    menu::Opened::new(anchor, FileCommand::OpenIn.label(), items).separators(separators)
+    if loaded && copy.as_ref().is_some_and(|(_, changed)| *changed) {
+        separators.push(items.len());
+        let open = FileCommand::OpenOriginal;
+        items.push(command(open.label().into(), open, None));
+    }
+    let menu = menu::Opened::new(anchor, FileCommand::OpenIn.label(), items).separators(separators);
+    match copy {
+        Some((words, _)) => menu.note(words),
+        None => menu,
+    }
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(answer) = active(s, tx.window_key())
+    let Some((answer, copy)) = active(s, tx.window_key())
         .and_then(|view| view.file_job.as_ref())
         .and_then(|job| job.try_recv().ok())
     else {
-        return false;
+        return poll_copy(s, tx.window_key());
     };
     let view = active_mut(&mut s.windows.get_mut(tx.window_key()).dialog)
         .expect("the reader held the completed file command");
     view.file_job = None;
+    if let Some((source, state)) = copy {
+        view.copy.source = Some(source);
+        view.copy.state = state;
+        view.copy.check = false;
+    }
     match answer {
         Finished::Apps(apps) => {
             let anchor = menu_anchor(view);
@@ -369,6 +518,66 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
+pub(crate) fn refresh_copy(s: &mut App, which: impl Which) {
+    let dialog = crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog);
+    if let Some(view) = active_mut(dialog) {
+        view.copy.check = true;
+    }
+}
+
+fn poll_copy(s: &mut App, which: impl Which) -> bool {
+    let window = s.windows.get_mut(which);
+    if window.gate.looks_only() {
+        return false;
+    }
+    let Some(view) = active_mut(crate::shown::Shown::quiet(&mut window.dialog)) else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(pending) = &view.copy.pending {
+        match pending.try_recv() {
+            Ok(answer) => {
+                view.copy.pending = None;
+                if let Some((source, state)) = answer {
+                    view.copy.source = Some(source);
+                    changed = view.copy.state != state;
+                    view.copy.state = state;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => view.copy.pending = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if view.copy.check
+        && view.copy.pending.is_none()
+        && view.file_job.is_none()
+        && view.screen.get_mut().visible
+        && has_copy(view)
+        && let (Some(live), Some(cache)) = (s.live.as_ref(), reader_cache(&s.documents))
+    {
+        view.copy.check = false;
+        let document = view.document.clone();
+        let title = view.title.clone();
+        let original = view.copy.original.clone();
+        let source = view.copy.source.clone();
+        view.copy.pending = Some(live.document_task(async move {
+            let (stored, chat) = match &original {
+                Some(Original::Stored(file)) => (Some(file), None),
+                Some(Original::Chat(mime)) => (None, Some(mime.as_str())),
+                None => (None, None),
+            };
+            let source =
+                rules::local_copy_source(&document, &cache, &title, stored, chat).or(source)?;
+            let state = source.state().ok()?;
+            Some((source, state))
+        }));
+    }
+    if changed {
+        let _ = &mut *window.dialog;
+    }
+    changed
+}
+
 pub(crate) fn action_failure(command: FileCommand, reason: String) -> String {
     let words = if command.copies_path() {
         rules::COPY_FAILED
@@ -380,7 +589,12 @@ pub(crate) fn action_failure(command: FileCommand, reason: String) -> String {
 
 #[cfg(test)]
 mod clipboard_fence {
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    use crate::palette::fence::{name_in, place, window_sources};
 
     /// Words and single punctuation marks with their byte offsets, without
     /// whitespace, comments or string and character literals.
@@ -493,7 +707,7 @@ mod clipboard_fence {
         at
     }
 
-    fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
+    fn walk(root: &(String, PathBuf), dir: &Path, errors: &mut Vec<String>) {
         for entry in fs::read_dir(dir).expect("source directory") {
             let entry = entry.expect("source entry");
             let path = entry.path();
@@ -504,12 +718,7 @@ mod clipboard_fence {
             if !path.extension().is_some_and(|ext| ext == "rs") {
                 continue;
             }
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/");
+            let name = name_in(root, &path);
             // This file holds the one guarded clipboard write.
             if name == "panes/document/outside.rs" {
                 continue;
@@ -535,7 +744,7 @@ mod clipboard_fence {
                     && tokens.get(at + 2).is_some_and(|t| t.1 == "(");
                 if direct {
                     let line = text[..tokens[at].0].bytes().filter(|&b| b == b'\n').count() + 1;
-                    errors.push(format!("src/{name}:{line}: writes the clipboard"));
+                    errors.push(format!("{}:{line}: writes the clipboard", place(&name)));
                 }
                 at += 1;
             }
@@ -544,9 +753,10 @@ mod clipboard_fence {
 
     #[test]
     fn clipboard_copies_go_through_copy_text() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut errors = Vec::new();
-        walk(&root, &root, &mut errors);
+        for root in window_sources(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+            walk(&root, &root.1, &mut errors);
+        }
         errors.sort();
         assert!(
             errors.is_empty(),

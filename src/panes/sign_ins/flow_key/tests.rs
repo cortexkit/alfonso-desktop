@@ -18,7 +18,9 @@ use subc_client_rs::CallError;
 
 use super::super::route::{self, Arrival, StandIn};
 use super::*;
-use crate::screen_tests::{click, quiet_motion, rect_of, settle, window_of};
+use crate::screen_tests::{
+    assert_same_look, click, look_without, quiet_motion, rect_of, settle, window_of,
+};
 use crate::state::FIRST;
 
 mod answers;
@@ -71,7 +73,9 @@ fn record(_: &mut App, effect: Effect, _: &mut Tx) {
         }
         Effect::WatchSession(watch) => route.watches.push(watch),
         Effect::WatchInventory(_) => route.lists_watched += 1,
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("the form opens no page"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("the form opens no page")
+        }
     });
 }
 
@@ -242,11 +246,16 @@ impl Rig {
 
     fn with_catalog(reply: &Value, catalog: &Value) -> Self {
         let mut rig = Self::waiting(reply);
-        rig.answer_home(&home("confirm"));
-        rig.answer_catalog(catalog);
-        rig.answer_services(&described());
-        rig.asked();
+        rig.answer_reads(catalog);
         rig
+    }
+
+    /// Answers every read of a window that waits, and says which were asked.
+    fn answer_reads(&mut self, catalog: &Value) -> Vec<String> {
+        self.answer_home(&home("confirm"));
+        self.answer_catalog(catalog);
+        self.answer_services(&described());
+        self.asked()
     }
 
     /// Takes `reply` as the watch's newest overview.
@@ -598,6 +607,67 @@ impl Rig {
         self.typed();
         self.press(draw::SAVE);
         assert_eq!(self.sent_one(), complete());
+    }
+}
+
+/// How the name of an Add key… button begins. The number after it counts the
+/// offers the pane has drawn, over all cases.
+const OFFER: &str = "/flow-key-";
+
+/// One window that several cases use in turn, each starting as from a new
+/// one with `reply` and the catalog `case` ([`Rig::ready`]).
+struct InTurn<'a> {
+    reply: &'a Value,
+    case: &'a str,
+    rig: Option<Rig>,
+    /// What the new window showed as the first case began, and what it had
+    /// asked by then.
+    new: (Vec<String>, Vec<String>),
+}
+
+impl<'a> InTurn<'a> {
+    fn new(reply: &'a Value, case: &'a str) -> Self {
+        Self {
+            reply,
+            case,
+            rig: None,
+            new: Default::default(),
+        }
+    }
+
+    /// The window for the case `what`. What the case before it did to the
+    /// sign-ins, the flows and the vault is dropped, everything is asked for
+    /// and answered anew, and the window must then have asked and show what
+    /// it did when it was new.
+    fn ready(&mut self, what: &str) -> &mut Rig {
+        let catalog = providers(self.case);
+        // Time doesn't go back, so a window in which it moved isn't used again.
+        // Nor is one that has built its list of agents anew from its service's
+        // answers: there are none here, so that list is empty.
+        let used = self
+            .rig
+            .take()
+            .filter(|rig| rig.clock.get() == EARLIER && !rig.rt.state.model.agents.is_empty());
+        let Some(mut used) = used else {
+            let mut rig = Rig::waiting(self.reply);
+            let asked = rig.answer_reads(&catalog);
+            self.new = (look_without(&rig.rt, OFFER), asked);
+            return self.rig.insert(rig);
+        };
+        used.rt.pointer_move(-1., -1.);
+        used.rt.update(|s, tx| {
+            tx.blur();
+            *s.panes.sign_ins = Default::default();
+            *s.data.flows = Default::default();
+            *s.data.local_vault = Default::default();
+            s.show_view_keyed("Focus");
+        });
+        settle(&mut used.rt, 2);
+        let mut rig = Rig::over(used.rt, self.reply, Some(1), &["connect-ref-bound/v1"]);
+        assert_eq!(rig.answer_reads(&catalog), self.new.1, "{what}: the reads");
+        assert_same_look(&look_without(&rig.rt, OFFER), &self.new.0, what);
+        assert_eq!(rig.sent(), [Value::Null; 0], "{what}: before the case");
+        self.rig.insert(rig)
     }
 }
 

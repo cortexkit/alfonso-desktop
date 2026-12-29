@@ -14,7 +14,7 @@ use super::cards::{card, dot};
 use super::inner::{self, Inner};
 use super::{
     ARCHIVING, BACK, Opened, PAGE, SCROLL, Window, about, closing, follow_archive, github,
-    list_key, over, parts, save_bar, show,
+    list_key, over, parts, permissions, save_bar, show,
 };
 use crate::creatures::PickerSize;
 use crate::dialog::persona_config;
@@ -53,9 +53,10 @@ pub(in crate::dialog::details) fn surface(
     } else {
         s.agent(opened.agent()).unwrap_or(&opened.original)
     };
-    let width = rules::WIDTH.min((room[0] - 2. * rules::CLEAR).max(0.));
+    let available = held.scene_width.map_or(room[0], |width| room[0].min(width));
+    let width = rules::WIDTH.min((available - 2. * rules::CLEAR).max(0.));
     let height = rules::HEIGHT.min((room[1] - 2. * rules::CLEAR).max(0.));
-    let narrow = room[0] < rules::NARROW;
+    let narrow = available < rules::NARROW;
     held.narrow.set(narrow);
     let column_wide = if narrow { DETAILS_NARROW } else { COLUMN };
     let inside = inner::of(s, opened, agent);
@@ -235,6 +236,7 @@ fn sign(part: Part) -> &'static Icon {
         Part::Abilities => &icons::PLUG,
         Part::Skills => &icons::BOOK_OPEN,
         Part::Automations => &icons::WORKFLOW,
+        Part::Permissions => crate::shell::place_icon(part.words()),
         Part::Folders => &icons::FOLDER,
         Part::GitHub => &icons::GITHUB,
         Part::Memory => &icons::BRAIN,
@@ -256,6 +258,7 @@ fn count(s: &App, opened: &Opened, part: Part) -> Option<usize> {
             rules::skills_on(held.read.as_ref()?)
         }
         Part::Automations => persona_config::automations(s, made),
+        Part::Permissions => permissions::count(s, opened).filter(|count| *count > 0),
         Part::Folders => folders::count(s, opened),
         Part::About | Part::GitHub | Part::Memory | Part::Tools | Part::Workers => None,
     }
@@ -434,7 +437,7 @@ fn ends(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) -> El {
         .children(retires)
 }
 
-fn quiet(
+pub(super) fn quiet(
     s: &App,
     key: &'static str,
     words: &'static str,
@@ -495,7 +498,7 @@ fn page(
     let part = held.part;
     let side = col().key(PAGE).h_full().grow(1.).min_w(0.).shrink();
     // The question stands in the foot whatever is shown over it.
-    let question = closing::asks(held).then(|| strip(s).child(closing::draw(s, &held.made, tab)));
+    let question = closing::draw(s, opened, tab).map(|question| strip(s).child(question));
     let Some(inside) = inside else {
         let action = match part {
             Part::Folders => folders::head_action(s, opened, tab),
@@ -512,6 +515,7 @@ fn page(
                 scrolled(part.words(), about::cards(s, opened, agent, tab, ends))
             }
             Part::Folders => scrolled(part.words(), folders::cards(s, opened, tab)),
+            Part::Permissions => permissions::content(s, opened, &agent.name, tab),
             Part::GitHub => scrolled(part.words(), parts::github(s, opened, &agent.name, tab)),
             Part::Memory => scrolled(part.words(), parts::memory(s, opened)),
             Part::Abilities | Part::Skills | Part::Automations | Part::Tools | Part::Workers => {
@@ -702,10 +706,12 @@ fn keys(s: &InWindow, opened: &Opened, part: Part, width: f32) -> El {
         opened.page,
         Page::Rename(_) | Page::Purpose(_) | Page::Avatar(_)
     ) && part == Part::About;
-    foot.escape_action(if row_open || opened.questions.editing() {
-        details_rules::CANCEL
-    } else {
-        rules::CLOSE_HINT
-    });
+    foot.escape_action(
+        if row_open || (opened.on_about() && opened.questions.editing()) {
+            details_rules::CANCEL
+        } else {
+            rules::CLOSE_HINT
+        },
+    );
     foot.standing(s, width, S24, FOOT)
 }

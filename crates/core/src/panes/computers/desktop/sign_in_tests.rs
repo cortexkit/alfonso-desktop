@@ -1,9 +1,28 @@
 use super::*;
 use OwnStanding::Absent;
 
+const CLOCK: (i64, Zone) = (0, Zone::Utc);
+
+#[test]
+fn join_cooldown_words_use_minutes_or_the_local_clock() {
+    const MINUTE: i64 = 60_000;
+    const NOON: i64 = 12 * 60 * MINUTE;
+    for (until, expected) in [
+        (NOON + 1, "Try again in 1 minute."),
+        (NOON + 11 * MINUTE + 1, "Try again in 12 minutes."),
+        (NOON + 140 * MINUTE, "Try again at 14:20."),
+        (
+            (24 * 60 + 9 * 60 + 10) * MINUTE,
+            "Try again tomorrow at 09:10.",
+        ),
+    ] {
+        assert_eq!(retry_when(until, NOON, Zone::Utc), expected);
+    }
+}
+
 #[test]
 fn sign_in_choices_have_marks_and_keep_their_number_keys() {
-    let (_, parts) = steps(&Joining::Choosing, Absent, false, None, false, false);
+    let (_, parts) = steps(&Joining::Choosing, Absent, false, None, false, false, CLOCK);
     let [Part::Line(_), Part::Buttons(buttons)] = parts.as_slice() else {
         panic!("expected the sign-in choice row");
     };
@@ -27,8 +46,17 @@ fn sign_in_code_panel_changes_words_and_actions_only_after_opening() {
         code: "WDJB-MJHT".into(),
         opened,
         notice: None,
+        silent: false,
     };
-    let (title, first) = steps(&state(Way::GitHub, false), Absent, false, None, true, false);
+    let (title, first) = steps(
+        &state(Way::GitHub, false),
+        Absent,
+        false,
+        None,
+        true,
+        false,
+        CLOCK,
+    );
     assert_eq!(title, Some("Joining your account"));
     let [Part::Line(line), Part::Code(code), Part::Buttons(buttons)] = first.as_slice() else {
         panic!("expected code and controls without a waiting line");
@@ -46,7 +74,15 @@ fn sign_in_code_panel_changes_words_and_actions_only_after_opening() {
     assert_eq!(buttons[0].action, Action::CopyAndOpen);
     assert!(matches!(buttons[1].mark, Some(Mark::Copy)));
 
-    let (_, waiting) = steps(&state(Way::Google, true), Absent, false, None, true, true);
+    let (_, waiting) = steps(
+        &state(Way::Google, true),
+        Absent,
+        false,
+        None,
+        true,
+        true,
+        CLOCK,
+    );
     let [
         Part::Line(line),
         Part::Code(_),
@@ -74,6 +110,7 @@ fn sign_in_code_panel_changes_words_and_actions_only_after_opening() {
         None,
         false,
         false,
+        CLOCK,
     );
     assert!(
         matches!(no_page.last(), Some(Part::Buttons(buttons)) if labels(buttons) == ["Copy code", "Cancel"])
@@ -109,13 +146,43 @@ fn sign_in_code_refusals_do_not_claim_success() {
             code: "WDJB-MJHT".into(),
             opened,
             notice: Some(notice),
+            silent: false,
         };
-        let (_, parts) = steps(&state, Absent, false, None, true, false);
+        let (_, parts) = steps(&state, Absent, false, None, true, false, CLOCK);
         assert!(matches!(&parts[2], Part::Line(line) if line.words == words));
         assert!(
             matches!(parts.last(), Some(Part::Buttons(buttons)) if buttons[0].action == if opened { Action::Open } else { Action::CopyAndOpen })
         );
     }
+}
+
+/// A provider that answers nothing for a while is named, with a way on. The
+/// sign-in stays open behind it, so its page can still be opened.
+#[test]
+fn a_provider_that_doesnt_answer_is_named_with_another_way_beside_it() {
+    let state = Joining::Browser {
+        way: Way::GitHub,
+        code: "WDJB-MJHT".into(),
+        opened: true,
+        notice: None,
+        silent: true,
+    };
+    let (_, parts) = steps(&state, Absent, false, None, true, false, CLOCK);
+    assert!(parts.iter().any(|part| matches!(part, Part::Line(line)
+        if line.words == "GitHub isn’t answering right now. Still trying…")));
+    let Some(Part::Buttons(buttons)) = parts.last() else {
+        panic!("expected the buttons");
+    };
+    assert_eq!(
+        labels(buttons),
+        [
+            "Open GitHub’s page again",
+            "Copy code",
+            "Choose another way",
+            "Cancel"
+        ]
+    );
+    assert_eq!(buttons[2].action, Action::Choose);
 }
 
 fn labels(buttons: &[Button]) -> Vec<&str> {
@@ -127,7 +194,7 @@ fn labels(buttons: &[Button]) -> Vec<&str> {
 #[test]
 fn a_request_that_takes_long_can_be_cancelled_with_the_button_and_escape() {
     for (state, stoppable) in [(Joining::Sending, false), (Joining::StillSending, true)] {
-        let (title, parts) = steps(&state, Absent, false, None, false, false);
+        let (title, parts) = steps(&state, Absent, false, None, false, false, CLOCK);
         assert_eq!(title, Some("Joining your account"));
         let Some(Part::Line(line)) = parts.first() else {
             panic!("expected what is under way");
@@ -177,7 +244,7 @@ fn an_address_that_has_an_account_says_so_and_offers_the_ways_that_reach_it() {
             ways: ways.clone(),
             tried: Way::Email,
         };
-        let (title, parts) = steps(&state, Absent, false, None, false, false);
+        let (title, parts) = steps(&state, Absent, false, None, false, false, CLOCK);
         assert_eq!(title, Some("Joining your account"));
         let [
             Part::Line(first),

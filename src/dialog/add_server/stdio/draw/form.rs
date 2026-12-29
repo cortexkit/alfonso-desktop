@@ -10,6 +10,7 @@ use alfonso_core::panes::catalog::add_server::stdio::variables::{KEY_UNCHECKED, 
 use super::super::super::draw::status;
 use super::super::super::page::{card, line, line_of, section};
 use super::*;
+use crate::ui::tick::tick_box;
 
 /// The least a variable's name and its value stand before the next part of
 /// the row goes below.
@@ -400,22 +401,6 @@ fn secret(s: &App, fields: &Fields, number: usize, keeps: bool) -> El {
     let id = fields.id;
     let p = &s.palette;
     let ink = if keeps { p.ink } else { p.faint_words() };
-    let tick = if fields.secret {
-        row().size(MARK, MARK).center().child(
-            row()
-                .size(TICK, TICK)
-                .radius(TICK_RADIUS)
-                .fill(ink)
-                .center()
-                .child(icon(&icons::CHECK, S12, p.sheet)),
-        )
-    } else {
-        row().child(icon(
-            &icons::SQUARE,
-            MARK,
-            if keeps { p.ink_3 } else { p.ink_4 },
-        ))
-    };
     let secret = row()
         .key(keys::variable_secret(id))
         .role("checkbox")
@@ -429,7 +414,7 @@ fn secret(s: &App, fields: &Fields, number: usize, keeps: bool) -> El {
         .center_y()
         .radius(RADIUS_CONTROL)
         .cursor(crate::ui::hand_if(keeps))
-        .child(tick.a11y_hidden())
+        .child(tick_box(p, fields.secret, keeps))
         .child(
             text(words::SECRET)
                 .font(BODY)
@@ -464,7 +449,8 @@ fn sandbox(s: &App, stdio: &Stdio) -> El {
             let stopped = own.sandbox_problem();
             let gone = matches!(stopped, Some(Blocked::SandboxUnavailable(_)));
             let title = sandbox.picked().map(|access| {
-                let title = strong(s, choices::title(access)).key("add-server-sandbox");
+                let title = choices::title_for(access, own.container());
+                let title = strong(s, title).key("add-server-sandbox");
                 if gone {
                     title.color(s.palette.faint_words())
                 } else {
@@ -501,20 +487,29 @@ fn sandbox(s: &App, stdio: &Stdio) -> El {
                     )
                     .children(said),
             );
-            rows.extend(reach(s, sandbox, offered));
+            rows.extend(reach(s, sandbox, offered, own.container()));
         }
     }
     section(s, words::SANDBOX, None).child(card(s, rows))
 }
 
 /// What the program can reach in the sandbox picked, or without one the
-/// warning that it runs as the person. Nothing for a sandbox this computer no
-/// longer offers, which would not hold the program to any of it.
-fn reach(s: &App, sandbox: &Sandbox, offered: &Offered) -> Option<El> {
+/// warning that it runs as the person, or that its `container` keeps the server
+/// apart. Nothing for a sandbox this computer no longer offers, which would not
+/// hold the program to any of it.
+fn reach(
+    s: &App,
+    sandbox: &Sandbox,
+    offered: &Offered,
+    container: Option<Container>,
+) -> Option<El> {
     let access = sandbox
         .picked()
         .filter(|access| offered.why_not(*access).is_none())?;
-    if let Some(words) = offered.notice(access) {
+    if let Some(words) = choices::kept_apart(access, container) {
+        return Some(kept_apart(s, words));
+    }
+    if let Some(words) = offered.notice(access, container) {
         return Some(notice(s, words));
     }
     let written = choices::can_write(access, sandbox.folders());

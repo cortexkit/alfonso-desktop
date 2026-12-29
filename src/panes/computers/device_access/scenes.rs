@@ -43,6 +43,12 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-devices-refused", |s| {
         stage(s, Story::Refused);
     }),
+    ("computers-devices-asks", |s| {
+        asked_stage(s, false);
+    }),
+    ("computers-devices-cannot-ask", |s| {
+        asked_stage(s, true);
+    }),
     ("computers-devices-nothing", |s| {
         stage(s, Story::Nothing);
     }),
@@ -260,11 +266,10 @@ pub(in crate::panes::computers) fn stage(s: &mut App, story: Story) -> u64 {
     pane
 }
 
-/// Phones and an app on the Computers page for reviewing device versions:
-/// a phone naming version and build, an app whose build equals its version,
-/// and one phone that named none. The paired computer also carries a version
-/// in the sample inventory to show that its row never draws one. `opened`
-/// opens the first phone's row to show the Version line in its details.
+/// Phones, an app and a computer on the Computers page for reviewing device
+/// versions: a phone and a computer naming version and build, an app whose
+/// build equals its version, and one phone that named none. `opened` opens
+/// the first phone's row to show the Version line in its details.
 fn versions_stage(s: &mut App, opened: bool) {
     storyboard(s, Storyboard::Rest);
     const VERSIONED_PHONE: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
@@ -294,8 +299,8 @@ fn versions_stage(s: &mut App, opened: bool) {
             .as_mut()
             .expect("an example inventory");
         inventory.devices[0].app_version = Some(AppVersion {
-            version: "9.9".into(),
-            build: "999".into(),
+            version: "0.2.0".into(),
+            build: "214".into(),
             seen_ms,
         });
         inventory.devices.extend([
@@ -312,8 +317,8 @@ fn versions_stage(s: &mut App, opened: bool) {
                 "macos",
                 "app",
                 Some(AppVersion {
-                    version: "2.4".into(),
-                    build: "2.4".into(),
+                    version: "0.2.0".into(),
+                    build: "0.2.0".into(),
                     seen_ms,
                 }),
             ),
@@ -362,9 +367,50 @@ fn finish_preview(editor: &mut Editor, also_off: Vec<UseRef>) {
             also_on: vec![],
             also_off,
             refused: vec![],
+            asks: false,
         }),
     );
 }
+
+/// The computer asks before it saves what [`Story::Off`] holds. With
+/// `cannot`, the save went out and this computer couldn't ask, because that
+/// isn't set up here.
+pub(super) fn asked_stage(s: &mut App, cannot: bool) -> u64 {
+    let pane = stage(s, Story::Off);
+    device_access::edit(&mut s.data, PHONE, |editor| {
+        let ticket = editor.preview_request().expect("the held change");
+        editor.previewed(
+            &ticket,
+            Ok(Preview {
+                also_on: vec![],
+                also_off: vec![link("send_now")],
+                refused: vec![],
+                asks: true,
+            }),
+        );
+        if cannot {
+            editor.arm(pane, Control::Save, || "scene-only".into());
+            let Press::Send(write, _) = editor.press(pane, Control::Save) else {
+                panic!("a picture of a refused save needs a staged request")
+            };
+            editor.began(write.clone());
+            editor.finished(
+                &write,
+                Err(Failure::NotConfirmed {
+                    words: CANNOT_ASK.into(),
+                    setup_required: true,
+                }),
+            );
+        }
+    });
+    if cannot {
+        crate::dialog::setup::scenes::service_setup_required(s);
+    }
+    pane
+}
+
+const CANNOT_ASK: &str =
+    "This computer can't ask whether it's you. Run ck setup operator-prompt. No change was made.";
 
 fn link(name: &str) -> UseRef {
     UseRef {

@@ -18,7 +18,7 @@ use crate::chat::levels::Level;
 use crate::chat::scenes::reply;
 use crate::chat::served::{self, Served};
 use crate::holder::pane_key;
-use crate::screen_tests::{rect_of, settle, window_of};
+use crate::screen_tests::{chat_area, rect_of, settle, window_of};
 use crate::state::FIRST;
 
 const PANE: u64 = 2;
@@ -146,7 +146,7 @@ impl Rig {
     }
 
     fn at_end(&self, pane: u64) -> bool {
-        self.rt.scroll_at_bottom(&format!("chat-{pane}")) == Some(true)
+        self.rt.scroll_at_bottom(&chat_area(&self.rt.state, pane)) == Some(true)
     }
 
     /// The key of the row that shows message `id`, by what the chat has.
@@ -173,7 +173,7 @@ impl Rig {
                 && element.key.as_deref() == Some(&*row)
                 && element.path.contains(&list)
         })?;
-        let view = rect_of(&self.rt, &format!("chat-{pane}"))?;
+        let view = rect_of(&self.rt, &chat_area(&self.rt.state, pane))?;
         Some(drawn.rect[1] - view[1])
     }
 
@@ -264,7 +264,7 @@ impl Rig {
     }
 
     fn wheel(&mut self, pane: u64, by: f32) {
-        let [x, y, w, h] = rect_of(&self.rt, &format!("chat-{pane}")).unwrap();
+        let [x, y, w, h] = rect_of(&self.rt, &chat_area(&self.rt.state, pane)).unwrap();
         let turn = rune::WheelEvent::new(0., by).at(x + w / 2., y + h / 2.);
         self.rt.wheel_event(turn);
         self.rt.frame(0.);
@@ -528,7 +528,7 @@ fn of_two_panes_on_one_chat_only_the_one_asked_moves() {
 
 /// The numbers of the messages in sight of `pane`, from the top down.
 fn numbers(rig: &Rig, pane: u64) -> Vec<u32> {
-    let [_, top, _, height] = rect_of(&rig.rt, &format!("chat-{pane}")).unwrap();
+    let [_, top, _, height] = rect_of(&rig.rt, &chat_area(&rig.rt.state, pane)).unwrap();
     let list = format!("/rows-{pane}/");
     let mut seen: Vec<(f32, u32)> = rig
         .rt

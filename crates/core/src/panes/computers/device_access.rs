@@ -7,8 +7,8 @@ mod words;
 pub use projection::{counts, reference, view_only};
 pub use rows::{Row, Tree};
 pub use words::{
-    KEYS, LOADING, SAVE_KEY, UNDO, VIEW_ONLY, VIEW_ONLY_DETAIL, button, caption, count, empty,
-    unavailable, unsaved, use_label,
+    ASKS, KEYS, LOADING, SAVE_KEY, UNDO, VIEW_ONLY, VIEW_ONLY_DETAIL, button, caption, count,
+    empty, unavailable, unsaved, use_label,
 };
 
 use crate::gate::Operation;
@@ -58,6 +58,12 @@ enum Problem {
     NotSaved,
     Uncertain,
     Refused(String),
+    /// This computer asked for the person's yes and didn't get it, or it
+    /// couldn't ask.
+    NotConfirmed {
+        words: String,
+        setup_required: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -313,6 +319,12 @@ impl Editor {
             .then_some("Couldn't check these changes.")
     }
 
+    pub fn preview_refused(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| !preview.refused.is_empty())
+    }
+
     pub fn preview_words(&self, computer: &str) -> Vec<String> {
         let Some((preview, body)) = self.preview.as_ref().zip(self.reported.as_ref()) else {
             return Vec::new();
@@ -330,7 +342,29 @@ impl Editor {
             Problem::NotSaved => format!("The changes weren't saved. {computer} didn't take them."),
             Problem::Uncertain => "Couldn't tell whether the changes were saved.".into(),
             Problem::Refused(names) => format!("Couldn't change: {names}."),
+            Problem::NotConfirmed { words, .. } => words.clone(),
         })
+    }
+
+    /// The service's words for a change it couldn't ask about, because asking
+    /// has to be set up on this computer first.
+    pub fn cannot_ask(&self) -> Option<&str> {
+        match &self.problem {
+            Some(Problem::NotConfirmed {
+                words,
+                setup_required: true,
+            }) => Some(words),
+            _ => None,
+        }
+    }
+
+    /// Drops that refusal once this computer can ask. The choices stay.
+    pub fn drop_cannot_ask(&mut self) -> bool {
+        let dropped = self.cannot_ask().is_some();
+        if dropped {
+            self.problem = None;
+        }
+        dropped
     }
 
     pub fn armed(&self, pane: u64, control: Control) -> bool {
@@ -418,6 +452,16 @@ impl Editor {
         });
     }
 
+    /// After a try that changed nothing, the choices stay for another one,
+    /// which gets an id of its own.
+    fn keep_choices(&mut self, attempt: &Attempt) {
+        self.lease = None;
+        if self.body_version != attempt.body_version {
+            self.invalidate_preview();
+            self.rebase();
+        }
+    }
+
     pub fn finished(&mut self, write: &Write, outcome: Result<Saved, Failure>) {
         if !self
             .sending
@@ -451,12 +495,18 @@ impl Editor {
                 self.problem = Some(Problem::NotSaved);
             }
             Err(Failure::NotSent) => {
-                self.lease = None;
-                if self.body_version != attempt.body_version {
-                    self.invalidate_preview();
-                    self.rebase();
-                }
+                self.keep_choices(&attempt);
                 self.problem = Some(Problem::NotSaved);
+            }
+            Err(Failure::NotConfirmed {
+                words,
+                setup_required,
+            }) => {
+                self.keep_choices(&attempt);
+                self.problem = Some(Problem::NotConfirmed {
+                    words,
+                    setup_required,
+                });
             }
             Err(Failure::Unknown) | Ok(_) => {
                 self.uncertain = Some(attempt);

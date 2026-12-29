@@ -88,7 +88,9 @@ pub fn running_for(now: i64, spawns: Option<&SpawnSnapshot>, module_id: &str) ->
 }
 
 /// What a row shows at its end: the health word of a module that isn't
-/// healthy, or the memory of one that is.
+/// healthy, or the memory of one that is. One that was healthy before the link
+/// went keeps its memory: every row would otherwise change for a link that is
+/// back in a moment, and the heading says that there is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Glance {
     Word(HealthWord),
@@ -97,7 +99,7 @@ pub enum Glance {
 
 pub fn glance(word: HealthWord, memory: Figure) -> Glance {
     match word {
-        HealthWord::Healthy => Glance::Memory(memory),
+        HealthWord::Healthy | HealthWord::LastSeenRunning => Glance::Memory(memory),
         other => Glance::Word(other),
     }
 }
@@ -115,6 +117,7 @@ pub fn tint(word: HealthWord) -> Option<Tint> {
         HealthWord::Degraded => Some(Tint::Degraded),
         HealthWord::Failing => Some(Tint::Failing),
         HealthWord::Healthy
+        | HealthWord::LastSeenRunning
         | HealthWord::Checking
         | HealthWord::NotBackYet
         | HealthWord::NotReported

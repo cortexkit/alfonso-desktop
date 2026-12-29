@@ -107,6 +107,34 @@ fn the_page_under_a_session_keeps_its_layout_mode_zoom_tabs_and_undo() {
     }
 }
 
+/// A click on a session's chat gives its pane the keyboard, and a sentence
+/// typed then is in its message box, as it is after a click in a Fonso's
+/// chat; after Escape the letters are the pane's commands.
+#[test]
+fn a_sentence_typed_after_a_click_on_a_session_is_in_its_box() {
+    let (mut rig, a) = listed_with_fonsos();
+    open_session(&mut rig, &a);
+    let chat = shown(&rig).unwrap();
+    let pane = super::super::chat::sheet(&rig.rt);
+    let [x, y, w, _] = crate::screen_tests::rect_of(&rig.rt, &pane).unwrap();
+    crate::screen_tests::click(&mut rig.rt, [x + w * 0.6, y + 8., 8., 8.]);
+    settle(&mut rig.rt, 2);
+    assert_eq!(focused(&rig.rt).as_ref(), Some(&pane));
+    assert!(!status_words(&rig.rt).iter().any(|words| words == "Panes"));
+    let mut typed = String::new();
+    for key in ["w", "d", "t", "m", " ", "q", "X", "2"] {
+        letter(&mut rig.rt, key);
+        typed.push_str(key);
+        assert_eq!(box_words(&rig, &chat).as_deref(), Some(typed.as_str()));
+    }
+    assert_eq!(rig.rt.state.navigated_pane(FIRST), None);
+    press(&mut rig.rt, Key::Escape, Mods::default());
+    assert!(status_words(&rig.rt).iter().any(|words| words == "Panes"));
+    letter(&mut rig.rt, "w");
+    assert!(rig.rt.state.navigated_pane(FIRST).is_some());
+    assert_eq!(box_words(&rig, &chat).as_deref(), Some(typed.as_str()));
+}
+
 #[test]
 fn every_letter_typed_over_a_session_lands_in_its_draft() {
     let (mut rig, a) = listed_with_fonsos();

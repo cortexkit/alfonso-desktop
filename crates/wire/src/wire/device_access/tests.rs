@@ -177,6 +177,7 @@ fn device_access_pinned_operations() {
                     also_on: vec![],
                     also_off: vec![],
                     refused: vec![],
+                    asks: false,
                 };
                 match i {
                     9 => expected.also_off = vec![use_ref("publish"), use_ref("write")],
@@ -269,6 +270,50 @@ fn device_access_pinned_watch_uses_full_bare_bodies() {
         assert_eq!((write.state, write.reason), (state, reason));
         assert!(
             watch_body(&serde_json::to_vec(&json!({"result": case["body"]})).unwrap()).is_err()
+        );
+    }
+}
+
+const ASKED: &str =
+    include_str!("../../../../../fixtures/device-access-v1.6-pretag/confirmation.json");
+
+/// Switching something on again asks the person at this computer first. The
+/// preview says so, and without their yes nothing changes.
+#[test]
+fn device_access_a_change_that_asks_the_person_says_so_and_why_it_failed() {
+    let v: Value = serde_json::from_str(ASKED).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 5);
+    let preview = |at: usize| -> Preview {
+        bare(&serde_json::to_vec(&cases[at]["reply"]["body"]).unwrap()).unwrap()
+    };
+    assert!(preview(0).asks, "switched on");
+    assert!(!preview(1).asks, "switched off");
+    // An older version never asks, and says nothing of it.
+    let mut older = cases[0]["reply"]["body"].clone();
+    older.as_object_mut().unwrap().remove("asks");
+    let older: Preview = bare(&serde_json::to_vec(&older).unwrap()).unwrap();
+    assert!(!older.asks);
+
+    for (case, words) in cases[2..].iter().zip([
+        "You declined. No change was made.",
+        "This computer couldn't ask whether it's you. No change was made.",
+        "Nobody answered the question on this computer in time. No change was made.",
+    ]) {
+        let op = match case["request"]["method"].as_str().unwrap() {
+            "callosum.device_access_save" => Op::CallosumDeviceAccessSave,
+            "callosum.device_access_reset" => Op::CallosumDeviceAccessReset,
+            other => panic!("{other}"),
+        };
+        let refusal = serde_json::from_value(case["reply"]["error"].clone()).unwrap();
+        assert_eq!(
+            decode_write(op, Err(CallError::Module(refusal))),
+            Err(Failure::NotConfirmed {
+                words: words.into(),
+                setup_required: false,
+            }),
+            "{}",
+            case["case"]
         );
     }
 }

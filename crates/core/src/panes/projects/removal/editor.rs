@@ -113,12 +113,8 @@ enum Choices {
     /// Chat Views is still counting the records of checked chats, so the
     /// choices can't be previewed yet.
     Counting(Selection),
-    /// The combined preview of the choices shown. `asked` holds the
-    /// identity its ticket carries once [`Editor::reads`] handed it out.
-    Previewing {
-        pending: Pending,
-        asked: Option<Arc<()>>,
-    },
+    /// The combined preview of the choices shown.
+    Previewing { pending: Pending, read: ReviewRead },
     /// The preview matched; the removal is built and waits for a press.
     Ready(Box<Attempt>),
 }
@@ -144,12 +140,76 @@ impl Choices {
     }
 }
 
-/// A Chat Views read for the chats checked on one computer.
-enum Count {
-    /// Due to be handed out by [`Editor::reads`].
-    Queued(records::Query),
-    /// Handed out; only the ticket holding this token is answered.
-    Asked(Arc<()>),
+const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+const RECORD_RETRY_MS: u64 = 2_000;
+const RECORD_WAIT_MS: u64 = 120_000;
+
+/// A pending count or preview may be reading records the service hasn't
+/// finished gathering. It keeps the original choices and gives every read
+/// a new ticket, so a late reply cannot stand in for the new answer.
+struct ReviewRead {
+    deadline: u64,
+    retry_at: Option<u64>,
+    retried: bool,
+    asked: Option<Arc<()>>,
+}
+
+impl ReviewRead {
+    fn new(now_ms: u64) -> Self {
+        Self {
+            deadline: now_ms.saturating_add(RECORD_WAIT_MS),
+            retry_at: None,
+            retried: false,
+            asked: None,
+        }
+    }
+
+    fn hand_out(&mut self) -> Option<Arc<()>> {
+        if self.asked.is_some() || self.retry_at.is_some() {
+            return None;
+        }
+        let token = Arc::new(());
+        self.asked = Some(token.clone());
+        Some(token)
+    }
+
+    fn is_current(&self, token: &Arc<()>) -> bool {
+        self.asked
+            .as_ref()
+            .is_some_and(|asked| Arc::ptr_eq(asked, token))
+    }
+
+    fn try_again(&mut self, result: &Result<Vec<u8>, CallError>, now_ms: u64) -> bool {
+        if !matches!(result, Err(CallError::Module(error)) if error.code == PROVIDER_UNAVAILABLE)
+            || now_ms >= self.deadline
+        {
+            return false;
+        }
+        self.asked = None;
+        self.retried = true;
+        self.retry_at = Some(now_ms.saturating_add(RECORD_RETRY_MS).min(self.deadline));
+        true
+    }
+
+    fn next_ms(&self) -> Option<u64> {
+        self.retry_at
+            .or_else(|| self.retried.then_some(self.deadline))
+    }
+
+    fn timed_out(&self, now_ms: u64) -> bool {
+        self.retried && now_ms >= self.deadline
+    }
+
+    fn tick(&mut self, now_ms: u64) {
+        if self.retry_at.is_some_and(|at| now_ms >= at) {
+            self.retry_at = None;
+        }
+    }
+}
+
+struct Count {
+    query: Option<records::Query>,
+    read: ReviewRead,
 }
 
 /// One of the initial reads. `query` is taken when its one answer is
@@ -285,7 +345,7 @@ pub enum Shown {
         retry: Option<&'static str>,
     },
     /// The registry refused the removal. Nothing is sent again.
-    Refused { text: String },
+    Refused { text: String, cannot_ask: bool },
     /// The registry removed the registration and named this removal, and
     /// each service's status reads tell what it did with the checked groups.
     Removed(Results),
@@ -399,27 +459,19 @@ impl Editor {
             Phase::Review { choices, counts } => {
                 let mut reads = Vec::new();
                 for (computer, count) in counts.iter_mut() {
-                    if matches!(count, Count::Asked(_)) {
-                        continue;
-                    }
-                    let token = Arc::new(());
-                    let Count::Queued(query) = mem::replace(count, Count::Asked(token.clone()))
-                    else {
+                    let Some(token) = count.read.hand_out() else {
                         continue;
                     };
+                    let query = count.query.take().expect("queued count has its query");
                     reads.push(Read {
                         computer: computer.clone(),
                         request: query.request(),
                         ticket: ticket(self.revision, Kind::Records(query), token),
                     });
                 }
-                if let Choices::Previewing {
-                    pending,
-                    asked: asked @ None,
-                } = choices
+                if let Choices::Previewing { pending, read } = choices
+                    && let Some(token) = read.hand_out()
                 {
-                    let token = Arc::new(());
-                    *asked = Some(token.clone());
                     reads.push(Read {
                         computer: self.link.computer.clone(),
                         request: pending.request().clone(),
@@ -567,9 +619,19 @@ impl Editor {
         else {
             return Answered::Stale;
         };
-        if !matches!(counts.get(query.computer()), Some(Count::Asked(asked)) if Arc::ptr_eq(asked, token))
-        {
+        let Some(count) = counts
+            .get_mut(query.computer())
+            .filter(|count| count.read.is_current(token))
+        else {
             return Answered::Stale;
+        };
+        if count.read.timed_out(now_ms) {
+            self.stop(named_stop(name, Stop::ServiceRefused));
+            return Answered::Accepted;
+        }
+        if count.read.try_again(&result, now_ms) {
+            count.query = Some(query);
+            return Answered::Accepted;
         }
         counts.remove(query.computer());
         let accepted = match result {
@@ -608,11 +670,22 @@ impl Editor {
         result: Result<Vec<u8>, CallError>,
         now_ms: u64,
     ) -> Answered {
-        if !matches!(&self.phase, Phase::Review {
-            choices: Choices::Previewing { asked: Some(asked), .. }, ..
-        } if Arc::ptr_eq(asked, token))
-        {
+        let Phase::Review {
+            choices: Choices::Previewing { read, .. },
+            ..
+        } = &mut self.phase
+        else {
             return Answered::Stale;
+        };
+        if !read.is_current(token) {
+            return Answered::Stale;
+        }
+        if read.timed_out(now_ms) {
+            self.stop(Stop::Refused(PROVIDER_UNAVAILABLE.into()));
+            return Answered::Accepted;
+        }
+        if read.try_again(&result, now_ms) {
+            return Answered::Accepted;
         }
         let Phase::Review {
             choices: Choices::Previewing { pending, .. },
@@ -654,6 +727,9 @@ impl Editor {
                 self.preview_computer_stop(Stop::Unanswered)
             }
             confirmation::Failure::Reply(removal::Failure::InUse(_)) => Stop::Blocked(None),
+            confirmation::Failure::Reply(removal::Failure::CannotAsk) => {
+                Stop::Refused(crate::wire::projects::PRESENCE_UNAVAILABLE.into())
+            }
             confirmation::Failure::Reply(removal::Failure::Refused(code)) => Stop::Refused(code),
         }
     }
@@ -685,7 +761,7 @@ impl Editor {
                 self.phase = Phase::Review {
                     choices: Choices::Previewing {
                         pending,
-                        asked: None,
+                        read: ReviewRead::new(now_ms),
                     },
                     counts,
                 }
@@ -761,9 +837,8 @@ impl Editor {
         }
     }
 
-    /// The time passed in reached a review's expiry: the review stops. Once
-    /// the removal is confirmed, status reads whose turn came are queued
-    /// instead, while the results are shown.
+    /// Ages the review and releases delayed reads. After removal, status
+    /// reads whose turn came are queued while the results are shown.
     pub fn tick(&mut self, now_ms: u64) {
         let shown = self.shown();
         if let Phase::Sent(sent) = &mut self.phase {
@@ -771,6 +846,25 @@ impl Editor {
         }
         if self.expired(now_ms) {
             self.stop(Stop::Expired);
+        } else if let Phase::Review { choices, counts } = &mut self.phase {
+            if let Some((computer, _)) = counts
+                .iter()
+                .find(|(_, count)| count.read.timed_out(now_ms))
+            {
+                let name = member_name(&self.roster, computer);
+                self.stop(named_stop(name, Stop::ServiceRefused));
+                return;
+            }
+            for count in counts.values_mut() {
+                count.read.tick(now_ms);
+            }
+            if let Choices::Previewing { read, .. } = choices {
+                if read.timed_out(now_ms) {
+                    self.stop(Stop::Refused(PROVIDER_UNAVAILABLE.into()));
+                } else {
+                    read.tick(now_ms);
+                }
+            }
         }
     }
 
@@ -779,12 +873,19 @@ impl Editor {
         self.visible && !self.covered
     }
 
-    /// When the caller should next call [`Editor::tick`] for a status read
-    /// to fall due. `None` while the results aren't shown, and once nothing
-    /// is left to read.
+    /// When the caller should next call [`Editor::tick`] for a delayed
+    /// review read or a status read while the results are shown.
     pub fn next_read_ms(&self) -> Option<u64> {
         match &self.phase {
             Phase::Sent(sent) if self.shown() => sent.follow().and_then(|f| f.next_due()),
+            Phase::Review {
+                choices: Choices::Previewing { read, .. },
+                ..
+            } => read.next_ms(),
+            Phase::Review { counts, .. } => counts
+                .values()
+                .filter_map(|count| count.read.next_ms())
+                .min(),
             _ => None,
         }
     }
@@ -988,7 +1089,13 @@ impl Editor {
         };
         match selection.begin_records(computer, now_ms) {
             Ok(Some(query)) => {
-                counts.insert(computer.to_owned(), Count::Queued(query));
+                counts.insert(
+                    computer.to_owned(),
+                    Count {
+                        query: Some(query),
+                        read: ReviewRead::new(now_ms),
+                    },
+                );
             }
             Ok(None) => {
                 counts.remove(computer);
@@ -1014,7 +1121,13 @@ impl Editor {
                     Ok(sections) => {
                         let confirmation = match choices {
                             Choices::Counting(_) => Confirmation::Counting,
-                            Choices::Previewing { .. } => Confirmation::Checking(CHECKING_CHANGES),
+                            Choices::Previewing { read, .. } => {
+                                Confirmation::Checking(if read.retried {
+                                    sections::CHECKING_RECORDS
+                                } else {
+                                    CHECKING_CHANGES
+                                })
+                            }
                             Choices::Ready(attempt) => Confirmation::Ready {
                                 summary: attempt.summary().to_owned(),
                             },

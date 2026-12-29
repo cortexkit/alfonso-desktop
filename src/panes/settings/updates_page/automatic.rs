@@ -9,6 +9,7 @@ use super::super::{Edge, Page, fields, frame, views};
 use super::{App, drawn_updates, styled};
 use crate::source::catalog_reads::automatic;
 use crate::ui::scale::{S4, S8, S10, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
+use crate::ui::setup_offer;
 
 pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
     let p = &s.palette;
@@ -50,6 +51,12 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
             true,
         )
     };
+    let offer = if automatic::cannot_ask(s) {
+        use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+        setup_offer::cannot_ask(s, presence_words(PRESENCE_UNAVAILABLE).unwrap_or(""), note)
+    } else {
+        setup_offer::OfferedLine::unchanged(note)
+    };
     let body = col()
         .w_full()
         .min_w(0.)
@@ -81,18 +88,23 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
                 .w_full()
                 .wrap(),
         )
-        .child(
-            crate::ui::refusal_text(note, !s.windows.get(s.id()).gate.looks_only(), |words| {
-                styled(
-                    words,
-                    UPDATES_DETAIL,
-                    if warning { p.page_warning } else { p.ink_3 },
-                )
-            })
-            .pt(S4)
-            .w_full()
-            .wrap(),
-        );
+        .child(setup_offer::element(
+            s,
+            &format!("automatic-{pane}-setup-operator-prompt"),
+            &offer,
+            |note| {
+                crate::ui::refusal_text(note, !s.windows.get(s.id()).gate.looks_only(), |words| {
+                    styled(
+                        words,
+                        UPDATES_DETAIL,
+                        if warning { p.page_warning } else { p.ink_3 },
+                    )
+                })
+                .pt(S4)
+                .w_full()
+                .wrap()
+            },
+        ));
     col()
         .w_full()
         .min_w(0.)

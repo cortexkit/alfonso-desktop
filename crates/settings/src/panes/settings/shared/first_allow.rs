@@ -26,7 +26,7 @@ use crate::{
 };
 
 use super::{
-    super::admission::FrozenPair, Outcome, RegistrationObservation, Review, ReviewDraft,
+    super::admission::FrozenPair, Companion, Outcome, RegistrationObservation, Review, ReviewDraft,
     press::SigningJob,
 };
 
@@ -39,6 +39,7 @@ pub struct ReviewedChange {
     revision: u64,
     edit: Edit,
     reference: Arc<FrozenPair>,
+    also: Option<Box<Companion>>,
 }
 
 impl ReviewedChange {
@@ -50,35 +51,41 @@ impl ReviewedChange {
             revision: draft.revision,
             edit: draft.edit.clone(),
             reference: Arc::new(FrozenPair::new(draft.schema, draft.edit, draft.reference)?),
+            also: Companion::of(draft).ok()?.map(Box::new),
         })
     }
 }
 
 impl Reviewed for ReviewedChange {
     fn operation(&self) -> Operation {
-        let action = match &self.edit.action {
+        let action = |edit: &Edit| match &edit.action {
             EditAction::Set(value) => json!({ "set": value }),
             EditAction::Remove => json!("remove"),
         };
+        let digest = |edit: &Edit| hex::encode(Sha256::digest(action(edit).to_string().as_bytes()));
+        let also = self.also.as_deref().map(Companion::edit);
         let parts = |parts: &[&str]| -> String {
             parts
                 .iter()
                 .map(|part| format!("{}:{part}", part.len()))
                 .collect()
         };
+        let mut target = parts(&[
+            &self.opening.to_string(),
+            &self.revision.to_string(),
+            &self.edit.module_id,
+            &self.edit.path,
+            &self.reference.base_generation.to_string(),
+        ]);
+        let mut choice = parts(&["publish", &digest(&self.edit)]);
+        if let Some(also) = also {
+            target.push_str(&parts(&[&also.path]));
+            choice.push_str(&parts(&[&digest(also)]));
+        }
         Operation {
             kind: Op::FleetSettingPublish.name(),
-            target: parts(&[
-                &self.opening.to_string(),
-                &self.revision.to_string(),
-                &self.edit.module_id,
-                &self.edit.path,
-                &self.reference.base_generation.to_string(),
-            ]),
-            choice: parts(&[
-                "publish",
-                &hex::encode(Sha256::digest(action.to_string().as_bytes())),
-            ]),
+            target,
+            choice,
         }
     }
 }
@@ -121,6 +128,7 @@ impl<Owner: Copy + Eq> Review<Owner> {
             revision: self.identity.revision,
             edit: prepared.frozen.edit.clone(),
             reference: prepared.frozen.reference.clone(),
+            also: prepared.frozen.also.clone().map(Box::new),
         };
         let key = carried.redeem(rules, &fresh, now)?;
         if hex::encode(key.fingerprint()) != prepared.frozen.registration.key_fingerprint {

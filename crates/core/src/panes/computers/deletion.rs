@@ -308,7 +308,7 @@ pub fn sign_in_operation(action: super::desktop::Action) -> Option<Operation> {
         Action::Submit(Asks::Address) => ("account.delete_email_code", ""),
         Action::Submit(Asks::Code) => ("account.delete_verify", ""),
         // A deletion's sign-in never opens a second account.
-        Action::SecondAccount => return None,
+        Action::SecondAccount | Action::SendAgain(_) | Action::ChangeAddress(_) => return None,
         other => return other.operation(""),
     };
     Some(Operation {
@@ -477,6 +477,11 @@ pub fn card(step: &Step, sign_in: Option<&Joining>, now_ms: i64, zone: Zone) -> 
                 text(
                     "Nothing is deleted on your computers or on this computer. They are signed \
                      out and keep their data.",
+                ),
+                text(
+                    "If you use cloud backup, move or archive long conversations first. Their \
+                     older parts are only in the backup, so afterwards that isn\u{2019}t possible \
+                     any more.",
                 ),
                 text(
                     "What stays: usage and billing records, for 13 months. Packages you \

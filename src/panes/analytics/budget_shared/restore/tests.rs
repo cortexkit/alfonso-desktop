@@ -160,7 +160,10 @@ fn budget_restore_two_overrides_keep_their_own_buttons_even_for_an_equal_value()
     press(&mut rt, &month);
     until(&mut rt, |rt| opened(&rt.state).is_some());
     let id = opened(&rt.state).unwrap();
-    assert_eq!(held(&rt.state, &id).unwrap().span(), Span::Month);
+    let Some(Own::Limit(going)) = held(&rt.state, &id) else {
+        panic!("the review is of a limit");
+    };
+    assert_eq!(going.span(), Span::Month);
     let paths: Vec<_> = rt
         .state
         .settings_reads

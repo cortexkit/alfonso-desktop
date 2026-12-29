@@ -23,6 +23,12 @@ enum Scene {
     Code,
     /// This app goes along with "They match".
     CodeWithApp,
+    /// The same answer can let the other computer add computers here.
+    CodeWithBoth,
+    /// The person ticked that.
+    CodeWithBothTicked,
+    /// The same with long names in a narrow pane.
+    CodeWithBothLong,
     PeerMatched,
     Confirming,
     Refused,
@@ -91,6 +97,15 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-pair-code-with-app", |s| {
         show(s, Scene::CodeWithApp)
     }),
+    ("computers-pair-code-with-both", |s| {
+        show(s, Scene::CodeWithBoth)
+    }),
+    ("computers-pair-code-with-both-ticked", |s| {
+        show(s, Scene::CodeWithBothTicked)
+    }),
+    ("computers-pair-code-with-both-long", |s| {
+        show(s, Scene::CodeWithBothLong)
+    }),
     ("computers-pair-peer-matched", |s| {
         show(s, Scene::PeerMatched)
     }),
@@ -138,7 +153,7 @@ fn recorded_list(id: &str) -> computers::Candidates {
 }
 
 fn show(s: &mut App, scene: Scene) {
-    let narrow = scene == Scene::Narrow;
+    let narrow = matches!(scene, Scene::Narrow | Scene::CodeWithBothLong);
     storyboard(
         s,
         if narrow {
@@ -147,7 +162,10 @@ fn show(s: &mut App, scene: Scene) {
             Storyboard::Rest
         },
     );
-    let long = matches!(scene, Scene::Long | Scene::LongEnded | Scene::PairedLong);
+    let long = matches!(
+        scene,
+        Scene::Long | Scene::LongEnded | Scene::PairedLong | Scene::CodeWithBothLong
+    );
     let name = if long {
         "Build box in the northern communications headquarters interoperability laboratory"
     } else {
@@ -239,13 +257,19 @@ fn show(s: &mut App, scene: Scene) {
     if matches!(scene, Scene::Unpaired | Scene::NothingAutomatic) {
         return;
     }
-    if scene == Scene::CodeWithApp {
+    let ticked = match scene {
+        Scene::CodeWithBoth => Some(false),
+        Scene::CodeWithBothTicked | Scene::CodeWithBothLong => Some(true),
+        _ => None,
+    };
+    if ticked.is_some() || scene == Scene::CodeWithApp {
         // The account stands in for itself: only an app in it goes along.
         s.panes.computers.storyboard = None;
         super::super::desktop::scenes::joined(s);
         s.panes.computers.together.scene = Some(Along {
             device_key: String::new(),
             approval: Some(KeyAlong::ToMake),
+            computers: ticked,
         });
     }
     let now = s.model.now;
@@ -262,9 +286,13 @@ fn show(s: &mut App, scene: Scene) {
         session.step = match scene {
             Scene::Waiting | Scene::Long => Step::Waiting,
             Scene::Connecting => Step::Connecting,
-            Scene::Code | Scene::CodeWithApp | Scene::Narrow | Scene::Confirming => {
-                code(false, 118_000)
-            }
+            Scene::Code
+            | Scene::CodeWithApp
+            | Scene::CodeWithBoth
+            | Scene::CodeWithBothTicked
+            | Scene::CodeWithBothLong
+            | Scene::Narrow
+            | Scene::Confirming => code(false, 118_000),
             Scene::PeerMatched => code(true, 101_000),
             Scene::Refused => code(false, 74_000),
             Scene::Paired | Scene::PairedLong => Step::Paired {

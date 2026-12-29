@@ -140,6 +140,52 @@ fn land_thumb_at(rt: &mut Runtime<App>, key: &str, width: u32, height: u32) {
 }
 
 #[test]
+fn aft_read_page_draws_its_returned_picture_above_the_output() {
+    use super::super::scenes::aft::{PICTURE_OUTPUT, picture_page};
+
+    let message: Message = serde_json::from_value(json!({
+        "messageId":"dialog-step", "ordinal":7, "role":"assistant", "parts":[{
+            "type":"tool", "tool":"read", "status":"completed",
+            "input":{"path":"captures/station.png"}, "content":PICTURE_OUTPUT,
+            "media":[{"type":"file", "name":"station.png", "mime":"image/png",
+                "sha256":DIGEST, "byteCount":4800, "width":640, "height":160}]
+        }]
+    }))
+    .unwrap();
+    let mut rt = picture_window(picture_message("read", None, None));
+    open(&mut rt);
+    rt.update(|s, _| {
+        // The built-in adapter takes precedence over this older page in the
+        // desktop picker, so select the recorded page to exercise its painter.
+        super::super::active_mut(s, crate::state::FIRST)
+            .unwrap()
+            .test_page = Some(picture_page("captures/station.png"));
+    });
+    land_whole(
+        &mut rt,
+        Ok(ExactMessage {
+            message,
+            unavailable: None,
+        }),
+    );
+
+    const IMAGE: &str = "call-attachment-0-image";
+    reached(&mut rt, |rt| {
+        media_reads(rt).len() == 1 && rect_of(rt, IMAGE).is_some()
+    });
+    assert_eq!(media_reads(&rt)[0]["params"]["sha256"], DIGEST);
+    let before = rect_of(&rt, IMAGE).unwrap();
+    land_thumb_at(&mut rt, IMAGE, 640, 160);
+    assert_eq!(rect_of(&rt, IMAGE), Some(before));
+    assert!(
+        before[1] + before[3] <= top_of(&rt, PICTURE_OUTPUT).expect("the recorded page's output")
+    );
+    assert!(rt.elements().iter().any(|el| {
+        el.key.as_deref() == Some(IMAGE) && el.label.as_deref() == Some("station.png, Open")
+    }));
+}
+
+#[test]
 fn opening_reads_one_thumbnail_and_reopening_does_not_duplicate_it() {
     let mut rt = picture_window(picture_message(
         "read",

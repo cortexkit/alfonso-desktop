@@ -21,14 +21,15 @@ pub fn template_title<'a>(held: &'a Flows, id: &'a str) -> (&'a str, bool) {
     }
 }
 
+/// Who may make a flow from `template`, under the label that asks it.
 pub fn template_access(template: &Template) -> Option<String> {
     let makers = template.made_by.as_ref()?;
     if makers.agents == Some(true) {
-        return Some("Every Fonso may make one".into());
+        return Some("Every Fonso".into());
     }
     let personas = makers.personas.as_deref().unwrap_or_default();
     if personas.is_empty() {
-        return Some("No Fonso may make one".into());
+        return Some("No Fonso".into());
     }
     // Each listed persona shows the title Basal sent for it, or its id when
     // Basal sent none or a blank one. Two personas may share a title
@@ -47,7 +48,7 @@ pub fn template_access(template: &Template) -> Option<String> {
         }
     }
     Some(format!(
-        "Every Fonso with the {} persona may make one",
+        "Every Fonso with the {} persona",
         names.join(" or ")
     ))
 }
@@ -106,7 +107,7 @@ pub fn template_copies(
     at: NameClock,
 ) -> Result<Vec<TemplateCopy>, Notice<'static>> {
     let rows = overview(held, &None).map_err(|notice| match notice {
-        Notice::Failed(_) => Notice::Empty("Couldn’t read this template’s flows."),
+        Notice::Failed(_) => Notice::Empty("Couldn’t read this template’s automations."),
         _ => Notice::Reading,
     })?;
     Ok(rows

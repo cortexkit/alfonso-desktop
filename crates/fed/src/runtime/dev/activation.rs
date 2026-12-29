@@ -58,6 +58,7 @@ pub(in crate::runtime) struct Activation {
 pub(super) struct Reports {
     pub(super) state: watch::Sender<RuntimeState>,
     pub(super) deleted: watch::Sender<bool>,
+    pub(super) ended: watch::Sender<Option<crate::AccountEnded>>,
     pub(super) notices: watch::Sender<u64>,
     pub(super) too_old: watch::Sender<Option<OlderSide>>,
     pub(super) proxy_fault: watch::Sender<Option<AccountProxyFault>>,
@@ -85,6 +86,7 @@ impl Activation {
         store: Arc<FedStore>,
         secrets: Arc<Secrets>,
         key: Arc<DeviceKeypair>,
+        app_version: Option<cortexkit_fed_client::AppVersion>,
         reports: Reports,
     ) -> Self {
         let coordinator = Arc::new(ClientCoordinator::new(store.clone()));
@@ -94,7 +96,14 @@ impl Activation {
             key.clone(),
             coordinator.clone(),
             (relay.clone(), key.clone()),
+            app_version,
         ));
+        let on_grant = Arc::downgrade(&links);
+        store.on_pairing_grant(move |peer| {
+            if let Some(links) = on_grant.upgrade() {
+                links.repaired(peer);
+            }
+        });
         let stop = CancellationToken::new();
         let control = tokio::spawn({
             let config = control_config(control_url);
@@ -124,6 +133,11 @@ impl Activation {
                         renewal: renewal.terminal_changes(),
                         report: reports.too_old,
                     },
+                    ending: Ending {
+                        connected: Mutex::new(false),
+                        renewal: renewal.terminal_changes(),
+                        report: reports.ended,
+                    },
                     proxy: ProxyReport {
                         report: reports.proxy_fault,
                     },
@@ -132,6 +146,7 @@ impl Activation {
                 tokio::select! {
                     () = client.run(&renewal, &mut relay_requests, None) => {}
                     never = hooks.too_old.follow_renewal() => match never {},
+                    never = hooks.ending.follow_renewal() => match never {},
                 }
                 renewal.shutdown().await;
             }
@@ -186,16 +201,27 @@ impl Activation {
         self.key.public().fingerprint()
     }
 
-    /// This desktop's device credential, which the rendezvous service's
-    /// deletion read and cancel routes take.
-    pub(super) async fn device_token(&self) -> Option<zeroize::Zeroizing<String>> {
+    /// This desktop's device credential for rendezvous device routes.
+    pub(super) async fn device_token(
+        &self,
+        account: Option<String>,
+    ) -> Option<zeroize::Zeroizing<String>> {
         let secrets = self.secrets.clone();
         tokio::task::spawn_blocking(move || {
             let credential = secrets.control_credential().ok()??;
+            if let Some(account) = account
+                && crate::secrets::token_account(&credential.device_token).ok()? != account
+            {
+                return None;
+            }
             Some(zeroize::Zeroizing::new(credential.device_token.clone()))
         })
         .await
         .ok()?
+    }
+
+    pub(super) async fn until_stopped<F: Future>(&self, work: F) -> Option<F::Output> {
+        self.stop.run_until_cancelled(work).await
     }
 
     pub(super) fn public_key_hex(&self) -> String {
@@ -326,6 +352,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 struct Hooks {
     mirror: RegistryMirror<registry::Store>,
     deleted: watch::Sender<bool>,
+    ending: Ending,
     notices: watch::Sender<u64>,
     too_old: TooOld,
     proxy: ProxyReport,
@@ -405,6 +432,7 @@ impl ControlHooks for Hooks {
     type Candidates = ();
 
     fn status(&self, status: ControlStatus) {
+        self.ending.connection(status);
         self.too_old.connection(status);
         self.proxy.status(status);
     }
@@ -448,6 +476,9 @@ impl ControlHooks for Hooks {
         if reason == TerminalReason::AccountDeleted {
             self.deleted.send_replace(true);
         }
+        if reason == TerminalReason::DeviceRemoved {
+            self.ending.tell(crate::AccountEnded::Removed);
+        }
         // Keep the runner's own ending: this app stops connecting for the
         // account rather than waiting for a new sign-in here.
         Box::pin(async { false })
@@ -481,6 +512,81 @@ impl ControlHooks for Hooks {
         // service sends its latest notice again on the next connection,
         // which only leads to another read.
         Box::pin(async { Ok(false) })
+    }
+}
+
+/// A refused renewal describes an ending only once the previously issued
+/// sign-in no longer has a working control connection.
+struct Ending {
+    connected: Mutex<bool>,
+    renewal: watch::Receiver<Option<TerminalReason>>,
+    report: watch::Sender<Option<crate::AccountEnded>>,
+}
+
+impl Ending {
+    fn connection(&self, status: ControlStatus) {
+        let mut connected = self.connected.lock().unwrap();
+        *connected = matches!(status, ControlStatus::Connected);
+        self.check(*connected);
+    }
+
+    async fn follow_renewal(&self) -> Infallible {
+        let mut renewal = self.renewal.clone();
+        while renewal.changed().await.is_ok() {
+            self.check(*self.connected.lock().unwrap());
+        }
+        std::future::pending().await
+    }
+
+    fn check(&self, connected: bool) {
+        if !connected && let Some(reason) = self.renewal.borrow().as_ref().and_then(account_ended) {
+            self.tell(reason);
+        }
+    }
+
+    fn tell(&self, reason: crate::AccountEnded) {
+        self.report.send_if_modified(|held| {
+            let changed = *held != Some(reason);
+            *held = Some(reason);
+            changed
+        });
+    }
+}
+
+fn account_ended(reason: &TerminalReason) -> Option<crate::AccountEnded> {
+    use crate::AccountEnded;
+    match reason {
+        TerminalReason::DeviceRemoved => Some(AccountEnded::Removed),
+        TerminalReason::Revoked | TerminalReason::SignatureInvalid => {
+            Some(AccountEnded::SignInEnded)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn computers_account_ending_needs_a_final_service_reply() {
+    use crate::AccountEnded;
+    let (renewal, watch) = watch::channel(None);
+    let ending = Ending {
+        connected: Mutex::new(false),
+        renewal: watch,
+        report: watch::Sender::new(None),
+    };
+    ending.connection(ControlStatus::Unreachable);
+    assert_eq!(*ending.report.borrow(), None);
+    for (reason, shown) in [
+        (TerminalReason::DeviceRemoved, AccountEnded::Removed),
+        (TerminalReason::Revoked, AccountEnded::SignInEnded),
+        (TerminalReason::SignatureInvalid, AccountEnded::SignInEnded),
+    ] {
+        ending.report.send_replace(None);
+        renewal.send_replace(Some(reason));
+        ending.connection(ControlStatus::Connected);
+        assert_eq!(*ending.report.borrow(), None);
+        ending.connection(ControlStatus::Unreachable);
+        assert_eq!(*ending.report.borrow(), Some(shown));
     }
 }
 
@@ -619,6 +725,7 @@ mod tests {
             key.clone(),
             Arc::new(ClientCoordinator::new(store.clone())),
             (relay, key),
+            None,
         ));
         let mirror = RegistryMirror::new(Arc::new(registry::Store {
             store: store.clone(),
@@ -636,8 +743,13 @@ mod tests {
             notices,
             too_old: TooOld {
                 connection: Mutex::new(None),
-                renewal,
+                renewal: renewal.clone(),
                 report: too_old_report,
+            },
+            ending: Ending {
+                connected: Mutex::new(false),
+                renewal,
+                report: watch::Sender::new(None),
             },
             proxy: ProxyReport {
                 report: proxy_report,

@@ -16,8 +16,8 @@ pub(crate) mod fix;
 pub(super) mod line;
 #[cfg(not(test))]
 mod process;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 const CHECK_KILL_ON_DROP: bool = true;
 

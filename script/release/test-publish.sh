@@ -19,6 +19,12 @@ for platform in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
     done
     echo 1.2.3 > "setup-ck-$platform.txt"
 done
+intel=alfonso-desktop-darwin-x64.zip
+intel_setup=alfonso-setup-darwin-x64.zip
+decision=setup-availability-darwin-x64.txt
+echo 'Intel update' > "$intel"
+shasum -a 256 "$intel" > "$intel.sha256"
+echo false > "$decision"
 echo 2.34 > glibc-linux-x64.txt
 echo 2.35 > glibc-linux-arm64.txt
 
@@ -49,7 +55,7 @@ publish() { bash "$work/script/release/publish.sh" "$@" > "$work/out" 2>&1; }
 fail() { echo "$1" >&2; cat "$work/out" >&2; exit 1; }
 
 # No draft for a missing installer, changed checksum or different versions of
-# the CortexKit command line tool in the five installers.
+# the CortexKit command line tool in the installers.
 setup=alfonso-setup-darwin-arm64.zip
 mv "$setup" aside
 if publish v9.9.9; then fail 'a missing installer passed'; fi
@@ -61,7 +67,29 @@ mv aside "$setup.sha256"
 echo 1.2.4 > setup-ck-linux-arm64.txt
 if publish v9.9.9; then fail 'different bootstrap versions passed'; fi
 echo 1.2.3 > setup-ck-linux-arm64.txt
+mv "$intel" aside
+if publish v9.9.9; then fail 'the missing Intel update passed'; fi
+mv aside "$intel"
+rm "$decision"
+if publish v9.9.9; then fail 'the missing Intel Setup decision passed'; fi
+echo true > "$decision"
+if publish v9.9.9; then fail 'the missing Intel installer passed when required'; fi
+echo 'Intel installer' > "$intel_setup"
+shasum -a 256 "$intel_setup" > "$intel_setup.sha256"
+echo 1.2.4 > setup-ck-darwin-x64.txt
+if publish v9.9.9; then fail 'the different Intel bootstrap version passed'; fi
+echo 1.2.3 > setup-ck-darwin-x64.txt
+echo false > "$decision"
+if publish v9.9.9; then fail 'an unexpected Intel installer passed'; fi
 [[ ! -e "$RELEASES.log" ]] || fail 'an incomplete set reached GitHub'
+
+# When the signed index has an Intel ck, both Intel products go in the draft.
+echo true > "$decision"
+publish v9.9.9 --rehearse || fail 'the rehearsal with Intel Setup failed'
+grep -q 'with 24 files' "$work/out" || fail 'the rehearsal omitted Intel Setup'
+[ -z "$(ls "$RELEASES")" ] || fail 'the rehearsal with Intel Setup left something behind'
+echo false > "$decision"
+rm "$intel_setup" "$intel_setup.sha256" setup-ck-darwin-x64.txt
 
 # A rehearsal, also before the docs are online: nothing is left, nothing was public.
 PAGE=404 publish v9.9.9 --rehearse || fail 'the rehearsal failed'
@@ -79,7 +107,7 @@ if PAGE=404 publish v9.9.9; then fail 'it published before its docs were online'
 if SPOIL="$setup" publish v9.9.9; then fail 'a changed installer was published'; fi
 [[ -f "$RELEASES/v9.9.9.draft" ]] || fail 'the damaged version was not kept private'
 publish v9.9.9 || fail 'publishing failed'
-[ "$(ls "$RELEASES/v9.9.9" | wc -l | tr -d ' ')" = 20 ] && [ ! -e "$RELEASES/v9.9.9.draft" ] || fail 'the version is not whole and public'
+[ "$(ls "$RELEASES/v9.9.9" | wc -l | tr -d ' ')" = 22 ] && [ ! -e "$RELEASES/v9.9.9.draft" ] || fail 'the version is not whole and public'
 for file in alfonso-*.zip alfonso-*.zip.sha256; do cmp "$file" "$RELEASES/v9.9.9/$file"; done
 grep -q 'needs glibc 2.35 or newer' notes.md || fail 'the text names the wrong glibc'
 if publish v9.9.9; then fail 'it overwrote a published version'; fi

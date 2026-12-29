@@ -20,8 +20,6 @@ const INSIDE_RADIUS: f32 = 15.;
 pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
     let header = s.agent_model(agent).approval_header()?;
     let p = &s.palette;
-    let mut stamp = DefaultHasher::new();
-    header.review.hash(&mut stamp);
     let label = header.spoken_label();
     let mut detail = row().w_full().min_w(0.).center_y().gap(S4);
     let mut has_detail = false;
@@ -47,7 +45,7 @@ pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
     let window = s.id();
     Some(
         row()
-            .key(format!("chat-approval-{pane}-{:x}", stamp.finish()))
+            .key(key(pane, &header.review))
             .role("button")
             .label(label)
             .focusable(true)
@@ -102,6 +100,12 @@ pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
     )
 }
 
+pub(crate) fn key(pane: u64, review: &Review) -> String {
+    let mut stamp = DefaultHasher::new();
+    review.hash(&mut stamp);
+    format!("chat-approval-{pane}-{:x}", stamp.finish())
+}
+
 fn open(s: &mut App, pane: u64, shown: &Review, tx: &mut Tx) {
     let which = tx.window_key();
     if s.windows.get(which).dialog.is_some()
@@ -126,5 +130,10 @@ fn open(s: &mut App, pane: u64, shown: &Review, tx: &mut Tx) {
     if !shown.is_current(cards, now) || s.data.asks.computer_of(&shown.id).is_some() {
         return;
     }
-    crate::panes::ask_dialog::open(s, By::Press(tx), &shown.id);
+    let window = s.windows.id_of(which);
+    let focus = tx.focused().map(str::to_owned);
+    let assistive = tx.assistive_press();
+    if crate::panes::ask_dialog::open(s, By::Press(tx), &shown.id) {
+        crate::panes::ask_dialog::return_to_chat(s, window, pane, shown, focus, assistive);
+    }
 }

@@ -14,7 +14,7 @@ use super::{
     NewSource, Note, StartWith,
     address::{self, AddressRule},
     name::{self, NameField, NameRule},
-    vault::Picker,
+    vault::{self, Picker},
 };
 use crate::wire::projects::folder_jobs::{FailReason, Unconfirmed};
 
@@ -196,14 +196,14 @@ impl Draft {
 
     /// A started job failed for `reason`. The form opens again with every
     /// value kept, and a new Add takes a new key.
-    pub fn failed(&mut self, reason: FailReason) {
+    pub fn failed(&mut self, reason: &FailReason) {
         match reason {
             FailReason::UrlNotPublic => self.block = Some(Block::Private),
             FailReason::InstallationNotBound => {
                 self.block = Some(Block::Unbound);
                 self.github.drop_all();
             }
-            FailReason::CloneFailed | FailReason::Interrupted | FailReason::RateLimited { .. } => {}
+            _ => {}
         }
     }
 }
@@ -271,6 +271,54 @@ pub fn failure(reason: FailReason, computer: &str) -> Note {
             body: None,
             warning: true,
         },
+        FailReason::RootKeyExists { .. } => Note::warning(
+            "This repository already belongs to a project on your computers.",
+            "Open that project and add the folder there.",
+        ),
+        FailReason::DiskFull => warning("There isn’t enough free disk space for this copy."),
+        FailReason::RepositoryNotInInstallation => Note::warning(
+            "The GitHub App can’t use this repository.",
+            "Give the app access to the repository on GitHub, or choose another repository.",
+        ),
+        FailReason::PermissionNotAccepted => vault::State::Access {
+            login: "this account".into(),
+        }
+        .note()
+        .expect("an access refusal has a notice"),
+        FailReason::InstallationSuspended => Note::warning(
+            "This GitHub App installation is suspended.",
+            "Ask the account owner to restore it on GitHub, or choose another account.",
+        ),
+        FailReason::AccountSignInRequired => {
+            vault::State::SignIn.note().expect("sign-in has a notice")
+        }
+        FailReason::GithubUnavailable => {
+            vault::State::Offline.note().expect("offline has a notice")
+        }
+        FailReason::HubNotReady | FailReason::HubUnavailable => Note::warning(
+            "Your computers couldn’t share this project right now.",
+            "Check that they’re connected and try again.",
+        ),
+        FailReason::ProjectNotFound => {
+            warning("The project couldn’t be found. Choose another project.")
+        }
+        FailReason::CopyLeft { path } => Note::warning(
+            format!("The copy is in {path}, but the project couldn’t be made."),
+            "Add that folder as a project.",
+        ),
+        FailReason::Other { message } => Note {
+            title: concat!(crate::module_name!(ENTORHINAL), " couldn’t add the folder.").into(),
+            body: message.filter(|message| !message.trim().is_empty()),
+            warning: true,
+        },
+    }
+}
+
+fn warning(title: &str) -> Note {
+    Note {
+        title: title.into(),
+        body: None,
+        warning: true,
     }
 }
 

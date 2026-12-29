@@ -567,7 +567,8 @@ fn a_key_with_an_unknown_cost_is_asked_about_first() {
         "Save is on once one is picked"
     );
     press(&mut rt, cost_dialog::CANCEL);
-    settle(&mut rt, 3);
+    // Only the choice just made and not saved is asked about.
+    crate::dialog::discard::let_go(&mut rt);
     assert!(nothing_open(&rt), "Not now asks nothing more");
 }
 

@@ -32,28 +32,24 @@ use crate::{
     },
 };
 
-#[cfg(tests_in = "settings_reads")]
-mod first_apply;
-#[cfg(tests_in = "settings_reads")]
-mod first_read;
-#[cfg(tests_in = "settings_reads")]
-mod races;
-#[cfg(tests_in = "settings_reads")]
-mod reconnect;
-#[cfg(tests_in = "settings_reads")]
-mod results;
-#[cfg(tests_in = "settings_reads")]
-mod retry;
+tests_in! { settings_reads: mod day_start; }
+tests_in! { settings_reads: mod first_apply; }
+tests_in! { settings_reads: mod first_read; }
+tests_in! { settings_reads: mod races; }
+tests_in! { settings_reads: mod reconnect; }
+tests_in! { settings_reads: mod renewal; }
+tests_in! { settings_reads: mod results; }
+tests_in! { settings_reads: mod retry; }
 mod samples;
 // Render the actual review over recorded replies. A look-only window
 // deliberately has no Apply button, so it cannot model these controls.
-#[cfg(tests_in = "settings_reads")]
-#[path = "../../../../panes/analytics/budget_shared_scenes.rs"]
-mod scenes;
+tests_in! { settings_reads:
+    #[path = "../../../../panes/analytics/budget_shared_scenes.rs"]
+    mod scenes;
+}
 pub(in crate::source) mod service;
 pub(in crate::source::settings_reads::shared) mod status;
-#[cfg(tests_in = "settings_reads")]
-mod units;
+tests_in! { settings_reads: mod units; }
 
 use samples::{DAY, MACHINE, REGISTERED, Samples};
 use service::Service;
@@ -221,7 +217,7 @@ fn approvable(
             .next()
             && let Some(Opening::Reviewed(review)) = &active.opening
         {
-            assert_eq!(active.draft.change(), change);
+            assert_eq!(active.draft.limit().unwrap().change(), change);
             assert!(
                 !matches!(review.state(), ReviewState::NotApprovable { .. }),
                 "review was rejected: {:?}; calls: {:?}",
@@ -292,9 +288,17 @@ fn registration(
     epoch: u64,
     outcome: CheckOutcome,
 ) -> (ApprovalPublic, String, Arc<Mutex<Vec<AppConfirmAction>>>) {
+    registration_with_guard(s, epoch, outcome, GuardKind::PasswordOnly)
+}
+
+fn registration_with_guard(
+    s: &mut App,
+    epoch: u64,
+    outcome: CheckOutcome,
+    guard: GuardKind,
+) -> (ApprovalPublic, String, Arc<Mutex<Vec<AppConfirmAction>>>) {
     let memory = MemoryStore::default();
     let form = KeyForm::P256;
-    let guard = GuardKind::PasswordOnly;
     let key = memory
         .open(form, guard)
         .make_approval_if_absent(&store::slot())
@@ -375,11 +379,17 @@ impl Window {
     }
 
     fn with_cached_pair(outcome: CheckOutcome, samples: Samples, replacing: bool) -> Self {
-        Self::start_at(outcome, samples, replacing, (1440., 900.))
+        Self::start_at(
+            outcome,
+            samples,
+            replacing,
+            (1440., 900.),
+            GuardKind::PasswordOnly,
+        )
     }
 
     fn at_size(outcome: CheckOutcome, samples: Samples, size: (f32, f32)) -> Self {
-        Self::start_at(outcome, samples, false, size)
+        Self::start_at(outcome, samples, false, size, GuardKind::PasswordOnly)
     }
 
     fn start_at(
@@ -387,6 +397,7 @@ impl Window {
         samples: Samples,
         replacing: bool,
         size: (f32, f32),
+        guard: GuardKind,
     ) -> Self {
         let mut rt = window_of(size);
         let link = Link::Connected {
@@ -428,7 +439,7 @@ impl Window {
                     inbox.levels.due.insert(limits::key())
                 });
             }
-            registered = Some(registration(s, epoch, outcome));
+            registered = Some(registration_with_guard(s, epoch, outcome, guard));
             *s.live = Some(live);
         });
         let (public, fingerprint, prompts) = registered.unwrap();

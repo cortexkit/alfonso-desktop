@@ -3,7 +3,8 @@
 //! management surface): the list of every installed plugin with the
 //! Alfonso's access to each; and turning one on or off. Service Connections
 //! handles the computer check for a switch. Neither switch takes a request key. Pinned by
-//! `fixtures/plugin-access-v1.8`.
+//! `fixtures/plugin-access-v1.8`, and the names of the plugins in the list by
+//! `fixtures/plugin-access-v1.14`.
 //!
 //! Service Connections puts a refusal in the reply's body,
 //! `{"error": {"code", "message"}}`, rather than in an error frame. Both
@@ -13,7 +14,9 @@
 //! A plugin can also be turned on for all of the person's computers at once:
 //! Service Connections says what to sign ([`prepare`]), the person signs it
 //! here ([`crate::permission_sign::plugins`]), and [`grant_signed`] hands it
-//! back. Pinned by `fixtures/shared-permissions-writing-v1.1-pretag`.
+//! back. Pinned by `fixtures/shared-permissions-writing-v1.1-pretag`, and the
+//! record that such a row names by
+//! `fixtures/shared-permissions-writing-v1.2`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -107,6 +110,42 @@ pub struct Access {
     /// the person's computers.
     #[serde(default)]
     pub shared: bool,
+    /// The plugin's name for people, from its package. None from a Service
+    /// Connections that doesn't name its rows, and for a plugin installed
+    /// before packages had a name.
+    #[serde(default, deserialize_with = "title")]
+    pub title: Option<String>,
+    /// The signed record a shared access comes from. None for access on this
+    /// computer alone, from an earlier Service Connections, and while the
+    /// computer can't read its signed records.
+    #[serde(default, rename = "fleet", deserialize_with = "record")]
+    pub record: Option<Record>,
+}
+
+/// The signed record of a permission that counts on several computers, as
+/// both the plugin's row and the Permissions row of that access name it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Record {
+    pub grant_id: String,
+    /// The one permission meant among those of the record.
+    pub row_key: String,
+    /// The ids of the computers it counts on.
+    pub computers: Vec<String>,
+}
+
+/// A row's title, where it has words. One of another kind is no title, and
+/// doesn't make the list unreadable.
+fn title<'de, D: serde::Deserializer<'de>>(row: D) -> Result<Option<String>, D::Error> {
+    let title = Value::deserialize(row)?;
+    let title = title.as_str().map(str::trim);
+    Ok(title.filter(|title| !title.is_empty()).map(str::to_owned))
+}
+
+/// A row's record, whole or not at all: one that can't be read names nothing,
+/// and doesn't make the list unreadable.
+fn record<'de, D: serde::Deserializer<'de>>(row: D) -> Result<Option<Record>, D::Error> {
+    let record = Value::deserialize(row)?;
+    Ok(serde_json::from_value(record).ok())
 }
 
 /// The list's answer. `plugins` has no default: an answer without the list
@@ -175,11 +214,9 @@ pub fn list_reply(reply: Result<Vec<u8>, CallError>) -> Result<Vec<Access>, Stri
 pub enum Refusal {
     /// The person declined this computer's check.
     Declined,
-    /// This computer couldn't show its check.
-    CheckUnavailable,
-    /// The check was cut off: the app's route to Service Connections closed
-    /// while it waited for the answer.
-    CheckCutOff,
+    /// Also covers an expired or interrupted prompt. The refusal doesn't
+    /// establish whether the computer asked for verification.
+    CheckIncomplete,
     /// The package has no reviewed plugin install on this computer.
     NotInstalled,
     /// The plugin's install changed while the check was open.
@@ -223,7 +260,7 @@ pub enum Refusal {
 }
 
 /// The refusal Service Connections answers `code` with.
-fn refused_by(code: &str, message: &str, detail: Option<&Value>, field: Option<&str>) -> Refusal {
+fn refused_by(code: &str, detail: Option<&Value>, field: Option<&str>) -> Refusal {
     match code {
         "server_changed" => Refusal::ServerChanged,
         // A grant of a local server's plugin without its digest, recorded
@@ -231,15 +268,7 @@ fn refused_by(code: &str, message: &str, detail: Option<&Value>, field: Option<&
         "missing_digest" => Refusal::ServerUnchecked,
         "invalid_request" if field == Some("server_digest") => Refusal::ServerUnchecked,
         "operator_confirmation_declined" => Refusal::Declined,
-        // Both a check that couldn't be shown and a route that closed while
-        // the check was open come under one code; the message starts with
-        // the check's own code in the first case.
-        "operator_confirmation_unavailable"
-            if message.starts_with("operator_presence_unavailable") =>
-        {
-            Refusal::CheckUnavailable
-        }
-        "operator_confirmation_unavailable" => Refusal::CheckCutOff,
+        "operator_confirmation_unavailable" => Refusal::CheckIncomplete,
         "plugin_not_installed" => Refusal::NotInstalled,
         "plugin_install_changed" => Refusal::InstallChanged,
         "unknown_agent" => Refusal::UnknownAgent,
@@ -254,12 +283,12 @@ fn refused_by(code: &str, message: &str, detail: Option<&Value>, field: Option<&
 /// Why nothing could be prepared for a plugin, by the refusal of [`prepare`].
 /// None when Service Connections doesn't know the operation, so that a plugin
 /// is still turned on for this computer alone.
-pub(crate) fn unprepared(code: &str, message: &str, detail: Option<&Value>) -> Option<Refusal> {
+pub(crate) fn unprepared(code: &str, detail: Option<&Value>) -> Option<Refusal> {
     if super::not_offered(code) {
         return None;
     }
     crate::log_line!("plugin access: preparing a permission was refused: {code}");
-    Some(match refused_by(code, message, detail, None) {
+    Some(match refused_by(code, detail, None) {
         Refusal::Other => Refusal::NotPrepared,
         known => known,
     })
@@ -310,7 +339,7 @@ pub fn switched(op: Op, body: &[u8]) -> Result<State, Refusal> {
     if let Some((code, message, detail)) = body_refusal(&value) {
         log_write_refusal_parts(MODULE_ID, op.name(), code, message, detail);
         let field = refused_field(value.get("error"), detail);
-        return Err(refused_by(code, message, detail, field));
+        return Err(refused_by(code, detail, field));
     }
     serde_json::from_value::<Switched>(value)
         .map(|switched| switched.state)
@@ -325,7 +354,6 @@ pub fn switch_reply(op: Op, reply: Result<Vec<u8>, CallError>) -> Result<State, 
             log_write_refusal(MODULE_ID, op.name(), &refusal);
             Err(refused_by(
                 &refusal.code,
-                &refusal.message,
                 refusal.detail.as_ref(),
                 refused_field(None, refusal.detail.as_ref()),
             ))

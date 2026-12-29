@@ -362,7 +362,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         names: &names,
         registry: &registry,
     };
-    head.subtitle = Some(words::subtitle(execution, labels));
+    head.subtitle = Some(words::subtitle(execution, &title, labels));
     head.tile = execution
         .attribution
         .alfonso
@@ -435,8 +435,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     }
 }
 
-/// Everything above the calls: the three fields, the figures, the full
-/// run's cache, output and fee share, and what the figures leave out.
+/// Everything above the calls: when it started, how long it ran and in which
+/// program, the figures, the full run's cache, output and fee share, and what
+/// the figures leave out. A field or a line nothing is known about is left out.
 fn summary(s: &App, execution: &Execution, read: Option<&Detail>, range: Range) -> El {
     let p = &s.palette;
     let now = s.model.now;
@@ -451,16 +452,19 @@ fn summary(s: &App, execution: &Execution, read: Option<&Detail>, range: Range) 
         ),
     };
     let (third, runners) = rules::third_field(execution, layout, names);
+    let started = (
+        words::start_heading(execution, &zone_at(s, execution.started_at_ms)),
+        words::start_value(execution, zone),
+    );
     let fields = row()
         .w_full()
         .min_w(0.)
         .gap(S16)
-        .child(field(
-            p,
-            words::start_heading(execution, &zone_at(s, execution.started_at_ms)),
-            vec![words::start_value(execution, zone)],
-        ))
-        .child(field(p, second.0, vec![second.1]))
+        .children(
+            [started, second]
+                .into_iter()
+                .filter_map(|(label, value)| Some(field(p, label, vec![rules::known(value)?]))),
+        )
         .child(field(p, third, runners));
     // The full run's pricing counts are known only once every page of its
     // calls is loaded.
@@ -494,17 +498,14 @@ fn summary(s: &App, execution: &Execution, read: Option<&Detail>, range: Range) 
             tables
         }
     };
-    let whole = &execution.whole;
-    let lines = col()
-        .w_full()
-        .min_w(0.)
-        .child(amount_line(
-            p,
-            rules::READ_FROM_CACHE,
-            words::cache_read(&whole.tokens),
-        ))
-        .child(amount_line(p, rules::OUTPUT, words::output(&whole.tokens)))
-        .child(amount_line(p, rules::FEE_SHARE, rules::fee_share(whole)));
+    let lines = rules::lines(&execution.whole);
+    let lines = (!lines.is_empty()).then(|| {
+        col().w_full().min_w(0.).children(
+            lines
+                .into_iter()
+                .map(|(label, value)| amount_line(p, label, value)),
+        )
+    });
     let explanation = rules::explanation(execution, layout, range, zone)
         .map(|words| words_in(words, TEXT, p.ink_2).wrap().min_w(0.));
     col()
@@ -513,11 +514,11 @@ fn summary(s: &App, execution: &Execution, read: Option<&Detail>, range: Range) 
         .gap(S12)
         .child(fields)
         .children(tables)
-        .child(lines)
+        .children(lines)
         .children(explanation)
 }
 
-/// One of the three fields under the head: its name, then its value, one
+/// One of the fields under the head: its name, then its value, one
 /// line each where it has several.
 fn field(p: &Palette, label: String, values: Vec<String>) -> El {
     let spoken = format!("{label}: {}", values.join(", "));
@@ -635,7 +636,7 @@ fn figure_row(p: &Palette, row: FigureRow) -> El {
         rules::DEDUCED,
         row.deduced.spoken(),
     );
-    table_line(
+    let figures = table_line(
         words_in(row.label, style, p.ink).truncate().min_w(0.),
         [
             figure_lines([(row.calls, style, p.ink)]),
@@ -643,11 +644,27 @@ fn figure_row(p: &Palette, row: FigureRow) -> El {
             cost_lines(&row.cost, style, p),
             deduced_lines(&row.deduced, style, p),
         ],
-    )
-    .border_sides([1., 0., 0., 0.], p.rule)
-    .border_layout()
-    .role("row")
-    .label(spoken)
+    );
+    let spoken = match &row.credit {
+        Some(words) => format!("{spoken}. {words}"),
+        None => spoken,
+    };
+    col()
+        .w_full()
+        .min_w(0.)
+        .child(figures)
+        .children(row.credit.map(|words| {
+            col().w_full().min_w(0.).px(S12).pb(S8).child(
+                words_in(words, META, p.ink_3)
+                    .wrap()
+                    .min_w(0.)
+                    .a11y_hidden(),
+            )
+        }))
+        .border_sides([1., 0., 0., 0.], p.rule)
+        .border_layout()
+        .role("row")
+        .label(spoken)
 }
 
 fn cost_lines(cost: &Cost, style: TextStyle, p: &Palette) -> El {
@@ -737,6 +754,10 @@ fn toggle(s: &App, key: &ExecutionKey, expanded: bool) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .h(CONTROL_SMALL)
+        // Its words start where the lines over it do, and the room around
+        // them, which the pointer fills, stands outside.
+        .ml(-S6)
+        .self_start()
         .px(S6)
         .gap(S4)
         .center_y()

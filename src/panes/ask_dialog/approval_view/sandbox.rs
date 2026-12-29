@@ -20,13 +20,14 @@ use crate::panes::ask_dialog::sight::{self, COMMAND_LINE};
 use crate::panes::ask_dialog::{Opened, SERIF};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{CLEAR, S4, S6, S8, S10, S12};
+use crate::ui::tick::{MARK, tick_box};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 const CODE: TextStyle = TextStyle::new(12., REGULAR).lh(COMMAND_LINE).mono();
-/// The side of the box for the project's other worktrees.
-const TICK: f32 = 16.;
 
-/// What stands under the command, and the note on what in it looks alike.
+/// What stands under the command: the note the card was served with, the one on
+/// what in it looks alike, and the rest of the card.
+const NOTE: &str = "sandbox-command-note";
 const AFTER: &str = "sandbox-after";
 const LOOKALIKES: &str = "sandbox-lookalikes";
 
@@ -103,6 +104,15 @@ pub(super) fn draw(
         .w_full()
         .min_w(0.)
         .gap(S12)
+        // Why the Fonso wants it is what the person decides by, so it comes
+        // before the paths, which can run below the edge.
+        .children((!details.reason.0.is_empty()).then(|| {
+            col()
+                .min_w(0.)
+                .gap(CLEAR)
+                .child(caption(s, "Fonso’s words"))
+                .child(card(marked(s, &details.reason, BODY, false), p))
+        }))
         .children(details.always.as_ref().map(|always| {
             card(
                 col()
@@ -118,13 +128,6 @@ pub(super) fn draw(
             details
                 .background
                 .then(|| words(s, "Keeps running after you answer.", SMALL, p.ink_2).px(S4)),
-        )
-        .child(
-            col()
-                .min_w(0.)
-                .gap(CLEAR)
-                .child(caption(s, "Fonso’s words"))
-                .child(card(marked(s, &details.reason, BODY, false), p)),
         )
         .children(
             record
@@ -149,13 +152,19 @@ pub(super) fn draw(
         );
     let lookalikes = details.lookalikes(run);
     if let Some([_, height]) = rune::memo::layout_size(AFTER) {
-        let note = lookalikes
-            .and_then(|_| rune::memo::layout_size(LOOKALIKES))
-            .map_or(0., |[_, height]| CLEAR + height);
+        let notes: f32 = [
+            details.note.as_ref().map(|_| NOTE),
+            lookalikes.map(|_| LOOKALIKES),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(rune::memo::layout_size)
+        .map(|[_, height]| CLEAR + height)
+        .sum();
         // The command's box ends with its padding and its border.
         opened
             .sight
-            .command_ends(S12 + 1. + note + S12 + height + INSET);
+            .command_ends(S12 + 1. + notes + S12 + height + INSET);
     }
     let body = col()
         .key("approval-sections")
@@ -193,13 +202,19 @@ pub(super) fn draw(
             p,
         ))
         .child(
-            // The caption, and the note under the command, keep clear of
+            // The caption, and the notes under the command, keep clear of
             // the command's box.
             col()
                 .min_w(0.)
                 .gap(CLEAR)
                 .child(caption(s, "Command"))
                 .child(command(s, &details.command))
+                .children(
+                    details
+                        .note
+                        .as_ref()
+                        .map(|note| words(s, note, SMALL, p.ink_2).px(S4).key(NOTE)),
+                )
                 .children(
                     lookalikes.map(|note| words(s, note, SMALL, p.ink_2).px(S4).key(LOOKALIKES)),
                 ),
@@ -412,7 +427,7 @@ fn always_answer(
                         .px(S4)
                         .child(worktrees_box(s, row, opened.sandbox_worktrees))
                         .child(
-                            col().min_w(0.).pl(TICK + S8).children(
+                            col().min_w(0.).pl(MARK + S8).children(
                                 always
                                     .worktrees
                                     .iter()
@@ -421,15 +436,6 @@ fn always_answer(
                         )
                 }),
         )
-}
-
-/// The square of a box to tick, with its mark while it is.
-pub(super) fn tick(p: &crate::palette::Palette, ticked: bool) -> El {
-    let ink = if ticked { p.picked_mark } else { p.ink_4 };
-    rune::el()
-        .size(TICK, TICK)
-        .child(icon(&icons::SQUARE, TICK, ink))
-        .children(ticked.then(|| icon(&icons::CHECK, 11., ink).absolute(2.5, 2.5)))
 }
 
 /// The box for the project's other worktrees: a press, or Space while it
@@ -452,7 +458,7 @@ fn worktrees_box(s: &InWindow, row_at: usize, ticked: bool) -> El {
         .gap(S8)
         .center_y()
         .cursor(crate::ui::hand_if(enabled))
-        .child(tick(p, ticked))
+        .child(tick_box(p, ticked, true))
         .child(answer_words(s, escape::OTHER_WORKTREES, BODY, p.ink));
     if enabled {
         control.on_press(move |s: &mut App| send::sandbox_worktrees_toggled(s, which))

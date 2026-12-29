@@ -103,6 +103,7 @@ pub(in crate::panes::settings) fn show(s: &mut App, scene: Scene) {
                             provider: (*provider).into(),
                             model: (*model).into(),
                             billing: alfonso_core::wire::head_model::Billing::Subscription,
+                            title: None,
                         },
                     )
                     .collect(),

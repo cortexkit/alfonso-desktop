@@ -23,9 +23,17 @@ pub const DETAILS: &str = "Details";
 pub const DRY_RUN: &str = "Dry run";
 pub const NOT_ANSWERED: &str = "The request wasn't answered. Try again.";
 pub const SENDING: &str = "Sending your answer…";
-/// Why a secret-use card asks for nothing the Fonso will see.
-const SECRET_UNSEEN: &str =
+/// Why a secret-use card asks for nothing the Fonso will see: for keys, for
+/// saved logins, and where a card has both or a use this app doesn't know.
+const KEY_UNSEEN: &str =
     "The Fonso never sees the secret. The computer adds it to the Fonso's requests.";
+const LOGIN_UNSEEN: &str =
+    "The Fonso never sees the password. The computer types it into the sign-in form.";
+/// The same for a saved login whose yes also covers pressing the website's
+/// sign-in button.
+const SIGN_IN_UNSEEN: &str = "The Fonso never sees the password. The computer types it into the \
+                              sign-in form and presses the sign-in button.";
+const SECRETS_UNSEEN: &str = "The Fonso never sees these secrets.";
 pub const EXPLANATION_PREVIEW_LINES: usize = 4;
 
 #[derive(Default)]
@@ -231,6 +239,7 @@ pub struct Foot<'a> {
     pub notice: Option<Notice<'a>>,
     pub retry: Option<&'static str>,
     pub ordinary: Vec<Choice<'a>>,
+    pub answer_note: Option<&'static str>,
     pub no_answer: Option<Cow<'a, str>>,
     pub danger: Option<Danger<'a>>,
 }
@@ -390,13 +399,20 @@ pub fn show<'a>(
     let body = lead.and_then(|lead| lead.body);
     let picks_prompt = card
         .filter(|c| card_picks.is_some() && !c.prompt.trim().is_empty() && c.prompt != c.title)
-        .map(|c| c.prompt.as_str());
+        .map(super::prompt);
     let module = card
         .filter(|c| {
             c.agent.is_some() && !c.requester.is_empty() && !fleet_secret_card::names_no_fonso(c)
         })
         .map(|c| format!("From {}", c.requester));
-    let target = card.and_then(|c| Some((c.target.as_deref()?, c.target_kind.as_deref())));
+    let target = card.and_then(|c| {
+        let label = c.target.as_deref()?;
+        let repeated = c.kind == crate::settings_card_approval::KIND
+            && c.agent.is_none()
+            && c.target_kind.as_deref() == Some(crate::settings_card_approval::KIND)
+            && label == c.requester;
+        (!repeated).then_some((label, c.target_kind.as_deref()))
+    });
     let mut sections = Vec::new();
     // A flow's statements that name a provider to connect, rather than a
     // stored secret, show as the Connect section's rows, not as requests. A
@@ -705,6 +721,7 @@ pub fn show<'a>(
                 .and_then(|stop| grants::retry_choice(stop, ask))
                 .map(|(label, _)| label),
             ordinary: choices(false),
+            answer_note: card.and_then(|card| card.plan.as_ref()?.answer_note),
             // Omit the silence rule when the person must answer by phone,
             // and on a card that takes no answer here, which says only that.
             no_answer: card
@@ -732,7 +749,15 @@ pub fn show<'a>(
 fn asker(card: Option<&Card>, name: Option<&str>, computer: Option<&str>) -> String {
     super::who_asks(card, name, computer).map_or_else(
         || super::NO_ASKER.into(),
-        |who| super::super::asker_line(&who, false),
+        |who| {
+            if card
+                .is_some_and(|c| c.kind == crate::settings_card_approval::KIND && c.agent.is_none())
+            {
+                who
+            } else {
+                super::super::asker_line(&who, false)
+            }
+        },
     )
 }
 
@@ -779,23 +804,39 @@ fn key_uses<'a>(
         .collect()
 }
 
+/// How the secrets of these `uses` reach what they are for without the Fonso.
+/// Nothing where a program on a computer takes one, whose card says what it
+/// does with it.
+fn unseen<'a>(uses: impl IntoIterator<Item = &'a SecretUse>) -> Option<&'static str> {
+    let (mut keys, mut logins) = (true, true);
+    for one in uses {
+        match one {
+            SecretUse::Local(_) => return None,
+            SecretUse::ApiKey { .. } => logins = false,
+            SecretUse::Login { .. } => keys = false,
+            SecretUse::Other(_) => (keys, logins) = (false, false),
+        }
+    }
+    Some(match (keys, logins) {
+        (true, _) => KEY_UNSEEN,
+        (_, true) => LOGIN_UNSEEN,
+        _ => SECRETS_UNSEEN,
+    })
+}
+
 fn vault_explanation(card: &Card) -> Option<&'static str> {
     match card.vault.as_ref()?.as_ref().ok()? {
-        VaultCard::SecretUse { items }
-            if !items
-                .iter()
-                .any(|item| matches!(item.decoded.use_, SecretUse::Local(_))) =>
-        {
-            Some(SECRET_UNSEEN)
-        }
+        VaultCard::SecretUse { items } => unseen(items.iter().map(|item| &item.decoded.use_)),
         VaultCard::FleetSecretUse(fleet)
-            if !matches!(fleet.item.decoded.use_, SecretUse::Local(_))
-                && fleet.item.decoded.agent_id.is_some() =>
+            if fleet.item.decoded.agent_id.is_some() && fleet.item.decoded.sign_in =>
         {
-            Some(SECRET_UNSEEN)
+            Some(SIGN_IN_UNSEEN)
+        }
+        VaultCard::FleetSecretUse(fleet) if fleet.item.decoded.agent_id.is_some() => {
+            unseen([&fleet.item.decoded.use_])
         }
         VaultCard::FlowSecrets { .. } => Some(
-            "Allowing installs this version of the flow and lets it use every secret listed, until it's uninstalled or its version changes. To refuse a secret, decline the install.",
+            "Allowing installs this version of the automation and lets it use every secret listed, until it's uninstalled or its version changes. To refuse a secret, decline the install.",
         ),
         _ => None,
     }

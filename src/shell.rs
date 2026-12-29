@@ -11,9 +11,10 @@ use crate::chat::chat_ref::ChatRef;
 use crate::icons;
 use crate::palette::Palette;
 use crate::rail;
+use crate::shown::Shown;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::scale::{
-    GROUP_ABOVE, GROUP_BELOW, META, RADIUS_CHIP, S2, S4, S6, S8, S10, S12, S16,
+    GROUP_ABOVE, GROUP_BELOW, LABEL, META, RADIUS_CARD, RADIUS_CHIP, S2, S4, S6, S8, S10, S12, S16,
 };
 use crate::ui::{self, MEDIUM, MOD, SEMIBOLD, avatar, badge, icon, key_cap, label};
 use crate::views::{self, Component, NodeView as _, Reach};
@@ -40,12 +41,163 @@ pub use alfonso_core::views::PANE_INSET;
 /// Where macOS's window buttons end, when the system gives no figure.
 pub(crate) const WINDOW_BUTTONS_END: f32 = 12. + 54.;
 
+/// The page tabs' strip, which scrolls sideways where they don't all fit.
+const TABS: &str = "views";
+/// The button behind the strip that lists every page while some are hidden.
+pub(crate) const MORE_PAGES: &str = "more-pages";
+/// The room between two tabs, and between the strip and what follows it.
+const TAB_GAP: f32 = S2;
+/// A page's title gives way in a tab wider than this, so that a tab fits in
+/// the strip of a small window.
+const TAB_WIDEST: f32 = 220.;
+/// The room at a tab's ends before its picture or its title begins. As long as
+/// no more of it is out of sight, the tab is whole for a reader.
+const TAB_PAD: f32 = 9.;
+/// How far the strip's edge fades where tabs are hidden behind it.
+const TABS_FADE: f32 = 16.;
+/// The plus for a new page.
+const PLUS: f32 = 28.;
+/// The button for the hidden pages.
+const MORE_WIDTH: f32 = 64.;
+
 #[derive(Default)]
 pub(crate) struct TitleLayout {
+    /// The part of the title bar that the strip, its button and the plus share.
+    room: Option<[f32; 4]>,
     strip: Option<[f32; 4]>,
     /// Where each page's tab was last drawn, by the page's id, so a page
     /// another window moved meanwhile is still found where it is.
     tabs: std::collections::HashMap<String, [f32; 4]>,
+    /// What the strip was last scrolled for. The person may turn it to
+    /// anywhere until one of these changes.
+    seen: Option<Seen>,
+}
+
+/// The tab in front and its place among them, the strip's width and the width
+/// of all tabs together.
+#[derive(Clone, PartialEq)]
+struct Seen {
+    front: String,
+    at: Option<usize>,
+    strip: f32,
+    tabs: f32,
+}
+
+/// The pages that have a tab, in the strip's order.
+fn tab_ids(s: &App) -> impl Iterator<Item = &str> {
+    (s.views().iter())
+        .filter(|view| view.reach() == Some(Reach::Tab))
+        .map(|view| view.id.as_str())
+}
+
+/// The page whose tab is in front in `window`: none while a place or a quick
+/// session shows.
+fn front_tab(s: &App, window: WindowId) -> Option<&str> {
+    let view = s.view_of(window);
+    (view.reach() == Some(Reach::Tab) && !crate::rail::quick_area::stands(s, window))
+        .then_some(view.id.as_str())
+}
+
+/// How wide the tabs of `window` are together, or none before each was drawn.
+fn tabs_width(s: &App, window: WindowId) -> Option<f32> {
+    let drawn = &s.windows.get(window).title_layout.tabs;
+    let widths: Option<Vec<f32>> = tab_ids(s)
+        .map(|id| drawn.get(id).map(|rect| rect[2]))
+        .collect();
+    let widths = widths?;
+    let gaps = widths.len().saturating_sub(1) as f32 * TAB_GAP;
+    Some(widths.iter().sum::<f32>() + gaps)
+}
+
+/// How many tabs of `window` can't be read in full. Whether all of them fit is
+/// asked of the room without the button that says the number: with it, the last
+/// one could be hidden by the very button that leads to it.
+fn hidden_tabs(s: &App, window: WindowId) -> usize {
+    let layout = &s.windows.get(window).title_layout;
+    let (Some(room), Some(strip), Some(tabs)) = (layout.room, layout.strip, tabs_width(s, window))
+    else {
+        return 0;
+    };
+    if tabs + TAB_GAP + PLUS <= room[2] + TAB_PAD {
+        return 0;
+    }
+    let whole = |id: &&str| {
+        layout.tabs.get(*id).is_some_and(|tab| {
+            tab[0] >= strip[0] - TAB_PAD && tab[0] + tab[2] <= strip[0] + strip[2] + TAB_PAD
+        })
+    };
+    let hidden = tab_ids(s).filter(|id| !whole(id)).count();
+    hidden.max(1)
+}
+
+/// A part of the strip was drawn at another place.
+fn tabs_moved(s: &mut App, window: WindowId, note: impl FnOnce(&mut TitleLayout)) {
+    let Some(drawn) = s.windows.live_mut(window) else {
+        return;
+    };
+    note(&mut drawn.title_layout);
+    let hidden = hidden_tabs(s, window);
+    if *Shown::peek(&s.windows.get(window).hidden_tabs) != hidden {
+        *s.windows.get_mut(window).hidden_tabs = hidden;
+    }
+}
+
+/// Scrolls the strip so that the tab in front is whole in sight, whenever
+/// another one comes to the front or it is moved, the strip gets another
+/// width, or the tabs themselves do.
+pub(crate) fn keep_front_tab_in_sight(s: &mut App, tx: &mut rune::Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(front) = front_tab(s, window) else {
+        // Coming back to the same page brings its tab into sight again.
+        s.windows.get_mut(window).title_layout.seen = None;
+        return;
+    };
+    let layout = &s.windows.get(window).title_layout;
+    let (Some(strip), Some(tabs)) = (layout.strip, tabs_width(s, window)) else {
+        return;
+    };
+    let seen = Seen {
+        front: front.to_owned(),
+        at: tab_ids(s).position(|id| id == front),
+        strip: strip[2],
+        tabs,
+    };
+    if layout.seen.as_ref() == Some(&seen) {
+        return;
+    }
+    tx.scroll_into_view_in(TABS, tab_key(&seen.front));
+    s.windows.get_mut(window).title_layout.seen = Some(seen);
+}
+
+fn tab_key(page: &str) -> String {
+    format!("view-{page}")
+}
+
+fn open_pages(s: &mut App, tx: &mut rune::Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    pages_list(s, window).show(s, tx);
+}
+
+/// The list of every page under the button for the hidden ones, with the page
+/// in front of `window` marked.
+pub(crate) fn pages_list(s: &App, window: WindowId) -> crate::menu::Opened {
+    let front = front_tab(s, window);
+    let at = tab_ids(s).position(|id| Some(id) == front);
+    let rows = (s.views().iter())
+        .filter(|view| view.reach() == Some(Reach::Tab))
+        .map(|view| {
+            let id = view.id.clone();
+            crate::menu::Item::action(view.title(), move |s: &mut App, tx: &mut rune::Tx| {
+                // Another window can have closed it meanwhile.
+                if s.pages.get(&id).is_some() {
+                    s.press_view(&id, tx);
+                }
+            })
+        })
+        .collect();
+    crate::menu::Opened::new(MORE_PAGES.into(), "Pages", rows)
+        .checked(at)
+        .highlight_checked()
 }
 
 /// A page's title tab dragged in the window's own title bar. Its release
@@ -95,9 +247,10 @@ pub(crate) fn place_icon(name: &str) -> &'static rune::Icon {
     match name {
         "Rooms" => &icons::MESSAGE_SQUARE,
         "Artifacts" => &icons::FILE,
-        "Flows" => &icons::WORKFLOW,
+        alfonso_core::panes::flows::LIST_TITLE => &icons::WORKFLOW,
         alfonso_core::panes::catalog::TITLE => icons::module_icon(Some("package")),
         "Computers" => &icons::MONITOR,
+        "Permissions" => &icons::SHIELD_CHECK,
         alfonso_core::panes::backup::TITLE => &icons::ARCHIVE,
         crate::panes::sign_ins::TITLE => &icons::KEY_ROUND,
         alfonso_core::panes::projects::TITLE => &icons::FOLDER,
@@ -114,8 +267,8 @@ pub fn title_bar(s: &InWindow, cx: &mut Cx<App>) -> El {
     // Use the bar's own values rather than tracking the whole fleet model:
     // changing an approval's question cannot change a count or a tab.
     let insets = cx.chrome_insets();
-    let compact = compact_title(cx);
     let waiting = Waiting::read(s);
+    let compact = compact_title(cx, waiting.updates);
     let arrows = [s.can_go(s.id(), false), s.can_go(s.id(), true)];
     let avatars: Vec<_> = s
         .views()
@@ -132,6 +285,7 @@ pub fn title_bar(s: &InWindow, cx: &mut Cx<App>) -> El {
         .map(|slot| slot.map(|(agent, mood)| (&agent.id, &agent.name, &agent.creature, mood)))
         .collect();
     let source = s.model.source;
+    let hidden = *s.window().hidden_tabs;
     let inputs = (
         insets.leading.to_bits(),
         insets.trailing.to_bits(),
@@ -139,14 +293,16 @@ pub fn title_bar(s: &InWindow, cx: &mut Cx<App>) -> El {
         arrows,
         source == Source::Sample,
         creature_inputs,
-        (compact, crate::rail::quick_area::stands(s, s.id())),
+        (compact, crate::rail::quick_area::stands(s, s.id()), hidden),
     );
     rune::memo::region_with("title-bar", inputs, || {
         #[cfg(test)]
         crate::screen_tests::pane_cells::chrome_built("title-bar");
         #[cfg(test)]
         let _reads = crate::screen_tests::arrivals::region("title-bar");
-        title_body(s, insets, &waiting, arrows, source, &avatars, compact)
+        title_body(
+            s, insets, &waiting, arrows, source, &avatars, compact, hidden,
+        )
     })
 }
 
@@ -157,11 +313,19 @@ const TITLE_COMPACT_BELOW: f32 = 1140.;
 
 /// Whether the title bar is too narrow for its controls' words: measured
 /// on the window, less what the window's own buttons take of the bar.
-pub(crate) fn compact_title(cx: &Cx<App>) -> bool {
+fn compact_title(cx: &Cx<App>, updates: bool) -> bool {
     let insets = cx.chrome_insets();
-    cx.window_size().0 - insets.leading - insets.trailing < TITLE_COMPACT_BELOW
+    // At the least window width the caption buttons alone can leave less
+    // than one whole tab beside the search field, even without Updates.
+    let full = if updates {
+        TITLE_COMPACT_BELOW
+    } else {
+        alfonso_core::placement::MIN_SIZE.0
+    };
+    cx.window_size().0 - insets.leading - insets.trailing < full
 }
 
+#[allow(clippy::too_many_arguments)]
 fn title_body(
     s: &InWindow,
     insets: rune::ChromeInsets,
@@ -170,12 +334,13 @@ fn title_body(
     source: Source,
     avatars: &[Option<(&Agent, Mood)>],
     compact: bool,
+    hidden: usize,
 ) -> El {
     let p = &s.palette;
     let window = s.id();
     let tab = |(index, view): (usize, &Page)| {
         let id = view.id.clone();
-        let anchor = format!("view-{id}");
+        let anchor = tab_key(&id);
         let menu_key = anchor.clone();
         let on = view.id == s.view().id && !crate::rail::quick_area::stands(s, window);
         // A view of one Alfonso leads with its creature.
@@ -203,7 +368,8 @@ fn title_body(
             .focusable(true)
             .focus_selected(on)
             .h(30.)
-            .pl(9.)
+            .max_w(TAB_WIDEST)
+            .pl(TAB_PAD)
             .pr(S12)
             .gap(7.)
             .center_y()
@@ -219,9 +385,9 @@ fn title_body(
             })
             .hover(if on { p.sheet } else { p.sheet_2 })
             .on_drawn_layout(move |s: &mut App, rect| {
-                if let Some(window) = s.windows.live_mut(window) {
-                    window.title_layout.tabs.insert(drawn.clone(), rect);
-                }
+                tabs_moved(s, window, |layout| {
+                    layout.tabs.insert(drawn.clone(), rect);
+                });
             })
             .on_press(move |s: &mut App, tx: &mut rune::Tx| s.press_view(&pressed, tx))
             .on_double_press(|s: &mut App, tx: &mut rune::Tx| {
@@ -232,12 +398,18 @@ fn title_body(
             })
             .on_drag(move |s: &mut App, drag, tx| drag_tab(s, &id, drag, tx))
             .child(lead)
-            .child(label(
-                view.title().to_string(),
-                13.,
-                MEDIUM,
-                if on { p.ink } else { p.ink_2 },
-            ))
+            .child(
+                label(
+                    view.title().to_string(),
+                    13.,
+                    MEDIUM,
+                    if on { p.ink } else { p.ink_2 },
+                )
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help_when_truncated(view.title().to_string()),
+            )
             // The lock sits a little closer to the title than the lead does.
             .children(
                 view.locked
@@ -245,24 +417,24 @@ fn title_body(
             );
         crate::menu::trigger(tab, open)
     };
-    let tabs = row()
-        .key("views")
+    let strip = row()
+        .key(TABS)
         // Drag hit boxes change with the bar's layout, but are not drawn.
         // Record them without rebuilding a kept bar after its width changes.
         .on_drawn_layout(move |s: &mut App, rect| {
-            if let Some(drawn) = s.windows.live_mut(window) {
-                drawn.title_layout.strip = Some(rect);
-            }
+            tabs_moved(s, window, |layout| layout.strip = Some(rect));
         })
         .role("tablist")
         .label("Views")
         .focus_group()
-        .grow(1.)
         .shrink()
         .min_w(0.)
-        // Tabs keep their natural widths; only the strip clips, leaving the right controls visible.
-        .clip_rounded(0.)
-        .gap(S2)
+        // Tabs keep their widths; where they don't fit, only the strip scrolls,
+        // with a plain mouse wheel as well, and the rest keeps its place.
+        .scroll_x()
+        .scroll_x_wheel(true);
+    let strip = crate::ui::scroll_edge_fade(strip, TABS_FADE)
+        .gap(TAB_GAP)
         .center_y()
         .children(
             s.views()
@@ -270,7 +442,46 @@ fn title_body(
                 .enumerate()
                 .filter(|(_, view)| view.reach() == Some(Reach::Tab))
                 .map(tab),
-        )
+        );
+    let more = (hidden > 0).then(|| {
+        let open = (s.window().menu.as_ref()).is_some_and(|menu| menu.anchored_to(MORE_PAGES));
+        let button = row()
+            .key(MORE_PAGES)
+            .role("button")
+            .label(if hidden == 1 {
+                "1 more page".to_owned()
+            } else {
+                format!("{hidden} more pages")
+            })
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            // Wide enough for two digits, so nothing beside it moves while the
+            // number changes under a turning wheel.
+            .w(MORE_WIDTH)
+            .h(PLUS)
+            .center()
+            .radius(RADIUS_CARD)
+            .hover(p.sheet_2)
+            .child(
+                rune::text(format!("{hidden} more"))
+                    .font(LABEL)
+                    .color(p.ink_2)
+                    .nowrap()
+                    .a11y_hidden(),
+            );
+        crate::menu::trigger(ui::pressable(button, open_pages), open)
+    });
+    let tabs = row()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .on_drawn_layout(move |s: &mut App, rect| {
+            tabs_moved(s, window, |layout| layout.room = Some(rect));
+        })
+        .gap(TAB_GAP)
+        .center_y()
+        .child(strip)
+        .children(more)
         .child(
             row()
                 .key("new-page")
@@ -281,7 +492,7 @@ fn title_body(
                 .on_press(|s: &mut App, tx: &mut rune::Tx| {
                     crate::pages::act(s, alfonso_core::views::PageAction::New, tx)
                 })
-                .size(28., 28.)
+                .size(PLUS, PLUS)
                 .center()
                 .radius(8.)
                 .hover(p.sheet_2)
@@ -349,8 +560,9 @@ fn inside([left, top, width, height]: [f32; 4], x: f32, y: f32) -> bool {
 /// What stands at the title bar's end: the field that opens the palette,
 /// the notices, and what needs the person. `compact` shows the Updates
 /// entry and the field by their marks alone.
-pub(crate) fn trailing(s: &InWindow, compact: bool) -> Vec<El> {
-    draw_trailing(s, &Waiting::read(s), compact)
+pub(crate) fn trailing(s: &InWindow, cx: &Cx<App>) -> Vec<El> {
+    let waiting = Waiting::read(s);
+    draw_trailing(s, &waiting, compact_title(cx, waiting.updates))
 }
 
 /// The title bar needs the counts and the words it shows, not every change
@@ -364,11 +576,13 @@ struct Waiting {
     soon: Option<approvals::Time>,
     asks: usize,
     notifications_off: bool,
-    /// Whether the Updates entry shows: an update can be installed or
-    /// waits for a restart, or one is being installed.
+    /// Whether the Updates entry shows: an update can be installed, waits for
+    /// a restart, is being installed, or left parts as they were.
     updates: bool,
     /// An update of this computer runs now.
     updating: bool,
+    /// What the entry says while none runs.
+    updates_words: &'static str,
 }
 
 impl Waiting {
@@ -383,9 +597,20 @@ impl Waiting {
             asks: s.model.asks_total(),
             notifications_off: *s.notifications_off,
             updates: s.data.updates.as_ref().is_some_and(|source| {
-                source.facts.title_entry() || s.data.update_outside.running()
+                source.facts.title_entry()
+                    || s.data.update_outside.running()
+                    || s.data.update_outside.unfinished
             }),
             updating: s.data.update_outside.running(),
+            updates_words: match &*s.data.updates {
+                // An update that left parts as they were is finished the way a
+                // cut-off one is.
+                Some(_) if s.data.update_outside.unfinished => {
+                    alfonso_core::panes::settings::updates::NOT_FINISHED
+                }
+                Some(source) => source.facts.title_words(),
+                None => alfonso_core::panes::settings::updates::TITLE,
+            },
         }
     }
 }
@@ -404,16 +629,18 @@ const UPDATES_MARK: f32 = 16.;
 const UPDATES_DOT: f32 = 5.;
 
 /// The title bar's Updates entry, shown only while an update can be
-/// installed, waits for a restart or, `updating`, runs. Then its word says
-/// so, and it has no dot: nothing waits for the person. A press, or Return or Space while it
-/// holds the keyboard, opens Settings' Updates page in this window alone.
+/// installed, waits for a restart, was cut off or runs. While one runs its
+/// word says so, and it has no dot: nothing waits for the person. A press, or
+/// Return or Space while it holds the keyboard, opens Settings' Updates page
+/// in this window alone.
 /// A `compact` bar shows its mark and dot alone, with its word as the
 /// tooltip.
-fn updates_entry(p: &Palette, compact: bool, updating: bool) -> El {
+fn updates_entry(p: &Palette, compact: bool, waiting: &Waiting) -> El {
+    let updating = waiting.updating;
     let words = if updating {
         alfonso_core::panes::update::ENTRY
     } else {
-        alfonso_core::panes::settings::updates::TITLE
+        waiting.updates_words
     };
     let dot = el()
         .size(UPDATES_DOT, UPDATES_DOT)
@@ -469,9 +696,6 @@ pub(crate) fn open_updates(s: &mut App, tx: &mut rune::Tx) {
 
 fn draw_trailing(s: &App, waiting: &Waiting, compact: bool) -> Vec<El> {
     let p = &s.palette;
-    // Only the Updates entry needs the room a compact bar makes; without
-    // it the bar stays as it always was.
-    let compact = compact && waiting.updates;
     // The words the field shows, which a compact bar keeps as its tooltip.
     let placeholder = "Commands, Fonsos, views";
     // Looks like a search field; a press opens the command list's field.
@@ -517,7 +741,7 @@ fn draw_trailing(s: &App, waiting: &Waiting, compact: bool) -> Vec<El> {
     };
     let mut bar = Vec::new();
     if waiting.updates {
-        bar.push(updates_entry(p, compact, waiting.updating));
+        bar.push(updates_entry(p, compact, waiting));
     }
     bar.push(search);
     // Shown once Prefrontal has sent the person's notices, so a Prefrontal
@@ -820,7 +1044,7 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
         }
     }
     let alfonsos = col()
-        .key("rail-alfonsos")
+        .key(rail::sight::LIST)
         .role("listbox")
         .label("Fonsos")
         .orientation(Orientation::Vertical)
@@ -832,9 +1056,8 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
         .pb(S8)
         .px(if open { S8 } else { 0. })
         .gap(if open { S2 } else { S6 })
-        .scroll(rune::ScrollSpec::default())
-        // The list fades into the ground at an edge with more beyond it.
-        .scroll_edge_fade(18.)
+        .scroll(rune::ScrollSpec::default());
+    let alfonsos = crate::ui::scroll_edge_fade(alfonsos, rail::sight::FADE)
         .on_focus_within_change(crate::rail::split::alfonso_keyboard);
     let alfonsos = if open {
         alfonsos
@@ -1223,12 +1446,28 @@ fn rail_alfonso(
     nest: &Nest,
 ) -> El {
     use alfonso_core::panes::chat_start;
+    use alfonso_core::panes::stopped_by_error;
 
     let p = &s.palette;
     let (open, on, in_view) = shown;
     let tint = ui::accent(Some(agent), p);
     let start = s.data.chat_start(&agent.id);
-    let working = start.is_none() && agent.state == AgentState::Working && needs == 0;
+    // A move takes the line from the harness it is leaving, and a chat that
+    // has not started still takes precedence over its last finished turn.
+    let moving = alfonso_core::panes::details_dialog::harness::rail_line(
+        s.data
+            .residence(&agent.id)
+            .and_then(|row| row.switch.as_ref()),
+    )
+    .or_else(|| alfonso_core::panes::details_dialog::computer::rail_line(agent.place.as_ref()));
+    let stopped = (start.is_none() && moving.is_none())
+        .then(|| s.stopped_by_error(&agent.id))
+        .flatten();
+    let working = start.is_none()
+        && stopped.is_none()
+        && agent.state == AgentState::Working
+        && needs == 0
+        && s.data.moved_away(&agent.id).is_none();
     let indent = if open {
         ELBOW * nest.depth() as f32
     } else {
@@ -1293,6 +1532,11 @@ fn rail_alfonso(
             spoken.trim_end_matches('.'),
             chat_start::short(start)
         ),
+        None if stopped.is_some() => format!(
+            "{}, {}",
+            spoken.trim_end_matches('.'),
+            stopped_by_error::WORDS
+        ),
         None => spoken,
     };
     // Whom it reports to is said whether or not the row is drawn under it.
@@ -1321,7 +1565,7 @@ fn rail_alfonso(
         &icons::BELL_OFF
     };
     let cell = row()
-        .key(format!("rail-{}", agent.id))
+        .key(rail::sight::row_key(&agent.id))
         .role("option")
         .label(spoken)
         .focusable(true)
@@ -1336,7 +1580,9 @@ fn rail_alfonso(
             rune::Color::TRANSPARENT
         })
         .hover(if on { p.sheet } else { p.sheet_2 });
-    let cell = if let Some(status) = status {
+    let cell = if !open && stopped.is_some() {
+        cell.help(format!("{} · {}", agent.name, stopped_by_error::WORDS))
+    } else if let Some(status) = status {
         cell.help(status)
     } else {
         cell
@@ -1353,7 +1599,7 @@ fn rail_alfonso(
         if working {
             cell = cell.child(dot(50. - 5. - 7., 50. - 6. - 7.));
         }
-        let mark = if !refusals.is_empty() {
+        let mark = if !refusals.is_empty() || stopped.is_some() {
             Some((&icons::TRIANGLE_ALERT, p.danger))
         } else {
             held.map(|_| (hold_icon, p.ink_2))
@@ -1378,14 +1624,13 @@ fn rail_alfonso(
     if working {
         creature = creature.child(dot(40. + 2. - 7., 40. + 1. - 7.));
     }
-    let mut name = row().gap(S6).min_w(0.).center_y().child(
+    let mut name = row().gap(S6).min_w(0.).shrink().center_y().child(
         label(agent.name.clone(), 12.5, SEMIBOLD, p.ink)
             .key(format!("rail-name-{}", agent.id))
+            .min_w(0.)
+            .shrink()
             .truncate(),
     );
-    if asleep.is_some() {
-        name = name.shrink();
-    }
     // Sleep takes precedence over Do not disturb in what the row shows, and
     // its moon remains even if the attempt to change the sleep failed.
     let quiet_refused = refusals
@@ -1436,18 +1681,50 @@ fn rail_alfonso(
     let mut chips = Vec::new();
     // The computer comes first: its chip is usually the icon alone, the same
     // width on every row, while harness names differ in length.
-    if let Some((computer, _)) = agent.computer_chip(None) {
-        let mut chip = chip().child(icon(&icons::MONITOR, 10., p.ink_3));
+    let computer = agent.computer_chip(None);
+    let names_computer = computer.as_ref().is_some_and(|(name, _)| name.is_some());
+    if let Some((computer, _)) = computer {
+        let mut chip = chip().child(icon(&icons::MONITOR, 10., p.ink_3).shrink_by(0.));
         if let Some(computer) = computer {
-            chip = chip.child(label(computer, 10.5, ui::REGULAR, p.ink_3));
+            chip = chip.min_w(0.).shrink().child(
+                label(computer, LINE_TEXT, ui::REGULAR, p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            );
         }
         chips.push(chip);
     }
     let harness = harness_name(&agent.harness);
-    if !harness.is_empty() {
-        chips.push(chip().child(label(harness, 10.5, ui::REGULAR, p.ink_3)));
+    // The harness and error text use what is left after the computer's name.
+    let last_chip = if names_computer {
+        chip().w(0.).grow(1.)
+    } else {
+        chip()
+    };
+    let last_chip = last_chip.min_w(0.).shrink();
+    if let Some(mark) = stopped {
+        chips.push(
+            last_chip.child(
+                label(stopped_by_error::WORDS, LINE_TEXT, ui::REGULAR, p.danger)
+                    .key(format!("rail-stopped-by-error-{}", agent.id))
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+                    .help(mark.help()),
+            ),
+        );
+    } else if !harness.is_empty() {
+        chips.push(
+            last_chip.child(
+                label(harness, LINE_TEXT, ui::REGULAR, p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            ),
+        );
     }
-    let mut words = col().grow(1.).shrink().child(name);
+    let mut words = col().grow(1.).min_w(0.).shrink().child(name);
     // The Alfonso it reports to, when the row isn't drawn under it, leads
     // the line under the name: an arrow and its name, which gives way first
     // when the line runs short.
@@ -1463,15 +1740,6 @@ fn rail_alfonso(
                     .truncate(),
             )
     });
-    // An open move to another harness, stuck included, takes the line under
-    // the name: the chips would name the harness it is leaving. So does a
-    // move to another computer, which the chips would name as it leaves.
-    let moving = alfonso_core::panes::details_dialog::harness::rail_line(
-        s.data
-            .residence(&agent.id)
-            .and_then(|row| row.switch.as_ref()),
-    )
-    .or_else(|| alfonso_core::panes::details_dialog::computer::rail_line(agent.place.as_ref()));
     if let Some(start) = start {
         let ink = if chat_start::failed(start) {
             p.ink_2
@@ -1503,6 +1771,7 @@ fn rail_alfonso(
                 .mt(UNDER_NAME)
                 .gap(S8)
                 .min_w(0.)
+                .shrink()
                 .child(supervisor)
                 .child(moving),
             None => moving.mt(UNDER_NAME),
@@ -1510,7 +1779,12 @@ fn rail_alfonso(
     } else if chips.is_empty() && supervisor.is_none() {
         // An Alfonso with no session has no harness to name; its project
         // stands in.
-        words = words.child(label(agent.project.clone(), 11., ui::REGULAR, p.ink_3).truncate());
+        words = words.child(
+            label(agent.project.clone(), 11., ui::REGULAR, p.ink_3)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        );
     } else {
         if chips.is_empty() {
             chips.push(
@@ -1527,6 +1801,7 @@ fn rail_alfonso(
                 .mt(UNDER_NAME)
                 .gap(S8)
                 .min_w(0.)
+                .shrink()
                 .children(supervisor)
                 .children(chips),
         );
@@ -1540,7 +1815,7 @@ fn rail_alfonso(
         .child(creature)
         .child(words);
     if needs > 0 {
-        cell = cell.child(badge(needs, p));
+        cell = cell.child(badge(needs, p).shrink_by(0.));
     }
     cell.child(bar)
 }
@@ -1601,7 +1876,13 @@ fn status_body(s: &InWindow) -> El {
                     crate::chat::pane::hints(s, s.id(), pane, chat)
                 };
             }
-            Component::Room if typing => alfonso_core::pane_keys::ROOM_TYPING,
+            Component::Room if typing => {
+                let (post, newline) = crate::chat::composer::message_key_labels(s);
+                let mut hints = alfonso_core::pane_keys::ROOM_TYPING.to_vec();
+                hints[0].0 = post;
+                hints[1].0 = newline;
+                return hints;
+            }
             Component::Reader => {
                 let agent = s.view().root.pane_subject(pane).map(|(_, agent)| agent);
                 crate::panes::reader::hints(s, s.id(), agent)
@@ -1609,9 +1890,9 @@ fn status_body(s: &InWindow) -> El {
             Component::FlowDetails => crate::panes::flow_details::hints(s, s.id()),
             Component::Catalog => crate::panes::catalog::hints(s),
             Component::Package => crate::panes::catalog::side_hints(s),
-            Component::Backup => crate::panes::backup::hints(s),
             Component::Computers => crate::panes::computers::hints(s, pane),
             Component::Projects => crate::panes::projects::hints(s),
+            Component::SignIns => crate::panes::sign_ins::hints(s),
             // Its keys change the part a small pane has no room for.
             Component::Stats if !crate::panes::stats::may_show_details(pane) => &[],
             Component::Analytics => match s.data.analytics.tab {
@@ -1635,7 +1916,10 @@ fn status_body(s: &InWindow) -> El {
                     alfonso_core::pane_keys::appearance(s.panes.settings.theme_focused)
                 }
             }
-            _ => component.pane_keys(),
+            _ => match crate::area::pane(component) {
+                Some(given) => (given.hints)(s),
+                None => component.pane_keys(),
+            },
         };
         let mut keys = hints
             .iter()
@@ -1646,6 +1930,9 @@ fn status_body(s: &InWindow) -> El {
             keys.extend([("f", "Show another project or Fonso"), ("m", "Show more")]);
         }
         if component == Component::Computers {
+            if let Some((pane, _)) = focused {
+                crate::panes::computers::add_save_hint(s, pane, &mut keys);
+            }
             crate::panes::computers::local_network::add_hint(s, &mut keys);
             crate::panes::computers::add_phone_hints(s, focused.map(|(pane, _)| pane), &mut keys);
         }
@@ -1720,6 +2007,11 @@ fn status_body(s: &InWindow) -> El {
         },
         MOD,
     );
+    if let Some((pane, _)) = focused.filter(|_| {
+        !typing && detail_pane.is_none() && matches!(mode, StatusMode::Normal | StatusMode::Typing)
+    }) {
+        crate::chat::after_click::keep_commands(s, pane, &mut hints);
+    }
     // Over a quick session its own keys come first, and the window's
     // shortcut-key commands follow them.
     hints.splice(0..0, session.into_iter().flatten());
@@ -1858,10 +2150,38 @@ fn status_body(s: &InWindow) -> El {
             row()
                 .gap(S10)
                 .center_y()
+                .children(unsaved(s))
                 .children(updated(s))
                 .child(link)
                 .child(source),
         )
+}
+
+/// The line that says that the disk doesn't take what the person wrote.
+pub(crate) const UNSAVED: &str = "status-unsaved";
+/// The size of the warning dot in front of that line, the same as of the dot
+/// that shows how the connection stands.
+const UNSAVED_DOT: f32 = 7.;
+
+fn unsaved(s: &InWindow) -> Option<El> {
+    let p = &s.palette;
+    s.unsaved.said.then(|| {
+        row()
+            .key(UNSAVED)
+            .gap(S6)
+            .center_y()
+            .child(
+                el().size(UNSAVED_DOT, UNSAVED_DOT)
+                    .radius(ui::scale::pill(UNSAVED_DOT))
+                    .fill(p.warn),
+            )
+            .child(
+                rune::text(crate::drafts::UNSAVED)
+                    .font(META)
+                    .color(p.ink_2)
+                    .nowrap(),
+            )
+    })
 }
 
 /// The keys of what the bar says after an update: the link to the release

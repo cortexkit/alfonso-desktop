@@ -21,11 +21,12 @@ use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 use super::key_form::KeyForm;
 use super::{actions, add};
 use crate::holder::pane_key;
+use crate::shown::Shown;
 use crate::state::App;
 
 pub(super) use draw::draw;
 #[cfg(test)]
-pub(super) use draw::frame_key;
+pub(super) use draw::{NO_MODELS, frame_key};
 #[cfg(test)]
 pub(super) use fields::{NAME_FIELD, chosen as chosen_file, field_key as value_key};
 
@@ -143,6 +144,34 @@ impl Form {
 fn own_creation(s: &App) -> Option<&Creation> {
     let state = &s.panes.sign_ins;
     state.vault.creation_of(state.create.as_ref()?.owner())
+}
+
+/// Whether the open form holds something typed or chosen for a key that isn't
+/// saved, and no save of it is on its way.
+pub(super) fn holds_changes(s: &App) -> bool {
+    let Some(form) = &s.panes.sign_ins.create else {
+        return false;
+    };
+    if own_creation(s).is_some_and(|write| write.sending() || write.checking()) {
+        return false;
+    }
+    let typed = |edit: &TextEdit| !edit.text.trim().is_empty();
+    match form {
+        Form::Gateway(form) => [&form.key_header, &form.address, &form.name, &form.key]
+            .into_iter()
+            .chain(&form.headers)
+            .any(typed),
+        Form::Plain(form) => [&form.service, &form.label, &form.key]
+            .into_iter()
+            .any(typed),
+        Form::Fields(form) => {
+            typed(&form.values.label)
+                || form.values.values.iter().any(|value| match value {
+                    super::key_form::Value::Text(edit) => typed(edit),
+                    super::key_form::Value::File { name, .. } => name.is_some(),
+                })
+        }
+    }
 }
 
 /// Clears a field's text where it lies, so the text is erased, not left
@@ -347,6 +376,31 @@ pub(super) fn open_fields(s: &mut App, id: &str, media: bool, tx: &mut Tx) {
         values,
     })));
     crate::ui::focus_when_shown(tx, fields::field_key(0));
+}
+
+/// Follows the vendor chosen in the open gateway form, for the hint that no
+/// model of it can be used through a gateway. Run by the app's poll, so it
+/// covers every way the choice changes and a vault that comes back, and asks
+/// Model Catalog only when a read is due. While the list of vendors is open
+/// the choice still moves through it with the arrows, so the vendor it stops
+/// on is asked about, not each one it passes. A window that shows one of the
+/// sample scenes asks nothing: its scene brings the answer.
+pub(super) fn follow_vendor(s: &mut App, tx: &mut Tx) {
+    let state = Shown::quiet(&mut s.panes.sign_ins);
+    if state.preview.is_some() {
+        return;
+    }
+    let chosen = match &state.create {
+        Some(Form::Gateway(form)) if form.menu == Some(Menu::Models) => return,
+        Some(Form::Gateway(form)) => state
+            .vault
+            .gateway_choices()
+            .and_then(|choices| choices.vendors.get(form.vendor))
+            .map(|vendor| vendor.id.clone()),
+        _ => None,
+    };
+    let effect = state.vault.follow_gateway_vendor(chosen.as_deref());
+    actions::emit(s, effect, tx);
 }
 
 pub(super) fn gateway_mut(s: &mut App) -> &mut GatewayForm {

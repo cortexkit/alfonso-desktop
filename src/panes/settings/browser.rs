@@ -25,8 +25,6 @@ use crate::ui::{REGULAR, icon};
 
 /// The size of the mark before the words, as Settings' other notes draw it.
 const GLYPH: f32 = 14.;
-/// The longest the words run, as the setting's description above them.
-const WORDS_MAX: f32 = 440.;
 /// The words' size, as the setting's description above them.
 const WORDS_SIZE: f32 = 12.;
 
@@ -182,8 +180,8 @@ pub(super) fn check_key(pane: u64) -> String {
 
 /// The line under the Fonso browser setting whose row shows `value`, as
 /// window `window` holds the read: None while there is nothing to say.
-/// The line stays in the row's text column; the picker's column beside
-/// the setting is left as it is.
+/// The line stands under the setting and its picker, and runs as wide as
+/// the row.
 pub(super) fn status(s: &App, window: WindowId, pane: u64, value: Option<&Value>) -> Option<El> {
     let visit = views(s, window).browser.visit.as_ref()?;
     let said = rules::line(Mode::of(value), visit.answer)?;
@@ -214,7 +212,6 @@ pub(super) fn status(s: &App, window: WindowId, pane: u64, value: Option<&Value>
         row().w_full().min_w(0.).child(
             row()
                 .min_w(0.)
-                .max_w(WORDS_MAX + GLYPH + S8)
                 .shrink()
                 .gap(S8)
                 .items_start()

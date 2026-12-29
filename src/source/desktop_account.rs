@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use alfonso_core::panes::computers::desktop::{
-    self as rules, BrowserNotice, Joining, PairKeys, PairState, Unpaired, Way,
+    self as rules, BrowserNotice, Joining, PairKeys, PairState, Unpaired, WaitReason, Way,
 };
 #[cfg(test)]
 use alfonso_core::panes::computers::desktop::{Action, Asks};
@@ -13,16 +13,17 @@ use alfonso_core::panes::device_approvals::OwnRequest;
 use alfonso_fed::deletion::{DeletionSignIn, Deletions};
 use alfonso_fed::desktop as words;
 use alfonso_fed::login::{
-    DeviceProvider, EmailStatus, LoginClient, LoginError, LoginMethod, LoginStatus, SecondAccount,
-    SignIn,
+    DeviceProvider, EmailStatus, LoginClient, LoginError, LoginMethod, LoginOutcome, LoginStatus,
+    SecondAccount, SignIn,
 };
 use alfonso_fed::{
-    AccountProxyFault, FedRuntime, JoinInput, LeaveEnd, NotGrantedReason, OlderSide,
+    AccountEnded, AccountProxyFault, FedRuntime, JoinInput, LeaveEnd, NotGrantedReason, OlderSide,
     PairingFailure, PairingOutcome, PairingPrompt, PairingState, PairingStatus, PairingTarget,
     RuntimeError, RuntimeState, StoppedJoin,
 };
 use rune::{Tx, Waker};
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::Live;
@@ -31,11 +32,12 @@ use crate::state::App;
 
 mod batch;
 pub(crate) mod deletion;
+mod host;
 mod key_store;
 mod opening;
 mod signing_keys;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 mod wake;
 
 use deletion::Purpose;
@@ -43,6 +45,7 @@ use deletion::Purpose;
 /// How long every window has to be in the background before coming back to one
 /// has the connections checked.
 const AWAY: Duration = Duration::from_secs(10);
+const NAME_WAIT: Duration = Duration::from_secs(3);
 
 fn refusal_words(error: &RuntimeError) -> String {
     match error {
@@ -161,11 +164,14 @@ pub(crate) struct Driver {
     /// Deleting the account, when the person has started to.
     pub(crate) deletion: deletion::Deletion,
     state: Option<RuntimeState>,
+    host: host::Registration,
+    pub(crate) ended: Option<AccountEnded>,
     opening: opening::Opening,
     sign_in: Option<Joining>,
     pub page: Option<String>,
     handle: Option<String>,
     sign_in_task: Option<JoinHandle<()>>,
+    name_for_join: Option<oneshot::Sender<String>>,
     /// The checks of the computer's key store, and the saved account read
     /// again.
     key_store: key_store::KeyStoreWork,
@@ -219,9 +225,11 @@ pub(crate) struct Driver {
     /// those the account gave none for, which are not asked again until the
     /// account's state changes.
     asking: std::collections::HashSet<String>,
+    link_generation: u64,
     refused: std::collections::HashSet<String>,
     /// Links given and not yet taken by the lookup.
     given: Vec<(String, alfonso_fed::Link)>,
+    pub(crate) pairings_ended: std::collections::HashSet<String>,
     /// This app's own side of pairing with several computers at once.
     pub(crate) batch: batch::LocalBatch,
     #[cfg(test)]
@@ -268,8 +276,6 @@ impl AccountKey {
 /// added with it.
 struct Held {
     sign_in: SignIn,
-    /// This computer's name, for the request.
-    computer: Option<String>,
     /// The program that adds this computer has got the sign-in.
     given: bool,
 }
@@ -306,7 +312,9 @@ enum Event {
     Account(Option<String>),
     /// The account's link to the paired computer with this fingerprint, or
     /// none when it gave none.
-    Link(String, Option<alfonso_fed::Link>),
+    Link(u64, String, Option<alfonso_fed::Link>),
+    NotPaired(u64, String),
+    LinkChanged,
     Targets(u64, Result<Vec<alfonso_fed::ListedComputer>, String>),
     Started(u64, Way, Result<Started, String>),
     SignedIn(u64, Result<SignIn, String>),
@@ -323,10 +331,16 @@ enum Event {
     ),
     /// The service says the account was deleted.
     AccountDeleted,
+    AccountEnded(AccountEnded),
+    EndedAccountForgotten(Result<(), RuntimeError>),
     /// The control connection brought a notice that the deletion changed.
     DeletionNotice,
+    /// Whether the provider of the sign-in with this number has answered
+    /// nothing for [`rules::SILENT_AFTER`].
+    ProviderSilent(u64, bool),
     Invalid(u64, Way),
     JoinFailed(u64, String),
+    JoinWait(u64, Duration, WaitReason),
     /// The check of the key store for the sign-in with this number has had no
     /// answer for [`rules::KEY_STORE_ASKS_AFTER`].
     KeyStoreAsks(u64),
@@ -374,7 +388,9 @@ impl Driver {
                     return;
                 };
                 let store = opening::store(config, &now, report.clone()).await;
-                let account = words::runtime(store, key_list);
+                let mut pins = store.paired_computers_changed();
+                let account =
+                    words::runtime(store, key_list, crate::BUILD_VERSION, crate::BUILD_VERSION);
                 let mut watch = account.watch();
                 report.send(Event::Opened(account.clone()));
                 tokio::spawn(wake::watch(Arc::downgrade(&account)));
@@ -386,6 +402,18 @@ impl Driver {
                             told.send(Event::AccountDeleted);
                         }
                         if deleted.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut ended = account.account_ended();
+                let told = report.clone();
+                tokio::spawn(async move {
+                    loop {
+                        if let Some(reason) = *ended.borrow_and_update() {
+                            told.send(Event::AccountEnded(reason));
+                        }
+                        if ended.changed().await.is_err() {
                             break;
                         }
                     }
@@ -430,22 +458,31 @@ impl Driver {
                         told.send(Event::DeletionNotice);
                     }
                 });
+                let mut saved_computers = Vec::new();
                 loop {
                     let state = watch.borrow_and_update().clone();
                     let joined = matches!(state, RuntimeState::Joined { .. });
                     let id = joined.then(|| account.account_id().ok()).flatten();
                     report.send(Event::Account(id));
-                    let (own, paired, computers) = if joined {
-                        (
-                            account.device_fingerprint().ok(),
-                            account.paired().unwrap_or_default(),
-                            account.paired_computers().unwrap_or_default(),
-                        )
+                    let own = if joined {
+                        if let Ok(computers) = account.paired_computers() {
+                            saved_computers = computers;
+                        }
+                        account.device_fingerprint().ok()
                     } else {
-                        (None, Vec::new(), Vec::new())
+                        saved_computers.clear();
+                        None
                     };
-                    report.send(Event::State(state, own, paired, computers));
-                    if watch.changed().await.is_err() {
+                    let paired = saved_computers
+                        .iter()
+                        .map(|peer| peer.fingerprint.clone())
+                        .collect();
+                    report.send(Event::State(state, own, paired, saved_computers.clone()));
+                    let changed = tokio::select! {
+                        changed = watch.changed() => changed,
+                        changed = pins.changed() => changed,
+                    };
+                    if changed.is_err() {
                         break;
                     }
                 }
@@ -477,6 +514,12 @@ impl Driver {
     /// Whether this app is known to be in no account.
     pub(crate) fn is_in_none(&self) -> bool {
         matches!(self.state, Some(RuntimeState::NotJoined { .. }))
+    }
+
+    pub(super) fn needs_name(&self) -> bool {
+        self.name_for_join
+            .as_ref()
+            .is_some_and(|send| !send.is_closed())
     }
 
     /// Whether the account has said which other computers there are, if any:
@@ -517,7 +560,9 @@ impl Driver {
             }
             RuntimeState::Pending(pending) => Joining::Approving {
                 code: pending.code.clone(),
+                activate_after_ms: pending.activate_after_ms,
                 own: self.own_request(),
+                terminal_here: false,
             },
             RuntimeState::Installing => Joining::Installing,
             RuntimeState::Joined { .. } if let Some(older) = self.too_old => Joining::Joined {
@@ -560,6 +605,16 @@ impl Driver {
     pub(crate) fn account_id(&self) -> Option<&str> {
         match self.state.as_ref()? {
             RuntimeState::Joined { .. } => self.account_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The account the waiting request names, without treating it as joined.
+    pub(crate) fn pending_account_id(&self) -> Option<&str> {
+        match self.state.as_ref()? {
+            RuntimeState::Pending(pending) if !pending.account_id.is_empty() => {
+                Some(&pending.account_id)
+            }
             _ => None,
         }
     }
@@ -620,13 +675,15 @@ impl Driver {
     }
 
     pub(crate) fn paired(&self, fingerprint: &str) -> bool {
-        self.paired.iter().any(|id| id == fingerprint)
+        !self.pairings_ended.contains(fingerprint) && self.paired.iter().any(|id| id == fingerprint)
     }
 
     /// Whether the app is paired with any other computer, so that it shows
     /// that computer's Fonsos.
     pub(crate) fn any_paired(&self) -> bool {
-        !self.paired.is_empty()
+        self.paired
+            .iter()
+            .any(|id| !self.pairings_ended.contains(id))
     }
 
     /// What the account library reports of its attempt, the current one or
@@ -814,6 +871,38 @@ impl Driver {
         }));
     }
 
+    pub(crate) fn email_attempt(&self) -> Option<u64> {
+        (self.purpose == Purpose::Join
+            && self.handle.is_some()
+            && matches!(
+                self.sign_in,
+                Some(Joining::TypeCode {
+                    way: Way::Email,
+                    ..
+                })
+            ))
+        .then_some(self.attempt)
+    }
+
+    pub(crate) fn change_address(&mut self) {
+        if self.email_attempt().is_some() {
+            self.start_sign_in(Way::Email, None, self.second_account);
+        }
+    }
+
+    pub(crate) fn send_again(&mut self, address: String) {
+        if self.email_attempt().is_none() {
+            return;
+        }
+        // A rate limit does not issue a new code. Keep the old handle only
+        // for this request, not across a change of address or cancellation.
+        let previous = self.handle.take();
+        self.start_sign_in(Way::Email, Some(address), self.second_account);
+        if self.sign_in == Some(Joining::Asking) {
+            self.handle = previous;
+        }
+    }
+
     pub(crate) fn verify(&mut self, code: String) {
         let Some(Joining::TypeCode { way, .. }) = self.sign_in.as_ref() else {
             return;
@@ -893,6 +982,9 @@ impl Driver {
         self.busy = true;
         self.refusal = None;
         let out = connection.out.clone();
+        if leave {
+            self.host.stop();
+        }
         connection.runtime.spawn(async move {
             let words = |error: Option<RuntimeError>| error.as_ref().map(refusal_words);
             out.send(if leave {
@@ -907,6 +999,23 @@ impl Driver {
             });
         });
         self.stop_waiting();
+    }
+
+    pub(crate) fn forget_ended_account(&mut self, reason: AccountEnded) {
+        if self.ended != Some(reason) || self.busy {
+            return;
+        }
+        let (Some(connection), Some(runtime)) = (&self.connection, self.runtime.clone()) else {
+            return;
+        };
+        self.busy = true;
+        self.refusal = None;
+        let out = connection.out.clone();
+        connection.runtime.spawn(async move {
+            out.send(Event::EndedAccountForgotten(
+                runtime.forget_ended_account().await,
+            ));
+        });
     }
 
     /// The account's key for the computer with this fingerprint, if the
@@ -1081,10 +1190,18 @@ impl Driver {
 }
 
 /// Apply worker replies on the window thread, only when there is new work.
-pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+/// Returns whether the account changed and, separately, whether it can now
+/// name different machines, even if the connections to those machines stayed put.
+pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (bool, bool) {
     use alfonso_core::panes::computers::deletion::Step;
 
     let mut changed = false;
+    if s.panes.computers.account.needs_name() {
+        let computer = computer_name(&s.data.computers);
+        crate::shown::Shown::quiet(&mut s.panes.computers)
+            .account
+            .offer_name(computer);
+    }
     if *s.data.app_confirm_advertised == Some(false)
         && matches!(
             s.panes.computers.account.deletion.step,
@@ -1096,13 +1213,27 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.panes.computers.account.close_deletion();
         changed = true;
     }
+    let mut missing_pins = Vec::new();
     while let Some(event) = s.panes.computers.account.next_event() {
         // Each state the account reports replaces the last before the links
         // are synced, so a computer that left and came back within one drain
         // would look untouched: say here which computers each state lost.
         if let Event::State(state, own, _, computers) = &event {
             let lost = s.panes.computers.account.lost_in(state, computers);
-            s.data.links.account.lose(lost);
+            if matches!(state, RuntimeState::Joined { .. }) {
+                for peer in lost {
+                    s.data
+                        .links
+                        .account
+                        .no_longer_paired(peer.fingerprint, peer.box_id);
+                }
+                s.data.links.account.restore_listed(computers);
+            } else {
+                s.data
+                    .links
+                    .account
+                    .lose(lost.into_iter().map(|peer| peer.fingerprint));
+            }
             // Only local transitions can retire Remote Builds' proof. The
             // paired inventory does not say whose Remote Builds account it is.
             let joined = match state {
@@ -1116,14 +1247,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 own.as_deref(),
             );
         }
-        let computer = s
-            .data
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|i| i.name.as_deref());
+        let computer = computer_name(&s.data.computers);
         let inventory = matches!(event, Event::State(..));
         let page = match event {
+            Event::NotPaired(generation, id) => {
+                missing_pins.push((generation, id));
+                None
+            }
             Event::DeletionConfirmed(number, answer) => {
                 let now = crate::gate::now(s);
                 let now_ms = s.app_clock_ms();
@@ -1136,6 +1266,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             Event::Reopened => {
                 let now = crate::gate::now(s);
                 s.panes.computers.account.reopened(now);
+                None
+            }
+            Event::JoinWait(attempt, delay, reason) => {
+                let now = s.app_clock_ms();
+                s.panes
+                    .computers
+                    .account
+                    .join_wait(attempt, now, delay, reason);
                 None
             }
             event => s.panes.computers.account.apply(event, computer),
@@ -1155,16 +1293,75 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if let Some(Joining::Cooldown { until, .. }) = &s.panes.computers.account.sign_in {
+        let left = until.saturating_sub(s.app_clock_ms());
+        if left <= 0 {
+            let zone = s.zone();
+            s.panes.computers.account.end_join_wait(zone);
+            changed = true;
+        } else {
+            tx.wake_after(Duration::from_millis(left as u64));
+        }
+    }
     let batch = batch::poll(s);
     changed |= computer_first(s, tx);
-    let synced = sync_links(s);
+    let (synced, machine_ids_changed) = sync_links(s);
+    for (generation, id) in missing_pins {
+        if generation == s.panes.computers.account.link_generation {
+            s.data.links.account.no_longer_paired(id, None);
+        }
+    }
+    s.data.links.account.observe_ended();
+    let ended = s.data.links.account.ended.keys().cloned().collect();
+    if s.panes.computers.account.pairings_ended != ended {
+        if s.data.links.account.joined == super::links::account::Joined::Yes
+            && let Some(id) = s
+                .panes
+                .computers
+                .account
+                .pairings_ended
+                .difference(&ended)
+                .next()
+                .cloned()
+        {
+            s.panes.computers.resume_sight.paired(id);
+        }
+        s.panes.computers.account.pairings_ended = ended;
+        changed = true;
+    }
     // Retire links before this frame settles any queued approval replies.
     // The final list alone can hide a disconnect followed by a reconnect.
     let lost = s.data.links.account.take_lost();
     if !lost.is_empty() {
         s.data.approval_keys.links_lost(&lost);
     }
-    synced || changed || batch
+    host::poll(s, tx);
+    (synced || changed || batch, machine_ids_changed)
+}
+
+fn computer_name(computers: &alfonso_core::wire::computers::Computers) -> Option<&str> {
+    computers.names().here().map(|name| name.label())
+}
+
+async fn join_name(
+    name: oneshot::Receiver<String>,
+    until: tokio::time::Instant,
+    system: impl std::future::Future<Output = Option<String>>,
+) -> String {
+    let computer = tokio::time::timeout_at(until, name)
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let computer = match computer {
+        Some(name) => Some(name),
+        None => system.await,
+    };
+    words::device_name(computer.as_deref())
+}
+
+pub(super) fn join_held(s: &mut App) {
+    let computer = computer_name(&s.data.computers);
+    s.panes.computers.account.join_held(computer);
 }
 
 /// Gives a finished sign-in that was for this computer, too, to the program
@@ -1185,10 +1382,9 @@ fn computer_first(s: &mut App, tx: &Tx) -> bool {
     let started = given.is_some_and(|(way, id, line)| {
         super::account_login::begin_with_sign_in(s, window, &id, way, line)
     });
-    let account = &mut s.panes.computers.account;
     if !started {
-        account.join_held();
-    } else if let Some(held) = &mut account.held {
+        join_held(s);
+    } else if let Some(held) = &mut s.panes.computers.account.held {
         held.given = true;
     }
     true
@@ -1196,9 +1392,9 @@ fn computer_first(s: &mut App, tx: &Tx) -> bool {
 
 /// Hands the account's state, its paired computers and the links it gave
 /// to the window's lookup of links, and asks for the links still wanted.
-/// Returns whether the lookup changed, so the window decides again where
-/// each Alfonso is read from.
-fn sync_links(s: &mut App) -> bool {
+/// Reports lookup changes and, separately, changes to the machine IDs that
+/// pairings name in the model.
+fn sync_links(s: &mut App) -> (bool, bool) {
     use crate::source::links::account::Joined;
     // Look first through a shared borrow: borrowing the pane's cell mutably
     // is a write, and would build the Computers pane on every poll.
@@ -1210,12 +1406,13 @@ fn sync_links(s: &mut App) -> bool {
             held.asking.contains(fingerprint) || held.refused.contains(fingerprint)
         });
     if quiet {
-        return false;
+        return (false, false);
     }
     // What changes below is the driver's bookkeeping, which no draw reads.
     let driver = &mut crate::shown::Shown::quiet(&mut s.panes.computers).account;
     let links = &mut s.data.links.account;
     let mut changed = false;
+    let mut machine_ids_changed = false;
     if !driver.computers_taken {
         driver.computers_taken = true;
         let joined = match (&driver.connection, &driver.state) {
@@ -1225,17 +1422,30 @@ fn sync_links(s: &mut App) -> bool {
             (Some(_), None) => Joined::NotYet,
             (Some(_), Some(state)) => Joined::of(state),
         };
-        let before = links.held();
+        machine_ids_changed = links.machine_map_changed(&driver.computers);
         links.set_state(joined, driver.computers.clone());
         // A computer may give a different link after the account changed:
         // ask again for each link held, and keep it if it is the same one.
-        for fingerprint in before {
+        for fingerprint in links.held() {
             driver.ask_link(fingerprint);
         }
         changed = true;
     }
+    let notify = driver
+        .connection
+        .as_ref()
+        .map(|connection| (connection.runtime.clone(), connection.out.clone()));
     for (fingerprint, link) in std::mem::take(&mut driver.given) {
         links.take_link(fingerprint, link, |link| {
+            if let Some((runtime, out)) = &notify {
+                let mut ended = link.pairing_ended();
+                let out = out.clone();
+                runtime.spawn(async move {
+                    if ended.wait_for(Option::is_some).await.is_ok() {
+                        out.send(Event::LinkChanged);
+                    }
+                });
+            }
             std::sync::Arc::new(crate::source::fed_link::FedLink(link.clone()))
         });
         changed = true;
@@ -1243,7 +1453,7 @@ fn sync_links(s: &mut App) -> bool {
     for fingerprint in links.wanted() {
         driver.ask_link(fingerprint);
     }
-    changed
+    (changed, machine_ids_changed)
 }
 
 impl Driver {
@@ -1256,15 +1466,21 @@ impl Driver {
             return;
         }
         let out = connection.out.clone();
+        let generation = self.link_generation;
         connection.runtime.spawn(async move {
             let link = match runtime.link(&fingerprint).await {
                 Ok(link) => Some(link),
+                Err(RuntimeError::NotPaired) => {
+                    // This answer is from the local list of pinned computers.
+                    out.send(Event::NotPaired(generation, fingerprint.clone()));
+                    None
+                }
                 Err(error) => {
                     alfonso_core::log_line!("account: no link to {fingerprint}: {error}");
                     None
                 }
             };
-            out.send(Event::Link(fingerprint, link));
+            out.send(Event::Link(generation, fingerprint, link));
         });
     }
 }
@@ -1294,7 +1510,7 @@ impl Driver {
         &self,
         state: &RuntimeState,
         computers: &[alfonso_fed::PairedComputer],
-    ) -> Vec<String> {
+    ) -> Vec<alfonso_fed::PairedComputer> {
         if !matches!(self.state, Some(RuntimeState::Joined { .. })) {
             return Vec::new();
         }
@@ -1307,7 +1523,7 @@ impl Driver {
                         .iter()
                         .any(|computer| computer.fingerprint == held.fingerprint)
             })
-            .map(|held| held.fingerprint.clone())
+            .cloned()
             .collect()
     }
 
@@ -1456,7 +1672,9 @@ impl Driver {
                 self.computers = computers;
                 self.computers_taken = false;
                 self.asking.clear();
+                self.link_generation += 1;
                 self.refused.clear();
+                self.given.clear();
                 // The end of an earlier, cancelled join says nothing about the
                 // one being sent now.
                 if matches!(self.sign_in, Some(Joining::Sending | Joining::StillSending))
@@ -1493,6 +1711,13 @@ impl Driver {
                     self.state = Some(state);
                 }
                 self.own = own;
+                if matches!(self.state, Some(RuntimeState::Joined { .. })) {
+                    if let Some(account) = self.account_id.as_deref() {
+                        self.host.observe(Some(account));
+                    }
+                } else {
+                    self.host.observe(None);
+                }
                 self.paired = paired;
                 if before != after
                     && let Some(pair) = &mut self.pairing
@@ -1513,6 +1738,20 @@ impl Driver {
                 }));
             }
             Event::Started(attempt, way, result) if self.attempt == attempt => match result {
+                Ok(Started::RateLimited)
+                    if self.handle.is_some()
+                        && self.purpose == Purpose::Join
+                        && way == Way::Email =>
+                {
+                    self.sign_in = Some(Joining::TypeCode { way, page: false });
+                    self.refusal = Some(
+                        "No new code was sent. Use the previous code or try again later.".into(),
+                    );
+                }
+                Ok(Started::RateLimited) => self.fail(
+                    "Too many codes were sent to that address. Wait a while, then try again."
+                        .into(),
+                ),
                 Ok(Started::Browser { handle, page }) => {
                     self.handle = Some(handle);
                     self.page = page.clone();
@@ -1535,6 +1774,7 @@ impl Driver {
                         code,
                         opened: false,
                         notice: None,
+                        silent: false,
                     });
                     if let (Some(link), Some(login)) = (&self.connection, self.login_for()) {
                         let out = link.out.clone();
@@ -1545,9 +1785,12 @@ impl Driver {
                             self.second_account
                         };
                         self.sign_in_task = Some(link.runtime.spawn(async move {
-                            let result =
-                                poll_login(&login, &handle, interval, ends, delete, way, second)
-                                    .await;
+                            let silent = |silent| out.send(Event::ProviderSilent(attempt, silent));
+                            let polls = Polls::every(interval);
+                            let result = poll_login(
+                                &login, &handle, polls, ends, delete, way, second, silent,
+                            )
+                            .await;
                             out.send(signed_in(attempt, delete, result));
                         }));
                     }
@@ -1578,6 +1821,14 @@ impl Driver {
             }
             Event::Deletion(number, reply) => self.deletion_replied(number, reply),
             Event::AccountDeleted => self.account_deleted(),
+            Event::AccountEnded(reason) => self.ended = Some(reason),
+            Event::EndedAccountForgotten(result) => {
+                self.busy = false;
+                match result {
+                    Ok(()) => self.ended = None,
+                    Err(error) => self.refusal = Some(refusal_words(&error)),
+                }
+            }
             Event::DeletionNotice => self.refresh_deletion(),
             Event::Invalid(attempt, way) if self.attempt == attempt => {
                 self.page = None;
@@ -1589,6 +1840,11 @@ impl Driver {
             Event::KeyStore(attempt, answer) => self.key_store_answered(attempt, answer, computer),
             Event::ReopenAsks(press) => self.reopen_still_asks(press),
             Event::ReopenWaited(press) => self.reopen_waited(press),
+            Event::ProviderSilent(attempt, now) if self.attempt == attempt => {
+                if let Some(Joining::Browser { silent, .. }) = &mut self.sign_in {
+                    *silent = now;
+                }
+            }
             Event::StillSending(attempt) if self.attempt == attempt => {
                 if self.sign_in == Some(Joining::Sending) {
                     self.sign_in = Some(Joining::StillSending);
@@ -1657,6 +1913,7 @@ impl Driver {
                     pair.refusal = result.err();
                     self.paired = paired;
                     if granted {
+                        self.computers_taken = false;
                         // A computer paired again may have a link that waits
                         // a while before it dials.
                         self.check_connections();
@@ -1677,12 +1934,16 @@ impl Driver {
             }
             // Only an answer still asked for: a change of the account's state
             // since asks again.
-            Event::Link(fingerprint, link) if self.asking.remove(&fingerprint) => match link {
-                Some(link) => self.given.push((fingerprint, link)),
-                None => {
-                    self.refused.insert(fingerprint);
+            Event::Link(generation, fingerprint, link)
+                if generation == self.link_generation && self.asking.remove(&fingerprint) =>
+            {
+                match link {
+                    Some(link) => self.given.push((fingerprint, link)),
+                    None => {
+                        self.refused.insert(fingerprint);
+                    }
                 }
-            },
+            }
             _ => {}
         }
         None
@@ -1733,6 +1994,26 @@ impl Driver {
         self.sign_in = Some(Joining::Failed(error));
     }
 
+    fn join_wait(&mut self, attempt: u64, now: i64, delay: Duration, reason: WaitReason) {
+        if self.attempt == attempt {
+            self.handle = None;
+            self.page = None;
+            self.second_account = SecondAccount::No;
+            let until = now.saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
+            self.sign_in = Some(Joining::Cooldown {
+                received: now,
+                until,
+                reason,
+            });
+        }
+    }
+
+    fn end_join_wait(&mut self, zone: alfonso_core::clock::Zone) {
+        if let Some(Joining::Cooldown { reason, until, .. }) = &self.sign_in {
+            self.sign_in = Some(Joining::Failed(reason.words(*until, zone)));
+        }
+    }
+
     /// The service won't open a second account for this address: end this
     /// sign-in's polling and show the ways that already reach the account.
     fn has_account(&mut self, ways: Vec<Way>, tried: Way) {
@@ -1764,22 +2045,37 @@ impl Driver {
         self.sign_in = Some(Joining::AddingComputer);
         self.held = Some(Held {
             sign_in,
-            computer: computer.map(str::to_owned),
             given: false,
         });
     }
 
     /// This computer has had its turn: asks to join with the sign-in that
     /// waited for it, if one still does.
-    pub(crate) fn join_held(&mut self) {
+    fn join_held(&mut self, computer: Option<&str>) {
         let Some(held) = self.held.take() else {
             return;
         };
         if matches!(self.state, Some(RuntimeState::NotJoined { .. })) {
-            self.join_account(held.sign_in, held.computer.as_deref());
+            self.join_account(held.sign_in, computer);
         } else {
             // The account changed meanwhile and needs no sign-in.
             self.sign_in = None;
+        }
+    }
+
+    fn wait_for_name(&mut self, computer: Option<&str>) -> oneshot::Receiver<String> {
+        let (send, receive) = oneshot::channel();
+        self.name_for_join = Some(send);
+        self.offer_name(computer);
+        receive
+    }
+
+    fn offer_name(&mut self, computer: Option<&str>) {
+        if let Some(name) =
+            computer.filter(|name| name.chars().any(|c| !c.is_control() && !c.is_whitespace()))
+            && let Some(send) = self.name_for_join.take()
+        {
+            let _ = send.send(name.into());
         }
     }
 
@@ -1794,18 +2090,37 @@ impl Driver {
         self.page = None;
         self.refusal = None;
         self.sign_in = Some(Joining::Sending);
-        let input =
-            JoinInput::from_sign_in(sign_in, words::platform(), words::device_name(computer));
         let (attempt, out) = (self.attempt, link.out.clone());
-        let still = out.clone();
-        // A single report after a fixed time, whatever the join has become.
-        link.runtime.spawn(async move {
-            tokio::time::sleep(rules::STOPPABLE_AFTER).await;
-            still.send(Event::StillSending(attempt));
-        });
-        link.runtime.spawn(async move {
+        let worker = link.runtime.clone();
+        let name = self.wait_for_name(computer);
+        let until = tokio::time::Instant::now() + NAME_WAIT;
+        worker.spawn(async move {
+            let name = join_name(name, until, async {
+                tokio::task::spawn_blocking(words::system_computer_name)
+                    .await
+                    .ok()
+                    .flatten()
+            })
+            .await;
+            let input = JoinInput::from_sign_in(sign_in, words::platform(), name);
+            // Only a sent request can be stopped while it waits for an answer.
+            let still = out.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(rules::STOPPABLE_AFTER).await;
+                still.send(Event::StillSending(attempt));
+            });
             if let Err(error) = runtime.start(input).await {
-                out.send(Event::JoinFailed(attempt, refusal_words(&error)));
+                let reason = refusal_words(&error);
+                out.send(match error {
+                    RuntimeError::EnrollmentCooldown(after) => {
+                        Event::JoinWait(attempt, after, WaitReason::EnrollmentCooldown)
+                    }
+                    RuntimeError::EnrollmentRefusedRetry(after)
+                    | RuntimeError::ServiceUnreachableRetry(after) => {
+                        Event::JoinWait(attempt, after, WaitReason::Other(reason))
+                    }
+                    _ => Event::JoinFailed(attempt, reason),
+                });
             }
         });
     }
@@ -1907,6 +2222,16 @@ impl Driver {
         *self.recorded_reply.get_mut() = Some(Event::KeyUnproven(unproven));
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_join_wait(&mut self, delay: Duration) {
+        let reason = refusal_words(&RuntimeError::EnrollmentRefusedRetry(delay));
+        *self.recorded_reply.get_mut() = Some(Event::JoinWait(
+            self.attempt,
+            delay,
+            WaitReason::Other(reason),
+        ));
+    }
+
     /// Queues a change of the account's paired inventory to `computers`,
     /// delivered through the same inbox handling as the account's own.
     #[cfg(test)]
@@ -1918,6 +2243,13 @@ impl Driver {
             self.paired.clone(),
             computers,
         ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report_missing_pairing_for_test(&mut self, fingerprint: String) {
+        self.queued
+            .get_mut()
+            .push_back(Event::NotPaired(self.link_generation, fingerprint));
     }
 
     /// Delivers the challenge through the same inbox handling, without a login client.
@@ -1973,6 +2305,7 @@ impl Drop for Driver {
 }
 
 pub(crate) enum Started {
+    RateLimited,
     Device {
         handle: String,
         code: String,
@@ -2025,12 +2358,7 @@ async fn start_login(
                 handle: start.login_handle,
                 page: None,
             }),
-            Ok(_) => {
-                return Err(
-                    "Too many codes were sent to that address. Wait a while, then try again."
-                        .into(),
-                );
-            }
+            Ok(_) => Ok(Started::RateLimited),
             Err(error) => Err(error),
         },
     }
@@ -2083,21 +2411,84 @@ fn signed_in(attempt: u64, delete: bool, result: Result<Completed, FinishError>)
     }
 }
 
+/// The questions of one sign-in, while the person is at the provider's page.
+struct Polls {
+    interval: Duration,
+    /// How long until the next one.
+    wait: Duration,
+    /// Since when every answer was that the provider had a problem.
+    failing: Option<Instant>,
+}
+
+/// What one answer means for the questions after it.
+enum Polled<C> {
+    Again,
+    Done(C),
+    /// The sign-in is over without a result, and why.
+    Ended(String),
+}
+
+impl Polls {
+    const SLOW_DOWN: Duration = Duration::from_secs(5);
+
+    fn every(interval: Duration) -> Self {
+        Self {
+            interval,
+            wait: interval,
+            failing: None,
+        }
+    }
+
+    fn take<C>(&mut self, outcome: LoginOutcome<C>) -> Polled<C> {
+        self.wait = outcome.retry_after.unwrap_or(self.wait).max(self.interval);
+        // A single failed question between the account service and the
+        // provider leaves the sign-in open, so the next one can bring it.
+        self.failing = matches!(outcome.status, LoginStatus::ProviderError)
+            .then(|| self.failing.unwrap_or_else(Instant::now));
+        match outcome.status {
+            LoginStatus::Pending | LoginStatus::ProviderError => Polled::Again,
+            LoginStatus::SlowDown => {
+                self.wait += Self::SLOW_DOWN;
+                Polled::Again
+            }
+            LoginStatus::Complete(completed) => Polled::Done(completed),
+            status => Polled::Ended(words::status_words(&status)),
+        }
+    }
+
+    /// Whether the provider has answered nothing for so long that the person
+    /// should know.
+    fn silent(&self, now: Instant) -> bool {
+        self.failing
+            .is_some_and(|since| now.duration_since(since) >= rules::SILENT_AFTER)
+    }
+
+    /// What to say when the time for the sign-in is up.
+    fn out_of_time(&self) -> String {
+        if self.failing.is_some() {
+            words::status_words(&LoginStatus::<()>::ProviderError)
+        } else {
+            words::expired_words()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn poll_login(
     login: &LoginClient,
     handle: &str,
-    interval: Duration,
+    mut polls: Polls,
     ends: Instant,
     delete: bool,
     way: Way,
     second: SecondAccount,
+    says_silent: impl Fn(bool),
 ) -> Result<Completed, FinishError> {
-    const SLOW_DOWN: Duration = Duration::from_secs(5);
-    let mut wait = interval;
+    let mut silent = false;
     loop {
-        tokio::time::sleep(wait).await;
+        tokio::time::sleep(polls.wait).await;
         if Instant::now() >= ends {
-            return Err(FinishError::Words(words::expired_words()));
+            return Err(FinishError::Words(polls.out_of_time()));
         }
         let outcome = if delete {
             login
@@ -2111,15 +2502,17 @@ async fn poll_login(
                 .map(|outcome| outcome.map(Completed::Join))
         };
         match outcome {
-            Ok(outcome) => {
-                wait = outcome.retry_after.unwrap_or(wait).max(interval);
-                match outcome.status {
-                    LoginStatus::Pending => {}
-                    LoginStatus::SlowDown => wait += SLOW_DOWN,
-                    LoginStatus::Complete(completed) => return Ok(completed),
-                    status => return Err(FinishError::Words(words::status_words(&status))),
+            Ok(outcome) => match polls.take(outcome) {
+                Polled::Again => {
+                    let now = polls.silent(Instant::now());
+                    if now != silent {
+                        silent = now;
+                        says_silent(now);
+                    }
                 }
-            }
+                Polled::Done(completed) => return Ok(completed),
+                Polled::Ended(words) => return Err(FinishError::Words(words)),
+            },
             // The handle is used up by this answer: never poll again.
             Err(LoginError::AddressHasAccount { methods }) => {
                 return Err(FinishError::HasAccount {
@@ -2128,7 +2521,7 @@ async fn poll_login(
                 });
             }
             Err(LoginError::RateLimited { retry_after, .. }) => {
-                wait = retry_after.unwrap_or(wait + SLOW_DOWN)
+                polls.wait = retry_after.unwrap_or(polls.wait + Polls::SLOW_DOWN)
             }
             Err(LoginError::Transport | LoginError::InvalidReply) => {}
             Err(error) => return Err(FinishError::Words(words::login_words(&error))),

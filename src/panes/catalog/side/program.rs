@@ -1,6 +1,8 @@
 //! The side of a program on this computer that CortexKit installed as an MCP
 //! server: how it stands or why it didn't start, the sandbox it runs in with
-//! the button that changes it, and its tools.
+//! the button that changes it, its tools, and its removal (`removal`). A
+//! program that changed since it was installed has a card of its own
+//! (`change`).
 //!
 //! What is said, and which buttons stand here, is core's
 //! (`alfonso_core::panes::catalog::add_server::stdio::side`), from the list
@@ -13,7 +15,7 @@ use alfonso_core::panes::catalog::add_server::local as adopt;
 use alfonso_core::panes::catalog::add_server::stdio::choices;
 use alfonso_core::panes::catalog::add_server::stdio::form::DIDNT_START_OUTSIDE;
 use alfonso_core::panes::catalog::add_server::stdio::side::{
-    self as rules, Button, Current, Note, Shown as Sandbox, Side,
+    self as rules, Button, Current, Note, Shown as Sandbox, Side, change as change_rules,
 };
 use alfonso_core::panes::catalog::mcp;
 use alfonso_core::panes::connections::tools::shared::TRY_AGAIN;
@@ -28,6 +30,17 @@ use crate::source::connections::add_server::stdio::side as source;
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
 use crate::ui::scale::{S4, S8, TEXT, TITLE};
+
+mod change;
+mod removal;
+
+#[cfg(test)]
+pub(crate) use change::accept_key;
+pub(crate) use removal::remove_key;
+#[cfg(test)]
+pub(crate) use removal::{box_key, cancel_key, check_key, confirm_key, settings_key};
+pub(in crate::panes::catalog) use removal::{close as close_removal, ended as removal_ended};
+pub(super) use removal::{draw as draw_removal, gone};
 
 /// The labels of the sandbox's facts, as the dialog that changes it has them.
 const CAN_READ: &str = "Can read";
@@ -61,13 +74,20 @@ pub(crate) fn settings_again_key(pane: u64) -> String {
 pub(super) fn draw(s: &InWindow, pane: u64, server: mcp::LocalServer<'_>) -> El {
     let p = &s.palette;
     let target = tools::local_target(s, server);
-    let list = s
-        .data
-        .connection_tools
-        .shared
-        .view(&target)
-        .and_then(|view| view.list());
-    let side = source::shown(s).side(server.row(), true, list);
+    let view = s.data.connection_tools.shared.view(&target);
+    let side = source::shown(s).side_in_view(server.row(), true, view);
+    // Under the card stand no tools: they are all held for the one reason that
+    // it gives. After the acceptance the page says that they are read, so an
+    // empty area, or one that offers to try again, would add nothing.
+    let (waits, accepted) = side
+        .as_ref()
+        .map_or((false, false), |side| (side.card.is_some(), side.accepted));
+    let unread = view.is_some_and(|view| view.problem().is_some());
+    let empty = view
+        .and_then(|view| view.list())
+        .is_some_and(|list| list.tools.is_empty());
+    let hidden = waits || accepted && (unread || empty);
+    let listed = tools::local_section(s, pane, server).filter(|_| !hidden);
     let head = sections()
         // Another server's side is another element, so a press held while
         // the pick changes under it reaches neither.
@@ -85,7 +105,8 @@ pub(super) fn draw(s: &InWindow, pane: u64, server: mcp::LocalServer<'_>) -> El 
                 .map(|program| fact(adopt::PROGRAM, program, p)),
         );
     head.children(side.map(|side| state(s, pane, server, &target, side)))
-        .children(tools::local_section(s, pane, server))
+        .children(listed)
+        .child(removal::draw(s, pane, server.row()))
 }
 
 /// How the program stands, and its sandbox. After a failed start the reasons
@@ -96,9 +117,10 @@ fn state(
     pane: u64,
     server: mcp::LocalServer<'_>,
     target: &Target,
-    side: Side<'_>,
+    mut side: Side<'_>,
 ) -> El {
     let p = &s.palette;
+    let card = side.card.take();
     let failed = !side.problems.is_empty();
     let change = side
         .change
@@ -107,7 +129,19 @@ fn state(
         .status
         .map(|words| styled(words, TITLE, p.ink).key("catalog-program-status"));
     let mut parts = sections().children(status);
-    let (above, below) = if failed {
+    if side.accepted {
+        parts = parts.child(quiet(s, change_rules::READING_TOOLS));
+    }
+    if side.unchanged {
+        parts = parts.child(quiet(s, change_rules::UNCHANGED));
+    }
+    let changed = card.is_some();
+    let (above, below) = if let Some(card) = card {
+        parts = parts.child(change::draw(s, pane, server, card, change));
+        (None, None)
+    } else if side.accepted {
+        (None, None)
+    } else if failed {
         (change, None)
     } else {
         (None, change)
@@ -128,7 +162,7 @@ fn state(
         parts = parts
             .children(side.problems.iter().map(|one| warning(&one.words, p)))
             .children(folder.map(|folder| fact(WORKING_FOLDER, folder.to_owned(), p)))
-            .child(
+            .children((!changed && !side.accepted).then(|| {
                 row()
                     .w_full()
                     .min_w(0.)
@@ -136,10 +170,11 @@ fn state(
                     .gap(S8)
                     .children(review)
                     .children(above)
-                    .children(retry),
-            );
+                    .children(retry)
+            }));
     }
     let sandbox = match &side.sandbox {
+        Sandbox::Missing => Vec::new(),
         Sandbox::Reading => vec![quiet(s, rules::READING)],
         Sandbox::Unread => vec![unread(
             s,
@@ -150,8 +185,8 @@ fn state(
         Sandbox::Current(current) => current_sandbox(s, current),
     };
     parts
-        .child(caption(rules::HEADING, p))
-        .child(col().w_full().min_w(0.).gap(S8).children(sandbox))
+        .children((!sandbox.is_empty()).then(|| caption(rules::HEADING, p)))
+        .children((!sandbox.is_empty()).then(|| col().w_full().min_w(0.).gap(S8).children(sandbox)))
         .children(side.notes.iter().map(|note| match note {
             Note::SettingsUnread => {
                 unread(s, note.words(), settings_again_key(pane), (false, true))
@@ -165,7 +200,7 @@ fn state(
 /// reach in it.
 fn current_sandbox(s: &App, current: &Current<'_>) -> Vec<El> {
     let p = &s.palette;
-    let title = choices::title(current.access);
+    let title = current.title;
     let mut lines = vec![
         styled(title, TITLE, p.ink)
             .key("catalog-program-sandbox-title")

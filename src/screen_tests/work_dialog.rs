@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use alfonso_chat::list::sample::Sample;
@@ -92,6 +94,97 @@ fn reach(rt: &mut Runtime<App>, at: usize) {
 
 fn first() -> alfonso_core::wire::transcript::Key {
     ("broca".into(), FIRST.into())
+}
+
+#[test]
+fn failed_worker_row_opens_its_failure_and_time() {
+    let mut rt = window_of((980., 640.));
+    rt.update(|s, tx| {
+        scene::worker_endings(s);
+        tx.focus(pane_key(2), false);
+    });
+    frame_until(
+        &mut rt,
+        |rt| rect_of(rt, &crate::panes::work::row_key_at(&rt.state, 2, 0)).is_some(),
+        "the failed worker row mounts",
+    );
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| !e.exiting && e.role == "img" && e.label.as_deref() == Some("Failed"))
+    );
+    assert!(
+        elements
+            .iter()
+            .any(|e| !e.exiting && e.role == "img" && e.label.as_deref() == Some("Stopped"))
+    );
+    hit_row(&mut rt, 0);
+    frame_until(
+        &mut rt,
+        |rt| rect_of(rt, "work-side-ending-reason").is_some(),
+        "the failed worker’s details show why",
+    );
+    let elements = rt.elements();
+    let element = |key| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    let failed = element("work-side-Failed");
+    assert!(failed.label.as_deref().unwrap().starts_with("Failed: "));
+    assert_eq!(
+        element("work-side-Took").label.as_deref(),
+        Some("Took: 17s")
+    );
+    let reason = element("work-side-ending-reason");
+    assert_eq!(
+        reason.text.as_deref(),
+        Some("The model refused the request.")
+    );
+    assert_eq!(reason.help.as_deref(), Some(scene::FAILURE));
+    assert_eq!(reason.text_color, Some(rt.state.palette.danger));
+    assert!(reason.visible[3] >= reason.rect[3]);
+    assert_eq!(
+        element("work-side-copy-reason").label.as_deref(),
+        Some("Copy reason")
+    );
+}
+
+#[test]
+fn worker_failure_arriving_while_open_puts_the_time_first() {
+    let mut rt = window_of((980., 640.));
+    rt.update(|s, _| scene::show(s, "details"));
+    frame_until(
+        &mut rt,
+        |rt| top_of(rt, "MODEL").is_some(),
+        "the live worker starts with its model",
+    );
+    let model = top_of(&rt, "MODEL").unwrap();
+    rt.update(|s, _| {
+        let item = s
+            .model
+            .work
+            .values_mut()
+            .flatten()
+            .find(|row| row.id == "mason-1")
+            .unwrap();
+        item.state = "error".into();
+        item.ended_at = item.started_at.map(|at| at + 17_000);
+        item.failure = Some(scene::FAILURE.into());
+    });
+    frame_until(
+        &mut rt,
+        |rt| rect_of(rt, "work-side-ending-reason").is_some(),
+        "the open window learns of the failure",
+    );
+    assert_eq!(
+        top_of(&rt, "TIME"),
+        Some(model),
+        "the top of Details stays in sight as Time moves first"
+    );
+    assert!(top_of(&rt, "The model refused the request.").is_some());
 }
 
 #[test]
@@ -301,16 +394,36 @@ fn a_refused_sidekick_keeps_the_work_record_but_not_stale_session_counts() {
     });
     settle(&mut rt, 3);
     for label in [
-        NotReadable::WORDS,
+        NotReadable::words(sentences::Language::English).as_str(),
         "Token counts are unavailable for this chat.",
-        "recorded-model",
-        "high",
+        "Recorded Model",
+        "High",
         "42s",
     ] {
         assert!(top_of(&rt, label).is_some(), "missing {label}");
     }
     assert!(top_of(&rt, "7,234").is_none());
     assert!(top_of(&rt, "Reading…").is_none());
+}
+
+/// Nothing comes in while the worker's model is silent, and the time goes on.
+#[test]
+fn the_time_that_a_worker_runs_goes_on_beside_its_transcript() {
+    let mut rt = window((1728., 1080.), false);
+    let now = rt.state.model.now;
+    let clock = Rc::new(Cell::new(now));
+    let counts = clock.clone();
+    rt.update(|s, _| s.test_clock = Some(counts));
+    reach(&mut rt, 0);
+    settle(&mut rt, 60);
+    assert!(top_of(&rt, "4m 7s").is_some());
+    let built = rt.stats.commits;
+    for (after, words) in [(1, "4m 8s"), (53, "5m 0s")] {
+        clock.set(now + after * 1_000);
+        settle(&mut rt, 3);
+        assert!(top_of(&rt, words).is_some(), "{words}");
+    }
+    assert_eq!(rt.stats.commits, built, "views built for a second");
 }
 
 #[test]
@@ -698,7 +811,9 @@ fn at_1000_by_700_long_names_give_way_to_the_side_and_close_button() {
     assert_eq!(side[2], 440.);
     assert!(details_body[3] > 400.);
     assert!(details_body[1] + details_body[3] <= y + h);
-    assert!(top_of(&rt, "MODEL").unwrap() - details_body[1] < 10.);
+    // The first group stands as far under the tabs as under another group.
+    let room = top_of(&rt, "MODEL").unwrap() - details_body[1];
+    assert!((15. ..=17.).contains(&room), "{room}");
     // A screen reader is told which of the side's tabs is showing.
     let showing = ["work-side-details", "work-side-steps"].map(|key| {
         rt.elements()

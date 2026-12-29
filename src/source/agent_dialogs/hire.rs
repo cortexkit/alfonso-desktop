@@ -51,6 +51,9 @@ pub(crate) enum Answer {
     Models(String, Result<Choices, String>),
     Preview(String, Result<Configuration, String>),
     Hired(Request, Result<Hired, Failure>),
+    /// The first request was refused with nothing made, and the hire goes
+    /// again as the second ([`after_its_place`]).
+    GoesAgain(Request, Request),
     /// What making the hire's place answered, with what is left to make
     /// when a write failed.
     Placed(Box<Pending>, Result<(), projects::Failure>),
@@ -301,6 +304,36 @@ fn hire_follows(placed: &Result<(), projects::Failure>) -> bool {
     placed.is_ok()
 }
 
+/// Sends the hire into a place that was made a moment ago. While Prefrontal
+/// doesn't know the project yet it refuses, with nothing made, and the hire
+/// goes again after a pause ([`wire::AFTER_A_NEW_PROJECT`]). `tell` hears of
+/// every request before it goes, so that Try again never repeats another one.
+async fn after_its_place<S, W>(
+    mut request: Request,
+    mut send: impl FnMut(Request) -> S,
+    mut wait: impl FnMut(std::time::Duration) -> W,
+    mut tell: impl FnMut(Request, Request),
+) -> Answer
+where
+    S: Future<Output = Result<Vec<u8>, CallError>>,
+    W: Future<Output = ()>,
+{
+    let mut pauses = wire::AFTER_A_NEW_PROJECT.into_iter();
+    loop {
+        let answer = wire::hire_reply(send(request.clone()).await);
+        let pause = pauses
+            .next()
+            .filter(|_| wire::project_not_seen_yet(&answer));
+        let Some(pause) = pause else {
+            return Answer::Hired(request, answer);
+        };
+        wait(pause).await;
+        let next = wire::under_another_key(&request, &alfonso_core::wire::outbox::new_id());
+        tell(request, next.clone());
+        request = next;
+    }
+}
+
 /// Makes the hire's place, then sends the hire once the place is made,
 /// both under the one press that authorised them. The place's answer comes
 /// back first, so the dialog can mark the place made while the hire is on
@@ -309,7 +342,7 @@ fn place_then_hire(
     s: &mut App,
     mut place: Pending,
     request: Request,
-    reply: impl Fn(Answer) -> Reply + Send + 'static,
+    reply: impl Fn(Answer) -> Reply + Send + Sync + 'static,
 ) {
     #[cfg(test)]
     if let Some(calls) = s.data.agent_dialogs.calls.take() {
@@ -321,8 +354,15 @@ fn place_then_hire(
         let follows = hire_follows(&placed);
         let mut answers = vec![Answer::Placed(Box::new(place), placed)];
         if follows {
-            let hired = call(request.op(), request.params().clone());
-            answers.push(Answer::Hired(request, wire::hire_reply(hired)));
+            let again = std::cell::RefCell::new(Vec::new());
+            let hired = super::ready(after_its_place(
+                request,
+                |request| std::future::ready(call(request.op(), request.params().clone())),
+                |_| std::future::ready(()),
+                |was, next| again.borrow_mut().push(Answer::GoesAgain(was, next)),
+            ));
+            answers.extend(again.into_inner());
+            answers.push(hired);
         }
         s.data.agent_dialogs.calls = Some(calls.into_inner());
         for answer in answers {
@@ -349,9 +389,17 @@ fn place_then_hire(
         let made = reply(Answer::Placed(Box::new(place), placed));
         out.change(move |data| receive(data, &WritePlace::Here, made));
         if follows {
-            let hired = wire::send_hire(&request, &consumer).await;
-            let answer = reply(Answer::Hired(request, wire::hire_reply(hired)));
-            out.change(move |data| receive(data, &WritePlace::Here, answer));
+            let send = |request: Request| {
+                let consumer = &consumer;
+                async move { wire::send_hire(&request, consumer).await }
+            };
+            let tell = |was, next| {
+                let again = reply(Answer::GoesAgain(was, next));
+                out.change(move |data| receive(data, &WritePlace::Here, again));
+            };
+            let hired = after_its_place(request, send, tokio::time::sleep, tell).await;
+            let hired = reply(hired);
+            out.change(move |data| receive(data, &WritePlace::Here, hired));
         }
     });
 }

@@ -3,6 +3,8 @@
 //! buckets must stay gaps rather than being drawn as zero use.
 
 pub mod computers;
+pub mod credit_history;
+pub mod first_recorded;
 pub mod multiplier;
 pub mod report;
 

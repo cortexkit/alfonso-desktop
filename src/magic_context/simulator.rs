@@ -77,10 +77,9 @@ const SIDE_TOP: f32 = 26.;
 /// The room between the who control and the limit's caption, and between
 /// the limit and the band's headline.
 const SIDE_GAP: f32 = 20.;
-/// The who control's widest, and the limit's number field with its edge
-/// at its narrowest: it widens for a longer number, as far as the largest
-/// limit Magic Context takes. The saved limit stands this far after it.
-const WHO_W: f32 = 168.;
+/// The limit's number field with its edge at its narrowest: it widens for
+/// a longer number, as far as the largest limit Magic Context takes.
+/// The saved limit stands this far after it.
 const FIELD_W: f32 = 112.;
 const SETTING_GAP: f32 = S12;
 /// The band's bar, the dots of its legend and each legend row, and the
@@ -290,7 +289,7 @@ fn who_button(s: &InWindow) -> El {
             }
             true
         });
-    edged(s, control, false).w_full().max_w(WHO_W)
+    edged(s, control, false).w_full()
 }
 
 /// Opens the list of the project's Alfonsos, and no Alfonso, under the
@@ -358,7 +357,7 @@ fn open_who(s: &mut App, tx: &mut Tx) {
 /// reads at the new limit on its next poll.
 fn move_limit(s: &mut App, value: u32, tx: &mut Tx) {
     let held = &s.windows.get(tx.window_key()).magic.simulator;
-    let words = number(f64::from(value));
+    let words = value.to_string();
     if held.limit == Some(value)
         && !held.typing
         && held.field.text == words
@@ -369,7 +368,7 @@ fn move_limit(s: &mut App, value: u32, tx: &mut Tx) {
     let sim = &mut s.windows.get_mut(tx.window_key()).magic.simulator;
     sim.set_limit(Some(value));
     sim.typing = false;
-    sim.field = TextEdit::new(words);
+    sim.field = crate::ui::number_edit::from_app(&words);
     sim.rejected = None;
     s.wake_for_poll();
 }
@@ -410,6 +409,10 @@ fn field(s: &InWindow, saved: Option<u64>) -> El {
             sim.typing = true;
             &mut sim.field
         })
+        .on_input_change(move |s: &mut App, _| {
+            let sim = &mut s.windows.get_mut(window).magic.simulator;
+            crate::ui::number_edit::group_digits(&mut sim.field);
+        })
         .on_submit(|s: &mut App, tx| settle_field(s, tx))
         .on_focus_change(|s: &mut App, focused, tx| {
             if !focused {
@@ -441,7 +444,7 @@ fn field(s: &InWindow, saved: Option<u64>) -> El {
             .child(words(rules::TOKENS, TEXT, p.ink_3).a11y_hidden()),
         marked,
     )
-    .w(field_w(&sim.field.text))
+    .w(field_w(&sim.field.display_plain()))
 }
 
 /// Ends typing in the field: a limit Magic Context takes takes effect,

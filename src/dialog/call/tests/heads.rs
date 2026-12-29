@@ -64,10 +64,22 @@ fn assert_keeper_words(sample: &str, title: &str, working: &str) {
     let sample: Value = serde_json::from_str(sample).unwrap();
     let input = sample["arguments"].as_object().unwrap();
     let reply = sample["reply"].as_str().unwrap();
-    let row = tools::row("ctx_memory", input, &tools::AskTo::Person);
+    let language = sentences::Language::English;
+    let row = tools::row(
+        "ctx_memory",
+        input,
+        &tools::AskTo::Person,
+        &|_| None,
+        language,
+    );
     assert_eq!(row.title, title, "keeper tool row title");
     assert_eq!(
-        tools::doing("ctx_memory", &row, &tools::sum("ctx_memory", input)),
+        tools::doing(
+            "ctx_memory",
+            &row,
+            &tools::sum("ctx_memory", input),
+            language
+        ),
         working
     );
 

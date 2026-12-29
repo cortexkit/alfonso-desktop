@@ -130,7 +130,7 @@ pub fn title_bar(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
                 )),
         )
         .tabs(strip);
-    for control in shell::trailing(s, shell::compact_title(cx)) {
+    for control in shell::trailing(s, cx) {
         bar = bar.trailing(control);
     }
     bar.build(k)
@@ -213,7 +213,10 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
                     .on_select(move |s: &mut App, tx| s.press_alfonso(&id, tx));
                 if needs > 0 {
                     row = row.badge(needs.to_string());
-                } else if start.is_none() && agent.state == AgentState::Working {
+                } else if start.is_none()
+                    && agent.state == AgentState::Working
+                    && s.data.moved_away(&agent.id).is_none()
+                {
                     row = row.status(RowStatus::Busy);
                 }
                 let row = row.build(k).key(format!("rail-{}", agent.id));

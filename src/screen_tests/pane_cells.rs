@@ -10,6 +10,8 @@ use crate::views::Component;
 
 use super::{focus_message_box, press_text, settle, window_of};
 
+pub(crate) use crate::test_support::at_rest::builds_of;
+
 type Pane = (u64, &'static str);
 pub(super) type Writes = BTreeMap<u64, BTreeMap<(&'static str, u32), usize>>;
 
@@ -21,7 +23,6 @@ struct Frame {
 
 thread_local! {
     static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None) };
-    static BUILDS: RefCell<BTreeMap<u64, usize>> = const { RefCell::new(BTreeMap::new()) };
     static CHROME: RefCell<BTreeMap<&'static str, usize>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -67,21 +68,6 @@ pub(crate) fn built(id: u64, component: Component) {
             *frame.builds.entry((id, component.title())).or_default() += 1;
         }
     });
-    // Rune records a region's cell reads only while it really builds the
-    // region. Its debug check of a kept region calls the same closure again
-    // outside that recording and throws the result away, so only a call made
-    // while reads are recorded is a build that lands.
-    let recording = rune::tracked::pause();
-    rune::tracked::resume(recording);
-    if recording > 0 {
-        BUILDS.with_borrow_mut(|builds| *builds.entry(id).or_default() += 1);
-    }
-}
-
-/// How many times pane `id` has been built on this thread, counting only the
-/// builds that land, in a debug build as in a release build.
-pub(crate) fn builds_of(id: u64) -> usize {
-    BUILDS.with_borrow(|builds| builds.get(&id).copied().unwrap_or(0))
 }
 
 pub(crate) fn wrote(id: u64, at: &Location<'static>) {
@@ -146,6 +132,13 @@ pub(super) fn record_frame(
     (builds, writes)
 }
 
+/// Whether a page shows the pane of an area above this library, which has no
+/// drawing here. That such a page rests is tested in the area's crate.
+fn of_an_area(root: &crate::views::Node) -> bool {
+    let panes = root.panes();
+    panes.iter().any(|(_, shown)| crate::area::draws(*shown))
+}
+
 #[test]
 fn idle_frame_writes_no_cells_and_builds_no_panes() {
     let mut rt = window_of((1728., 1080.));
@@ -153,6 +146,7 @@ fn idle_frame_writes_no_cells_and_builds_no_panes() {
         .state
         .views()
         .iter()
+        .filter(|view| !of_an_area(&view.root))
         .map(|view| view.id.clone())
         .collect();
     let mut failures = Vec::new();
@@ -282,6 +276,7 @@ fn idle_frame_with_stand_in_connections_writes_no_cells_and_builds_no_panes() {
         .state
         .views()
         .iter()
+        .filter(|view| !of_an_area(&view.root))
         .map(|view| view.id.clone())
         .collect();
     let mut failures = Vec::new();

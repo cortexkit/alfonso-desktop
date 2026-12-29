@@ -26,6 +26,37 @@ const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
 /// A typed confirmation's summary over two lines.
 const SUMMARY: &str = "Let Alfonso Desktop on this computer approve permission requests?\nIt asks for Touch ID each time you approve.";
 
+#[test]
+fn computers_vault_on_hold_gets_its_own_row_without_a_retry() {
+    let mut rt = window_of((1280., 960.));
+    rt.update(|s, _| {
+        storyboard(s, Storyboard::Opened);
+        s.data.approval_keys.system = System::Windows;
+        let mut view = on_view(false);
+        view.vault = Some(alfonso_core::approval_registration::Vault::Held);
+        s.data.approval_keys.scene(VM, view);
+    });
+    settle(&mut rt, 5);
+    for words in [
+        words::READY,
+        words::SAVED_SIGN_INS_AND_KEYS,
+        "The Credential Vault is on hold on Test VM.",
+    ] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && !e.text_cut && e.text.as_deref() == Some(words)),
+            "{words}"
+        );
+    }
+    assert!(!rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.label.as_deref().is_some_and(|label| {
+                label.starts_with("Try again") && label.contains(words::SAVED_SIGN_INS_AND_KEYS)
+            })
+    }));
+}
+
 /// Where a control stands on the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -554,6 +585,34 @@ fn check(rt: &Runtime<App>, row: &str, title: &str, case: &Case, width: f32) {
         .filter_map(|e| e.text.clone())
         .collect();
     assert!(cut.is_empty(), "{at}: cut short: {cut:?}");
+}
+
+#[test]
+fn an_unrecognized_copy_names_the_launcher_instead_of_blanking_the_reason() {
+    use alfonso_core::approval_registration::{ConfirmReason, Failure};
+    for (system, launcher) in [
+        (System::Windows, "Start menu"),
+        (System::Linux, "applications menu"),
+        (System::Mac, "Applications"),
+    ] {
+        let mut rt = window_of((1280., 900.));
+        rt.update(move |s, _| {
+            storyboard(s, Storyboard::Opened);
+            s.data.approval_keys.system = system;
+            let mut view =
+                super::super::approvals_scenes::refused(Failure::Refused(ConfirmReason::AppOnly));
+            view.key = KeyState::Found {
+                password_only: false,
+            };
+            s.data.approval_keys.scene(VM, view);
+        });
+        settle(&mut rt, 5);
+        assert!(rt.elements().iter().any(|e| !e.exiting
+            && !e.text_cut
+            && e.text.as_ref().is_some_and(
+                |t| t.contains("CortexKit doesn’t recognize this copy") && t.contains(launcher)
+            )));
+    }
 }
 
 /// A paired computer's row in every state, at each of the three sizes.

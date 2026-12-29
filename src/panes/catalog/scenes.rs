@@ -75,6 +75,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("catalog-installed", |s| {
         story(s, Chip::All, Some(package("board-tidy")))
     }),
+    #[cfg(any(test, feature = "test-support"))]
+    ("catalog-index-answered", |s| story(s, Chip::All, None)),
     ("catalog-memory", |s| {
         story(s, Chip::MemoryPacks, Some(package("memory-monorepo")))
     }),

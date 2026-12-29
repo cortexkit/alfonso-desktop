@@ -62,8 +62,11 @@ fn records_review() -> bool {
 
 enum Stage {
     Reading,
+    ReadingAgain(Box<Plan>),
     Ready(Box<Plan>),
-    Sending,
+    Sending(Box<Plan>),
+    CannotAsk(Box<Plan>),
+    ReadyAfterSetup(Box<Plan>),
     Finished,
     Stopped(String),
     ReviewStopped(Stop),
@@ -223,6 +226,7 @@ fn first_reads(s: &mut App, window: WindowId, number: u64, target: Subject, tx: 
     {
         let link = opened.link.clone().filter(|_| opened.start.is_some());
         source::read(s, Read::Removal(number, target));
+        crate::source::magic_context::look_for_removed(s);
         if let Some(link) = link {
             source::removal_review::this_computer(s, &link, number);
         }
@@ -362,18 +366,8 @@ fn owner(s: &App, number: u64) -> Option<(WindowId, &Opened)> {
 }
 
 fn show(s: &mut App, window: WindowId, number: u64, stage: Stage) {
-    let state = s.windows.get_mut(window);
-    for dialog in state
-        .dialog
-        .iter_mut()
-        .chain(state.covered_dialogs.iter_mut().map(|(dialog, _)| dialog))
-    {
-        if let Dialog::RemoveRegistration(opened) = dialog
-            && opened.number == number
-        {
-            opened.stage = stage;
-            return;
-        }
+    if let Some(opened) = live::opened_mut(s, window, number) {
+        opened.stage = stage;
     }
 }
 
@@ -397,7 +391,9 @@ pub(super) fn previewed(s: &mut App, number: u64, result: Result<Box<Plan>, Fail
     let Some((window, opened)) = owner(s, number) else {
         return;
     };
-    if !matches!(opened.stage, Stage::Reading) || !opened.current(s, window) {
+    if !matches!(opened.stage, Stage::Reading | Stage::ReadingAgain(_))
+        || !opened.current(s, window)
+    {
         return;
     }
     if opened.start.is_some() {
@@ -409,7 +405,16 @@ pub(super) fn previewed(s: &mut App, number: u64, result: Result<Box<Plan>, Fail
                 .projects
                 .registry
                 .as_ref()
-                .is_some_and(|r| rules::agrees(&plan, r)) =>
+                .is_some_and(|r| rules::agrees(&plan, r))
+                && match &opened.stage {
+                    Stage::ReadingAgain(was) => {
+                        plan.registration == was.registration
+                            && plan.shared == was.shared
+                            && plan.computers == was.computers
+                            && plan.effects == was.effects
+                    }
+                    _ => true,
+                } =>
         {
             Stage::Ready(plan)
         }
@@ -430,11 +435,20 @@ pub(super) fn finished(s: &mut App, number: u64, result: Result<u64, Failure>) {
     }
     s.panes.projects.sending = None;
     Shown::quiet(&mut s.data.projects).refresh_due = true;
-    let Some((window, _)) = owner(s, number) else {
+    let Some((window, opened)) = owner(s, number) else {
+        return;
+    };
+    let Stage::Sending(plan) = &opened.stage else {
         return;
     };
     let stage = match result {
         Ok(_) => Stage::Finished,
+        Err(Failure::CannotAsk) => {
+            let stage = Stage::CannotAsk(plan.clone());
+            s.data.operator_prompt_after_refusal(true);
+            s.wake_for_poll();
+            stage
+        }
         Err(error) => stopped(s, &error, true),
     };
     show(s, window, number, stage);
@@ -443,8 +457,12 @@ pub(super) fn finished(s: &mut App, number: u64, result: Result<u64, Failure>) {
 pub(super) fn settle(s: &mut App) -> bool {
     let mut changed = false;
     for window in s.windows.ids() {
+        changed |= refresh_after_setup(s, window);
         if let Some(o) = held(s, window)
-            && matches!(o.stage, Stage::Reading | Stage::Ready(_))
+            && matches!(
+                o.stage,
+                Stage::Reading | Stage::ReadingAgain(_) | Stage::Ready(_)
+            )
             && !o.current(s, window)
         {
             let stage = match &o.start {
@@ -457,6 +475,63 @@ pub(super) fn settle(s: &mut App) -> bool {
         }
     }
     changed
+}
+
+pub(crate) fn after_operator_setup(s: &mut App, window: WindowId) -> bool {
+    let mut changed = live::after_operator_setup(s, window);
+    if let Some(opened) = held(s, window)
+        && let Stage::CannotAsk(plan) = &opened.stage
+    {
+        show(
+            s,
+            window,
+            opened.number,
+            Stage::ReadyAfterSetup(plan.clone()),
+        );
+        changed = true;
+    }
+    changed
+}
+
+/// A refusal of a removal still owes the registry a read. Wait for it before
+/// checking that the item is unchanged and asking for a fresh preview.
+fn refresh_after_setup(s: &mut App, window: WindowId) -> bool {
+    let Some(opened) = held(s, window) else {
+        return false;
+    };
+    let Stage::ReadyAfterSetup(plan) = &opened.stage else {
+        return false;
+    };
+    let number = opened.number;
+    let held = &s.data.projects;
+    if opened.link.is_some()
+        && opened.link == Link::current(s)
+        && (held.refresh_due || held.list_pending.is_some())
+    {
+        return false;
+    }
+    if opened.link.is_none()
+        || opened.link != Link::current(s)
+        || s.view_of(window).id != opened.view
+        || visible(s, window) != Some(opened.pane)
+        || s.windows.get(window).panes.projects.cursor.as_ref() != Some(&opened.pick)
+        || held.failed
+        || !held
+            .registry
+            .as_ref()
+            .is_some_and(|list| rules::agrees(plan, list))
+    {
+        show(s, window, number, Stage::Stopped(CHANGED.into()));
+        return true;
+    }
+    let target = plan.target();
+    let epoch = held.facts_epoch;
+    let stage = Stage::ReadingAgain(plan.clone());
+    let opened = live::opened_mut(s, window, number).expect("the removal question");
+    opened.epoch = epoch;
+    opened.stage = stage;
+    source::read(s, Read::Removal(number, target));
+    true
 }
 
 fn confirm(s: &mut App, number: u64, tx: &mut Tx) {
@@ -483,7 +558,7 @@ fn confirm(s: &mut App, number: u64, tx: &mut Tx) {
     if !s.allows(CONFIRM_CONTROL, &operation, tx) {
         return;
     }
-    show(s, window, number, Stage::Sending);
+    show(s, window, number, Stage::Sending(Box::new(plan.clone())));
     s.panes.projects.sending = Some(Target::Removal(number));
     source::remove(s, number, plan, request);
 }
@@ -491,7 +566,11 @@ fn confirm(s: &mut App, number: u64, tx: &mut Tx) {
 fn review(s: &App, plan: &Plan) -> El {
     let p = &s.palette;
     let mut body = col().min_w(0.).w_full().gap(S12);
-    for line in rules::consequences(plan) {
+    // An older Magic Context doesn't list its projects, so Memories can't
+    // show them.
+    let listed = s.data.magic_context.removed.lists() == Some(true);
+    let left = rules::left_behind(plan, listed);
+    for line in rules::consequences(plan).into_iter().chain(left) {
         body = body.child(text(line).font(BODY).color(p.ink).min_w(0.).wrap_anywhere());
     }
     if let Registration::Workspace {
@@ -563,7 +642,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     };
     let mut foot = Foot::new([]);
     foot.hide_escape_hint();
-    let question = matches!(opened.stage, Stage::Ready(_) | Stage::Reading);
+    let question = matches!(
+        opened.stage,
+        Stage::Ready(_) | Stage::Reading | Stage::ReadingAgain(_) | Stage::ReadyAfterSetup(_)
+    );
     foot.cancel = question;
     foot.actions.push(
         foot_action(
@@ -587,7 +669,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .wrap_anywhere()
     };
     let details = match &opened.stage {
-        Stage::Reading => line("Checking what will change…"),
+        Stage::Reading | Stage::ReadingAgain(_) | Stage::ReadyAfterSetup(_) => {
+            line("Checking what will change…")
+        }
         Stage::Ready(plan) => {
             let number = opened.number;
             foot.actions.push(
@@ -602,7 +686,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             );
             review(s, plan)
         }
-        Stage::Sending => line("Waiting for you to verify it\u{2019}s you…"),
+        Stage::Sending(_) => line("Waiting for you to verify it\u{2019}s you…"),
+        Stage::CannotAsk(_) => {
+            let today = rules::problem(&Failure::CannotAsk, true);
+            let offer = crate::ui::setup_offer::unavailable(s, today);
+            crate::ui::setup_offer::element(
+                s,
+                "remove-registration-setup-operator-prompt",
+                &offer,
+                line,
+            )
+        }
         Stage::Stopped(words) => line(words),
         Stage::ReviewStopped(stop) => line(&stop.text()),
         Stage::Finished => line(if project {

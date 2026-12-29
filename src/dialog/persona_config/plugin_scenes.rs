@@ -114,6 +114,8 @@ pub(super) fn long(s: &mut App) {
         package: long.clone(),
         state: State::None,
         shared: false,
+        title: None,
+        record: None,
     });
     there(s, &computer, list.clone());
     let switches = &mut opened(s).switches;

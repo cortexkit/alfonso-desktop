@@ -119,7 +119,6 @@ fn save_of(sent: &Sent) -> Value {
 
 fn named(editor: &mut Editor) {
     assert!(editor.draft.set_text(Field::Title, "My code"));
-    assert!(editor.draft.set_text(Field::Name, "my-code"));
 }
 
 /// A fork shows everything its source has, takes a change in each part, and
@@ -153,7 +152,7 @@ fn a_fork_shows_its_sources_content_and_saves_what_was_changed() {
         shows(&rt, "Code reading"),
         "the service's name, not the tag"
     );
-    show(&mut rt, Tab::Instructions);
+    show(&mut rt, Tab::Advanced);
     assert!(!shows(&rt, "Reading what Code is made of\u{2026}"));
 
     edit(&mut rt, |editor| {
@@ -165,8 +164,8 @@ fn a_fork_shows_its_sources_content_and_saves_what_was_changed() {
     press(&mut rt, ACTION_KEY);
     settle(&mut rt, 6);
     let mut save = save_of(&sent);
-    let key = save.as_object_mut().unwrap().remove("request_key");
-    assert!(key.is_some_and(|key| !key.as_str().unwrap().is_empty()));
+    let request_key = save.as_object_mut().unwrap().remove("request_key");
+    assert!(request_key.is_some_and(|key| !key.as_str().unwrap().is_empty()));
     assert_eq!(
         save,
         json!({
@@ -183,6 +182,32 @@ fn a_fork_shows_its_sources_content_and_saves_what_was_changed() {
         })
     );
     assert!(!editor_open(&rt), "the copy was made");
+    assert!(shows(&rt, "My code saved"));
+    assert!(shows(
+        &rt,
+        "Your copy is saved on this computer. No Fonso uses it yet."
+    ));
+    let serial = serial(&rt);
+    press(&mut rt, &key(serial, "give"));
+    settle(&mut rt, 3);
+    assert!(
+        rt.state.windows.first().menu.is_some(),
+        "Give opens a Fonso picker"
+    );
+}
+
+#[test]
+fn a_saved_persona_can_open_new_fonso_without_sending_anything() {
+    let mut rt = scene("persona-copy-saved", SIZE);
+    let _ = crate::gate::take_authorized();
+    let serial = serial(&rt);
+    press(&mut rt, &key(serial, "hire"));
+    settle(&mut rt, 3);
+    assert!(matches!(
+        rt.state.windows.first().dialog.as_ref(),
+        Some(Dialog::Commands(_))
+    ));
+    assert!(crate::gate::take_authorized().is_empty());
 }
 
 /// A source that can't be read says so on every tab, is read again on the
@@ -194,7 +219,7 @@ fn a_fork_whose_source_couldnt_be_read_says_so_and_reads_it_again_on_a_press() {
     let mut rt = scene("persona-editor-update", SIZE);
     let sent = service(&mut rt, Err(refused()));
     open(&mut rt, fork());
-    for tab in [Tab::Overview, Tab::Instructions, Tab::Tools, Tab::Options] {
+    for tab in Tab::ALL {
         show(&mut rt, tab);
         assert!(shows(&rt, failed), "{tab:?}");
     }

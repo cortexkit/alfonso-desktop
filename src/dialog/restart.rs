@@ -229,12 +229,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     }
 }
 
-fn paragraph(line: String, ink: Color) -> El {
+pub(super) fn paragraph(line: String, ink: Color) -> El {
     text(line).font(QUESTION).color(ink).min_w(0.).wrap()
 }
 
 /// One of the foot's buttons. Without `press` it is drawn disabled.
-fn button(
+pub(super) fn button(
     s: &App,
     key: &'static str,
     label: &'static str,

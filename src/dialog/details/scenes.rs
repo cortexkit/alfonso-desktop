@@ -58,16 +58,20 @@ const SCENES: &[Scene] = &[
     ("details-rename", rename),
     ("details-refused", refused),
     ("details-persona-today", persona_today),
+    ("details-persona-waiting", persona_waiting),
     ("details-persona-catalog", |s| {
         persona_catalog(s, false, false)
     }),
+    ("details-persona-private", persona_private),
     ("details-persona-catalog-refused", |s| {
         persona_catalog(s, false, true)
     }),
+    ("details-persona-saved", persona_saved),
     ("details-persona-catalog-long", |s| {
         persona_catalog(s, true, false)
     }),
     ("details-retire", retire),
+    ("details-retire-automations", retire_automations),
     ("details-retire-clear", retire_clear),
     ("details-retired", retired),
     ("details-prompt", prompt),
@@ -82,6 +86,7 @@ const SCENES: &[Scene] = &[
     ("details-memory-chosen-long", memory_chosen_long),
     ("details-archive-blocked", archive_blocked),
     ("details-archive-ready", archive_ready),
+    ("details-archive-setup-required", archive_setup_required),
     ("details-archive-password", archive_password),
     ("details-archive-mismatch", archive_mismatch),
     ("details-archive-progress-saving", archive_saving),
@@ -600,7 +605,7 @@ pub(super) fn chat_meta(s: &mut App, id: &str, sample: &str, edit: impl FnOnce(&
 pub(super) fn rename(s: &mut App) {
     start(s, false, false);
     super::open_name(s, &mut Tx::default());
-    opened_mut(s, s.windows.first_id()).unwrap().edit = rune::TextEdit::new("DESK");
+    opened_mut(s, s.windows.first_id()).unwrap().edit = rune::TextEdit::new("Clio B.");
 }
 
 /// The Rename page of Details with `typed_name` typed and refused because
@@ -659,8 +664,46 @@ fn persona(s: &mut App, long: bool) {
 fn persona_today(s: &mut App) {
     persona(s, false);
 }
+
+fn persona_waiting(s: &mut App) {
+    start(s, false, false);
+    let id = super::opened(s, s.windows.first_id())
+        .unwrap()
+        .agent()
+        .to_owned();
+    let record = agent_scenes::value(include_str!(
+        "../../../fixtures/agent-persona-v1-0.1.1/details-pending-catalog.json"
+    ));
+    let (read, _) =
+        alfonso_core::wire::details::details(record["reply"].to_string().as_bytes()).unwrap();
+    let held = s.data.details.by_agent.get_mut(&id).unwrap();
+    held.persona = read.persona;
+    held.persona_pending = read.persona_pending;
+}
+
 fn long_persona(s: &mut App) {
     persona(s, true);
+}
+
+/// The personas a Fonso can take, with the older version of a private one in
+/// use, its newest version picked, and another that can't be picked.
+fn persona_private(s: &mut App) {
+    use crate::panes::catalog::persona_scenes;
+
+    start(s, false, false);
+    crate::source::persona_list::scene(s, persona_scenes::private_versions());
+    super::open_persona(s, None, &mut Tx::default());
+    let window = s.windows.first_id();
+    let opened = opened_mut(s, window).unwrap();
+    opened.persona_choices.start(true);
+    opened
+        .persona_choices
+        .finish(Ok(persona_scenes::private_choices(true, true)));
+    super::follow_versions(s, window);
+    let Page::Persona(browser) = &mut opened_mut(s, window).unwrap().page else {
+        unreachable!()
+    };
+    browser.pick(3);
 }
 
 pub(super) fn persona_catalog(s: &mut App, long: bool, refused: bool) {
@@ -702,6 +745,26 @@ pub(super) fn persona_catalog(s: &mut App, long: bool, refused: bool) {
     }
 }
 
+fn persona_saved(s: &mut App) {
+    persona_catalog(s, false, false);
+    let Page::Persona(browser) = &mut opened_mut(s, s.windows.first_id()).unwrap().page else {
+        unreachable!()
+    };
+    let Reading::Read(read) = &browser.choices else {
+        unreachable!()
+    };
+    let mut stored = read.clone();
+    let picked = browser.picked().unwrap().persona.id.clone();
+    for choice in &mut stored.choices {
+        choice.current = choice.persona.id == picked;
+    }
+    browser.start(wire::Apply::Now);
+    browser.finish(Err(wire::PersonaFailure::Other(wire::Failure::Refused(
+        "runner_head_refresh_changed".into(),
+    ))));
+    assert!(browser.read_saved(Ok(stored)));
+}
+
 fn retiring(s: &mut App, clear: bool, long: bool) {
     start(s, clear, long);
     super::open_retire(s, &mut Tx::default());
@@ -718,6 +781,42 @@ fn retiring(s: &mut App, clear: bool, long: bool) {
 
 pub(super) fn retire(s: &mut App) {
     retiring(s, false, false);
+}
+
+fn retire_automations(s: &mut App) {
+    retire(s);
+    let id = super::opened(s, s.windows.first_id())
+        .unwrap()
+        .agent()
+        .to_owned();
+    hold_retiring_flows(s, &id);
+}
+
+pub(super) fn hold_retiring_flows(s: &mut App, agent: &str) {
+    let now = s.fleet_model().now;
+    let reminder = |id: &str, at: &str| {
+        json!({
+            "flow_id": id, "title": "Reminder", "state": "enabled", "version": 1,
+            "trigger": format!("at {at}"), "template": "remind-at", "owner": agent,
+            "audience": {"kind": "agent", "id": agent},
+            "when": {"repeats": false, "schedule": {"at": at}},
+        })
+    };
+    let daily = |id: &str, state: &str| {
+        json!({
+            "flow_id": id, "title": "Daily check-in", "state": state, "version": 1,
+            "trigger": "every 1d", "owner": agent, "audience": {"kind": "agent", "id": agent},
+        })
+    };
+    let read = alfonso_core::wire::flows::overview(&json!({"as_of_ms": now, "flows": [
+        reminder("reminder-bill", "2026-12-29T09:00:00Z"),
+        reminder("reminder-call", "2026-12-30T12:30:00Z"),
+        daily("daily-check-in", "enabled"),
+        daily("daily-digest", "enabled"),
+    ]}))
+    .unwrap();
+    assert!(read.1.is_empty(), "{:?}", read.1);
+    s.data.flows.apply_list(Some(agent.to_owned()), Ok(read));
 }
 fn retire_clear(s: &mut App) {
     retiring(s, true, false);
@@ -814,6 +913,19 @@ fn archive_blocked(s: &mut App) {
 }
 pub(super) fn archive_ready(s: &mut App) {
     archive_form(s, false, false, false);
+}
+fn archive_setup_required(s: &mut App) {
+    archive_ready(s);
+    let id = super::opened(s, s.windows.first_id()).unwrap().agent();
+    let agent = s.agent(id).unwrap().clone();
+    s.data.archives.show_rejection(
+        agent,
+        archive_wire::Error::Refused(archive_wire::Refusal {
+            code: "operator_presence_unavailable".into(),
+            detail: None,
+        }),
+    );
+    crate::dialog::setup::scenes::service_setup_required(s);
 }
 fn archive_password(s: &mut App) {
     archive_form(s, false, true, false);

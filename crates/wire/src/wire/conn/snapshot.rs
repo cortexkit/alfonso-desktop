@@ -93,7 +93,7 @@ pub async fn watch_snapshot_params<T>(
 /// The refusal code of `error` when it says the module doesn't offer the
 /// operation at all (`unknown_method` and the other not-offered codes), either
 /// from the module or from the router opening the route to it.
-fn not_offered_code(error: &CallError) -> Option<&str> {
+pub(crate) fn not_offered_code(error: &CallError) -> Option<&str> {
     let body = match error {
         CallError::Module(refusal) => refusal,
         _ => error.route_open_refusal()?,

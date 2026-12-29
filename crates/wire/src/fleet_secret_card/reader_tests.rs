@@ -380,10 +380,10 @@ fn each_v4_statement_rule_refuses_and_its_control_reads() {
         |s| s["member_id"] = json!("fed-computer:2222222222222222222222222222222A"),
         |s| s["member_id"] = json!("fed-computer:222222222222222222222222222222"),
         |s| s["member_id"] = json!("fed-phone:22222222222222222222222222222222"),
-        // Durations outside once and session, empty or repeated.
+        // Durations outside once, hour and session, empty or repeated.
         |s| s["durations"] = json!([]),
         |s| s["durations"] = json!(["once", "once"]),
-        |s| s["durations"] = json!(["hour"]),
+        |s| s["durations"] = json!(["hour", "hour"]),
         |s| s["durations"] = json!(["once", "permanent"]),
         |s| s["durations"] = json!(["version"]),
         // A Fonso member that is missing, empty or not text.

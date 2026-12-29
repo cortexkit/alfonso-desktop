@@ -1,19 +1,18 @@
 //! Updates this computer by starting the installed `ck`: reads the plan
 //! (`ck --json upgrade --dry-run`), starts exactly that plan once
 //! (`ck upgrade --stream --plan …`), and follows the run's lines, its own or
-//! one started elsewhere (`ck upgrade --follow …`).
+//! one started elsewhere (`ck upgrade --follow …`). A press can ask `ck`
+//! to stop the shown run before it changes anything (`ck --json upgrade --stop …`).
 //!
-//! The run belongs to nobody. `ck` does the work in a process of its own,
-//! and the children started here only ask, print or read. So nothing here
-//! stops an update, waits for one as the app quits, or reads silence as an
-//! ending: when a run's lines stop short, `ck` is asked once how it stands.
+//! `ck` does the work in a process of its own, so closing the dialog or the
+//! app leaves it alone. When the run's lines stop short, `ck` is asked once
+//! how it stands instead of treating silence as an ending.
 //! That is the difference from setup's driver ([`super::setup`]), whose
 //! child is setup itself.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-#[cfg(not(test))]
 use std::time::Duration;
 
 use alfonso_core::panes::settings::updates::Row;
@@ -41,12 +40,22 @@ pub(crate) struct Read {
     /// changes nothing.
     plan_number: u64,
     run_number: u64,
+    last_number: Option<u64>,
+    stop_number: u64,
     /// This app started the run shown, so its lines go only here.
     from_here: bool,
     /// What the last answer asks for. The poll does it.
     next: Option<Next>,
     /// The dialog has shown how the run ended.
     seen: bool,
+    /// What the last run left as it was, when it updated only some of its
+    /// parts. It outlasts the run: reading the plan that finishes it drops
+    /// the run.
+    pub(crate) left: Option<Row>,
+    pub(crate) left_run: Option<String>,
+    /// This Alfonso has just opened and asked how the newest run stands. It
+    /// takes a bad end from the answer, once ([`Run::ended_before`]).
+    opening: bool,
 }
 
 impl Read {
@@ -69,6 +78,11 @@ pub(crate) struct Outside {
     pub(crate) line: Option<String>,
     /// Its row for a run that ended badly while no dialog showed it.
     pub(crate) ended: Option<Row>,
+    /// That run updated only some of its parts.
+    pub(crate) unfinished: bool,
+    /// What the last run left as it was, while the check for updates says
+    /// that the last update isn't finished.
+    pub(crate) left: Option<Row>,
     /// The link is gone because the run restarts CortexKit.
     pub(crate) restarting: bool,
 }
@@ -82,19 +96,20 @@ impl Outside {
 /// How long the app waits for the plan, which may first have to fetch the
 /// signed list, and for how the newest run stands. Both only read, so giving
 /// one up changes nothing.
-#[cfg(not(test))]
 const PLAN_WAIT: Duration = Duration::from_secs(120);
-#[cfg(not(test))]
 const LAST_WAIT: Duration = Duration::from_secs(30);
+/// A stop can wait up to 15 seconds for the run, plus time to start `ck`.
+const STOP_WAIT: Duration = Duration::from_secs(20);
 
 /// What a scene or a test plays in place of `ck`, each in the order asked
 /// for. Once it runs out, `ck` stays silent.
 #[derive(Default)]
 #[cfg_attr(not(any(feature = "tooling", test)), allow(dead_code))]
 pub(crate) struct Script {
-    /// What the commands that print one object answer: the plan, and how
-    /// the newest run stands.
+    /// What the commands that print one object answer.
     pub(crate) answers: VecDeque<String>,
+    #[cfg(test)]
+    pub(crate) stop_start_failure: bool,
     pub(crate) runs: VecDeque<Recording>,
     /// Every command the app would have started.
     pub(crate) asked: Vec<Vec<String>>,
@@ -123,6 +138,8 @@ pub(crate) struct Driver {
     named: Option<String>,
     /// `ck` was asked for a run since the link was last up.
     looked: bool,
+    /// `ck` was asked once, as this Alfonso opened, how the newest run stands.
+    opened: bool,
     /// No window shows the dialog. A plan that `ck` refused is then read
     /// again only once the person opens it.
     pub(crate) unwatched: bool,
@@ -141,6 +158,7 @@ impl Default for Driver {
             restart: Restart::default(),
             named: None,
             looked: false,
+            opened: false,
             unwatched: false,
             #[cfg(test)]
             live_attempts: 0,
@@ -160,7 +178,10 @@ fn heard(data: &mut Data, number: u64, said: Said) {
         match said {
             Said::Line(line) => run.apply(line),
             Said::Stopped(Stopped::Exit(code)) => {
-                read.next = Some(run.process_ended(code));
+                let next = run.process_ended(code);
+                if next != Next::Nothing {
+                    read.next = Some(next);
+                }
                 true
             }
             Said::Stopped(stopped) => {
@@ -204,25 +225,60 @@ fn plan_answered(data: &mut Data, number: u64, answer: Answer) {
 fn last_answered(data: &mut Data, number: u64, answer: Answer) {
     let last = answer.ok().and_then(|stdout| upgrade::read_last(&stdout));
     Shown::apply(&mut data.update, |read| {
-        if read.run_number != number {
+        if read.last_number != Some(number) {
             return false;
         }
+        read.last_number = None;
         match &mut read.run {
             Some(run) if !run.over() => {
                 read.next = Some(run.last_answered(last));
                 true
             }
-            // No run was known, or only one that has ended: only another
-            // that goes on now is worth following.
+            // No run was known, or only one that has ended: another that goes
+            // on now is worth following. As Alfonso opens, so is a bad end
+            // that came while it was closed.
             ended => {
-                let ended = ended.as_ref().and_then(Run::id);
-                read.next = last
-                    .filter(|last| last.state == RunState::Running)
-                    .filter(|last| ended != Some(last.run_id.as_str()))
-                    .map(|last| Next::Follow(last.run_id));
-                false
+                let known = ended.as_ref().and_then(Run::id);
+                let opening = std::mem::take(&mut read.opening) && ended.is_none();
+                let Some(last) = last.filter(|last| known != Some(last.run_id.as_str())) else {
+                    return false;
+                };
+                if last.state == RunState::Running {
+                    read.next = Some(Next::Follow {
+                        id: last.run_id,
+                        can_stop: Some(last.can_stop),
+                    });
+                    return false;
+                }
+                let told = opening.then(|| Run::ended_before(last, crate::state::now_ms()));
+                let Some(run) = told.flatten() else {
+                    return false;
+                };
+                read.run = Some(run);
+                read.seen = false;
+                read.from_here = false;
+                true
             }
         }
+    });
+}
+
+fn stop_answered(data: &mut Data, number: u64, id: &str, answer: Answer) {
+    Shown::apply(&mut data.update, |read| {
+        if read.stop_number != number {
+            return false;
+        }
+        let Some(run) = &mut read.run else {
+            return false;
+        };
+        let reply = answer
+            .ok()
+            .and_then(|stdout| upgrade::read_stop(&stdout, id));
+        let (changed, next) = run.stop_answered(id, reply);
+        if next != Next::Nothing {
+            read.next = Some(next);
+        }
+        changed
     });
 }
 
@@ -312,18 +368,28 @@ impl Driver {
         number
     }
 
-    /// Runs a command that prints one object and changes nothing.
-    fn ask(
+    /// Runs a command that prints one object. Unlike a read, a stop must
+    /// go on if Alfonso quits or gives up waiting for its answer.
+    fn command(
         &mut self,
         live: Option<&Live>,
         args: Vec<String>,
-        answered: fn(&mut Data, u64, Answer),
+        wait: Duration,
+        reads: bool,
+        answered: impl FnOnce(&mut Data, u64, Answer) + Send + 'static,
     ) -> u64 {
         self.numbers += 1;
         let number = self.numbers;
         let out = self.out(live);
         if let Some(script) = &mut self.script {
             script.asked.push(args);
+            #[cfg(test)]
+            if !reads && std::mem::take(&mut script.stop_start_failure) {
+                out.change(move |data| {
+                    answered(data, number, Err(Stopped::CantStart("ck".into())))
+                });
+                return number;
+            }
             if let Some(answer) = script.answers.pop_front() {
                 out.change(move |data| answered(data, number, Ok(answer.into_bytes())));
             }
@@ -331,14 +397,9 @@ impl Driver {
         }
         #[cfg(not(test))]
         if let Some(live) = live {
-            let wait = if args == upgrade::plan_args() {
-                PLAN_WAIT
-            } else {
-                LAST_WAIT
-            };
             live.runtime.spawn(async move {
                 use super::ck::{self, NotRun};
-                let answer = match tokio::time::timeout(wait, ck::answer(args, true)).await {
+                let answer = match tokio::time::timeout(wait, ck::answer(args, reads)).await {
                     Ok(Ok((_, stdout))) => Ok(stdout),
                     Ok(Err(NotRun::NotFound(paths))) => Err(Stopped::NotFound(paths)),
                     Ok(Err(NotRun::CantStart(path))) => Err(Stopped::CantStart(path)),
@@ -347,6 +408,8 @@ impl Driver {
                 out.change(move |data| answered(data, number, answer));
             });
         }
+        #[cfg(test)]
+        let _ = wait;
         number
     }
 
@@ -364,7 +427,7 @@ impl Driver {
             return;
         }
         let number = if self.may_start(live, run) {
-            self.ask(live, upgrade::plan_args(), plan_answered)
+            self.command(live, upgrade::plan_args(), PLAN_WAIT, true, plan_answered)
         } else {
             0
         };
@@ -397,6 +460,8 @@ impl Driver {
         read.seen = false;
         read.from_here = true;
         read.run_number = number;
+        read.last_number = None;
+        read.opening = false;
         self.take(data, live, run);
         true
     }
@@ -407,9 +472,49 @@ impl Driver {
         !Self::running(data) && Shown::peek(&data.update).plan.may_start(digest, backup)
     }
 
+    pub(crate) fn may_stop(data: &Data, id: &str) -> bool {
+        Shown::peek(&data.update)
+            .run
+            .as_ref()
+            .is_some_and(|run| run.may_stop(id))
+    }
+
+    /// Only a press that passed the gate for this run can send a stop.
+    pub(crate) fn stop(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        id: &str,
+    ) -> bool {
+        if !Self::may_stop(data, id) || !self.may_start(live, run) {
+            return false;
+        }
+        let Some(args) = upgrade::stop_args(id) else {
+            return false;
+        };
+        let read = &mut *data.update;
+        if !read.run.as_mut().is_some_and(|run| run.request_stop(id)) {
+            return false;
+        }
+        let id = id.to_owned();
+        read.stop_number =
+            self.command(live, args, STOP_WAIT, false, move |data, number, answer| {
+                stop_answered(data, number, &id, answer);
+            });
+        true
+    }
+
     /// Follows the run `id`, which goes on whether anybody follows it or
     /// not. What is known of it stays.
-    fn follow(&mut self, data: &mut Data, live: Option<&Live>, run: instance::Run, id: &str) {
+    fn follow(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        id: &str,
+        can_stop: Option<bool>,
+    ) {
         let Some(args) = upgrade::follow_args(id) else {
             alfonso_core::log_line!("update: the run's id can't be followed");
             return;
@@ -420,12 +525,14 @@ impl Driver {
         let number = self.stream(live, args, false);
         let read = &mut *data.update;
         if read.run.as_ref().and_then(Run::id) != Some(id) {
-            read.run = Some(Run::followed(id));
+            read.run = Some(Run::followed(id, can_stop));
             read.seen = false;
             read.from_here = false;
             read.plan = Plan::None;
         }
         read.run_number = number;
+        read.last_number = None;
+        read.opening = false;
     }
 
     /// Try again on a run that is out of sight.
@@ -438,6 +545,23 @@ impl Driver {
             true
         });
         self.take(data, live, run);
+    }
+
+    /// Asks `ck` once how the newest run stands, as this Alfonso opens. An
+    /// update closes Alfonso and opens it again, so this one may never have
+    /// seen that it left parts as they were.
+    pub(crate) fn look_back(&mut self, data: &mut Data, live: Option<&Live>, run: instance::Run) {
+        if std::mem::replace(&mut self.opened, true) || !self.may_start(live, run) {
+            return;
+        }
+        self.read_last(data, live);
+        let read = Shown::quiet(&mut data.update);
+        read.opening = true;
+    }
+
+    fn read_last(&mut self, data: &mut Data, live: Option<&Live>) {
+        let number = self.command(live, upgrade::last_args(), LAST_WAIT, true, last_answered);
+        Shown::quiet(&mut data.update).last_number = Some(number);
     }
 
     /// Follows a run that goes on and that this app doesn't know: one the
@@ -459,25 +583,27 @@ impl Driver {
             return;
         }
         let named = match &Shown::peek(&data.software).0 {
-            Report::Snapshot(status) => updates::apply(status),
+            Report::Snapshot(status) => updates::running(status),
             _ => None,
         };
-        if let Some(apply) = named
-            && apply.state == RunState::Running
-            && self.named.as_deref() != Some(&apply.run_id)
+        if let Some(id) = named
+            && self.named.as_deref() != Some(id)
         {
-            self.follow(data, live, run, &apply.run_id);
-            self.named = Some(apply.run_id);
+            let id = id.to_owned();
+            self.follow(data, live, run, &id, None);
+            self.named = Some(id);
         }
-        if !no_link {
+        if live.is_some() && !self.opened && Shown::peek(&data.update).run.is_none() {
+            self.look_back(data, live, run);
+            self.looked = no_link;
+        } else if !no_link {
             self.looked = false;
         } else if !std::mem::replace(&mut self.looked, true)
             && (Shown::peek(&data.update).run.is_none()
                 || Shown::peek(&data.update).unseen_end().is_some())
             && self.may_start(live, run)
         {
-            let number = self.ask(live, upgrade::last_args(), last_answered);
-            Shown::quiet(&mut data.update).run_number = number;
+            self.read_last(data, live);
         }
     }
 
@@ -500,12 +626,11 @@ impl Driver {
             match Shown::quiet(&mut data.update).next.take() {
                 None | Some(Next::Nothing) => break,
                 Some(Next::AskLast) => {
-                    if self.may_start(live, run) {
-                        let number = self.ask(live, upgrade::last_args(), last_answered);
-                        Shown::quiet(&mut data.update).run_number = number;
+                    if Self::running(data) && self.may_start(live, run) {
+                        self.read_last(data, live);
                     }
                 }
-                Some(Next::Follow(id)) => self.follow(data, live, run, &id),
+                Some(Next::Follow { id, can_stop }) => self.follow(data, live, run, &id, can_stop),
             }
         }
         if !self.unwatched

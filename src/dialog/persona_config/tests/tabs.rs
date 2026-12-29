@@ -193,7 +193,10 @@ fn the_strip_takes_arrows_home_and_end_and_tab_enters_the_panel() {
         e.key.as_deref() == Some(tab_key(Tab::Flows).as_str())
     })
     .unwrap();
-    assert_eq!((tab.role, tab.label.as_deref()), ("tab", Some("Flows")));
+    assert_eq!(
+        (tab.role, tab.label.as_deref()),
+        ("tab", Some("Automations"))
+    );
     tap(&mut rt, Key::Tab);
     let now = focused(&rt).expect("the keyboard is in the page");
     assert!(
@@ -358,7 +361,7 @@ fn a_catalog_flow_awaiting_setup_checks_the_same_request_only_on_save() {
     let (mut rt, calls) = save_catalog_flow(false);
     assert_eq!(
         note(&rt).as_deref(),
-        Some("Turning this flow on is still waiting for setup. Press Save again to check.")
+        Some("Turning this automation on is still waiting for setup. Press Save again to check.")
     );
     // A separate press, not the second click of a double click.
     rt.frame(1.);
@@ -392,7 +395,7 @@ fn a_catalog_flow_refused_in_a_batch_explains_why_without_splitting_the_save() {
     );
     assert_eq!(
         note(&rt).as_deref(),
-        Some("Save this flow separately from other changes.")
+        Some("Save this automation separately from other changes.")
     );
 }
 

@@ -289,6 +289,18 @@ impl Stdio {
         }
     }
 
+    /// Whether the person filled in a program that isn't saved yet.
+    pub(super) fn holds_changes(&self) -> bool {
+        let typed = |edit: &TextEdit| !edit.text.trim().is_empty();
+        self.install.is_none()
+            && ([&self.name, &self.program, &self.working_folder]
+                .into_iter()
+                .chain(self.arguments.iter().map(|argument| &argument.edit))
+                .chain((self.fields.iter()).flat_map(|fields| [&fields.name, &fields.value]))
+                .chain(self.changing.iter().map(|changing| &changing.typed.edit))
+                .any(typed))
+    }
+
     pub(crate) fn page(&self) -> Option<Page> {
         self.page
     }

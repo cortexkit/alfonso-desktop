@@ -23,13 +23,58 @@ pub const SIZE: (f64, f64) = (318., 194.);
 pub enum Guide {
     List,
     Control,
+    MailFolders,
+    MessageFolders,
+    Monitoring,
 }
 
 impl Guide {
+    pub fn separate_folders(version: (i64, i64)) -> bool {
+        version >= (27, 3)
+    }
+
+    /// The permission list names the same permission for both readers. On newer
+    /// systems the feature determines which folders the person can select.
+    pub fn for_row(
+        feature: PermissionSetupFeature,
+        permission: PermissionSetupPermission,
+        version: (i64, i64),
+    ) -> Self {
+        if permission == PermissionSetupPermission::FullDiskAccess
+            && Self::separate_folders(version)
+        {
+            match feature {
+                PermissionSetupFeature::Mail => return Self::MailFolders,
+                PermissionSetupFeature::Messages => return Self::MessageFolders,
+                _ => {}
+            }
+        }
+        Self::for_mac(permission, version)
+    }
+
+    pub fn address(self, permission: PermissionSetupPermission) -> &'static str {
+        match self {
+            Self::MailFolders | Self::MessageFolders => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+            }
+            _ => list_address(permission),
+        }
+    }
+
+    pub fn heading(self, feature: PermissionSetupFeature) -> &'static str {
+        match self {
+            Self::MailFolders => "Mail folders",
+            Self::MessageFolders => "Messages folders",
+            _ => title(feature),
+        }
+    }
+
     pub fn for_mac(permission: PermissionSetupPermission, version: (i64, i64)) -> Self {
         use PermissionSetupPermission as P;
         match permission {
             P::Accessibility if version >= (27, 3) => Self::Control,
+            // Only shown when macOS has already listed the app with its switch off.
+            P::InputMonitoring => Self::Monitoring,
             _ => Self::List,
         }
     }
@@ -41,13 +86,31 @@ impl Guide {
     pub fn size(self) -> (f64, f64) {
         match self {
             Self::List => SIZE,
+            Self::Monitoring => (SIZE.0, 222.),
             Self::Control => (SIZE.0, 362.),
+            Self::MailFolders | Self::MessageFolders => (SIZE.0, 362.),
         }
     }
 
     pub fn steps(self) -> &'static [&'static str] {
         match self {
             Self::List => &[],
+            Self::MailFolders => &[
+                "In Files & Folders, select the app above. If it’s missing, press + to add it.",
+                "Under Access to Protected Folders, press +. Press ⇧⌘G and enter ~/Library/Mail.",
+                "The app can read, change and delete files in this folder. To allow this, press Continue, then Allow.",
+                "Optional: add ~/Library/Accounts to show account names and addresses.",
+            ],
+            Self::MessageFolders => &[
+                "In Files & Folders, select the app above. If it’s missing, press + to add it.",
+                "Under Access to Protected Folders, press +. Press ⇧⌘G and enter ~/Library/Messages.",
+                "The app can read, change and delete files in this folder. To allow this, press Continue, then Allow.",
+                "Optional: add ~/Library/Application Support/AddressBook to show contact names.",
+            ],
+            Self::Monitoring => &[
+                "In Input Monitoring, switch on the app shown above.",
+                "If macOS asks, choose Later. The app restarts when no Fonso is using it.",
+            ],
             Self::Control => &[
                 "If the app isn’t listed, press +. Look under Recently Requested or use Choose App…",
                 "Choose Apps limits control to those apps. Computer Use needs to know when you take over in any app.",
@@ -71,8 +134,8 @@ pub const CHANGED: &str = "This program changed. Close this and press Open Syste
 /// What a screen reader says for the × at the top right.
 pub const CLOSE: &str = "Close";
 
-/// The card's title. Mail and messages are one row on the page that opens
-/// the card, so they are one title here.
+/// The title for a feature with one guide. Folder guides use the name of
+/// the reader, even though both belong to the same app.
 pub fn title(feature: PermissionSetupFeature) -> &'static str {
     use PermissionSetupFeature as F;
     match feature {
@@ -333,6 +396,18 @@ mod tests {
                     "{words}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_denied_monitoring_permission_points_to_the_existing_switch() {
+        for version in [(15, 0), (26, 0), (27, 2), (27, 3)] {
+            let guide = Guide::for_mac(P::InputMonitoring, version);
+            assert_eq!(guide, Guide::Monitoring);
+            assert!(!guide.draggable(P::InputMonitoring));
+            assert!(guide.steps()[0].contains("switch on"));
+            assert!(guide.steps()[1].contains("choose Later"));
+            assert!(guide.steps()[1].contains("restarts when no Fonso is using it"));
         }
     }
 

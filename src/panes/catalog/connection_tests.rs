@@ -98,40 +98,52 @@ fn press_sign_in(rt: &mut Runtime<App>, pane: u64) {
 }
 
 #[test]
+fn the_plugin_removal_names_the_kept_sign_in_as_the_vault_lists_it() {
+    let mut rt = crate::screen_tests::buttons::scene("plugin-remove", (1440., 900.));
+    wait(
+        &mut rt,
+        "the plugin removal spells out its consequences",
+        |rt| {
+            shows(
+                rt,
+                "You stay signed in to Linear until you remove it in Sign-ins & keys.",
+            )
+        },
+    );
+    assert!(shows(
+        &rt,
+        "What you allowed or blocked for its tools is deleted, too."
+    ));
+}
+
+#[test]
 fn each_state_reads_on_its_plugins_row_and_side_alone() {
     let (rt, _) = window("catalog-signin", |_| {});
     // Five plugins are listed; only Linear's connection needs a sign-in.
     assert!(shows(&rt, "@cortexkit/plugin-notion") && shows(&rt, "@cortexkit/plugin-gmail"));
-    assert_eq!(count(&rt, "Needs sign-in again"), 1);
+    assert_eq!(count(&rt, "Needs a sign-in"), 1);
     assert!(shows(
         &rt,
-        "Linear refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
+        "Linear needs a sign-in. Until then, Fonsos can’t use it."
     ));
     assert!(shows(
         &rt,
         "Choose where to open Linear\u{2019}s sign-in link. It was signed in as ada@example.com."
     ));
 
-    let (rt, _) = window("catalog-degraded", |_| {});
+    let (rt, pane) = window("catalog-degraded", |_| {});
     assert_eq!(count(&rt, "Not working right now"), 1);
     assert!(shows(
         &rt,
-        "Linear answers, but its last checks failed. Fonsos may get errors from it."
+        "Linear can’t be reached, or its last check failed. It’s checked again by itself."
     ));
-    assert!(shows(
-        &rt,
-        "It is checked again by itself. Sign in again only if this stays."
-    ));
+    assert!(rect_of(&rt, &format!("catalog-{pane}-sign-in-again")).is_none());
 
     let (rt, pane) = window("catalog-ok", |_| {});
     assert!(shows(&rt, "Working"));
     assert!(shows(&rt, "Signed in as ada@example.com."));
     assert!(rect_of(&rt, &format!("catalog-{pane}-sign-in-again")).is_none());
-    for words in [
-        "Needs sign-in again",
-        "Not working right now",
-        "Switched off",
-    ] {
+    for words in ["Needs a sign-in", "Not working right now", "Switched off"] {
         assert!(!shows(&rt, words), "a working plugin's row carries no mark");
     }
 
@@ -157,7 +169,7 @@ fn a_state_not_checked_yet_or_unknown_shows_nothing() {
         wait(&mut rt, "the section went", |rt| {
             rect_of(rt, &format!("catalog-{pane}-connection")).is_none()
         });
-        assert!(!shows(&rt, "Needs sign-in again"), "{state}");
+        assert!(!shows(&rt, "Needs a sign-in"), "{state}");
     }
 }
 
@@ -196,7 +208,7 @@ fn a_key_or_an_unlisted_sign_in_opens_sign_ins_and_starts_nothing() {
     });
     assert!(shows(
         &rt,
-        "Linear refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
+        "Linear needs a sign-in. Until then, Fonsos can’t use it."
     ));
     assert!(
         !shows(&rt, "Choose where to open Linear\u{2019}s sign-in link."),
@@ -211,7 +223,7 @@ fn a_key_or_an_unlisted_sign_in_opens_sign_ins_and_starts_nothing() {
     let (mut rt, pane) = window("catalog-signin", |s| hold_rows(s, Vec::new()));
     assert!(shows(
         &rt,
-        "Its service refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
+        "Linear needs a sign-in. Until then, Fonsos can’t use it."
     ));
     press_sign_in(&mut rt, pane);
     wait(&mut rt, "the window shows Sign-ins & keys", |rt| {

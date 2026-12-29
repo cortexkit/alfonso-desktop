@@ -57,21 +57,22 @@ pub fn bounds(data: &Data, agent: &str) -> Bounds {
 }
 
 impl Live {
-    /// Reads picture `id` a `say` sends, from the computer that stores it.
+    /// Reads picture `id` a `say` sends, from the computer that stores it, and
+    /// says of a failed read whether it may go through later.
     pub(crate) fn read_say_picture(
         &self,
         data: &Data,
         id: &str,
     ) -> Option<crate::chat::say_media::Read> {
+        use crate::chat::say_media;
         use alfonso_core::wire::artifacts::{self, Address};
         let conn = self.files_conn(data, data.artifact_computer(id))?;
         let address = Address::Artifact(id.to_owned());
         Some(self.document_task(async move {
-            let content = artifacts::read_bytes(conn, &address).await.ok()?;
-            tokio::task::spawn_blocking(move || crate::chat::say_media::preview(content))
+            let result = artifacts::read_bytes(conn, &address).await;
+            tokio::task::spawn_blocking(move || say_media::read(result))
                 .await
-                .ok()
-                .flatten()
+                .unwrap_or(Err(say_media::Missing::ForGood))
         }))
     }
 

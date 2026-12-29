@@ -50,13 +50,21 @@ pub(super) struct Read {
     /// The setting as the current generation read it. None until a read
     /// answers, and when it couldn't be read.
     value: Option<bool>,
+    /// What the last read said, for the page's words alone: they stay as they
+    /// are while the setting is read again. No press goes by it.
+    known: Option<bool>,
     #[cfg(test)]
     pub(super) asks: Option<Vec<u64>>,
 }
 
 impl Read {
+    #[cfg(test)]
     pub(super) fn value(&self) -> Option<bool> {
         self.value
+    }
+
+    pub(super) fn known(&self) -> Option<bool> {
+        self.known
     }
 }
 
@@ -95,6 +103,19 @@ pub(super) fn picture(s: &mut App, value: Option<bool>) {
     read.seen = seen;
     read.asked = true;
     read.value = value;
+    read.known = value;
+}
+
+#[cfg(not(test))]
+fn reads_early(_: &App) -> bool {
+    true
+}
+
+/// The stand-in services of this crate's tests list every call they get, so
+/// there only a test that answers this read itself has it asked early.
+#[cfg(test)]
+fn reads_early(s: &App) -> bool {
+    Shown::peek(&s.panes.sign_ins).sync.asks.is_some()
 }
 
 /// Sets aside what was read when it may no longer hold, takes answers, and
@@ -136,7 +157,9 @@ pub(super) fn poll(s: &mut App, _: &mut Tx) -> bool {
     let view = Shown::peek(&s.panes.sign_ins);
     // A picture's window holds no connection; its setting is the scene's.
     let pictured = view.preview.is_some() || view.secrets.pictured();
-    if showing && !view.sync.asked && view.sync.outstanding.is_none() && !pictured {
+    // Before the place is first opened, too, so that its words are there.
+    let wanted = showing || (view.sync.known.is_none() && reads_early(s));
+    if wanted && !view.sync.asked && view.sync.outstanding.is_none() && !pictured {
         ask(s);
     }
     changed
@@ -150,10 +173,13 @@ pub(super) fn receive(s: &mut App, generation: u64, value: Option<bool>) -> bool
     if read.outstanding == Some(generation) {
         Shown::quiet(&mut s.panes.sign_ins).sync.outstanding = None;
     }
-    if read.generation != generation || read.value == value {
+    let known = Shown::peek(&s.panes.sign_ins).sync.known;
+    if read.generation != generation || (read.value, known) == (value, value) {
         return false;
     }
-    s.panes.sign_ins.sync.value = value;
+    let read = &mut s.panes.sign_ins.sync;
+    read.value = value;
+    read.known = value;
     true
 }
 

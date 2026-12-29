@@ -59,7 +59,9 @@ fn record(effect: Effect) {
             }
             route.writes.push((id, kind));
         }
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 

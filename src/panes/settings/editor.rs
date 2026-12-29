@@ -1,6 +1,6 @@
 //! Text buffers keep the cursor; the level draft decides what can be staged.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use alfonso_core::wire::settings::DraftKey;
 use rune::{El, Key, Mods, TextEdit, Tx, col, row, text_input};
@@ -8,6 +8,7 @@ use rune::{El, Key, Mods, TextEdit, Tx, col, row, text_input};
 use super::{act, fields};
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
+use crate::ui::number_edit::group_digits;
 use crate::ui::scale::{self, S8};
 
 #[derive(Default)]
@@ -53,7 +54,11 @@ pub(super) struct Input {
 
 impl Input {
     pub(super) fn editor(self, s: &App, changed: impl Fn(&mut App, String) + 'static) -> El {
-        let fresh = TextEdit::new(&self.text);
+        self.edit(s, false, changed)
+    }
+
+    fn edit(self, s: &App, numeric: bool, changed: impl Fn(&mut App, String) + 'static) -> El {
+        let fresh = edit_buffer(&self.text, numeric);
         let buffer = s
             .panes
             .settings
@@ -65,6 +70,7 @@ impl Input {
         let name = self.name.clone();
         let seed = self.text;
         let edited = name.clone();
+        let first_access = Cell::new(true);
         text_input(buffer, scale::BODY)
             .key(self.name)
             .label(self.label)
@@ -80,10 +86,15 @@ impl Input {
                     .editors
                     .inputs
                     .entry(name.clone())
-                    .or_insert_with(|| (seed.clone(), TextEdit::new(&seed)));
-                if *held != seed {
+                    .or_insert_with(|| (seed.clone(), edit_buffer(&seed, numeric)));
+                // Rune accesses the buffer again after reporting a text change,
+                // before the row can be redrawn. In a number box only the first
+                // access from a draw may reload its text; later accesses must
+                // keep the edit and its undo history.
+                let first = first_access.replace(false);
+                if (first || !numeric) && *held != seed {
                     *held = seed.clone();
-                    *buffer = TextEdit::new(&seed);
+                    *buffer = edit_buffer(&seed, numeric);
                 }
                 buffer
             })
@@ -91,6 +102,9 @@ impl Input {
                 let Some((held, buffer)) = s.panes.settings.editors.inputs.get_mut(&edited) else {
                     return;
                 };
+                if numeric {
+                    group_digits(buffer);
+                }
                 let text = buffer.text.clone();
                 held.clone_from(&text);
                 changed(s, text);
@@ -108,7 +122,7 @@ impl Input {
         pane: u64,
         width: f32,
         hint: &str,
-        end: bool,
+        numeric: bool,
         changed: impl Fn(&mut App, String) + 'static,
         on_key: impl Fn(&mut App, &rune::KeyEvent, &mut Tx) -> bool + Clone + 'static,
     ) -> El {
@@ -117,9 +131,9 @@ impl Input {
         let invalid = self.invalid;
         // An empty box's faint hint reads from the start: drawn at the end,
         // the hint is cut off.
-        let end = end && !self.text.is_empty();
+        let end = numeric && !self.text.is_empty();
         frame(p, width, invalid).child(
-            self.editor(s, changed)
+            self.edit(s, numeric, changed)
                 .placeholder(hint, p.ink_3)
                 .align(if end {
                     rune::Align::End
@@ -152,6 +166,14 @@ impl Input {
                 }),
         )
     }
+}
+
+fn edit_buffer(text: &str, numeric: bool) -> TextEdit {
+    let mut buffer = TextEdit::new(text);
+    if numeric {
+        group_digits(&mut buffer);
+    }
+    buffer
 }
 
 /// The bordered box a text field stands in, `width` wide. A box holding
@@ -233,6 +255,7 @@ pub(super) fn json(
                 .fill(p.sheet)
                 .border(1., if valid { p.rule } else { p.danger })
                 .border_layout()
+                .role("textbox")
                 .child(rune::auto_grow(input, 3, 14)),
         )
         .child(

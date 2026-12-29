@@ -583,7 +583,16 @@ fn a_replacement_window_never_takes_a_closed_windows_save() {
     })
     .unwrap();
     assert_eq!(asked(&mut rt), [face::SAVE_CHECK]);
-    assert!(rt.request_close_window(&b));
+    // The change isn't saved yet, so its window asks before it closes.
+    assert!(!rt.request_close_window(&b));
+    rt.with_window(&b, |window| {
+        settle(window, 3);
+        let close = rect_of(window, crate::dialog::before_closing::CLOSE_ANYWAY).unwrap();
+        click(window, close);
+        settle(window, 2);
+    });
+    settle(&mut rt, 2);
+    assert!(!rt.shared_window_keys().contains(&b.as_str()), "it closed");
     rt.key(KeyEvent {
         key: Key::Command('n'),
         mods: Mods {

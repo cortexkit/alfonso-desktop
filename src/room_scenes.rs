@@ -1,6 +1,6 @@
 //! Scenes of the Rooms place: the room list, a room's posts and members,
 //! the room message box and its quotes and agreements, read from pinned
-//! samples with no connection. Kept apart from `main.rs` so that file stays
+//! samples with no connection. Kept apart from `lib.rs` so that file stays
 //! under its size limit.
 
 use super::*;
@@ -317,6 +317,7 @@ pub(crate) fn room_agreed_scene(s: &mut App) {
             send_id: None,
             at: first.at,
             author: Some(Identity { harness, session }.into()),
+            written_on: None,
             what: Happening::Signal {
                 kind: alfonso_core::panes::room::posting::AGREE.into(),
                 target: Some(first.seq),

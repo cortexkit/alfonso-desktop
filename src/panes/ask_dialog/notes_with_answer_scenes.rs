@@ -1,13 +1,14 @@
 //! Pictures of a question whose document carries the person's unsent notes:
-//! before the press, with an option readied, after a try that failed for
-//! now, once the person chose to answer without them, after the notes went
+//! before the press, with an option readied (also beside a typed answer),
+//! after a try that failed for now, once the person chose to answer without them, after the notes went
 //! and the answer didn't or may have arrived, in a form, and with long names
 //! and every kind of note. Then notes the Fonso left behind: on a copy it
 //! replaced, with that copy opened from the row, on a document it took out,
-//! and on both beside notes that go. Nothing is sent: each picture sets the
-//! question as such a press would leave it.
+//! and on both beside notes that go. Then notes the Fonso answered, on the copy
+//! the question carries and on the one before. Nothing is sent: each picture
+//! sets the question as such a press would leave it.
 
-use alfonso_core::model::{Ask, AskKind, AskOption, Attached, Attachment, FileVersion};
+use alfonso_core::model::{Ask, AskKind, AskOption, AskReview, Attached, Attachment, FileVersion};
 use alfonso_core::panes::ask_dialog::notes_with_answer::{self as rules, Standing};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::asks::PhotoSend;
@@ -23,6 +24,8 @@ use crate::{AskScene, ask_scene};
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("ask-notes-before", |s| show(s, Picture::Before)),
     ("ask-notes-readied", |s| show(s, Picture::Readied)),
+    ("ask-notes-and-text-readied", |s| show(s, Picture::WithText)),
+    ("ask-text-readied", |s| show(s, Picture::TextAlone)),
     ("ask-notes-failed", |s| show(s, Picture::Failed)),
     ("ask-notes-without", |s| show(s, Picture::Without)),
     ("ask-notes-refused", |s| show(s, Picture::Refused)),
@@ -34,6 +37,18 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("ask-notes-replaced-open", |s| left(s, Left::Opened)),
     ("ask-notes-taken-out", |s| left(s, Left::TakenOut)),
     ("ask-notes-left-both", |s| left(s, Left::Both)),
+    ("ask-review-answered", |s| {
+        answered(s, "art_handout_2", true)
+    }),
+    ("ask-review-answered-earlier", |s| {
+        answered(s, "art_handout_1", true);
+    }),
+    ("ask-review-answered-loose", |s| {
+        loose_answered(s, Some("art_handout_1"), true, true);
+    }),
+    ("asks-review-answered", |s| {
+        answered(s, "art_handout_1", false)
+    }),
 ];
 
 /// Where the notes are that the Fonso left behind.
@@ -51,6 +66,10 @@ enum Left {
 enum Picture {
     Before,
     Readied,
+    /// An option readied while the box for the person's own answer holds
+    /// words: first with unsent notes on the document, then with no notes.
+    WithText,
+    TextAlone,
     Failed,
     Without,
     Refused,
@@ -174,6 +193,64 @@ fn left(s: &mut App, left: Left) {
     }
 }
 
+/// The question once its Fonso answered the notes that the person sent on the
+/// version `on`: opened, or as its card in the lists says it.
+pub(super) fn answered(s: &mut App, on: &str, opened: bool) {
+    if !s.sample() {
+        return;
+    }
+    let Some(ask) = question(s, "handout.md") else {
+        return;
+    };
+    let now = EARLIER_TEXT.replace("18 metres", "24 metres");
+    crate::panes::document::scenes::stored_markdown(s, "art_handout_1", EARLIER_TEXT);
+    crate::panes::document::scenes::stored_markdown(s, "art_handout_2", &now);
+    s.close_dialog(s.windows.first_id());
+    let at = s.model.now - 4 * 60_000;
+    let mut asks = s.model.asks.iter_mut();
+    if let Some(ask) = asks.find(|held| held.id == ask.id) {
+        ask.reviews = vec![AskReview {
+            id: "rv_handout".into(),
+            artifact: Some(on.into()),
+            answered_at: Some(at),
+        }];
+    }
+    if opened {
+        super::open(s, By::Itself(s.windows.first_id()), &ask.id);
+    } else {
+        s.show_view_keyed("Needs you");
+    }
+}
+
+pub(super) fn loose_answered(s: &mut App, on: Option<&str>, file: bool, opened: bool) {
+    let earlier = "art_handout_1";
+    answered(s, on.unwrap_or(earlier), false);
+    let Some(ask) = s
+        .model
+        .asks
+        .iter_mut()
+        .find(|ask| ask.reviews.iter().any(|r| r.id == "rv_handout"))
+    else {
+        return;
+    };
+    if let Some(review) = ask.reviews.iter_mut().find(|r| r.id == "rv_handout") {
+        review.artifact = on.map(str::to_owned);
+    }
+    if file {
+        let current = &mut ask.attachments[0];
+        current.title = "harbour-walk-for-print.md".into();
+        if let Attached::File { earlier, .. } = &mut current.what {
+            earlier.clear();
+        }
+    } else {
+        ask.attachments.clear();
+    }
+    if opened {
+        let id = ask.id.clone();
+        super::open(s, By::Itself(s.windows.first_id()), &id);
+    }
+}
+
 fn show(s: &mut App, picture: Picture) {
     if !s.sample() {
         return;
@@ -215,12 +292,16 @@ fn show(s: &mut App, picture: Picture) {
         all.mark("rv_handout", "n2", MarkState::Done, None);
         keep(s, all);
         keep(s, notes(&ask.id, "art_handout_1", &two));
-    } else if !matches!(picture, Picture::Sent | Picture::Lost) {
+    } else if !matches!(picture, Picture::Sent | Picture::Lost | Picture::TextAlone) {
         keep(s, notes(&ask.id, "art_handout_2", &two));
     }
     let standing = match picture {
         Picture::Before | Picture::Form | Picture::Long => return,
-        Picture::Readied => {
+        Picture::Readied | Picture::WithText | Picture::TextAlone => {
+            if picture != Picture::Readied {
+                let words = "Yes, but only the page with the map.";
+                super::replace_field(s, &ask.id, ANSWER, words);
+            }
             if let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog {
                 opened.armed = Some((Armed::Option(1), f64::INFINITY));
             }

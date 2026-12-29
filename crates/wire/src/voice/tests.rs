@@ -85,11 +85,11 @@ fn text_ends_the_session_and_anything_else_ends_in_the_strip() {
 #[test]
 fn only_an_ending_that_kept_its_recording_can_be_tried_again() {
     for end in [End::Failed, End::NoEngine, End::NoSpeech] {
-        let mut session = Session::refused(end);
+        let mut session = Session::refused(end.clone());
         assert!(session.try_again(), "{end:?}");
     }
     for end in [End::MicrophoneOff, End::SpeechOff] {
-        let mut session = Session::refused(end);
+        let mut session = Session::refused(end.clone());
         assert!(!session.try_again(), "{end:?}");
         assert_eq!(session.phase, Phase::Ended(end));
     }
@@ -99,30 +99,30 @@ fn only_an_ending_that_kept_its_recording_can_be_tried_again() {
 fn each_phase_offers_its_buttons_and_the_permission_lines_open_settings_where_the_system_can() {
     use Control::*;
     let mac = System::Mac;
-    assert_eq!(controls(Phase::Recording, mac), [Cancel, Done]);
-    assert_eq!(controls(Phase::Stopped, mac), [Cancel, Done]);
-    assert_eq!(controls(Phase::Transcribing, mac), [Cancel]);
+    assert_eq!(controls(&Phase::Recording, mac), [Cancel, Done]);
+    assert_eq!(controls(&Phase::Stopped, mac), [Cancel, Done]);
+    assert_eq!(controls(&Phase::Transcribing, mac), [Cancel]);
     for end in [End::Failed, End::NoEngine, End::NoSpeech] {
-        assert_eq!(controls(Phase::Ended(end), mac), [Discard, TryAgain]);
+        assert_eq!(controls(&Phase::Ended(end), mac), [Discard, TryAgain]);
     }
     assert_eq!(
-        controls(Phase::Ended(End::MicrophoneOff), mac),
+        controls(&Phase::Ended(End::MicrophoneOff), mac),
         [Discard, OpenSettings]
     );
     assert_eq!(
-        controls(Phase::Ended(End::SpeechOff), mac),
+        controls(&Phase::Ended(End::SpeechOff), mac),
         [Discard, OpenSettings]
     );
     assert_eq!(
-        controls(Phase::Ended(End::MicrophoneOff), System::Windows),
+        controls(&Phase::Ended(End::MicrophoneOff), System::Windows),
         [Discard, OpenSettings]
     );
     assert_eq!(
-        controls(Phase::Ended(End::SpeechOff), System::Windows),
+        controls(&Phase::Ended(End::SpeechOff), System::Windows),
         [Discard]
     );
     assert_eq!(
-        controls(Phase::Ended(End::MicrophoneOff), System::Linux),
+        controls(&Phase::Ended(End::MicrophoneOff), System::Linux),
         [Discard]
     );
 }
@@ -130,17 +130,17 @@ fn each_phase_offers_its_buttons_and_the_permission_lines_open_settings_where_th
 #[test]
 fn return_is_done_while_recording_and_esc_cancels_or_discards() {
     use StripKey::*;
-    assert_eq!(key(Phase::Recording, Return), Some(Control::Done));
-    assert_eq!(key(Phase::Stopped, Return), Some(Control::Done));
-    assert_eq!(key(Phase::Recording, Escape), Some(Control::Cancel));
-    assert_eq!(key(Phase::Transcribing, Escape), Some(Control::Cancel));
-    assert_eq!(key(Phase::Transcribing, Return), None);
+    assert_eq!(key(&Phase::Recording, Return), Some(Control::Done));
+    assert_eq!(key(&Phase::Stopped, Return), Some(Control::Done));
+    assert_eq!(key(&Phase::Recording, Escape), Some(Control::Cancel));
+    assert_eq!(key(&Phase::Transcribing, Escape), Some(Control::Cancel));
+    assert_eq!(key(&Phase::Transcribing, Return), None);
     assert_eq!(
-        key(Phase::Ended(End::Failed), Escape),
+        key(&Phase::Ended(End::Failed), Escape),
         Some(Control::Discard)
     );
     // Once it has ended, Return is the focused button's own.
-    assert_eq!(key(Phase::Ended(End::Failed), Return), None);
+    assert_eq!(key(&Phase::Ended(End::Failed), Return), None);
 }
 
 #[test]
@@ -235,6 +235,9 @@ fn a_recording_is_a_plain_wav_file_like_the_one_voice_and_media_takes() {
     assert_eq!(wav(&[0, 1200, -1200, 0], 8_000), sample);
     // Ten minutes at this module's rate is the 19.2 MB routing sizes by.
     assert_eq!(wav(&[], SAMPLE_RATE).len(), 44);
+    assert_eq!(recorded_length(&wav(&[], SAMPLE_RATE)), Duration::ZERO);
+    let recording = wav(&vec![0; 16_400], SAMPLE_RATE);
+    assert_eq!(recorded_length(&recording), Duration::from_millis(1025));
     assert_eq!(crate::wire::voice::longest_wav(), 44 + 19_200_000);
 }
 
@@ -334,6 +337,7 @@ fn the_engine_is_routings_pick_and_this_computers_recognizer_while_routing_refus
         decision_id: "dec_1".into(),
         model: "gpt-transcribe".into(),
         module: Some("colliculus".into()),
+        runs_here: None,
     };
     assert_eq!(
         choose(Routed::Remote(decision.clone()), Ready),

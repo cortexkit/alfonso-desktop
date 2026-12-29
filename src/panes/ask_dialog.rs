@@ -33,7 +33,8 @@ use alfonso_core::model::{Ask, AskKind, ClosedAsk, Closing, QuestionKind, Secret
 use alfonso_core::panes::ask_dialog::answer::{self, Armed, Entered, Exchange};
 use alfonso_core::panes::ask_dialog::approval::grants::{VaultAnswers, VaultChoices};
 use alfonso_core::panes::ask_dialog::{
-    self as rules, AskLayout, OpeningPosition, approval, notes_with_answer as with_notes,
+    self as rules, AskLayout, OpeningPosition, approval, file_news, file_news::FileNews,
+    notes_with_answer as with_notes,
 };
 use alfonso_core::panes::lasting::{OnCard, Switched};
 use alfonso_core::panes::newest::Conversation;
@@ -45,6 +46,7 @@ use alfonso_core::wire::vault_answer::Stopped;
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, el, row};
 
 use super::newest::{self, AtEnd};
+use crate::dialog::forms::QuestionOpens;
 use crate::dialog::one_holder::{AskKey, By, Handed, Held, Landed};
 use crate::dialog::{Dialog, Drawing, Foot, FootAction, Frame, Ground, Head, SURFACE};
 use crate::drafts::DraftsFile;
@@ -55,10 +57,10 @@ use crate::source::reach::WritePlace;
 use crate::state::{App, InWindow, Which};
 use crate::ui::{accent, avatar};
 
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod answer_tests;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod approval_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod answer_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod approval_tests; }
 pub(in crate::panes) mod approval_view;
 #[cfg(test)]
 pub(crate) use approval_view::flow_key_study;
@@ -70,51 +72,54 @@ pub(crate) use approval_view::permission::setup_paint;
 pub(crate) use approval_view::permission_scenes;
 #[cfg(test)]
 pub(crate) use send::option_as_drawn;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod chat_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod chat_tests; }
 mod closed_draft;
 pub(crate) mod closed_draft_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod closed_draft_tests;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod composer_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod closed_draft_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod composer_tests; }
 pub(crate) mod connect_scenes;
 pub(crate) mod email_scenes;
 mod filed;
 mod flow_keys;
 mod keep;
 pub(crate) mod keep_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod keep_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod keep_tests; }
 mod lasting;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod lasting_press_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod lasting_press_tests; }
 pub(crate) mod lasting_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod lasting_sign_tests;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod lasting_tests;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod link_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod lasting_sign_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod lasting_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod link_tests; }
 pub(crate) mod media_scenes;
 pub(crate) mod more_access_scenes;
 mod notes_line;
 pub(crate) mod notes_with_answer_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod notes_with_answer_tests;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod opening_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod notes_with_answer_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod review_news_tests; }
+#[cfg(test)]
+tests_in! { ask_dialog: mod opening_tests; }
 mod parts;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod photo_tests;
+mod passed_on;
+#[cfg(test)]
+tests_in! { ask_dialog: mod photo_tests; }
 mod photos;
 pub(crate) mod picks_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod picks_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod picks_tests; }
 pub(crate) mod preview;
 pub(crate) mod preview_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod preview_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod preview_tests; }
 pub(crate) mod proposal;
 pub(crate) use proposal::{
     proposal_answered, proposal_key, proposal_opening, proposal_poll, scene_answered,
@@ -126,17 +131,22 @@ pub(crate) mod paired_fleet_scenes;
 mod question_box;
 mod recovered;
 mod relink;
+mod reopen;
+pub(crate) mod reopen_scenes;
 mod replaced;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod sandbox_always_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod sandbox_always_tests; }
+pub(crate) mod file_access_scenes;
 pub(crate) mod sandbox_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod sandbox_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod sandbox_tests; }
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod seen_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod seen_tests; }
+pub(crate) mod return_focus;
 mod send;
 mod sender;
+pub(crate) use return_focus::{answered_close, return_to_chat};
 pub(crate) mod settings_card;
 pub(crate) use settings_card::{first_allow_ended, start_carried};
 pub(crate) mod settings_card_scenes;
@@ -146,31 +156,36 @@ pub(crate) use send::{
     test_set_up_drawn,
 };
 pub(crate) mod form_sight;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod form_sight_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod form_sight_tests; }
 pub(crate) mod send_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod send_stable_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod send_stable_tests; }
 pub(crate) mod sight;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod sight_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod sight_tests; }
 mod sizing;
 mod strip;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod tests; }
 mod thread;
 pub(crate) mod thread_photos;
 pub(crate) mod tick_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod tick_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod tick_tests; }
 mod unsent;
+#[cfg(test)]
+tests_in! { ask_dialog: mod unsent_restart_tests; }
 pub(crate) mod unsent_scenes;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod unsent_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod unsent_tests; }
 pub(crate) mod vault_access_scenes;
 mod vault_home;
-#[cfg(all(test, tests_in = "ask_dialog"))]
-mod window_tests;
+#[cfg(test)]
+tests_in! { ask_dialog: mod window_tests; }
+pub(crate) mod with_fonso_scenes;
+#[cfg(test)]
+tests_in! { ask_dialog: mod with_fonso_tests; }
 
 use crate::ui::scale::{S4, S6, S8, S10};
 use alfonso_core::panes::ask_dialog::composer::MentionField;
@@ -479,8 +494,8 @@ pub struct State {
     /// window shows.
     drafts: HashMap<(String, String), Shared>,
     /// The question that left each ask's box but isn't recorded yet, by ask
-    /// id, even if the person closes the dialog ([`unsent`]). The editor
-    /// holds only the next draft.
+    /// id, even if the person closes the dialog ([`unsent`]) or the app
+    /// restarts. The editor holds only the next draft.
     sent_questions: HashMap<String, OutgoingQuestion>,
     /// What each field's last send that Prefrontal didn't take left kept,
     /// by ask id and field ([`ANSWER`] or [`ASKED`]).
@@ -618,16 +633,31 @@ pub(crate) struct Kept {
     upload_computer: Option<String>,
     uploads: Vec<(Staged, Upload)>,
     staged: Vec<Staged>,
+    lost: Vec<alfonso_core::wire::outbox::SavedFile>,
     preparing: std::collections::VecDeque<photos::Batch>,
 }
 
 impl State {
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     pub(crate) fn set_test_vault_home_read(
         &mut self,
         read: impl FnMut(u64) -> Option<crate::source::VaultHomeReply> + 'static,
     ) {
         self.vault_home_read = Some(Box::new(read));
+    }
+
+    /// Has `answer` stand in for the vault and for Approvals after it.
+    #[cfg(test)]
+    pub(crate) fn set_test_vault_wire(
+        &mut self,
+        answer: impl Fn(
+            alfonso_core::wire::Op,
+            Vec<u8>,
+        )
+            -> tokio::sync::oneshot::Receiver<Result<Vec<u8>, subc_client_rs::CallError>>
+        + 'static,
+    ) {
+        self.vault_wire = Some(std::rc::Rc::new(answer));
     }
 
     /// Holds the paired fleet filing `key` for an Allow `owner` pressed, as
@@ -661,14 +691,33 @@ impl State {
             drafts.set_text(&ask_key(ask, field), self.written(ask, field));
             return;
         }
-        // A restart must recover both the outgoing question and any words
-        // typed after Send. A recovered draft never sends itself.
+        self.keep_question(drafts, ask);
+        self.save_photos(drafts, ask, ASKED);
+        // The entry's own words are those of the outgoing question and any
+        // typed after Send: an earlier Alfonso reads nothing else of it.
         let draft = self.composer(ask, field).cloned().unwrap_or_default();
         let draft = match self.sent_questions.get(ask) {
             Some(sent) => rules::composer::restore_question(sent.draft.clone(), draft),
             None => draft,
         };
         drafts.set(&ask_key(ask, field), draft);
+    }
+
+    /// Makes the drafts file hold the question about ask `ask` that wasn't
+    /// taken yet as it stands now, apart from what its box holds since; or
+    /// none, once there is none.
+    fn keep_question(&self, drafts: &mut DraftsFile, ask: &str) {
+        let later = Draft::default();
+        let question = self.sent_questions.get(ask).map(|question| {
+            rules::unsent::SavedQuestion::of(
+                &question.draft,
+                self.composer(ask, ASKED).unwrap_or(&later),
+                question.length,
+                &question.send,
+                &question.state,
+            )
+        });
+        drafts.set_question(ask, question);
     }
 
     /// The words field `field` of ask `ask` holds.
@@ -718,8 +767,27 @@ impl State {
             drafts.set(&ask_key(ask, ASKED), question.draft);
             if !question.send.files.is_empty() {
                 self.kept.entry(draft_at(ask, ASKED)).or_default().staged = question.send.files;
+                self.save_photos(drafts, ask, ASKED);
             }
         }
+    }
+
+    /// What the box for an answer in the person's own words holds that an
+    /// answer of `text` doesn't say. The answer is then an option's label, and
+    /// the words went to nobody.
+    fn left_by(&self, ask: &str, text: &str) -> Option<Draft> {
+        let draft = self.composer(ask, ANSWER)?;
+        let words = draft.text.trim();
+        (!words.is_empty() && words != text.trim()).then(|| draft.clone())
+    }
+
+    /// Keeps `words` with ask `ask`, which was answered without them. The
+    /// closed question then shows them as a draft, as one does that the Fonso
+    /// closed while the person was writing.
+    fn leave_behind(&mut self, drafts: &mut DraftsFile, ask: &str, words: Draft) {
+        self.drafts
+            .insert(draft_at(ask, ANSWER), Shared::new(words.clone()));
+        drafts.set(&ask_key(ask, ANSWER), words);
     }
 
     /// The number [`State::edits`] holds for field `field` of ask `ask`:
@@ -752,6 +820,8 @@ fn fresh() -> u64 {
 
 /// An ask open in the dialog.
 pub struct Opened {
+    return_focus: Option<return_focus::Origin>,
+    spoken_wait: std::cell::Cell<bool>,
     /// The ask's id, by which it is found among the fleet's asks.
     pub id: String,
     /// Taken afresh for every dialog opened, so a press made in one never
@@ -881,9 +951,8 @@ pub struct Opened {
             >,
         )>,
     >,
-    /// A signed approval of the open settings card went, and what became of
-    /// it isn't known yet.
-    settings_sent: bool,
+    /// The exact settings request whose answer or follow-up read is pending.
+    settings_sent: Option<Box<settings_card::Pending>>,
     approval_folds: approval::sheet::Folds,
     /// What the person picked on a card's lists, and the lists they were
     /// picked on.
@@ -931,6 +1000,7 @@ pub struct Opened {
     thread_first: [Rc<Cell<Option<usize>>>; 2],
     thread_mounted: [Cell<bool>; 2],
     thread_end: [AtEnd; 2],
+    loose_answer_seen: RefCell<Option<(String, i64)>>,
     strip_expanded: Rc<Cell<bool>>,
     /// The first stored thread may arrive after the dialog itself. A scroll
     /// or edit gives the reading position to the person instead.
@@ -945,6 +1015,13 @@ pub struct Opened {
     proposal: proposal::State,
     /// Keeping the question for later: its note step and its send.
     keep: keep::Step,
+    reopen: reopen::Step,
+    /// Another Fonso had the question when this opening began, so it can become the
+    /// person's own, or get that Fonso's answer, while they read it. Through both the
+    /// dialog keeps its size and its arrangement.
+    stays: bool,
+    /// When it became the person's own.
+    passed_on: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -971,6 +1048,8 @@ struct Closed {
     agent: String,
     row: ClosedAsk,
     read: Read,
+    /// The whole ask as the app had it before this read, shown until the read lands.
+    last: Option<Box<(Ask, Closing)>>,
 }
 
 /// How far the whole read of a closed ask has come. The dialog that asked
@@ -998,6 +1077,11 @@ struct ApprovalTop {
 }
 
 impl Opened {
+    /// Whether the ask had closed before it was opened, so the dialog is read only.
+    pub(crate) fn read_only(&self) -> bool {
+        self.closed.is_some()
+    }
+
     /// Centre the first painted frame, then keep the top of the sheet as
     /// answers and notes arrive. The spacer may give way at the bottom edge.
     pub(crate) fn keep_approval_top(
@@ -1050,9 +1134,11 @@ impl Opened {
             .form
             .iter()
             .flat_map(|form| &form.questions)
-            .map(answer::first_entered)
+            .map(|question| form_start(&ask, question))
             .collect();
         Opened {
+            return_focus: None,
+            spoken_wait: std::cell::Cell::new(false),
             id: id.to_string(),
             serial: fresh(),
             taken_as: fresh(),
@@ -1097,7 +1183,7 @@ impl Opened {
             fleet_paired_drawn: RefCell::new(None),
             settings_drawn: RefCell::default(),
             settings_first: RefCell::default(),
-            settings_sent: false,
+            settings_sent: None,
             approval_folds: Default::default(),
             card_picks: Default::default(),
             lasting: Switched::default(),
@@ -1120,6 +1206,7 @@ impl Opened {
             thread_first: Default::default(),
             thread_mounted: Default::default(),
             thread_end: Default::default(),
+            loose_answer_seen: Default::default(),
             strip_expanded: Default::default(),
             opening: Rc::new(Cell::new(true)),
             place: None,
@@ -1129,6 +1216,9 @@ impl Opened {
             split_hovered: false,
             proposal: proposal::State::new(),
             keep: Default::default(),
+            reopen: Default::default(),
+            stays: false,
+            passed_on: None,
         }
     }
 
@@ -1180,6 +1270,14 @@ impl Opened {
 
     pub(crate) fn is_approval(&self) -> bool {
         self.taken.kind == AskKind::Approval
+    }
+
+    /// Approvals can remove a card from the list before replying to the
+    /// answer that settled it. Keep the review visible, never actionable,
+    /// during that gap. A replacement or a lost reply ends this state.
+    fn awaiting_receipt(&self, s: &App) -> bool {
+        !s.data.approvals.cards.contains_key(&self.id)
+            && s.data.approval_keys.reply_is_due(&self.id)
     }
 
     /// Whether this opening may offer to connect what its card needs on
@@ -1425,6 +1523,77 @@ fn read_earlier(s: &mut App, at: usize, artifact: String, tx: &mut Tx) {
     change_reading(s, Some(at), Some(artifact), None, Some(tx));
 }
 
+fn read_loose(s: &mut App, review: &str, artifact: &str, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return;
+    };
+    if floating_proposal_read(s, opened)
+        || !opened
+            .held
+            .borrow()
+            .reviews
+            .iter()
+            .any(|answer| answer.id == review && answer.artifact.as_deref() == Some(artifact))
+    {
+        return;
+    }
+    let ask = opened.id.clone();
+    let document = super::document::Opened::with_question_notes(
+        s,
+        artifact.to_owned(),
+        ask,
+        review.to_owned(),
+    );
+    place_reading(s, which, None, Some(document), Some(tx));
+}
+
+/// A row without a document is the only place to read its answer in the
+/// question. Count it once it is in sight, not when it is below the scroll.
+fn saw_loose_answer(
+    s: &InWindow,
+    opened: &Opened,
+    answer: &file_news::LooseAnswer<'_>,
+    viewport: &str,
+) {
+    let window = s.windows.get(s.id());
+    if !answer.is_new
+        || answer.review.artifact.is_some()
+        || opened.document.is_some()
+        || !*window.window_active
+        || window.gate.looks_only()
+        || !matches!(&*window.dialog, Some(Dialog::Ask(top)) if top.serial() == opened.serial())
+    {
+        return;
+    }
+    let Some([_, top, _, height]) = rune::memo::window_layout(viewport) else {
+        return;
+    };
+    let Some([_, y, _, h]) = rune::memo::window_layout(parts::LOOSE_ANSWER) else {
+        return;
+    };
+    let visible_top =
+        rune::memo::window_layout("ask-pinned-strip").map_or(top, |[_, y, _, h]| top.max(y + h));
+    if h > 0. && y >= visible_top && y + h <= top + height {
+        let mut saw = opened.loose_answer_seen.borrow_mut();
+        if saw.is_none() {
+            *saw = Some((answer.review.id.clone(), answer.at));
+            s.wake_for_poll();
+        }
+    }
+}
+
+pub(super) fn take_loose_answers_seen(s: &App) -> Vec<(String, i64)> {
+    s.windows
+        .iter()
+        .filter(|window| *window.window_active && !window.gate.looks_only())
+        .filter_map(|window| match &*window.dialog {
+            Some(Dialog::Ask(opened)) => opened.loose_answer_seen.take(),
+            _ => None,
+        })
+        .collect()
+}
+
 fn set_paired_reading(s: &mut App, at: Option<usize>, place: WritePlace, tx: &mut Tx) {
     change_reading(s, at, None, Some(place), Some(tx));
 }
@@ -1434,7 +1603,7 @@ fn change_reading(
     at: Option<usize>,
     earlier: Option<String>,
     place: Option<WritePlace>,
-    mut tx: Option<&mut Tx>,
+    tx: Option<&mut Tx>,
 ) {
     let which = match tx.as_deref() {
         Some(tx) => s.windows.id_of(tx.window_key()),
@@ -1472,9 +1641,19 @@ fn change_reading(
             {
                 *artifact = earlier;
             }
-            Some(super::document::Opened::new(s, which, document))
+            Some(super::document::Opened::new(s, document))
         }
     };
+    place_reading(s, which, at, document, tx);
+}
+
+fn place_reading(
+    s: &mut App,
+    which: crate::state::WindowId,
+    at: Option<usize>,
+    document: Option<super::document::Opened>,
+    mut tx: Option<&mut Tx>,
+) {
     if document.is_some()
         && let Some(tx) = tx.as_deref_mut()
     {
@@ -1556,12 +1735,13 @@ pub(super) fn paired_reader_stale(
 /// Whose words the ask's are, for the links and the files in it: the Fonso
 /// that asked, on the computer that listed the ask.
 pub(super) fn origin(s: &App, opened: &Opened) -> LinkOrigin {
-    let listed = s.data.asks.computer_of(&opened.id).flatten();
+    let listed = s.data.ask_computer(&opened.id);
     let written = opened.write_at.as_ref().and_then(|at| at.place.computer());
     LinkOrigin {
         chat: None,
         agent: Some(opened.held.borrow().agent.clone()),
         computer: listed.or(written).map(str::to_owned),
+        written_on: None,
     }
 }
 
@@ -1652,7 +1832,7 @@ fn make_fields(state: &mut State, drafts: &DraftsFile, ask: &Ask, picks: &mut [E
         let kept = record
             .as_deref()
             .and_then(|record| answer::kept_form::restored(record, question));
-        let start = answer::first_entered(question);
+        let start = form_start(ask, question);
         state.restore_field(drafts, &ask.id, &name);
         let draft = state.drafts.entry(draft_at(&ask.id, &name)).or_default();
         // A suggestion the person cleared stays cleared. Every window's
@@ -1671,6 +1851,14 @@ fn make_fields(state: &mut State, drafts: &DraftsFile, ask: &Ask, picks: &mut [E
             None if matches!(question.kind, QuestionKind::Single(_)) => picked.typed_own(typed),
             None => {}
         }
+    }
+}
+
+fn form_start(ask: &Ask, question: &alfonso_core::model::Question) -> Entered {
+    if ask.reopening.previous.is_some() {
+        answer::unpicked(question)
+    } else {
+        answer::first_entered(question)
     }
 }
 
@@ -1699,6 +1887,39 @@ fn open_landed(s: &mut App, by: By<'_>, id: &str) -> Option<Landed> {
     Some(landed)
 }
 
+/// Opens waiting ask or approval `id` for a press outside the dialogs of the
+/// window `tx` runs in, such as a click on its notification. Nobody chose to
+/// leave a form that is open there, so the ask stands over it, and the form
+/// comes back as it was once the ask closes. An open dialog that has to stay
+/// in front keeps the ask from opening. Returns whether it is open now.
+pub(crate) fn open_from_outside(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    let here = s.windows.id_of(tx.window_key());
+    match s.question_opens(here) {
+        QuestionOpens::Not => return false,
+        QuestionOpens::Alone => return open(s, By::Press(tx), id),
+        QuestionOpens::Over => {}
+    }
+    if matches!(&*s.windows.get(here).dialog, Some(Dialog::Ask(opened)) if opened.id == id) {
+        return true;
+    }
+    let Some(ask) = s.model.asks.iter().find(|ask| ask.id == id) else {
+        return false;
+    };
+    let (key, proposal) = (waiting_key(s, ask), ask.hire.is_some());
+    let (handed, observe) = hand_ask(s, By::Press(tx), key.as_ref(), proposal);
+    let dialog = match handed {
+        Handed::There(_) if !observe => return true,
+        Handed::Moved(_, dialog) => dialog,
+        Handed::There(_) | Handed::Here(_) => match waiting_dialog(s, id, key, observe) {
+            Some(dialog) => dialog,
+            None => return false,
+        },
+    };
+    s.cover_forms(dialog, tx);
+    crate::source::approval_key::retry_key_for_review(s, here);
+    true
+}
+
 fn waiting_key(s: &App, ask: &Ask) -> Option<AskKey> {
     if ask.hire.is_some() {
         return Some(AskKey {
@@ -1715,6 +1936,20 @@ fn hand_ask(s: &mut App, by: By<'_>, key: Option<&AskKey>, proposal: bool) -> (H
         return (Handed::Here(here), false);
     };
     if !proposal {
+        // Settings may have opened this change before the matching approval
+        // arrived. Keep it in its window so that a second window cannot
+        // answer the card while the person reviews or confirms the file.
+        if key.issuer.is_none()
+            && s.data.settings_waiting.waiting.reviewing_change()
+            && matches!(crate::source::settings_waiting::decision(s),
+                Some(alfonso_core::panes::settings::file_change::Decision::Card(id)) if id == key.id)
+            && let Some(owner) = s.window_holding_dialog(|d| matches!(d, Dialog::SettingsChange))
+        {
+            if let By::Press(tx) = by {
+                s.forward_to_holder(&Held::SettingsChange, tx);
+            }
+            return (Handed::There(owner), false);
+        }
         return (s.hand_over(&Held::Ask(key.clone()), by), false);
     }
     if s.window_holds(&Held::Ask(key.clone()), here) {
@@ -1790,6 +2025,10 @@ fn waiting_dialog(s: &mut App, id: &str, key: Option<AskKey>, observe: bool) -> 
         opened.card_picks.take(card_picks(s, id));
         if settings_card::listed_here(s, id) {
             s.data.approval_keys.settings_card_opened();
+        } else if settings_card::asks_for_settings(s, id)
+            && let Some(computer) = s.data.approvals.computer_of(id).map(str::to_owned)
+        {
+            s.data.approval_keys.paired_settings_opened(&computer);
         }
         if let Some(&check) = s.panes.ask_dialog.command_checks.get(id)
             && opened
@@ -1804,6 +2043,9 @@ fn waiting_dialog(s: &mut App, id: &str, key: Option<AskKey>, observe: bool) -> 
         }
     }
     make_fields(&mut s.panes.ask_dialog, &s.drafts, &ask, &mut opened.picks);
+    if ask.answer_photos && ask.secret.is_none() && !opened.is_approval() {
+        photos::restore(s, id);
+    }
     send::with_notes::resume(s, &mut opened);
     send::after_closing::resume(s, &mut opened);
     if let Some(question) = s.panes.ask_dialog.sent_questions.get(id) {
@@ -1828,7 +2070,11 @@ fn close_replaced_permissions(s: &mut App) -> bool {
     // First, so a card that a newer one replaces goes over to it, or waits a
     // moment for it, instead of closing.
     let mut changed = replaced::settle(s);
-    let replaced = |s: &App, dialog: &Dialog| matches!(dialog, Dialog::Ask(opened) if !opened.change.waits() && approval_view::permission::replaced(s, opened));
+    let replaced = |s: &App, dialog: &Dialog| {
+        matches!(dialog, Dialog::Ask(opened) if !opened.change.waits()
+            && !opened.awaiting_receipt(s)
+            && approval_view::permission::replaced(s, opened))
+    };
     for window in s.windows.ids() {
         let held = s.windows.get(window);
         let close = held
@@ -1856,6 +2102,8 @@ fn close_replaced_permissions(s: &mut App) -> bool {
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let replaced = close_replaced_permissions(s) | land_closed_reads(s);
+    let reopened = reopen::poll(s, tx);
+    let passed_on = passed_on::poll(s);
     if let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog
         && let Some((page, card)) = &opened.words_if_unreadable
         && let Some(closed) = &opened.closed
@@ -1876,7 +2124,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         && s.panes.needs.seen_replies.record(
             &s.saves,
             s.windows.get(tx.window_key()).gate.looks_only(),
-            |id| s.model.asks.iter().any(|ask| ask.id == id),
+            |id| {
+                !s.model.asks.iter().any(|ask| ask.id == id)
+                    && s.model
+                        .closed_asks
+                        .values()
+                        .flatten()
+                        .any(|ask| ask.id == id)
+            },
         );
     let sent = send::poll(s, tx);
     // The poll above takes a question its agent changed into the dialog.
@@ -1885,6 +2140,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // A reply to a recheck can itself replace the card before this frame draws.
     let refreshed = sent && close_replaced_permissions(s);
     let changed = replaced
+        | reopened
+        | passed_on
         | seen
         | sent
         | relinked
@@ -1904,6 +2161,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         tx.scroll_to_bottom_instant(thread_column(two));
     }
     replaced::shown(s, tx);
+    return_focus::poll(s, tx);
     changed
 }
 
@@ -1912,6 +2170,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn follow_replaced(s: &mut App, tx: &mut Tx) {
     close_replaced_permissions(s);
     replaced::shown(s, tx);
+}
+
+/// Takes back, at the app's start, the questions about asks the drafts file
+/// kept because Agent Coordination hadn't taken them.
+pub(crate) fn restore_questions(s: &mut App) {
+    unsent::restore(s);
 }
 
 /// The person came back to a window: questions about asks that wait for
@@ -2025,9 +2289,15 @@ fn closed_dialog(s: &mut App, agent: &str, row: &ClosedAsk) -> Dialog {
         agent: agent.to_string(),
         row: row.clone(),
         read: Read::Due,
+        last: s
+            .data
+            .ask_calls
+            .with_fonso(&row.id)
+            .map(|ask| Box::new((ask.clone(), Closing::WithFonso))),
     };
     closed_draft::restore(s, &row.id);
     let mut opened = Opened::new(&row.id, ask, Some(closed), None);
+    opened.stays = opened.is_with_fonso();
     opened.issuer_key = Some(closed_key(s, agent, &row.id));
     Dialog::Ask(Box::new(opened))
 }
@@ -2054,6 +2324,7 @@ pub fn open_from_chat(
             outcome: opens.outcome.clone(),
             answer: opens.answer.clone(),
             closed_at: opens.closed_at,
+            ..ClosedAsk::default()
         };
         (agent.to_string(), row)
     });
@@ -2200,6 +2471,11 @@ pub(crate) fn land_closed(s: &mut App, id: &str, read: ClosedRead) -> bool {
         if let Some(Dialog::Ask(opened)) = dialog
             && let Some(closed) = &mut opened.closed
         {
+            // A read that left before another Fonso's answer can land after it.
+            let ended = |read: &ClosedRead| matches!(read, Ok(Some((_, closing))) if *closing != Closing::WithFonso);
+            if matches!(&closed.read, Read::Landed(held) if ended(held)) && !ended(&read) {
+                return false;
+            }
             closed.read = Read::Landed(Box::new(read));
             return true;
         }
@@ -2282,27 +2558,39 @@ fn left_words(s: &App, opened: &Opened) -> &'static str {
 /// closed one, the note the footer carries about it, and whether a waiting
 /// ask left the fleet's asks since it opened.
 fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, bool) {
+    if let Some(ack) = &opened.reopen.ack {
+        let mut ask = opened.held.borrow().clone();
+        ask.reopening.previous = Some(Box::new(ack.previous.clone()));
+        ask.answer = None;
+        return (ask, None, None, false);
+    }
     if let Some(closed) = &opened.closed {
         let (listed, closing) = asks::listed_closed(&closed.agent, &closed.row);
         let read = match &closed.read {
             Read::Landed(read) => Some(&**read),
             _ => None,
         };
-        return match (read, &closed.read) {
-            (Some(Ok(Some((ask, closing)))), _) => {
-                // Prefrontal names the session that asked; the list it was
-                // opened from already placed it on its Alfonso.
-                let mut ask = ask.clone();
-                ask.agent = closed.agent.clone();
-                // A press on an attachment, a file chip or the reader finds
-                // its file in what the dialog holds. The closed list's row it
-                // was opened from has no attachments, so the dialog holds the
-                // whole read it shows.
-                if *opened.held.borrow() != ask {
-                    *opened.held.borrow_mut() = ask.clone();
-                }
-                (ask, Some(closing.clone()), None, false)
+        let whole = match read {
+            Some(Ok(Some(read))) => Some(read),
+            _ => closed.last.as_deref(),
+        };
+        if let Some((ask, closing)) = whole {
+            // Prefrontal names the session that asked; the list it was
+            // opened from already placed it on its Alfonso.
+            let mut ask = ask.clone();
+            ask.agent = closed.agent.clone();
+            let name = |id: &str| s.model.agent(id).map(|agent| agent.name.clone());
+            ask.recipient = ask.recipient.map(|fonso| fonso.named(name));
+            // A press on an attachment, a file chip or the reader finds
+            // its file in what the dialog holds. The closed list's row it
+            // was opened from has no attachments, so the dialog holds the
+            // whole read it shows.
+            if *opened.held.borrow() != ask {
+                *opened.held.borrow_mut() = ask.clone();
             }
+            return (ask, Some(closing.clone()), None, false);
+        }
+        return match (read, &closed.read) {
             (Some(Ok(None)), _) => (listed, Some(closing), Some(rules::PRUNED.into()), false),
             (Some(Err(reason)), _) => (
                 listed,
@@ -2322,7 +2610,9 @@ fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, boo
                 Some(rules::unread_without_link()),
                 false,
             ),
-            (None, Read::Due | Read::Landed(_)) => (listed, Some(closing), None, false),
+            (Some(Ok(Some(_))), _) | (None, Read::Due | Read::Landed(_)) => {
+                (listed, Some(closing), None, false)
+            }
         };
     }
     let Some(now) = s.model.asks.iter().find(|ask| ask.id == opened.id) else {
@@ -2336,7 +2626,8 @@ fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, boo
         {
             return (held, None, None, false);
         }
-        let note = (!opened.change.waits()).then(|| left_words(s, opened).into());
+        let waits = opened.change.waits() || s.data.approval_keys.answer_under_way(&opened.id);
+        let note = (!waits).then(|| left_words(s, opened).into());
         return (held, None, note, true);
     };
     let mut held = opened.held.borrow_mut();
@@ -2373,10 +2664,12 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     s.window().boxes.ask_width.set(width);
     let (q, closing, note, gone) = shown(s, opened);
     let closed = closing.is_some();
+    // Another Fonso has it: it hasn't ended, and there is nothing here to do with it.
+    let with_fonso = closing == Some(Closing::WithFonso);
     let agent = s.model.agent(&q.agent);
     let name = rules::asker_name(&q, agent);
     let exchange = &opened.exchange;
-    let over = gone || exchange.over.is_some();
+    let over = gone || exchange.over.is_some() || opened.reopen.ack.is_some();
     // While the question's computer has no link, the ways to answer stand
     // where they were, dimmed, and take up again over its next one.
     let reach = opened.reach(s);
@@ -2391,11 +2684,15 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     // The unsent notes on the question's documents that an answer takes
     // along, which the controls that send one name.
     let notes = send::with_notes::going(s, &q);
+    // Words in the box for the person's own answer, which no option takes.
+    let text = !(s.panes.ask_dialog.written(&opened.id, ANSWER))
+        .trim()
+        .is_empty();
     let kept_answers = answer::kept_answers(s.panes.ask_dialog.kept_send(&opened.id, ANSWER));
     let two = rules::two_columns(width);
     let (left_width, right_width) = rules::column_widths(width, layout);
     let changed = opened.changed.borrow().clone();
-    let mut head = Head::new(s, rules::asker_line(&name, closed)).key_title(HEADER);
+    let mut head = Head::new(s, rules::asker_line(&name, closed && !with_fonso)).key_title(HEADER);
     head.tile = agent.map(|agent| avatar(s, agent, 32.).key("ask-creature").a11y_hidden());
     head.close_last = true;
     form_sight::follow(opened);
@@ -2418,7 +2715,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let withheld = rules::offers_dismiss(&q, looks_live)
         .then(|| send::dismiss_withheld(s, opened))
         .flatten();
-    if rules::offers_dismiss(&q, looks_live) {
+    if closed {
+        reopen::foot(s, opened, &q, &mut foot);
+    } else if rules::offers_dismiss(&q, looks_live) {
         // While the person writes the note to keep the question with, the
         // foot offers only to cancel that or to keep it.
         if opened.keep.note.is_some() {
@@ -2440,6 +2739,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     }
     if destination_ready && !over && rules::offers_send_answers(&q, closed) {
         foot.actions.push(parts::send_answers(s, answering, notes));
+    }
+    if q.form.is_some() && foot.hints.iter().any(|hint| hint.1 == "New line") {
+        // Give the field's own keys priority over Back, without making
+        // Back appear and disappear as the person types.
+        let reserve = (!foot.hints.iter().any(|hint| hint.1 == rules::SEND_QUESTION)).then(|| {
+            (
+                crate::chat::composer::message_keys(s).0,
+                rules::SEND_QUESTION,
+            )
+        });
+        foot.fit_field_hints(width, reserve, &["Back", "New line"]);
     }
     if between {
         let dim = |action: FootAction| action.bind(|control| control.opacity(0.5));
@@ -2469,6 +2779,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                 (words, ink)
             })
         })
+        .or_else(|| reopen::footer_note(opened, &q).map(|words| (words.to_owned(), p.ink_3)))
         .or_else(|| {
             withheld.map(|words| {
                 let ink = p.write_failure(&words);
@@ -2501,7 +2812,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     // A question that closed under the person's hands loses the foot's
     // buttons, but not the dialog's size: their room goes to the row under
     // the box the person is writing in, and nothing else moves.
-    let holds_still = closed_draft::holds_still(opened) && foot.actions.is_empty();
+    // Neither does a question that another Fonso has change its size once it becomes
+    // the person's own, or gets an answer.
+    let holds_still =
+        (closed_draft::holds_still(opened) || opened.stays) && foot.actions.is_empty();
     let foot_height = if holds_still {
         Foot::WITH_ACTIONS
     } else {
@@ -2552,13 +2866,18 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         .keep
         .note
         .as_ref()
-        .filter(|_| !closed && !over && destination_ready);
+        .filter(|_| !over && destination_ready);
     let note_room = keep_note.map_or(0., |_| {
         keep::note_height(&s.kit, &name, detail_width) + parts::COMPOSER_GAP
     });
     let parking = keep_note.map(|note| keep::note_section(s, note, &name));
-    let mut answers = vec![parts::question(s, &q, closed)];
-    if let Some(closing) = &closing {
+    let mut answers = vec![parts::question(s, &q, closed, with_fonso)];
+    if !closed && let Some(previous) = &q.reopening.previous {
+        answers.push(reopen::previous_line(s, previous));
+    }
+    if with_fonso {
+        answers.extend(parts::to_read(s, &q, &name, answer_width));
+    } else if let Some(closing) = &closing {
         let tint = accent(agent, p).color();
         let outcome = rules::outcome(&q, closing, s.model.now);
         answers.push(parts::outcome(
@@ -2621,6 +2940,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                         at,
                         choice,
                         armed == Some(Armed::Option(at)),
+                        text,
                         notes,
                         answer_width,
                     )
@@ -2695,7 +3015,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
 
     // The right column: what the agent says about the ask, what the person
     // asked it, and asking more.
-    let mut details: Vec<El> = rules::passages(&q, closed)
+    // An answer that arrives while the person reads takes no section away over what
+    // they read.
+    let passages = if with_fonso || (closed && opened.stays) {
+        rules::passages_with_fonso(&q)
+    } else {
+        rules::passages(&q, closed)
+    };
+    let mut details: Vec<El> = passages
         .into_iter()
         .map(|passage| {
             parts::section(
@@ -2712,9 +3039,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
             )
         })
         .collect();
-    if !q.attachments.is_empty() {
+    let loose_answer = file_news::loose_answer(&q, &s.data.seen_reviews);
+    let can_open = !floating_proposal_read(s, opened);
+    if let Some(answer) = &loose_answer {
+        saw_loose_answer(s, opened, answer, thread_column(two));
+    }
+    if !q.attachments.is_empty() || loose_answer.is_some() {
         let behind = notes_line::behind(s, &q);
-        let can_open = !floating_proposal_read(s, opened);
+        let name = s.agent(&q.agent).map_or(&*q.agent, |agent| &*agent.name);
         let attachments = parts::section(
             rules::ATTACHMENTS_CAPTION,
             col()
@@ -2726,14 +3058,24 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                 .border(1., p.rule)
                 .border_layout()
                 .children(q.attachments.iter().enumerate().map(|(at, attachment)| {
+                    let last = crate::panes::document::last(s, &q.id, attachment.index);
+                    let news = FileNews::of_file(&q, attachment, last, &s.data.seen_reviews);
+                    let mut answered = file_news::answered_on(news, attachment, name);
+                    if let Some(answered) = &mut answered
+                        && !can_open
+                    {
+                        answered.earlier = None;
+                    }
                     parts::attachment_row(
-                        at,
-                        attachment,
-                        crate::panes::document::last(s, s.id(), &q.id, attachment.index),
+                        (at, attachment, last),
                         &notes_line::row_words(s, &q, (at, attachment), &behind, can_open),
+                        answered,
                         s.zone(),
                         p,
                     )
+                }))
+                .children(loose_answer.as_ref().map(|answer| {
+                    parts::loose_answer_row(answer, name, can_open, !q.attachments.is_empty(), p)
                 })),
             p,
         )
@@ -2757,8 +3099,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let pending = opened.pending.as_ref().map(|(words, ..)| words);
     // Keep the questions separate even before the first reply arrives. A
     // late reply must not move the context the person is already reading.
-    let stacked = !two && !closed && (!details.is_empty() || has_thread || pending.is_some());
+    let stacked = !two
+        && (!closed || opened.stays)
+        && (!details.is_empty() || has_thread || pending.is_some());
     let shared_scroll = !two && !stacked;
+    let conversation_inset = if two { BODY_PADDING } else { 0. };
     // At minimum window height both readers need the room normally left
     // outside the sheet. Use the same margins as the surrounding frame.
     let height = if stacked && opened.document.is_none() {
@@ -2792,12 +3137,19 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
             let id = opened.id.clone();
             let inset = if matches!(opening, OpeningPosition::Entry(_))
                 && strip_eligible
-                && (shared_scroll || strip::has_files(&q))
+                && (shared_scroll || strip::has_files(&q) || loose_answer.is_some())
             {
-                rune::memo::window_layout_with(viewport, |[_, _, _, height]| height)
-                    .map(|height| strip::opening_inset(s, &q, shared_scroll, detail_width, height))
+                rune::memo::window_layout_with(viewport, |[_, _, _, height]| height).map(|height| {
+                    strip::opening_inset(
+                        s,
+                        &q,
+                        (shared_scroll, loose_answer.as_ref()),
+                        detail_width,
+                        height - conversation_inset,
+                    ) + conversation_inset
+                })
             } else {
-                Some(0.)
+                Some(conversation_inset)
             };
             if let Some(inset) = inset {
                 section = section.key(format!("ask-thread-opening-{id}")).on_mount(
@@ -2864,7 +3216,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                     rules::QUESTION_PLACEHOLDER,
                     q.answer_photos || kept,
                     stacked.then_some(height),
-                    (rules::SEND_QUESTION, rules::SEND_QUESTION_TIP),
+                    (
+                        rules::SEND_QUESTION,
+                        &rules::send_question_tip(crate::chat::composer::message_key_labels(s).0),
+                    ),
                     asking.then_some(answer::SENDING_QUESTION_LABEL),
                     kept.then_some(opened),
                     p,
@@ -2930,11 +3285,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         } else {
             rune::ScrollSpec::default()
         };
-        let scroller = parts::scrolling(key, sections, None);
+        let scroller = parts::scrolling(key, sections, None, conversation_inset);
         // Growing a photo above the reading position must not move the entry
         // the conversation opened at (or the one the person scrolled to).
         let scroller = if q.thread.iter().any(|entry| !entry.attachments.is_empty())
             || (shared_scroll && !q.answer_attachments.is_empty())
+            // What the Fonso that had it wrote under the context comes with it.
+            || opened.stays
         {
             scroller.scroll_anchor()
         } else {
@@ -2979,7 +3336,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     };
     let strip = || {
         strip_eligible
-            .then(|| strip::draw(s, &q, opened, thread_column(two), shared_scroll))
+            .then(|| {
+                strip::draw(
+                    s,
+                    &q,
+                    opened,
+                    thread_column(two),
+                    shared_scroll,
+                    conversation_inset,
+                    (loose_answer.as_ref(), can_open),
+                )
+            })
             .flatten()
     };
     let newest = || {
@@ -3005,9 +3372,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
             },
         ))
     };
-    let answer_pane = |key: &'static str, answers, height| {
+    let answer_pane = |key: &'static str, answers, height, top_inset| {
         let unplaced = opened.opening.clone();
-        let answer_column = parts::scrolling(key, answers, Some(height));
+        let answer_column = parts::scrolling(key, answers, Some(height), top_inset);
         let answer_column = if q.answer_attachments.is_empty() {
             answer_column
         } else {
@@ -3021,7 +3388,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         opened.form_sight.watch(key, answer_column)
     };
     let body = if two {
-        let answer_column = answer_pane("ask-sections", answers, height);
+        let answer_column = answer_pane("ask-sections", answers, height, BODY_PADDING);
         row()
             .w_full()
             .items_start()
@@ -3049,17 +3416,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
             // The note stays in sight under the scrolling column, as the
             // question box does when no document is open.
             Some(note) => parts::with_composer(
-                watched(parts::scrolling(sections, answers, None)),
+                watched(parts::scrolling(sections, answers, None, 0.)),
                 note.into(),
                 None,
                 None,
                 height,
             ),
-            None => watched(parts::scrolling(sections, answers, Some(height))),
+            None => watched(parts::scrolling(sections, answers, Some(height), 0.)),
         }
     } else if stacked {
         parts::stacked(
-            answer_pane("ask-answers", answers, height * 0.45),
+            answer_pane("ask-answers", answers, height * 0.45, 0.),
             conversation(details),
             parking.map_or(below, Into::into),
             strip(),
@@ -3102,7 +3469,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         .child(body);
     Frame {
         width,
-        label: q.q.clone(),
+        label: alfonso_core::panes::notices_panel::preview_words(&q.q),
         ground: Ground::Wash {
             top,
             bottom: p.paper,
@@ -3143,7 +3510,7 @@ fn own_words_box(
         None,
         (
             &with_notes::with_notes(rules::SEND_ANSWER, notes),
-            &rules::send_answer_tip(notes),
+            &rules::send_answer_tip(notes, crate::chat::composer::message_key_labels(s).0),
         ),
         answering.then_some(answer::SENDING_ANSWER_LABEL),
         kept.then_some(opened),
@@ -3187,7 +3554,8 @@ fn key_foot(
     } else if opened.keep.note.as_ref().is_some_and(|note| note.focused) {
         FootFocus::KeepNote
     } else if let Some((ask_field, draft)) = own.iter().find_map(|((id, field), editor)| {
-        (id == &opened.id && editor.draft.after.focused).then_some((field.as_str(), &editor.draft))
+        (id == &opened.id && editor.draft.focused_field().is_some())
+            .then_some((field.as_str(), &editor.draft))
     }) {
         names_open = MentionField::from_draft_key(ask_field).is_some_and(|field| {
             mentions::is_open(
@@ -3216,7 +3584,7 @@ fn key_foot(
         .document
         .as_ref()
         .and_then(super::document::Opened::notes_escape);
-    let (hints, escape) = rules::foot_keys(rules::FootKeys {
+    let (mut hints, escape) = rules::foot_keys(rules::FootKeys {
         ask,
         closed,
         can_answer: send::can_act(s, which) || opened.between(s),
@@ -3235,21 +3603,28 @@ fn key_foot(
             |view| view.find_hints(view.field_focused()),
         ),
     });
-    let mut hints = hints;
-    let kept = match focus {
+    let message = match focus {
         FootFocus::Question { .. } => Some(Slot::Question),
         FootFocus::Answer { .. } => Some(Slot::Answer),
         _ => None,
     };
-    if let Some(slot) = kept.filter(|slot| closed_draft::keeps(opened, *slot))
-        && !names_open
-        && closed_draft::button(s, opened, slot).ready
-        && matches!(
-            crate::chat::composer::return_does(s),
-            alfonso_core::input::Does::Send { .. }
-        )
-    {
-        hints.insert(0, (&["Return"], "Send"));
+    if let Some(slot) = message.filter(|_| !names_open) {
+        let (send, newline) = crate::chat::composer::message_keys(s);
+        if closed_draft::keeps(opened, slot) && closed_draft::button(s, opened, slot).ready {
+            hints.insert(0, (send, "Send"));
+        } else if let Some((keys, _)) = hints
+            .iter_mut()
+            .find(|(_, words)| matches!(*words, rules::SEND_ANSWER | rules::SEND_QUESTION))
+        {
+            *keys = send;
+        }
+        if ask.form.is_some() && slot == Slot::Question {
+            // The bar drops hints from the left. Keep both send shortcuts
+            // ahead of New line in priority when the window is narrow.
+            hints.insert(0, (newline, "New line"));
+        } else {
+            hints.push((newline, "New line"));
+        }
     }
     let mut foot = Foot::new(hints);
     foot.escape_action(escape);
@@ -3416,6 +3791,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() || tx.focused() != Some(SURFACE) {
         return false;
     }
+    if reopen::key(s, ev, tx) {
+        return true;
+    }
     let attachment_key = match &ev.key {
         Key::Text(letter) if letter == "o" => Some("o"),
         Key::Left => Some("left"),
@@ -3527,6 +3905,10 @@ fn step_attachment(s: &mut App, key: &str, tx: &mut Tx) -> bool {
     let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog else {
         return false;
     };
+    if key == "escape" && opened.reading_at.is_none() && opened.document.is_some() {
+        set_reading(s, None, Some(tx));
+        return true;
+    }
     match attachment_key(&opened.taken, opened.reading_at, key) {
         Some(AttachmentKey::Details) => set_reading(s, None, Some(tx)),
         Some(AttachmentKey::Step(Some(at))) => set_reading(s, Some(at), Some(tx)),
@@ -3565,19 +3947,6 @@ fn form_pick(s: &mut App, reached: Reached, options: usize, into_fields: bool, t
         }
         _ => {}
     }
-}
-
-/// [`field_key`] for a message box: with `to_chat` its question closed, and
-/// the keys that send go to the Fonso's chat. `before` is the quote whose
-/// field has the keyboard.
-fn kept_key(
-    s: &mut App,
-    to_chat: Option<&closed_draft::ToChat>,
-    before: Option<usize>,
-    ev: &KeyEvent,
-    tx: &mut Tx,
-) -> bool {
-    to_chat.is_some_and(|drawn| closed_draft::key(s, drawn, ev, before, tx)) || field_key(s, ev, tx)
 }
 
 /// A key pressed while the keyboard is in one of the dialog's fields, which

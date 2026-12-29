@@ -9,7 +9,7 @@ fn verify_decline(w: &mut Window, link: &Recorder, record: Value) {
     let id = original.id.clone();
     link.reply_when(
         LIST,
-        list_params(None),
+        paired_params(None),
         serde_json::to_vec(&json!({"result":{"records":[record]}})).unwrap(),
     );
     let held = link.pause_reply(LIST);

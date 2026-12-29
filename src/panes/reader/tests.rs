@@ -386,6 +386,102 @@ fn a_review_comparison_stays_in_plain_lines_and_n_steps_to_the_next_note() {
     );
 }
 
+/// The Artifacts place in a low window, with no row pressed yet, and its list's
+/// key.
+fn unpressed() -> (Runtime<App>, String) {
+    let mut rt = window_of((1400., 420.));
+    let list = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let key = list.clone();
+    rt.update(move |s, _| {
+        *key.borrow_mut() = crate::live_reader_readings(s);
+        s.show_view_keyed("Artifacts");
+    });
+    settle(&mut rt, 4);
+    (rt, list.take())
+}
+
+/// A long Markdown file sent `minutes` after those of the scene.
+fn send_file(rt: &mut Runtime<App>, list: &str, id: &str, minutes: i64) {
+    let words = (1..=80).map(|n| format!("## Part {n}\n\nWords of {id}.\n\n"));
+    let words: String = words.collect();
+    let body = serde_json::json!({ "result": { "nextCursor": null, "items": [{
+        "artifact_id": id, "title": format!("{id}.md"), "mime": "text/markdown",
+        "byte_count": words.len(), "sealed": true, "kind": "file",
+        "created_at": 1_700_000_000_000_i64 + minutes * 60_000,
+    }]}});
+    let body = serde_json::to_vec(&body).unwrap();
+    let (page, unreadable) = alfonso_core::wire::artifacts::decode_artifact_list(&body).unwrap();
+    assert!(unreadable.is_empty(), "{unreadable:?}");
+    let (list, id) = (list.to_owned(), id.to_owned());
+    rt.update(move |s, _| {
+        s.data.artifacts.set_content(
+            Address::Artifact(id).key(),
+            Content::Bytes {
+                mime: "text/markdown".into(),
+                bytes: std::sync::Arc::new(words.into_bytes()),
+                sealed: true,
+                at: std::time::Instant::now(),
+            },
+        );
+        s.data.artifacts.apply_page(&list, false, Ok(page), &[]);
+    });
+    settle(rt, 4);
+}
+
+/// The id of the row the reader shows.
+fn reading(rt: &Runtime<App>) -> String {
+    let own = format!("reader-{READER}-of-");
+    let mut keys = rt.elements().into_iter().filter_map(|element| element.key);
+    keys.find_map(|key| key.strip_prefix(&own).map(str::to_owned))
+        .expect("the reader shows a row")
+}
+
+/// A new file stands first in the list. The one being read stays, also when
+/// nobody pressed its row.
+#[test]
+fn a_new_file_never_takes_the_place_of_the_one_being_read() {
+    let (mut rt, list) = unpressed();
+    let read = reading(&rt);
+    for (at, id) in ["art_first_new", "art_second_new"].into_iter().enumerate() {
+        send_file(&mut rt, &list, id, 10 * (at as i64 + 1));
+        assert!(top_of(&rt, &format!("{id}.md")).is_some(), "it is listed");
+        assert_eq!(reading(&rt), read);
+    }
+}
+
+/// The place in a file that was scrolled belongs to that file.
+#[test]
+fn another_row_opens_at_its_top() {
+    let (mut rt, list) = unpressed();
+    let scrolled = |rt: &Runtime<App>| {
+        let own = rt.state.windows.first().panes.reader.scrolled.borrow();
+        own[&READER].get()
+    };
+    for (id, minutes) in [("art_long_one", 10), ("art_long_two", 20)] {
+        send_file(&mut rt, &list, id, minutes);
+    }
+    let pick = |rt: &mut Runtime<App>, id: &'static str| {
+        let list = list.clone();
+        rt.update(move |s, tx| {
+            let window = tx.window_key().map(str::to_owned);
+            let own = s.windows.get_mut(window.as_deref());
+            own.panes.artifacts.pick(&list, id);
+        });
+        settle(rt, 4);
+        assert_eq!(reading(rt), id);
+    };
+    pick(&mut rt, "art_long_one");
+    rt.update(|_, tx| tx.scroll_to_instant("reader-2", 0., 900.));
+    settle(&mut rt, 3);
+    assert_eq!(scrolled(&rt)[0], 900.);
+    pick(&mut rt, "art_long_two");
+    assert_eq!(scrolled(&rt)[0], 0.);
+    assert!(
+        top_of(&rt, "Part 1").is_some(),
+        "its first words are in sight"
+    );
+}
+
 #[test]
 fn reader_timing_logs_a_picture_once_after_decode_not_after_read() {
     use std::time::{Duration, Instant};

@@ -86,17 +86,24 @@ fn check(s: &mut App, which: WindowId) -> bool {
     {
         return false;
     }
+    // Drop the filing as soon as the card leaves the list. Its checked
+    // descriptions still belong to the read-only review of the answer in
+    // flight. Without them the sheet mistakes a signed install for a card
+    // the local vault couldn't read. Any new listing must be checked afresh.
+    let keep_descriptions = opened.flow_keys.is_some() && opened.awaiting_receipt(s);
     let keys = card
         .zip(filing.as_ref().and_then(|(_, route)| route.as_ref()))
         .and_then(|(card, route)| CheckedFlowKeys::check(card, route.route()));
-    if opened.flow_filing == filing && opened.flow_keys == keys {
+    if opened.flow_filing == filing && (keep_descriptions || opened.flow_keys == keys) {
         return false;
     }
     let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog else {
         return false;
     };
     opened.flow_filing = filing;
-    opened.flow_keys = keys;
+    if !keep_descriptions {
+        opened.flow_keys = keys;
+    }
     opened
         .approval_revision
         .set(opened.approval_revision.get() + 1);

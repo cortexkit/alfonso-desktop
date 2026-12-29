@@ -20,6 +20,10 @@ pub(crate) const SCENES: &[Scene] = &[
     ("newalf-workspace-typed", workspace_typed),
     ("newalf-project", project),
     ("newalf-hire", hire),
+    ("newalf-hire-cannot-ask", |s| {
+        hire(s);
+        crate::dialog::hire::scenes::cannot_ask(s);
+    }),
     ("newalf-hire-no-login-fits", |s| {
         hire(s);
         crate::dialog::hire::scenes::empty_models(
@@ -32,6 +36,14 @@ pub(crate) const SCENES: &[Scene] = &[
         crate::dialog::hire::scenes::empty_models(
             s,
             alfonso_core::wire::head_model::EmptyReason::SwitchedOff,
+        );
+    }),
+    ("newalf-hire-keys-withheld", |s| {
+        hire(s);
+        crate::source::vault_access::sample(&mut s.data);
+        crate::dialog::hire::scenes::empty_models(
+            s,
+            alfonso_core::wire::head_model::EmptyReason::KeysWithheld(vec!["llm-gateway".into()]),
         );
     }),
     ("newalf-hire-new", hire_new),

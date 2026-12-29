@@ -1,5 +1,5 @@
 use super::*;
-use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, rect_of, settle, top_of, window_of, window_starting};
 use alfonso_core::wire::{Link, fleet::IdentityUpdate};
 use rune::Runtime;
 
@@ -16,7 +16,7 @@ fn cache_card() -> Runtime<App> {
         let agent = s.model.agent("Clio").unwrap();
         let [w, h] = CACHE_CARD_SIZE;
         let rep = CardRep::for_size(w, h);
-        let content = rules::card(&s.model, agent, rep, w, h);
+        let content = rules::card(&s.model, agent, rep, w);
         let cache = content
             .parts
             .iter()
@@ -34,7 +34,8 @@ fn cache_card() -> Runtime<App> {
         );
         assert_eq!(bars.len(), 34, "the card draws a full strip");
         let s = &crate::state::InWindow::new(s, crate::state::FIRST);
-        card(s, 2, agent, content, rep, CACHE_CARD_SIZE, (false, false))
+        let layout = RowLayout::measure(std::slice::from_ref(&content), rep, CACHE_CARD_SIZE);
+        card(s, 2, agent, content, &layout, (false, false))
     }
     let app = App::with_config(
         crate::state::Options {
@@ -50,12 +51,311 @@ fn cache_card() -> Runtime<App> {
     rt
 }
 
+fn reference_fleet(size: (f32, f32)) -> Runtime<App> {
+    let scene = crate::reference_scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "ref-fleet")
+        .unwrap()
+        .1;
+    let mut rt = window_starting(size, scene);
+    settle(&mut rt, 4);
+    rt
+}
+
+fn on_card(rt: &Runtime<App>, name: &str) -> Vec<rune::runtime::ElementInfo> {
+    let elements = rt.elements();
+    let card = elements
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.label.as_deref() == Some(name)
+                && e.key.as_deref().is_some_and(|key| key.contains("-card-"))
+        })
+        .unwrap();
+    let path = format!("{}/", card.path);
+    elements
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.starts_with(&path))
+        .collect()
+}
+
+fn chart_and_rate<'a>(
+    card: &'a [rune::ElementInfo],
+    rate: &str,
+) -> (&'a rune::ElementInfo, &'a rune::ElementInfo) {
+    let rate = card
+        .iter()
+        .find(|e| e.text.as_deref() == Some(rate))
+        .unwrap();
+    let chart = card
+        .iter()
+        .find(|e| e.parent == rate.parent && e.role == "image")
+        .unwrap();
+    (chart, rate)
+}
+
 #[test]
-fn full_fleet_cache_strip_mounts_one_element_and_keeps_the_card_within_53() {
+fn the_project_and_program_use_the_width_below_name_and_state() {
+    let rt = reference_fleet((1728., 1080.));
+    let card = on_card(&rt, "Clio");
+    let text = |words: &str| {
+        card.iter()
+            .find(|e| e.text.as_deref() == Some(words))
+            .unwrap()
+    };
+    let place = text("bakery-orders · OpenCode 2");
+    let name = text("Clio");
+    let state = text("Working · 9m");
+    assert!(
+        !place.text_cut,
+        "the project and program fit below the state"
+    );
+    assert!(state.rect[1] < place.rect[1] && name.rect[1] < place.rect[1]);
+    assert!(state.rect[0] > name.rect[0] && place.rect[0] == name.rect[0]);
+    assert!(place.rect[0] + place.rect[2] >= state.rect[0] + state.rect[2]);
+}
+
+#[test]
+fn the_fleet_status_and_reply_use_whole_lines_before_the_chart() {
+    use alfonso_core::model::{Entry, Piece};
+
+    let mut rt = reference_fleet((1728., 1080.));
+    let abel = rt
+        .state
+        .model
+        .agents
+        .iter()
+        .find(|a| a.name == "Abel")
+        .unwrap();
+    let status_words = abel.status.clone();
+    let id = abel.id.clone();
+    let chart = |rt: &Runtime<App>| chart_and_rate(&on_card(rt, "Abel"), "97.0%").0.rect;
+    let previous = chart(&rt);
+    let reply = "The search results get a closer look every day. ".repeat(30);
+    rt.update(|s, _| {
+        s.model.transcripts.insert(
+            id,
+            vec![Entry::Agent {
+                turns: None,
+                working: false,
+                parts: vec![Piece::Text {
+                    text: reply.clone(),
+                }],
+            }],
+        );
+    });
+    settle(&mut rt, 4);
+    let card = on_card(&rt, "Abel");
+    let text = |words: &str| {
+        card.iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with(words))
+            })
+            .unwrap()
+    };
+    // Two or three whole lines, as wide as the system's typeface makes them.
+    let status = text(&status_words).text_size.unwrap()[1];
+    assert!([40., 60.].contains(&status), "{status}");
+    let reply = text("The search results get a closer look");
+    let lines = reply.text_size.unwrap()[1] / REPLY_TYPE.line_height;
+    assert!(
+        reply.text_cut && lines > 3. && (lines - lines.round()).abs() < 0.05,
+        "{lines} lines"
+    );
+    let remaining = previous[1] - reply.rect[1] - reply.rect[3] - S8;
+    assert!(
+        (-0.5..REPLY_TYPE.line_height).contains(&remaining),
+        "{remaining} points left"
+    );
+    assert_eq!(
+        chart(&rt),
+        previous,
+        "a longer reply must not move the chart"
+    );
+}
+
+#[test]
+fn the_fleet_chart_without_context_keeps_its_rate_at_the_left() {
+    let rt = reference_fleet((1728., 1080.));
+    let card = on_card(&rt, "Conrad");
+    let (chart, rate) = chart_and_rate(&card, "95.9%");
+    let widest = card
+        .iter()
+        .map(|e| e.rect[0] + e.rect[2])
+        .fold(0., f32::max);
+    assert!(
+        rate.rect[0] + rate.rect[2] + S24 < widest,
+        "the rate follows the chart rather than hugging the right edge"
+    );
+    assert!((rate.rect[0] - chart.rect[0] - chart.rect[2] - S8).abs() <= 0.5);
+}
+
+#[test]
+fn fleet_grid_rows_align_bands_across_long_short_and_missing_content() {
+    use alfonso_core::model::{AgentState, AskKind, Entry, Piece, Running};
+
+    for size in [(1728., 1080.), (1440., 900.), (1280., 800.)] {
+        let mut rt = reference_fleet(size);
+        let cards: Vec<_> = shown(&rt.state, crate::state::FIRST)
+            .into_iter()
+            .map(|agent| (agent.id.clone(), agent.name.clone()))
+            .collect();
+        let elements = rt.elements();
+        let viewport = elements
+            .iter()
+            .filter_map(|e| e.key.as_deref())
+            .find(|key| key.starts_with("fleet-scroll-"))
+            .unwrap();
+        let first = elements
+            .iter()
+            .find(|e| {
+                e.key.as_deref().is_some_and(|key| {
+                    key.contains("-card-") && key.ends_with(&format!("-{}", cards[0].0))
+                })
+            })
+            .unwrap();
+        let [_, y, w, h] = first.rect;
+        let columns = elements
+            .iter()
+            .filter(|e| {
+                e.rect[1] == y && e.key.as_deref().is_some_and(|key| key.contains("-card-"))
+            })
+            .count();
+        assert!(columns > 1, "no neighboring cards at {size:?}");
+        let rich = CardRep::for_size(w, h) == CardRep::Rich;
+        let board = rt
+            .state
+            .model
+            .lane_counts(rt.state.model.agent(&cards[0].0).unwrap());
+        assert!(!board.is_empty());
+        rt.update(|s, _| {
+            let ask = s
+                .model
+                .asks
+                .iter()
+                .find(|ask| ask.kind == AskKind::Ask && ask.kept.is_none())
+                .unwrap()
+                .clone();
+            s.model.asks.clear();
+            let now = s.model.now;
+            for (row, members) in cards.chunks(columns).enumerate() {
+                for (col, (id, _)) in members.iter().enumerate() {
+                    let agent = s.model.agents.iter_mut().find(|a| a.id == *id).unwrap();
+                    // Report one pending ask on each agent to preserve their order,
+                    // but only list an ask for the first card of each row.
+                    agent.pending = Some(1);
+                    agent.state = AgentState::Working;
+                    agent.since = now - (row * columns + col) as i64;
+                    agent.status = if col == 0 {
+                        "Waiting for the morning order count. ".repeat(12)
+                    } else {
+                        "Ready for pickup.".into()
+                    };
+                    agent.lanes = Some(board.clone());
+                    agent.running = Some(Running {
+                        masons: if col < 2 { col as u32 + 1 } else { 0 },
+                        sidekicks: 0,
+                        consults: 0,
+                        campaigns: 0,
+                    });
+                    if col == 0 {
+                        let mut ask = ask.clone();
+                        ask.id = format!("order-check-{row}");
+                        ask.agent.clone_from(id);
+                        s.model.asks.push(ask);
+                    }
+                    if col < 2 {
+                        s.model.transcripts.insert(
+                            id.clone(),
+                            vec![Entry::Agent {
+                                turns: None,
+                                working: false,
+                                parts: vec![Piece::Text {
+                                    text: "The new labels are ready.".repeat(col + 1),
+                                }],
+                            }],
+                        );
+                    } else {
+                        s.model.transcripts.remove(id);
+                    }
+                }
+            }
+        });
+        for (row, members) in cards.chunks(columns).enumerate() {
+            rt.update(|_, tx| tx.scroll_to_y(viewport, row as f32 * (h + rules::GRID_GAP)));
+            settle(&mut rt, 4);
+            let cards: Vec<_> = members.iter().map(|(_, name)| on_card(&rt, name)).collect();
+            let tells = |card: &[rune::ElementInfo], words: &str| {
+                card.iter()
+                    .find(|e| e.text.as_deref() == Some(words))
+                    .map(|e| e.rect[1])
+            };
+            let assert_level = |kind, tops: Vec<f32>| {
+                assert!(
+                    tops.iter().all(|&y| (y - tops[0]).abs() < 0.05),
+                    "{kind} on row {} at {size:?}: {tops:?}",
+                    row + 1
+                );
+            };
+            assert!(tells(&cards[0], "1 ask").is_some());
+            assert!(cards[1..].iter().all(|card| tells(card, "1 ask").is_none()));
+            for (caption, count) in [
+                ("BOARD", cards.len()),
+                ("RUNNING", cards.len().min(2)),
+                ("LAST REPLY", if rich { cards.len().min(2) } else { 0 }),
+            ] {
+                let tops: Vec<_> = cards
+                    .iter()
+                    .filter_map(|card| tells(card, caption))
+                    .collect();
+                assert_eq!(
+                    tops.len(),
+                    count,
+                    "{caption} on row {} at {size:?}",
+                    row + 1
+                );
+                assert_level(caption, tops);
+            }
+            let charts = cards
+                .iter()
+                .map(|card| {
+                    card.iter()
+                        .find(|e| e.role == "image" && (e.rect[3] - rules::FOOT).abs() < 0.05)
+                        .unwrap()
+                        .rect[1]
+                })
+                .collect();
+            assert_level("cache chart", charts);
+            if cards.len() > 1 {
+                let (long, short) = (
+                    cards[0]
+                        .iter()
+                        .find(|e| {
+                            e.text
+                                .as_deref()
+                                .is_some_and(|t| t.starts_with("Waiting for the morning"))
+                        })
+                        .unwrap(),
+                    cards[1]
+                        .iter()
+                        .find(|e| e.text.as_deref() == Some("Ready for pickup."))
+                        .unwrap(),
+                );
+                assert_eq!(long.rect[3], short.rect[3], "the status reserve is shared");
+                assert!(long.text_cut && !short.text_cut);
+            }
+        }
+    }
+}
+
+#[test]
+fn full_fleet_cache_strip_mounts_one_element_and_keeps_the_card_within_54() {
     let rt = cache_card();
-    // Card, head and status: 11; two needs pills: 7; four board lanes
+    // Card, head and status: 12; two needs pills: 7; four board lanes
     // with nine segments: 16; running work: 6; last reply: 3; footer: 10.
-    let bound = 11 + 7 + 16 + 6 + 3 + 10;
+    let bound = 12 + 7 + 16 + 6 + 3 + 10;
     assert!(
         rt.stats.layout_nodes <= bound,
         "full card mounted {} elements, expected at most {bound}",
@@ -99,8 +399,8 @@ fn fleet_card_cache_strip_keeps_the_accessibility_subtree() {
     remove_bounds(&mut actual);
     // What the card with individual bar elements exposes, without font-dependent bounds.
     let children: Vec<_> = [
-        "bakery-orders · OpenCode 2",
         "Working · 9m",
+        "bakery-orders · OpenCode 2",
         "Planning the pickup times with Ada. Paper sketch first, then a test page with real hours.",
         "2 asks",
         "1 approval",

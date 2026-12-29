@@ -256,14 +256,20 @@ mod tests {
     fn model_names_fallback_words_use_names_variants_and_raw_ids() {
         let names = names(SAMPLE).unwrap();
         assert_eq!(
-            fallback_words("claude-fable-5-2", "anthropic/claude-sonnet-4-5", &names),
+            fallback_words(
+                "claude-fable-5-2",
+                "anthropic/claude-sonnet-4-5",
+                &names,
+                sentences::Language::English
+            ),
             "Answered by Claude Sonnet 4.5 (latest) instead of claude-fable-5-2"
         );
         assert_eq!(
             fallback_words(
                 "anthropic/claude-sonnet-4-5",
                 "openai/gpt-6.1-sol:xhigh",
-                &names
+                &names,
+                sentences::Language::English,
             ),
             "Answered by GPT-6.1 Sol (xhigh) instead of Claude Sonnet 4.5 (latest)"
         );
@@ -271,12 +277,18 @@ mod tests {
             fallback_words(
                 "anthropic-platform/claude-sonnet-4-5:high",
                 "poe/google/veo-3",
-                &names
+                &names,
+                sentences::Language::English,
             ),
             "Answered by poe/google/veo-3 instead of Claude Sonnet 4.5 (latest) (high)"
         );
         assert_eq!(
-            fallback_words("claude-sonnet-4-5", "provider/unknown", &names),
+            fallback_words(
+                "claude-sonnet-4-5",
+                "provider/unknown",
+                &names,
+                sentences::Language::English
+            ),
             "Answered by provider/unknown instead of claude-sonnet-4-5"
         );
         let held = BTreeMap::from([
@@ -298,7 +310,12 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            fallback_words("claude-fable-5-2", "claude-opus-4-8", &held),
+            fallback_words(
+                "claude-fable-5-2",
+                "claude-opus-4-8",
+                &held,
+                sentences::Language::English
+            ),
             "Answered by Claude Opus 4.8 instead of Claude Fable 5.2"
         );
     }

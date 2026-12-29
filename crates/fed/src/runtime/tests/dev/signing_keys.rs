@@ -1,5 +1,5 @@
-//! Joining with CortexKit's list of signing keys at hand: only a key that the
-//! list proves joins, and without a list the app joins as it did before.
+//! An account key always needs proof, including on an older service and
+//! after a restart while approval is pending.
 
 use std::sync::atomic::Ordering;
 
@@ -27,6 +27,10 @@ fn answer(device_key: &str, certificate: Value) -> Value {
 fn proof(issuer: &Issuer) -> Value {
     let pin = signer().pin();
     issuer.certificate(ACCOUNT, &pin.key_id, &pin.ed25519_pubkey_hex)
+}
+
+pub(super) fn test_service_proof() -> Value {
+    proof(crate::signing_keys::tests::test_service_issuer())
 }
 
 fn joined(runtime: &FedRuntime) -> bool {
@@ -65,6 +69,45 @@ async fn told(runtime: &FedRuntime, unproven: bool) {
     .unwrap();
 }
 
+/// Losing contact with the local service must not change the proof a join asks for.
+#[tokio::test]
+async fn an_older_service_cannot_turn_off_the_account_proof() {
+    for resume in [false, true] {
+        let mut rdv = Rendezvous::new().await;
+        let fixture = Fixture::new();
+        let view = fixture.view();
+        if resume {
+            fixture.save_pending(&rdv, view.clone());
+        }
+        let saved = fixture.items.pending.read().unwrap();
+        let keys = SigningKeys::shipped(service([Err("older service".to_owned())]).0);
+        let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
+        if resume {
+            let status = poll(&mut rdv).await;
+            let collect = approved(&mut rdv, status, &view).await;
+            assert!(
+                collect.asks_for_certificate,
+                "resuming without a certificate request"
+            );
+            collect.reply(200, 0, active_answer(&view.device_id));
+            told(&runtime, true).await;
+        } else {
+            let (started, request, device) = enrolling(&runtime, &mut rdv).await;
+            assert!(
+                request.asks_for_certificate,
+                "joining without a certificate request"
+            );
+            request.reply(200, 0, active_answer(&device));
+            assert_eq!(result(started).await, Err(RuntimeError::AccountKeyUnproven));
+        }
+        assert!(!joined(&runtime));
+        assert_eq!(fixture.items.pending.read().unwrap(), saved);
+        assert!(fixture.items.token.read().unwrap().is_none());
+        assert!(fixture.items.transition.read().unwrap().is_none());
+        runtime.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn a_key_that_the_list_proves_joins_at_either_step() {
     let issuer = Issuer::new();
@@ -77,7 +120,7 @@ async fn a_key_that_the_list_proves_joins_at_either_step() {
         if collects {
             fixture.save_pending(&rdv, view.clone());
         }
-        let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+        let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
         let request = if collects {
             let status = poll(&mut rdv).await;
             approved(&mut rdv, status, &view).await
@@ -119,7 +162,7 @@ async fn an_unproven_key_saves_nothing_and_the_next_try_can_join() {
         // The service is away at the second try, and the first try's list counts.
         let (call, _) = service([Ok(issuer.list(1, Some("active"))), Err("away".into())]);
         let keys = SigningKeys::new(call, Some(issuer.root()));
-        let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+        let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
         for _ in 0..2 {
             let (started, request, device) = enrolling(&runtime, &mut rdv).await;
             request.reply(
@@ -162,7 +205,7 @@ async fn the_recorded_list_proves_no_account_key() {
         Ok(sample("reply-refresh-unchanged.json")),
     ]);
     let keys = SigningKeys::new(call, Some(sample_root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let (started, request, device) = enrolling(&runtime, &mut rdv).await;
     assert!(request.asks_for_certificate, "the recorded list counts");
     assert_eq!(asked.load(Ordering::Relaxed), 1);
@@ -180,7 +223,7 @@ async fn a_key_that_only_the_newest_list_proves_joins() {
     let fixture = Fixture::new();
     let (call, asked) = service([Ok(issuer.list(1, None)), Ok(issuer.list(2, Some("active")))]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let (started, request, device) = enrolling(&runtime, &mut rdv).await;
     request.reply(200, 0, answer(&device, proof(&issuer)));
     assert_eq!(result(started).await, Ok(()));
@@ -191,7 +234,7 @@ async fn a_key_that_only_the_newest_list_proves_joins() {
 
 /// Each reason for having no list, a list somebody else signed among them.
 #[tokio::test]
-async fn without_a_list_the_app_joins_as_before_and_the_log_says_why() {
+async fn without_a_verified_list_no_account_key_is_accepted() {
     let issuer = Issuer::new();
     let answered = |answer: Result<String, &str>| service([answer.map_err(str::to_owned)]).0;
     let root = || Some(issuer.root());
@@ -224,27 +267,73 @@ async fn without_a_list_the_app_joins_as_before_and_the_log_says_why() {
         (
             answered(Ok(forged)),
             root(),
-            "the service's list doesn't verify (invalid_signature)",
+            "the list doesn't verify (invalid_signature)",
         ),
     ] {
         let (warnings, _capture) = capture();
         let mut rdv = Rendezvous::new().await;
         let fixture = Fixture::new();
         let keys = SigningKeys::new(call, root);
-        let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+        let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
         let (started, request, device) = enrolling(&runtime, &mut rdv).await;
-        assert!(!request.asks_for_certificate, "{why}");
+        assert!(request.asks_for_certificate, "{why}");
         request.reply(200, 0, active_answer(&device));
-        assert_eq!(result(started).await, Ok(()), "{why}");
-        assert!(joined(&runtime));
         assert_eq!(
-            *warnings.lock().unwrap(),
-            [format!(
-                "message=the account's signing key isn't checked while joining: {why}"
-            )]
+            result(started).await,
+            Err(RuntimeError::AccountKeyUnproven),
+            "{why}"
         );
+        assert!(!joined(&runtime));
+        assert!(fixture.items.token.read().unwrap().is_none());
+        assert!(fixture.items.transition.read().unwrap().is_none());
+        {
+            let warnings = warnings.lock().unwrap();
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert_eq!(
+                warnings[0],
+                format!("message=no verified list to check the account's signing key: {why}")
+            );
+            assert!(
+                warnings[1]
+                    .contains("enrollment start failed: the account signing key was not proven")
+            );
+        }
         runtime.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_join_can_use_the_bundled_list_while_the_service_is_offline() {
+    let issuer = Issuer::new();
+    let keys = crate::signing_keys::tests::with_offline_service(&issuer);
+    let mut rdv = Rendezvous::new().await;
+    let fixture = Fixture::new();
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
+    let (started, request, device) = enrolling(&runtime, &mut rdv).await;
+    assert!(request.asks_for_certificate);
+    request.reply(200, 0, answer(&device, proof(&issuer)));
+    assert_eq!(result(started).await, Ok(()));
+    assert!(joined(&runtime));
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn even_a_certificate_cannot_join_with_no_trusted_list() {
+    let issuer = Issuer::new();
+    let (call, asked) = service([Err("unavailable".into())]);
+    let keys = SigningKeys::new(call, Some(issuer.root()));
+    let mut rdv = Rendezvous::new().await;
+    let fixture = Fixture::new();
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
+    let (started, request, device) = enrolling(&runtime, &mut rdv).await;
+    assert!(request.asks_for_certificate);
+    request.reply(200, 0, answer(&device, proof(&issuer)));
+    assert_eq!(result(started).await, Err(RuntimeError::AccountKeyUnproven));
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
+    assert!(!joined(&runtime));
+    assert!(fixture.items.token.read().unwrap().is_none());
+    assert!(fixture.items.transition.read().unwrap().is_none());
+    runtime.shutdown().await;
 }
 
 /// An app that starts goes on with a saved request, maybe before it reaches
@@ -263,7 +352,7 @@ async fn a_list_that_comes_while_the_request_waits_still_counts() {
         Ok(issuer.list(1, Some("active"))),
     ]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = fixture.runtime_checking(&rdv, Some(keys));
+    let runtime = fixture.runtime_checking(&rdv, keys);
     for _ in 0..2 {
         let status = json!({"enrollment": view, "retry_after_s": 1});
         poll(&mut rdv).await.reply(200, 1, status);
@@ -286,7 +375,7 @@ async fn an_approved_request_with_an_unproven_key_stays_and_can_be_tried_again()
     let saved = fixture.items.pending.read().unwrap();
     let (call, _) = service([Ok(issuer.list(1, Some("active")))]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = fixture.runtime_checking(&rdv, Some(keys));
+    let runtime = fixture.runtime_checking(&rdv, keys);
     let status = poll(&mut rdv).await;
     let collect = approved(&mut rdv, status, &view).await;
     collect.reply(200, 0, active_answer(&view.device_id));
@@ -328,7 +417,7 @@ async fn cancelling_an_approved_request_with_an_unproven_key_forgets_it() {
     fixture.save_pending(&rdv, view.clone());
     let (call, _) = service([Ok(issuer.list(1, Some("active")))]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let status = poll(&mut rdv).await;
     let collect = approved(&mut rdv, status, &view).await;
     collect.reply(200, 0, active_answer(&view.device_id));
@@ -366,7 +455,7 @@ async fn a_stopped_join_with_an_unproven_key_may_be_listed() {
     let fixture = Fixture::new();
     let (call, _) = service([Ok(issuer.list(1, Some("active")))]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let (_started, request, device) = enrolling(&runtime, &mut rdv).await;
     let stopping = tokio::spawn({
         let runtime = runtime.clone();
@@ -384,7 +473,7 @@ async fn a_join_stopped_while_the_list_is_asked_for_sends_nothing() {
     let fixture = Fixture::new();
     let call: KeyListCall = Arc::new(|| Box::pin(std::future::pending()));
     let keys = SigningKeys::new(call, Some(Issuer::new().root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let started = start(&runtime, valid_input());
     rdv.quiet(SHORT).await;
     let stopped = timeout(LIMIT, runtime.stop_join()).await;
@@ -407,12 +496,17 @@ async fn a_service_that_cant_prove_its_key_now_is_asked_again_and_never_a_refusa
     let fixture = Fixture::new();
     let (call, _) = service([Ok(issuer.list(1, Some("active")))]);
     let keys = SigningKeys::new(call, Some(issuer.root()));
-    let runtime = Arc::new(fixture.runtime_checking(&rdv, Some(keys)));
+    let runtime = Arc::new(fixture.runtime_checking(&rdv, keys));
     let unavailable = || json!({"error": "account_key_unavailable"});
-    // A longer wait than the library gives it.
+    // A longer wait than the library gives it: the person is told how long.
     let (started, request, _) = enrolling(&runtime, &mut rdv).await;
     request.reply(503, 60, unavailable());
-    assert_eq!(result(started).await, Err(RuntimeError::ServiceUnreachable));
+    assert_eq!(
+        result(started).await,
+        Err(RuntimeError::ServiceUnreachableRetry(Duration::from_secs(
+            60
+        )))
+    );
 
     let (started, request, device) = enrolling(&runtime, &mut rdv).await;
     request.reply(503, 1, unavailable());

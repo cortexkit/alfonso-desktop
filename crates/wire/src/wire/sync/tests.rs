@@ -332,6 +332,7 @@ fn replacing_a_synced_key_names_its_labelled_id_provider_and_set() {
         terminal,
         login::Event::Failed {
             reason: login::Failure::Unknown,
+            message: None,
             missing_scopes: Vec::new(),
         }
     );

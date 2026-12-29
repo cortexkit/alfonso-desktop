@@ -63,6 +63,7 @@ fn shown(outbox: &Outbox, serving: Option<&str>, wall: i64) -> Standing {
         Computers {
             moved_to: || None,
             serving,
+            naming: Default::default(),
         },
         |_| "9:41".into(),
         (wall, || wall),
@@ -188,7 +189,7 @@ fn a_message_given_back_says_what_was_wrong_with_the_model_list() {
         (
             GIVEN_BACK,
             Some("model_list_replaced"),
-            "The list of AI models changed before this message was sent",
+            "The list of AI models changed, so this message wasn’t sent",
         ),
         (
             GIVEN_BACK,

@@ -85,12 +85,7 @@ fn press_card(rt: &mut Runtime<App>, key: &str) {
 
 #[test]
 fn append_cards_show_the_question_and_never_the_written_words_at_any_level() {
-    // The chat at Conversation holds only what a Fonso said to the person, and
-    // Chat Views doesn't count these calls among that.
-    for level in Level::ALL
-        .into_iter()
-        .filter(|level| *level != Level::Conversation)
-    {
+    for level in Level::ALL {
         let rt = window((1050., 780.), move |s| {
             chat(
                 s,
@@ -98,6 +93,13 @@ fn append_cards_show_the_question_and_never_the_written_words_at_any_level() {
                 level,
             );
         });
+        if level == Level::Conversation {
+            assert!(top_of(&rt, "Wrote on an ask").is_none());
+            assert!(rect_of(&rt, &the_card(0)).is_none());
+            assert!(rect_of(&rt, &the_card(1)).is_none());
+            assert!(top_of(&rt, WRITTEN).is_none());
+            continue;
+        }
         assert!(top_of(&rt, "Wrote on an ask").is_some());
         assert!(top_of(&rt, QUESTION_TEXT).is_some());
         assert!(
@@ -222,6 +224,7 @@ fn append_opens_the_named_waiting_ask_to_answer_and_the_named_closed_ask_read_on
                 outcome: "dismissed".into(),
                 answer: None,
                 closed_at: model.now,
+                ..ClosedAsk::default()
             });
     });
     settle(&mut rt, 3);
@@ -255,6 +258,7 @@ fn an_earlier_openable_cards_question_takes_precedence_over_the_closed_list() {
                 outcome: "dismissed".into(),
                 answer: None,
                 closed_at: model.now,
+                ..ClosedAsk::default()
             });
         chat(
             s,

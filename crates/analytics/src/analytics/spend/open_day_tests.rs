@@ -370,6 +370,7 @@ fn a_time_zone_with_a_half_hour_reads_single_days_by_the_day() {
         span: Span::Today,
         previous: false,
         groups: vec![Grouping::Model],
+        origin: Some(Origin::CortexKit),
         filters: vec![],
         row_use: RowUse::Buckets,
     };

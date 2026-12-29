@@ -16,17 +16,6 @@ use crate::wire::flows::{Changed, Standing, Toggle, Trouble, Unread};
 
 use super::*;
 
-/// Whether the page shows the flows of paired computers. Off until the
-/// person who owns the app says yes: with it, whoever sits at one of
-/// somebody's computers can pause and uninstall flows on all the others.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests. `sample` says the window draws the
-/// sample fleet, which the pictures of these screens are made from.
-pub fn offered(sample: bool) -> bool {
-    OFFERED || sample || cfg!(any(test, feature = "test-support"))
-}
-
 /// The longest name of a computer, in characters, that a flow's row says
 /// whole. A longer one is cut, so it takes no room from the flow's title.
 const ROW_NAME_MAX: usize = 28;
@@ -126,12 +115,12 @@ pub fn standing_line(computer: &str, standing: Standing, clock: NameClock) -> Op
     let name = &*opening(computer);
     Some(match standing {
         Standing::Current => return None,
-        Standing::Reading => format!("Reading the flows on {computer}…"),
+        Standing::Reading => format!("Reading the automations on {computer}…"),
         Standing::NoAnswer { since: None } => {
-            format!("{name} didn’t answer. Its flows aren’t in this list.")
+            format!("{name} didn’t answer. Its automations aren’t in this list.")
         }
         Standing::NoAnswer { since: Some(at) } => format!(
-            "{name} didn’t answer. Its flows are from {}.",
+            "{name} didn’t answer. Its automations are from {}.",
             since(at, clock)
         ),
         Standing::NotShared => not_shared(name),
@@ -152,11 +141,11 @@ fn opening(name: &str) -> Cow<'_, str> {
 }
 
 fn too_old(name: &str) -> String {
-    format!("Update CortexKit on {name} to see its flows here.")
+    format!("Update CortexKit on {name} to see its automations here.")
 }
 
 fn not_shared(name: &str) -> String {
-    format!("{name} doesn’t share its flows with this computer.")
+    format!("{name} doesn’t share its automations with this computer.")
 }
 
 /// A time today as "14:05", another day's with the day before it.
@@ -188,7 +177,7 @@ pub fn unread_words(name: &str, unread: Unread) -> String {
     }
 }
 
-const GONE: &str = "This flow is gone.";
+const GONE: &str = "This automation is gone.";
 
 /// Where a flow of another computer waits for a key or a service, in place
 /// of the controls that would add it here.
@@ -237,15 +226,19 @@ pub fn changed_words(name: &str, act: Act, changed: &Changed) -> String {
         Changed::Refused { code, .. } if code == "not_found" => GONE.into(),
         Changed::Refused { code, .. } if code == "managed_by_core" => concat!(
             crate::module_name!(PREFRONTAL),
-            " manages this flow, so it can\u{2019}t be uninstalled here."
+            " manages this automation, so it can\u{2019}t be uninstalled here."
         )
         .into(),
         Changed::Refused { .. } => {
-            format!("{} refused to {} the flow.", opening(name), act.verb())
+            format!(
+                "{} refused to {} the automation.",
+                opening(name),
+                act.verb()
+            )
         }
         Changed::Done { .. } | Changed::Unanswered => {
             format!(
-                "{} didn’t answer. The flow is still installed.",
+                "{} didn’t answer. The automation is still installed.",
                 opening(name)
             )
         }

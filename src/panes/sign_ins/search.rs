@@ -91,11 +91,11 @@ pub(super) fn services(s: &App) -> Vec<Service> {
 /// Whether the field is drawn: once the vault's list has been read and there
 /// is a row or a bot to look for.
 pub(super) fn offered(s: &App) -> bool {
-    s.panes
-        .sign_ins
-        .vault
-        .rows()
-        .is_some_and(|rows| !rows.is_empty() || !outside::bots(s).is_empty())
+    s.panes.sign_ins.vault.rows().is_some_and(|rows| {
+        !rows.is_empty()
+            || !outside::bots(s).is_empty()
+            || !s.panes.sign_ins.vault.lost_logins().is_empty()
+    })
 }
 
 /// What the person typed, while it hides any row.

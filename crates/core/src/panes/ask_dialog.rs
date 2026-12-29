@@ -27,6 +27,7 @@ pub mod approval;
 pub mod closed_draft;
 /// Names and quotes in the ask's writing fields.
 pub mod composer;
+pub mod file_news;
 /// The person's unsent notes on the question's documents, which go with the
 /// answer.
 pub mod notes_with_answer;
@@ -420,7 +421,8 @@ pub struct Passage {
 /// What the agent says about its ask, in the order the details column shows
 /// it: context, why it matters, scope, and what happens if the person
 /// doesn't answer, each only when the agent said it. A closed ask leaves out
-/// the last, which no longer applies.
+/// the last, which no longer applies. While another Fonso has the ask
+/// ([`Closing::WithFonso`]) it stays, and says who may not answer.
 pub fn passages(ask: &Ask, closed: bool) -> Vec<Passage> {
     let mut passages = Vec::new();
     let mut passage = |key: &'static str, caption: &'static str, text: Option<&String>| {
@@ -441,6 +443,18 @@ pub fn passages(ask: &Ask, closed: bool) -> Vec<Passage> {
             "If you don\u{2019}t answer",
             ask.default.as_ref(),
         );
+    }
+    passages
+}
+
+/// [`passages`] of an ask that another Fonso has. The sections are the same as for
+/// the person's own, so none of them moves when that Fonso passes it on to them.
+pub fn passages_with_fonso(ask: &Ask) -> Vec<Passage> {
+    let mut passages = passages(ask, false);
+    for passage in &mut passages {
+        if passage.key == "default" {
+            passage.caption = "If it isn\u{2019}t answered";
+        }
     }
     passages
 }
@@ -511,6 +525,7 @@ pub const KEEP_FOR_LATER: &str = "Park for later";
 
 /// What resting the pointer on Park for later says.
 pub const KEEP_TIP: &str = "Parks the question to answer later, with an optional note \u{b7} k";
+pub mod reopen;
 
 /// What the foot's hint calls Return while the note has the keyboard.
 pub const KEEP_HINT: &str = "Park";
@@ -731,19 +746,17 @@ pub const SEND_ANSWER: &str = "Send answer";
 
 /// The tip of that button, while `going` is what of the person's notes goes
 /// with the answer.
-pub fn send_answer_tip(going: crate::wire::notes::Waiting) -> String {
+pub fn send_answer_tip(going: crate::wire::notes::Waiting, key: &str) -> String {
     let send = notes_with_answer::with_notes("Send your answer", going);
-    format!("{send} \u{b7} {}", crate::input::RETURN)
+    format!("{send} \u{b7} {key}")
 }
 
 /// The spoken label and the tip of the button that sends a question to the
 /// agent.
 pub const SEND_QUESTION: &str = "Send question";
-pub const SEND_QUESTION_TIP: &str = if cfg!(target_os = "macos") {
-    "Send the question \u{b7} Return. q reaches this field."
-} else {
-    "Send the question \u{b7} Enter. q reaches this field."
-};
+pub fn send_question_tip(key: &str) -> String {
+    format!("Send the question \u{b7} {key}. q reaches this field.")
+}
 
 // ---------------------------------------------------------------------------
 // An ask's options.
@@ -1054,9 +1067,12 @@ pub const BACK_TO_QUESTION: &str = "Back to the question";
 
 /// The pinned question's first line, without the formatting marks.
 pub fn question_first_line(question: &str) -> String {
-    let line = question.lines().next().unwrap_or_default().trim();
-    markdown::to_mdast(line, &markdown::ParseOptions::gfm())
-        .map_or_else(|_| line.to_owned(), |node| node.to_string())
+    super::notices_panel::words_with_lines(question)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 /// Whether `entry` of an ask's thread is the person's own, drawn on the
@@ -1203,9 +1219,7 @@ pub fn thread(
 /// title's extension decides it, as it does for an artifact.
 pub fn file_detail(mime: Option<&str>, bytes: Option<u64>, title: &str) -> String {
     let kind = artifacts::kind_for("file", mime.unwrap_or_default(), title);
-    let mut words = vec![artifacts::kind_word(kind).to_string()];
-    words.extend(bytes.map(crate::sizes::size));
-    words.join(" \u{b7} ")
+    artifacts::kind_detail(kind, bytes)
 }
 
 /// What a link attachment is called: the agent's title, unless that is
@@ -1231,6 +1245,8 @@ pub fn link_title(title: &str, url: &str) -> String {
     }
 }
 
+const REVISED: &str = "Revised";
+
 /// The mark on a file the agent replaced since it first attached it:
 /// "Revised", or "Revised since you opened it" when the version this
 /// computer last opened (`last_opened`, by its artifact id) is one of the
@@ -1252,14 +1268,14 @@ pub fn revision_mark(attachment: &Attachment, last_opened: Option<&str>) -> Opti
     Some(if unseen {
         "Revised since you opened it"
     } else {
-        "Revised"
+        REVISED
     })
 }
 
 /// The mark [`revision_mark`] gives a file whose newest version this
 /// computer has not opened, which stands out from a plain "Revised".
 pub fn revision_unseen(mark: &str) -> bool {
-    mark != "Revised"
+    mark != REVISED
 }
 
 /// One attachment as its row in the details shows it.
@@ -1380,7 +1396,8 @@ pub enum OutcomeMark {
     Dismissed,
     /// It was cancelled before the person answered: a cross.
     Cancelled,
-    /// Its time ran out and the agent went ahead: a clock.
+    /// Its time ran out and the agent went ahead, or another Fonso still has it: a
+    /// clock.
     Proceeded,
 }
 
@@ -1396,10 +1413,7 @@ pub enum OutcomeLine {
         text: String,
     },
     /// A quiet sentence about how it stands.
-    Quiet {
-        key: &'static str,
-        text: &'static str,
-    },
+    Quiet { key: &'static str, text: String },
     /// The photos the person sent with the answer, drawn as their pictures.
     Photos,
 }
@@ -1417,14 +1431,23 @@ pub struct Outcome {
 /// the person recorded (the answer, each form question's answer with its
 /// question, or a dismissal's note), or what happened instead, with an
 /// answer's photos and whether the agent has the answer yet.
+///
+/// An ask that another Fonso had when it ended names that Fonso.
 pub fn outcome(ask: &Ask, closing: &Closing, now: i64) -> Outcome {
+    let fonso = ask.recipient.as_ref();
     let (mark, head, at) = match closing {
         Closing::Answered { at, .. } => (OutcomeMark::Answered, "Answered", *at),
+        Closing::WithFonso => (OutcomeMark::Proceeded, "Waits for an answer", 0),
         Closing::Dismissed { at, .. } => (OutcomeMark::Dismissed, "Dismissed", *at),
         Closing::Cancelled { at, .. } => (OutcomeMark::Cancelled, "Cancelled", *at),
         Closing::Proceeded { at, .. } => {
             (OutcomeMark::Proceeded, "Proceeded without an answer", *at)
         }
+    };
+    let head = match (closing, fonso) {
+        (Closing::Answered { .. }, Some(fonso)) => fonso.answered(sentences::Language::English),
+        (Closing::WithFonso, Some(fonso)) => fonso.waits(sentences::Language::English),
+        _ => head.to_owned(),
     };
     let labelled = |key: &str, label: &str, text: &str| OutcomeLine::Labelled {
         key: key.to_string(),
@@ -1457,7 +1480,7 @@ pub fn outcome(ask: &Ask, closing: &Closing, now: i64) -> Outcome {
             if !delivered {
                 lines.push(OutcomeLine::Quiet {
                     key: "delivering",
-                    text: "Delivering to the Fonso.",
+                    text: "Delivering to the Fonso.".into(),
                 });
             }
         }
@@ -1466,11 +1489,19 @@ pub fn outcome(ask: &Ask, closing: &Closing, now: i64) -> Outcome {
         }
         Closing::Cancelled { cause, .. } => lines.push(OutcomeLine::Quiet {
             key: "cancelled",
-            text: match cause.as_deref() {
-                Some("execution_completed") => "The work it was for ended before you answered.",
-                _ => "It was cancelled before you answered.",
+            text: {
+                let answered = fonso.map_or("you answered".into(), |fonso| {
+                    fonso.answered(sentences::Language::English)
+                });
+                match cause.as_deref() {
+                    Some("execution_completed") => {
+                        format!("The work it was for ended before {answered}.")
+                    }
+                    _ => format!("It was cancelled before {answered}."),
+                }
             },
         }),
+        Closing::WithFonso => {}
         Closing::Proceeded { with, .. } => {
             lines.extend(
                 with.as_deref()
@@ -1485,7 +1516,7 @@ pub fn outcome(ask: &Ask, closing: &Closing, now: i64) -> Outcome {
         head: if at > 0 {
             format!("{head} \u{b7} {}", ago_phrase(now, at))
         } else {
-            head.to_string()
+            head
         },
         lines,
     }
@@ -1842,6 +1873,47 @@ mod tests {
             ),
             "Send this map as PDF?"
         );
+    }
+
+    /// How an ask that another Fonso had reads in the dialog, from Agent
+    /// Coordination's recordings.
+    #[test]
+    fn an_ask_that_another_fonso_had_names_that_fonso() {
+        let read = |name: &str| {
+            let dir = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/ask-recipient-v1"
+            );
+            let file = std::fs::read(std::path::Path::new(dir).join(name)).unwrap();
+            let sample: Value = serde_json::from_slice(&file).unwrap();
+            let body = serde_json::to_vec(&sample["reply"]).unwrap();
+            crate::wire::asks::closed(&body).unwrap().unwrap()
+        };
+        let said = |name| {
+            let (ask, closing) = read(name);
+            let outcome = outcome(&ask, &closing, 2000 + 3 * 60_000);
+            let lines = outcome.lines.into_iter().map(|line| match line {
+                OutcomeLine::Labelled { text, .. } | OutcomeLine::Quiet { text, .. } => text,
+                OutcomeLine::Photos => "photos".into(),
+            });
+            (outcome.head, lines.collect::<Vec<_>>())
+        };
+        let (head, lines) = said("get-answered.json");
+        assert!(head.starts_with("Ada answered \u{b7} "), "{head}");
+        assert_eq!(lines, ["Continue", "Delivering to the Fonso."]);
+        let (head, lines) = said("get-ended.json");
+        assert!(head.starts_with("Cancelled \u{b7} "), "{head}");
+        assert_eq!(lines, ["It was cancelled before Ada answered."]);
+
+        // While Ada has it, every section stands that the person's own has, so that
+        // nothing moves if it becomes theirs.
+        let (mut ask, closing) = read("get-open.json");
+        assert_eq!(closing, Closing::WithFonso);
+        ask.default = Some("Wait".into());
+        let keys = |passages: Vec<Passage>| passages.into_iter().map(|one| one.key);
+        assert!(keys(passages_with_fonso(&ask)).eq(keys(passages(&ask, false))));
+        let last = passages_with_fonso(&ask).pop().unwrap();
+        assert_eq!(last.caption, "If it isn\u{2019}t answered");
     }
 
     /// The outcome's first line says how long ago, except for a closing

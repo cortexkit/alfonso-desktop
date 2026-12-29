@@ -5,13 +5,14 @@ use subc_client_rs::CallError;
 
 use super::{Move, abort_reply, moves_reply, status_reply};
 
-pub const SETS: [&str; 6] = [
+pub const SETS: [&str; 7] = [
     fixture!("agent-move-v1/admission.json"),
     fixture!("agent-move-v1/progress.json"),
     fixture!("agent-move-v1/outcomes.json"),
     fixture!("agent-move-v1/participant-refused.json"),
     fixture!("agent-move-v1/moves-list.json"),
     fixture!("agent-move-v1/folder-missing.json"),
+    fixture!("agent-move-v1/receiver-hold.json"),
 ];
 
 /// Every recorded case, in the files' order.

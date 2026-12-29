@@ -65,6 +65,7 @@ struct Card {
     lead: Option<(String, String, usize)>,
     who: Option<Last>,
     unapproved: usize,
+    missing_folder: Option<&'static str>,
 }
 
 /// The card's last line, owned.
@@ -281,7 +282,7 @@ fn one_card(
             )
         });
     let who = card_rules::who(row, about.alfonsos.as_deref()).map(|who| match &who {
-        Who::Waiting(_) => Last::Waiting(who.words().unwrap_or_default()),
+        Who::MissingFolder(_) | Who::Waiting(_) => Last::Waiting(who.words().unwrap_or_default()),
         Who::Nobody => Last::Nobody,
         Who::Named { name, .. } => Last::Named {
             name: (*name).to_owned(),
@@ -310,6 +311,7 @@ fn one_card(
         lead,
         who,
         unapproved: row.unapproved(),
+        missing_folder: rules::missing_folder_summary(project),
     }
 }
 
@@ -553,10 +555,15 @@ fn card(s: &InWindow, pane: u64, card: &Card, picked: bool) -> El {
     if let Some(Place::Folder(path)) = &card.place {
         spoken.push_str(&format!(", {path}"));
     }
-    match card.unapproved {
-        0 => {}
-        1 => spoken.push_str(", one folder not approved"),
-        n => spoken.push_str(&format!(", {n} folders not approved")),
+    if let Some(words) = card.missing_folder {
+        spoken.push_str(", ");
+        spoken.push_str(words);
+    } else {
+        match card.unapproved {
+            0 => {}
+            1 => spoken.push_str(", one folder not approved"),
+            n => spoken.push_str(&format!(", {n} folders not approved")),
+        }
     }
     // The picked card's outline is drawn thicker; its padding gives way by
     // as much, so nothing inside the card moves.
@@ -602,12 +609,14 @@ fn card(s: &InWindow, pane: u64, card: &Card, picked: bool) -> El {
             .center_y()
             .gap(S6)
             .child(icon(&icons::CIRCLE_ALERT, 14., p.warn).a11y_hidden())
-            .child(
-                line(words, 12., MEDIUM, p.page_warning)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            ),
+            .child({
+                let value = line(words, 12., MEDIUM, p.page_warning).min_w(0.).shrink();
+                if card.missing_folder.is_some() {
+                    value.wrap_anywhere()
+                } else {
+                    value.truncate()
+                }
+            }),
         Last::Nobody => row()
             .w_full()
             .min_w(0.)

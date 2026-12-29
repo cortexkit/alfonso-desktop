@@ -82,9 +82,9 @@ fn the_files_hint_is_checked_again_before_each_status_read_and_when_setup_closes
     // A status read checks the files first, once for each time the link
     // is lost, as the read itself goes out once.
     driver.plays_hint = Some(Here::NotSetUp);
-    driver.read_status(&mut data, None, run);
+    driver.read_status(&mut data, None, run, std::time::Instant::now());
     assert_eq!((hint(&data), driver.hint_checks), (Here::NotSetUp, 1));
-    driver.read_status(&mut data, None, run);
+    driver.read_status(&mut data, None, run, std::time::Instant::now());
     assert_eq!(driver.hint_checks, 1, "a second check before one read");
 
     // The read's answer replaces the hint, even one that says nothing.
@@ -117,7 +117,7 @@ fn the_files_hint_is_checked_again_before_each_status_read_and_when_setup_closes
     driver.linked(&mut data);
     assert_eq!(hint(&data), Here::Unknown);
     driver.plays_hint = Some(Here::NotSetUp);
-    driver.read_status(&mut data, None, run);
+    driver.read_status(&mut data, None, run, std::time::Instant::now());
     assert_eq!((hint(&data), driver.hint_checks), (Here::NotSetUp, 4));
 }
 

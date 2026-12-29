@@ -21,13 +21,17 @@ use rune_kit::ScrollBar as _;
 
 use super::{GUTTER, HEAD, LINE_HEIGHT, breakdown::stack, flows::caption, step_log};
 use crate::state::{InWindow, Which};
-use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S6, S8, S12, S16};
+use crate::ui::scale::{LABEL, RADIUS_CONTROL, S2, S4, S6, S8, S12, S16};
 use crate::{
     dialog::{Dialog, Foot, resize},
     palette::{Palette, PartColours},
     state::App,
     ui::{REGULAR, SEMIBOLD},
 };
+
+/// The room between the tabs and what the picked one shows, the same as
+/// between two of its groups.
+const BELOW_TABS: f32 = S16;
 
 /// The saved work dialog sizes and the open side and tab for this run.
 #[derive(Default)]
@@ -344,7 +348,7 @@ pub(crate) fn run_side(
             .min_h(0.)
             .child(
                 el().px(GUTTER)
-                    .pt(S8)
+                    .pt(BELOW_TABS)
                     .pb(S4)
                     .child(caption(rules::WHOLE_SESSION, p)),
             )
@@ -355,7 +359,7 @@ pub(crate) fn run_side(
 
 /// A run's Details tab: each section of figures under its caption, drawn
 /// as a delegated worker's are.
-fn run_figures(s: &App, sections: [rules::Section<'static>; 3]) -> El {
+fn run_figures(s: &InWindow, sections: [rules::Section<'static>; 3]) -> El {
     let p = &s.palette;
     col()
         .key("work-side-details-body")
@@ -365,20 +369,27 @@ fn run_figures(s: &App, sections: [rules::Section<'static>; 3]) -> El {
         .w_full()
         .scroll(ScrollSpec::default())
         .child(
-            col().px(GUTTER).pt(S4).pb(S16).gap(S16).w_full().children(
-                sections
-                    .into_iter()
-                    .filter(rules::Section::shown)
-                    .map(|section| {
-                        let body = match section.body {
-                            SectionBody::Rows(rows) => figure_lines(rows, p),
-                            SectionBody::Note(reason) => note(reason, p),
-                            // A run's figures hold no context breakdown.
-                            SectionBody::Breakdown(_) => el(),
-                        };
-                        captioned(section.caption, body, p)
-                    }),
-            ),
+            col()
+                .px(GUTTER)
+                .pt(BELOW_TABS)
+                .pb(S16)
+                .gap(S16)
+                .w_full()
+                .children(
+                    sections
+                        .into_iter()
+                        .filter(rules::Section::shown)
+                        .map(|section| {
+                            let body = match section.body {
+                                SectionBody::Rows(rows) => figure_lines(rows, s),
+                                SectionBody::Note(reason) => note(reason, p),
+                                SectionBody::TimeWithReason(rows, _) => figure_lines(rows, s),
+                                // A run's figures hold no context breakdown.
+                                SectionBody::Breakdown(_) => el(),
+                            };
+                            captioned(section.caption, body, p)
+                        }),
+                ),
         )
         .scroll_bar(&s.kit)
 }
@@ -418,12 +429,12 @@ fn framed(s: &InWindow, body: El, width: f32) -> El {
                                 .h_full()
                                 .px(S2)
                                 .center_y()
-                                .child(words(
-                                    which.label().to_uppercase(),
-                                    10.5,
-                                    SEMIBOLD,
-                                    if selected { p.ink } else { p.ink_3 },
-                                ))
+                                .child(
+                                    text(which.label())
+                                        .font(LABEL)
+                                        .color(if selected { p.ink } else { p.ink_3 })
+                                        .nowrap(),
+                                )
                                 .child(el().pin(Some(0.), None, Some(0.), Some(0.)).h(2.).fill(
                                     if selected {
                                         p.ink_2
@@ -438,7 +449,7 @@ fn framed(s: &InWindow, body: El, width: f32) -> El {
         )
 }
 
-fn details(s: &App, side: &Side, worker: &Worker) -> El {
+fn details(s: &InWindow, side: &Side, worker: &Worker) -> El {
     let p = &s.palette;
     let facts = if s.data.chat_refused(&worker.key) {
         Err(Some(rules::COUNTS_UNAVAILABLE))
@@ -464,7 +475,7 @@ fn details(s: &App, side: &Side, worker: &Worker) -> El {
         .child(
             col()
                 .px(GUTTER)
-                .pt(S4)
+                .pt(BELOW_TABS)
                 .pb(S16)
                 .gap(S16)
                 .w_full()
@@ -476,18 +487,21 @@ fn details(s: &App, side: &Side, worker: &Worker) -> El {
                         .map(|words| note(&words, p).key("work-side-spend-limit")),
                 )
                 .children(
-                    rules::details(worker, facts, read, now, s.zone())
+                    rules::details(worker, facts, read, &s.data.model_names, now, s.zone())
                         .into_iter()
                         .filter(rules::Section::shown)
                         .map(|section| {
                             let body = match section.body {
-                                SectionBody::Rows(rows) => figure_lines(rows, p),
+                                SectionBody::Rows(rows) => figure_lines(rows, s),
                                 SectionBody::Note(reason) => note(reason, p),
+                                SectionBody::TimeWithReason(rows, reason) => {
+                                    figure_lines(rows, s).child(ending_reason(reason, p))
+                                }
                                 SectionBody::Breakdown(shown) => {
                                     legend(&shown, side.part_of(worker), worker, p)
                                 }
                             };
-                            captioned(section.caption, body, p)
+                            captioned(section.caption, body, p).key(section.caption)
                         }),
                 )
                 .children(
@@ -506,10 +520,10 @@ fn captioned(title: &str, body: El, p: &Palette) -> El {
 }
 
 /// A Details section's figures, one line each.
-fn figure_lines(rows: Vec<Figure>, p: &Palette) -> El {
+fn figure_lines(rows: Vec<Figure>, s: &InWindow) -> El {
     col()
         .gap(5.)
-        .children(rows.into_iter().map(|figure| figure_line(figure, p)))
+        .children(rows.into_iter().map(|figure| figure_line(figure, s)))
 }
 
 fn words(value: impl Into<String>, size: f32, weight: f32, colour: Color) -> El {
@@ -522,27 +536,75 @@ fn note(reason: &str, p: &Palette) -> El {
     words(reason, 12., REGULAR, p.ink_3).wrap_anywhere()
 }
 
-fn padded_note(reason: &str, p: &Palette) -> El {
-    el().px(GUTTER).pt(S4).child(note(reason, p))
+fn ending_reason(reason: rules::EndingReason, p: &Palette) -> El {
+    let preview = text(reason.preview)
+        .font(crate::ui::scale::TEXT)
+        .color(if reason.failed { p.danger } else { p.ink_2 })
+        .key("work-side-ending-reason")
+        .min_w(0.)
+        .wrap_anywhere()
+        .max_lines(4);
+    let Some(whole) = reason.whole else {
+        return preview;
+    };
+    let copy = crate::ui::action::with_icon(
+        p,
+        "Copy reason",
+        crate::ui::action::Weight::Plain,
+        crate::ui::action::Size::Compact,
+        Some(&crate::icons::COPY),
+        true,
+    )
+    .key("work-side-copy-reason")
+    .tab_index(crate::dialog::BODY_TAB)
+    .focus_on_press()
+    .press_on_return()
+    .on_press({
+        let whole = whole.clone();
+        move |s: &mut App, tx: &mut Tx| {
+            if !tx.key_repeat() {
+                crate::panes::document::copy_text(s, whole.clone(), tx);
+            }
+        }
+    });
+    col()
+        .min_w(0.)
+        .gap(S4)
+        .child(preview.help(whole))
+        .child(copy.self_start())
 }
 
-fn figure_line(figure: Figure, p: &Palette) -> El {
+fn padded_note(reason: &str, p: &Palette) -> El {
+    el().px(GUTTER).pt(BELOW_TABS).child(note(reason, p))
+}
+
+fn figure_line(figure: Figure, s: &InWindow) -> El {
+    let p = &s.palette;
+    let counts = figure
+        .counts
+        .and_then(|(since, length)| s.dialogs_figure(since, length));
+    let label = figure.spoken();
+    let face = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
+    let value = match &counts {
+        // Only the number goes on. It isn't read out every second.
+        Some(time) => text("")
+            .font(face.features("'tnum' 1"))
+            .live_text_reflow(time)
+            .a11y_hidden(),
+        None => text(figure.value).font(face),
+    };
+    let value = value.color(p.ink);
     row()
         .key(format!("work-side-{}", figure.label))
         .role("label")
-        .label(figure.spoken())
+        .label(label)
         .min_w(0.)
         .shrink()
         .gap(S8)
         .pl(if figure.inset { S12 } else { 0. })
         .child(words(figure.label, 12., REGULAR, p.ink_3).nowrap())
         .child(el().grow(1.).min_w(0.))
-        .child(
-            words(figure.value, 12., REGULAR, p.ink)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(value.min_w(0.).shrink().truncate())
 }
 
 fn legend(shown: &Shown, cursor: Option<usize>, worker: &Worker, p: &Palette) -> El {

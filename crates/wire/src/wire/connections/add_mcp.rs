@@ -236,7 +236,7 @@ pub fn server_digest(entry: &Value) -> Option<String> {
 }
 
 /// One add of a program already in the local adapter's settings, as the
-/// person reviewed it (`fixtures/connections-local-mcp-v1.4/adopt.json`).
+/// person reviewed it (`fixtures/connections-local-mcp-v1.6/adopt.json`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adopt<'a> {
     /// The name the added server takes ([`name_ok`]).

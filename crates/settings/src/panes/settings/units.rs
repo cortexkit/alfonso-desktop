@@ -213,6 +213,17 @@ pub fn bound(field: &Field, bound: f64) -> String {
     text(field, &value).unwrap_or_else(|| number_text(&value))
 }
 
+/// A bound worth showing in help. The safe integer limits describe what JSON
+/// numbers can reliably carry, not what the setting is for.
+pub(super) fn help_bound(bound: f64, lower: bool) -> bool {
+    const SAFE_INTEGER: f64 = 9_007_199_254_740_991.;
+    if lower {
+        bound > -SAFE_INTEGER
+    } else {
+        bound < SAFE_INTEGER
+    }
+}
+
 /// What the person typed into a setting kept in `unit`, as the value saved:
 /// a number and a unit of the same family ("90 s", "1.5 h", "64 MB"), or a
 /// bare number, which is in `unit` itself. A whole-number setting

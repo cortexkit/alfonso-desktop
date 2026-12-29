@@ -67,8 +67,7 @@ fn show_file(s: &mut App, input: Value, view: Value, source: bool) {
     page.blocks.extend(tree.blocks);
     opened.scene_page = Some(page);
     if source {
-        let mut face = crate::dialog::call::parts::file::Face::default();
-        face.source = true;
+        let face = crate::dialog::call::parts::file::Face::on_source();
         opened.file_faces.insert(vec![file_at], face);
     }
     present(s, opened);

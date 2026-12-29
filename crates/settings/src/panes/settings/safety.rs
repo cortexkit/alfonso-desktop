@@ -5,11 +5,10 @@
 //! The page reads `config.safety_levels` and `config.safety_question` while
 //! it is in sight, and again whenever a setting changes. Picking a level
 //! changes nothing. Apply passes the input gate as one operation: applying
-//! exactly the changes the page lists. Only then does the app ask
-//! Subconscious for the level's plans (`config.plan_level`, once) and apply
-//! each (`config.apply`, one per plan, in the order returned). Plans that
-//! don't make exactly the listed changes stop it before anything is applied,
-//! and the page reads again. Undo puts back each setting the level changed
+//! exactly the plans shown, including those that write down matching defaults.
+//! An older service makes its plans after the press (`config.plan_level`);
+//! they must make exactly the changes the page listed. In either case the
+//! plans apply in order. Undo puts back each setting the level wrote
 //! with one ordinary plan (`config.plan`, then `config.apply`; undoing a
 //! tightening loosens, so Subconscious asks for this computer's check). It
 //! is offered only while the level is still the newest settings change, and
@@ -34,7 +33,12 @@ use super::{NOT_SET, module_own_name, module_row, module_title, rows, text_of, w
 
 #[path = "safety_press.rs"]
 mod press;
-pub use press::{APPLY_KIND, Answer, Planned, Request, Safety, UNDO_KIND, UndoView};
+pub use press::{
+    APPLY_ALL_KIND, APPLY_KIND, Answer, Planned, Request, Safety, UNDO_KIND, UndoView,
+};
+#[path = "safety_review.rs"]
+mod review;
+pub use review::{Review, ReviewField};
 
 /* ---------------------------------------------------------------- words */
 
@@ -45,6 +49,9 @@ pub const ABOUT: &str = "How careful CortexKit is on this computer. A level sets
 pub const OLD: &str = "This computer\u{2019}s CortexKit has no safety levels yet. Update \
      CortexKit to choose one.";
 pub const READING: &str = "Reading the safety levels\u{2026}";
+pub const READING_REVIEW: &str = "Reading what Apply would write\u{2026}";
+pub const REVIEW_NO_REPLY: &str =
+    "The service didn\u{2019}t answer. Choose a level to read the review again.";
 pub const THIS_COMPUTER: &str = "THIS COMPUTER";
 pub const LEVELS: &str = "LEVELS";
 /// The spoken name of the four level cards together.
@@ -69,7 +76,7 @@ pub const PROGRAM_SAVING: &str =
 /// The level new installs start at, from a daemon that doesn't say.
 const CARRIED_DEFAULT: SafetyLevel = SafetyLevel::Balanced;
 /// What holds at every level, from a daemon that doesn't say: the lines
-/// the daemon itself gives for its safety levels.
+/// that daemons give for their safety levels since core 0.25.66.
 const CARRIED_NEVER: [&str; 7] = [
     "Deleting backups, retiring a Fonso, a secret\u{2019}s first use, a bot\u{2019}s \
      permissions, adding a device or a computer, and moving keys always need your approval.",
@@ -77,7 +84,7 @@ const CARRIED_NEVER: [&str; 7] = [
     "Only you answer an approval, and silence never approves anything.",
     "Backups are encrypted before they leave your computer.",
     "Fonsos post on GitHub as their own bot, never as you.",
-    "Fonsos\u{2019} file tools can\u{2019}t change CortexKit\u{2019}s settings files.",
+    "Fonsos can\u{2019}t change CortexKit\u{2019}s settings with their file tools.",
     "A project can only tighten its own rules, never loosen them.",
 ];
 /// What Open gives up, shown while Open is picked.
@@ -133,6 +140,21 @@ pub fn sets_heading(level: SafetyLevel) -> String {
 /// The fold over the settings the picked level would leave as they are.
 pub fn already(level: SafetyLevel, n: usize) -> String {
     format!("Already as {} sets them \u{b7} {n}", level.name())
+}
+
+pub fn written_down(n: usize) -> String {
+    if n == 1 {
+        "1 setting already matches and is written down, too".into()
+    } else {
+        format!("{n} settings already match and are written down, too")
+    }
+}
+
+pub fn only_written_down(level: SafetyLevel) -> String {
+    format!(
+        "Everything already matches {}. Apply writes it down, so that an update can\u{2019}t change it.",
+        level.name()
+    )
 }
 
 /// A level card's quiet line: "Changes 4 settings here".
@@ -207,9 +229,9 @@ pub fn partly(changed: &[String], unchanged: &[String], why: &str, level: Safety
 /// the plan was made.
 pub fn file_changed(unchanged: usize) -> &'static str {
     if unchanged == 1 {
-        "its settings file changed while this was applying"
+        "its settings changed while this was applying"
     } else {
-        "a settings file changed while this was applying"
+        "some settings changed while this was applying"
     }
 }
 

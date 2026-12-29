@@ -1,7 +1,4 @@
-//! The editor's Overview tab: the persona's title, name, summary and what
-//! it builds on, then where a copy comes from or a note for a new persona,
-//! as the core draft (`alfonso_core::panes::persona_editor::draft`) holds
-//! and allows them.
+//! The Persona fields and the Advanced control for what the persona builds on.
 //!
 //! A field the person may change is a text field, or for Builds on a
 //! picker; one they can't is drawn as a read-only value in a quieter box. A
@@ -10,46 +7,26 @@
 use alfonso_core::panes::persona_authoring::OpeningToken;
 use alfonso_core::panes::persona_editor::UNKNOWN;
 use alfonso_core::panes::persona_editor::draft::{BUILDS_ON, Field, availability, builds_on_words};
-use alfonso_core::panes::persona_editor::{COPIED_FROM, NONE, renewals};
+use alfonso_core::panes::persona_editor::{FONSO_BASE, FONSO_BASE_PACKAGE, renewals};
 use alfonso_core::wire::persona_authoring::private::BaseUpdate;
 use alfonso_core::wire::persona_authoring::{Base, ExactVersion};
-use rune::{El, Key, Mods, TextStyle, Tx, col, row, text, text_input};
+use rune::{El, TextStyle, Tx, col, row, text, text_input};
 
 use super::{Opened, held_mut};
 use crate::dialog::BODY_TAB;
-use crate::icons;
 use crate::panes::catalog::personas::base_title;
 use crate::state::{App, InWindow, WindowId};
+use crate::ui::REGULAR;
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{BODY, RADIUS_CONTROL, S10, TITLE};
-use crate::ui::{REGULAR, icon};
+use crate::ui::scale::{BODY, RADIUS_CONTROL, S4, S10, TITLE};
 
-/// The room each field's label takes before its field, the field's height and
-/// the room between fields.
-const LABEL_COLUMN: f32 = 122.;
+/// Single-line fields have the same height whether editable or showing a dash.
 const FIELD_HEIGHT: f32 = 31.;
-const FIELD_GAP: f32 = 18.;
-/// Room above a field's label, which sets it half as far below the middle of
-/// its field.
-const LABEL_NUDGE: f32 = 3.;
-/// The room above the first field, under the tabs.
-const FIELDS_ABOVE: f32 = 36.;
-/// The sentence under Builds on and the note under a copy's source.
+const FIELD_GAP: f32 = 12.;
+/// The sentence under Builds on and the note under the copy’s instructions.
 const NOTE_SIZE: f32 = 12.5;
 const NOTE_LINE: f32 = 16.;
 const NOTE: TextStyle = TextStyle::new(NOTE_SIZE, REGULAR).lh(NOTE_LINE);
-/// The sentence under Builds on: the room above it, and the room it takes
-/// whether it is there or not, so what follows keeps its place either way.
-const AVAILABILITY_ABOVE: f32 = 5.;
-const AVAILABILITY_ROOM: f32 = AVAILABILITY_ABOVE + NOTE_LINE;
-/// The room above the line naming a copy's source, and above the note at
-/// the foot of a new persona.
-const SOURCE_ABOVE: f32 = 22.;
-const FOOT_ABOVE: f32 = 24.;
-/// The room between a copy's source and the note under it.
-const SOURCE_NOTE_ABOVE: f32 = 5.;
-/// The chevron at the end of the Builds on picker.
-const CHEVRON: f32 = 13.;
 
 /// The key of field `field` of opening `token`.
 fn field_key(token: OpeningToken, field: Field) -> String {
@@ -57,84 +34,60 @@ fn field_key(token: OpeningToken, field: Field) -> String {
 }
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> El {
-    let p = &s.palette;
-    let draft = &opened.draft;
-    let fields = col().w_full().min_w(0.).gap(FIELD_GAP).children(
-        Field::ALL.map(|field| labelled(s, field.words(), control(s, opened, field), false)),
-    );
-    let availability = col().w_full().min_w(0.).h(AVAILABILITY_ROOM).children(
-        availability(draft.builds_on()).map(|sentence| {
-            row()
-                .w_full()
-                .min_w(0.)
-                .pt(AVAILABILITY_ABOVE)
-                .pl(LABEL_COLUMN)
-                .child(note(s, sentence))
-        }),
-    );
-    let source = draft.copied().map(|copied| {
-        col()
-            .w_full()
-            .min_w(0.)
-            .pt(SOURCE_ABOVE)
-            .gap(SOURCE_NOTE_ABOVE)
-            .child(labelled(
-                s,
-                COPIED_FROM,
-                words(copied.words(), BODY, p.ink)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-                true,
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.)
-                    .pl(LABEL_COLUMN)
-                    .child(note(s, &copied.note())),
-            )
-    });
-    let unread = super::unread(s, opened)
-        .map(|unread| row().w_full().min_w(0.).pt(FOOT_ABOVE).child(unread));
-    let foot = draft.note().map(|foot| {
-        row()
-            .w_full()
-            .min_w(0.)
-            .pt(FOOT_ABOVE)
-            .child(words(foot, BODY, p.ink_3).min_w(0.).shrink().wrap())
-    });
     col()
         .w_full()
         .min_w(0.)
-        .pt(FIELDS_ABOVE)
-        .child(fields)
-        .child(availability)
-        .children(source)
-        .children(unread)
-        .children(foot)
+        .gap(FIELD_GAP)
+        .children([Field::Title, Field::Summary].map(|field| {
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S4)
+                .child(words(field.words(), TITLE, s.palette.ink).a11y_hidden())
+                .child(control(s, opened, field))
+                .children(super::field_problem(s, opened, field))
+        }))
+        .child(crate::dialog::persona_instructions::plain(s, opened))
+        .children(opened.draft.copied().map(|copied| note(s, &copied.note())))
 }
 
-/// A row of the Overview: `label` in its column, then `control`. A field's
-/// control speaks its own label; `spoken` lets a screen reader hear the
-/// label of a row whose control is only words.
-fn labelled(s: &InWindow, label: &str, control: El, spoken: bool) -> El {
-    let label = text(label.to_owned()).font(TITLE).color(s.palette.ink);
-    let (label, nudge) = if spoken {
-        (label, 0.)
+pub(super) fn base(s: &InWindow, opened: &Opened) -> El {
+    let resolved = base_words(s, opened.draft.builds_on());
+    let update = offered(opened);
+    let shown =
+        renewals::builds_on_words(&opened.draft, update, Some(&resolved)).unwrap_or(resolved);
+    let change = if opened.draft.editable(Field::BuildsOn) {
+        Some(picker(s, opened.token(), &shown))
     } else {
-        (label.a11y_hidden(), LABEL_NUDGE)
+        update_button(s, opened)
     };
     row()
         .w_full()
         .min_w(0.)
         .center_y()
+        .justify_between()
+        .gap(S10)
         .child(
-            // The label's own box keeps to its words, so nothing measured of
-            // it runs into the field beside it.
-            row().w(LABEL_COLUMN).pt(nudge).child(label),
+            col()
+                .min_w(0.)
+                .shrink()
+                .gap(S4)
+                .child(words(BUILDS_ON, TITLE, s.palette.ink).role("heading"))
+                .child(note(s, &shown))
+                .children(availability(opened.draft.builds_on()).map(|sentence| note(s, sentence)))
+                .children(super::field_problem(s, opened, Field::BuildsOn)),
         )
-        .child(control.grow(1.).min_w(0.).shrink())
+        .children(change)
+}
+
+pub(in crate::dialog) fn base_words(s: &InWindow, base: Option<Option<&Base>>) -> String {
+    match base {
+        Some(Some(Base::Catalog(name))) if name.as_str() == FONSO_BASE_PACKAGE => FONSO_BASE.into(),
+        Some(Some(Base::Catalog(name))) => base_title(s, name)
+            .map(str::to_owned)
+            .unwrap_or_else(|| builds_on_words(base)),
+        _ => builds_on_words(base),
+    }
 }
 
 fn words(words: impl Into<String>, style: TextStyle, color: rune::Color) -> El {
@@ -155,10 +108,8 @@ fn control(s: &InWindow, opened: &Opened, field: Field) -> El {
     let draft = &opened.draft;
     let token = opened.token();
     let editable = draft.editable(field);
-    match (field, opened.edits.get(field)) {
-        (Field::BuildsOn, _) if editable => picker(s, token, builds_on_words(draft.builds_on())),
-        (Field::BuildsOn, _) => fixed_base(s, opened),
-        (_, Some(edit)) if editable => text_field(s, token, field, edit),
+    match opened.edits.get(field) {
+        Some(edit) if editable => text_field(s, token, field, edit, draft.copied().is_some()),
         _ => read_only(s, field, draft.text(field).unwrap_or(UNKNOWN)),
     }
 }
@@ -179,7 +130,13 @@ fn field_box(s: &InWindow) -> El {
 }
 
 /// A text field the person types in.
-fn text_field(s: &InWindow, token: OpeningToken, field: Field, edit: &rune::TextEdit) -> El {
+fn text_field(
+    s: &InWindow,
+    token: OpeningToken,
+    field: Field,
+    edit: &rune::TextEdit,
+    copy: bool,
+) -> El {
     let p = &s.palette;
     let window = s.id();
     let input = text_input(edit, BODY)
@@ -197,6 +154,11 @@ fn text_field(s: &InWindow, token: OpeningToken, field: Field, edit: &rune::Text
             s.editor_or_spare(move |s| held_mut(s, window, token)?.edits.get_mut(field))
         })
         .on_input_change(move |s: &mut App, _: &mut Tx| edited(s, window, token, field));
+    let input = if copy && field == Field::Title {
+        input.autofocus()
+    } else {
+        input
+    };
     field_box(s)
         .focus_within_ring(2., 0., p.control_ring)
         .child(input)
@@ -263,39 +225,20 @@ fn base_step(opened: &Opened) -> Option<BaseStep> {
     }
 }
 
-/// What a persona whose base can't change builds on. While a newer version
-/// of that base waits or was taken, the base is named with its version, and a
-/// button beside it takes the newer one or goes back.
-fn fixed_base(s: &InWindow, opened: &Opened) -> El {
-    let draft = &opened.draft;
-    let offered = offered(opened);
-    let title = match draft.builds_on() {
-        Some(Some(Base::Catalog(name))) => base_title(s, name),
-        _ => None,
-    };
-    let words = renewals::builds_on_words(draft, offered, title)
-        .unwrap_or_else(|| builds_on_words(draft.builds_on()));
-    let value = read_only(s, Field::BuildsOn, &words);
-    let Some(step) = base_step(opened) else {
-        return value;
-    };
+/// Takes the newer base or goes back, when the service offered an update.
+fn update_button(s: &InWindow, opened: &Opened) -> Option<El> {
+    let step = base_step(opened)?;
     let label = match &step {
         BaseStep::Take(to) => renewals::use_words(to),
         BaseStep::Keep(left) => renewals::keep_words(left),
     };
     let (window, token) = (s.id(), opened.token());
-    row()
-        .w_full()
-        .min_w(0.)
-        .center_y()
-        .gap(S10)
-        .child(value.grow(1.).shrink())
-        .child(crate::ui::pressable(
-            action::button(&s.palette, &label, Weight::Plain, Size::Form, true)
-                .key(use_key(token))
-                .tab_index(BODY_TAB),
-            move |s: &mut App, _: &mut Tx| change_base(s, window, token, &step),
-        ))
+    Some(crate::ui::pressable(
+        action::button(&s.palette, &label, Weight::Plain, Size::Form, true)
+            .key(use_key(token))
+            .tab_index(BODY_TAB),
+        move |s: &mut App, _: &mut Tx| change_base(s, window, token, &step),
+    ))
 }
 
 /// Does `step` in the draft of opening `token`, when it is still what the
@@ -317,7 +260,7 @@ fn change_base(s: &mut App, window: WindowId, token: OpeningToken, step: &BaseSt
 /// The Builds on picker: what the persona builds on now and a chevron. A
 /// press, or Return or Space while it holds the keyboard, opens the
 /// choices.
-fn picker(s: &InWindow, token: OpeningToken, shown: String) -> El {
+fn picker(s: &InWindow, token: OpeningToken, shown: &str) -> El {
     let p = &s.palette;
     let key = field_key(token, Field::BuildsOn);
     let menu_open = s
@@ -326,39 +269,17 @@ fn picker(s: &InWindow, token: OpeningToken, shown: String) -> El {
         .as_ref()
         .is_some_and(|menu| menu.anchored_to(&key));
     crate::menu::trigger(
-        field_box(s)
-            .key(key)
-            .role("button")
-            .label(format!("{BUILDS_ON}, {shown}"))
-            .focusable(true)
-            .tab_index(BODY_TAB)
-            .cursor(rune::Cursor::Pointer)
-            .focus_visible_within_ring(2., 0., p.control_ring)
-            .justify_between()
-            .child(words(shown, BODY, p.ink).min_w(0.).shrink().truncate())
-            .child(icon(&icons::CHEVRON_DOWN, CHEVRON, p.ink_3).a11y_hidden())
-            .on_press(move |s: &mut App, tx: &mut Tx| open_bases(s, token, tx))
-            .on_key(move |s: &mut App, ev, tx| {
-                let opens = matches!(&ev.key, Key::Enter)
-                    || matches!(&ev.key, Key::Text(typed) if typed == " ");
-                if !opens || ev.mods != Mods::default() {
-                    return false;
-                }
-                if !tx.key_repeat() {
-                    open_bases(s, token, tx);
-                }
-                true
-            }),
+        crate::ui::pressable(
+            action::button(p, "Change…", Weight::Plain, Size::Form, true)
+                .key(key)
+                .label(format!(
+                    "Change what this persona builds on, currently {shown}"
+                ))
+                .tab_index(BODY_TAB),
+            move |s: &mut App, tx: &mut Tx| open_bases(s, token, tx),
+        ),
         menu_open,
     )
-}
-
-/// The words of a base choice in the picker.
-fn choice_words(base: Option<&Base>) -> String {
-    match base {
-        None => NONE.into(),
-        Some(_) => builds_on_words(Some(base)),
-    }
 }
 
 /// Opens the Builds on choices of opening `token`, when it is still the
@@ -378,7 +299,7 @@ fn open_bases(s: &mut App, token: OpeningToken, tx: &mut Tx) {
         .into_iter()
         .map(|base| {
             crate::menu::Item::action(
-                choice_words(base.as_ref()),
+                builds_on_words(Some(base.as_ref())),
                 move |s: &mut App, _: &mut Tx| {
                     pick_base(s, window, token, base);
                 },

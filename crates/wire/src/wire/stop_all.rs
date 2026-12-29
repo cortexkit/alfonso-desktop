@@ -9,7 +9,9 @@
 //! So the app can say what may still be running and never claims everything
 //! stopped on a partial answer. The runner keeps its first reply under the
 //! request id, so asking again with the same id after a lost reply gets that
-//! reply and stops nothing begun since.
+//! reply. Where it was interrupted before it had one to keep, it does the stop
+//! then: so the repeat names the very run of the first one, and is no longer
+//! asked once that run has ended (`Stop` in `alfonso_core::panes::stop_all`).
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -75,8 +77,8 @@ pub struct StoppedAll {
 }
 
 /// Why the stop didn't succeed, in words. `maybe_sent` when the request may
-/// have reached Occipital anyway: asking again with the same request id is
-/// then safe, since the runner answers a repeated id with its first reply.
+/// have reached Occipital anyway: the same request, with its id and its run,
+/// can then be asked again.
 /// `unsupported` when the session's runner can't stop its tools' work, so
 /// only Stop is left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +99,8 @@ struct RawProvider {
     provider: String,
     outcome: String,
     items: Option<Vec<RawItem>>,
-    more: Option<bool>,
+    /// The provider counts the items it left out. Absent means none.
+    more: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +143,7 @@ pub fn reply(body: &[u8]) -> Result<StoppedAll, String> {
             answer: match p.outcome.as_str() {
                 "answered" => Answer::Answered {
                     items: p.items.unwrap_or_default().into_iter().map(item).collect(),
-                    more: p.more == Some(true),
+                    more: p.more.unwrap_or_default() > 0,
                 },
                 "no_answer" => Answer::NoAnswer,
                 "not_declared" => Answer::NotDeclared,
@@ -286,7 +289,26 @@ pub fn outcome(result: Result<Vec<u8>, CallError>) -> Result<StoppedAll, StopAll
         }),
         Err(CallError::Module(refusal)) => {
             super::log_write_refusal("occipital", Op::OccipitalStopAll.name(), &refusal);
+            let runner = refusal
+                .detail
+                .as_ref()
+                .and_then(|d| d.get("runnerCode"))
+                .and_then(Value::as_str);
             match refusal.code.as_str() {
+                // This was an answer, not a lost reply. Nothing went to the
+                // tools. Only the person can request another stop.
+                "runner_refused" if runner == Some("stop_all_turn_not_ended") => failed(
+                    "The reply didn’t end in time. No tools were asked to stop. Try again.".into(),
+                    false,
+                    false,
+                ),
+                // The runner may simply have lost track of the old turn.
+                // A fresh hold targets what the person can see now.
+                "runner_refused" if runner == Some("stop_all_superseded") => failed(
+                    "That stop request is no longer valid. Hold to stop everything again.".into(),
+                    false,
+                    false,
+                ),
                 "unsupported" => failed(
                     "This Fonso\u{2019}s runner can\u{2019}t stop its tools\u{2019} work yet. \
                  Stop ends its reply."
@@ -439,6 +461,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_count_of_unlisted_items_keeps_the_stop_partial() {
+        let recorded =
+            reply(fixture!("phone-stop-all-count-v2-pretag/01-count.json").as_bytes()).unwrap();
+        assert!(
+            matches!(&recorded.providers[0].answer, Answer::Answered { more: true, items } if items.len() == 3)
+        );
+        assert!(!recorded.complete());
+        for count in [0_u64, 2, u64::MAX] {
+            let mut answer = sample("01-full");
+            answer["result"]["providers"][0]["more"] = count.into();
+            let stopped = reply(&serde_json::to_vec(&answer).unwrap()).unwrap();
+            assert_eq!(stopped.complete(), count == 0);
+            let lines = stopped.lines();
+            assert_eq!(lines.len(), 5 + usize::from(count > 0));
+            if count > 0 {
+                assert_eq!(lines[0].0, Tone::StillRunning);
+                assert!(lines[0].1.contains("listed only some"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_that_did_not_end_is_not_a_lost_reply() {
+        let error =
+            serde_json::from_str(fixture!("phone-stop-all-count-v2-pretag/02-retry.json")).unwrap();
+        let failed = outcome(Err(CallError::Module(error))).unwrap_err();
+        assert!(!failed.maybe_sent && !failed.unsupported);
+        assert!(failed.reason.contains("No tools were asked to stop"));
+    }
+
+    #[test]
+    fn a_superseded_request_needs_a_fresh_hold_not_a_replay() {
+        let error = serde_json::from_str(fixture!(
+            "phone-stop-all-count-v2-pretag/03-superseded.json"
+        ))
+        .unwrap();
+        let failed = outcome(Err(CallError::Module(error))).unwrap_err();
+        assert!(!failed.maybe_sent && !failed.unsupported);
+        assert_eq!(
+            failed.reason,
+            "That stop request is no longer valid. Hold to stop everything again."
+        );
+    }
+
     /// A partial answer leads with what may still be running: an item a
     /// provider couldn't stop, a provider that didn't answer and one that
     /// offers no such stop. It never reads as complete.
@@ -467,19 +534,50 @@ mod tests {
         );
     }
 
-    /// Prefrontal's own answer, as the runner lists it under Prefrontal's
-    /// entry: its sentence reasons read whole, what it couldn't stop leads,
-    /// and the worker it paused can be resumed.
-    #[test]
-    fn core_s_items_read_in_words() {
-        let core: Value =
-            serde_json::from_str(fixture!("core-stop-session-v1/reply.json")).unwrap();
+    /// The app sees Agent Coordination’s items inside the runner’s answer,
+    /// never as a direct response from the provider.
+    fn coordination(recording: &str) -> StoppedAll {
+        let core: Value = serde_json::from_str(recording).unwrap();
         let body = serde_json::json!({"result": {
             "providers": [{"provider": "prefrontal-core", "outcome": "answered",
                 "items": core["items"]}],
             "runner": {"items": []},
         }});
-        let answer = reply(&serde_json::to_vec(&body).unwrap()).unwrap();
+        reply(&serde_json::to_vec(&body).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stop_everything_distinguishes_stopped_sidekicks_from_paused_work() {
+        for recording in [
+            fixture!("core-stop-session-v1-0.1.2/reply.json"),
+            fixture!("core-stop-session-v1-0.1.2/repeat.json"),
+        ] {
+            let answer = coordination(recording);
+            assert!(answer.complete());
+            assert_eq!(
+                answer.lines(),
+                [
+                    (Tone::Done, "Stopped: Waiting room_wait call".to_owned()),
+                    (
+                        Tone::Paused,
+                        "Paused, can be resumed: Spec campaign".to_owned()
+                    ),
+                    (
+                        Tone::Paused,
+                        "Paused, can be resumed: Athena consult".to_owned()
+                    ),
+                    (Tone::Done, "Stopped: Sidekick research".to_owned()),
+                    (Tone::Paused, "Paused, can be resumed: Worker".to_owned()),
+                ]
+            );
+        }
+    }
+
+    /// Older replies include whole sentences for work that could not be
+    /// stopped. Those reasons still belong ahead of the successful items.
+    #[test]
+    fn core_s_items_read_in_words() {
+        let answer = coordination(fixture!("core-stop-session-v1/reply.json"));
         assert!(!answer.complete());
         let lines: Vec<String> = answer.lines().into_iter().map(|(_, l)| l).collect();
         // Prefrontal's own words, apostrophe as it sent it.

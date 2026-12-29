@@ -194,6 +194,56 @@ fn a_lost_answer_never_changes_the_setting_and_needs_a_fresh_read_and_press() {
     }
 }
 
+#[test]
+fn automatic_updates_setup_offer_clears_the_refusal_without_flipping_the_switch() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    use subc_client_rs::CallError;
+    for reason in ["setup_required", "timeout"] {
+        let (mut rt, _) = on_updates((1280., 800.), facts);
+        let pane = pane_id(&rt.state);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sent = log.clone();
+        rt.update(move |s, _| {
+            *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+            setup::service_setup_required(s);
+            s.data.cloud_catalog.calls = Some(Arc::new(move |request| {
+                assert_eq!(request.op(), Op::CatalogAutoUpdatesSet);
+                sent.lock().unwrap().push(request.params().clone());
+                Err(CallError::Module(serde_json::from_value(json!({
+                    "code": "operator_presence_unavailable", "message": "Verification unavailable",
+                    "detail": {"reason": reason}
+                })).unwrap()))
+            }));
+            stand_in_offers(s, |slot| *slot = Some(reading("terminal-automatic", 1)));
+            stand_in_switch(s, switch_in("terminal-automatic"));
+        });
+        enter(&mut rt, &own_key(pane));
+        let offer = format!("automatic-{pane}-setup-operator-prompt");
+        if reason == "timeout" {
+            wait_for(&mut rt, |rt| has(rt, "Verifying it’s you took too long."));
+            assert!(rect_of(&rt, &offer).is_none());
+        } else {
+            wait_for(&mut rt, |rt| rect_of(rt, &offer).is_some());
+            rt.update(|s, _| stand_in_switch(s, switch_in("terminal-automatic")));
+            let before = crate::source::catalog_reads::automatic::drawn(&rt.state)
+                .unwrap()
+                .0;
+            setup::visit_sheet(&mut rt, &offer);
+            rt.update(|s, _| setup::service_ready(s));
+            wait_for(&mut rt, |rt| {
+                rect_of(rt, &offer).is_none() && rect_of(rt, &own_key(pane)).is_some()
+            });
+            assert_eq!(
+                crate::source::catalog_reads::automatic::drawn(&rt.state)
+                    .unwrap()
+                    .0,
+                before
+            );
+        }
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+}
+
 /// A recorded change shows the busy state until the read sent after the
 /// answer comes back, and then the switch at the value that read gives.
 #[test]

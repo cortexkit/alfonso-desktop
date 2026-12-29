@@ -1,11 +1,12 @@
+use alfonso_core::phrases::Sentences as _;
 use std::rc::Rc;
 
 use alfonso_core::wire::flows::Template;
 use rune::{Cursor, El, GrowthSpec, TextEdit, Tx, col, row};
 
 use super::{
-    App, Drawn, GUTTER, Palette, REGULAR, SEMIBOLD, caption, code, controls, line, note, rows,
-    rules, step_index, viewport,
+    App, Drawn, GUTTER, Palette, REGULAR, SEMIBOLD, caption, controls, line, note, rows, rules,
+    step_index, viewport,
 };
 use crate::state::InWindow;
 use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S6, S8, S10, S12};
@@ -70,18 +71,12 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
 fn template_row(pane: u64, template: &Template, picked: bool, p: &Palette) -> El {
     let id = template.name.clone();
     let title = template.title.as_deref().unwrap_or(&id);
-    let access = rules::template_access(template);
     let count = rules::template_count(template);
-    let spoken = [
-        Some(title),
-        template.purpose.as_deref(),
-        access.as_deref(),
-        Some(&count),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(". ");
+    let spoken = [Some(title), template.purpose.as_deref(), Some(&count)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .sentences();
     rows::surface(picked, p)
         .key(key(pane, &id))
         .role("button")
@@ -89,26 +84,27 @@ fn template_row(pane: u64, template: &Template, picked: bool, p: &Palette) -> El
         .focusable(true)
         .focus_selected(picked)
         .cursor(Cursor::Pointer)
-        .child(rows::glyph(template.icon.as_deref(), &key(pane, &id), p))
+        .child(rows::lead(
+            rows::GLYPH,
+            [rows::glyph(template.icon.as_deref(), &key(pane, &id), p)],
+        ))
         .child(
             col()
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
                 .gap(3.)
-                .child(rows::title(title, template.title.is_none(), p))
+                .child(rows::heading(
+                    rows::title(title, template.title.is_none(), p),
+                    rows::tail(&count, p),
+                ))
                 .children(
                     template
                         .purpose
                         .as_deref()
                         .map(|words| line(words, 12., REGULAR, p.ink_2).min_w(0.).wrap_anywhere()),
-                )
-                .children(
-                    access
-                        .map(|words| line(words, 11., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()),
                 ),
         )
-        .child(line(count, 11.5, REGULAR, p.ink_3))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.data.flows.picked_template.as_deref() != Some(&id) {
                 s.data.flows.picked_template = Some(id.clone());
@@ -166,7 +162,6 @@ pub(in crate::panes) fn details(s: &InWindow, pane: u64) -> Drawn {
             .gap(5.)
             .child(caption("Template", p))
             .child(rows::title(title, small_title, p))
-            .children((!small_title).then(|| code(&template.name, p)))
             .children(template.purpose.as_deref().map(|words| {
                 line(words, 12.5, REGULAR, p.ink_2)
                     .min_w(0.)
@@ -202,7 +197,7 @@ pub(in crate::panes) fn details(s: &InWindow, pane: u64) -> Drawn {
         let show = row()
             .key(format!("flow-template-{pane}-show"))
             .role("button")
-            .label("Show its flows")
+            .label("Show its automations")
             .focusable(true)
             .cursor(Cursor::Pointer)
             .px(S10)
@@ -211,7 +206,7 @@ pub(in crate::panes) fn details(s: &InWindow, pane: u64) -> Drawn {
             .fill(p.sheet)
             .border(1., p.control_rule)
             .border_layout()
-            .child(line("Show its flows", 12.5, SEMIBOLD, p.ink))
+            .child(line("Show its automations", 12.5, SEMIBOLD, p.ink))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 let query = rules::show_template_flows(&mut s.data.flows, &id);
                 s.windows.get_mut(tx.window_key()).panes.flows.query = TextEdit::new(query);
@@ -291,7 +286,11 @@ fn copy_row(s: &App, copy: &rules::TemplateCopy) -> El {
                 .min_w(0.)
                 .gap(S8)
                 .center_y()
-                .children(rows::avatar(s, copy.avatar.as_deref(), 16.))
+                // Titles start at one edge, also of one whose Fonso isn't known.
+                .child(rows::lead(
+                    16.,
+                    rows::avatar(s, copy.avatar.as_deref(), 16.),
+                ))
                 .child(rows::title(&copy.title, copy.small_title, p).shrink()),
         )
         .child(line(&copy.state, 11.5, REGULAR, p.ink_3).wrap())

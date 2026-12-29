@@ -125,15 +125,15 @@ impl Write {
     }
 
     /// How long the call waits: approving, switching on and labelling read
-    /// only make Service Connections ask this computer's confirmation.
+    /// only make Service Connections ask this computer's confirmation. So does
+    /// labelling write, from the version after its 0.1.0 on, for a tool that
+    /// counts as destructive now, because that lifts a restriction.
     pub fn deadline(&self) -> Deadline {
         match self.action {
-            Action::Approve | Action::TurnOn | Action::Label(Choice::Read) => {
+            Action::Approve | Action::TurnOn | Action::Label(Choice::Read | Choice::Write) => {
                 Deadline::Confirmation
             }
-            Action::TurnOff | Action::Label(Choice::Write | Choice::Destructive) => {
-                Deadline::Ordinary
-            }
+            Action::TurnOff | Action::Label(Choice::Destructive) => Deadline::Ordinary,
         }
     }
 

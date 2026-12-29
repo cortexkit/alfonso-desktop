@@ -1,10 +1,13 @@
 # Catalog review samples
 
 Source: `cortexkit/entorhinal`, `test-vectors/catalog-review-v2/`, tag
-`catalog-review-v2.21`, commit `03a28a911fff45bec13e2b7755cff43b3b0d5748`.
-The SHA-256 of `SHA256SUMS` is `9d8a71b1141315895372e4936afb3d4237d9b00814ef7396aac3878965f42c0c`.
-All files except this note are unchanged from the tag. Run `shasum -a 256 -c SHA256SUMS`
+`catalog-review-v2.24`, commit `686979c6`.
+The SHA-256 of `SHA256SUMS` is `1302aefa2a3d29ea75f3c7554fb060bb922c87261057b56532685ee1e32fb619`.
+All files except this note are unchanged from that recording. Run `shasum -a 256 -c SHA256SUMS`
 in this folder to check them.
+
+`review-changelog.json` compares a review with and without publisher notes,
+including an update that skips versions and brings its own dependency.
 
 The eleven `google-slack-*.json` files cover nine installations and two
 updates on both routes. The tests read the original replies and check the

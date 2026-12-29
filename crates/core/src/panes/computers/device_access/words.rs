@@ -5,6 +5,8 @@ pub const VIEW_ONLY: &str = "View only";
 pub const VIEW_ONLY_DETAIL: &str = "Keeps what reads and turns off every change.";
 pub const LOADING: &str = "Reading what this device may use…";
 pub const UNDO: &str = "Undo changes";
+/// Under the changes, when saving them asks the person first.
+pub const ASKS: &str = "This computer asks you to verify it\u{2019}s you when you save.";
 pub const KEYS: &[(&str, &str)] = &[
     ("↑ ↓", "Move"),
     ("→ ←", "Open or close"),
@@ -122,18 +124,8 @@ pub fn preview(
             .collect()
     };
     let mut lines = Vec::new();
-    if !preview.also_on.is_empty() {
-        lines.push(format!(
-            "Also turns on: {}.",
-            listed(&preview.also_on, false).join("; ")
-        ));
-    }
-    if !preview.also_off.is_empty() {
-        lines.push(format!(
-            "Also turns off: {}.",
-            listed(&preview.also_off, true).join("; ")
-        ));
-    }
+    // Refusals go first so a person sees what the computer won't change
+    // even if the rest of the preview needs scrolling.
     for refusal in &preview.refused {
         let label = ref_label(access, &refusal.target);
         if let Some(item) = find_use(access, &refusal.target) {
@@ -153,6 +145,21 @@ pub fn preview(
         } else {
             lines.push("Can't turn on another requested use.".into());
         }
+    }
+    if !preview.also_on.is_empty() {
+        lines.push(format!(
+            "Also turns on: {}.",
+            listed(&preview.also_on, false).join("; ")
+        ));
+    }
+    if !preview.also_off.is_empty() {
+        lines.push(format!(
+            "Also turns off: {}.",
+            listed(&preview.also_off, true).join("; ")
+        ));
+    }
+    if preview.asks {
+        lines.push(ASKS.into());
     }
     lines
 }

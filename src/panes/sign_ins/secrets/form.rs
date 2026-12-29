@@ -71,6 +71,10 @@ pub(super) struct Form {
     /// `problem` holds the too-short line (not another field's or the
     /// vault's refusal), so editing can clear it as soon as key is long enough.
     length_problem: bool,
+    /// Whether a password for sudo is offered. The form stores only on the
+    /// computer it is open on, and on Windows no Fonso runs sudo, so such a
+    /// password could never be used there.
+    pub(super) sudo: bool,
 }
 
 impl Default for Form {
@@ -90,6 +94,7 @@ impl Default for Form {
             host_problem: None,
             key_touched: false,
             length_problem: false,
+            sudo: !cfg!(windows),
         }
     }
 }
@@ -382,7 +387,7 @@ impl Drop for Form {
 
 pub(super) fn start(s: &mut App, tx: &mut Tx) {
     let page = &mut s.panes.sign_ins.secrets;
-    if page.add.is_none() && page.book.writable() && !page.busy && !page.driver.reading {
+    if page.add.is_none() && page.book.writable() && !page.busy && !page.waits() {
         page.add = Some(Form::default());
         page.question = None;
         crate::ui::focus(tx, NAME);
@@ -424,7 +429,7 @@ fn ask_store(s: &mut App, tx: &mut Tx) {
     let short_key = form.is_some_and(|form| form.length_problem);
     let host = form.and_then(|form| form.host_problem).map(|(at, _)| at);
     if result == Some(true) {
-        crate::ui::focus(tx, draw::CONFIRM);
+        draw::show_question(s, tx);
     } else if short_key {
         crate::ui::focus(tx, VALUE);
     } else if result == Some(false)
@@ -656,35 +661,40 @@ fn kinds(s: &App, form: &Form, computer: &str) -> El {
         .role("radiogroup")
         .label("Kind")
         .focus_group()
-        .children(kinds.map(|(kind, label, use_of_it)| {
-            let selected = kind == form.kind;
-            choice_card(
-                s,
-                Card {
-                    key: format!("secrets-kind-{}", kind.wire_name()),
-                    label,
-                    detail: &[use_of_it.to_owned()],
-                    mark: Mark::Radio(selected),
-                    current: selected,
-                    aside: None,
-                    note: None,
-                    danger: false,
-                },
-                move |s: &mut App, tx: &mut Tx| {
-                    pick_kind(s, kind);
-                    if editable(s) {
-                        crate::ui::focus(tx, NAME);
-                    }
-                },
-            )
-            .focusable(free)
-            .focus_selected(selected)
-            .on_focus_change(move |s: &mut App, focused, _| {
-                if focused {
-                    pick_kind(s, kind);
-                }
-            })
-        }))
+        .children(
+            kinds
+                .into_iter()
+                .filter(|(kind, ..)| form.sudo || *kind != Kind::LocalProgram)
+                .map(|(kind, label, use_of_it)| {
+                    let selected = kind == form.kind;
+                    choice_card(
+                        s,
+                        Card {
+                            key: format!("secrets-kind-{}", kind.wire_name()),
+                            label,
+                            detail: &[use_of_it.to_owned()],
+                            mark: Mark::Radio(selected),
+                            current: selected,
+                            aside: None,
+                            note: None,
+                            danger: false,
+                        },
+                        move |s: &mut App, tx: &mut Tx| {
+                            pick_kind(s, kind);
+                            if editable(s) {
+                                crate::ui::focus(tx, NAME);
+                            }
+                        },
+                    )
+                    .focusable(free)
+                    .focus_selected(selected)
+                    .on_focus_change(move |s: &mut App, focused, _| {
+                        if focused {
+                            pick_kind(s, kind);
+                        }
+                    })
+                }),
+        )
 }
 
 /// Makes the open form one for `kind`, without what was typed for another

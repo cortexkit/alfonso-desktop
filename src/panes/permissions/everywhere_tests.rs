@@ -140,6 +140,32 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
 }
 
 #[test]
+fn the_confirmation_banner_leaves_each_card_its_computer_count_and_disclosure() {
+    let mut rt = page("permission-everywhere-waiting");
+    says(
+        &rt,
+        &[
+            "4 permissions need your confirmation on this computer",
+            "1 of 2 confirmed",
+        ],
+    );
+    assert!(top_of(&rt, "Needs your confirmation on this computer").is_none());
+    let waiting = identity(&rt, "cedar-notion");
+    let fold = shared::disclosure_key(PANE, &waiting);
+    let laptop = shared::computer_key(PANE, &waiting, "75bc40e39a2f6d18c4b7e0a3d5f1c8b2");
+    let control = element(&rt, &fold);
+    assert_eq!(
+        control.label.as_deref(),
+        Some("1 of 2 confirmed, Notion for Cedar, collapsed")
+    );
+    assert!(!live(&rt).iter().any(|e| e.key.as_deref() == Some(&laptop)));
+    click(&mut rt, control.rect);
+    settle(&mut rt, 2);
+    assert!(live(&rt).iter().any(|e| e.key.as_deref() == Some(&laptop)));
+    sent_nothing(&rt);
+}
+
+#[test]
 fn the_keyboard_reaches_the_new_buttons_in_the_order_they_stand() {
     let mut rt = page("permission-everywhere-waiting");
     says(

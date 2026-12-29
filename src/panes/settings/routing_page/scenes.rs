@@ -49,7 +49,16 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-routing-draft", draft),
     ("settings-routing-task", |s| automatic(s, saved())),
     ("settings-routing-order", |s| order(s, saved())),
+    ("settings-routing-order-add", |s| {
+        order_with_picker(s, saved())
+    }),
     ("settings-routing-reviewers", |s| reviewers(s, saved())),
+    ("settings-routing-reviews", |s| {
+        task(s, &first_recorded("as-saved"), REVIEWS);
+    }),
+    ("settings-routing-tasks-no-model", |s| {
+        tab(s, first_recorded("no-model-left"), Tab::Tasks);
+    }),
     ("settings-routing-chats", |s| task(s, &saved(), HEAD)),
     ("settings-routing-models", |s| tab(s, saved(), Tab::Models)),
     ("settings-routing-plans", |s| tab(s, saved(), Tab::Plans)),
@@ -60,6 +69,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-routing-plans-paid-key-draft", paid_keys_draft),
     ("settings-routing-plans-trouble", |s| {
         tab(s, account_states(), Tab::Plans);
+    }),
+    ("settings-routing-plans-order", |s| fixed_order(s, saved())),
+    ("settings-routing-plans-order-set", |s| {
+        fixed_order(s, order_set());
     }),
     ("settings-routing-simulation-reset", simulation_reset),
     ("settings-routing-simulation", |s| simulation(s, saved())),
@@ -82,6 +95,29 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-routing-new-paid-key", |s| {
         tab(s, new_computer("one-paid-key"), Tab::Tasks);
     }),
+    // The vault keeps groups of keys from routing, beside plans that work.
+    ("settings-routing-keys-withheld", |s| {
+        tab(s, keys_withheld(&["llm-gateway"]), Tab::Tasks);
+        crate::source::vault_access::sample(&mut s.data);
+    }),
+    ("settings-routing-keys-waiting", |s| {
+        tab(s, keys_withheld(&["llm-gateway"]), Tab::Tasks);
+        crate::source::vault_access::sample_waiting(s, "llm-gateway");
+    }),
+    ("settings-routing-keys-refused", |s| {
+        tab(s, keys_withheld(&["llm-gateway"]), Tab::Tasks);
+        crate::source::vault_access::sample_refused(s, "llm-gateway", "too_many_pending");
+    }),
+    ("settings-routing-keys-too-old", |s| {
+        tab(s, keys_withheld(&["llm-gateway"]), Tab::Tasks);
+        crate::source::vault_access::sample_refused(s, "llm-gateway", "unknown_method");
+    }),
+    ("settings-routing-keys-cannot-ask", |s| {
+        let every = ["llm-provider", "llm-gateway", "media-provider"];
+        tab(s, keys_withheld(&every), Tab::Tasks);
+        crate::source::vault_access::sample(&mut s.data);
+        crate::dialog::setup::scenes::service_setup_required(s);
+    }),
     ("settings-routing-advanced", |s| {
         tab(s, saved(), Tab::Advanced);
     }),
@@ -98,6 +134,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-routing-plans-long", |s| {
         tab(s, long(), Tab::Plans);
     }),
+    ("settings-routing-plans-order-long", |s| {
+        fixed_order(s, long());
+    }),
     ("settings-routing-simulation-long", |s| {
         simulation(s, long());
     }),
@@ -109,6 +148,13 @@ fn reply(text: &str) -> Value {
 
 fn saved() -> Value {
     reply!("page")
+}
+
+/// The saved page while the vault keeps `groups` from routing.
+fn keys_withheld(groups: &[&str]) -> Value {
+    let mut page = saved();
+    page["keys_withheld"] = json!(groups);
+    page
 }
 
 /// The saved page with names much longer than any real one, some of them
@@ -270,6 +316,33 @@ fn order(s: &mut App, page: Value) {
     source::sample_choices(&mut s.data, ORDERED, models);
 }
 
+/// The model picker over the order, with models of three providers, one of
+/// them paid by use as well.
+fn order_with_picker(s: &mut App, page: Value) {
+    task(s, &page, ORDERED);
+    let model = |provider: &str, model: &str, billing: &str| {
+        let id = format!("{provider}/{model}");
+        let effort = |effort: &str| json!({"value": format!("{id}:{effort}"), "variant": effort});
+        json!({"provider": provider, "model": model, "billing": billing, "choices": [
+            {"value": id}, effort("low"), effort("medium"), effort("high")
+        ]})
+    };
+    let models = json!({"result": {"models": [
+        model("anthropic", "claude-opus-5-6", "subscription"),
+        model("anthropic", "claude-sonnet-5-6", "subscription"),
+        model("openai", "gpt-6.1-terra", "subscription"),
+        model("openai", "gpt-6-luna", "subscription"),
+        model("openai", "gpt-6.2-sol", "subscription"),
+        model("xai", "grok-4.7", "per_token"),
+    ]}});
+    let models: Choices = Query::accept(module(), module(), models.to_string().as_bytes())
+        .expect("the models are readable");
+    source::sample_choices(&mut s.data, ORDERED, models);
+    s.windows.scene_mut().gate.look_only();
+    let of = crate::dialog::choose_model::Of::Order(ORDERED.to_owned());
+    crate::dialog::choose_model::open(s, of, String::new(), &mut rune::Tx::default());
+}
+
 /// The reviewers' task, with a part that has settings of its own.
 fn reviewers(s: &mut App, mut page: Value) {
     let mut part = row(&mut page, "tasks", DELEGATED).clone();
@@ -368,6 +441,47 @@ fn paid_keys_draft(s: &mut App) {
 fn bring_paid_keys_into_sight(s: &mut App) {
     let window = s.windows.first_id();
     views_mut(s, window).routing_page.reveal_part = Some(super::plans::PAID_KEYS);
+}
+
+/// The Sign-ins and quota tab with “Fixed order” chosen, at the card that
+/// offers it.
+fn fixed_order(s: &mut App, mut page: Value) {
+    for plan in list(&mut page["plans"]) {
+        plan["strategy"]["value"] = json!("ordered");
+    }
+    tab(s, page, Tab::Plans);
+    let window = s.windows.first_id();
+    views_mut(s, window).routing_page.reveal_part = Some(super::plans::WAYS);
+}
+
+/// The saved page of somebody with five sign-ins of one plan, who put two of
+/// them in an order.
+fn order_set() -> Value {
+    let mut page = saved();
+    let one = row(&mut page, "plans", "openai");
+    let one = one["accounts"].as_array_mut().expect("its sign-ins");
+    one.truncate(1);
+    let plan = row(&mut page, "plans", "anthropic");
+    let first = plan["accounts"][0].clone();
+    let sign_in = |(at, name): (usize, &str)| {
+        let mut sign_in = first.clone();
+        sign_in["account_id"] = json!(format!("acct-claude-{at}"));
+        sign_in["label"] = json!(name);
+        sign_in
+    };
+    let names = ["Home", "Work", "Studio", "Club", "Spare"];
+    plan["accounts"] = names.into_iter().enumerate().map(sign_in).collect();
+    plan["account_order"] = json!({
+        "source": {"from": "own"}, "locked": null,
+        "account_ids": ["acct-claude-1", "acct-claude-0"]
+    });
+    page
+}
+
+/// A page of the first recording, whose reviews are of every kind.
+fn first_recorded(case: &str) -> Value {
+    let recorded = include_str!("../../../../fixtures/route-settings-page-v1.1/page.json");
+    reply(recorded)[case]["reply"].clone()
 }
 
 /// The Simulation tab with the recorded answer for a job every good-enough

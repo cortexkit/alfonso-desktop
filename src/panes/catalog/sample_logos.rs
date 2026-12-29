@@ -13,11 +13,13 @@ use crate::state::App;
 pub(crate) const GMAIL: &str = "@cortexkit/plugin-google-gmail";
 pub(crate) const NOTION: &str = "@cortexkit/plugin-notion";
 pub(crate) const LINEAR: &str = "@cortexkit/plugin-linear";
+pub(crate) const DRIVE: &str = "@cortexkit/plugin-drive";
 
-const LOGOS: [(&str, &str, &str); 3] = [
+const LOGOS: [(&str, &str, &str); 4] = [
     (GMAIL, "d", include_str!("sample-gmail.svg")),
     (NOTION, "e", include_str!("sample-notion.svg")),
     (LINEAR, "f", include_str!("sample-linear.svg")),
+    (DRIVE, "c", include_str!("sample-drive.svg")),
 ];
 
 /// Holds the logos, and their plugins where the Catalog's list lacks them.

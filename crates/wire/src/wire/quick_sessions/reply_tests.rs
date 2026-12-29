@@ -131,6 +131,36 @@ fn recorded_list_distinguishes_working_idle_and_unknown_activity() {
 }
 
 #[test]
+fn recorded_session_list_reads_the_failure_and_keeps_a_row_with_unreadable_failure() {
+    let mut reply = recording("quick-sessions-v1.5", "list-last-turn-failed.json")["reply"].clone();
+    let page = decode_list(&bytes(&reply)).unwrap();
+    assert!(page.dropped.is_empty());
+    assert_eq!(page.sessions.len(), 3);
+    assert!(
+        page.sessions[..2]
+            .iter()
+            .all(|row| row.last_turn_failed.is_none())
+    );
+    let row = &page.sessions[2];
+    assert_eq!(row.id, "qs_code");
+    let failure = row.last_turn_failed.as_ref().unwrap();
+    assert_eq!(failure.at_ms, 1_800_000_100_012);
+    assert_eq!(failure.code, "request_invalid");
+    assert_eq!(
+        failure.message,
+        r#"400: {"error":{"message":"The request is invalid."}}"#
+    );
+    assert_eq!(failure.in_a_row, 2);
+
+    reply["result"]["sessions"][2]["last_turn_failed"]["at_ms"] = json!("invalid");
+    let page = decode_list(&bytes(&reply)).unwrap();
+    assert!(page.dropped.is_empty());
+    assert_eq!(page.sessions.len(), 3);
+    assert_eq!(page.sessions[2].id, "qs_code");
+    assert!(page.sessions[2].last_turn_failed.is_none());
+}
+
+#[test]
 fn an_unknown_activity_word_keeps_the_row_but_wrong_types_do_not() {
     let mut row = chat_row();
     row["activity"] = json!("future-state");

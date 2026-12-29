@@ -38,6 +38,7 @@ use super::{Op, call_options, conn::Conn, decode};
 mod compact;
 use compact::{CacheCause, Shared};
 pub use compact::{Count, ServiceTiers, Step};
+pub mod current;
 pub mod history;
 pub mod run_start;
 
@@ -611,8 +612,9 @@ async fn read_to_through(
                     crate::module_names::ASTROCYTE,
                 ))
             })?,
-            Err(CallError::Module(refusal)) if refusal.code == "cursor_expired" => {
-                // Older than the feed holds: start over from the oldest row.
+            Err(CallError::Module(refusal)) if place_refused(after.is_some(), &refusal.code) => {
+                // The feed doesn't hold that place: start over from the
+                // oldest row.
                 *after = None;
                 send(tx, Event::Restart)?;
                 continue;
@@ -626,6 +628,16 @@ async fn read_to_through(
             return Ok(());
         }
     }
+}
+
+/// Whether a read that named a place in the feed was refused for that place.
+/// A place can be too old, or come from ahead of the feed when its module
+/// went back to an earlier state (a restored backup, an update taken back).
+/// Its first version calls the second `invalid_request`, and would refuse the
+/// same place again for good. Any other refusal says nothing about the place,
+/// so the rows held stay.
+fn place_refused(named: bool, code: &str) -> bool {
+    named && matches!(code, "cursor_expired" | "invalid_request")
 }
 
 fn send(tx: &mpsc::UnboundedSender<Event>, event: Event) -> Result<(), Stop> {
@@ -876,6 +888,18 @@ pub fn estimated_sample() -> ReadReply {
 mod tests {
     use super::*;
     use cortexkit_usage_steps::Cause;
+
+    #[test]
+    fn a_refused_place_starts_the_feed_over_and_any_other_refusal_keeps_the_rows() {
+        assert!(place_refused(true, "cursor_expired"));
+        assert!(place_refused(true, "invalid_request"));
+        // Without a place there is none to give up, and starting over again
+        // and again would never end.
+        assert!(!place_refused(false, "cursor_expired"));
+        assert!(!place_refused(false, "invalid_request"));
+        assert!(!place_refused(true, "store_unavailable"));
+        assert!(!place_refused(true, "not_permitted"));
+    }
 
     #[test]
     fn step_speed_feed_replays_announcements_replacements_and_file_rows() {

@@ -28,6 +28,7 @@ mod first_allow_tests;
 mod phase_tests;
 mod registration_tests;
 mod setup_tests;
+mod sign_in_tests;
 mod signing_tests;
 mod transport_tests;
 mod vault_tests;

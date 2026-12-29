@@ -20,43 +20,28 @@ use crate::source::reach::fake::Recorder;
 use crate::state::App;
 use crate::views::NodeView as _;
 
-#[cfg(tests_in = "paired_reads")]
-mod abilities;
-#[cfg(tests_in = "paired_reads")]
-mod approval_cards;
-#[cfg(tests_in = "paired_reads")]
-mod approvals;
-#[cfg(tests_in = "paired_reads")]
-mod context_moves;
-#[cfg(tests_in = "paired_reads")]
-mod controls;
-#[cfg(tests_in = "paired_reads")]
-mod details;
-#[cfg(tests_in = "paired_reads")]
-mod details_edits;
-#[cfg(tests_in = "paired_reads")]
-mod details_memory;
-#[cfg(tests_in = "paired_reads")]
-mod file_links;
-#[cfg(tests_in = "paired_reads")]
-mod memories;
-#[cfg(tests_in = "paired_reads")]
-mod moved_reviews;
-#[cfg(tests_in = "paired_reads")]
-mod plans;
-#[cfg(tests_in = "paired_reads")]
-mod plugins;
-#[cfg(tests_in = "paired_reads")]
-mod rebinding;
-#[cfg(tests_in = "paired_reads")]
-mod remote_lists;
+tests_in! { paired_reads: mod abilities; }
+tests_in! { paired_reads: mod approval_cards; }
+tests_in! { paired_reads: mod approvals; }
+tests_in! { paired_reads: mod asked_fonso; }
+tests_in! { paired_reads: mod context_moves; }
+tests_in! { paired_reads: mod controls; }
+tests_in! { paired_reads: mod details; }
+tests_in! { paired_reads: mod details_edits; }
+tests_in! { paired_reads: mod details_memory; }
+tests_in! { paired_reads: mod file_links; }
+tests_in! { paired_reads: mod logins; }
+tests_in! { paired_reads: mod memories; }
+tests_in! { paired_reads: mod moved_reviews; }
+tests_in! { paired_reads: mod plans; }
+tests_in! { paired_reads: mod plugins; }
+tests_in! { paired_reads: mod rebinding; }
+tests_in! { paired_reads: mod remote_lists; }
 pub(super) mod remote_panes;
-#[cfg(tests_in = "paired_reads")]
-mod shared_actions;
-#[cfg(tests_in = "paired_reads")]
-mod summarizer;
-#[cfg(tests_in = "paired_reads")]
-mod writes;
+tests_in! { paired_reads: mod shared_actions; }
+tests_in! { paired_reads: mod summarizer; }
+tests_in! { paired_reads: mod worker_controls; }
+tests_in! { paired_reads: mod writes; }
 
 pub(super) const WORKSHOP: &str = "workshop-fingerprint";
 pub(super) const WORKSHOP_BOX: &str = "0123456789abcdef0123456789abcdef";
@@ -189,10 +174,24 @@ pub(super) fn window_sized(
     height: f32,
     setup: impl FnOnce(&mut App, &str, &Recorder),
 ) -> Paired {
+    connected_window(width, height, setup, |live, here| {
+        live.stand_in_here(here.conn("this-computer"));
+    })
+    .0
+}
+
+/// A test that checks the kind of connection needs a real local client.
+/// The usual stand-in carries a paired fingerprint even when used here.
+fn connected_window<T>(
+    width: f32,
+    height: f32,
+    setup: impl FnOnce(&mut App, &str, &Recorder),
+    connect: impl FnOnce(&crate::source::Live, &Arc<Recorder>) -> T,
+) -> (Paired, T) {
     let mut rt = Box::new(super::window_of((width, height)));
     let (live, link) = LinkControl::start();
     let here = Recorder::new();
-    live.stand_in_here(here.conn("this-computer"));
+    let connection = connect(&live, &here);
     let mut agent = String::new();
     rt.update(|s, _| {
         live_sample_fleet(s);
@@ -209,18 +208,21 @@ pub(super) fn window_sized(
     link.wait_for_wake();
     rt.frame(0.);
     assert!(rt.state.data.link.is_connected());
-    Paired {
-        rt,
-        here,
-        agent,
-        _link: link,
-    }
+    (
+        Paired {
+            rt,
+            here,
+            agent,
+            _link: link,
+        },
+        connection,
+    )
 }
 
 /// Gives the app the design sample's Fonsos as a live fleet would: each
 /// named from the pinned identity read, and each at home in an active
 /// session, so a connected window's rail lists them as the sample's does.
-pub(super) fn live_sample_fleet(s: &mut App) {
+pub(crate) fn live_sample_fleet(s: &mut App) {
     let fixture: Value = json_of(include_str!(
         "../../fixtures/agent-identity-reads-v1/fleet-identity.json"
     ));

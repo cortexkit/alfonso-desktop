@@ -56,7 +56,7 @@ const VIRTUAL_AT: usize = 16;
 const LINE_ESTIMATE: f32 = 40.;
 
 /// What the page names a category's things by.
-fn named(s: &App, category: Category) -> Vec<Named> {
+pub(in crate::dialog) fn named(s: &App, category: Category) -> Vec<Named> {
     crate::panes::settings::with_spending_inputs(s, |inputs| match category {
         Category::Project => inputs.projects.to_vec(),
         Category::Alfonso => inputs.agents.to_vec(),

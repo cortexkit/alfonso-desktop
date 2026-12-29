@@ -70,6 +70,7 @@ pub fn revocable(held: &Permissions, grant: &Grant) -> bool {
 mod change_tests;
 mod email;
 mod last_read;
+mod links;
 #[cfg(test)]
 mod message_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -79,9 +80,12 @@ mod scoped;
 #[cfg(test)]
 mod secret_fleet;
 mod shared;
+#[cfg(test)]
+mod went_back_tests;
 
 pub use email::{EmailAccount, EmailRecipients, EmailScope};
 pub use last_read::LastRead;
+pub use links::Dependent;
 pub use removal::{OtherRecord, Progress, RemovalWord};
 pub use scoped::{
     Scoped, ScopedRefusal, scoped_revoke_outcome, scoped_revoke_params, send_scoped_revoke,
@@ -202,6 +206,14 @@ pub enum ScopeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub id: String,
+    /// The service the permission is for, not the module that enforces it.
+    pub service: Option<String>,
+    /// Only the catalog id, never a service name, identifies a plugin logo.
+    pub plugin: Option<String>,
+    /// A link within one provider's answer. It never authorizes another write.
+    pub ends_with_row: Option<String>,
+    /// Also part of equality: a changed set requires another review.
+    pub dependents: Vec<Dependent>,
     /// The module that enforces it and answers its revoke.
     pub module: String,
     /// What it covers, as a name: "TextEdit", "Whole computer".
@@ -258,6 +270,22 @@ pub struct Missing {
     pub status: String,
 }
 
+/// A restore can bring back permissions that were revoked after the backup.
+/// A second restore can keep the same backup date but replaces the notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Restored {
+    pub to_ms: u64,
+    pub noticed_at_ms: u64,
+}
+
+impl Restored {
+    /// Two restores can name the same backup date. Only the time of the
+    /// notice distinguishes which one the person saw.
+    pub fn seen_params(self) -> Value {
+        serde_json::json!({"noticed_at_ms": self.noticed_at_ms})
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
     pub grants: Vec<Grant>,
@@ -269,6 +297,8 @@ pub struct Inventory {
     /// A module left out permissions it couldn't read. None of those is in
     /// force until they can be read, and nothing says how many there are.
     pub incomplete: bool,
+    /// Omitted by older services or once the notice has been acknowledged.
+    pub restored: Option<Restored>,
     pub version: String,
 }
 
@@ -448,6 +478,11 @@ fn row(value: &Value, id: String, module: String) -> Grant {
     });
     Grant {
         module,
+        service: text(value, "service"),
+        plugin: value.get("plugin").and_then(|plugin| text(plugin, "id")),
+        // A row on its own cannot establish a relationship.
+        ends_with_row: None,
+        dependents: Vec::new(),
         subject: text(value, "subject_label").unwrap_or_default(),
         scope: text(value, "scope_label").unwrap_or_default(),
         removal_note: removal_note(value),
@@ -527,11 +562,29 @@ fn plain_line(value: &Value, key: &str, limit: usize) -> Option<String> {
 #[derive(Default)]
 struct Rows {
     grants: Vec<Grant>,
+    /// Direct relationships within individual provider lists, before the
+    /// combined inventory has marked identities that can't be acted on.
+    links: Vec<(usize, usize)>,
     /// The ids of Plexus rows left out for naming another module.
     skipped_plexus_ids: HashSet<String>,
 }
 
 impl Rows {
+    fn extend(&mut self, name: &str, values: &[Value], unreadable: &mut Vec<String>) {
+        if !values.iter().any(|row| row.get("ends_with_row").is_some()) {
+            for value in values {
+                self.read(name, value, unreadable);
+            }
+            return;
+        }
+        let links = links::within(values, |value| {
+            let at = self.grants.len();
+            self.read(name, value, unreadable);
+            (at < self.grants.len()).then_some(at)
+        });
+        self.links.extend(links);
+    }
+
     /// Reads `value`, a row the module `name` listed. One this app can't
     /// read is left out, with a line in `unreadable`.
     fn read(&mut self, name: &str, value: &Value, unreadable: &mut Vec<String>) {
@@ -578,6 +631,7 @@ impl Rows {
                 grant.aliased = true;
             }
         }
+        links::resolve(&mut self.grants, self.links);
         self.grants
     }
 }
@@ -585,9 +639,7 @@ impl Rows {
 /// The rows the module `name` listed, as [`Rows`] reads them.
 fn read_rows(name: &str, values: &[Value], unreadable: &mut Vec<String>) -> Vec<Grant> {
     let mut rows = Rows::default();
-    for value in values {
-        rows.read(name, value, unreadable);
-    }
+    rows.extend(name, values, unreadable);
     rows.finish(unreadable)
 }
 
@@ -609,8 +661,24 @@ pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> 
     if value.get("unchanged").and_then(Value::as_bool) == Some(true) {
         return Ok((InventoryRead::Unchanged(version), Vec::new()));
     }
+    let restored = match value.get("went_back") {
+        None => None,
+        Some(notice) => {
+            let time = |key| {
+                notice
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("a restore notice without a valid {key}"))
+            };
+            Some(Restored {
+                to_ms: time("to_ms")?,
+                noticed_at_ms: time("noticed_at_ms")?,
+            })
+        }
+    };
     let mut held = Inventory {
         version,
+        restored,
         ..Inventory::default()
     };
     let mut unreadable = Vec::new();
@@ -634,8 +702,8 @@ pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> 
         .any(|said| *said != Value::Bool(false));
         match status.as_deref() {
             Some("ok") => {
-                for value in grants.into_iter().flatten() {
-                    rows.read(&name, value, &mut unreadable);
+                if let Some(grants) = grants {
+                    rows.extend(&name, grants, &mut unreadable);
                 }
             }
             status => {
@@ -725,7 +793,14 @@ pub struct Permissions {
     /// further one waits for the usual [`REREAD`], so a service that keeps
     /// answering that way never sets off a loop of reads.
     rushed: bool,
+    /// The rows that a read last moved up, into the place of one that went, by
+    /// their module and id, and when.
+    moved_up: Option<(Instant, HashSet<(String, String)>)>,
 }
+
+/// How long the rows of a list stand in a new place before a press on one of
+/// them counts, once they moved up into the place of a row that went.
+const MOVED_UP: Duration = Duration::from_secs(1);
 
 /// A revoke cingulate saved to apply once the module holding the grant can
 /// take it. The page names it in a notice of its own: that module may be
@@ -901,9 +976,22 @@ impl Permissions {
                     && held.missing == inventory.missing
                     && held.last_read == inventory.last_read
                     && held.incomplete == inventory.incomplete
+                    && held.restored == inventory.restored
                 {
                     held.version = inventory.version;
                 } else {
+                    let at = |list: &Inventory| -> HashMap<(String, String), usize> {
+                        let rows = list.shown().map(|row| (row.module.clone(), row.id.clone()));
+                        rows.enumerate().map(|(at, row)| (row, at)).collect()
+                    };
+                    if let Some(held) = &self.inventory {
+                        let before = at(held);
+                        let mut now = at(&inventory);
+                        now.retain(|row, at| before.get(row).is_some_and(|was| *at < *was));
+                        if !now.is_empty() {
+                            self.moved_up = Some((Instant::now(), now.into_keys().collect()));
+                        }
+                    }
                     self.mail_computers = inventory
                         .shown()
                         .any(|grant| matches!(&grant.scope_kind, Some(ScopeKind::Email(Some(_)))));
@@ -917,6 +1005,17 @@ impl Permissions {
             }
             Err(reason) => self.fail(reason),
         }
+    }
+
+    /// Whether `grant`'s row just moved up into the place of one that went. The
+    /// person who presses there again means the row that stood there.
+    pub fn just_moved_up(&self, grant: &Grant, now: Instant) -> bool {
+        self.moved_up.as_ref().is_some_and(|(at, rows)| {
+            now.saturating_duration_since(*at) < MOVED_UP
+                && rows
+                    .iter()
+                    .any(|(module, id)| *module == grant.module && *id == grant.id)
+        })
     }
 
     pub fn needs_computer_names(&self) -> bool {
@@ -1108,7 +1207,8 @@ pub fn list_params_with_features(since: Option<String>) -> Value {
         "email-scope",
         "email-scope-replies",
         last_read::FEATURE,
-        INCOMPLETE
+        INCOMPLETE,
+        "permissions-went-back"
     ]);
     params
 }

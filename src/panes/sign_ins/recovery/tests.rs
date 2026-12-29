@@ -15,6 +15,7 @@ use super::driver::{Answer, receive};
 use super::*;
 
 mod choice;
+mod one_key;
 use crate::dialog::recovery_key::{CONTINUE, FINISH, GRID, NEXT, NOTICE, RESTART, WRITTEN};
 use crate::screen_tests::{click, rect_of, window_of};
 use crate::shown::Shown;
@@ -266,6 +267,25 @@ fn written(rt: &mut Runtime<App>) -> (Value, Purpose) {
 fn land(rt: &mut Runtime<App>, purpose: Purpose, answer: Answer) {
     rt.update(move |s, tx| receive(s, purpose, answer, tx));
     rt.frame(0.);
+}
+
+/// The words show once. A click on a question's notification leaves them in
+/// front, and the question where it is listed.
+#[test]
+fn a_clicked_question_never_comes_over_the_recovery_words() {
+    let mut rt = place(NO_KEY);
+    continue_from_strip(
+        &mut rt,
+        alfonso_core::sign_ins::recovery_choice::words::CHOOSE_TITLE,
+    );
+    words_shown(&mut rt, PREPARED, false);
+    let question = rt.state.model.asks[0].id.clone();
+    crate::screen_tests::click_notification(&mut rt, &question);
+    assert!(rect_of(&rt, GRID).is_some(), "the words are gone");
+    assert!(words_held(&rt));
+    assert!(step(&rt).is_some_and(|step| step.shows_words()));
+    assert!(rt.state.windows.first().covered_dialogs.is_empty());
+    assert!(rt.state.model.asks.iter().any(|ask| ask.id == question));
 }
 
 #[test]

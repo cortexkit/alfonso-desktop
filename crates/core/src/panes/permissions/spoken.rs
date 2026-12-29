@@ -2,7 +2,7 @@
 //! thing at a time, so a row says whose permission it is, which only the
 //! heading over it shows, and a button says which permission it is about.
 
-use super::everywhere::{NOT_ALLOWED, Standing};
+use super::everywhere::{NOT_ALLOWED, NOT_ALLOWED_LOCKED, Standing};
 use super::{ComputerLine, Notice, Row, answered_line};
 use crate::clock::Zone;
 use crate::spoken;
@@ -25,6 +25,7 @@ impl Row {
             | Standing::Stopped { line, .. }
             | Standing::NoThere { line } => line.as_str(),
             Standing::No => NOT_ALLOWED,
+            Standing::NoLocked => NOT_ALLOWED_LOCKED,
         });
         let state = standing.or(self.refusal);
         let what = self.what();
@@ -57,7 +58,7 @@ impl Row {
 
     /// The button that opens the permission this one is stopped by.
     pub fn stopped(&self, line: &str) -> String {
-        spoken::about(line, &self.called())
+        spoken::about(line, &self.called(), sentences::Language::English)
     }
 
     /// The control that unfolds the row's computers, whose words are `line`:
@@ -97,6 +98,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::{List, tests::list_of};
+    use crate::wire::health::ModuleNames;
     use crate::wire::permissions::{self, Permissions};
 
     /// The list of two holders' permissions, one with two of the same kind.
@@ -124,8 +126,8 @@ mod tests {
         assert_eq!(row.called(), "Send email with Gmail for Cedar");
     }
 
-    /// The heading over the row shows an agent without a name by its id. No
-    /// name repeats that.
+    /// Nothing names a Fonso by its id, neither the heading over the row nor
+    /// the row's own name.
     #[test]
     fn an_agent_without_a_name_is_a_fonso() {
         let mut held = Permissions::default();
@@ -138,9 +140,34 @@ mod tests {
             ]}],
         })));
         let group = &list_of(&held, None).given[0];
-        assert_eq!(group.name, "agent-0f3c");
+        assert_eq!(group.name, "A Fonso");
         assert_eq!(group.rows[0].called(), "Send email for A Fonso");
         assert_eq!(group.rows[0].name(), "Send email, A Fonso");
+    }
+
+    /// A module that leaves the time out sends none, which would read as 1970.
+    #[test]
+    fn a_time_the_module_left_out_isnt_shown() {
+        const NOW: i64 = 1_798_000_000_000;
+        let detail = |at: Option<i64>| {
+            let mut grant = json!({"id": "a", "module": "plexus", "scope_label": "To anyone",
+                "subject_label": "Send email", "holder": {"kind": "agent", "agent_id": "a"}});
+            if let Some(at) = at {
+                grant["granted_at_ms"] = json!(at);
+            }
+            let inventory = permissions::tests::inventory_of_reply(&json!({
+                "version": "v",
+                "modules": [{"module": "plexus", "status": "ok", "grants": [grant]}],
+            }));
+            super::super::detail(&inventory.grants[0], &ModuleNames::default(), NOW, None)
+        };
+        let without = "Until revoked \u{b7} kept by Service Connections";
+        assert_eq!(detail(None), without);
+        assert_eq!(detail(Some(0)), without);
+        assert_eq!(
+            detail(Some(NOW - 5 * 86_400_000)),
+            "Until revoked \u{b7} granted 5d ago \u{b7} kept by Service Connections"
+        );
     }
 
     #[test]

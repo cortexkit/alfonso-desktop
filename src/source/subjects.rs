@@ -46,9 +46,6 @@ impl Data {
         &self,
         agent: &str,
     ) -> Option<&alfonso_core::wire::start_status::StartStatus> {
-        if !alfonso_core::panes::chat_start::offered() && !*self.sample_chat_start {
-            return None;
-        }
         // The fleet watch can clear a start failure while an earlier
         // details reply still reports it. Prefer the watch's row when present.
         match self.residence(agent) {

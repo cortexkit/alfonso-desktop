@@ -477,6 +477,7 @@ pub struct ContentCache {
 struct CachedFile {
     content: Content,
     description: Option<Described>,
+    original: Option<OriginalFile>,
     size: usize,
     used: u64,
 }
@@ -499,6 +500,10 @@ impl ContentCache {
 
     pub fn get(&self, id: &str) -> Option<&Content> {
         Some(&self.files.get(id)?.content)
+    }
+
+    pub fn original(&self, id: &str) -> Option<&OriginalFile> {
+        self.files.get(id)?.original.as_ref()
     }
 
     /// Opening a file makes it less likely to be dropped than other files.
@@ -548,6 +553,7 @@ impl ContentCache {
             CachedFile {
                 content: read.content.clone(),
                 description,
+                original: read.original.clone(),
                 size,
                 used: self.used,
             },
@@ -1189,6 +1195,14 @@ pub fn kind_word(kind: Kind) -> &'static str {
     }
 }
 
+/// A file's kind and, when known, its size in the Artifacts list and readers.
+pub fn kind_detail(kind: Kind, bytes: Option<u64>) -> String {
+    match bytes {
+        Some(bytes) => format!("{} \u{b7} {}", kind_word(kind), crate::sizes::size(bytes)),
+        None => kind_word(kind).to_owned(),
+    }
+}
+
 /// A link's address in short: its host, then at most the last two parts of
 /// its path, so a link an agent titled "58" reads "github.com/…/pull/58".
 /// The scheme, any user name, the query and a leading "www." are left out.
@@ -1212,13 +1226,12 @@ fn address(url: &str) -> String {
 
 fn artifact_row(record: Record) -> Row {
     let kind = kind_of(&record);
-    let detail = match (kind, record.byte_count) {
-        (Kind::Link, _) => record
+    let detail = match kind {
+        Kind::Link => record
             .url
             .as_deref()
             .map_or_else(|| "Link".to_string(), address),
-        (kind, Some(bytes)) => format!("{} \u{b7} {}", kind_word(kind), crate::sizes::size(bytes)),
-        (kind, None) => kind_word(kind).to_string(),
+        _ => kind_detail(kind, record.byte_count),
     };
     Row {
         id: record.artifact_id.clone(),
@@ -1798,6 +1811,42 @@ pub const READ_DENIED: &str = concat!(
     " won't let the app open this file."
 );
 
+/// Why a file's bytes could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadFailed {
+    /// In words for the person.
+    pub reason: String,
+    /// The service or its computer couldn't be reached, was starting or busy,
+    /// or took too long: the same read may go through later.
+    pub waiting_helps: bool,
+}
+
+impl ReadFailed {
+    fn of(error: &CallError) -> Self {
+        Self {
+            reason: content_refusal(error),
+            waiting_helps: super::waiting_helps_a_read("prefrontal", error),
+        }
+    }
+}
+
+/// A reason that comes from the file itself, such as a newer version of it or
+/// an answer this app can't read: the same read would only fail again.
+impl From<String> for ReadFailed {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            waiting_helps: false,
+        }
+    }
+}
+
+impl From<ReadFailed> for String {
+    fn from(failed: ReadFailed) -> Self {
+        failed.reason
+    }
+}
+
 /// Why an artifact's bytes could not be read, in words for the person.
 fn content_refusal(error: &CallError) -> String {
     match error {
@@ -1836,8 +1885,8 @@ fn range_params(address: &Address, offset: u64, length: u64) -> Value {
 /// The bytes at `address`: their size first, then a megabyte at a time. A
 /// sealed file must match the digest Prefrontal reports for it. `conn`
 /// reaches the computer that listed the file.
-pub async fn read_bytes(conn: Conn, address: &Address) -> Result<Content, String> {
-    read_content(conn, address)
+pub async fn read_bytes(conn: Conn, address: &Address) -> Result<Content, ReadFailed> {
+    read_at(conn, address, Purpose::Ordinary)
         .await
         .map(ReadContent::into_content)
 }
@@ -1845,7 +1894,7 @@ pub async fn read_bytes(conn: Conn, address: &Address) -> Result<Content, String
 /// A read that can be offered to the cache without assuming `sealed` alone
 /// proves which file arrived or that all its bytes survived the transfer.
 pub async fn read_content(conn: Conn, address: &Address) -> Result<ReadContent, String> {
-    read_at(conn, address, None).await
+    Ok(read_at(conn, address, Purpose::Ordinary).await?)
 }
 
 /// Read a file opened in a preview, with the name and declared type the
@@ -1856,16 +1905,16 @@ pub async fn read_preview(
     name: &str,
     declared: Option<&str>,
 ) -> Result<ReadContent, String> {
-    read_at(conn, address, Some((name, declared))).await
+    Ok(read_at(conn, address, Purpose::Preview(name, declared)).await?)
 }
 
 async fn read_at(
     conn: Conn,
     address: &Address,
-    preview: Option<(&str, Option<&str>)>,
-) -> Result<ReadContent, String> {
+    purpose: Purpose<'_>,
+) -> Result<ReadContent, ReadFailed> {
     let key = address.key();
-    read_at_with(address, preview, |op, params| {
+    read_at_with(address, purpose, |op, params| {
         let conn = conn.clone();
         let key = key.clone();
         async move { timed(&key, op.name(), conn.call(op, &params, call_options())).await }
@@ -1907,8 +1956,9 @@ pub async fn save_file(
     address: &Address,
     folder: &std::path::Path,
     title: &str,
-) -> Result<std::path::PathBuf, String> {
-    save_file_with(address, folder, title, |op, params| {
+    choice: super::download::CopyChoice,
+) -> Result<super::download::SavedFile, String> {
+    save_file_with(address, folder, title, choice, |op, params| {
         let conn = conn.clone();
         async move { conn.call(op, &params, call_options()).await }
     })
@@ -1920,9 +1970,10 @@ pub async fn save_file_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
     address: &Address,
     folder: &std::path::Path,
     title: &str,
+    choice: super::download::CopyChoice,
     mut call: impl FnMut(Op, Value) -> F,
-) -> Result<std::path::PathBuf, String> {
-    use super::download::{Download, NOT_INTACT, check_size, file_name};
+) -> Result<super::download::SavedFile, String> {
+    use super::download::{CopyFile, NOT_INTACT, SavedFile, check_size, file_name};
     let body = call(Op::CoreArtifactStat, address.params())
         .await
         .map_err(|e| content_refusal(&e))?;
@@ -1938,9 +1989,14 @@ pub async fn save_file_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
         return Err("This file is still being written. Try again when it is finished.".into());
     }
     let digest = stat.sha256.as_deref().ok_or(NOT_INTACT)?;
-    let path = folder.join(file_name(title, &stat.mime));
-    let Some(mut download) = Download::begin(&path, stat.size, digest)? else {
-        return Ok(path);
+    let source = CopyFile::new(
+        folder.join(file_name(title, &stat.mime)),
+        Some(stat.size),
+        digest,
+    );
+    let (path, download) = source.begin(choice)?;
+    let Some(mut download) = download else {
+        return Ok(SavedFile { path, source });
     };
     let mut offset = 0;
     while offset < stat.size {
@@ -1954,12 +2010,14 @@ pub async fn save_file_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
         download.push(&chunk)?;
         offset += chunk.len() as u64;
     }
-    download.finish()?;
-    Ok(path)
+    Ok(SavedFile {
+        path: download.finish()?,
+        source,
+    })
 }
 
-/// [`read_bytes`] through `call`, which sends one operation with its params.
-/// Pure of the daemon, so tests drive it with recorded replies.
+/// The bytes at `address` through `call`, which sends one operation with its
+/// params. Pure of the daemon, so tests drive it with recorded replies.
 pub async fn read_bytes_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
     address: &Address,
     call: impl FnMut(Op, Value) -> F,
@@ -1973,6 +2031,15 @@ pub async fn read_bytes_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
 pub struct ReadContent {
     content: Content,
     verified_id: Option<String>,
+    original: Option<OriginalFile>,
+}
+
+/// The immutable original's size, type and digest, even when it is too large to preview.
+#[derive(Clone, Debug)]
+pub struct OriginalFile {
+    pub size: u64,
+    pub mime: String,
+    pub digest: String,
 }
 
 /// Content whose bytes nobody checked against the artifact's digest, which
@@ -1982,11 +2049,16 @@ impl From<Content> for ReadContent {
         Self {
             content,
             verified_id: None,
+            original: None,
         }
     }
 }
 
 impl ReadContent {
+    pub fn original(&self) -> Option<&OriginalFile> {
+        self.original.as_ref()
+    }
+
     pub fn verified(&self) -> bool {
         self.verified_id.is_some()
     }
@@ -2001,17 +2073,39 @@ pub async fn read_content_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
     address: &Address,
     call: impl FnMut(Op, Value) -> F,
 ) -> Result<ReadContent, String> {
-    read_at_with(address, None, call).await
+    Ok(read_at_with(address, Purpose::Ordinary, call).await?)
+}
+
+/// [`read_bytes_with`] for a file of an HTML page, which may be as large as a
+/// page's file may be.
+pub(super) async fn read_page_file_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
+    address: &Address,
+    call: impl FnMut(Op, Value) -> F,
+) -> Result<Content, String> {
+    Ok(read_at_with(address, Purpose::Page, call)
+        .await?
+        .into_content())
+}
+
+/// What a file is read for, which decides how large it may be.
+#[derive(Clone, Copy)]
+enum Purpose<'a> {
+    /// A read that names no preview.
+    Ordinary,
+    /// The reader showing a file of this name, with the type it was declared.
+    Preview(&'a str, Option<&'a str>),
+    /// One file of an HTML page, which goes to the web view as it is.
+    Page,
 }
 
 async fn read_at_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
     address: &Address,
-    preview: Option<(&str, Option<&str>)>,
+    purpose: Purpose<'_>,
     mut call: impl FnMut(Op, Value) -> F,
-) -> Result<ReadContent, String> {
+) -> Result<ReadContent, ReadFailed> {
     let stat = call(Op::CoreArtifactStat, address.params())
         .await
-        .map_err(|e| content_refusal(&e))?;
+        .map_err(|e| ReadFailed::of(&e))?;
     let stat: Stat = super::decode(&stat).map_err(|error| {
         format!(
             "{module}\u{2019}s answer could not be read: {error}",
@@ -2019,17 +2113,30 @@ async fn read_at_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
         )
     })?;
     check_identity(address, &stat)?;
-    let limit = preview.map_or(MAX_BYTES, |(name, declared)| {
-        crate::wire::preview::preview_limit(name, Some(&stat.mime), declared)
-    });
+    let original = stat
+        .sealed
+        .then(|| OriginalFile {
+            size: stat.size,
+            mime: stat.mime.clone(),
+            digest: stat.sha256.clone().unwrap_or_default(),
+        })
+        .filter(|file| !file.digest.is_empty());
+    let limit = match purpose {
+        Purpose::Ordinary => MAX_BYTES,
+        Purpose::Preview(name, declared) => {
+            crate::wire::preview::preview_limit(name, Some(&stat.mime), declared)
+        }
+        Purpose::Page => super::page::MAX_FILE_BYTES,
+    };
     if stat.size > limit {
         return Ok(ReadContent {
             content: Content::TooLarge {
                 size: stat.size,
                 limit,
-                preview: preview.is_some(),
+                preview: matches!(purpose, Purpose::Preview(..)),
             },
             verified_id: None,
+            original,
         });
     }
     let mut bytes = Vec::with_capacity(stat.size as usize);
@@ -2039,9 +2146,9 @@ async fn read_at_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
         let length = RANGE.min(stat.size - offset);
         let chunk = call(Op::CoreArtifactRange, range_params(address, offset, length))
             .await
-            .map_err(|e| content_refusal(&e))?;
+            .map_err(|e| ReadFailed::of(&e))?;
         if chunk.len() as u64 > length || (stat.sealed && chunk.is_empty()) {
-            return Err(changed.into());
+            return Err(changed.to_owned().into());
         }
         // A growing file may end before its size said; what arrived is what
         // there is.
@@ -2054,7 +2161,7 @@ async fn read_at_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
     if let (true, Some(sha256)) = (stat.sealed, &stat.sha256) {
         use sha2::Digest as _;
         if format!("{:x}", sha2::Sha256::digest(&bytes)) != *sha256 {
-            return Err(changed.into());
+            return Err(changed.to_owned().into());
         }
         // A position in an ask can change: only its echoed id proves that
         // the bytes at that position are the version the reader opened.
@@ -2070,6 +2177,7 @@ async fn read_at_with<F: Future<Output = Result<Vec<u8>, CallError>>>(
             at: Instant::now(),
         },
         verified_id,
+        original,
     })
 }
 
@@ -2395,6 +2503,54 @@ mod tests {
         }
     }
 
+    /// Which failed reads of a chat's picture go again by themselves: those
+    /// that say nothing about the file.
+    #[tokio::test]
+    async fn a_failed_read_says_whether_waiting_can_help() {
+        use super::super::conn::{PairedError, PairedFailure};
+        let refused =
+            |code: &str| CallError::Module(subc_protocol::ErrorBody::new(code, "in its words"));
+        let failed = |error: CallError| async {
+            let mut error = Some(error);
+            let address = Address::Artifact("art_one".into());
+            read_at_with(&address, Purpose::Ordinary, |_, _| {
+                std::future::ready(Err(error.take().expect("one request")))
+            })
+            .await
+            .unwrap_err()
+        };
+        for error in [
+            super::super::no_link(),
+            super::super::no_paired_link(),
+            super::super::route_dead_for_test(),
+            CallError::OutcomeUnknown("no answer in time".into()),
+            PairedError::NotSent(PairedFailure::TimedOut).into(),
+            PairedError::Failed(PairedFailure::CannotBeReached).into(),
+            refused("module_reloading"),
+            refused("module_warming"),
+            refused("store_busy"),
+        ] {
+            let words = error.to_string();
+            assert!(failed(error).await.waiting_helps, "{words}");
+        }
+        for error in [
+            refused("artifact_not_found"),
+            refused("artifact_not_byte_backed"),
+            refused("access_denied"),
+            PairedError::NotSent(PairedFailure::ReadNotShared).into(),
+            PairedError::NotSent(PairedFailure::ComputerTooOld).into(),
+        ] {
+            let words = error.to_string();
+            assert!(!failed(error).await.waiting_helps, "{words}");
+        }
+        // What the service sent can't be read, and won't be the next time.
+        let address = Address::Artifact("art_one".into());
+        let odd = read_at_with(&address, Purpose::Ordinary, |_, _| {
+            std::future::ready(Ok(b"[]".to_vec()))
+        });
+        assert!(!odd.await.unwrap_err().waiting_helps);
+    }
+
     #[tokio::test]
     async fn reader_file_streams_all_ranges_and_reuses_verified_copy() {
         use sha2::Digest as _;
@@ -2407,7 +2563,8 @@ mod tests {
             artifact: "art_test".into(),
         };
         let mut offsets = Vec::new();
-        let path = save_file_with(&address, &folder.join("art_test"), "notes", |op, params| {
+        use super::super::download::CopyChoice::Working;
+        let path = save_file_with(&address, &folder.join("art_test"), "notes", Working, |op, params| {
             assert_eq!(params["requestID"], "ask_test");
             assert_eq!(params["index"], 2);
             let reply = if op == Op::CoreArtifactStat {
@@ -2419,15 +2576,15 @@ mod tests {
                 bytes[offset..offset+length].to_vec()
             };
             std::future::ready(Ok(reply))
-        }).await.unwrap();
+        }).await.unwrap().path;
         assert_eq!(path, folder.join("art_test/notes.md"));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(offsets, vec![0, RANGE as usize]);
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-        let reused = save_file_with(&address, &folder.join("art_test"), "notes", |op, _| {
+        let reused = save_file_with(&address, &folder.join("art_test"), "notes", Working, |op, _| {
             assert_eq!(op, Op::CoreArtifactStat, "a matching copy must not request any ranges");
                 std::future::ready(Ok(serde_json::to_vec(&serde_json::json!({"result":{"size":bytes.len(),"mime":"text/markdown","sealed":true,"sha256":digest}})).unwrap()))
-        }).await.unwrap();
+        }).await.unwrap().path;
         assert_eq!(reused, path);
         assert_eq!(
             std::fs::metadata(&path).unwrap().modified().unwrap(),
@@ -2441,13 +2598,21 @@ mod tests {
                 0o644
             );
         }
+        std::fs::write(&path, b"my notes").unwrap();
+        let changed = save_file_with(&address, &folder.join("art_test"), "notes", Working, |op, _| {
+            assert_eq!(op, Op::CoreArtifactStat, "a changed copy must not request ranges either");
+            std::future::ready(Ok(serde_json::to_vec(&serde_json::json!({"result":{"size":bytes.len(),"mime":"text/markdown","sealed":true,"sha256":digest}})).unwrap()))
+        }).await.unwrap();
+        assert_eq!(changed.path, path);
+        assert!(changed.source.state().unwrap().changed());
+        assert_eq!(std::fs::read(path).unwrap(), b"my notes");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[tokio::test]
     async fn reader_file_rejects_wrong_digest_without_publishing() {
         let folder = reader_file_test_folder("digest");
-        let result = save_file_with(&Address::Artifact("art_test".into()), &folder, "note.txt", |op, _| {
+        let result = save_file_with(&Address::Artifact("art_test".into()), &folder, "note.txt", super::super::download::CopyChoice::Working, |op, _| {
             let reply = if op == Op::CoreArtifactStat {
                 serde_json::to_vec(&serde_json::json!({"result":{"size":3,"mime":"text/plain","sealed":true,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}})).unwrap()
             } else { b"abc".to_vec() };
@@ -2461,7 +2626,7 @@ mod tests {
     #[tokio::test]
     async fn reader_file_over_cap_writes_nothing() {
         let folder = reader_file_test_folder("cap").join("not-created");
-        let result = save_file_with(&Address::Artifact("art_test".into()), &folder, "huge", |op, _| {
+        let result = save_file_with(&Address::Artifact("art_test".into()), &folder, "huge", super::super::download::CopyChoice::Working, |op, _| {
             assert_eq!(op, Op::CoreArtifactStat, "over-cap files must not request ranges");
             std::future::ready(Ok(serde_json::to_vec(&serde_json::json!({"result":{"size":512_u64*1024*1024+1,"mime":"text/plain","sealed":true,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}})).unwrap()))
         }).await;

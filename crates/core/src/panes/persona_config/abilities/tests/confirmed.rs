@@ -419,6 +419,8 @@ fn a_refused_configuration_never_sends_a_confirmed_grant_again() {
         package: DRIVE.to_owned(),
         state: plugin_access::State::None,
         shared: false,
+        title: None,
+        record: None,
     }];
     let list = list(false);
     let held = calendar_only("ungranted");

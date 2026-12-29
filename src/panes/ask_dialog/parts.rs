@@ -9,30 +9,34 @@ use std::rc::Rc;
 
 use alfonso_core::model::{Ask, AskOption, Attachment, Form, Question, QuestionKind};
 use alfonso_core::panes::ask_dialog::answer::{self, Entered, Pick};
+use alfonso_core::panes::ask_dialog::file_news::{self, Answered, LooseAnswer};
 use alfonso_core::panes::ask_dialog::notes_with_answer::{
-    RowWords, open_earlier_label, with_notes,
+    RowWords, open_earlier_label, readied, with_notes,
 };
 use alfonso_core::panes::ask_dialog::{self as rules, OutcomeLine, OutcomeMark, ThreadLine};
 use alfonso_core::wire::artifacts::Kind;
 use alfonso_core::wire::notes::Waiting;
-use rune::{Color, Cursor, El, ScrollFade, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::TextArea;
 
 use super::closed_draft::{self, Slot, ToChat};
 use super::form_sight::{self, Part};
 use super::send::check::{self, Drawn};
 use super::{SERIF, photos, question_box, send};
+use crate::chat::composer;
 use crate::composer_mentions::{self as mentions, BoxAt};
 use crate::dialog::{FootAction, Weight, foot_action_with_icon};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{META, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::scale::{
+    CONVERSATION_FADE, META, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12,
+    S16,
+};
+use crate::ui::tables::{id_of, with_tables};
+use crate::ui::tick::{round_mark_in, tick_box_in};
 use crate::ui::{self, REGULAR, SEMIBOLD, icon, label};
 use alfonso_core::panes::ask_dialog::composer::MentionField;
-
-/// The fade at a scrolling column's edges where there is more beyond them.
-const FADE: f32 = 18.;
 
 /// The height of a composer's buttons and of one line of its text, and the
 /// room the composer's card keeps around them (`look::composer`).
@@ -86,23 +90,35 @@ pub(super) fn form_field(index: usize) -> String {
 /// `colour`. A link in them opens where the same link opens in a chat.
 pub(super) fn prose(s: &App, text: &str, size: f32, colour: Color) -> El {
     let style = prose_style(s, size, colour);
-    ui::reply_prose(s, text.to_string(), open_link)
-        .style(style)
-        .build(&s.kit)
-        .w_full()
+    with_tables(
+        s,
+        text,
+        || id_of(text),
+        style,
+        |style| ui::reply_prose(s, text.to_string(), open_link).style(style),
+    )
+    .w_full()
 }
 
 const CARD_PADDING: f32 = 14.;
 const EDGE: f32 = 1.;
 
 pub(super) fn explanation(s: &App, text: &str, key: &str, width: f32) -> El {
-    ui::with_diagrams(
-        ui::reply_prose(s, text.to_string(), open_link),
-        prose_style(s, 13.5, s.palette.ink_2),
-        width - 2. * (CARD_PADDING + EDGE),
-        format!("ask-diagram-{key}"),
+    let style = prose_style(s, 13.5, s.palette.ink_2);
+    with_tables(
+        s,
+        text,
+        || format!("ask-{key}"),
+        style,
+        |style| {
+            ui::with_diagrams(
+                ui::reply_prose(s, text.to_string(), open_link),
+                style,
+                width - 2. * (CARD_PADDING + EDGE),
+                format!("ask-diagram-{key}"),
+            )
+        },
     )
-    .build(&s.kit)
     .w_full()
 }
 
@@ -145,16 +161,16 @@ fn thread_words(s: &InWindow, words: &str, mine: bool, at: usize, room: f32) -> 
     } else {
         words.into()
     };
-    let markdown = mentions::sent(s, s.id(), &words);
-    ui::with_diagrams(
-        ui::links::linked(s, markdown, &words, None, open_link),
-        style,
-        room,
-        format!("ask-reply-diagram-{at}"),
-    )
-    .wrap_anywhere(true)
-    .selectable(true)
-    .build(&s.kit)
+    // The bubble is as wide as its words, so it has to be measured anew once there
+    // is room for more.
+    let id = || format!("ask-reply-{at}-{room}");
+    with_tables(s, &words, id, style, |style| {
+        let sent = mentions::sent(s, s.id(), &words);
+        let sent = ui::links::linked(s, sent, &words, None, open_link);
+        ui::with_diagrams(sent, style, room, format!("ask-reply-diagram-{at}"))
+            .wrap_anywhere(true)
+            .selectable(true)
+    })
     .w_full()
 }
 
@@ -185,19 +201,32 @@ pub(super) fn card(body: El, p: &Palette) -> El {
         .child(body)
 }
 
-/// A column of sections that scrolls on its own, its edges fading on the
-/// dialog's ground where there is more beyond them. `height` caps it.
-pub(super) fn scrolling(key: &str, sections: Vec<El>, height: Option<f32>) -> El {
-    let column = col()
-        .key(key.to_string())
-        .w_full()
-        .min_h(0.)
-        .gap(20.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-        .children(sections);
+/// A column of sections that fades where more is out of sight. `top_inset`
+/// puts the space above the first section inside the clip: at the top the
+/// section starts in the same place, but when scrolled that space can show
+/// the bottom of an earlier section.
+pub(super) fn scrolling(key: &str, sections: Vec<El>, height: Option<f32>, top_inset: f32) -> El {
+    // Paging starts the next page at the lines covered by the button at the
+    // foot of the card. It does not reveal a picked row.
+    let column = ui::scroll_fade_only(
+        col()
+            .key(key.to_string())
+            .w_full()
+            .min_h(0.)
+            .mt(-top_inset)
+            .gap(20.)
+            .scroll(ScrollSpec::default()),
+        CONVERSATION_FADE,
+    )
+    .children(sections.into_iter().enumerate().map(|(i, section)| {
+        if i == 0 && top_inset > 0. {
+            section.mt(top_inset)
+        } else {
+            section
+        }
+    }));
     match height {
-        Some(height) => column.max_h(height),
+        Some(height) => column.max_h(height + top_inset),
         None => column.grow(1.).shrink(),
     }
 }
@@ -301,10 +330,14 @@ pub(super) fn stacked(
 /// The question, in a card of the accent that marks what waits on the
 /// person, with when it was asked. A closed ask no longer waits on the
 /// person, so its card doesn't take that accent.
-pub(super) fn question(s: &App, ask: &Ask, closed: bool) -> El {
+pub(super) fn question(s: &App, ask: &Ask, closed: bool, with_fonso: bool) -> El {
     let p = &s.palette;
-    let when = rules::asked_when(ask, closed, s.model.now);
-    let words = question_box::words(s, "ask-prompt", &ask.q)
+    // An ask that another Fonso has looks like one that needs nothing of the person,
+    // but it hasn't ended. Before its own read has landed, nobody knows when it was
+    // asked.
+    let says_when = !closed || (with_fonso && ask.at > 0);
+    let when = rules::asked_when(ask, !says_when, s.model.now);
+    let words = question_box::question_words(s, "ask-prompt", &ask.q)
         .font(TextStyle::new(18., SEMIBOLD).lh(26.).family(SERIF))
         .color(p.ink)
         .wrap_anywhere();
@@ -319,7 +352,7 @@ pub(super) fn question(s: &App, ask: &Ask, closed: bool) -> El {
         .border(1., if closed { p.rule } else { p.ask_rule })
         .border_layout()
         .children(ask.label.as_ref().map(|short| {
-            question_box::words(s, "ask-label", short)
+            question_box::question_words(s, "ask-label", short)
                 .font(TextStyle::new(12.5, SEMIBOLD).lh(12.5 * crate::panes::LINE_HEIGHT))
                 .color(p.ask_ink)
                 .wrap_anywhere()
@@ -345,7 +378,12 @@ pub(super) fn question(s: &App, ask: &Ask, closed: bool) -> El {
                         .help(line)
                 }))
                 .children(spaced.then(|| el().grow(1.)))
-                .child(label(when, 12., REGULAR, p.ask_ink))
+                .child(label(
+                    when,
+                    12.,
+                    REGULAR,
+                    if closed { p.ink_3 } else { p.ask_ink },
+                ))
         }))
 }
 
@@ -377,13 +415,16 @@ const NOTE_BELOW: f32 = 380.;
 /// (`armed`), which the card shows by its colour and a tag asking for the
 /// second press; a second press answers with it. The tag sits on the card's
 /// lower edge, outside the row's layout, so readying an option moves and
-/// re-wraps nothing, and names the notes that go with the answer (`notes`). The card stands in an element keyed by the option and
-/// the question as drawn ([`Drawn::parent`]).
+/// re-wraps nothing. It names the notes that go with the answer (`notes`) and
+/// says that the words in the box for the person's own answer (`text`) don't.
+/// The card stands in an element keyed by the option and the question as
+/// drawn ([`Drawn::parent`]).
 pub(super) fn option_row(
     s: &InWindow,
     index: usize,
     option: &AskOption,
     armed: bool,
+    text: bool,
     notes: Waiting,
     width: f32,
 ) -> El {
@@ -417,7 +458,7 @@ pub(super) fn option_row(
     // Half on the card and half in the gap under it: the card's bottom
     // padding and the gap between cards are both wider than the half tag.
     let tag = armed.then(|| {
-        let words = with_notes(rules::readied_tag(option), notes);
+        let words = readied(rules::readied_tag(option), text, notes);
         readied_edge(index, &words, option.danger, p)
     });
     // What the card answers with as shown: the option, the question as filed, and
@@ -427,9 +468,11 @@ pub(super) fn option_row(
     let card = row()
         .key(send::option_key(index))
         .role("button")
-        .label(option.label.clone())
+        .label(alfonso_core::panes::notices_panel::preview_words(
+            &option.label,
+        ))
         .w_full()
-        .items_start()
+        .items_baseline()
         .gap(S12)
         .px(S12)
         .py(S10)
@@ -468,7 +511,7 @@ pub(super) fn option_row(
             p.rule_2
         })
         .cursor(Cursor::Pointer)
-        .child(chip)
+        .child(chip.self_start())
         .child(words)
         .children(note)
         .children(tag)
@@ -484,6 +527,138 @@ pub(super) fn option_row(
             }
         });
     col().key(parent).w_full().child(card)
+}
+
+/// The type sizes of an answer that can only be read, and of what stands with it. They
+/// are those of the same words where the person can press them.
+const READ_ANSWER: f32 = 14.;
+const READ_NOTE: f32 = 12.;
+const READ_TITLE: f32 = 13.5;
+const READ_SUBTITLE: f32 = 12.5;
+/// The space between an answer and its note.
+const READ_NOTE_GAP: f32 = 3.;
+
+/// What stands under a question that another Fonso has, in the place of the ways to
+/// answer: whom `asker` asked, and the answers there are to choose from, as words
+/// alone. None before the question's own read has said who has it.
+pub(super) fn to_read(s: &InWindow, ask: &Ask, asker: &str, width: f32) -> Option<El> {
+    let p = &s.palette;
+    let line = ask
+        .recipient
+        .as_ref()?
+        .not_yours(asker, sentences::Language::English);
+    let mut rows: Vec<Vec<El>> = Vec::new();
+    let one = |key: String, words: &str, detail: Option<&str>, recommended: bool| {
+        let mut note =
+            recommended.then(|| label(rules::RECOMMENDED, READ_NOTE, SEMIBOLD, p.ink_3).nowrap());
+        let words = col()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .gap(READ_NOTE_GAP)
+            .child(
+                question_box::question_words(s, format!("{key}-label"), words)
+                    .font(
+                        TextStyle::new(READ_ANSWER, SEMIBOLD)
+                            .lh(READ_ANSWER * crate::panes::LINE_HEIGHT),
+                    )
+                    .color(p.ink)
+                    .wrap_anywhere(),
+            )
+            .children(detail.map(|detail| {
+                question_box::words(s, format!("{key}-detail"), detail)
+                    .font(
+                        TextStyle::new(READ_NOTE, REGULAR)
+                            .lh(READ_NOTE * crate::panes::LINE_HEIGHT),
+                    )
+                    .color(p.ink_3)
+                    .wrap_anywhere()
+            }))
+            .children(note.take_if(|_| width < NOTE_BELOW));
+        row()
+            .key(key)
+            .w_full()
+            .items_baseline()
+            .gap(S12)
+            .px(S4)
+            .py(S10)
+            .child(words)
+            .children(note)
+    };
+    match &ask.form {
+        None => rows.extend((!ask.options.is_empty()).then(|| {
+            let options = ask.options.iter().enumerate();
+            options
+                .map(|(at, option)| {
+                    let detail = option.detail.as_deref();
+                    one(format!("ask-read-{at}"), &option.label, detail, option.rec)
+                })
+                .collect()
+        })),
+        Some(form) => rows.extend(form.questions.iter().enumerate().map(|(at, question)| {
+            let key = format!("ask-read-{at}");
+            let recommended = rules::recommended_ids(question);
+            let title = question_box::question_words(s, format!("{key}-title"), &question.title)
+                .font(TextStyle::new(READ_TITLE, SEMIBOLD))
+                .color(p.ink_2)
+                .px(S4)
+                .wrap_anywhere();
+            let subtitle = question.subtitle.as_deref().map(|subtitle| {
+                question_box::words(s, format!("{key}-subtitle"), subtitle)
+                    .font(TextStyle::new(READ_SUBTITLE, REGULAR))
+                    .color(p.ink_3)
+                    .px(S4)
+                    .wrap_anywhere()
+            });
+            let choices: Vec<El> = match &question.kind {
+                QuestionKind::Single(choices) | QuestionKind::Multi(choices) => {
+                    let choices = choices.iter().enumerate();
+                    choices
+                        .map(|(choice, held)| {
+                            let detail = held.detail.as_deref();
+                            let recommended = recommended.contains(&held.id);
+                            one(format!("{key}-{choice}"), &held.label, detail, recommended)
+                        })
+                        .collect()
+                }
+                _ => {
+                    let text = rules::recommended_text(question);
+                    let said = !text.trim().is_empty();
+                    said.then(|| one(format!("{key}-text"), &text, None, true))
+                        .into_iter()
+                        .collect()
+                }
+            };
+            std::iter::once(title)
+                .chain(subtitle)
+                .chain(choices)
+                .collect()
+        })),
+    }
+    let groups = rows.into_iter().map(|rows| {
+        let mut list = col().w_full();
+        for (at, row) in rows.into_iter().enumerate() {
+            if at > 0 && ask.form.is_none() {
+                list = list.child(el().w_full().h(1.).fill(p.rule_2));
+            }
+            list = list.child(row);
+        }
+        list
+    });
+    let line = text(line)
+        .font(crate::ui::scale::QUESTION)
+        .color(p.ink_2)
+        .key("ask-not-yours")
+        .px(S4)
+        .wrap();
+    Some(
+        col()
+            .key("ask-to-read")
+            .w_full()
+            .gap(S8)
+            .child(line)
+            .children(groups),
+    )
 }
 
 /// What Return does in a text field of the dialog.
@@ -512,6 +687,43 @@ pub(super) fn field_changed(
     if let Some(index) = form_index {
         send::typed(s, window, index);
     }
+}
+
+/// Bind the answer and clarification boxes, including the fields above their
+/// quotes. A closed question keeps the same keys but sends to the Fonso's chat.
+pub(super) fn message_field(
+    area: TextArea,
+    ask: String,
+    slot: Slot,
+    before: Option<usize>,
+    to_chat: Option<Rc<ToChat>>,
+) -> TextArea {
+    let act = move |s: &mut App, does, tx: &mut rune::Tx| {
+        if let Some(drawn) = &to_chat {
+            closed_draft::act_on_key(s, drawn, does, before, tx);
+        } else if matches!(does, alfonso_core::input::Does::Send { .. }) {
+            match slot {
+                Slot::Question => send::question(s, QUESTION, tx),
+                Slot::Answer | Slot::Form => send::own_words(s, OWN_WORDS, tx),
+            }
+        } else {
+            let which = tx.window_key();
+            let field = slot.field();
+            let draft = super::field_editor(s, which, &ask, field);
+            match before {
+                Some(index) => draft.field(index),
+                None => &mut draft.after,
+            }
+            .insert("\n");
+            field_changed(s, which, &ask, field, None);
+        }
+    };
+    let plain = act.clone();
+    area.on_submit(move |s, tx| composer::message_submit(s, tx, &plain))
+        .on_key(move |s, ev, tx| {
+            // A form's shortcut still sends its answers from the clarification box.
+            super::field_key(s, ev, tx) || composer::message_chord(s, ev, tx, &act)
+        })
 }
 
 /// The text in field `name` of ask `ask`, as an editable box of `rows`
@@ -561,7 +773,6 @@ fn words(
     let (held, field) = (ask.to_string(), name.to_string());
     let (changed_ask, changed_field) = (held.clone(), field.clone());
     let editor = edit;
-    let keys = to_chat.cloned();
     let area = TextArea::new(editor)
         .plain()
         .auto_grow(rows.0, rows.1)
@@ -571,8 +782,7 @@ fn words(
         .on_edit(move |s: &mut App| &mut super::field_editor(s, window, &held, &field).after)
         .on_change(move |s: &mut App, tx| {
             field_changed(s, tx.window_key(), &changed_ask, &changed_field, typed)
-        })
-        .on_key(move |s: &mut App, ev, tx| super::kept_key(s, keys.as_deref(), None, ev, tx));
+        });
     let area = if let Some(field) = MentionField::from_draft_key(name) {
         let at = BoxAt::Ask {
             ask: ask.into(),
@@ -594,28 +804,25 @@ fn words(
     let area = area.on_input_paste(move |s: &mut App, content, tx| {
         photos::paste(s, &paste_ask, paste_field, content, tx)
     });
-    // Return in a field is one press of the person's own; Rune calls this
-    // once for a Return that is held down.
-    let chat = to_chat.cloned();
     let area = match submit {
-        Submit::Answer | Submit::Question if chat.is_some() => {
-            area.on_submit(move |s: &mut App, tx| {
-                if let Some(drawn) = &chat {
-                    closed_draft::submit(s, drawn, None, tx);
+        Submit::Answer | Submit::Question => message_field(
+            area,
+            ask.into(),
+            Slot::of_field(name),
+            None,
+            to_chat.cloned(),
+        ),
+        Submit::Back(index) => area
+            .on_key(super::field_key)
+            .on_submit(move |s: &mut App, tx| {
+                if let Some(super::Dialog::Ask(opened)) =
+                    &mut *s.windows.get_mut(tx.window_key()).dialog
+                {
+                    opened.reached.question = index;
                 }
-            })
-        }
-        Submit::Answer => area.on_submit(|s: &mut App, tx| send::own_words(s, OWN_WORDS, tx)),
-        Submit::Question => area.on_submit(|s: &mut App, tx| send::question(s, QUESTION, tx)),
-        Submit::Back(index) => area.on_submit(move |s: &mut App, tx| {
-            if let Some(super::Dialog::Ask(opened)) =
-                &mut *s.windows.get_mut(tx.window_key()).dialog
-            {
-                opened.reached.question = index;
-            }
-            crate::ui::focus(tx, super::SURFACE);
-        }),
-        Submit::Lines => area,
+                crate::ui::focus(tx, super::SURFACE);
+            }),
+        Submit::Lines => area.on_key(super::field_key),
     };
     area.build(&s.kit)
 }
@@ -1067,23 +1274,15 @@ fn choice_card(base: El, on: bool, here: bool, p: &Palette) -> El {
         .hover_border(if on { p.ask_rule } else { p.rule_2 })
 }
 
-/// A form option's checkbox (`multi`) or radio, filled in the ask's orange
-/// while `on`. It sits level with the option's first line.
+/// A form option's tick box (`multi`) or round mark, filled in the ask's
+/// orange while `on`. It sits level with the option's first line.
 fn mark(multi: bool, on: bool, p: &Palette) -> El {
-    let base = row()
-        .size(16., 16.)
-        .mt(2.)
-        .center()
-        .radius(if multi { 4. } else { 8. });
-    if !on {
-        return base.fill(p.sheet).border(1., p.ink_4).border_layout();
-    }
-    let fill = base.fill(p.ask_mark);
-    if multi {
-        fill.child(icon(&icons::CHECK, 12., p.sheet))
+    let mark = if multi {
+        tick_box_in(p, on, true, p.ask_mark)
     } else {
-        fill.child(el().size(6., 6.).radius(3.).fill(p.sheet))
-    }
+        round_mark_in(p, on, true, p.ask_mark)
+    };
+    mark.mt(S2)
 }
 
 /// Where the arrow keys stand in a form: the question they reached, the
@@ -1126,10 +1325,14 @@ pub(super) fn form_body(
                         .w_full()
                         .gap(S2)
                         .child(
-                            question_box::words(s, format!("ask-earlier-{at}-title"), &line.title)
-                                .font(TextStyle::new(12.5, REGULAR))
-                                .color(p.ink_3)
-                                .wrap(),
+                            question_box::question_words(
+                                s,
+                                format!("ask-earlier-{at}-title"),
+                                &line.title,
+                            )
+                            .font(TextStyle::new(12.5, REGULAR))
+                            .color(p.ink_3)
+                            .wrap(),
                         )
                         .child(
                             (if width < NOTE_BELOW { col() } else { row() })
@@ -1260,7 +1463,9 @@ fn question_card(
                     )
                     .key(format!("choice-{index}-{at}"))
                     .role("button")
-                    .label(choice.label.clone())
+                    .label(alfonso_core::panes::notices_panel::preview_words(
+                        &choice.label,
+                    ))
                     .checked(on)
                     .cursor(Cursor::Pointer)
                     .child(mark(multi, on, p))
@@ -1271,7 +1476,7 @@ fn question_card(
                             .min_w(0.)
                             .gap(S2)
                             .child(
-                                question_box::words(
+                                question_box::question_words(
                                     s,
                                     format!("ask-choice-{index}-{at}-label"),
                                     &choice.label,
@@ -1319,7 +1524,7 @@ fn question_card(
                 ask,
                 &form_field(index),
                 &name,
-                &question.title,
+                &alfonso_core::panes::notices_panel::preview_words(&question.title),
                 (1, 1),
                 Submit::Back(index),
                 index,
@@ -1350,7 +1555,7 @@ fn question_card(
                 ask,
                 &form_field(index),
                 &name,
-                &question.title,
+                &alfonso_core::panes::notices_panel::preview_words(&question.title),
                 rows,
                 submit,
                 index,
@@ -1369,10 +1574,11 @@ fn question_card(
         .w_full()
         .gap(S10)
         .child({
-            let title = question_box::words(s, format!("ask-form-{index}-title"), &question.title)
-                .font(TextStyle::new(15., SEMIBOLD).family(SERIF))
-                .color(p.ink)
-                .wrap_anywhere();
+            let title =
+                question_box::question_words(s, format!("ask-form-{index}-title"), &question.title)
+                    .font(TextStyle::new(15., SEMIBOLD).family(SERIF))
+                    .color(p.ink)
+                    .wrap_anywhere();
             form_sight::marked(s, col().w_full().child(title), index, Part::Title)
         })
         .children(question.subtitle.as_deref().map(|subtitle| {
@@ -1427,10 +1633,14 @@ pub(super) fn kept_form(
                     .w_full()
                     .gap(S4)
                     .child(
-                        question_box::words(s, format!("ask-kept-{at}-title"), &question.title)
-                            .font(TextStyle::new(12., REGULAR))
-                            .color(p.ink_3)
-                            .nowrap(),
+                        question_box::question_words(
+                            s,
+                            format!("ask-kept-{at}-title"),
+                            &question.title,
+                        )
+                        .font(TextStyle::new(12., REGULAR))
+                        .color(p.ink_3)
+                        .nowrap(),
                     )
                     .child(prose(
                         s,
@@ -1647,12 +1857,26 @@ fn revision_style(mark: &str, p: &Palette) -> (f32, Color) {
     }
 }
 
-/// Natural width of the chip as drawn, capping its name but not its revision mark.
-pub(super) fn attachment_chip_width(shown: &rules::AttachmentRow, p: &Palette) -> f32 {
+/// The one mark a chip has room for: that notes on the file were answered, or
+/// else that it was revised.
+fn chip_mark(shown: &rules::AttachmentRow, answered: bool) -> Option<&'static str> {
+    if answered {
+        Some(file_news::ANSWERED_CHIP)
+    } else {
+        shown.revised
+    }
+}
+
+/// Natural width of the chip as drawn, capping its name but not its mark.
+pub(super) fn attachment_chip_width(
+    shown: &rules::AttachmentRow,
+    answered: bool,
+    p: &Palette,
+) -> f32 {
     let measure =
         |words, size, weight| rune::text::measure(words, &[], TextStyle::new(size, weight), None).0;
     let name = measure(shown.title.as_str(), CHIP_NAME_SIZE, REGULAR).min(CHIP_NAME_LIMIT);
-    let mark = shown.revised.map_or(0., |mark| {
+    let mark = chip_mark(shown, answered).map_or(0., |mark| {
         CHIP_GAP + measure(mark, REVISION_SIZE, revision_style(mark, p).0)
     });
     2. * CHIP_INSET + CHIP_TILE + CHIP_GAP + name + mark
@@ -1661,13 +1885,20 @@ pub(super) fn attachment_chip_width(shown: &rules::AttachmentRow, p: &Palette) -
 pub(super) fn attachment_chip(
     at: usize,
     shown: rules::AttachmentRow,
+    answered: bool,
     width: f32,
     p: &Palette,
 ) -> El {
+    let mark = chip_mark(&shown, answered);
+    let spoken = if answered {
+        format!("{} \u{b7} {}", shown.label, file_news::ANSWERED_CHIP)
+    } else {
+        shown.label
+    };
     let chip = chip_face(p)
         .key(format!("ask-pinned-file-{at}"))
         .role("button")
-        .label(shown.label)
+        .label(spoken)
         .w(width)
         .min_w(0.)
         .hover(p.sheet_2)
@@ -1683,7 +1914,7 @@ pub(super) fn attachment_chip(
                 .shrink()
                 .truncate(),
         )
-        .children(shown.revised.map(|mark| {
+        .children(mark.map(|mark| {
             let (weight, ink) = revision_style(mark, p);
             label(mark, REVISION_SIZE, weight, ink)
         }));
@@ -1699,14 +1930,134 @@ pub(super) fn more_chip(words: String, p: &Palette) -> El {
     chip_face(p).child(label(words, CHIP_NAME_SIZE, REGULAR, p.ink_2))
 }
 
+pub(super) const LOOSE_ANSWER: &str = "ask-loose-answer";
+pub(super) const LOOSE_CHIP: &str = "ask-pinned-loose-answer";
+
+fn opens_loose(control: El, answer: &LooseAnswer<'_>, words: String, can_open: bool) -> El {
+    let Some(artifact) = answer.review.artifact.clone().filter(|_| can_open) else {
+        return control;
+    };
+    let review = answer.review.id.clone();
+    ui::pressable(
+        control
+            .role("button")
+            .label(words)
+            .focusable(true)
+            .keyboard_focus_only()
+            .cursor(Cursor::Pointer),
+        move |s, tx| super::read_loose(s, &review, &artifact, tx),
+    )
+}
+
+pub(super) fn loose_chip_width(answer: &LooseAnswer<'_>) -> f32 {
+    let weight = if answer.is_new { SEMIBOLD } else { REGULAR };
+    2. * CHIP_INSET
+        + rune::text::measure(
+            file_news::ANSWERED_CHIP,
+            &[],
+            TextStyle::new(REVISION_SIZE, weight),
+            None,
+        )
+        .0
+}
+
+pub(super) fn loose_chip(
+    answer: &LooseAnswer<'_>,
+    words: String,
+    can_open: bool,
+    width: f32,
+    p: &Palette,
+) -> El {
+    let (weight, ink) = if answer.is_new {
+        (SEMIBOLD, p.info)
+    } else {
+        (REGULAR, p.ink_3)
+    };
+    let chip = chip_face(p).key(LOOSE_CHIP).w(width).min_w(0.).child(
+        label(file_news::ANSWERED_CHIP, REVISION_SIZE, weight, ink)
+            .min_w(0.)
+            .shrink()
+            .truncate(),
+    );
+    opens_loose(chip, answer, words, can_open)
+}
+
+/// `line`, whose words open the copy `earlier` of the file at `at`. It is as wide
+/// as its words, so a press beside them opens the file the question carries now.
+fn opens_earlier(
+    line: El,
+    (at, attachment, words): (usize, &Attachment, &str),
+    earlier: String,
+) -> El {
+    line.self_start()
+        .role("button")
+        .label(open_earlier_label(&attachment.title, words))
+        .focusable(true)
+        .keyboard_focus_only()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+            super::read_earlier(s, at, earlier.clone(), tx);
+        })
+}
+
+fn answer_mark(words: String, p: &Palette) -> El {
+    row()
+        .self_start()
+        .px(S6)
+        .radius(RADIUS_CHIP)
+        .fill(p.info_wash)
+        .min_w(0.)
+        .shrink()
+        .child(
+            label(words, REVISION_SIZE, SEMIBOLD, p.info)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+}
+
+pub(super) fn loose_answer_row(
+    answer: &LooseAnswer<'_>,
+    name: &str,
+    can_open: bool,
+    divided: bool,
+    p: &Palette,
+) -> El {
+    let words = answer.words(name);
+    let status = if answer.is_new {
+        answer_mark(words.clone(), p).key("ask-loose-answer-new")
+    } else {
+        label(words.clone(), REVISION_SIZE, REGULAR, p.ink_3)
+            .min_w(0.)
+            .shrink()
+            .truncate()
+    };
+    let mut row = row()
+        .key(LOOSE_ANSWER)
+        .w_full()
+        .gap(S12)
+        .py(S10)
+        .center_y()
+        .radius(RADIUS_CARD)
+        .child(file_tile(Kind::Markdown, p))
+        .child(col().grow(1.).shrink().min_w(0.).child(status));
+    if answer.review.artifact.is_some() && can_open {
+        row = row.child(attachment_arrow(false, p));
+    }
+    if divided {
+        row = row.border_sides([1., 0., 0., 0.], p.rule).border_layout();
+    }
+    opens_loose(row, answer, words, can_open)
+}
+
 /// A file opens beside the question; a link opens where it leads. `notes` is
 /// what the row says of the person's notes, with the earlier copy that its
-/// words about one open, when they do.
+/// words about one open, when they do. `answered` says that the Fonso
+/// answered notes, and opens the copy they are on in the same way.
 pub(super) fn attachment_row(
-    at: usize,
-    attachment: &Attachment,
-    last: Option<&str>,
+    (at, attachment, last): (usize, &Attachment, Option<&str>),
     (notes, earlier): &(RowWords, Option<String>),
+    answered: Option<Answered>,
     zone: alfonso_core::clock::Zone,
     p: &Palette,
 ) -> El {
@@ -1744,26 +2095,24 @@ pub(super) fn attachment_row(
                 .key(format!("attachment-{at}-notes-stay"))
         }))
         .children(notes.earlier.as_ref().map(|words| {
-            let line = text(words.clone())
-                .font(META)
-                .wrap()
-                .key(format!("attachment-{at}-notes-earlier"));
-            let Some(earlier) = earlier.clone() else {
-                return line.color(p.ink_3);
-            };
-            // As wide as its words, so a press beside them opens the file
-            // the question carries now.
-            line.color(p.ink)
-                .self_start()
-                .role("button")
-                .label(open_earlier_label(&attachment.title, words))
-                .focusable(true)
-                .keyboard_focus_only()
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut App, tx: &mut rune::Tx| {
-                    super::read_earlier(s, at, earlier.clone(), tx);
-                })
+            let key = format!("attachment-{at}-notes-earlier");
+            let line = text(words.clone()).font(META).wrap().key(key);
+            match earlier.clone() {
+                None => line.color(p.ink_3),
+                Some(earlier) => opens_earlier(line.color(p.ink), (at, attachment, words), earlier),
+            }
         }));
+    let mut spoken = notes.spoken(shown.label.clone());
+    if let Some(answered) = answered {
+        spoken = format!("{spoken} \u{b7} {}", answered.words);
+        let key = format!("attachment-{at}-answered");
+        // The mark that the ask's card in a list has for the same news.
+        let mark = answer_mark(answered.words.clone(), p).key(key);
+        words = words.child(match answered.earlier {
+            None => mark,
+            Some(earlier) => opens_earlier(mark, (at, attachment, &answered.words), earlier),
+        });
+    }
     if let Some(mark) = shown.revised {
         let (weight, ink) = revision_style(mark, p);
         words = words.child(label(mark, REVISION_SIZE, weight, ink));
@@ -1771,7 +2120,7 @@ pub(super) fn attachment_row(
     let row = row()
         .key(format!("attachment-{at}"))
         .role(if link { "link" } else { "button" })
-        .label(notes.spoken(shown.label))
+        .label(spoken)
         .w_full()
         .gap(S12)
         .py(S10)
@@ -1779,21 +2128,25 @@ pub(super) fn attachment_row(
         .radius(RADIUS_CARD)
         .child(file_tile(shown.kind, p))
         .child(words)
-        .child(icon(
-            if link {
-                &icons::EXTERNAL_LINK
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            13.,
-            p.ink_3,
-        ));
+        .child(attachment_arrow(link, p));
     let row = attachment_controls(row, at, link);
     if at > 0 {
         row.border_sides([1., 0., 0., 0.], p.rule).border_layout()
     } else {
         row
     }
+}
+
+fn attachment_arrow(link: bool, p: &Palette) -> El {
+    icon(
+        if link {
+            &icons::EXTERNAL_LINK
+        } else {
+            &icons::CHEVRON_RIGHT
+        },
+        13.,
+        p.ink_3,
+    )
 }
 
 fn attachment_controls(row: El, at: usize, link: bool) -> El {

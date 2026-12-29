@@ -52,6 +52,12 @@ pub(crate) fn editors(s: &App) -> &Editors<Owner> {
     &s.panes.settings.budgets
 }
 
+/// Whether the rules dialog holds a choice that isn't in the draft yet.
+pub(crate) fn rules_changed(s: &App) -> bool {
+    let rules = editors(s).rules();
+    rules.is_some_and(alfonso_core::panes::spending::editors::RulesDialog::changed)
+}
+
 fn owner(s: &App, which: impl Which) -> Owner {
     Driver::owner(s, which)
 }
@@ -210,7 +216,7 @@ pub(crate) fn edit_blocked_by(
         return Some(alfonso_core::panes::spending::base::BASE_UNREAD.into());
     };
     if Driver::level_review(&s.data).locked(&key) {
-        return Waiting::Applying(key).notice(&s.data.settings);
+        return Waiting::Applying(key).notice(&s.data.settings, &s.data.module_names);
     }
     if restore::reserved(s, &key)
         || reviewing(s).is_some_and(|(reviewer, shown)| {
@@ -504,8 +510,16 @@ pub(crate) fn review_blocked_by(
         Err(Waiting::NoEdits) if change_count(s) > 0 => {
             Some(alfonso_core::panes::spending::draft::NOT_ADDED.into())
         }
-        Err(why) => why.notice(state),
+        Err(why) => why.notice(state, &s.data.module_names),
     }
+}
+
+/// Why the last press on Review… opened nothing, or the review it opened was
+/// put aside. The press may be tried again; the reason goes with the next
+/// change or review.
+pub(crate) fn set_aside(s: &App) -> Option<String> {
+    let why = Driver::level_review(&s.data).set_aside(&key(s)?)?;
+    Some(why.to_owned())
 }
 
 /// Why window `which` can't discard the draft now; none when it can.
@@ -903,7 +917,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     if dialog_over(s, window) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
         changed = true;
     }
     // A picture's place on the page, once its window has a frame.
@@ -966,10 +980,14 @@ pub(crate) fn changes(s: &App) -> Vec<words::Change> {
     words::changes(&s.data.settings, editors(s))
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_edit_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_edit_tests.rs"]
+    mod tests;
+}
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_chain_tests.rs"]
-mod chain_tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_chain_tests.rs"]
+    mod chain_tests;
+}

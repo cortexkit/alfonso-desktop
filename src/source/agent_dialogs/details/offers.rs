@@ -185,6 +185,15 @@ fn keep(data: &mut Data, computer: String, active: &Arc<()>, catalog: DetailsCat
 /// shows can reach another computer.
 pub(crate) fn scene(data: &mut Data, computer: &str) {
     let link = scene_link();
+    attach(data, computer, link);
+}
+
+/// A proposal filed before the computer could list its own chat programs.
+pub(crate) fn earlier_hire(data: &mut Data, computer: &str) {
+    attach(data, computer, scene_link_without(Op::CoreChatHosts));
+}
+
+fn attach(data: &mut Data, computer: &str, link: Arc<dyn PairedLink>) {
     Shown::apply(&mut data.computer_bindings, |held| {
         !held.resolve([(computer.to_owned(), link)]).is_empty()
     });
@@ -267,14 +276,35 @@ impl PairedCatalogWatch for SceneCatalog {
             return Box::pin(std::future::pending());
         }
         let lacks = self.lacks;
-        Box::pin(async move { Some(Arc::new(SceneView { lacks }) as Arc<dyn PairedCatalogView>) })
+        Box::pin(async move {
+            Some(Arc::new(SceneView::AllExcept(lacks)) as Arc<dyn PairedCatalogView>)
+        })
     }
 }
 
 /// A picture can hold a current folder list, but every call, watch and
 /// change still fails as not sent.
-struct SceneView {
-    lacks: Option<&'static str>,
+enum SceneView {
+    AllExcept(Option<&'static str>),
+    // Recording a session does not also share the computer's folders.
+    #[cfg(test)]
+    SessionsOnly,
+}
+
+/// A session test registers each recording link itself. Reading every
+/// connected computer's catalog here could mark an unregistered link ready.
+#[cfg(test)]
+pub(crate) fn earlier_programs(data: &mut Data, computer: &str) {
+    let binding = data
+        .computer_bindings
+        .get(computer)
+        .expect("a bound recording link")
+        .clone();
+    let view = SceneView::SessionsOnly;
+    let catalog = DetailsCatalog::seen(binding, Some(Arc::new(view)));
+    data.details_actions
+        .offers
+        .record(computer.to_owned(), catalog);
 }
 
 impl PairedCatalogView for SceneView {
@@ -283,7 +313,13 @@ impl PairedCatalogView for SceneView {
     }
 
     fn offers(&self, op: CatalogOp) -> bool {
-        self.lacks != Some(op.method)
+        match self {
+            Self::AllExcept(lacks) => *lacks != Some(op.method),
+            #[cfg(test)]
+            Self::SessionsOnly => crate::source::quick_sessions::readiness::NEEDS
+                .iter()
+                .any(|needed| needed.name() == op.method),
+        }
     }
 
     fn recheck(&self, required: &[CatalogOp]) -> Result<(), PairedError> {

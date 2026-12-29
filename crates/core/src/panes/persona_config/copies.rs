@@ -45,10 +45,10 @@ pub const OFF: &str = "Off";
 /// The heading over the copies and declarations that need a look.
 pub const ATTENTION: &str = "Needs attention";
 pub const HISTORY: &str = "History";
-pub const EXPIRED: &str = "Expired";
+pub const ENDED: &str = "Ended";
 pub const TIME_PASSED: &str = "Scheduled time passed";
 pub const STATE_UNKNOWN: &str = "State unknown";
-pub const RETURNING: &str = "Waiting for the flow to return";
+pub const RETURNING: &str = "Waiting for the automation to return";
 
 /// The packages whose copy of a template is a reminder, when the copy has
 /// one instant to run at: the plain package, and the Catalog's, whose
@@ -112,7 +112,7 @@ impl Attention {
             Self::FirstInstall(attempt) => Some(first_attempt_words(*attempt)),
             Self::Failed => Some("Run failed"),
             Self::SafetyStop => Some("Stopped automatically"),
-            Self::Expired => Some(EXPIRED),
+            Self::Expired => Some(ENDED),
             Self::TimePassed => Some(TIME_PASSED),
             Self::StateUnknown => Some(STATE_UNKNOWN),
             Self::Returning => Some(RETURNING),
@@ -270,6 +270,13 @@ pub struct Split {
     pub from_kinds: usize,
     pub kinds: usize,
     pub separate: usize,
+}
+
+/// Copies that can still run for a Fonso and will be removed on retirement.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RetirementFlows {
+    pub reminders: Vec<i64>,
+    pub automations: usize,
 }
 
 /// The tab's copies and the declaration rows that stand for missing ones.
@@ -588,6 +595,7 @@ struct KindOf<'a> {
 }
 
 /// The configuration's kinds, by package and by template id.
+#[derive(Default)]
 struct Kinds<'a> {
     by_package: BTreeMap<&'a str, KindOf<'a>>,
     /// Each template id with the one kind that maps to it; none where two
@@ -859,6 +867,15 @@ fn one_time_at(flow: &Flow) -> Option<i64> {
     when.schedule.as_ref()?.at_ms()
 }
 
+/// A reminder's schedule can be known before its declaration is read.
+fn reminder_schedule(flow: &Flow, linked: bool) -> bool {
+    linked
+        || (matches!(
+            flow.display.template.as_deref(),
+            Some("remind-at" | "cortexkit--flow-remind-at")
+        ) && one_time_at(flow).is_some())
+}
+
 /// Where `flow` stands at `now`, with its declaration when the current
 /// persona list links it. The first rule that holds places it.
 fn home(
@@ -878,7 +895,7 @@ fn home(
     if state == "needs_reconcile" {
         return attention(Attention::Reconcile);
     }
-    let disabled = state == "disabled";
+    let disabled = state == "disabled" || (state == "pending_approval" && flow.move_stopped());
     let by = flow.disabled.as_ref().and_then(|(by, _)| by.as_deref());
     // A reminder can still run after its scheduled time. Only a recorded
     // outcome, an explicit cancellation or expiry ends an active reminder.
@@ -974,6 +991,62 @@ struct Joined<'a> {
     claims: Claims<'a>,
 }
 
+impl<'a> Joined<'a> {
+    fn new(configuration: &'a Configuration, list: &'a List, kinds: &Kinds<'a>) -> Self {
+        let declarations = Declarations::of(list);
+        let claims = Claims::of(configuration, kinds, list, &declarations);
+        Self {
+            list,
+            persona: list
+                .persona
+                .as_ref()
+                .map_or("", |persona| persona.id.as_str()),
+            declarations,
+            claims,
+        }
+    }
+}
+
+/// As on Automations, classify only distinct copies aimed at this Fonso.
+/// The overview is enough to place its copies before the persona list is available.
+pub fn retirement_flows(
+    held: &Flows,
+    agent: &str,
+    configuration: Option<&Configuration>,
+    now: i64,
+) -> Option<RetirementFlows> {
+    let overview = overview_of(held, agent)?.as_ref().ok()?;
+    if overview.membership_unknown {
+        return None;
+    }
+    let list = configuration.and_then(|config| aligned(agent, config, held));
+    let kinds = configuration.map_or_else(Kinds::default, |config| Kinds::of(config, list));
+    let mut joined = configuration
+        .zip(list)
+        .map(|(config, list)| Joined::new(config, list, &kinds));
+    let mut flows = RetirementFlows::default();
+    for (flow, listed) in distinct(overview, agent) {
+        let row = copy_row(flow, listed, agent, &kinds, joined.as_mut(), now);
+        if !matches!(
+            row.home,
+            Home::Active | Home::Paused | Home::Approval | Home::OnHold
+        ) {
+            continue;
+        }
+        let at = one_time_at(flow);
+        if at.is_some() && row.last_run.is_some() {
+            continue;
+        }
+        if let Some(at) = at.filter(|_| reminder_schedule(flow, row.reminder)) {
+            flows.reminders.push(at);
+        } else {
+            flows.automations += 1;
+        }
+    }
+    flows.reminders.sort_unstable();
+    Some(flows)
+}
+
 /// The tab's copies for `sources.agent`.
 pub fn copies<'a>(sources: &Sources<'a, '_>) -> Copies<'a> {
     let Sources {
@@ -990,19 +1063,7 @@ pub fn copies<'a>(sources: &Sources<'a, '_>) -> Copies<'a> {
     // the configuration last changed, never from one kept beside a failure.
     let current = listed.current && list.is_some();
     let kinds = Kinds::of(configuration, list);
-    let mut joined = list.map(|list| {
-        let declarations = Declarations::of(list);
-        let claims = Claims::of(configuration, &kinds, list, &declarations);
-        Joined {
-            list,
-            persona: list
-                .persona
-                .as_ref()
-                .map_or("", |persona| persona.id.as_str()),
-            declarations,
-            claims,
-        }
-    });
+    let mut joined = list.map(|list| Joined::new(configuration, list, &kinds));
     let (overview, read) = match overview_of(held, agent) {
         None => (None, Read::Reading),
         Some(Err(reason)) => (None, Read::Failed(reason)),
@@ -1090,11 +1151,7 @@ fn copy_row<'a>(
         && one_time_at(flow).is_some();
     // The overview can arrive before the persona list. The template ID
     // establishes the schedule, not a link to a particular persona's switch.
-    let reminder_schedule = reminder
-        || (matches!(
-            flow.display.template.as_deref(),
-            Some("remind-at" | "cortexkit--flow-remind-at")
-        ) && one_time_at(flow).is_some());
+    let reminder_schedule = reminder_schedule(flow, reminder);
     let (home, attention) = match listed {
         Listed::Differing => (Home::Attention, Some(Attention::StateUnknown)),
         Listed::Once | Listed::Repeated => home(flow, declaration, reminder_schedule, now),
@@ -1178,12 +1235,12 @@ fn never_carries(row: &CopyRow) -> bool {
 fn catalog_words(declaration: &Declaration) -> Option<&'static str> {
     match (&declaration.state, declaration.reason.as_deref()) {
         (State::Pending, Some("pending")) => Some(APPROVAL),
-        (State::Pending, _) => Some("This flow is already waiting for setup."),
+        (State::Pending, _) => Some("This automation is already waiting for setup."),
         (State::Error, Some("not_installed")) => Some("Not installed"),
         (State::Error, Some("param_required")) => {
             Some("This automation needs some settings before it can run.")
         }
-        (State::Error, _) => Some("Automations refused to turn on this flow."),
+        (State::Error, _) => Some("Automations refused to turn on this automation."),
         _ if declaration.need == Some(Need::Mandatory) => Some(super::Tag::Mandatory.words()),
         _ => None,
     }

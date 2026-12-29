@@ -690,7 +690,16 @@ fn a_list_press_acts_again_once_the_window_is_back_in_settings() {
 /// inside an entry acts only while that entry is open.
 #[test]
 fn a_press_from_a_page_or_entry_the_window_has_left_acts_on_nothing() {
-    let mut rt = names(json!(["one", "two"]));
+    // Beside another setting, since a module's only list opens in place of
+    // its page.
+    let mut rt = form(
+        json!({
+            "names": {"type": "array", "x-ck-ordered": true, "items": {"type": "string"}},
+            "limit": {"type": "integer"},
+        }),
+        json!({"names": ["one", "two"]}),
+        Page::Values(sample::READER.into(), "/names".into()),
+    );
     let key = reader();
     let item = fields::target(&rt.state, &key, "/names/0").item(Some(json!("one")));
     rt.update(|s, tx| go(s, pane_id(s), Page::Module(sample::READER.into()), tx));

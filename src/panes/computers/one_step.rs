@@ -9,14 +9,16 @@ use alfonso_core::computer_labels::Called;
 use alfonso_core::gate::{Operation, Press};
 use alfonso_core::panes::computers::{
     self as computers, DeviceRow,
-    one_step::{self as rules, Action, Card, Computer, Look, Mark, Offered, Step, Tone, Who},
+    one_step::{
+        self as rules, Action, Card, Computer, LeftOut, Look, Mark, Offered, Step, Tone, Who,
+    },
 };
 use alfonso_core::wire::{remote_pairing::Class, remote_pairing_batch::Failure};
 use rune::{El, TextStyle, Tx, col, row};
 
 use super::{Control, line};
 use crate::ui::action::Size;
-use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
+use crate::ui::scale::{QUESTION, S2, S4, S6, S8, S10, S12};
 use crate::{
     holder::pane_key,
     icons::{CIRCLE_ALERT, CIRCLE_CHECK, CIRCLE_DASHED, CLOCK, TRIANGLE_ALERT},
@@ -27,8 +29,8 @@ use crate::{
 };
 
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }
 mod this_app;
 
 /// Whose card the batch this app follows belongs to.
@@ -65,7 +67,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             // A test offers the card only where it says so, on every system.
-            offered: if cfg!(test) {
+            offered: if cfg!(any(test, feature = "test-support")) {
                 Offered::default()
             } else {
                 Offered::here(cfg!(target_os = "linux"))
@@ -89,6 +91,7 @@ pub(super) struct View<'a> {
     pub(super) who: Who<'a>,
     pub(super) step: Step,
     pub(super) computers: Vec<Computer>,
+    pub(super) left_out: Vec<LeftOut>,
     pub(super) cancelling: bool,
     pub(super) problem: Option<Failure>,
     /// Why this app's own side couldn't start, in place of `problem`.
@@ -107,6 +110,7 @@ impl View<'_> {
             self.who,
             &self.step,
             &self.computers,
+            &self.left_out,
             self.cancelling,
             self.problem.as_ref(),
         );
@@ -132,29 +136,12 @@ fn computer_name(s: &App, fingerprint: &str, sent: &str) -> String {
     )
 }
 
-/// How many of this computer's computers don't list the device as one this
-/// computer confirmed for them.
-fn others(s: &App, fingerprint: &str) -> usize {
-    s.data.computers.inventory.as_ref().map_or(0, |inventory| {
-        inventory
-            .devices
-            .iter()
-            .filter(|d| d.class == "computer")
-            .filter(|d| {
-                d.remote_pairing
-                    .as_ref()
-                    .is_none_or(|r| !r.confirmed_devices.iter().any(|f| f == fingerprint))
-            })
-            .count()
-    })
-}
-
 /// The card for a phone's or app's opened row, if it has one.
 pub(super) fn device_view<'a>(s: &'a App, device: &'a DeviceRow) -> Option<View<'a>> {
     let held = &s.panes.computers.one_step;
     let owner = Owner::Device(device.fingerprint.clone());
     let who = Who::Device {
-        name: &device.name,
+        name: &device.spoken_name,
         class: if device.phone {
             Class::Phone
         } else {
@@ -167,6 +154,7 @@ pub(super) fn device_view<'a>(s: &'a App, device: &'a DeviceRow) -> Option<View<
         who,
         step,
         computers,
+        left_out: rules::left_out(&s.data.computers, Some(&device.fingerprint)),
         cancelling: matches!(
             batch.cancel(),
             Some((
@@ -192,8 +180,9 @@ pub(super) fn device_view<'a>(s: &'a App, device: &'a DeviceRow) -> Option<View<
     if !held.offered.devices || (held.owner.is_some() && !batch.ended()) {
         return None;
     }
-    let others = others(s, &device.fingerprint);
-    (others > 0).then(|| view(Step::Rest { others }, Vec::new()))
+    let others = rules::others(&s.data.computers, &device.fingerprint);
+    let view = view(Step::Rest { others }, Vec::new());
+    (others > 0 || !view.left_out.is_empty()).then_some(view)
 }
 
 /// This app's own card under the computer list, if it has one now.
@@ -232,7 +221,7 @@ fn device_rows(s: &App) -> Vec<DeviceRow> {
         .as_ref()
         .map_or(&[][..], |i| i.devices.as_slice());
     // One-step pairing cards don't show device versions.
-    computers::device_rows(devices, held.names(), None, false).map_or_else(Vec::new, |d| d.rows)
+    computers::device_rows(devices, held.names(), None).map_or_else(Vec::new, |d| d.rows)
 }
 
 /// The owner of the card a key in `pane` of the window `which` reaches: the
@@ -442,29 +431,48 @@ fn computer_row(s: &InWindow, pane: u64, owner: &Owner, item: &rules::Row) -> El
                 line(words.clone(), 12., REGULAR, detail_ink(*tone, p)).wrap()
             }));
     let state = line(item.state, 12., REGULAR, tone_ink(item.tone, p)).nowrap();
+    let label = format!("{}, {}", item.name, item.state);
+    // The state stands level with the name, above a reason that wraps.
+    list_row(label, mark(item.mark, p)).child(words).child(
+        row()
+            .gap(S10)
+            .items_start()
+            .child(row().h(18.).center_y().child(state))
+            .children(
+                item.check
+                    .clone()
+                    .map(|check| button(s, pane, owner, "Check again", check, Look::Plain)),
+            ),
+    )
+}
+
+/// A computer that doesn't take part, greyed, with why.
+fn left_out_row(words: &str, p: &Palette) -> El {
+    let mark = icon(&CIRCLE_ALERT, 14., p.ink_3).a11y_hidden();
+    list_row(words.to_owned(), mark).child(
+        rune::text(words.to_owned())
+            .font(QUESTION)
+            .color(p.ink_3)
+            .min_w(0.)
+            .shrink()
+            .grow(1.)
+            .wrap_anywhere(),
+    )
+}
+
+/// The start of a computer's row: its mark, level with the first line of what
+/// follows. `label` is what a screen reader calls the row.
+fn list_row(label: String, mark: El) -> El {
     row()
         .role("listitem")
-        .label(format!("{}, {}", item.name, item.state))
+        .label(label)
         .w_full()
         .min_w(0.)
-        // The state stands level with the name, above a reason that wraps.
         .items_start()
         .gap(S10)
         .px(S12)
         .py(7.)
-        .child(row().h(18.).center_y().child(mark(item.mark, p)))
-        .child(words)
-        .child(
-            row()
-                .gap(S10)
-                .items_start()
-                .child(row().h(18.).center_y().child(state))
-                .children(
-                    item.check
-                        .clone()
-                        .map(|check| button(s, pane, owner, "Check again", check, Look::Plain)),
-                ),
-        )
+        .child(row().h(18.).center_y().child(mark))
 }
 
 /// A detail line's ink: the secondary ink for a soft line, the tone's own
@@ -541,7 +549,8 @@ pub(super) fn draw(s: &InWindow, pane: u64, view: &View<'_>, framed: bool) -> El
                 .children(b.chip.then(|| key_cap(b.action.key(), p)))
         })
         .collect();
-    if card.rows.is_empty() && card.alarms.is_empty() && card.note.is_none() {
+    let listed = !card.rows.is_empty() || !card.left_out.is_empty();
+    if !listed && card.alarms.is_empty() && card.note.is_none() {
         // The resting card: its words, with the button beside them, or
         // under them in a narrow pane.
         let text = col()
@@ -570,7 +579,7 @@ pub(super) fn draw(s: &InWindow, pane: u64, view: &View<'_>, framed: bool) -> El
             )
         };
     }
-    let list = (!card.rows.is_empty()).then(|| {
+    let list = listed.then(|| {
         col()
             .role("list")
             .label("Your computers")
@@ -584,6 +593,7 @@ pub(super) fn draw(s: &InWindow, pane: u64, view: &View<'_>, framed: bool) -> El
                     .iter()
                     .map(|item| computer_row(s, pane, owner, item)),
             )
+            .children(card.left_out.iter().map(|words| left_out_row(words, p)))
     });
     sheet
         .gap(S8)

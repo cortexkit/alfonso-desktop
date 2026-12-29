@@ -212,6 +212,61 @@ fn a_newer_ask_reply_is_new_again_but_an_older_thread_cannot_move_the_mark_back(
 }
 
 #[test]
+fn a_temporarily_unlisted_open_question_keeps_both_reply_marks() {
+    let config = Config::new();
+    let mut rt = window(&config, false);
+    let first = String::from("ask_example_a");
+    let second = String::from("ask_example_b");
+    let open_named = |s: &mut App, id: &str| {
+        assert!(open(
+            s,
+            crate::dialog::one_holder::By::Itself(s.windows.first_id()),
+            id
+        ));
+    };
+    rt.update(|s, _| {
+        ask_scene(s, AskScene::Replied);
+        s.close_dialog(crate::state::FIRST);
+        let ask = s.model.asks.last_mut().unwrap();
+        ask.id = first.clone();
+        let mut next = ask.thread.last().unwrap().clone();
+        assert_eq!(next.who, "agent");
+        next.text = "Second reply".into();
+        next.at_ms += 1000;
+        ask.thread.push(next);
+        open_named(s, &first);
+    });
+    settle(&mut rt, 4);
+    let (_, at) = shown(&rt);
+    assert!(rt.state.panes.needs.reply_seen(&first, at));
+    rt.update(|s, _| {
+        s.close_dialog(crate::state::FIRST);
+        open_named(s, &first);
+    });
+    settle(&mut rt, 4);
+    assert!(marked(&rt).is_empty());
+    let saved = rt.state.model.asks.last().unwrap().clone();
+    rt.update(|s, _| {
+        s.close_dialog(crate::state::FIRST);
+        s.model.asks.last_mut().unwrap().id = second.clone();
+        open_named(s, &second);
+    });
+    settle(&mut rt, 4);
+    assert!(rt.state.panes.needs.reply_seen(&second, at));
+    rt.update(|s, _| {
+        s.close_dialog(crate::state::FIRST);
+        s.model.asks.push(saved.clone());
+        open_named(s, &first);
+    });
+    settle(&mut rt, 4);
+    let badges = marked(&rt);
+    assert!(
+        badges.is_empty(),
+        "previously read replies marked New after temporary omission: {badges:?}"
+    );
+}
+
+#[test]
 fn an_unseen_reply_in_a_closed_ask_is_not_marked_new() {
     let config = Config::new();
     let mut rt = window(&config, false);
@@ -224,6 +279,7 @@ fn an_unseen_reply_in_a_closed_ask_is_not_marked_new() {
             outcome: "dismissed".into(),
             answer: None,
             closed_at: s.model.now,
+            ..ClosedAsk::default()
         };
         open_closed(
             s,

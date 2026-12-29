@@ -21,6 +21,23 @@ fn every_page_has_a_scene_in_order() {
     }
 }
 
+#[test]
+fn spending_explains_who_can_use_pay_per_use_keys() {
+    let page = pages::page_of("money").expect("spending step");
+    let option = page
+        .parts
+        .iter()
+        .find_map(|part| match part {
+            pages::Part::Opt(option) if option.name == "Allow pay-per-use keys" => Some(option),
+            _ => None,
+        })
+        .expect("pay-per-use option");
+    assert_eq!(
+        option.body,
+        "Fonsos can use these keys without asking each time."
+    );
+}
+
 /// Each page draws its title, and every line of words on it stands whole
 /// in the window at both sizes: nothing is cut off at an edge or hidden
 /// under the foot.

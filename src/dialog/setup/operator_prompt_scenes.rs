@@ -1,7 +1,7 @@
 //! Scenes and recorded streams for the "Set up…" button under a refusal and
 //! for the setup sheet running only `ck setup operator-prompt --stream`.
 //! The four part endings come straight from the pinned standalone recordings
-//! in `fixtures/ck-setup-stream-v1-0.25.39-pretag/` (never edited). Only the
+//! in `fixtures/ck-setup-stream-v1/` (never edited). Only the
 //! `not_installed` refusal and the old `ck` silent exit 2 are built here,
 //! using `start` from `operator-prompt-alone-done.jsonl` and the `error` and
 //! `end` lines of `fixtures/ck-setup-stream-v1/choose-not-installed.jsonl`.
@@ -17,27 +17,25 @@ use serde_json::{Value, json};
 use crate::source::setup::Recording;
 use crate::state::App;
 
+pub(crate) use super::scenes::service_setup_required;
+
 /// Real standalone recording whose administrator password is accepted:
 /// lines 0 start, 1 plan, 2 question, 3 part working, 4 prompt, 5 prompt_end,
 /// 6 part done, 7 summary (settings protection on), 8 end.
 pub(crate) fn done() -> &'static str {
-    include_str!(
-        "../../../fixtures/ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-done.jsonl"
-    )
+    include_str!("../../../fixtures/ck-setup-stream-v1/operator-prompt-alone-done.jsonl")
 }
 
 /// Real standalone recording whose administrator password is refused.
 pub(crate) fn limited() -> &'static str {
-    include_str!(
-        "../../../fixtures/ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-limited.jsonl"
-    )
+    include_str!("../../../fixtures/ck-setup-stream-v1/operator-prompt-alone-limited.jsonl")
 }
 
 /// Real standalone recording where this account is no administrator: the
 /// last `part` is `limited` with `reason` `needs_administrator` and `command`.
 pub(crate) fn needs_admin() -> &'static str {
     include_str!(
-        "../../../fixtures/ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-needs-administrator.jsonl"
+        "../../../fixtures/ck-setup-stream-v1/operator-prompt-alone-needs-administrator.jsonl"
     )
 }
 
@@ -50,9 +48,7 @@ pub(crate) const PROMPT_LINES: usize = 5;
 /// 0 start, 1 plan, 2 question, 3 part `not_now`, 4 summary, 5 end.
 #[cfg(test)]
 pub(crate) fn not_now() -> &'static str {
-    include_str!(
-        "../../../fixtures/ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-not-now.jsonl"
-    )
+    include_str!("../../../fixtures/ck-setup-stream-v1/operator-prompt-alone-not-now.jsonl")
 }
 
 /// A run that gets `not_installed` with `retry: false` and exit 2 (`ck` refuses
@@ -88,27 +84,68 @@ pub(crate) fn refused_not_installed() -> &'static str {
     .as_str()
 }
 
-/// Seeds `server.describe`'s `operator_prompt` (`setup_required`) and its
-/// part-alone capability in a scene or test as a read reply would.
-pub(crate) fn service_setup_required(s: &mut App) {
-    let sample: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/server-describe-operator-prompt-v1/setup-required.json"
-    ))
-    .unwrap();
-    let prompt = serde_json::from_value(sample["operator_prompt"].clone()).unwrap();
-    crate::source::settings_reads::take_operator_prompt_offer(&mut s.data, Some(prompt), true);
+/// Presses the Set up… of the key `key`, lets the recorded setup end, and
+/// closes its sheet. The refusal still stands then.
+#[cfg(any(test, feature = "test-support"))]
+pub fn visit_sheet(rt: &mut rune::Runtime<App>, key: &str) {
+    use crate::dialog::Dialog;
+    use crate::test_support::{click, rect_of};
+
+    rt.update(|s, _| {
+        s.setup_recording = Some(Recording::Stream {
+            stdout: done(),
+            lines: usize::MAX,
+            exit: Some(0),
+        });
+    });
+    let rect = rect_of(rt, key).expect("the refusal offers Set up…");
+    click(rt, rect);
+    wait_for(rt, |rt| {
+        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Setup(_)))
+    });
+    wait_for(rt, |rt| rect_of(rt, "setup-close").is_some());
+    click(rt, rect_of(rt, "setup-close").unwrap());
+    wait_for(rt, |rt| {
+        !matches!(&*rt.state.windows.first().dialog, Some(Dialog::Setup(_)))
+            && rect_of(rt, key).is_some()
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[track_caller]
+pub(crate) fn wait_for(
+    rt: &mut rune::Runtime<App>,
+    expected: impl Fn(&rune::Runtime<App>) -> bool,
+) {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !expected(rt) {
+        assert!(
+            Instant::now() < deadline,
+            "the expected page did not appear"
+        );
+        rt.frame(1. / 60.);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Seeds `server.describe`'s `operator_prompt` `ready` (and keeps the
 /// capability listed, as the daemon keeps listing it), for tests.
-#[cfg(test)]
-pub(crate) fn service_ready(s: &mut App) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn service_ready(s: &mut App) {
     let sample: serde_json::Value = serde_json::from_str(include_str!(
         "../../../fixtures/server-describe-operator-prompt-v1/ready.json"
     ))
     .unwrap();
     let prompt = serde_json::from_value(sample["operator_prompt"].clone()).unwrap();
     crate::source::settings_reads::take_operator_prompt_offer(&mut s.data, Some(prompt), true);
+}
+
+/// A test can open the real sheet without running setup on its computer.
+#[cfg(test)]
+pub(crate) fn complete_on_open(s: &mut App) {
+    s.setup_recording = Some(sheet_recording("operator-prompt-done"));
 }
 
 fn sheet_recording(name: &str) -> Recording {

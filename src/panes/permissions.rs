@@ -13,15 +13,17 @@ use alfonso_core::panes::permissions::everywhere::{
     self, Asks, ConfirmAll, Everywhere, RowId, Standing,
 };
 use alfonso_core::panes::permissions::{
-    self as rules, HolderGroup, Notice, Row, SharedRow, View, WorkersSection,
+    self as rules, About, HolderGroup, Notice, Row, SharedRow, View, WorkersSection,
 };
 use alfonso_core::spoken;
+use alfonso_core::wire::health::ModuleNames;
 use alfonso_core::wire::permissions::{Grant, Holder, Identity, Permissions};
-use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, LiveRegion, Mods, Tx, col, el, row};
+use rune::{Cursor, El, GrowthSpec, Icon, Key, KeyEvent, LiveRegion, Mods, Tx, col, el, row};
 
 use super::device_approvals::button_face;
 use super::room_list::{END, scroll, step_key, words};
 use super::{Drawn, GUTTER, LINE_HEIGHT, note, notice, room};
+use crate::dialog::details::PermissionsPress;
 use crate::icons;
 use crate::palette::Palette;
 use crate::shown::Shown;
@@ -32,16 +34,21 @@ use crate::ui::scale::{CONTROL_REGULAR, S2, S4, S6, S8, S10, S12, S16, TEXT};
 use crate::ui::{REGULAR, SEMIBOLD, avatar, icon};
 use crate::views::{Component, Node, NodeView};
 
+pub(crate) mod details;
 pub(crate) mod elsewhere;
 pub(crate) mod elsewhere_scenes;
 pub(crate) mod everywhere_scenes;
-#[cfg(all(test, tests_in = "panes"))]
-mod everywhere_sign_tests;
-#[cfg(all(test, tests_in = "panes"))]
-mod everywhere_tests;
+#[cfg(test)]
+tests_in! { panes: mod everywhere_sign_tests; }
+#[cfg(test)]
+tests_in! { panes: mod everywhere_tests; }
 pub(crate) mod history;
+#[cfg(test)]
+tests_in! { panes: mod lines_tests; }
 pub(crate) mod removal_note;
+mod restored;
 pub(crate) mod scenes;
+mod search;
 mod shared;
 
 /// A list refresh can put another permission at the same position before
@@ -77,6 +84,7 @@ impl From<Grant> for Selection {
 #[derive(Default)]
 pub struct State {
     history: history::State,
+    queries: HashMap<u64, rune::TextEdit>,
     workers: rules::Workers,
     cursor: HashMap<u64, Option<usize>>,
     reached: HashMap<u64, Selection>,
@@ -99,8 +107,8 @@ pub struct State {
     /// ([`rules::Card::starts_unfolded`]) that each pane folded, by
     /// identity.
     folded: HashMap<u64, BTreeSet<Identity>>,
-    /// What a picture's page is given beside its list. Without one, the
-    /// page marks its rows from the list alone, while that is offered.
+    /// Settings for showing signing controls in design samples, which have
+    /// no live connection.
     everywhere: Switched<Everywhere>,
     /// What a picture's dialog says for each row that has one, with the Fonso
     /// a "no" is for.
@@ -110,19 +118,21 @@ pub struct State {
 }
 
 impl State {
-    /// How the page marks rows that count on several computers; none while it
-    /// marks none.
+    fn filter(&self, pane: u64) -> Option<&str> {
+        self.queries
+            .get(&pane)
+            .map(|q| q.text.trim())
+            .filter(|q| !q.is_empty())
+    }
+
+    /// Settings for the local signing controls when offered in the live app
+    /// or in a design sample. Shared rows show their status without them.
     fn everywhere(&self) -> Option<Everywhere> {
         let offered = alfonso_core::permission_sign::offered;
         self.everywhere
             .get()
             .cloned()
             .or_else(|| offered().then(Everywhere::default))
-    }
-
-    /// Whether `grant` is a "no" that only the person's signature lifts.
-    fn is_no(&self, grant: &Grant) -> bool {
-        grant.is_shared_no() && self.everywhere().is_some()
     }
 
     /// A picture's dialog for the rows `pressed`; none for rows it has
@@ -210,10 +220,14 @@ fn unfolded(
 
 /// The space between two rows of the list.
 const GAP: f32 = 8.;
-/// The logo of a service before its name.
-const LOGO: f32 = 16.;
-/// One holder heading's line box, also used to centre its avatar.
-const HOLDER_LINE: f32 = 12. * LINE_HEIGHT;
+/// The icon at the start of a permission: its service's logo, or the icon of
+/// the kind of thing it is about. Every line of the card stands after it, and
+/// so do the lines of the computers under an unfolded one.
+const MARK: f32 = 16.;
+const MARKED: f32 = MARK + S8;
+/// The picture before a holder's name, large enough to tell one Fonso from
+/// another, and the heading's height with it.
+const HOLDER_FACE: f32 = 20.;
 /// The widest the list's rows grow: in a wider pane they stand in a
 /// centred column this wide, so a card's lines stay short enough to read
 /// across, while the pane's title keeps to its edge.
@@ -226,6 +240,7 @@ const CARD_LINE_HEIGHT: f32 = (13. + 12. + 11.5) * LINE_HEIGHT + 2. * 2. + 2. * 
 
 /// One row of the list, in the order it is drawn.
 enum Line {
+    Restored(restored::Card),
     /// What the page says of a module whose permissions couldn't be read.
     Missing(String),
     /// The offer to confirm every permission that waits, over the first
@@ -237,7 +252,8 @@ enum Line {
     Holder {
         name: String,
         agent: Option<String>,
-        installed_module: bool,
+        /// The icon in place of a Fonso's avatar, by what kind of holder it is.
+        mark: &'static Icon,
         everyone: bool,
         occurrence: usize,
         first: bool,
@@ -246,7 +262,10 @@ enum Line {
     Card(usize),
     /// One computer under an unfolded shared card: the card's place in
     /// [`ListRows::cards`] and the computer's among the card's.
-    Computer { card: usize, at: usize },
+    Computer {
+        card: usize,
+        at: usize,
+    },
     /// A removal whose row left the list, under its holder's cards.
     Notice(Notice),
     /// The heading that folds and unfolds the workers' permissions.
@@ -264,6 +283,7 @@ enum Line {
 struct ListRows {
     lines: Vec<Line>,
     cards: Vec<Row>,
+    confirms_here_together: bool,
     /// The identity of each shared row that couldn't be read completely,
     /// by its place in `cards`: its card carries none.
     flagged: HashMap<usize, Identity>,
@@ -277,6 +297,38 @@ struct ListRows {
 }
 
 impl ListRows {
+    /// Only join adjacent actions from the same answer. The keyboard still
+    /// reaches every action by its own row id, even when it shares a border.
+    fn continues(&self, at: usize) -> bool {
+        let Some(previous) = at.checked_sub(1) else {
+            return false;
+        };
+        self.cards[at].continues(&self.cards[previous])
+    }
+
+    /// Whether a row of a group would only name again what its first row names,
+    /// as each action a GitHub bot has in one repository does. Its scope then
+    /// says what it is.
+    fn repeats_subject(&self, at: usize) -> bool {
+        let mut first = at;
+        while self.continues(first) {
+            first -= 1;
+        }
+        let (row, first_row) = (&self.cards[at], &self.cards[first]);
+        first != at
+            && row.subject == first_row.subject
+            && !row.scope.is_empty()
+            && !row.repeats_scope_of(&first_row.scope)
+    }
+
+    fn repeats_scope(&self, at: usize) -> bool {
+        let mut first = at;
+        while self.continues(first) {
+            first -= 1;
+        }
+        first != at && self.cards[at].repeats_scope_of(&self.cards[first].scope)
+    }
+
     /// The identity of the shared permission on card `at`; none for an
     /// ordinary one.
     fn identity(&self, at: usize) -> Option<&Identity> {
@@ -331,6 +383,7 @@ impl Line {
     fn key(&self, rows: &ListRows, pane: u64, index: usize) -> String {
         match self {
             Self::Missing(_) => format!("permission-missing-{pane}-{index}"),
+            Self::Restored(card) => card.key(pane),
             Self::ConfirmAll(_) => format!("permission-confirm-all-{pane}"),
             Self::Holder {
                 name, occurrence, ..
@@ -375,6 +428,7 @@ impl Line {
     fn spoken(&self, rows: &ListRows, zone: Zone) -> String {
         match self {
             Self::Missing(line) => line.clone(),
+            Self::Restored(card) => card.words.clone(),
             Self::ConfirmAll(confirm) => confirm.line.clone(),
             Self::Holder { name, .. } => name.clone(),
             Self::Card(at) => rows.cards[*at].name(),
@@ -394,8 +448,9 @@ impl Line {
         let line = 2. + 11.5 * LINE_HEIGHT;
         match self {
             Self::Missing(_) => 12. * LINE_HEIGHT,
+            Self::Restored(_) => 2. * S12 + 2. * 18. + S8 + CONTROL_REGULAR,
             Self::ConfirmAll(_) => 2. * S8 + CONTROL_REGULAR,
-            Self::Holder { .. } => 8. + HOLDER_LINE,
+            Self::Holder { .. } => 8. + HOLDER_FACE,
             Self::Card(at) => {
                 let item = &rows.cards[*at];
                 let lines = match &item.shared {
@@ -408,7 +463,12 @@ impl Line {
                     None => usize::from(item.status.is_some()),
                 } + usize::from(matches!(
                     item.standing,
-                    Some(Standing::No | Standing::NoThere { .. } | Standing::Stopped { .. })
+                    Some(
+                        Standing::No
+                            | Standing::NoLocked
+                            | Standing::NoThere { .. }
+                            | Standing::Stopped { .. }
+                    )
                 ));
                 CARD_LINE_HEIGHT + lines as f32 * line
             }
@@ -424,6 +484,7 @@ impl Line {
     fn build(&self, rows: &ListRows, s: &App, window: WindowId, pane: u64) -> El {
         let (cards, p) = (&rows.cards, &s.palette);
         match self {
+            Self::Restored(card) => card.draw(s, pane),
             Self::Missing(missing) => row()
                 .items_start()
                 .min_w(0.)
@@ -439,36 +500,45 @@ impl Line {
             Self::Holder {
                 name,
                 agent,
-                installed_module,
+                mark,
                 everyone,
                 occurrence,
                 first,
             } => {
-                let face = agent.as_deref().and_then(|id| s.agent(id)).map(|agent| {
-                    avatar(s, agent, 16.)
+                let known = agent.as_deref().and_then(|id| s.agent(id));
+                let face = match known {
+                    Some(agent) => avatar(s, agent, HOLDER_FACE)
                         .key(format!(
                             "permission-holder-avatar-{pane}-{occurrence}-{name}"
                         ))
+                        .a11y_hidden(),
+                    None if *everyone => crate::ui::faces::everyone(s, HOLDER_FACE),
+                    None => row()
+                        .size(HOLDER_FACE, HOLDER_FACE)
+                        .shrink_by(0.)
+                        .center()
                         .a11y_hidden()
-                });
-                let face = face.or_else(|| {
-                    installed_module.then(|| {
-                        icon(icons::module_icon(Some("package")), 16., p.ink_3).a11y_hidden()
-                    })
-                });
-                let face = face.or_else(|| everyone.then(|| crate::ui::faces::everyone(s, 16.)));
+                        .child(icon(mark, MARK, p.ink_3)),
+                };
                 el().pt(if *first { S6 } else { S8 }).child(
                     row()
                         .w_full()
                         .min_w(0.)
                         .items_start()
                         .gap(S6)
-                        .children(face.map(|face| el().h(HOLDER_LINE).center_y().child(face)))
+                        .child(face)
                         .child(
-                            words(name, 12., SEMIBOLD, p.ink_2)
+                            row()
                                 .min_w(0.)
                                 .shrink()
-                                .wrap_anywhere(),
+                                .min_h(HOLDER_FACE)
+                                .center_y()
+                                .child(
+                                    words(name, 12., SEMIBOLD, p.ink_2)
+                                        .min_w(0.)
+                                        .shrink()
+                                        .wrap_anywhere(),
+                                ),
                         ),
                 )
             }
@@ -478,10 +548,9 @@ impl Line {
                     let built = &s.windows.get(window).panes.permissions.built;
                     built.set(built.get() + 1);
                 }
-                let logo = cards[*at].service.as_deref().map(|package| {
-                    super::catalog::mark::service(&InWindow::new(s, window), package, LOGO)
-                });
-                card(rows, *at, logo, pane, p)
+                let item = &cards[*at];
+                let mark = service_mark(s, window, item, MARK);
+                card(rows, *at, mark, pane, p)
             }
             Self::Computer { card, at } => match rows.shared(*card) {
                 Some(shared) => shared::computer_line(
@@ -554,17 +623,27 @@ fn mail_connections(data: &Data) -> rules::Connections<'_> {
 /// Draws the standing permissions on this computer, or, in an Alfonso's
 /// group, only those that Alfonso and its workers hold.
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
-    if history::offered(s) {
-        return history::pane(s, pane);
-    }
-    allowed_now(s, pane)
+    history::pane(s, pane)
 }
 
 /// Whether Tab steps through the page's own controls before it leaves the
 /// pane: while the history is offered, whose tabs it reaches, or while rows
 /// can carry a button that no other key presses.
 pub(crate) fn tabs_through(s: &App, window: WindowId) -> bool {
-    history::offered(s)
+    s.view_of(window).id == "Permissions"
+        || history::offered(s)
+        || s.data
+            .permissions
+            .inventory
+            .as_ref()
+            .is_some_and(|list| list.restored.is_some())
+        || s.data.permissions_elsewhere().iter().any(|computer| {
+            computer
+                .held
+                .inventory
+                .as_ref()
+                .is_some_and(|list| list.restored.is_some())
+        })
         || s.windows
             .get(window)
             .panes
@@ -584,15 +663,16 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
     let computers = (held.needs_computer_names() || !there.is_empty())
         .then(|| super::projects::computer_labels(s));
     let everywhere = state.everywhere();
-    let reached = {
+    let (reached, visible) = {
         let order = elsewhere::Order::of(held, &others, state, alfonso, pane);
         // The card the arrows reached shows its ring, and its revoke
         // control, only while the pane holds the keyboard.
-        if state.led.contains(&pane) {
+        let reached = if state.led.contains(&pane) {
             order.reached()
         } else {
             super::ringed(s, pane, order.reached())
-        }
+        };
+        (reached, state.filter(pane).map(|_| order.visible()))
     };
     let mut shown = match rules::elsewhere::view(
         &rules::elsewhere::Here {
@@ -631,9 +711,33 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
         View::Failed(reason) => return Some(notice(s, pane, Component::Permissions, &reason)),
         View::List(list) => *list,
     };
+    if let Some(visible) = &visible {
+        let keep = |groups: &mut Vec<HolderGroup>| {
+            groups.retain_mut(|group| {
+                group.rows.retain(|row| {
+                    visible.contains(&(
+                        row.there.as_ref().map(|place| place.machine.clone()),
+                        row.index,
+                    ))
+                });
+                !group.rows.is_empty() || !group.notices.is_empty()
+            });
+        };
+        keep(&mut shown.given);
+        if let Some(workers) = &mut shown.workers {
+            keep(&mut workers.groups);
+        }
+        // Confirm all applies to the inventory, never just the search hits.
+        shown.confirm = None;
+    }
     let mut list_rows = ListRows {
-        lines: shown.missing.into_iter().map(Line::Missing).collect(),
+        lines: restored::cards(s, &there)
+            .into_iter()
+            .map(Line::Restored)
+            .chain(shown.missing.into_iter().map(Line::Missing))
+            .collect(),
         cards: Vec::new(),
+        confirms_here_together: shown.confirm.is_some(),
         flagged: HashMap::new(),
         open: state.open.get(&pane).cloned().unwrap_or_default(),
         folded: state.folded.get(&pane).cloned().unwrap_or_default(),
@@ -662,7 +766,11 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
             list_rows.flagged.insert(at, identity);
         }
     }
-    if let Some(whose) = history::only(s, window, pane).filter(|_| shown.empty.is_some()) {
+    if visible.is_some() && list_rows.cards.is_empty() {
+        list_rows
+            .lines
+            .push(Line::Nothing(rules::NOTHING_FOUND.into()));
+    } else if let Some(whose) = history::only(s, window, pane).filter(|_| shown.empty.is_some()) {
         // Others can hold some, which the page's own words would deny.
         list_rows.lines.push(Line::Nothing(whose.nothing()));
     } else if let Some(empty) = shown.empty {
@@ -721,6 +829,7 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
                 // An unfolded card runs on into its computers' lines.
                 let after = match rows.lines.get(index + 1) {
                     None | Some(Line::Computer { .. }) => 0.,
+                    Some(Line::Card(at)) if rows.continues(*at) => 0.,
                     Some(_) => GAP,
                 };
                 let item = col()
@@ -767,7 +876,7 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
         bare: false,
         trailing: None,
         recessed: true,
-        column: None,
+        column: Some(COLUMN + 2. * GUTTER),
     })
 }
 
@@ -778,7 +887,7 @@ fn group_rows(list: &mut ListRows, holders: &mut HashMap<String, usize>, groups:
         list.lines.push(Line::Holder {
             name: group.name,
             agent: group.agent,
-            installed_module: group.installed_module,
+            mark: holder_icon(&group.holder),
             everyone: group.everyone,
             occurrence: *occurrence,
             first: list.lines.is_empty(),
@@ -838,9 +947,92 @@ fn workers_heading(workers: &WorkersSection, pane: u64, p: &Palette) -> El {
         })
 }
 
-/// A permission's card; `logo` is that of the service its title names.
-fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) -> El {
+/// The icon of the kind of thing a permission is about. One this app can't
+/// tell has the icon of the module that keeps it, as Settings shows it.
+fn about_icon(about: &About, names: &ModuleNames) -> &'static Icon {
+    match about {
+        About::Website => &icons::GLOBE,
+        About::App => &icons::APP_WINDOW,
+        About::Computer => &icons::MONITOR,
+        About::Mail => &icons::MAIL,
+        About::Calendar => &icons::CALENDAR,
+        About::Contacts => icons::module_icon(Some("contact")),
+        About::Reminders => icons::module_icon(Some("list-todo")),
+        About::Secret => &icons::KEY_ROUND,
+        About::Program => &icons::TERMINAL,
+        About::Fonsos => &icons::USER_PLUS,
+        About::Chats => &icons::MESSAGE_SQUARE,
+        About::Service => &icons::PLUG,
+        About::KeptBy(module) => match names.icon_name(module) {
+            Some(name) => icons::module_icon(Some(name)),
+            None => &icons::SHIELD,
+        },
+    }
+}
+
+fn service_mark(s: &App, window: WindowId, item: &Row, size: f32) -> El {
+    mark_of(
+        s,
+        window,
+        item.service.as_deref(),
+        item.service_id.as_deref(),
+        &item.about,
+        size,
+    )
+}
+
+pub(crate) fn mark_of(
+    s: &App,
+    window: WindowId,
+    plugin: Option<&str>,
+    service: Option<&str>,
+    about: &About,
+    size: f32,
+) -> El {
+    match plugin {
+        Some(package) => super::catalog::mark::service(&InWindow::new(s, window), package, size),
+        None if service == Some("github") => {
+            icon(&icons::GITHUB, size, s.palette.ink).a11y_hidden()
+        }
+        None => icon(
+            about_icon(about, &s.data.module_names),
+            size,
+            s.palette.ink_3,
+        )
+        .a11y_hidden(),
+    }
+}
+
+/// The icon before the name of a holder that has no avatar here.
+fn holder_icon(holder: &Holder) -> &'static Icon {
+    match holder {
+        // A Fonso that is gone, or lives on a computer this app can't see.
+        Holder::Agent { .. } | Holder::Worker(_) | Holder::Operator => &icons::USER,
+        Holder::Flow { .. } => &icons::WORKFLOW,
+        Holder::Any { .. } => &icons::USERS,
+        Holder::Project { .. } => &icons::FOLDER,
+        Holder::Module { .. } | Holder::InstalledModule { .. } => {
+            icons::module_icon(Some("package"))
+        }
+        Holder::Enrolled { .. } | Holder::Federated { .. } => &icons::MONITOR,
+        Holder::Other { .. } => &icons::SHIELD,
+    }
+}
+
+/// A permission's card, with `mark` before its lines.
+fn card(rows: &ListRows, at: usize, mark: El, pane: u64, p: &Palette) -> El {
     let item = &rows.cards[at];
+    let joined = rows.continues(at);
+    let another = at + 1 < rows.cards.len() && rows.continues(at + 1);
+    let compact = joined
+        && item.shared.is_none()
+        && item.danger.is_none()
+        && item.refusal.is_none()
+        && item.unchecked.is_none()
+        && item.only.is_none()
+        && item.problem.is_none()
+        && item.standing.is_none()
+        && item.installed_module.is_none();
     let open = rows.shared(at).is_some_and(|card| rows.unfolded(card));
     let border = card_border(item.reached, p);
     // A shared card's disclosure is its last line, a control, with more
@@ -851,22 +1043,34 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
         (Some(SharedRow::Card(_)), false) => S16,
         _ => S10,
     };
+    let key = match (&item.there, rows.identity(at)) {
+        (Some(place), _) => elsewhere::card_key(pane, &place.machine, &place.grant),
+        (None, Some(identity)) => shared::card_key(pane, identity),
+        (None, None) => card_key(pane, item.index),
+    };
+    // The mark stands in the middle of the title's line.
+    let mark = row()
+        .key(format!("{key}-mark"))
+        .h(13. * LINE_HEIGHT)
+        .shrink_by(0.)
+        .center_y()
+        .child(if compact { el().w(MARK) } else { mark });
     let card = row()
-        .key(match (&item.there, rows.identity(at)) {
-            (Some(place), _) => elsewhere::card_key(pane, &place.machine, &place.grant),
-            (None, Some(identity)) => shared::card_key(pane, identity),
-            (None, None) => card_key(pane, item.index),
-        })
+        .key(key)
         .w_full()
         .min_w(0.)
         .items_start()
-        .gap(S10)
+        .gap(S8)
         .px(S12)
         .pt(S10)
         .pb(foot)
         .fill(p.sheet);
     // An unfolded card runs on into the lines of its computers below it.
-    let mut card = if open {
+    let mut card = if joined {
+        let foot = if another || open { 0. } else { shared::RADIUS };
+        card.corners([0., 0., foot, foot])
+            .border_sides([1., 1., if another || open { 0. } else { 1. }, 1.], border)
+    } else if open || another {
         card.corners([shared::RADIUS, shared::RADIUS, 0., 0.])
             .border_sides([1., 1., 0., 1.], border)
     } else {
@@ -908,7 +1112,6 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
         .shrink()
         .gap(S8)
         .center_y()
-        .children(logo)
         .child(
             words(&item.subject, 13., SEMIBOLD, subject_ink)
                 .min_w(0.)
@@ -933,7 +1136,7 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
                     words(word, 11., SEMIBOLD, ink).nowrap()
                 }),
         );
-    card = card.child(
+    card = card.child(mark).child(
         col()
             .grow(1.)
             .min_w(0.)
@@ -942,8 +1145,11 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
             .child(
                 col()
                     .min_w(0.)
-                    .child(subject)
-                    .children((!item.scope.is_empty()).then(|| under(&item.scope, scope_ink))),
+                    .children((!compact || !rows.repeats_subject(at)).then_some(subject))
+                    .children(
+                        (!item.scope.is_empty() && !rows.repeats_scope(at))
+                            .then(|| under(&item.scope, scope_ink)),
+                    ),
             )
             .children(
                 item.installed_module
@@ -959,42 +1165,50 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
                     .child(el().pt(S2).child(icon(&icons::TRIANGLE_ALERT, 12., p.warn)))
                     .child(under(problem, p.page_warning).shrink())
             }))
-            .child(match (&item.unchecked, &item.only) {
-                (None, None) => quiet(&item.detail, p.ink_3).min_w(0.).pt(S2).truncate(),
-                // The rest of the line gives way first, so the words that
-                // tell this row from one just read, and where it counts,
-                // stay whole as long as there is room for them.
-                (unchecked, only) => {
-                    let detail = match unchecked {
-                        Some(_) => format!("\u{b7} {}", item.detail),
-                        None => item.detail.clone(),
-                    };
-                    row()
+            .children((!compact).then(|| {
+                match (&item.unchecked, &item.only) {
+                    (None, None) => quiet(&item.detail, p.ink_3)
                         .min_w(0.)
                         .pt(S2)
-                        .gap(S4)
-                        .children(
-                            unchecked
-                                .as_deref()
-                                .map(|unchecked| quiet(unchecked, p.page_warning).nowrap()),
-                        )
-                        .child(
-                            quiet(&detail, p.ink_3)
-                                .min_w(0.)
-                                .shrink_by(GIVES_WAY)
-                                .truncate(),
-                        )
-                        .children(only.as_deref().map(|only| {
-                            let ink = if off.is_some() { p.ink_3 } else { p.ink_2 };
-                            quiet(&format!("\u{b7} {only}"), ink)
-                                .min_w(0.)
-                                .shrink()
-                                .truncate()
-                        }))
+                        .wrap_anywhere(),
+                    // Keep the computer and the service legible even with the
+                    // rail open in a narrow window.
+                    (unchecked, only) => {
+                        let detail = match unchecked {
+                            Some(_) => format!("\u{b7} {}", item.detail),
+                            None => item.detail.clone(),
+                        };
+                        row()
+                            .min_w(0.)
+                            .flex_wrap()
+                            .pt(S2)
+                            .gap(S4)
+                            .children(
+                                unchecked
+                                    .as_deref()
+                                    .map(|unchecked| quiet(unchecked, p.page_warning).nowrap()),
+                            )
+                            .child(quiet(&detail, p.ink_3).min_w(0.).shrink().wrap_anywhere())
+                            .children(only.as_deref().map(|only| {
+                                let ink = if off.is_some() { p.ink_3 } else { p.ink_2 };
+                                quiet(&format!("\u{b7} {only}"), ink)
+                                    .min_w(0.)
+                                    .shrink()
+                                    .wrap_anywhere()
+                            }))
+                    }
                 }
-            })
+            }))
             .children(item.standing.as_ref().and_then(|standing| {
-                shared::standing_line(standing, item, rows.shared(at), open, pane, p)
+                shared::standing_line(
+                    standing,
+                    item,
+                    rows.shared(at),
+                    rows.confirms_here_together,
+                    open,
+                    pane,
+                    p,
+                )
             }))
             .children(status.map(|line| {
                 words(line, 11.5, REGULAR, p.ink_2)
@@ -1010,15 +1224,16 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
         };
         let (at, grant) = (item.index, control.grant.clone());
         let mut face = button_face(control.label, false, p);
-        if !item.reached {
+        if !item.reached && !joined && !item.has_dependents {
             // Keep the control's place and its spoken label even while its
             // face is hidden. Hovering the card reveals it without reflow.
             face = face.group_opacity(0., 1.);
         }
-        let button = el()
-            .key(&key)
-            .role("button")
-            .label(spoken::on(control.label, &item.called()));
+        let button = el().key(&key).role("button").label(spoken::on(
+            control.label,
+            &item.called(),
+            sentences::Language::English,
+        ));
         card = card.child(match (off, &item.there) {
             (Some(why), _) => turned_off(button, control.label, why, item.reached, p),
             (None, Some(place)) => {
@@ -1044,20 +1259,27 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
             &shared.identity,
             rows.machine(at),
             off,
-            &item.called(),
+            item,
             pane,
-            item.reached,
             p,
         ));
     }
     if let Some(SharedRow::Card(shared)) = &item.shared
         && let Some((words, asks, said)) = match item.standing {
             Some(Standing::Waiting { asks: true, .. }) => {
-                let said = spoken::on(everywhere::CONFIRM_ROW, &item.called());
+                let said = spoken::on(
+                    everywhere::CONFIRM_ROW,
+                    &item.called(),
+                    sentences::Language::English,
+                );
                 Some((everywhere::CONFIRM_ROW, Asks::Confirm, said))
             }
             Some(Standing::No) => {
-                let said = spoken::about(everywhere::ALLOW_AGAIN_ROW, &item.called());
+                let said = spoken::about(
+                    everywhere::ALLOW_AGAIN_ROW,
+                    &item.called(),
+                    sentences::Language::English,
+                );
                 Some((everywhere::ALLOW_AGAIN_ROW, Asks::Lift, said))
             }
             _ => None,
@@ -1069,10 +1291,6 @@ fn card(rows: &ListRows, at: usize, logo: Option<El>, pane: u64, p: &Palette) ->
     }
     card
 }
-
-/// How much sooner the rest of a card's last line gives way than the words
-/// that say where the permission counts.
-const GIVES_WAY: f32 = 1000.;
 
 /// The place of a Revoke that can't be pressed now, with the reason beside
 /// it. Both show where the working one would: on the card the arrows reached
@@ -1162,6 +1380,9 @@ struct Pressed {
     /// named by its newest grant that carries a name.
     heading: String,
     connection_label: Option<String>,
+    /// Linked actions name the target computer even on a local list.
+    target_name: Option<String>,
+    details: Option<PermissionsPress>,
 }
 
 impl Pressed {
@@ -1173,26 +1394,62 @@ impl Pressed {
     fn holds(&self, s: &App, owner: WindowId) -> bool {
         let held = &s.data.permissions;
         let own = &s.windows.get(owner).panes.permissions;
-        let alfonso = allowed_fonso(s, owner, self.pane);
+        let alfonso = self.details.as_ref().map_or_else(
+            || allowed_fonso(s, owner, self.pane),
+            |pressed| Some(pressed.agent()),
+        );
+        let workers = self
+            .details
+            .as_ref()
+            .map_or(own.workers, PermissionsPress::workers);
         let at = self.by.at();
         alfonso == self.alfonso.as_deref()
             && rules::revocable(held, &self.grant)
-            && rules::picked(held, alfonso, own.workers, Some(at)).as_ref() == Some(&self.grant)
+            && self
+                .details
+                .as_ref()
+                .is_none_or(|pressed| pressed.holds(s, owner))
+            && rules::picked(held, alfonso, workers, Some(at)).as_ref() == Some(&self.grant)
             && (matches!(self.by, By::Button(_))
                 || own.cursor(held, alfonso, self.pane) == Some(at))
             && rules::group_name(held, &s.model, &self.grant) == self.heading
             && mail_connections(&s.data).label(&self.grant) == self.connection_label
+            && self
+                .target_name
+                .as_deref()
+                .is_none_or(|name| name == s.data.this_label().unwrap_or("this computer"))
     }
 }
 
 /// A provider's note needs a review before the removal. Other rows keep
 /// their direct press on Revoke.
 fn revoke(s: &mut App, pane: u64, by: By, grant: &Grant, tx: &mut Tx) {
-    if tx.key_repeat() || !rules::revocable(&s.data.permissions, grant) {
+    revoke_from(s, pane, by, grant, None, tx);
+}
+
+fn revoke_from(
+    s: &mut App,
+    pane: u64,
+    by: By,
+    grant: &Grant,
+    details: Option<PermissionsPress>,
+    tx: &mut Tx,
+) {
+    let held = &s.data.permissions;
+    if tx.key_repeat()
+        || !rules::revocable(held, grant)
+        || held.just_moved_up(grant, std::time::Instant::now())
+    {
         return;
     }
     let window = s.windows.id_of(tx.window_key());
-    let alfonso = allowed_fonso(s, window, pane).map(str::to_owned);
+    let alfonso = details
+        .as_ref()
+        .map_or_else(
+            || allowed_fonso(s, window, pane),
+            |pressed| Some(pressed.agent()),
+        )
+        .map(str::to_owned);
     let pressed = Pressed {
         pane,
         by,
@@ -1200,8 +1457,15 @@ fn revoke(s: &mut App, pane: u64, by: By, grant: &Grant, tx: &mut Tx) {
         alfonso,
         heading: rules::group_name(&s.data.permissions, &s.model, grant),
         connection_label: mail_connections(&s.data).label(grant),
+        target_name: (grant.ends_with_row.is_some() || !grant.dependents.is_empty())
+            .then(|| s.data.this_label().unwrap_or("this computer").to_owned()),
+        details,
     };
-    if grant.removal_note.is_some() || rules::installed_module_denial(grant) {
+    if grant.removal_note.is_some()
+        || rules::installed_module_denial(grant)
+        || grant.ends_with_row.is_some()
+        || !grant.dependents.is_empty()
+    {
         removal_note::open_local(s, pressed, tx);
     } else {
         send_revoke(s, pressed, None, tx);
@@ -1211,14 +1475,15 @@ fn revoke(s: &mut App, pane: u64, by: By, grant: &Grant, tx: &mut Tx) {
 /// Uses the same write and computer check for a row press and a reviewed press.
 fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) {
     // Clicks on different rows or reviews never make one double click.
-    let press = match (review, pressed.by) {
-        (Some(serial), _) => {
+    let press = match (review, &pressed.details, pressed.by) {
+        (Some(serial), _, _) => {
             s.press_kind(&crate::dialog::permission_review::revoke_key(serial, 0), tx)
         }
-        (None, By::Button(at)) => {
+        (None, Some(details), _) => s.press_kind(details.key(), tx),
+        (None, None, By::Button(at)) => {
             s.press_kind(&format!("permission-revoke-{}-{at}", pressed.pane), tx)
         }
-        (None, By::Key(_)) => s.press_kind("permission-revoke", tx),
+        (None, None, By::Key(_)) => s.press_kind("permission-revoke", tx),
     };
     let window = s.windows.id_of(tx.window_key());
     let agent = named_agent(&pressed.grant);
@@ -1227,7 +1492,10 @@ fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) 
     // listed while they are folded, and the fleet's own name for an agent
     // over the grant's group, which the model takes up only after the
     // arrivals.
-    let workers = s.windows.get(window).panes.permissions.workers;
+    let workers = pressed.details.as_ref().map_or(
+        s.windows.get(window).panes.permissions.workers,
+        PermissionsPress::workers,
+    );
     let fleet_name = agent.and_then(|agent| s.data.fleet.name(agent).map(str::to_owned));
     let mut seen = (
         Shown::version(&s.data.permissions),
@@ -1237,6 +1505,13 @@ fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) 
     );
     let arrived = pressed.clone();
     let arrival = move |data: &Data, model: &Model| {
+        if arrived
+            .target_name
+            .as_deref()
+            .is_some_and(|name| name != data.this_label().unwrap_or("this computer"))
+        {
+            return false;
+        }
         let versions = (
             Shown::version(&data.permissions),
             Shown::version(&data.fleet),
@@ -1265,11 +1540,17 @@ fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) 
         move |s: &App, owner: WindowId| {
             let state = s.windows.get(owner);
             (review.map_or_else(
-                || state.dialog.is_none(),
+                || {
+                    pressed
+                        .details
+                        .as_ref()
+                        .map_or(state.dialog.is_none(), |details| details.can_open(s, owner))
+                },
                 |serial| removal_note::current(s, owner, serial),
             ) && state.menu.is_none()
-                && s.shown_panes(owner)
-                    .contains(&(pressed.pane, Component::Permissions))
+                && (pressed.details.is_some()
+                    || s.shown_panes(owner)
+                        .contains(&(pressed.pane, Component::Permissions)))
                 && pressed.holds(s, owner))
             .then(|| rules::revoke_operation(&pressed.grant))
         }
@@ -1288,7 +1569,7 @@ fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) 
             },
             |name| {
                 if rules::installed_module_denial(&grant) {
-                    format!("Remove the \"Don't allow\" rule for {name}")
+                    format!("Remove the ‘Don’t allow’ rule for {name}")
                 } else {
                     format!("Revoke the permission for {name}")
                 }
@@ -1300,7 +1581,7 @@ fn send_revoke(s: &mut App, pressed: Pressed, review: Option<u64>, tx: &mut Tx) 
             tx.instant();
             s.revoke_permission(grant);
             if review.is_some() {
-                crate::dialog::close(s, tx);
+                crate::dialog::permission_review::close_sent(s, tx);
             }
         },
     );
@@ -1442,7 +1723,7 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 // does; it never removes anything itself. On a "no" that
                 // only a signature lifts it does nothing: the key takes
                 // away, and lifting a "no" gives.
-                if s.windows.get(window).panes.permissions.is_no(grant) {
+                if grant.is_shared_no() {
                     return true;
                 }
                 if grant.shared.is_some() {
@@ -1461,13 +1742,13 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-#[cfg(all(test, tests_in = "panes"))]
-mod email_tests;
-#[cfg(all(test, tests_in = "panes"))]
-mod failed_tests;
-#[cfg(all(test, tests_in = "panes"))]
-mod last_read_tests;
-#[cfg(all(test, tests_in = "panes"))]
-mod shared_tests;
+#[cfg(test)]
+tests_in! { panes: mod email_tests; }
+#[cfg(test)]
+tests_in! { panes: mod failed_tests; }
+#[cfg(test)]
+tests_in! { panes: mod last_read_tests; }
+#[cfg(test)]
+tests_in! { panes: mod shared_tests; }
 #[cfg(test)]
 pub(crate) mod tests;

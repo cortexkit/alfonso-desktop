@@ -4,11 +4,5 @@
     "category": "deny-list",
     "sha256": "870f5cecea7fcd1703aaf1870b5126463d45df0a2c3c4b40441a5bd881093946",
     "reason": "The MIT license names its copyright holder, as every CortexKit repository does."
-  },
-  {
-    "path": "crates/chat-list-draft/LICENSE",
-    "category": "deny-list",
-    "sha256": "870f5cecea7fcd1703aaf1870b5126463d45df0a2c3c4b40441a5bd881093946",
-    "reason": "The MIT license names its copyright holder, as every CortexKit repository does."
   }
 ]

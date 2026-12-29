@@ -22,7 +22,7 @@ pub struct Simulation {
     /// Who would be asked after the pick, in order.
     pub next: Vec<Next>,
     /// Who gets the job once the picked plan is out of quota. Null beside a
-    /// pick means nobody does, and the job stops.
+    /// pick means nobody does.
     #[serde(default)]
     pub if_plan_runs_out: Added<RunsOut>,
     pub candidates: Vec<Candidate>,

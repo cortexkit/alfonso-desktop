@@ -13,15 +13,24 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::{
-    ALTERNATIVES, CarrierEvidence, CheckedRecord, Form, GrantReview, HolderKind, RecordBytes,
-    ReviewError,
+    ALTERNATIVES, CarrierEvidence, CheckedRecord, FleetRecord, Form, GrantReview, HolderKind,
+    RecordBytes, ReviewError, grant_payload,
 };
-use crate::signable::Signable;
+use crate::signable::{Signable, SignedRecord};
 use crate::wire::vault_approval::Duration;
 use crate::wire::vault_cards::{FleetUse, ListedComputer, Offered, RecordOffer, offered_use};
 
 const LOCAL_CHOICES: &str = "local_choices";
 const LOCAL_STATEMENT: &str = "local_statement_b64url";
+const GRANT_HOUR: &str = "hour";
+
+/// Whether the card declares a choice that starts an hour at the yes, even
+/// if the rest of the filing can only be declined.
+pub(crate) fn offers_hour(carrier: &Value) -> bool {
+    carrier[LOCAL_CHOICES]
+        .as_array()
+        .is_some_and(|choices| choices.iter().any(|choice| choice == "hour"))
+}
 
 /// One request has an hour and lasting access, the latter with or without
 /// the Fonso's workers.
@@ -89,7 +98,7 @@ impl Choices {
                 return Err(refused);
             }
         }
-        let offers = records
+        let mut offers = records
             .iter()
             .map(offer)
             .collect::<Option<Vec<_>>>()
@@ -104,6 +113,42 @@ impl Choices {
             }
         }
         let local = local_choices(&evidence.beside).ok_or(refused)?;
+        // A new hour names a lasting alternative, not a record that can be
+        // signed as filed. Check that the library can derive the permission
+        // before offering *any* of this card's choices. The check's result is
+        // discarded: only the press gives the time of the actual record.
+        let hour = if let Some(value) = evidence.beside.get(GRANT_HOUR) {
+            let id = value["grant_id"].as_str().ok_or(refused)?;
+            let from = value["from"].as_str().ok_or(refused)?;
+            if value.as_object().is_none_or(|o| o.len() != 2)
+                || outer["elicitationId"] == id
+                || offers
+                    .iter()
+                    .any(|o| o.duration == Duration::Hour || o.grant_id == id)
+            {
+                return Err(refused);
+            }
+            let at = records
+                .iter()
+                .position(|r| r.grant_id() == from)
+                .ok_or(refused)?;
+            let base = &records[at];
+            base.issue_hour(id, base.issued_at_ms()).ok_or(refused)?;
+            let mut offer = offers[at].clone();
+            offer.grant_id = id.to_owned();
+            offer.duration = Duration::Hour;
+            offers.insert(0, offer);
+            Some((at, id))
+        } else {
+            None
+        };
+        // The two kinds of hour would give the same button different scope
+        // and a different end time. A filing can offer only one of them.
+        if local.contains(&Duration::Hour)
+            && offers.iter().any(|one| one.duration == Duration::Hour)
+        {
+            return Err(refused);
+        }
         if !options_match(outer, &local, &offers) {
             return Err(refused);
         }
@@ -114,13 +159,14 @@ impl Choices {
             agent: &row.holder.id,
             secret: &row.subject.id,
             destination,
+            sign_in: first.signs_in(),
             statement: evidence.beside.get(LOCAL_STATEMENT).and_then(Value::as_str),
             local,
             expires_at_ms: outer["expiresAtMs"].as_i64().ok_or(refused)?,
             records: offers,
         })
         .map_err(|_| refused)?;
-        let records = entries
+        let mut records: Vec<RecordChoice> = entries
             .iter()
             .zip(&evidence.records)
             .map(|(entry, bytes)| {
@@ -136,23 +182,55 @@ impl Choices {
                     signable: Arc::new(Signable::choice(Arc::new(GrantReview {
                         expires_at_ms: outer["expiresAtMs"].as_i64().ok_or(refused)?,
                         in_answer_scope: record.in_scope,
+                        sign_in: super::sign_in(std::slice::from_ref(&record)),
                         records: vec![record],
                         choices: None,
                     }))),
                 })
             })
             .collect::<Result<_, ReviewError>>()?;
+        if let Some((at, id)) = hour {
+            let base = records[at].signable.grant_review().ok_or(refused)?.clone();
+            records.insert(
+                0,
+                RecordChoice {
+                    grant_id: id.to_owned(),
+                    signable: Arc::new(Signable::hour(base, id)),
+                },
+            );
+        }
         Ok(Self { records, asks })
     }
 }
 
-/// Whether a carrier has nothing beside its list of records but the choices
-/// for one computer and their statement, and those only together.
+impl CheckedRecord {
+    /// Only the checked alternative provides the access. The card supplies
+    /// the new ID and the approving press supplies its time on that computer.
+    pub(crate) fn issue_hour(&self, id: &str, at: i64) -> Option<SignedRecord> {
+        if at < self.issued_at_ms() {
+            return None;
+        }
+        let FleetRecord::Grant(base) = self.signed().record() else {
+            return None;
+        };
+        let bytes = RecordBytes {
+            record: None,
+            payload: Some(self.signed().payload().to_vec()),
+        };
+        let (payload, _, _) = grant_payload(base, &bytes).ok()?;
+        let (record, payload) = cingulate_grant::hour_grant(base, &payload, id, at).ok()?;
+        let bytes = FleetRecord::Grant(record).canonical_bytes().ok()?;
+        Some(SignedRecord::decode(&bytes)?.with_payload(payload.canonical_bytes()))
+    }
+}
+
+/// Recognizing the carrier lets the person decline. It does not make any
+/// alternative signable. Choices for one computer still need their statement.
 pub(super) fn has_exact_members(carrier: &Map<String, Value>) -> bool {
     carrier.contains_key(LOCAL_CHOICES) == carrier.contains_key(LOCAL_STATEMENT)
-        && carrier
-            .keys()
-            .all(|key| [ALTERNATIVES, LOCAL_CHOICES, LOCAL_STATEMENT].contains(&key.as_str()))
+        && carrier.keys().all(|key| {
+            [ALTERNATIVES, LOCAL_CHOICES, LOCAL_STATEMENT, GRANT_HOUR].contains(&key.as_str())
+        })
 }
 
 /// Whether `outer` offers exactly one Decline and declines by itself, whatever
@@ -181,6 +259,12 @@ struct Alike {
 impl Alike {
     fn destination(&self) -> Option<&Value> {
         self.payload["rows"][0]["subject"].get("destination")
+    }
+
+    /// Whether they also let the Fonso press the website's sign-in button.
+    /// A row has one action.
+    fn signs_in(&self) -> bool {
+        self.payload["rows"][0]["actions"][0]["id"] == super::SIGN_IN
     }
 }
 
@@ -255,7 +339,7 @@ fn local_choices(beside: &Map<String, Value>) -> Option<Vec<Duration>> {
     let mut choices = Vec::new();
     for one in listed.as_array()? {
         let duration = Duration::parse(one.as_str()?)
-            .filter(|one| matches!(one, Duration::Once | Duration::Session))
+            .filter(|one| matches!(one, Duration::Once | Duration::Hour | Duration::Session))
             .filter(|one| !choices.contains(one))?;
         choices.push(duration);
     }

@@ -89,7 +89,7 @@ impl PaneChat {
             // Nothing was ever said of the chat, so the pane has no rows yet.
             return;
         }
-        let mut whole = Steps::new(self.settings.clone());
+        let mut whole = Steps::new(self.settings.clone(), sentences::Language::English);
         whole.set(parts, ViewChange::Working(self.live));
         for (key, open) in self.chosen() {
             let (key, open) = (key.clone(), *open);
@@ -119,7 +119,14 @@ impl PaneChat {
             .iter()
             .map(|(key, open)| (key.to_string(), *open))
             .collect();
-        let whole = rows_with(items, &self.settings, &chosen, self.live, &NoFacts);
+        let whole = rows_with(
+            items,
+            &self.settings,
+            &chosen,
+            self.live,
+            &NoFacts,
+            sentences::Language::English,
+        );
         let expected: Vec<String> = whole.iter().flat_map(split).collect();
         let row = |held: &Held| {
             let row = &held.row;

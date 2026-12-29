@@ -13,6 +13,8 @@ pub(super) const DEFAULT_MONTH: &str = "/spend_limits/alfonso_default/month_usd"
 pub(super) const MACHINE: &str = "0123456789abcdef0123456789abcdef";
 pub(super) const REGISTERED: u64 = 1_700_000_000_000;
 const RECORD: &str = "ffffffffffffffffffffffffffffffff";
+const ZONE_RECORD: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const NEXT_ZONE_RECORD: &str = "dddddddddddddddddddddddddddddddd";
 const PREVIOUS: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PAYLOAD: &[u8] = br#"{"set":20}"#;
 
@@ -33,6 +35,17 @@ pub(super) struct Samples {
     /// What this computer's Connected Devices answers a registration of the
     /// approval key; none while it serves no such call.
     pub register: Option<Register>,
+    /// The key registered here before that, by its fingerprint.
+    pub registered: Option<String>,
+    /// What `config.fleet_renew` answers, by its whole request; any other
+    /// request is one an older service gets.
+    pub renewals: Vec<(Value, Value)>,
+    /// An account readers reply to hold until the test answers the request.
+    pub fleet_computers: Option<Value>,
+    /// The service's plan for the time zone that all computers share, and
+    /// what Approvals says once it is published. None while the settings
+    /// don't know such a zone.
+    pub zone: Option<(Value, Value)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +115,60 @@ impl Samples {
             refuse_route: false,
             refuse_plan: None,
             register: None,
+            registered: None,
+            renewals: Vec::new(),
+            fleet_computers: None,
+            zone: None,
         }
+    }
+
+    /// All computers share `zone`, which this computer took in. The settings
+    /// know one already ([`Self::plans_zone`]).
+    pub fn shares_zone(&mut self, zone: &str) {
+        for show in [&mut self.here, &mut self.fleet] {
+            show["effective"]["spend_limits"]["time_zone"] = json!(zone);
+            show["layers"][1]["document"]["spend_limits"]["time_zone"] = json!(zone);
+            show["sources"][limits::TIME_ZONE] = json!("fleet");
+        }
+    }
+
+    /// This computer counts in `zone`, set in its own settings.
+    pub fn own_zone(&mut self, zone: &str) {
+        self.here["effective"]["spend_limits"]["time_zone"] = json!(zone);
+        self.here["sources"][limits::TIME_ZONE] = json!("user");
+        self.here["layers"][2]["document"]["spend_limits"]["time_zone"] = json!(zone);
+    }
+
+    /// The record that [`Self::plans_zone`] plans, as this computer took it
+    /// in, and what became of it on each of `targets`.
+    pub fn took_zone(&mut self, targets: Value) {
+        let (plan, _) = self.zone.as_ref().unwrap();
+        let bytes = BASE64
+            .decode(plan["record_b64url"].as_str().unwrap())
+            .unwrap();
+        let digest = digest(&bytes);
+        let row = json!({"module_id":limits::MODULE, "pointer":limits::TIME_ZONE,
+            "subject_key":plan["subject_key"], "record_id":ZONE_RECORD, "record_digest":digest,
+            "state":"applied", "generation":1, "overridden":[]});
+        self.status["subjects"].as_array_mut().unwrap().push(row);
+        self.deliveries = Some(json!({"records":[{"id":ZONE_RECORD, "digest":digest,
+            "known":true, "kind":"fleet-setting/v1", "targets_complete":true,
+            "targets":targets}]}));
+    }
+
+    /// The settings know a time zone that all computers can share, nobody has
+    /// set it, and the service plans `zone` for it.
+    pub fn plans_zone(&mut self, zone: &str) {
+        let limits = &mut self.schema["schema"]["properties"]["spend_limits"]["properties"];
+        limits["time_zone"] = json!({"type":"string", "x-ck-layers":["user"],
+            "x-ck-required":false, "x-ck-fleet":true});
+        self.zone = Some(zone_plan(zone, ZONE_RECORD, 1, &Value::Null));
+    }
+
+    /// The service plans `zone` in place of the record that this computer
+    /// took in ([`Self::took_zone`]).
+    pub fn plans_zone_after(&mut self, zone: &str) {
+        self.zone = Some(zone_plan(zone, NEXT_ZONE_RECORD, 2, &json!(ZONE_RECORD)));
     }
 
     pub fn operation(&mut self, path: &str, payload: &[u8]) {
@@ -220,6 +286,26 @@ impl Samples {
             "state":"applied", "generation":self.plan["record"]["generation"], "overridden":[]
         }]})
     }
+}
+
+/// The service's plan of `zone` for all computers, and what Approvals says
+/// once it is published.
+fn zone_plan(zone: &str, id: &str, generation: u64, supersedes: &Value) -> (Value, Value) {
+    let payload = serde_jcs::to_vec(&json!({"set": zone})).unwrap();
+    let subject = SettingSubject {
+        guard: limits::MODULE.into(),
+        key: limits::TIME_ZONE.into(),
+    };
+    let record = json!({"kind":"fleet-setting/v1", "id":id, "fleet_id":"fleet-test",
+        "generation":generation, "issued_at_ms":REGISTERED, "issuer":"subc",
+        "supersedes":supersedes, "subject":{"guard":subject.guard, "key":subject.key},
+        "value_digest":digest(&payload)});
+    let bytes = serde_jcs::to_vec(&record).unwrap();
+    (
+        json!({"op":"config.plan", "record":record, "record_b64url":BASE64.encode(&bytes),
+            "payload_b64url":BASE64.encode(&payload), "subject_key":setting_subject_key(&subject)}),
+        json!({"result":{"outcome":"published", "record_id":id}}),
+    )
 }
 
 fn digest(bytes: &[u8]) -> String {

@@ -207,69 +207,114 @@ fn check_find_head(rt: &Runtime<App>, name: &str) {
     }
 }
 
-#[test]
-fn every_framed_dialog_has_one_close_in_its_head_and_escape_last_in_its_foot() {
-    let scenes = [
-        "model-dialog",
-        "wdlg-context-tools",
-        "stop-all-dialog",
-        "pg-rename",
-        "artifact-review-reason",
-        "room-new-filled",
-        "device-approve-join",
-        "chat-command-setting",
-        "room-adjourn",
-        "call-aft-long",
-        "room-dialog-long",
-        "conversation-long",
-        "call-card-page-long",
-        "wdlg-long",
-        "run-chart-long",
-        "words-long",
-    ];
-    for size in [(1400., 1000.), (900., 700.)] {
-        for name in scenes
-            .into_iter()
-            .chain(DOCUMENT_SCENES.iter().copied())
-            .chain(super::doctor::scenes::NAMES.iter().copied())
-            .chain(super::doctor::talk_scenes::NAMES.iter().copied())
-        {
-            let rt = open_scene(name, size);
-            if name != "document-find-ask" {
-                check_frame(&rt, name);
-            }
-            if name.starts_with("document-find") {
-                check_find_head(&rt, name);
-            }
-            if name == "model-dialog" {
-                use alfonso_core::panes::model_dialog::{MOVE_MODEL_HINT, MOVE_OPTION_HINT};
-                for words in [MOVE_MODEL_HINT, MOVE_OPTION_HINT] {
-                    assert!(
-                        has_hint(&rt, words),
-                        "the model picker has room for {words}"
-                    );
-                }
-            }
+/// The scenes of every other framed dialog but the doctor's.
+const OTHER_SCENES: &[&str] = &[
+    "model-dialog",
+    "wdlg-context-tools",
+    "stop-all-dialog",
+    "pg-rename",
+    "artifact-review-reason",
+    "room-new-filled",
+    "device-approve-join",
+    "chat-command-setting",
+    "room-adjourn",
+    "call-aft-long",
+    "room-dialog-long",
+    "conversation-long",
+    "call-card-page-long",
+    "wdlg-long",
+    "run-chart-long",
+    "words-long",
+];
+const WIDE: (f32, f32) = (1400., 1000.);
+const SMALL: (f32, f32) = (900., 700.);
+
+fn in_each_scene<'a>(
+    scenes: impl IntoIterator<Item = &'a str>,
+    size: (f32, f32),
+    check: impl Fn(&Runtime<App>, &str),
+) {
+    for name in scenes {
+        check(&open_scene(name, size), name);
+    }
+}
+
+fn check_document(rt: &Runtime<App>, name: &str) {
+    if name != "document-find-ask" {
+        check_frame(rt, name);
+    }
+    if name.starts_with("document-find") {
+        check_find_head(rt, name);
+    }
+}
+
+fn check_other(rt: &Runtime<App>, name: &str) {
+    check_frame(rt, name);
+    if name == "model-dialog" {
+        use alfonso_core::panes::model_dialog::{MOVE_MODEL_HINT, MOVE_OPTION_HINT};
+        for words in [MOVE_MODEL_HINT, MOVE_OPTION_HINT] {
+            assert!(has_hint(rt, words), "the model picker has room for {words}");
         }
     }
-    for name in [
+}
+
+fn doctor_scenes() -> impl Iterator<Item = &'static str> {
+    use super::doctor::{scenes, talk_scenes};
+    scenes::NAMES
+        .iter()
+        .chain(talk_scenes::NAMES.iter())
+        .copied()
+}
+
+// Every framed dialog has one close button, in its head, and Esc last in its
+// foot, at both sizes.
+#[test]
+fn a_documents_frame_has_one_close_in_its_head_and_escape_last_in_its_foot() {
+    in_each_scene(DOCUMENT_SCENES.iter().copied(), WIDE, check_document);
+}
+
+#[test]
+fn a_documents_frame_holds_in_a_small_window() {
+    in_each_scene(DOCUMENT_SCENES.iter().copied(), SMALL, check_document);
+}
+
+#[test]
+fn a_doctor_dialogs_frame_has_one_close_in_its_head_and_escape_last_in_its_foot() {
+    in_each_scene(doctor_scenes(), WIDE, check_frame);
+}
+
+#[test]
+fn a_doctor_dialogs_frame_holds_in_a_small_window() {
+    in_each_scene(doctor_scenes(), SMALL, check_frame);
+}
+
+#[test]
+fn every_other_dialogs_frame_has_one_close_in_its_head_and_escape_last_in_its_foot() {
+    in_each_scene(OTHER_SCENES.iter().copied(), WIDE, check_other);
+}
+
+#[test]
+fn every_other_dialogs_frame_holds_in_a_small_window() {
+    in_each_scene(OTHER_SCENES.iter().copied(), SMALL, check_other);
+}
+
+#[test]
+fn a_frame_narrower_than_its_dialog_keeps_its_close_and_escape() {
+    let names = [
         "model-long",
         "chat-command-setting",
         "call-aft-long",
         "document-long",
-    ] {
-        let size = (512., 700.);
-        let rt = open_scene(name, size);
+    ];
+    in_each_scene(names, (512., 700.), |rt, name| {
         let width = if name == "document-long" { 448. } else { 480. };
-        assert_eq!(
-            crate::screen_tests::rect_of(&rt, SURFACE).unwrap()[2],
-            width
-        );
-        check_frame(&rt, name);
+        let surface = crate::screen_tests::rect_of(rt, SURFACE).unwrap();
+        assert_eq!(surface[2], width);
+        check_frame(rt, name);
         if name == "chat-command-setting" {
-            assert!(has_hint(&rt, alfonso_core::panes::command_sheet::HOLD_HINT));
+            assert!(has_hint(rt, alfonso_core::panes::command_sheet::HOLD_HINT));
         }
-    }
+    });
 }
 
 #[test]

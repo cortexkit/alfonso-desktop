@@ -118,6 +118,7 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
         inventory.unpaired_hub = Some(UnpairedHub {
             fingerprint: WORKSHOP.into(),
             name: hub.into(),
+            reason: None,
         });
     }
     for device in &mut inventory.devices {

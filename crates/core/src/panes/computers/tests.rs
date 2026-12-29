@@ -64,31 +64,56 @@ fn files_are_read_ahead_only_over_a_direct_connection_that_is_up() {
 }
 
 #[test]
-fn a_phone_or_app_with_no_name_is_named_by_its_kind_never_its_fingerprint() {
-    let listed = |class: &str, name: Option<&str>| Device {
-        fingerprint: format!("{class}-0123456789abcdef"),
+fn devices_without_names_use_their_kind_and_only_a_short_identifier() {
+    let listed = |class: &str, id: &str, name: Option<&str>| Device {
+        fingerprint: id.to_owned(),
         name: name.map(str::to_string),
         class: class.into(),
         ..device("established", None)
     };
+    let id = "e29442e61ad354e5cb0831e2e8359e8f";
+    let id_like_name = "abcd0123ba3345c6e8edb42fdb853c11";
     let devices = [
-        listed("phone", None),
-        listed("app", Some("  ")),
-        listed("phone", Some("Ada's phone")),
+        listed("phone", id, Some(id)),
+        listed("app", "0123456789abcdef", Some("  ")),
+        listed("phone", "1010101030303030", Some(id_like_name)),
+        listed("phone", "2020202040404040", None),
     ];
-    let rows = device_rows(&devices, &Names::default(), None, true)
-        .unwrap()
-        .rows;
-    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
-    assert_eq!(names, ["Unnamed phone", "Unnamed app", "Ada's phone"]);
-    for row in &rows {
-        assert!(
-            !row.name.contains("0123456789abcdef") && !row.summary.contains("0123456789abcdef"),
-            "a row shows its fingerprint: {} / {}",
-            row.name,
-            row.summary
-        );
-    }
+    let rows = device_rows(&devices, &Names::default(), None).unwrap().rows;
+    let names: Vec<_> = rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.short_id.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("A phone", Some("e29442e6")),
+            ("A device", Some("01234567")),
+            (id_like_name, None),
+            ("A phone", Some("20202020"))
+        ]
+    );
+    assert_eq!(rows[0].spoken_name, "A phone e29442e6");
+    assert_eq!(rows[2].spoken_name, id_like_name);
+    assert_eq!(
+        super::device_name(None, "76543210abcdef", "computer").spoken(),
+        "A computer 76543210"
+    );
+
+    let mut chooser = crate::wire::remote_pairing::RemotePairing::default();
+    chooser.candidates = Some(vec![crate::wire::remote_pairing::Candidate {
+        name: id.into(),
+        fingerprint: id.into(),
+        short_fingerprint: "e29442e6".into(),
+        class: crate::wire::remote_pairing::Class::Phone,
+        platform: "ios".into(),
+    }]);
+    let (_, remote::Choices::List(choices)) = remote::chooser("Studio", 0, &chooser) else {
+        panic!("the phone can be picked");
+    };
+    assert_eq!(choices[0].name, "A phone");
+    assert_eq!(choices[0].summary, "e29442e6 · iOS");
+    assert_eq!(choices[0].label, "Add A phone e29442e6 to Studio");
 }
 
 #[test]
@@ -177,12 +202,21 @@ fn the_join_card_points_below_only_while_this_computer_lists_the_request() {
     use crate::panes::device_approvals::OwnStanding;
     use desktop::{Joining, Part, steps};
     let shown = |state: &Joining, own| {
-        let (title, parts) = steps(state, own, false, None, false, false);
+        let (title, parts) = steps(
+            state,
+            own,
+            false,
+            None,
+            false,
+            false,
+            (0, crate::clock::Zone::Utc),
+        );
         let parts: Vec<String> = parts
             .into_iter()
             .map(|part| match part {
                 Part::Line(line) => line.words,
                 Part::Code(code) => code,
+                Part::Command(command) => command.into(),
                 Part::Buttons(buttons) => buttons
                     .iter()
                     .map(|button| button.label.to_string())
@@ -195,11 +229,14 @@ fn the_join_card_points_below_only_while_this_computer_lists_the_request() {
     };
     let approving = Joining::Approving {
         code: Some("6130-8098-6999".into()),
+        activate_after_ms: None,
+        terminal_here: false,
         own: None,
     };
     let waiting = [
         "Approve this app on your phone, or on a computer in your account, by typing this code there.",
         "6130 8098 6999",
+        "If you cancel, this device can ask again only after 24 hours.",
         "Cancel the request",
     ];
     assert_eq!(
@@ -216,8 +253,9 @@ fn the_join_card_points_below_only_while_this_computer_lists_the_request() {
         [
             waiting[0],
             waiting[1],
-            "This computer is in your account, so you can approve it below.",
             waiting[2],
+            "This computer is in your account, so you can approve it below.",
+            waiting[3],
         ],
         "the code stays for the phone and other computers"
     );
@@ -389,6 +427,52 @@ fn a_row_says_that_a_computer_which_is_back_needs_to_be_paired_again() {
         row("unavailable", Some("suspended"), None),
         "Linux \u{b7} Removed from the account"
     );
+}
+
+#[test]
+fn callosum_recordings_the_returned_computer_explains_why_to_pair_again() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(fixture!("devices-computer-returned-v1-pretag/cases.json")).unwrap();
+    let reply = serde_json::to_vec(&vectors["cases"][0]["reply"]).unwrap();
+    let (inventory, skipped) = crate::wire::computers::inventory(&reply).unwrap();
+    assert!(skipped.is_empty());
+    let [device] = inventory.devices.as_slice() else {
+        panic!("one remote computer")
+    };
+    // The roster supplies the name and trust; the separate list of computers
+    // on the account says whether pairing is available.
+    let computer = Candidate {
+        fingerprint: device.fingerprint.clone(),
+        platform: "macos".into(),
+        ..computer("Studio computer", "available")
+    };
+    let row = card(
+        &computer,
+        Some(device),
+        false,
+        "mac-garden",
+        false,
+        0,
+        Zone::Local,
+    );
+    assert_eq!(row.summary, "macOS · Needs to be paired again");
+    let strip = pairing::strip(
+        &computer,
+        pairing::Names {
+            name: "Studio computer",
+            here: "mac-garden",
+            here_id: inventory.fingerprint.as_deref(),
+            listed: &[],
+            again: needs_pairing_again(&computer, Some(device)),
+        },
+        &Default::default(),
+        None,
+        None,
+        None,
+        0,
+    );
+    assert!(strip.iter().any(|part| matches!(part, pairing::Part::Line(line)
+        if line == "It was removed from your account and has joined it again. That ended the pairing.")));
 }
 
 #[test]
@@ -706,15 +790,14 @@ fn computers_closed_row_has_no_number_action_for_the_gate() {
 }
 
 #[test]
-fn device_version_words_follow_the_switch_and_skip_missing_versions() {
-    assert!(versions_offered(false), "versions are on in tests");
+fn device_rows_show_named_versions_and_skip_missing_versions() {
     assert_eq!(
         version_words(&AppVersion {
             version: "1.1".into(),
             build: "553".into(),
             seen_ms: 10,
         }),
-        "1.1 (553)"
+        "Alfonso 1.1 (553)"
     );
     assert_eq!(
         version_words(&AppVersion {
@@ -722,7 +805,7 @@ fn device_version_words_follow_the_switch_and_skip_missing_versions() {
             build: "1.1".into(),
             seen_ms: 10,
         }),
-        "1.1",
+        "Alfonso 1.1",
         "only the version when build equals version"
     );
     assert_eq!(
@@ -731,12 +814,12 @@ fn device_version_words_follow_the_switch_and_skip_missing_versions() {
             build: "1.10".into(),
             seen_ms: 10,
         }),
-        "1.1 (1.10)",
+        "Alfonso 1.1 (1.10)",
         "only exact equality folds the build away"
     );
     assert_eq!(
-        summary_with_version("Phone · iOS · Connected", Some("1.1 (553)")),
-        "Phone · iOS · Connected · 1.1 (553)"
+        summary_with_version("Phone · iOS · Connected", Some("Alfonso 1.1 (553)")),
+        "Phone · iOS · Connected · Alfonso 1.1 (553)"
     );
     assert_eq!(
         summary_with_version("Phone · iOS · Connected", None),
@@ -770,54 +853,42 @@ fn device_version_words_follow_the_switch_and_skip_missing_versions() {
         with_version("computer", "c1", "9.9", "999"),
     ];
     let names = Names::default();
-    let shown = device_rows(&devices, &names, None, true).unwrap();
+    let shown = device_rows(&devices, &names, None).unwrap();
     assert_eq!(
         shown.rows.len(),
         3,
         "a computer never makes a phone/app row"
     );
-    assert_eq!(shown.rows[0].version.as_deref(), Some("1.1 (553)"));
-    assert_eq!(shown.rows[1].version.as_deref(), Some("2.4"));
+    assert_eq!(shown.rows[0].version.as_deref(), Some("Alfonso 1.1 (553)"));
+    assert_eq!(shown.rows[1].version.as_deref(), Some("Alfonso 2.4"));
     assert_eq!(shown.rows[2].version, None);
     assert_eq!(shown.rows[0].summary, "Phone · iOS · Connected");
-
-    let hidden = device_rows(&devices, &names, None, false).unwrap();
-    assert!(hidden.rows.iter().all(|row| row.version.is_none()));
 }
 
+/// A computer says its version as a phone does: at the end of its row, on a
+/// line of its own once the row is open, and nowhere while it named none.
 #[test]
-fn a_paired_computers_card_ignores_app_version_even_when_it_is_sent() {
+fn a_paired_computers_card_says_the_version_the_computer_named() {
     let candidate = computer("Office Mac", "paired");
-    let base = device("established", Some("direct"));
-    let with = Device {
+    let silent = device("established", Some("direct"));
+    let named = Device {
         app_version: Some(AppVersion {
-            version: "9.9".into(),
-            build: "999".into(),
+            version: "1.1".into(),
+            build: "553".into(),
             seen_ms: 10,
         }),
-        ..base.clone()
+        ..silent.clone()
     };
     for open in [false, true] {
-        let plain = card(&candidate, Some(&base), open, "Here", false, 0, Zone::Local);
-        let carried = card(&candidate, Some(&with), open, "Here", false, 0, Zone::Local);
-        assert_eq!(carried.name, plain.name);
-        assert_eq!(carried.summary, plain.summary);
-        assert!(!carried.summary.contains("9.9") && !carried.summary.contains("999"));
-        match (plain.detail, carried.detail) {
-            (None, None) => {}
-            (Some(plain), Some(carried)) => {
-                assert_eq!(carried.connection, plain.connection);
-                assert_eq!(carried.heard, plain.heard);
-                assert_eq!(carried.pairing_id, plain.pairing_id);
-                assert_eq!(carried.sharing_caption, plain.sharing_caption);
-                assert_eq!(carried.switches.len(), plain.switches.len());
-                assert_eq!(carried.buttons.len(), plain.buttons.len());
-            }
-            (a, b) => panic!(
-                "detail presence changed with app_version: {} {}",
-                a.is_some(),
-                b.is_some()
-            ),
+        let plain = card(&candidate, Some(&named), open, "Here", true, 0, Zone::Local);
+        assert!(!plain.summary.contains("553"));
+        for (device, words) in [(&named, Some("Alfonso 1.1 (553)")), (&silent, None)] {
+            let mut said = card(&candidate, Some(device), open, "Here", true, 0, Zone::Local);
+            with_version(&mut said, Some(device));
+            let end = words.map_or_else(String::new, |words| format!(" · {words}"));
+            assert_eq!(said.summary, format!("{}{end}", plain.summary));
+            let line = said.detail.and_then(|detail| detail.version);
+            assert_eq!(line.as_deref(), words.filter(|_| open));
         }
     }
 }

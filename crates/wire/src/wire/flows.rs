@@ -37,7 +37,8 @@ mod there;
 pub use there::*;
 mod toggle;
 pub use toggle::{
-    AllowedActions, TOGGLE_WAIT, Toggle, ToggleAttempt, ToggleFollowup, ToggleReply, follow_toggle,
+    AllowedActions, ResumeWait, TOGGLE_WAIT, Toggle, ToggleAttempt, ToggleFollowup, ToggleReply,
+    follow_toggle,
 };
 mod watch;
 pub use watch::{Refused, watch_list, watch_list_there, watch_params};
@@ -105,6 +106,14 @@ pub struct Flow {
     /// or "operator" (other words may come), and why. Either is `None` when
     /// basal doesn't say.
     pub disabled: Option<(Option<String>, Option<String>)>,
+    /// Automations' optional, extensible code for why a moved flow stopped.
+    pub disabled_code: Option<String>,
+    /// `by: operator` also identifies who may resume an automation that
+    /// paused automatically when its computer was replaced.
+    pub paused_on_replacement: bool,
+    /// What became of Resume on an automation that came back from a backup.
+    /// Automations asks again for the approval it had, or for its key.
+    pub resume: Option<ResumeWait>,
     pub last_run: Option<LastRun>,
     /// Present only while Prefrontal holds the flow's version.
     pub hold: Option<InstallHold>,
@@ -239,6 +248,15 @@ fn flow(value: &Value) -> Result<Flow, String> {
             .get("disabled")
             .filter(|d| !d.is_null())
             .map(|d| (text(d, "by"), text(d, "reason"))),
+        disabled_code: value.get("disabled").and_then(|d| text(d, "code")),
+        paused_on_replacement: value["disabled"]["causes"]
+            .as_array()
+            .is_some_and(|causes| {
+                causes.iter().any(|cause| {
+                    cause["code"] == "computer_replaced" && cause["group"] == "settings"
+                })
+            }),
+        resume: ResumeWait::of(value),
         last_run: value
             .get("last_run")
             .filter(|r| !r.is_null())
@@ -389,18 +407,18 @@ fn describe_for(error: &CallError, uninstalling: bool, what: &str, retries: bool
             match refusal.code.as_str() {
                 "not_permitted" | "operator_attestation_required" => concat!(
                     crate::module_name!(BASAL),
-                    " doesn\u{2019}t share flows with this app yet."
+                    " doesn\u{2019}t share automations with this app yet."
                 )
                 .into(),
-                "not_found" => "This flow is gone.".into(),
+                "not_found" => "This automation is gone.".into(),
                 "managed_by_core" => concat!(
                     crate::module_name!(PREFRONTAL),
-                    " manages this flow, so it can\u{2019}t be uninstalled here."
+                    " manages this automation, so it can\u{2019}t be uninstalled here."
                 )
                 .into(),
                 _ if uninstalling => super::refusal_words(
                     refusal.detail.as_ref(),
-                    "This computer refused to uninstall the flow.",
+                    "This computer refused to uninstall the automation.",
                 )
                 .into(),
                 _ => super::read_refusal(
@@ -521,6 +539,15 @@ impl Flows {
     /// says whether to read.
     pub fn begin_list(&mut self, scope: &Scope) -> bool {
         if !self.list_due(scope) {
+            return false;
+        }
+        self.timed_read_begins(scope);
+        true
+    }
+
+    /// The window can read the opening overview without a watch to ask for it.
+    pub fn begin_first_list(&mut self, scope: &Scope) -> bool {
+        if self.list_reading(scope) {
             return false;
         }
         self.timed_read_begins(scope);
@@ -1083,7 +1110,7 @@ async fn call_overview(consumer: &SubcConsumer, params: Value) -> Result<Vec<u8>
 fn overview_answer(answer: Result<Vec<u8>, CallError>) -> Result<(Overview, Vec<String>), String> {
     match answer {
         Ok(bytes) => overview_reply(&bytes),
-        Err(error) => Err(describe_for(&error, false, "the flows", false)),
+        Err(error) => Err(describe_for(&error, false, "the automations", false)),
     }
 }
 
@@ -1096,7 +1123,7 @@ pub async fn fetch_details(
     let (target, identity, body_bytes) = request(Op::BasalFlowDetails, &params);
     match super::call(consumer, target, identity, body_bytes, call_options()).await {
         Ok(bytes) => body(&bytes).and_then(|reply| details(&reply)),
-        Err(error) => Err(describe_for(&error, false, "this flow", false)),
+        Err(error) => Err(describe_for(&error, false, "this automation", false)),
     }
 }
 
@@ -1126,7 +1153,7 @@ pub async fn send_uninstall_using(
 pub fn uninstall_outcome(result: Result<Vec<u8>, CallError>) -> Result<(), String> {
     match result {
         Ok(bytes) => body(&bytes).map(|_| ()),
-        Err(error) => Err(describe_for(&error, true, "this flow", false)),
+        Err(error) => Err(describe_for(&error, true, "this automation", false)),
     }
 }
 

@@ -39,6 +39,12 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
         .flex_wrap()
         .center_y()
         .gap(S8)
+        .children(model.origin.map(|origin| {
+            pair(
+                "Usage",
+                overview::stepper(pane, "origin", origin, Shortcut::Origin, p),
+            )
+        }))
         .child(
             row()
                 .center_y()
@@ -64,7 +70,13 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
         .child(controls)
         .children(model.computers.map(|line| overview::computers(line, p)));
     match model.table {
-        Ok(table) => body
+        Ok(mut table) => body
+            .children(table.credit.as_ref().map(|words| {
+                line(words, 11.5, REGULAR, p.ink_3)
+                    .wrap()
+                    .role("label")
+                    .label(words)
+            }))
             .children(table.coverage.as_ref().map(|words| {
                 line(words, 11.5, REGULAR, p.ink_3)
                     .wrap()
@@ -72,6 +84,12 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
                     .label(words)
             }))
             .child(path(s, pane, &table.path))
+            .children(
+                table
+                    .shared_credit
+                    .take()
+                    .map(|line| overview::computers(line, p)),
+            )
             .child(pivot(s, pane, table, super::ring(s, pane), p)),
         Err(reason) => body.child(read_notice(s, pane, &reason)),
     }
@@ -174,7 +192,8 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
                 .gap(S12)
                 .child(words)
                 .child(el().grow(1.).min_w(0.))
-                .child(show),
+                // Runs can include outside usage, but cannot select it alone.
+                .children((!s.data.analytics.unmanaged()).then_some(show)),
         )
 }
 
@@ -412,7 +431,7 @@ fn column_heading(words: String, face: Option<El>, p: &Palette) -> El {
         .items_start()
         .children(face.map(|face| el().h(META.line_height).center_y().child(face)))
         .child(
-            line(words, 11.5, SEMIBOLD, p.ink)
+            line(words, META.size, SEMIBOLD, p.ink)
                 .w_full()
                 .min_w(0.)
                 .shrink()

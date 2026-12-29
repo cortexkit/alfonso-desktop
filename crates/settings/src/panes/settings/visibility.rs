@@ -113,11 +113,7 @@ impl Visibility {
 
     /// The visible modules, in readable-name order, for navigation, search
     /// and Settings commands.
-    pub fn ordered_modules<'a>(
-        self,
-        state: &'a SettingsState,
-        names: &ModuleNames,
-    ) -> Vec<ModuleEntry<'a>> {
+    pub fn ordered_modules(self, state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEntry> {
         super::ordered_modules_where(state, names, |id| self.has_settings(state, id))
     }
 

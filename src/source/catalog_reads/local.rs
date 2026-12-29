@@ -408,6 +408,7 @@ pub(super) fn recheck_after_approval(held: &mut Held) -> bool {
 /// Retire the old generation before applying its queued answers. Pickers and
 /// configuration still get the one-shot read even on an older Entorhinal.
 pub(super) fn sync(s: &mut App, wanted: super::Wanted, allowed: bool) -> (bool, bool, bool) {
+    use super::super::first_reads::Place::Catalog;
     let sight = if wanted.catalog {
         Sight::Catalog
     } else if wanted.visible {
@@ -416,7 +417,8 @@ pub(super) fn sync(s: &mut App, wanted: super::Wanted, allowed: bool) -> (bool, 
         Sight::Hidden
     };
     let pending = unresolved_approval(Shown::peek(&s.data.cloud_catalog));
-    let link = (allowed || sight != Sight::Hidden || pending)
+    let first = s.data.first_reads.wants(Catalog);
+    let link = (allowed || sight != Sight::Hidden || pending || first)
         .then(|| Link::current(s))
         .flatten();
     let held = Shown::peek(&s.data.cloud_catalog);
@@ -425,6 +427,16 @@ pub(super) fn sync(s: &mut App, wanted: super::Wanted, allowed: bool) -> (bool, 
         && link.as_ref().is_some_and(|link| link.for_checks(held));
     let reconnect = automatic && (!held.local.automatic || held.local.link != link);
     let changed = sync_link(s, sight, link, automatic);
+    if first {
+        let held = Shown::quiet(&mut s.data.cloud_catalog);
+        if held.installed.as_ref().and_then(Answer::read).is_none()
+            && held.opening_installed_answer.is_none()
+            && held.local.link.is_some()
+            && !held.local.out()
+        {
+            held.local.installed_again = true;
+        }
+    }
     (automatic, reconnect, changed)
 }
 
@@ -807,7 +819,7 @@ fn poll_discovery(s: &mut App, now: Instant, watch_gap: bool) -> bool {
         check_busy: held.discovery.check_out.is_some(),
     };
     let action = held.discovery.schedule.poll(now, transport);
-    held.discovery.after_poll(now);
+    held.discovery.after_poll();
     match action {
         Some(Action::Read(ticket)) => send_inventory(s, true, Some(ticket), false),
         Some(Action::Check(ticket)) => {

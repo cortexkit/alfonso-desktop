@@ -19,6 +19,55 @@ use crate::screen_tests::{click, rect_of, settle, window_of};
 
 pub(super) type Calls = Rc<RefCell<Vec<(Op, Value)>>>;
 
+#[test]
+fn page_fault_a_workspace_heads_purpose_hint_is_independent_of_the_persona_description() {
+    use crate::screen_tests::{gpu::Pictures, press_key};
+    use alfonso_core::panes::details_dialog::Reading;
+
+    let (width, height) = (1280, 800);
+    let mut rt = window_of((width as f32, height as f32));
+    let (_, show) = scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "hire-heads-you")
+        .unwrap();
+    rt.update(|s, _| show(s));
+    settle(&mut rt, 8);
+    press_key(&mut rt, rune::Key::Tab);
+    let [x, y, w, h] = rect_of(&rt, PURPOSE).expect("purpose field");
+    let field_pixels = |rgba: Vec<u8>| {
+        rgba.chunks_exact(width as usize * 4)
+            .skip(y.ceil() as usize)
+            .take(h.floor() as usize - 1)
+            .flat_map(|row| {
+                row[x.ceil() as usize * 4..(x + w).floor() as usize * 4]
+                    .iter()
+                    .copied()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut pictures = Pictures::sized(width, height);
+    let before = field_pixels(pictures.capture(&mut rt));
+    rt.update(|s, _| {
+        let form = &mut opened_mut(s, crate::state::FIRST).expect("hire form").form;
+        let Reading::Read(read) = &mut form.personas else {
+            panic!("the personas have been read")
+        };
+        for choice in &mut read.choices {
+            choice.description = "Another description from the catalog.".into();
+        }
+        assert_eq!(
+            form.persona().unwrap().description,
+            "Another description from the catalog."
+        );
+    });
+    settle(&mut rt, 3);
+    let after = field_pixels(pictures.capture(&mut rt));
+    assert!(
+        before == after,
+        "the persona’s description changed the purpose field"
+    );
+}
+
 /// The avatar a sample's request names, as the form holds one.
 fn sampled_avatar(case: &Value) -> NewAvatar {
     let avatar = &case["request"]["params"]["avatar"];
@@ -1216,7 +1265,7 @@ fn picked_model(rt: &Runtime<App>) -> Option<String> {
     held_forms(&rt.state, crate::state::FIRST)
         .next()
         .and_then(|opened| opened.form.model())
-        .map(|model| model.model.clone())
+        .map(|model| model.model)
 }
 
 /// Whether "Choose a model" is open.
@@ -1264,6 +1313,159 @@ fn purpose(rt: &Runtime<App>) -> String {
         .purpose
         .text
         .clone()
+}
+
+#[test]
+fn a_new_hire_asks_only_the_first_ready_program_for_models() {
+    let (mut rt, calls) = window(&[]);
+    rt.update(|s, tx| {
+        crate::source::programs::recorded_here(
+            s,
+            serde_json::from_str(include_str!(
+                "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+            ))
+            .unwrap(),
+        );
+        let mut place = reef();
+        place.head = None;
+        let opened = Opened::in_steps(s, place, None);
+        show(s, *opened, tx);
+    });
+    settle(&mut rt, 5);
+    let form = &opened(&rt.state, crate::state::FIRST).unwrap().form;
+    assert_eq!(
+        form.harness(),
+        "claude-code",
+        "the other programs are unavailable"
+    );
+    let choices = sent(&calls, Op::RoutingHeadChoices);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["harness"], "claude-code");
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
+fn a_new_hire_waits_for_a_list_and_keeps_a_manual_choice_on_refresh() {
+    let (mut rt, calls) = window(&[]);
+    rt.update(|s, tx| {
+        crate::source::programs::recorded_here(s, json!({"hosts":[]}));
+        let mut place = reef();
+        place.head = None;
+        let fresh = Opened::in_steps(s, place, None);
+        show(s, *fresh, tx);
+    });
+    settle(&mut rt, 4);
+    assert!(sent(&calls, Op::RoutingHeadChoices).is_empty());
+    assert!(!hire_enabled(&rt));
+    let ready = |s: &mut App| {
+        crate::source::programs::recorded_here(
+            s,
+            serde_json::from_str(include_str!(
+                "../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+            ))
+            .unwrap(),
+        )
+    };
+    rt.update(|s, _| ready(s));
+    until(&mut rt, "ready program", form_ready);
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .form
+            .harness(),
+        "broca"
+    );
+    rt.update(|_, tx| tx.focus(HARNESS, true));
+    settle(&mut rt, 2);
+    key(&mut rt, rune::Key::Enter);
+    arrow_to(&mut rt, "Claude Code");
+    until(&mut rt, "chosen program", form_ready);
+    rt.update(|s, _| ready(s));
+    settle(&mut rt, 4);
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .form
+            .harness(),
+        "claude-code"
+    );
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
+fn a_new_hire_with_no_models_never_starts_an_install() {
+    let (mut rt, calls) = window(&[]);
+    rt.update(|s, tx| {
+        let mut list: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+        ))
+        .unwrap();
+        list["hosts"][0]["state"] = json!("no_models");
+        list["hosts"][2]["state"] = json!("not_installed");
+        crate::source::programs::recorded_here(s, list);
+        let mut place = reef();
+        place.head = None;
+        let fresh = Opened::in_steps(s, place, None);
+        show(s, *fresh, tx);
+    });
+    settle(&mut rt, 5);
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .form
+            .harness(),
+        "broca"
+    );
+    assert_eq!(sent(&calls, Op::RoutingHeadChoices)[0]["harness"], "broca");
+    assert!(!hire_enabled(&rt));
+    assert!(rect_of(&rt, PROGRAM).is_none());
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
+fn the_computers_programs_limit_hire_even_with_models_already_loaded() {
+    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+    fill(&mut rt, reef(), "hiree", || "hiree".into());
+    assert!(hire_enabled(&rt));
+    rt.update(|s, tx| {
+        crate::source::programs::recorded_here(
+            s,
+            serde_json::from_str(include_str!(
+                "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+            ))
+            .unwrap(),
+        );
+        tx.focus(HARNESS, true);
+    });
+    settle(&mut rt, 3);
+    assert!(!hire_enabled(&rt));
+    key(&mut rt, rune::Key::Enter);
+    let labels: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.role.starts_with("menuitem"))
+        .filter_map(|e| e.label)
+        .collect();
+    assert!(
+        labels.contains(&"Model Runner, Not responding".to_owned()),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"OpenCode 2, Switched off".to_owned()));
+    assert!(labels.iter().all(|l| !l.starts_with("Pi")));
+    arrow_to(&mut rt, "Model Runner, Not responding");
+    assert!(rt.state.windows.first().menu.is_some());
+    assert!(!hire_enabled(&rt));
+    arrow_to(&mut rt, "Claude Code");
+    until(&mut rt, "ready program", form_ready);
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .form
+            .harness(),
+        "claude-code"
+    );
+    assert!(hire_enabled(&rt));
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
 }
 
 /// The Runs on row's two fields are worked from the keyboard: the model is
@@ -1351,6 +1553,41 @@ fn assert_hire_with_options(rt: &Runtime<App>, calls: &Calls) -> alfonso_core::g
         })
     );
     authorized
+}
+
+#[test]
+fn recommended_effort_reaches_the_new_fonso_field_and_hire_request() {
+    let hires = &["hire-supervised-resumed"];
+    let (mut rt, calls) = window(hires);
+    let recorded = calls.clone();
+    rt.update(move |s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            let reply = replies(&recorded, hires, &["ok"], op, params)?;
+            if op != Op::RoutingHeadChoices {
+                return Ok(reply);
+            }
+            let mut list: Value = serde_json::from_slice(&reply).unwrap();
+            list["result"]["models"][0]["default_variant"] = json!("high");
+            Ok(serde_json::to_vec(&list).unwrap())
+        }));
+    });
+    fill(&mut rt, reef(), "hiree", || "hiree".into());
+    assert!(shown_text(&rt, "Claude Opus 4.7 · High"));
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+    press(&mut rt, HIRE);
+    let [hire]: [Value; 1] = sent(&calls, Op::CoreAgentHire).try_into().unwrap();
+    assert_eq!(
+        hire["model"],
+        json!({
+            "provider": "anthropic", "model": "claude-opus-4-7", "variant": "high"
+        })
+    );
+    let [authorized]: [_; 1] = crate::gate::take_authorized().try_into().unwrap();
+    assert_eq!(authorized.kind, "agent.hire");
+    assert_eq!(
+        serde_json::from_str::<Value>(&authorized.choice).unwrap()["params"],
+        hire
+    );
 }
 
 #[test]
@@ -1445,6 +1682,19 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
         let ticket = programs.next_read(true, now).expect("a read is due");
         programs.read_answered(ticket, Ok(status(READY).unwrap()), now);
         assert!(programs.just_ready("opencode", now));
+        crate::dialog::empty_models::sample_routing_version(s, "0.1.2");
+        let notice = opened(s, crate::state::FIRST)
+            .unwrap()
+            .empty_models(s)
+            .unwrap();
+        assert_eq!(
+            notice.words,
+            "No sign-in or key here works with OpenCode 2."
+        );
+        assert_eq!(
+            notice.open,
+            Some(alfonso_core::panes::empty_models::Open::SignIns)
+        );
     });
     until(&mut rt, "the models of the new program", |s| {
         let opened = super::opened(s, crate::state::FIRST).expect("the form");
@@ -1453,6 +1703,102 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
     });
     assert!(sent(&calls, Op::RoutingHeadChoices).len() > reads);
     assert!(!says(&rt, "No sign-in or key here works"));
+}
+
+#[test]
+fn hire_keeps_the_empty_list_during_one_read_and_hands_over_its_keyboard() {
+    use alfonso_core::wire::harness_programs::{Programs, status};
+    use alfonso_core::wire::head_model::EmptyReason;
+
+    const MISSING: &[u8] = include_bytes!(
+        "../../../fixtures/harness-install-made-up/status-opencode-missing.reply.json"
+    );
+    const READY: &[u8] = include_bytes!(
+        "../../../fixtures/harness-install-made-up/status-opencode-ready.reply.json"
+    );
+    const SENTENCE: &str = "No sign-in or key here works with OpenCode 2.";
+
+    for (field, active) in [(MODELS_OPEN, true), (PURPOSE, true), (MODELS_OPEN, false)] {
+        let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+        let harness = alfonso_core::panes::hire::HARNESSES
+            .iter()
+            .position(|one| *one == "opencode2")
+            .unwrap();
+        rt.update(move |s, tx| {
+            let mut flow = steps_rules::Flow::new("");
+            flow.enter_project(
+                steps_rules::Space::Listed {
+                    id: "ws".into(),
+                    name: "Workspace".into(),
+                },
+                "",
+            );
+            flow.enter_hire(
+                steps_rules::Spot::Project {
+                    id: "project-reef".into(),
+                    name: "reef".into(),
+                },
+                "reef",
+            );
+            show_in_steps(
+                s,
+                s.windows.id_of(tx.window_key()),
+                Box::new(Opened::new(s, reef(), harness, None)),
+                steps::Flow::standing(flow),
+                tx,
+            );
+        });
+        until(&mut rt, "the form's lists", form_ready);
+        rt.update(|s, _| {
+            s.data.harness_programs.programs = Programs::shown(status(READY).unwrap());
+            crate::dialog::empty_models::sample_routing_version(s, "0.1.2");
+            super::scenes::empty_models(s, EmptyReason::NoLoginFits);
+        });
+        until_drawn(&mut rt, SENTENCE, |rt| shown_text(rt, SENTENCE));
+        rt.update(|_, tx| tx.focus(field, true));
+        settle(&mut rt, 2);
+        assert_eq!(focused(&rt).as_deref(), Some(field));
+
+        let reads = sent(&calls, Op::RoutingHeadChoices).len();
+        let mut replies = Vec::new();
+        rt.update(|s, tx| {
+            *s.windows.first_mut().window_active = active;
+            let now = crate::gate::now(s);
+            let programs = &mut s.data.harness_programs.programs;
+            *programs = Programs::shown(status(MISSING).unwrap());
+            programs.look_now();
+            let ticket = programs.next_read(true, now).expect("a read is due");
+            programs.read_answered(ticket, Ok(status(READY).unwrap()), now);
+            // Hold the answer so several frames draw while the read is out.
+            assert!(super::poll(s, tx));
+            replies = std::mem::take(&mut s.data.agent_dialogs.replies);
+        });
+        assert_eq!(replies.len(), 1);
+        for _ in 0..5 {
+            assert!(shown_text(&rt, SENTENCE));
+            assert!(rect_of(&rt, MODELS_OPEN).is_some());
+            assert_eq!(focused(&rt).as_deref(), Some(field));
+            assert_eq!(sent(&calls, Op::RoutingHeadChoices).len(), reads + 1);
+            rt.frame(0.05);
+        }
+
+        rt.update(move |s, _| {
+            s.data.agent_dialogs.replies.extend(replies);
+            s.wake_for_poll();
+        });
+        until_drawn(&mut rt, "the Model menu", |rt| rect_of(rt, MODEL).is_some());
+        assert_eq!(sent(&calls, Op::RoutingHeadChoices).len(), reads + 1);
+        if field == PURPOSE {
+            assert_eq!(focused(&rt).as_deref(), Some(PURPOSE));
+        } else if active {
+            assert_eq!(focused(&rt).as_deref(), Some(MODEL));
+            key(&mut rt, rune::Key::Enter);
+            assert!(choosing_model(&rt));
+            assert_eq!(focused(&rt).as_deref(), Some(crate::dialog::model::SEARCH));
+        } else {
+            assert_ne!(focused(&rt).as_deref(), Some(MODEL));
+        }
+    }
 }
 
 /// "Use this model" with nothing changed keeps the form's model and closes,

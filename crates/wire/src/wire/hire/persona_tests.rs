@@ -270,6 +270,77 @@ fn a_hire_with_changes_is_the_sampled_request() {
     assert_eq!(super::hire(&hire, &text("request_key")).params(), params);
 }
 
+/// A hire with a private persona is the request each sample records that names
+/// a version, and every sample's answer reads as Prefrontal gave it.
+#[test]
+fn a_hire_with_a_private_persona_is_the_sampled_request() {
+    let missing =
+        include_str!("../../../../../fixtures/hire-persona-v1.10/private-dependency.json");
+    let samples: Value = serde_json::from_str(SAMPLES).unwrap();
+    let mut cases: Vec<(String, Value)> = samples
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name.starts_with("private-"))
+        .map(|(name, case)| (name.clone(), case.clone()))
+        .collect();
+    cases.push(("dependency".into(), serde_json::from_str(missing).unwrap()));
+    let mut sent = Vec::new();
+    let mut codes = Vec::new();
+    for (name, case) in &cases {
+        let params = &case["request"]["params"];
+        let text = |key: &str| params[key].as_str().unwrap().to_owned();
+        // The app always names the version, and never a digest beside it.
+        if params["persona"]["version"].is_string() && params.get("persona_digest").is_none() {
+            let hire = Hire {
+                name: text("name"),
+                tag: text("tag"),
+                persona: HirePersona::Private {
+                    selector: params["persona"].clone(),
+                },
+                configuration: Vec::new(),
+                purpose: Some(text("purpose")),
+                harness: text("harness"),
+                model: serde_json::from_value(params["model"].clone()).unwrap(),
+                placement: Placement::read(&params["placement"]).unwrap(),
+                proposal: None,
+                avatar: None,
+                start_folder: None,
+            };
+            let request = super::hire(&hire, &text("request_key"));
+            assert_eq!(
+                request.body(),
+                serde_json::to_vec(&case["request"]).unwrap(),
+                "{name}"
+            );
+            sent.push(name.as_str());
+        }
+        let reply = serde_json::to_vec(&case["reply"]).unwrap();
+        let served = &case["reply"]["result"];
+        match hire_reply(Ok(reply)).unwrap() {
+            Hired::Started { agent } => assert_eq!(agent, served["agent_id"], "{name}"),
+            Hired::Refused { code, detail } => {
+                assert_eq!(detail.as_deref(), served["detail"].as_str(), "{name}");
+                codes.push(code);
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    sent.sort();
+    assert_eq!(sent, ["dependency", "private-digest-wrong-name"]);
+    codes.sort();
+    assert_eq!(
+        codes,
+        [
+            "hire_local_persona_ambiguous",
+            "hire_persona_changed",
+            "persona_dependency_missing",
+            "private_persona_missing",
+            "private_persona_missing",
+        ]
+    );
+}
+
 /// A card whose lists can't be read isn't read as a hire card: its approval
 /// couldn't carry the picks Prefrontal requires.
 #[test]

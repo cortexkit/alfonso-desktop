@@ -31,6 +31,7 @@ pub(crate) fn event(seq: u64, at: i64, author: Identity) -> RoomEvent {
         send_id: None,
         at: Some(at),
         author: Some(author.into()),
+        written_on: None,
         what: Happening::Post {
             text: format!("{body} \n\nRehearsal note {seq}."),
             reply_to: (seq.is_multiple_of(3) && seq > 1).then(|| seq - 1),
@@ -124,6 +125,7 @@ fn wake(s: &App, name: &str) -> Woke {
         line: alfonso_core::panes::words::woke_line(
             name,
             &alfonso_core::model::clock(s.model.now, s.zone()),
+            sentences::Language::English,
         ),
     }
 }

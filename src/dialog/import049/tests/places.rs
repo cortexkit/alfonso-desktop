@@ -56,6 +56,38 @@ const TITLES: [&str; 4] = [
 ];
 
 #[test]
+fn unavailable_chat_and_memories_names_use_readable_quiet_ink() {
+    let (_, scene) = *crate::scene_table::picture_scenes()
+        .iter()
+        .find(|(name, _)| *name == "import049-places-menu")
+        .unwrap();
+    let mut rt = crate::screen_tests::window_starting((1280., 800.), scene);
+    settle(&mut rt, 4);
+    let elements = rt.elements();
+    for words in ["Move to the new host", "Its memories and notes"] {
+        let name = elements
+            .iter()
+            .find(|e| {
+                if e.exiting || e.text.as_deref() != Some(words) {
+                    return false;
+                }
+                let mut up = e.parent;
+                while let Some(at) = up {
+                    let parent = &elements[at];
+                    if parent.role == "checkbox" {
+                        return parent.disabled;
+                    }
+                    up = parent.parent;
+                }
+                false
+            })
+            .expect("disabled checkbox name");
+        assert_eq!(name.text_color, Some(rt.state.palette.ink_3), "{words}");
+        assert_eq!(name.opacity, 1., "{words} must not inherit a fade");
+    }
+}
+
+#[test]
 fn a_gone_folders_chats_go_where_the_person_says() {
     for keyboard in [false, true] {
         let (mut rt, sent) = sheet();

@@ -11,17 +11,20 @@ use alfonso_core::panes::harness_install::{Line, Opens};
 use alfonso_core::panes::hire::{self as rules, Form, MadeOf, Making, Mark, PersonaAt, StartsIn};
 use alfonso_core::panes::new_alfonso as steps_rules;
 use alfonso_core::panes::persona_config as made_of_rules;
+use alfonso_core::panes::private_personas;
+use alfonso_core::wire::agent_details::{PersonaChoice, PersonaSource};
 use alfonso_core::wire::harness_programs::Write;
 use alfonso_core::wire::hire::{Persona, Placement};
 use rune::{Color, Cursor, El, Key, Mods, TextStyle, Tx, col, el, row, text_input};
 
 use super::{
     AVATAR, CANCEL, CLOSE, HARNESS, HIRE, MODEL, NAME, Opened, PERSONA, PROGRAM, PURPOSE, Page,
-    RETRY, SEE, TAKE, another_avatar, back, editable_mut, hire, open_personas, persona_key,
-    persona_row_key, retry, see_made_of, take_persona,
+    RETRY, SEE, TAKE, another_avatar, back, editable_mut, hire, open_personas, persona_row_key,
+    retry, see_made_of, take_persona,
 };
 use crate::creatures::PickerSize;
 use crate::dialog::choose_model::{self, Of};
+use crate::dialog::empty_models::{self, Why};
 use crate::dialog::import049::art;
 use crate::dialog::{
     BODY_TAB, Foot, FootAction, Frame, Ground, Head, Hint, Weight, foot_action, head_tile, words,
@@ -31,8 +34,11 @@ use crate::panes::LINE_HEIGHT;
 use crate::panes::ask_dialog::proposal::paired_subtitle;
 use crate::panes::commands::new_alfonso as steps;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, TEXT};
-use crate::ui::{MEDIUM, REGULAR, icon};
+use crate::ui::scale::{
+    CAPTION, CONTROL_FIELD, CONTROL_REGULAR, GROUP_ABOVE, GROUP_BELOW, RADIUS_CONTROL, S2, S4, S6,
+    S8, S10, S12, S16, TEXT,
+};
+use crate::ui::{MEDIUM, REGULAR, icon, menu_field};
 
 /// The Command key and Return on macOS, Ctrl and Enter elsewhere.
 const HIRE_KEYS: &[&str] = if cfg!(target_os = "macos") {
@@ -156,21 +162,74 @@ fn button(
     })
 }
 
-fn caption(s: &App, label: &str) -> El {
-    words(label, 13., REGULAR, s.palette.ink_3).w(120.).pt(S6)
+/// What a row of the form holds, and how high its first line or control is.
+/// The row's caption stands level with the middle of that, however much
+/// stands under it.
+struct Held {
+    first: f32,
+    content: El,
 }
 
+/// How high a line of a value and of the quieter words under it is.
+const VALUE_LINE: f32 = VALUE_SIZE * LINE_HEIGHT;
+const NOTE_LINE: f32 = NOTE_SIZE * LINE_HEIGHT;
+/// The room over a value's first line that puts it level with the button at
+/// the row's end.
+const BESIDE_BUTTON: f32 = (CONTROL_REGULAR - VALUE_LINE) / 2.;
+
 /// One row of the form: its caption, then what it holds.
-fn labelled(s: &App, key: &'static str, label: &str, content: El) -> El {
+fn labelled(s: &App, key: &'static str, label: &str, held: Held) -> El {
     row()
         .key(key)
         .w_full()
         .min_w(0.)
+        .items_start()
         .gap(S16)
         .px(20.)
         .py(S10)
-        .child(caption(s, label))
-        .child(col().grow(1.).min_w(0.).shrink().child(content))
+        .child(row().w(120.).h(held.first).center_y().child(words(
+            label,
+            VALUE_SIZE,
+            REGULAR,
+            s.palette.ink_3,
+        )))
+        .child(col().grow(1.).min_w(0.).shrink().child(held.content))
+}
+
+/// A value with a button at the end of its first line.
+fn beside_button(value: El, button: Option<El>) -> Held {
+    let Some(button) = button else {
+        return Held {
+            first: VALUE_LINE,
+            content: value,
+        };
+    };
+    Held {
+        first: CONTROL_REGULAR,
+        content: row()
+            .w_full()
+            .min_w(0.)
+            .gap(S12)
+            .items_start()
+            .child(
+                col()
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .min_h(CONTROL_REGULAR)
+                    .pt(BESIDE_BUTTON)
+                    .child(value),
+            )
+            .child(button),
+    }
+}
+
+/// Quieter words alone in a row, such as those said while it is read.
+fn note_alone(note: El) -> Held {
+    Held {
+        first: NOTE_LINE,
+        content: note,
+    }
 }
 
 fn field(s: &InWindow, edit: &rune::TextEdit, key: &'static str, label: &str) -> El {
@@ -220,27 +279,23 @@ fn field_owner<'a>(
     }
 }
 
+/// The room over the first line of the box that says what the Fonso is in
+/// charge of.
+const PURPOSE_ABOVE: f32 = S8;
+
 fn form(s: &InWindow, opened: &Opened) -> El {
     let window = s.id();
     let p = &s.palette;
     let form = &opened.form;
     let cto = matches!(form.place.placement, Placement::Cto { .. });
-    let placeholder = if cto {
-        form.persona()
-            .map(|choice| choice.description.as_str())
-            .filter(|words| !words.is_empty())
-            .unwrap_or(rules::PURPOSE_PLACEHOLDER)
-    } else {
-        rules::PURPOSE_PLACEHOLDER
-    };
     let stale = opened.stale(s).is_some() || opened.checking();
     let edit = opened.opening().to_owned();
     let changed = edit.clone();
     let purpose = field(s, &opened.purpose, PURPOSE, rules::IN_CHARGE_OF)
         .read_only(stale)
-        .placeholder(placeholder, p.ink_3)
+        .placeholder(rules::PURPOSE_PLACEHOLDER, p.ink_3)
         .min_h(64.)
-        .py(S8)
+        .py(PURPOSE_ABOVE)
         .autofocus()
         .on_edit(move |s: &mut App| {
             s.editor_or_spare(|s| {
@@ -258,7 +313,7 @@ fn form(s: &InWindow, opened: &Opened) -> El {
     let name = field(s, &opened.name, NAME, rules::NAME)
         .read_only(stale)
         .single_line()
-        .h(34.)
+        .h(CONTROL_FIELD)
         .align_y(rune::Align::Center)
         .on_edit(move |s: &mut App| {
             s.editor_or_spare(|s| {
@@ -289,7 +344,7 @@ fn form(s: &InWindow, opened: &Opened) -> El {
         match (&form.personas, form.persona()) {
             (_, Some(choice)) => col()
                 .min_w(0.)
-                .child(words(&choice.persona.title, 13., REGULAR, p.ink))
+                .child(words(form.persona_title(choice), 13., REGULAR, p.ink))
                 .child(words(rules::persona_line(choice), 12., REGULAR, p.ink_3)),
             (Reading::Failed, None) => {
                 col().child(words(rules::NO_PERSONAS, 12., REGULAR, p.danger))
@@ -300,13 +355,9 @@ fn form(s: &InWindow, opened: &Opened) -> El {
             _ => col().child(words(rules::READING_PERSONAS, 12., REGULAR, p.ink_3)),
         }
     };
-    let persona = row()
-        .w_full()
-        .min_w(0.)
-        .gap(S12)
-        .center_y()
-        .child(persona.grow(1.).shrink())
-        .child(
+    let persona = beside_button(
+        persona,
+        Some(
             button(
                 s,
                 PERSONA,
@@ -316,7 +367,8 @@ fn form(s: &InWindow, opened: &Opened) -> El {
                 for_form(opened, open_personas),
             )
             .into_control(),
-        );
+        ),
+    );
     let note = form
         .refused()
         .map(|words| (words.to_owned(), true))
@@ -324,7 +376,11 @@ fn form(s: &InWindow, opened: &Opened) -> El {
             form.blocked(&opened.purpose.text, &opened.name.text)
                 .filter(|_| !opened.purpose.text.is_empty() || !opened.name.text.is_empty())
                 .filter(|reason| {
-                    *reason != rules::READING_PERSONAS && !rules::start::row_says(reason)
+                    *reason != rules::READING_PERSONAS
+                        && *reason != private_personas::READING_VERSIONS
+                        && !rules::start::row_says(reason)
+                        // With none to pick, the row says why instead.
+                        && (*reason != rules::PICK_MODEL || form.lists_models())
                 })
                 .map(|reason| (reason.to_owned(), false))
         });
@@ -336,9 +392,21 @@ fn form(s: &InWindow, opened: &Opened) -> El {
             s,
             "hire-purpose-row",
             rules::IN_CHARGE_OF,
-            purpose,
+            Held {
+                // Past the box's border and the room over its words.
+                first: 2. * (1. + PURPOSE_ABOVE) + VALUE_LINE,
+                content: purpose,
+            },
         ))
-        .child(labelled(s, "hire-name-row", rules::NAME, name))
+        .child(labelled(
+            s,
+            "hire-name-row",
+            rules::NAME,
+            Held {
+                first: CONTROL_FIELD,
+                content: name,
+            },
+        ))
         .child(labelled(
             s,
             "hire-avatar-row",
@@ -397,14 +465,17 @@ fn form(s: &InWindow, opened: &Opened) -> El {
                     s,
                     "hire-works-row",
                     rules::WORKS_IN,
-                    col()
-                        .min_w(0.)
-                        .gap(S2)
-                        .child(
-                            words(rules::folder_words(&form.place), 13., REGULAR, p.ink)
-                                .wrap_anywhere(),
-                        )
-                        .child(words(rules::WORKS_IN_NOTE, 12., REGULAR, p.ink_3)),
+                    beside_button(
+                        col()
+                            .min_w(0.)
+                            .gap(S2)
+                            .child(
+                                words(rules::folder_words(&form.place), 13., REGULAR, p.ink)
+                                    .wrap_anywhere(),
+                            )
+                            .child(words(rules::WORKS_IN_NOTE, 12., REGULAR, p.ink_3)),
+                        None,
+                    ),
                 ),
             }
         })
@@ -415,7 +486,10 @@ fn form(s: &InWindow, opened: &Opened) -> El {
                     "hire-reports-row",
                     rules::REPORTS_TO,
                     if opened.is_paired() {
-                        words(alfonso_core::panes::heads::YOU, VALUE_SIZE, REGULAR, p.ink)
+                        beside_button(
+                            words(alfonso_core::panes::heads::YOU, VALUE_SIZE, REGULAR, p.ink),
+                            None,
+                        )
                     } else {
                         reports_to(s, form)
                     },
@@ -423,6 +497,25 @@ fn form(s: &InWindow, opened: &Opened) -> El {
             }),
         )
         .children(note.filter(|_| !stale).map(|(note, refused)| {
+            if refused
+                && !opened.is_paired()
+                && let Some(first) = form.refusal_before_setup()
+                && crate::ui::setup_offer::can_offer(s)
+            {
+                let line = crate::ui::setup_offer::cannot_ask(s, first, &note);
+                return col()
+                    .w_full()
+                    .px(S16 + S4)
+                    .pt(S4)
+                    .child(crate::ui::setup_offer::element(
+                        s,
+                        "hire-setup-operator-prompt",
+                        &line,
+                        |note| {
+                            words(note.to_owned(), NOTE_SIZE, REGULAR, p.danger).key("hire-note")
+                        },
+                    ));
+            }
             words(note, 12., REGULAR, if refused { p.danger } else { p.ink_3 })
                 .key("hire-note")
                 .px(20.)
@@ -440,7 +533,7 @@ const NOTE_SIZE: f32 = 12.;
 /// to make, and the line under it; or, once Change… has opened them, the
 /// project's folders in its own order, the one chosen checked and the first
 /// marked Default, which the arrows move through.
-fn starts_in(s: &InWindow, opened: &Opened, shown: StartsIn<'_>) -> El {
+fn starts_in(s: &InWindow, opened: &Opened, shown: StartsIn<'_>) -> Held {
     let (note, warns) = match shown {
         StartsIn::NoneHere => super::elsewhere::nowhere(s, opened),
         _ => None,
@@ -463,7 +556,7 @@ fn folder_row(
     note: String,
     warns: bool,
     changeable: bool,
-) -> El {
+) -> Held {
     let p = &s.palette;
     let form = &opened.form;
     let note = words(
@@ -478,7 +571,7 @@ fn folder_row(
             .into_iter()
             .enumerate()
             .map(|(at, choice)| folder_choice(s, opened, at, choice, at == on));
-        return col()
+        let content = col()
             .w_full()
             .min_w(0.)
             .gap(S6)
@@ -493,9 +586,13 @@ fn folder_row(
                     .children(choices),
             )
             .child(note);
+        return Held {
+            first: 2. * S6 + VALUE_LINE,
+            content,
+        };
     }
     if value.is_none() && !changeable {
-        return note.pt(S6);
+        return note_alone(note);
     }
     let change = changeable.then(|| {
         button(
@@ -509,25 +606,14 @@ fn folder_row(
         .into_control()
         .label(format!("{}, {}", rules::STARTS_IN, rules::CHANGE))
     });
-    col()
-        .w_full()
-        .min_w(0.)
-        .gap(S6)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S12)
-                .center_y()
-                .child(
-                    words(value.unwrap_or_default(), VALUE_SIZE, REGULAR, p.ink)
-                        .wrap_anywhere()
-                        .grow(1.)
-                        .shrink(),
-                )
-                .children(change),
-        )
-        .child(note)
+    let Held { first, content } = beside_button(
+        words(value.unwrap_or_default(), VALUE_SIZE, REGULAR, p.ink).wrap_anywhere(),
+        change,
+    );
+    Held {
+        first,
+        content: col().w_full().min_w(0.).gap(S6).child(content).child(note),
+    }
 }
 
 /// One folder in the open list: a press or Return chooses it.
@@ -589,7 +675,7 @@ fn folder_choice(
 /// The Reports to row of a workspace head's form: "You", or the workspace
 /// head it goes under with its avatar, what that means under it, and
 /// Change…, which opens the menu of choices.
-fn reports_to(s: &InWindow, form: &Form) -> El {
+fn reports_to(s: &InWindow, form: &Form) -> Held {
     let p = &s.palette;
     let head = form.place.head.as_ref();
     let who = match head {
@@ -614,30 +700,21 @@ fn reports_to(s: &InWindow, form: &Form) -> El {
         .menu
         .as_ref()
         .is_some_and(|menu| menu.anchored_to(super::REPORTS_TO));
-    row()
-        .w_full()
-        .min_w(0.)
-        .gap(S12)
-        .center_y()
-        .child(col().min_w(0.).grow(1.).shrink().child(who).child(words(
-            rules::reports_to_line(head),
-            12.,
-            REGULAR,
-            p.ink_3,
-        )))
-        .child(crate::menu::trigger(
-            button(
-                s,
-                super::REPORTS_TO,
-                rules::CHANGE,
-                Weight::Plain,
-                true,
-                super::open_reports_to,
-            )
-            .into_control()
-            .label(format!("{}, {}", rules::REPORTS_TO, rules::CHANGE)),
-            menu_open,
-        ))
+    let change = crate::menu::trigger(
+        button(
+            s,
+            super::REPORTS_TO,
+            rules::CHANGE,
+            Weight::Plain,
+            true,
+            super::open_reports_to,
+        )
+        .into_control()
+        .label(format!("{}, {}", rules::REPORTS_TO, rules::CHANGE)),
+        menu_open,
+    );
+    let line = words(rules::reports_to_line(head), 12., REGULAR, p.ink_3);
+    beside_button(col().min_w(0.).child(who).child(line), Some(change))
 }
 
 /// The words for the proposal's own persona, as its card says them without
@@ -683,11 +760,14 @@ fn proposal_words(s: &App, opened: &Opened, own: &Persona) -> (String, Option<St
 /// the import sheet's project page draws one, with Another avatar and
 /// Change… beside it, as that page offers them; or, while it is open, the
 /// creature picker in their place.
-fn avatar_row(s: &App, opened: &Opened) -> El {
+fn avatar_row(s: &App, opened: &Opened) -> Held {
     if let Some(editor) = super::avatar::editor(s, opened) {
-        return editor;
+        return Held {
+            first: CONTROL_FIELD,
+            content: editor,
+        };
     }
-    row()
+    let content = row()
         .w_full()
         .min_w(0.)
         .gap(S12)
@@ -708,25 +788,21 @@ fn avatar_row(s: &App, opened: &Opened) -> El {
             super::avatar::CHANGE.into(),
             alfonso_core::panes::details_dialog::CHANGE_AVATAR.into(),
             for_form(opened, super::avatar::open),
-        ))
+        ));
+    Held {
+        first: f32::from(PickerSize::Tile.points()),
+        content,
+    }
 }
 
 /// The Made of row: what the persona picked would make the Alfonso of, and
 /// See… to read it whole; or why that doesn't show.
-fn made_of(s: &App, opened: &Opened) -> El {
+fn made_of(s: &App, opened: &Opened) -> Held {
     let p = &s.palette;
     match opened.form.made_of() {
-        MadeOf::Read(read) => row()
-            .w_full()
-            .min_w(0.)
-            .gap(S12)
-            .center_y()
-            .child(
-                words(made_of_rules::made_of(read), 13., REGULAR, p.ink)
-                    .grow(1.)
-                    .shrink(),
-            )
-            .child(
+        MadeOf::Read(read) => beside_button(
+            words(made_of_rules::made_of(read), VALUE_SIZE, REGULAR, p.ink),
+            Some(
                 button(
                     s,
                     SEE,
@@ -737,17 +813,21 @@ fn made_of(s: &App, opened: &Opened) -> El {
                 )
                 .into_control(),
             ),
-        MadeOf::Reading => words(made_of_rules::READING, 12., REGULAR, p.ink_3).pt(S6),
-        MadeOf::Words(why, failed) => {
-            words(why, 12., REGULAR, if failed { p.danger } else { p.ink_3 }).pt(S6)
-        }
+        ),
+        MadeOf::Reading => note_alone(words(made_of_rules::READING, 12., REGULAR, p.ink_3)),
+        MadeOf::Words(why, failed) => note_alone(words(
+            why,
+            12.,
+            REGULAR,
+            if failed { p.danger } else { p.ink_3 },
+        )),
     }
 }
 
 /// The Computer row: the computer that takes the hire, and under it what
 /// that means and which others can't take it. With no other to choose the
 /// name stands as plain words.
-fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
+fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> Held {
     let p = &s.palette;
     let whole = |label: &str| crate::ui::computer_spoken(s, label);
     let spoken = shown.own_name.as_ref().map_or_else(
@@ -765,6 +845,11 @@ fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
         .children(shown.own_name.as_ref().map(|own| {
             crate::ui::computer_name(s, own, |part| words(part, VALUE_SIZE, REGULAR, p.ink_3))
         }));
+    let first = if shown.picks {
+        CONTROL_FIELD
+    } else {
+        VALUE_LINE
+    };
     let value = if shown.picks {
         let open = std::rc::Rc::new(for_form(opened, super::elsewhere::open_menu));
         let by_key = open.clone();
@@ -774,7 +859,7 @@ fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
             .as_ref()
             .is_some_and(|menu| menu.anchored_to(super::elsewhere::COMPUTER));
         crate::menu::trigger(
-            face(s, name)
+            face(menu_field::face(p, true, name))
                 .key(super::elsewhere::COMPUTER)
                 .label(format!("{}, {spoken}", rules::computers::COMPUTER))
                 .on_press(move |s: &mut App, tx: &mut Tx| open(s, tx))
@@ -792,9 +877,9 @@ fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
             menu_open,
         )
     } else {
-        name.key("hire-computer-name").pt(S6)
+        name.key("hire-computer-name")
     };
-    col()
+    let content = col()
         .w_full()
         .min_w(0.)
         .gap(S6)
@@ -809,32 +894,13 @@ fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
             shown
                 .left_out
                 .map(|line| words(line, NOTE_SIZE, REGULAR, p.ink_3).key("hire-computer-others")),
-        )
+        );
+    Held { first, content }
 }
 
-/// The face of the Runs on row's dropdowns, around a choice of two inks.
-fn face(s: &App, choice: El) -> El {
-    let p = &s.palette;
-    row()
-        .role("button")
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .w_full()
-        .min_w(0.)
-        .min_h(34.)
-        .gap(S8)
-        .px(S10)
-        .py(S4)
-        .center_y()
-        .justify_between()
-        .radius(RADIUS_CONTROL)
-        .fill(p.sheet)
-        .border(1., p.rule)
-        .border_layout()
-        .tab_index(BODY_TAB)
-        .keyboard_focus_only()
-        .child(choice)
-        .child(icon(&icons::CHEVRON_DOWN, 13., p.ink_3).a11y_hidden())
+/// Puts one of the form's menu fields in the dialog's order of Tab.
+fn face(field: El) -> El {
+    field.tab_index(BODY_TAB).keyboard_focus_only()
 }
 
 /// A dropdown of the Runs on row, opened into a menu of choices with the
@@ -855,10 +921,10 @@ fn dropdown(
     crate::menu::trigger(choice(s, key, label, shown, open), menu_open)
 }
 
-/// A field of the Runs on row: Settings' dropdown face. A press, or Return
-/// or Space while it holds the keyboard, opens its choices. A choice's
-/// detail is a line under it, such as a model's provider and billing; the
-/// face grows to hold it, and a screen reader hears it once, in the label.
+/// A field of the Runs on row. A press, or Return or Space while it holds the
+/// keyboard, opens its choices. A choice's detail is a line under it, such as
+/// a model's provider and billing; the face grows to hold it, and a screen
+/// reader hears it once, in the label.
 fn choice(
     s: &InWindow,
     key: &'static str,
@@ -868,13 +934,10 @@ fn choice(
 ) -> El {
     let open = std::rc::Rc::new(open);
     let by_key = open.clone();
-    crate::panes::settings::dropdown_with_detail(&shown.name, shown.detail.as_deref(), &s.palette)
+    let field = menu_field::choice(&s.palette, &shown.name, shown.detail.as_deref(), true);
+    face(field)
         .key(key)
         .label(format!("{label}, {}", shown.spoken()))
-        .min_h(34.)
-        .justify_between()
-        .tab_index(BODY_TAB)
-        .keyboard_focus_only()
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, tx))
         .on_key(move |s: &mut App, ev, tx| {
             let opens =
@@ -910,7 +973,7 @@ fn menu(
                 }) && let Some(opened) = editable_mut(s, tx.window_key(), &opening)
                     && pick(&mut opened.form, at)
                 {
-                    opened.changed_material();
+                    opened.picked();
                     tx.instant();
                 }
             })
@@ -929,6 +992,31 @@ fn open_harnesses(s: &mut App, tx: &mut Tx) {
         return;
     };
     let form = &opened.form;
+    let place = opened.program_place();
+    let listed = crate::source::programs::list(s, &place);
+    if listed != crate::source::programs::List::Older {
+        let opening = opened.opening().to_owned();
+        return crate::menu::programs::choices(
+            HARNESS,
+            place,
+            listed,
+            (!form.waiting_for_program()).then(|| form.harness()),
+            false,
+            move |s, tx, at, name| {
+                if let Some(index) = rules::HARNESSES.iter().position(|&h| h == name)
+                    && let Some(opened) = editable_mut(s, tx.window_key(), &opening)
+                    && opened.program_place() == *at
+                    && matches!(opened.page, Page::Form)
+                    && !opened.checking()
+                    && opened.form.pick_harness(index)
+                {
+                    opened.picked();
+                    tx.instant();
+                }
+            },
+        )
+        .show(s, tx);
+    }
     let rows = form.harness_rows().into_iter().enumerate().collect();
     let checked = Some(form.harness_at());
     menu(
@@ -954,49 +1042,49 @@ pub(super) fn open_models(s: &mut App, tx: &mut Tx) {
 }
 
 const HARNESS_WIDTH: f32 = 180.;
+/// How high the program and its model stand with the line under them. The row
+/// keeps this height while it reads the models and when there are none, so
+/// that nothing under it moves.
+const RUNS_ON_LEAST: f32 = menu_field::TWO_LINES + S8 + NOTE_LINE;
 
 /// The harness and a model it runs, side by side as two fields, with what
-/// the model list holds under them.
-fn runs_on(s: &InWindow, opened: &Opened) -> El {
+/// the model list holds under them; or, with no model to pick, the harness
+/// alone and why there is none.
+fn runs_on(s: &InWindow, opened: &Opened) -> Held {
     let p = &s.palette;
     let form = &opened.form;
     let harness = Label {
-        name: alfonso_core::model::harness_name(form.harness()),
+        name: match crate::source::programs::list(s, &opened.program_place()) {
+            crate::source::programs::List::Read(_) if form.waiting_for_program() => {
+                "Choose a program…".into()
+            }
+            list => list.label(form.harness(), false),
+        },
         detail: None,
     };
-    let model = if let Some(notice) = opened.empty_models(s) {
-        let action = notice.open.filter(|_| opened.model_settings());
-        col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(S6)
-            .child(crate::dialog::empty_models::words(s, notice))
-            .children(action.map(|page| {
-                button(
-                    s,
-                    "hire-empty-models-open",
-                    page.label(),
-                    Weight::Plain,
-                    true,
-                    for_form(opened, move |s, tx| super::open_model_settings(s, page, tx)),
-                )
-                .into_control()
-            }))
-    } else if opened.program_before_models(s) {
-        el().grow(1.)
+    let program = dropdown(
+        s,
+        HARNESS,
+        rules::HARNESS_MENU,
+        &harness,
+        for_form(opened, open_harnesses),
+    );
+    let mut line = opened.program_line(s).map(|says| says.line);
+    let held = if form.waiting_for_program() {
+        // Where it will stand once the computer has said what it runs.
+        col().w_full().min_w(0.).child(program.w(HARNESS_WIDTH))
+    } else if let Some(why) = no_model(s, opened, &mut line) {
+        empty_models::draw(s, program, why)
     } else {
-        match form.models_notice() {
-            Some((notice, failed)) => words(
-                notice,
-                12.,
-                REGULAR,
-                if failed { p.danger } else { p.ink_3 },
-            )
-            .grow(1.)
-            .min_w(0.),
+        let model = if let Some((reading, _)) = form.models_notice() {
+            // As the field will stand once the list is there.
+            menu_field::choice(p, reading, None, false)
+                .key("hire-model-reading")
+                .label(format!("{}, {reading}", rules::MODEL_MENU))
+        } else {
             // A paired computer can offer models without offering the one in
             // the proposal. Leave the field on without picking for the person.
-            None => choose_model::opener(choice(
+            choose_model::opener(choice(
                 s,
                 MODEL,
                 rules::MODEL_MENU,
@@ -1008,50 +1096,112 @@ fn runs_on(s: &InWindow, opened: &Opened) -> El {
                     }),
                 for_form(opened, open_models),
             ))
-            .grow(1.),
-        }
-    };
-    col()
-        .w_full()
-        .min_w(0.)
-        .gap(S8)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S10)
-                .center_y()
-                .child(
-                    // The harness is narrower than the model beside it, whose names are longer.
-                    dropdown(
-                        s,
-                        HARNESS,
-                        rules::HARNESS_MENU,
-                        &harness,
-                        for_form(opened, open_harnesses),
-                    )
-                    .w(HARNESS_WIDTH),
+        };
+        let fields = row()
+            .w_full()
+            .min_w(0.)
+            .gap(S10)
+            .items_start()
+            // The harness is narrower than the model beside it, whose names are longer.
+            .child(program.w(HARNESS_WIDTH))
+            .child(model.grow(1.));
+        col()
+            .w_full()
+            .min_w(0.)
+            .gap(S8)
+            .child(fields)
+            .children(form.lists_models().then(|| {
+                words(
+                    rules::only_models(form.harness()),
+                    NOTE_SIZE,
+                    REGULAR,
+                    p.ink_3,
                 )
-                .child(model),
-        )
-        .child(words(
-            rules::only_models(form.harness()),
-            12.,
-            REGULAR,
-            p.ink_3,
-        ))
-        .children(
-            opened
-                .program_line(s)
-                .map(|says| program(s, opened, says.line)),
-        )
+                .key("hire-models-listed")
+            }))
+    };
+    Held {
+        first: CONTROL_FIELD,
+        content: col()
+            .w_full()
+            .min_w(0.)
+            .gap(S8)
+            .child(held.min_h(RUNS_ON_LEAST))
+            .children(line.map(|says| program_line(s, opened, says))),
+    }
 }
+
+/// Why there is no model to pick; none while there is one, and while the list
+/// is still read. Where that is for want of the program itself, takes the line
+/// about it out of `program`: it is said once.
+fn no_model(s: &InWindow, opened: &Opened, program: &mut Option<Line>) -> Option<Why> {
+    if opened.program_before_models(s) {
+        let says = program.take()?;
+        return Some(Why {
+            key: Some(PROGRAM_LINE.into()),
+            button: install(s, opened, &says),
+            words: says.words,
+            ..Why::default()
+        });
+    }
+    if let Some(notice) = opened.empty_models(s) {
+        if !notice.withheld.is_empty() {
+            let (words, groups) = (notice.words, notice.withheld);
+            return Some(Why::withheld(s, words, "hire-keys-withheld", &groups));
+        }
+        let page = notice.open.filter(|_| opened.model_settings());
+        return Some(Why {
+            words: match page {
+                Some(_) => notice.words,
+                None => notice.in_full(),
+            },
+            button: page.map(|page| {
+                empty_models::button(
+                    s,
+                    super::MODELS_OPEN,
+                    page.label(),
+                    for_form(opened, move |s, tx| super::open_model_settings(s, page, tx)),
+                )
+                .tab_index(BODY_TAB)
+            }),
+            ..Why::default()
+        });
+    }
+    let (words, _) = opened.form.models_notice().filter(|(_, failed)| *failed)?;
+    Some(Why {
+        words: words.to_owned(),
+        failed: true,
+        ..Why::default()
+    })
+}
+
+/// The key of the words that say the program isn't ready.
+const PROGRAM_LINE: &str = "hire-program-line";
 
 /// The line under the model that says its program isn't ready, with the
 /// button that opens the question whether to install it.
-fn program(s: &InWindow, opened: &Opened, says: Line) -> El {
-    let install = says
-        .button
+fn program_line(s: &InWindow, opened: &Opened, says: Line) -> El {
+    let install = install(s, opened, &says);
+    row()
+        .w_full()
+        .min_w(0.)
+        .gap(S10)
+        .center_y()
+        .child(
+            words(&says.words, TEXT.size, TEXT.weight, s.palette.ink_2)
+                .key(PROGRAM_LINE)
+                .role("status")
+                .grow(1.)
+                .shrink()
+                .min_w(0.),
+        )
+        .children(install)
+}
+
+/// The button that opens the question whether to install the program.
+fn install(s: &InWindow, opened: &Opened, says: &Line) -> Option<El> {
+    says.button
+        .as_ref()
         // The settings would open behind this form, so nothing leads there.
         .filter(|(_, opens)| *opens == Opens::Install)
         .zip(opened.program_here())
@@ -1059,7 +1209,7 @@ fn program(s: &InWindow, opened: &Opened, says: Line) -> El {
             button(
                 s,
                 PROGRAM,
-                &label,
+                label,
                 Weight::Plain,
                 true,
                 move |s: &mut App, tx: &mut Tx| {
@@ -1074,21 +1224,7 @@ fn program(s: &InWindow, opened: &Opened, says: Line) -> El {
                 },
             )
             .into_control()
-        });
-    row()
-        .w_full()
-        .min_w(0.)
-        .gap(S10)
-        .center_y()
-        .child(
-            words(&says.words, TEXT.size, TEXT.weight, s.palette.ink_2)
-                .key("hire-program-line")
-                .role("status")
-                .grow(1.)
-                .shrink()
-                .min_w(0.),
-        )
-        .children(install)
+        })
 }
 
 /// A pointer release goes to the handler at its current path. A changed
@@ -1128,6 +1264,7 @@ fn form_foot(s: &InWindow, opened: &Opened) -> Foot {
     let mut foot = Foot::new(hints);
     foot.cancel = true;
     let label = rules::hire_button(&opened.name.text);
+    opened.note_drawn_choices();
     let primary = if opened.dispatch.is_some() {
         if opened.checking() {
             foot.note = Some("Checking…".into());
@@ -1146,6 +1283,7 @@ fn form_foot(s: &InWindow, opened: &Opened) -> Foot {
             .is_none()
             && opened.choosing.is_none()
             && opened.program_line(s).is_none()
+            && opened.program_ready(s)
             && opened.stale(s).is_none();
         button(
             s,
@@ -1161,17 +1299,38 @@ fn form_foot(s: &InWindow, opened: &Opened) -> Foot {
         foot.note_wraps = true;
     }
     foot.actions = vec![
-        button(s, CANCEL, rules::CANCEL, Weight::Plain, true, |s, tx| {
-            s.close_dialog(tx.window_key());
-            tx.instant();
-        }),
+        button(
+            s,
+            CANCEL,
+            rules::CANCEL,
+            Weight::Plain,
+            true,
+            crate::dialog::close,
+        ),
         primary,
     ];
     foot
 }
 
 fn personas(s: &InWindow, opened: &Opened) -> El {
-    let p = &s.palette;
+    let private =
+        |choice: &PersonaChoice| matches!(choice.persona.source, PersonaSource::Local { .. });
+    let (own, rest): (Vec<_>, Vec<_>) = opened
+        .form
+        .persona_rows()
+        .into_iter()
+        .partition(|(_, choice, _)| private(choice));
+    let row = |(at, choice, picked): (usize, &PersonaChoice, bool)| {
+        persona_choice(
+            s,
+            opened,
+            PersonaAt::Choice(at),
+            opened.form.persona_title(choice).to_owned(),
+            rules::persona_line(choice),
+            picked,
+        )
+    };
+    let waiting = opened.form.private_waiting();
     col()
         .key("hire-personas")
         .role("radiogroup")
@@ -1201,38 +1360,62 @@ fn personas(s: &InWindow, opened: &Opened) -> El {
                 picked,
             )
         }))
+        .children(rest.into_iter().map(row))
+        // The private ones stand apart, under the words the page that gives
+        // a Fonso another persona has over its list.
+        .children((!own.is_empty() || !waiting.is_empty()).then(|| {
+            words(
+                private_heading(s, opened).to_uppercase(),
+                CAPTION.size,
+                CAPTION.weight,
+                s.palette.ink_3,
+            )
+            .key("hire-personas-private")
+            .role("heading")
+            .px(S12)
+            .pt(GROUP_ABOVE)
+            // The list's own gap is part of the room under the heading.
+            .pb(GROUP_BELOW - S4)
+        }))
+        .children(own.into_iter().map(row))
         .children(
-            opened
-                .form
-                .persona_rows()
+            waiting
                 .into_iter()
-                .map(|(at, choice, picked)| {
-                    col()
-                        .key(persona_key(at))
-                        .role("radio")
-                        .label(choice.persona.title.clone())
-                        .checked(picked)
-                        .focusable(true)
-                        .keyboard_focus_only()
-                        .press_on_return()
-                        .w_full()
-                        .min_w(0.)
-                        .px(S12)
-                        .py(S8)
-                        .gap(S2)
-                        .radius(8.)
-                        .border(1., if picked { p.picked_rule_strong } else { p.rule })
-                        .border_layout()
-                        .fill(if picked { p.picked_wash } else { p.sheet })
-                        .hover(p.sheet_2)
-                        .cursor(Cursor::Pointer)
-                        .child(words(&choice.persona.title, 13., MEDIUM, p.ink))
-                        .child(words(rules::persona_line(choice), 12., REGULAR, p.ink_3))
-                        .on_press(for_form(opened, move |s, tx| {
-                            take_persona(s, PersonaAt::Choice(at), tx)
-                        }))
-                }),
+                .enumerate()
+                .map(|(at, (title, why))| persona_waiting(s, at, title, why)),
         )
+}
+
+/// Where the private personas are: "On this computer", or on the paired one
+/// the form is for.
+fn private_heading(s: &App, opened: &Opened) -> String {
+    let computer = opened
+        .is_paired()
+        .then(|| opened.computer_name().or_else(|| opened.listed_computer(s)))
+        .map_or("this computer", |name| name.unwrap_or("that computer"));
+    format!("On {computer}")
+}
+
+/// A private persona that can't be picked, with why in the place of its
+/// description.
+fn persona_waiting(s: &App, at: usize, title: &str, why: std::borrow::Cow<'static, str>) -> El {
+    let p = &s.palette;
+    col()
+        .key(format!("hire-persona-waiting-{at}"))
+        .role("radio")
+        .label(format!("{title}, {why}"))
+        .checked(false)
+        .disabled(true)
+        .w_full()
+        .min_w(0.)
+        .px(S12)
+        .py(S8)
+        .gap(S2)
+        .radius(8.)
+        .border(1., p.rule)
+        .border_layout()
+        .child(words(title, 13., MEDIUM, p.ink_3))
+        .child(words(why.into_owned(), 12., REGULAR, p.ink_3))
 }
 
 /// One persona among those to pick from, drawn as Prefrontal's choices are.

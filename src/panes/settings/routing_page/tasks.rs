@@ -14,27 +14,27 @@ use rune::{Color, El, col, el, row};
 
 use super::super::Fit;
 use super::{
-    BASE, CARD_GAP, STRONG, asks, go_to_task, heading, leave_for, link, part_key, tint,
+    BASE, CARD_GAP, LINK_PAD_X, STRONG, asks, go_to_task, heading, leave_for, link, part_key, tint,
     unpressable, wrapping,
 };
 use crate::panes::settings::fields;
 use crate::source::routing_page::presses;
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{RADIUS_PANEL, S2, S4, S10, S12, S16};
+use crate::ui::scale::{RADIUS_PANEL, S4, S10, S12, S16};
 
 mod cards;
 mod scale;
 mod slider;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 /// Pages narrower than this stack each task's card.
 const STACK_BELOW: f32 = 700.;
 /// The room above the heading of the tasks.
 const SECTION_GAP: f32 = 20.;
 /// The least width a notice's words keep before its buttons go under them.
-const NOTICE_WORDS_MIN: f32 = 240.;
+pub(super) const NOTICE_WORDS_MIN: f32 = 240.;
 /// The ground and the edge of a notice about jobs that have no model.
 const STOPS_WASH: f32 = 0.08;
 const STOPS_RULE: f32 = 0.35;
@@ -162,20 +162,23 @@ fn who_does_what(s: &App, pane: u64) -> El {
     row()
         .w_full()
         .min_w(0.)
-        .px(S2)
         .mb(S10)
         .gap(S4)
         .center_y()
         .flex_wrap()
         .child(heading(words::WHO_DOES_WHAT, p))
         .child(el().grow(1.))
-        .child(link(
-            pane,
-            SIMULATE,
-            words::SIMULATE_A_JOB,
-            p,
-            move |s: &mut App, tx| leave_for(s, pane, RoutingPlace::on(Tab::Simulation), tx),
-        ))
+        .child(
+            link(
+                pane,
+                SIMULATE,
+                words::SIMULATE_A_JOB,
+                p,
+                move |s: &mut App, tx| leave_for(s, pane, RoutingPlace::on(Tab::Simulation), tx),
+            )
+            // Its words end where the cards end; its own room hangs over.
+            .mr(-LINK_PAD_X),
+        )
 }
 
 /// The colour of a part of a task's jobs: its model's, or a pale red for the

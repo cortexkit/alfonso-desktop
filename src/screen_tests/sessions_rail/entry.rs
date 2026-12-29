@@ -44,12 +44,11 @@ fn connected(size: (f32, f32)) -> Rig {
     rig
 }
 
-/// [`connected`], offering Sessions and showing them, read in full over
+/// [`connected`], showing Sessions, read in full over
 /// this computer's stand-in daemon with no session, and that daemon ready
 /// for quick sessions.
 fn ready(size: (f32, f32)) -> Rig {
     let mut rig = connected(size);
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("no sessions", |rig| {
         notice(&rig.rt).as_deref() == Some(EMPTY)
@@ -150,20 +149,23 @@ fn tab_chosen(rt: &Runtime<App>, id: &str) -> bool {
 #[test]
 fn the_new_menu_offers_a_quick_session_only_where_a_computer_is_ready() {
     let plain = ["Fonso\u{2026}", "Project\u{2026}", "Workspace\u{2026}"];
-    // A window that doesn't offer Sessions, as in an ordinary build.
+    // On Fonsos, before a computer is ready.
     let mut rig = connected((1280., 800.));
     click_key(&mut rig.rt, NEW_BUTTON);
-    assert_eq!(menu_lines(&rig.rt), plain, "an ordinary window");
+    assert_eq!(menu_lines(&rig.rt), plain, "on Fonsos");
     press(&mut rig.rt, Key::Escape);
 
-    // Offered, read over a real link that isn't registered: no entry.
-    offer(&mut rig);
+    // A computer can list sessions before it is ready to start one.
     press_switch(&mut rig, SESSIONS);
     rig.until("no sessions", |rig| {
         notice(&rig.rt).as_deref() == Some(EMPTY)
     });
     click_key(&mut rig.rt, NEW_BUTTON);
-    assert_eq!(menu_lines(&rig.rt), plain, "offered over a real link");
+    assert_eq!(
+        menu_lines(&rig.rt),
+        plain,
+        "on Sessions without a ready link"
+    );
     press(&mut rig.rt, Key::Escape);
 
     // Ready over the recording: the entry follows Fonso.
@@ -233,7 +235,6 @@ fn the_quick_session_line_opens_a_fresh_form_by_pointer_and_keyboard_from_either
 #[test]
 fn the_empty_panel_shows_only_in_an_empty_area_over_a_confirmed_empty_list() {
     let mut rig = connected((1280., 800.));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     rig.until("no sessions", |rig| {
         notice(&rig.rt).as_deref() == Some(EMPTY)
@@ -546,7 +547,6 @@ fn each_window_has_its_own_area_and_two_windows_share_one_watch_per_computer() {
         let id = s.windows.id(Some("w2")).unwrap();
         let window = s.windows.get_mut(id);
         window.on_screen = true;
-        *window.quick_sessions = WindowChoice::offered();
         window.quick_sessions.sessions = true;
     });
     rig.until("w2 read", |rig| {
@@ -598,7 +598,6 @@ fn each_window_has_its_own_area_and_two_windows_share_one_watch_per_computer() {
 fn losing_readiness_takes_the_entry_and_the_panel_away_and_a_late_press_opens_nothing() {
     let plain = ["Fonso\u{2026}", "Project\u{2026}", "Workspace\u{2026}"];
     let mut rig = connected((1280., 800.));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     rig.until("this computer and A read", |rig| {
@@ -691,7 +690,6 @@ fn nothing_chosen(rig: &Rig, before: &(String, String), case: &str) {
 /// read in full, A's recording link bound but not yet registered as ready.
 fn bound_a() -> (Rig, Arc<Recorder>) {
     let mut rig = connected((1280., 800.));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     rig.until("this computer and A read", |rig| {

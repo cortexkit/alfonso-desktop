@@ -62,7 +62,8 @@ fn row_of(rt: &Runtime<App>, feature: Feature) -> rune::ElementInfo {
     element(rt, &key).unwrap_or_else(|| panic!("{key} is drawn"))
 }
 
-/// Which rows are open, as a screen reader hears them.
+/// Which rows are open, as a screen reader hears them. A row about one
+/// permission never says that it opens.
 fn open_rows(rt: &Runtime<App>) -> Vec<Feature> {
     Feature::ALL
         .into_iter()
@@ -117,34 +118,27 @@ fn the_page_is_listed_only_while_something_needs_a_permission() {
     assert_eq!(shown_page(&rt), Page::ComputerPermissions);
 }
 
-/// Rows that need something are open once the first states are in. After
-/// that only the person opens and closes them.
+/// A row that needs something is open once the first states are in. After
+/// that only the person opens and closes it.
 #[test]
-fn the_rows_that_need_something_open_once() {
+fn a_row_that_needs_something_opens_once() {
     let mut rt = window(SIZE);
     rt.update(|s, _| s.data.permission_setup.hold(Ok(unread()), 27));
     go_to(&mut rt, Page::ComputerPermissions);
     let (_, serial) = only(&mut rt);
     assert!(open_rows(&rt).is_empty(), "nothing is known yet");
-    // The person opens one before the answer; the answer leaves it open.
-    let key = row_key(pane(&rt), Feature::Calendar);
-    hit(&mut rt, &key);
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
-    assert_eq!(open_rows(&rt), [Feature::ComputerUse, Feature::Calendar]);
+    assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
     let key = row_key(pane(&rt), Feature::ComputerUse);
     hit(&mut rt, &key);
-    assert_eq!(open_rows(&rt), [Feature::Calendar]);
+    assert!(open_rows(&rt).is_empty());
     let check = check_key(pane(&rt));
     hit(&mut rt, &check);
     let (_, serial) = only(&mut rt);
     let button = element(&rt, &check).unwrap();
     assert!(button.disabled, "busy while it reads");
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
-    assert_eq!(
-        open_rows(&rt),
-        [Feature::Calendar],
-        "a later check opens none"
-    );
+    assert!(open_rows(&rt).is_empty(), "a later check opens none");
     // Coming back is a new visit.
     go_to(&mut rt, Page::Setup);
     calls(&mut rt);
@@ -154,8 +148,31 @@ fn the_rows_that_need_something_open_once() {
     assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
 }
 
-/// The keyboard alone reaches a row, opens it, and presses its buttons, and
-/// a screen reader hears the row's name, its state and whether it is open.
+/// Every fact stands once: a permission alone in its row has no second name
+/// or state under it, an open row leaves its state to its permissions, and
+/// one line tells how a program gets into the lists.
+#[test]
+fn the_page_says_nothing_twice() {
+    let mut rt = window(SIZE);
+    on_page(&mut rt);
+    for name in ["Calendar", "Reminders", "Contacts", "Mail and Messages"] {
+        assert_eq!(count(&rt, name), 1, "{name}");
+    }
+    assert!(!has(&rt, "Calendars") && !has(&rt, "Full Disk Access"));
+    assert_eq!(count(&rt, rules::State::CheckedWhenUsed.words()), 4);
+    assert_eq!(count(&rt, rules::OPEN_SETTINGS), 0, "only spoken");
+    assert_eq!(count(&rt, rules::TURN_ON), 2, "one for each that is off");
+    let summary = "2 of 3 off";
+    assert!(!has(&rt, summary));
+    let key = row_key(pane(&rt), Feature::ComputerUse);
+    hit(&mut rt, &key);
+    assert_eq!(count(&rt, summary), 1);
+    assert!(!has(&rt, rules::TURN_ON));
+    assert_eq!(count(&rt, rules::SHOW_IN_FINDER), 1, "Mail's own");
+}
+
+/// The keyboard alone reaches the buttons, and a screen reader hears each
+/// row's name and state.
 #[test]
 fn the_keyboard_opens_a_row_and_presses_its_buttons() {
     let mut rt = window(SIZE);
@@ -165,26 +182,33 @@ fn the_keyboard_opens_a_row_and_presses_its_buttons() {
     assert_eq!(row.label.as_deref(), Some("Computer Use, 2 of 3 off"));
     let mail = row_of(&rt, Feature::MailAndMessages);
     assert_eq!(
-        (mail.label.as_deref(), mail.expanded),
-        (Some("Mail and Messages, Checked when used"), Some(false))
+        (mail.role, mail.label.as_deref(), mail.expanded),
+        ("group", Some("Mail and Messages, Checked when used"), None)
     );
     let pane_id = pane(&rt);
-    rt.update(move |_, tx| tx.focus(pane_key(pane_id), true));
-    settle(&mut rt, 2);
-    let key = row_key(pane_id, Feature::Calendar);
-    for _ in 0..40 {
-        if focused(&rt).as_deref() == Some(key.as_str()) {
-            break;
+    let tab_to = |rt: &mut Runtime<App>, key: &str| {
+        rt.update(move |_, tx| tx.focus(pane_key(pane_id), true));
+        settle(rt, 2);
+        for _ in 0..60 {
+            if focused(rt).as_deref() == Some(key) {
+                return;
+            }
+            push(rt, Key::Tab, Mods::default());
         }
-        push(&mut rt, Key::Tab, Mods::default());
-    }
-    assert_eq!(focused(&rt), Some(key.clone()), "Tab reaches the row");
+        panic!("Tab doesn't reach {key}");
+    };
+    let key = row_key(pane_id, Feature::ComputerUse);
+    tab_to(&mut rt, &key);
     push(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(open_rows(&rt), [Feature::ComputerUse, Feature::Calendar]);
-    // Its own list takes no file, so Finder isn't offered there.
-    push(&mut rt, Key::Tab, Mods::default());
-    let on = focused(&rt).unwrap();
-    assert!(on.ends_with("calendars-open"), "{on}");
+    assert!(open_rows(&rt).is_empty());
+    push(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
+    let finder = finder_key(pane_id, Feature::ComputerUse);
+    tab_to(&mut rt, &finder);
+    // Calendars' list takes no file, so Finder isn't offered there.
+    assert!(element(&rt, &finder_key(pane_id, Feature::Calendar)).is_none());
+    let on = format!("{}-calendars-open", row_key(pane_id, Feature::Calendar));
+    tab_to(&mut rt, &on);
     let button = element(&rt, &on).unwrap();
     assert_eq!(
         button.label.as_deref(),
@@ -194,8 +218,9 @@ fn the_keyboard_opens_a_row_and_presses_its_buttons() {
     let (call, _) = only(&mut rt);
     assert!(matches!(call, Call::Resolve(..)), "{call:?}");
     // Every button waits for that answer.
-    let button = element(&rt, &on).unwrap();
-    assert!(button.disabled);
+    for key in [&on, &finder] {
+        assert!(element(&rt, key).unwrap().disabled, "{key}");
+    }
 }
 
 /// A page that is open when its rows go stays, with one line that says why,
@@ -251,10 +276,7 @@ fn a_hint_leads_to_its_row_and_can_be_closed() {
     assert_eq!(focused(&rt).as_deref(), Some(key.as_str()));
     let (_, serial) = only(&mut rt);
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
-    assert_eq!(
-        open_rows(&rt),
-        [Feature::ComputerUse, Feature::MailAndMessages]
-    );
+    assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
     assert_eq!(
         focused(&rt).as_deref(),
         Some(key.as_str()),
@@ -290,7 +312,7 @@ fn a_press_on_the_notification_opens_the_same_row() {
 /// The page on a Mac whose Connected Devices macOS refuses the local network
 /// or not.
 fn local_network(rt: &mut Runtime<App>, refused: bool) {
-    rt.update(move |s, _| local_network::stand_in(s, refused));
+    rt.update(move |s, _| super::scenes::refuse_local_network(s, refused));
     settle(rt, 3);
 }
 
@@ -298,12 +320,11 @@ fn network_row(rt: &Runtime<App>) -> Option<rune::ElementInfo> {
     element(rt, &row_key(pane(rt), Feature::LocalNetwork))
 }
 
-/// The row about the local network stands last, opens by itself with the
-/// Computers page's sentence, and goes by itself. One the person closed stays
-/// closed for the visit.
+/// The row about the local network stands last with the Computers page's
+/// sentence, and comes and goes by itself.
 #[test]
 fn the_local_network_has_a_row_only_while_macos_refuses_it() {
-    let sentence = rules::local_network::sentence(None);
+    let sentence = rules::local_network::sentence(Some("Connected Devices"));
     let mut rt = window(SIZE);
     on_page(&mut rt);
     let before = open_rows(&rt);
@@ -312,26 +333,16 @@ fn the_local_network_has_a_row_only_while_macos_refuses_it() {
     local_network(&mut rt, true);
     let row = network_row(&rt).expect("the row came");
     assert_eq!(row.label.as_deref(), Some("Local network, Off"));
-    assert_eq!(row.expanded, Some(true), "it opens by itself");
+    assert_eq!(row.expanded, None, "there is nothing to open");
     assert_eq!(count(&rt, &sentence), 1);
     let mail = row_of(&rt, Feature::MailAndMessages);
     assert!(row.rect[1] > mail.rect[1], "it stands last");
     assert_eq!(open_rows(&rt), before, "the others stay as they were");
-
-    let pane_id = pane(&rt);
-    let key = row_key(pane_id, Feature::LocalNetwork);
-    rt.update(move |_, tx| tx.focus(key, true));
-    settle(&mut rt, 2);
-    push(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(network_row(&rt).unwrap().expanded, Some(false));
-    assert!(!has(&rt, &sentence));
     local_network(&mut rt, false);
     assert!(network_row(&rt).is_none(), "it went");
-    local_network(&mut rt, true);
-    assert_eq!(network_row(&rt).unwrap().expanded, Some(false));
 }
 
-/// Tab goes from the row to its button, and Return and Space open System
+/// Tab reaches the row's button, and Return and Space open System
 /// Settings. A window that only looks opens nothing.
 #[test]
 fn the_local_network_rows_button_works_by_keyboard() {

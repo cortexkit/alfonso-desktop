@@ -357,5 +357,5 @@ pub(super) fn scene(s: &mut App, picker: rules::AvatarPicker, ready: bool) {
     });
 }
 
-#[cfg(all(test, tests_in = "details"))]
-mod tests;
+#[cfg(test)]
+tests_in! { details: mod tests; }

@@ -25,8 +25,9 @@ pub const UNKNOWN_HOLDER: &str = "Unknown holder";
 /// Under the choices while every computer is chosen.
 pub const WARNING: &str =
     "An offline computer may still have access until it reconnects. The removal never expires.";
-/// Beside the buttons: the service checks with the person on this
-/// computer before it sends anything.
+/// Beside the buttons where the person is asked before anything is removed:
+/// only for a removal on another computer, which that computer asks for. On
+/// this computer a permission is taken back at the press.
 pub const FOOTER: &str = "Verify it\u{2019}s you";
 pub const CANCEL: &str = "Cancel";
 /// The one button of a review whose permission changed.
@@ -59,16 +60,32 @@ pub struct Review {
     /// the permission, what it is for and what it covers, or
     /// [`INCOMPLETE`] when neither of the last two can be read.
     pub body: Vec<String>,
+    /// The reviewed row with its linked actions, when the removal affects a group.
+    pub linked: Option<LinkedReview>,
+    /// Two actions may have identical display names. Replacing either
+    /// still invalidates the question while confirmation is in progress.
+    pub dependents: Vec<crate::wire::permissions::Dependent>,
     /// The provider's explanation of what will change, in its own paragraph.
     pub removal_note: Option<String>,
     /// The scopes offered, this computer first; none for a plain confirmation.
     pub choices: Vec<Choice>,
     /// [`WARNING`] while every computer is chosen.
     pub warning: Option<&'static str>,
-    pub footer: &'static str,
+    /// [`FOOTER`] where the person is asked.
+    pub footer: Option<&'static str>,
     pub cancel: &'static str,
     /// The red button's words; none when the review offers nothing to send.
     pub confirm: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedReview {
+    pub rows: super::LinkedRows,
+    pub holder: String,
+    pub agent: Option<String>,
+    pub about: super::About,
+    pub plugin: Option<String>,
+    pub service: Option<String>,
 }
 
 /// One scope the review offers, with the computers it names.
@@ -169,10 +186,12 @@ pub(super) fn review_offering(
         header: HEADER,
         title: TITLE.into(),
         body: Vec::new(),
+        linked: None,
+        dependents: grant.dependents.clone(),
         removal_note: grant.removal_note.clone(),
         choices: Vec::new(),
         warning: None,
-        footer: FOOTER,
+        footer: None,
         cancel: CANCEL,
         confirm: None,
     };
@@ -196,6 +215,48 @@ pub(super) fn review_offering(
         everywhere,
     } = reviewed(grant, removals)?;
     let local = shared.local();
+    let single = match shared.computers.as_slice() {
+        [one] if scope == RemovalScope::AllComputers && everywhere.contains(&one.machine_id) => {
+            Some(one)
+        }
+        _ => None,
+    };
+    let github = grant.service.as_deref() == Some("github") && grant.module == "claustrum";
+    let mut title = TITLE.to_owned();
+    if let Some(one) = single {
+        let computer = names.label(one);
+        if github && !subject.trim().is_empty() {
+            title = format!("Revoke access to {subject}?");
+            body = vec![format!(
+                "{holder} will lose this bot’s access on {computer}. Its other repositories won’t change."
+            )];
+            if !grant.scope.trim().is_empty() {
+                body.push(super::scope_line(&grant.scope));
+            }
+        } else {
+            body.push(format!("On {computer}"));
+        }
+    }
+    let linked = super::linked_rows(grant).map(|linked| {
+        body.retain(|line| {
+            !line.starts_with("For: ")
+                && !line.starts_with("Permission: ")
+                && !line.starts_with("Scope: ")
+                && line != &linked.scope
+        });
+        LinkedReview {
+            rows: linked,
+            holder: holder.to_owned(),
+            agent: match &grant.holder {
+                crate::wire::permissions::Holder::Agent { id, .. }
+                | crate::wire::permissions::Holder::Worker(id) => Some(id.clone()),
+                _ => None,
+            },
+            about: super::About::of(grant),
+            plugin: grant.plugin.clone(),
+            service: grant.service.clone(),
+        }
+    });
     let mut choices = Vec::new();
     if offered.all_computers
         && offered.this_computer
@@ -232,7 +293,7 @@ pub(super) fn review_offering(
             .map_or_else(|| names.unnamed(local), |c| names.label(c));
         sentences.push(format!("Access was already removed on {name}."));
     }
-    if offered.all_computers {
+    if offered.all_computers && single.is_none() {
         choices.push(Choice {
             scope: RemovalScope::AllComputers,
             title: ON_ALL_COMPUTERS.into(),
@@ -240,11 +301,21 @@ pub(super) fn review_offering(
             selected: scope == RemovalScope::AllComputers,
         });
     }
-    let (frozen, warning, confirm) = match scope {
-        RemovalScope::AllComputers => {
+    let (frozen, warning, confirm) = match (scope, single) {
+        (RemovalScope::AllComputers, Some(one)) => {
+            let confirm = names
+                .plain(one)
+                .map_or_else(|| "Revoke".to_owned(), |name| format!("Revoke on {name}"));
+            (
+                machines(grant),
+                (!one.this_computer).then_some(WARNING),
+                confirm,
+            )
+        }
+        (RemovalScope::AllComputers, None) => {
             (machines(grant), Some(WARNING), REVOKE_EVERYWHERE.to_owned())
         }
-        RemovalScope::ThisComputer => {
+        (RemovalScope::ThisComputer, _) => {
             let local = local?;
             (
                 BTreeSet::from([local.machine_id.clone()]),
@@ -257,8 +328,10 @@ pub(super) fn review_offering(
         }
     };
     Some(Review {
+        title,
         frozen,
         body,
+        linked,
         choices,
         warning,
         confirm: Some(confirm),

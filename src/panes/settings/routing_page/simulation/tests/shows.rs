@@ -251,7 +251,8 @@ fn the_key_names_every_model_and_the_hatching() {
     hears(&rt, "Routing picks: No model");
     assert!(says(
         &rt,
-        "Every model that is good enough is out of quota. The job stops and says why."
+        "Every model that is good enough is out of quota. The job waits until one has quota again. \
+         If nobody can say when, it stops and says why."
     ));
     assert!(!says(&rt, words::NEXT_IN_LINE));
     hears(&rt, "Has quota: no, Out of quota in this test");
@@ -268,7 +269,10 @@ fn who_gets_it_when_the_plan_runs_out_is_said_only_beside_a_pick() {
     );
     assert_eq!(
         runs_out(SIMULATE, Some(Value::Null)),
-        ["If OpenAI runs out: the job stops."]
+        [
+            "If OpenAI runs out: the job waits until there is quota again. If nobody can say when, \
+             it stops and says why."
+        ]
     );
     for then in [None, Some(Value::Null), Some(opus)] {
         assert_eq!(runs_out(OUT, then), Vec::<String>::new());

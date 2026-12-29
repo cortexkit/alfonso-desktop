@@ -63,6 +63,25 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("add-server-program-full", |s| {
         show(s, sandbox(filled(), Some(Access::Full)));
     }),
+    // A server that Docker starts, which no limited sandbox lets start: the
+    // form, the page that picks the sandbox and the review.
+    ("add-server-stdio-docker", |s| show(s, docker(RUN))),
+    ("add-server-program-docker", |s| {
+        show(s, sandbox(docker(RUN), None));
+    }),
+    ("add-server-program-review-docker", |s| {
+        show(s, saving::review(docker(RUN)));
+    }),
+    // The same with a folder of the computer handed to the server.
+    ("add-server-stdio-docker-opened", |s| {
+        show(s, docker(RUN_WITH_FOLDER));
+    }),
+    ("add-server-program-docker-opened", |s| {
+        show(s, sandbox(docker(RUN_WITH_FOLDER), None));
+    }),
+    ("add-server-program-review-docker-opened", |s| {
+        show(s, saving::review(docker(RUN_WITH_FOLDER)));
+    }),
     ("add-server-program-unavailable", |s| {
         let mut stdio = filled();
         read(&mut stdio, &offline_missing());
@@ -288,6 +307,24 @@ fn filled() -> Stdio {
     let mut stdio = named();
     read(&mut stdio, LIST);
     folder(&mut stdio, NOTES);
+    stdio
+}
+
+/// A server as its documentation gives it to Docker, which keeps it apart.
+const RUN: &[&str] = &["run", "-i", "--rm", "ghcr.io/ada-example/notes-mcp"];
+const RUN_WITH_FOLDER: &[&str] = &[
+    "run",
+    "-i",
+    "--volume=/home/ada/Notes:/notes",
+    "ghcr.io/ada-example/notes-mcp",
+];
+
+/// That server with every sandbox offered and none picked by the person.
+fn docker(args: &[&str]) -> Stdio {
+    let mut stdio = empty();
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    stdio.form.fill("Notes index", "docker", &args, "");
+    stdio.refill();
     stdio
 }
 

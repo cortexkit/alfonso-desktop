@@ -135,6 +135,10 @@ fn only_the_two_account_orders_follow_the_rules() {
         order_path("/providers/team~1eu~0x/accounts/order"),
         Some(OrderPath::Provider("team/eu~x".into()))
     );
+    assert_eq!(
+        provider_order("team/eu~x"),
+        "/providers/team~1eu~0x/accounts/order"
+    );
     for other in [
         "not-a-pointer/accounts/order",
         "/providers//accounts/order",

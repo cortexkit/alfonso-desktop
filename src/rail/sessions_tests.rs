@@ -29,6 +29,7 @@ fn line(owner: &str, id: &str, computer: &str, folder: &str, at: u64) -> Line {
         created_at_ms: at,
         activity: None,
         last_activity_at_ms: None,
+        last_turn_failed: None,
     }
 }
 
@@ -258,6 +259,7 @@ fn rail(identified: bool, owners: Holds<'_>, rows: usize) -> Rail {
                 consumer: engine.acquire(&key, None),
                 bound: *bound,
                 status: *status,
+                needs_update: false,
             },
         );
     }
@@ -357,7 +359,7 @@ fn an_untitled_session_names_only_a_paired_computer() {
     rt.update(move |s, _| {
         *s.windows.first_mut().quick_sessions = WindowChoice {
             sessions: true,
-            ..WindowChoice::offered()
+            ..WindowChoice::default()
         };
         let number = s.windows.number(crate::state::FIRST);
         ShownBy::apply(&mut s.data.quick_session_rails, |rails| {

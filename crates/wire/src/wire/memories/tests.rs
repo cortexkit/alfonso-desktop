@@ -1457,3 +1457,45 @@ fn the_log_never_holds_the_words_of_a_search() {
     );
     assert_eq!(for_log(&get(7).params), "id 7");
 }
+
+/// The recording holds the reply as Magic Context makes it; over the
+/// connection it comes wrapped in `result`, like that of every other read.
+#[test]
+fn the_list_of_projects_keeps_its_order_and_counts_by_status() {
+    let recording: Value = serde_json::from_str(fixture!(
+        "mc-app-read-projects-v1-pretag/projects-list.json"
+    ))
+    .unwrap();
+    let read = projects();
+    let (target, _, body) = request(read.op(), read.params());
+    assert!(
+        matches!(target, RouteTarget::InternalService { module_id, service_id }
+        if module_id == "magic-context" && service_id == "mc-app-read")
+    );
+    assert_eq!(body, serde_json::to_vec(&recording["request"]).unwrap());
+    let bare = serde_json::to_vec(&recording["response"]).unwrap();
+    assert!(matches!(read.decode(&bare), Err(Failure::Unreadable(_))));
+    let live = |reply: &Value| serde_json::to_vec(&json!({"result": reply})).unwrap();
+    let list = read.decode(&live(&recording["response"])).unwrap().data;
+    let rows: Vec<_> = list
+        .projects
+        .iter()
+        .map(|row| {
+            let kept = &row.memories;
+            let counts = [kept.active, kept.permanent, kept.archived, row.notes];
+            (row.project.as_str(), counts, row.changed_at)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("pj-notes-only", [0, 0, 0, 1], 1_700_864_000_000),
+            ("pj-removed", [1, 0, 1, 1], 1_700_777_600_000),
+            ("pj-sample", [5, 1, 2, 4], 1_700_003_690_000),
+        ]
+    );
+    let mut damaged = recording["response"].clone();
+    damaged["projects"][0]["notes"] = json!("many");
+    let list = read.decode(&live(&damaged)).unwrap().data;
+    assert_eq!(list.projects.len(), 2, "one unreadable row costs no other");
+}

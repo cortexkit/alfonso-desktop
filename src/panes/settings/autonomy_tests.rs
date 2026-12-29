@@ -412,7 +412,8 @@ fn a_pointer_moves_freely_and_stages_only_when_it_lets_go() {
     settle(&mut bench.rt, 2);
     bench.rt.pointer_up(x, y);
     settle(&mut bench.rt, 3);
-    assert_eq!(box_text(&bench.rt).as_deref(), Some("0."));
+    // The box was left, so it says what it stands for.
+    assert_eq!(box_text(&bench.rt).as_deref(), Some("0"));
     assert_eq!(action_at(&bench.rt, PATH), Some(EditAction::Set(json!(0))));
 
     pick(&mut bench.rt, 2);

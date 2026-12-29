@@ -139,8 +139,17 @@ fn refused(s: &InWindow) -> Vec<alfonso_core::panes::room::shared::Delivery> {
 /// Draws the Members pane, using only the feed of the room currently picked.
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let window = s.id();
-    // Without a room there is no read to wait for, so the pane says what the
-    // posts beside it say.
+    let held = s.window().panes.room_list.held();
+    // A selected room being created has no members to read yet. The Room
+    // pane already tells the person what is happening to it.
+    if held.is_some_and(|id| {
+        s.data
+            .room_pending_creates
+            .entry(&s.data.rooms, id)
+            .is_some()
+    }) {
+        return None;
+    }
     if s.picked_room_id(window).is_none()
         && let Some(words) = alfonso_core::panes::room::before_room(&s.data.rooms, false)
     {
@@ -174,7 +183,6 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     };
     let mut controls = own.controls.borrow_mut();
     let controls = controls.entry(pane).or_default();
-    let held = s.window().panes.room_list.held();
     let shown_room = feed.and_then(|feed| Some((s.data.selected_room(held)?, feed)));
     let mut body = col().w_full().min_w(0.).px(GUTTER).pb(END);
     if list.can_invite {

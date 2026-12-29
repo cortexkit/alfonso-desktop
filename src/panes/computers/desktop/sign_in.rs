@@ -1,10 +1,13 @@
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::desktop::{Action, COPY_FEEDBACK, Joining, Mark, Way};
-use rune::{El, Icon, Tx};
+use alfonso_core::panes::settings::about::SitePage;
+use rune::{Cursor, El, Icon, Tx, row, text};
 
 use crate::palette::Palette;
 use crate::panes::document::outside::copy_text_then;
+use crate::panes::settings::about_page;
 use crate::state::App;
+use crate::ui::scale::{S4, S8, TEXT};
 use crate::{icons, ui};
 
 include!(concat!(env!("OUT_DIR"), "/sign_in_marks.rs"));
@@ -32,6 +35,44 @@ pub(super) fn glyph(mark: Mark) -> &'static Icon {
         Mark::Copy => &icons::COPY,
         Mark::Copied => &icons::CHECK,
     }
+}
+
+const LEGAL: [SitePage; 2] = [SitePage::Privacy, SitePage::Terms];
+
+fn legal_key(pane: u64, card: &str, page: SitePage) -> String {
+    format!("computers-{pane}-{card}-{}", page.title())
+}
+
+pub(super) fn legal_keys(pane: u64, card: &str) -> impl Iterator<Item = String> + '_ {
+    LEGAL
+        .into_iter()
+        .map(move |page| legal_key(pane, card, page))
+}
+
+pub(super) fn legal(s: &App, pane: u64, card: &str) -> El {
+    let p = &s.palette;
+    let link = |page: SitePage| {
+        ui::pressable(
+            text(page.title())
+                .key(legal_key(pane, card, page))
+                .font(TEXT)
+                .color(p.quiet_link_ink())
+                .role("link")
+                .label(page.spoken())
+                .help(page.tooltip())
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .keyboard_focus_only(),
+            move |s, tx| about_page::open(s, page, tx),
+        )
+    };
+    row()
+        .pt(S8)
+        .gap(S4)
+        .center_y()
+        .child(link(LEGAL[0]))
+        .child(text("·").font(TEXT).color(p.ink_3).a11y_hidden())
+        .child(link(LEGAL[1]))
 }
 
 pub(super) fn act(

@@ -98,6 +98,13 @@ fn mentions(rt: &Runtime<App>, part: &str) -> bool {
         .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(part)))
 }
 
+/// Whether any words that can be seen contain `part`.
+fn sees(rt: &Runtime<App>, part: &str) -> bool {
+    rt.elements().iter().any(|e| {
+        !e.exiting && e.opacity > 0. && e.text.as_deref().is_some_and(|text| text.contains(part))
+    })
+}
+
 /// Whether the first shared card draws its Revoke…. The other shared cards keep
 /// theirs in every scene.
 fn offers_review(rt: &Runtime<App>) -> bool {
@@ -163,7 +170,6 @@ fn each_scene_shows_the_lists_words_and_none_that_no_field_gives() {
                 "On all computers",
                 "Studio. Portable keeps this permission.",
                 "Studio and Portable.",
-                "Verify it\u{2019}s you",
                 "Cancel",
                 "2 computers",
             ],
@@ -195,6 +201,10 @@ fn each_scene_shows_the_lists_words_and_none_that_no_field_gives() {
         for words in expected {
             assert!(shows(&rt, words), "{state} shows {words:?}");
         }
+        if matches!(state, "all" | "revoke") {
+            // This computer takes its own permission back at the press.
+            assert!(!mentions(&rt, "Verify it\u{2019}s you"), "{state}");
+        }
         for part in OMITTED {
             assert!(!mentions(&rt, part), "{state} never shows {part:?}");
         }
@@ -209,8 +219,9 @@ fn each_scene_shows_the_lists_words_and_none_that_no_field_gives() {
                 assert!(chosen_scope(&rt)[0].starts_with("On all computers"));
             }
             "revoke" => {
-                // The warning is about every computer, which isn't chosen.
-                assert!(!mentions(&rt, "An offline computer"));
+                // The warning is about every computer, which isn't chosen: its
+                // room is kept, and nothing is seen or read out there.
+                assert!(!sees(&rt, "An offline computer"));
                 assert!(!shows(&rt, "Revoke on all computers"));
                 assert_eq!(chosen_scope(&rt).len(), 1);
                 assert!(chosen_scope(&rt)[0].starts_with("On this computer"));
@@ -361,9 +372,12 @@ fn assert_lines_whole(rt: &Runtime<App>, what: &str) {
             // The line's padding and border, the computer's icon and the gap
             // after it.
             let room = rw - 2. * 13. - 13. - 6.;
-            // One line of words is less than twice their size high.
+            // One line of words is less than twice their size high. A name
+            // that wraps has the whole line: nothing stands beside it.
+            let foot = name.rect[1] + name.rect[3];
+            let alone = words[1..].iter().all(|e| e.rect[1] >= foot - 0.5);
             assert!(
-                name.rect[3] < 2. * size || name.rect[2] >= room - 2.,
+                name.rect[3] < 2. * size || alone,
                 "{what}: {:?} wraps in {:.0} pt of its line's {room:.0}",
                 name.text,
                 name.rect[2]

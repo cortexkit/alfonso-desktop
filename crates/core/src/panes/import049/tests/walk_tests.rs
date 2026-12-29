@@ -71,13 +71,14 @@ fn rows(name: &str) -> Vec<Program> {
 /// What stands on the shop's page, which has two Fonsos of OpenCode 2, and
 /// what its foot says.
 fn shop(models: &Models, programs: &Programs) -> (Vec<NoModel>, Option<String>) {
-    shop_with(models, programs, &BTreeSet::new())
+    shop_with(models, programs, &BTreeSet::new(), None)
 }
 
 fn shop_with(
     models: &Models,
     programs: &Programs,
     fresh: &BTreeSet<&'static str>,
+    routing: Option<&str>,
 ) -> (Vec<NoModel>, Option<String>) {
     let (scan, known) = (walk_scan(), nothing_known());
     let groups = chats::groups(&scan, &known);
@@ -87,6 +88,7 @@ fn shop_with(
         programs,
         missing: &Missing::default(),
         fresh,
+        routing,
     };
     (
         no_model::on_page(&setup.projects[2], models, stands),
@@ -157,13 +159,13 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
             &empty,
             &kept_out_words(OPENCODE),
             None,
-            "Can't import yet.",
+            "Can’t import yet.",
             None,
         ),
         (
             "status-opencode-ready",
             &empty,
-            "No sign-in or key here works with OpenCode 2. Add one, or sign in again.",
+            "No sign-in or key here works with OpenCode 2.",
             Some((
                 "Open Sign-ins & keys".to_owned(),
                 Act::Open(crate::panes::empty_models::Open::SignIns),
@@ -207,25 +209,34 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
         (&reasons()[0], &Programs::default()),
     ] {
         let (shown, missing) = shop(models, programs);
-        assert!(shown.iter().all(|one| one.words == setup::READING_MODELS));
+        assert!(
+            shown
+                .iter()
+                .all(|one| one.words == setup::READING_MODELS && one.reading)
+        );
         assert_eq!(missing.as_deref(), Some(setup::READING_MODELS));
     }
     // Installed a moment ago, the program may not have started once yet.
     let fresh = BTreeSet::from(["opencode2"]);
     let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     for models in [&empty, &Models::new()] {
-        let (shown, missing) = shop_with(models, &ready, &fresh);
-        assert!(shown.iter().all(|one| one.words == starting));
-        // Waiting may not help, so the way to a sign-in is there at once.
-        let sign_ins = Act::Open(crate::panes::empty_models::Open::SignIns);
-        assert_eq!(shown[0].act.as_ref().map(|(_, act)| act), Some(&sign_ins));
+        let (shown, missing) = shop_with(models, &ready, &fresh, None);
+        assert!(
+            shown
+                .iter()
+                .all(|one| one.words == starting && !one.reading)
+        );
+        assert_eq!(
+            shown[0].act.as_ref().map(|(_, act)| act),
+            Some(&Act::Open(crate::panes::empty_models::Open::SignIns))
+        );
         assert_eq!(shown[1].act, None);
         assert_eq!(missing.as_deref(), Some("OpenCode 2 is still starting."));
     }
-    assert!(shop_with(&failed, &ready, &fresh).0[0].act.is_some());
+    assert!(shop_with(&failed, &ready, &fresh, None).0[0].act.is_some());
     // One that was removed again doesn't start.
     let gone = Programs::shown(rows("status-opencode-missing"));
-    assert_eq!(shop_with(&empty, &gone, &fresh).0[0].act, install);
+    assert_eq!(shop_with(&empty, &gone, &fresh, None).0[0].act, install);
     // A list with models needs nothing said, whatever the program's state:
     // Review installs it first.
     let missing = Programs::shown(rows("status-opencode-missing"));
@@ -233,25 +244,56 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
 }
 
 #[test]
-fn a_new_program_waits_only_while_routing_names_no_reason() {
+fn a_new_program_waits_only_if_routing_may_not_have_its_model_list() {
     use crate::panes::empty_models;
     use crate::wire::head_model::EmptyReason;
     let ready = Programs::shown(rows("status-opencode-ready"));
-    for (choices, open) in empty_models::examples() {
-        let reason = choices.empty_reason;
-        let models = list(ModelList::read(choices, false));
-        let (shown, _) = shop_with(&models, &ready, &BTreeSet::from(["opencode2"]));
-        let expected = empty_models::notice(
-            "OpenCode 2",
-            reason.unwrap_or(EmptyReason::ListPending),
-            None,
-        );
-        assert_eq!(shown[0].words, expected.words);
-        assert_eq!(
-            shown[0].act.as_ref().map(|(_, act)| act),
-            Some(&Act::Open(open.unwrap_or(empty_models::Open::SignIns)))
-        );
-        assert_eq!(shown[1].act, None);
+    for (routing, definite) in [
+        (None, false),
+        (Some("0.1.0"), false),
+        (Some("0.1.1"), true),
+        (Some("0.1.2"), true),
+    ] {
+        for fresh in [BTreeSet::new(), BTreeSet::from(["opencode2"])] {
+            let (shown, foot) = shop_with(&models(), &ready, &fresh, routing);
+            assert!(shown.is_empty() && foot.is_none());
+            for (choices, open) in empty_models::examples() {
+                let starting = match choices.empty_reason {
+                    Some(EmptyReason::ListPending) => true,
+                    Some(EmptyReason::NoLoginFits) => !definite && !fresh.is_empty(),
+                    None => !fresh.is_empty(),
+                    _ => false,
+                };
+                let reason = if starting {
+                    EmptyReason::ListPending
+                } else {
+                    choices
+                        .empty_reason
+                        .clone()
+                        .unwrap_or(EmptyReason::NoLoginFits)
+                };
+                let lists = list(ModelList::read(choices, false));
+                let (shown, foot) = shop_with(&lists, &ready, &fresh, routing);
+                let expected = empty_models::notice("OpenCode 2", reason.clone(), None);
+                assert_eq!(shown[0].words, expected.words, "{routing:?}, {reason:?}");
+                assert_eq!(shown[1].words, expected.in_full());
+                let act = match reason {
+                    EmptyReason::KeysWithheld(groups) => Some(Act::Allow(groups)),
+                    EmptyReason::ListPending => Some(Act::Open(empty_models::Open::SignIns)),
+                    _ => open.map(Act::Open),
+                };
+                assert_eq!(shown[0].act.as_ref().map(|(_, act)| act), act.as_ref());
+                assert_eq!(shown[1].act, None);
+                assert_eq!(
+                    foot.as_deref(),
+                    Some(if starting {
+                        "OpenCode 2 is still starting."
+                    } else {
+                        "No model for Till yet."
+                    })
+                );
+            }
+        }
     }
 }
 
@@ -494,7 +536,7 @@ fn an_import_that_stops_says_where_and_why_and_goes_on_with_the_rest() {
         1
     );
     let refusal = send(&mut launch, |project| {
-        if project == "pj-shop" {
+        if project.starts_with("pj-shop-") {
             Err(refused("operator_declined", Value::Null))
         } else {
             Ok(())
@@ -627,7 +669,7 @@ fn each_stop_has_its_reason_in_the_words_of_the_projects_place() {
         assert_eq!(refusal.words, foot, "{code}");
         assert_eq!(refusal.cards[0].words, card, "{code}");
         assert_eq!(refusal.cannot_ask, cannot_ask, "{code}");
-        assert_eq!(refusal.cards[0].project, "pj-old-notes");
+        assert!(refusal.cards[0].project.starts_with("pj-old-notes-"));
     }
 
     // No answer: the same bytes go again under the same key.

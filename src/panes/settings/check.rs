@@ -643,7 +643,6 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
         Line::About => styled(rules::EXPLANATION, TEXT, p.ink_2)
             .min_w(0.)
             .wrap()
-            .px(S4)
             .pb(S12),
         Line::Menus => menus(s, window, pane, module),
         Line::Status => status(s, window, pane, module),
@@ -652,7 +651,6 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
             .label(title)
             .min_w(0.)
             .wrap_anywhere()
-            .px(S4)
             .pt(super::pages::SECTION_GAP)
             .pb(S10),
         Line::Choice => current(own)
@@ -696,7 +694,6 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
             .w_full()
             .min_w(0.)
             .pt(S12)
-            .px(S4)
             .gap(S8)
             .items_start()
             .child(icon(&crate::icons::INFO, GLYPH, p.ink_3).a11y_hidden())
@@ -956,7 +953,6 @@ fn status(s: &App, window: WindowId, pane: u64, module: &str) -> El {
         .w_full()
         .min_w(0.)
         .pt(S16)
-        .px(S4)
         .gap(S12)
         .center_y()
         .flex_wrap()

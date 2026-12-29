@@ -8,12 +8,11 @@ use crate::model::{Agent, AgentState, ago};
 /// Below this height the pane is a single line.
 const ONE_LINE: f32 = 84.;
 
-/// Below this width the state and the count of asks and approvals sit under
-/// the name, so the name keeps the room it needs.
+/// Below this width the creature is smaller, keeping room for the name.
 const NARROW: f32 = 300.;
 
 /// The width at which the state chip can keep its age without squeezing the
-/// project line in the inline form or the status in the strip.
+/// name in the inline form or the status in the strip.
 const WITH_AGE: f32 = 380.;
 
 /// How the pane lays out who the Alfonso is and how it is doing.
@@ -21,8 +20,8 @@ const WITH_AGE: f32 = 380.;
 pub enum Form {
     /// Creature, name, state, status and needs in one row.
     Strip,
-    /// Creature and name with project, then a separate state and needs row.
-    Stacked,
+    /// The full head with a smaller creature.
+    Compact,
     /// Creature, name with project, and state and needs in a single head.
     Inline,
 }
@@ -36,7 +35,7 @@ pub fn form(size: Option<[f32; 2]>) -> (Form, bool) {
     let form = if h < ONE_LINE {
         Form::Strip
     } else if w < NARROW {
-        Form::Stacked
+        Form::Compact
     } else {
         Form::Inline
     };
@@ -153,7 +152,7 @@ mod tests {
     fn form_uses_the_measured_height_and_width() {
         assert_eq!(form(None), (Form::Inline, false));
         assert_eq!(form(Some([760., 83.])), (Form::Strip, false));
-        assert_eq!(form(Some([299., 84.])), (Form::Stacked, false));
+        assert_eq!(form(Some([299., 84.])), (Form::Compact, false));
         assert_eq!(form(Some([300., 84.])), (Form::Inline, true));
         assert_eq!(form(Some([379., 83.])), (Form::Strip, true));
         assert_eq!(form(Some([380., 84.])), (Form::Inline, false));

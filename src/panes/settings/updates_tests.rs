@@ -15,10 +15,10 @@ use super::edits::{enter, focus, wait_for};
 use super::*;
 use crate::panes::settings::scenes::updates::{self as sample_updates, install};
 use crate::panes::settings::updates_page::{
-    Part, divider_key, foot_key, piece_key, refresh_key, row_key,
+    Part, divider_key, piece_key, refresh_key, row_key, update_key,
 };
 use crate::shell::UPDATES_TRIGGER;
-use crate::ui::scale::{S2, S8, UPDATES_REFRESH};
+use crate::ui::scale::{CONTROL_SMALL, S2, S8, UPDATES_ROW};
 
 /// The reference window sizes.
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
@@ -74,10 +74,10 @@ fn button(rt: &Runtime<App>, part: Part, i: usize) -> String {
     )
 }
 
-/// The key of the button under This computer's updates.
-fn foot(rt: &Runtime<App>) -> String {
+/// The key of the button at the end of This computer's heading.
+fn whole(rt: &Runtime<App>) -> String {
     let facts = now_facts(rt);
-    foot_key(
+    update_key(
         pane_id(&rt.state),
         &Part::Computer.shown(&facts).rows,
         &Part::Skipped.shown(&facts).rows,
@@ -94,6 +94,16 @@ fn hit(rt: &mut Runtime<App>, key: &str) {
 mod automatic;
 #[path = "updates_tests/update_all.rs"]
 mod update_all;
+
+/// A comparison requested from Details cannot change the approved version
+/// or the permissions the review asks for.
+fn unchanged_files() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"result": {
+        "diff": [], "diff_sha256": "0".repeat(64), "truncated": false,
+        "used_by": [], "used_by_total": 0
+    }}))
+    .unwrap()
+}
 
 #[test]
 fn only_the_live_desktop_starts_a_shared_updates_report() {
@@ -140,7 +150,7 @@ fn a_desktop_report_has_notes_package_review_upgrade_and_restart() {
         assert!(has(&rt, facts::RESTART));
         assert!(has(&rt, facts::RESTART_LATER));
         assert!(has(&rt, facts::UPDATE_THIS_COMPUTER));
-        assert!(rect_of(&rt, &foot(&rt)).is_some());
+        assert!(rect_of(&rt, &whole(&rt)).is_some());
         assert!(rect_of(&rt, &button(&rt, Part::Computer, 0)).is_some());
         assert!(rect_of(&rt, &button(&rt, Part::Computer, 1)).is_some());
         change(&mut rt, sample_updates::current(None));
@@ -387,6 +397,10 @@ fn the_update_review_reads_its_installed_version_with_only_settings_open() {
                     "kind":"flow", "name": FLOW,"version":"1.0.0", "selected":true, "pinned":true,
                     "here":"active", "publisher":{"scope":"@example"}, "used_by":{"agents":[],"projects":[]}
                 }]}})).unwrap()),
+                Op::CatalogReviewCompare => {
+                    assert_eq!(request.params()["package"], FLOW);
+                    Ok(unchanged_files())
+                }
                 _ => panic!("unexpected request {op:?}"),
             }
         }));
@@ -401,7 +415,10 @@ fn the_update_review_reads_its_installed_version_with_only_settings_open() {
     // The disabled button is already drawn while the review is loading.
     // The review and installed list may arrive in different frames.
     wait_for(&mut rt, |rt| {
-        review_facts(&rt.state.data.cloud_catalog).1
+        has(
+            rt,
+            "No release notes are available. See Details to compare files.",
+        ) && review_facts(&rt.state.data.cloud_catalog).1
             && review::opened(&rt.state, rt.state.windows.first_id()).is_some_and(|opened| {
                 opened.dialog.reviewed().is_some() || opened.dialog.ending().is_some()
             })
@@ -409,6 +426,17 @@ fn the_update_review_reads_its_installed_version_with_only_settings_open() {
     assert_eq!(
         *sent.lock().unwrap(),
         [Op::CatalogReviewPrepare, Op::CatalogInstalled]
+    );
+    hit(&mut rt, "catalog-update-details");
+    hit(&mut rt, "catalog-review-compare");
+    wait_for(&mut rt, |rt| has(rt, "The Catalog listed no file changes."));
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [
+            Op::CatalogReviewPrepare,
+            Op::CatalogInstalled,
+            Op::CatalogReviewCompare
+        ]
     );
     assert!(review_facts(&rt.state.data.cloud_catalog).1);
     assert!(
@@ -428,7 +456,7 @@ fn the_update_review_reads_its_installed_version_with_only_settings_open() {
     settle(&mut rt, 4);
     assert_eq!(shown_page(&rt), Page::Updates);
     assert!(!review_facts(&rt.state.data.cloud_catalog).1);
-    assert_eq!(sent.lock().unwrap().len(), 2);
+    assert_eq!(sent.lock().unwrap().len(), 3);
 }
 
 /// How many drawn words read `words`.
@@ -565,18 +593,23 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
         "Last checked just now",
         facts::THIS_COMPUTER,
         "Alfonso",
-        "0.1.0 \u{2192} 0.1.1  \u{b7}  Restart Alfonso to finish the update.",
+        "0.1.0 \u{2192} 0.1.1 \u{b7} Restart Alfonso to finish the update.",
         "Voice & Media",
-        "1.2.0 \u{2192} 1.2.1  \u{b7}  This module will restart.",
+        "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart.",
         facts::CATALOG,
         facts::CATALOG_CAPTION,
         "CTO persona",
-        "1.0.0 \u{2192} 1.0.1  \u{b7}  @cortexkit/persona-cto",
+        "1.0.0 \u{2192} 1.0.1",
     ] {
         assert!(has(&rt, words), "the page says {words:?}");
     }
+    assert!(!rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|text| text.contains("@cortexkit/"))
+    }));
     assert_eq!(count(&rt, facts::RELEASE_NOTES), 2);
-    assert!(rect_of(&rt, &foot(&rt)).is_some());
+    assert!(rect_of(&rt, &whole(&rt)).is_some());
     assert!(rect_of(&rt, &button(&rt, Part::Catalog, 0)).is_some());
     // The order on the page.
     let order = [
@@ -614,7 +647,7 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
     assert!(!has(&rt, facts::CATALOG_CAPTION));
     assert!(rect_of(&rt, &button(&rt, Part::Computer, 0)).is_none());
     assert!(rect_of(&rt, &button(&rt, Part::Catalog, 0)).is_none());
-    assert!(rect_of(&rt, &foot(&rt)).is_none());
+    assert!(rect_of(&rt, &whole(&rt)).is_none());
     assert!(rect_of(&rt, &refresh_key(pane)).is_some());
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_none());
 
@@ -628,12 +661,12 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
             .is_some_and(|t| t.starts_with("Last checked"))
     }));
     assert!(rect_of(&rt, &button(&rt, Part::Computer, 0)).is_none());
-    assert!(rect_of(&rt, &foot(&rt)).is_none());
+    assert!(rect_of(&rt, &whole(&rt)).is_none());
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_none());
 }
 
 /// Every button hands on exactly the action its row names, once, by a
-/// press and by the keyboard, and the refresh button is a labelled square.
+/// press and by the keyboard, and Check again says so on its face.
 #[test]
 fn each_press_hands_on_exactly_its_action_once() {
     let (mut rt, pressed) = on_updates((1728., 1080.), sample_updates::ready);
@@ -645,22 +678,20 @@ fn each_press_hands_on_exactly_its_action_once() {
         .expect("the refresh button");
     assert_eq!(refresh.role, "button");
     assert_eq!(refresh.label.as_deref(), Some(facts::CHECK_AGAIN));
-    assert_eq!(refresh.help.as_deref(), Some(facts::CHECK_AGAIN));
     assert!(refresh.focusable);
-    assert_eq!(
-        [refresh.rect[2], refresh.rect[3]],
-        [UPDATES_REFRESH, UPDATES_REFRESH]
-    );
-    // It ends the title's line, level with the button under the first
-    // card, which ends the page's column.
-    let under = rect_of(&rt, &foot(&rt)).unwrap();
-    assert!((refresh.rect[0] + refresh.rect[2] - (under[0] + under[2])).abs() <= 0.5);
+    assert!(has(&rt, facts::CHECK_AGAIN));
+    assert_eq!(refresh.rect[3], CONTROL_SMALL);
+    // It ends the title's line where the card and the button of the first
+    // heading end.
+    let end = |rect: [f32; 4]| rect[0] + rect[2];
+    let update = rect_of(&rt, &whole(&rt)).unwrap();
+    assert!((end(refresh.rect) - end(update)).abs() <= 0.5);
 
     for key in [
         refresh_key(pane),
         button(&rt, Part::Computer, 0),
         button(&rt, Part::Computer, 1),
-        foot(&rt),
+        whole(&rt),
         button(&rt, Part::Catalog, 0),
     ] {
         hit(&mut rt, &key);
@@ -833,7 +864,9 @@ fn the_title_bar_keeps_every_control_whole_at_each_reference_size() {
             for key in &keys {
                 let [x, y, w, h] =
                     rect_of(&rt, key).unwrap_or_else(|| panic!("{key} shows at {at}"));
-                let in_strip = key.starts_with("view-") || key == "new-page";
+                // The new page button stands behind the strip of tabs, which
+                // scrolls where they don't fit. Here they do.
+                let in_strip = key.starts_with("view-");
                 assert!(
                     x >= right - 0.5
                         && x + w <= size.0 - trailing + 0.5
@@ -871,8 +904,11 @@ fn the_title_bar_keeps_every_control_whole_at_each_reference_size() {
             }
         }
     }
-    // Without the entry the bar stays as it always was, however narrow.
-    let rt = window_of(SIZES[0]);
+    // At the least width the full field still fits without the Updates
+    // entry or the system's window buttons.
+    let mut rt = window_of(SIZES[0]);
+    rt.set_chrome_insets(rune::ChromeInsets::default());
+    settle(&mut rt, 3);
     assert_eq!(rect_of(&rt, "search").unwrap()[2], 290.);
 }
 
@@ -891,7 +927,7 @@ fn the_page_stays_inside_its_column_and_scrolls_to_the_keyboard() {
             for key in [
                 button(&rt, Part::Computer, 0),
                 button(&rt, Part::Computer, 1),
-                foot(&rt),
+                whole(&rt),
                 button(&rt, Part::Catalog, 0),
             ] {
                 let [x, _, w, _] = rect_of(&rt, &key).unwrap();
@@ -1085,7 +1121,7 @@ fn a_press_held_across_a_change_never_reaches_the_replacement() {
 #[test]
 fn update_this_computer_held_across_a_new_list_hands_nothing_on() {
     let (mut rt, pressed) = on_updates((1280., 800.), sample_updates::ready);
-    let under = foot(&rt);
+    let under = whole(&rt);
     let mut then = now_facts(&rt);
     if let Section::Known(found) = &mut then.computer {
         found.pending[1].to = "1.2.2".into();
@@ -1095,29 +1131,10 @@ fn update_this_computer_held_across_a_new_list_hands_nothing_on() {
         pressed.borrow().is_empty(),
         "a held press across a new list"
     );
-    let fresh = foot(&rt);
+    let fresh = whole(&rt);
     assert_ne!(fresh, under);
     hit(&mut rt, &fresh);
     assert_eq!(*pressed.borrow(), [Action::UpdateThisComputer]);
-}
-
-/// Expected positions at 1280 by 800 for each state of the Updates page:
-/// the top of This computer's card, the first baselines of the two section
-/// headings, the top of the Catalog's card, and the middle of Update this
-/// computer… when it shows.
-struct Drawing {
-    computer_top: f32,
-    computer_heading: f32,
-    catalog_heading: f32,
-    catalog_top: f32,
-    foot_middle: Option<f32>,
-}
-
-/// The first baseline of a line of `size` point type drawn in `rect`, from
-/// the middle of its line box: what the reference baselines are measured
-/// against.
-fn baseline([_, y, _, h]: [f32; 4], size: f32) -> f32 {
-    y + h / 2. + 0.36 * size
 }
 
 fn text_rect(rt: &Runtime<App>, words: &str, inside: [f32; 4]) -> [f32; 4] {
@@ -1134,137 +1151,85 @@ fn text_rect(rt: &Runtime<App>, words: &str, inside: [f32; 4]) -> [f32; 4] {
         .unwrap_or_else(|| panic!("{words:?} in {inside:?}"))
 }
 
-/// Every card row is at least as tall as its reference height (74 for This
-/// computer alone, 77 each for several, 82 for the Catalog), exactly that
-/// when its words fit, with its words 18 points in, its button 19 points
-/// from the card's right edge, and the line between rows 18 points short of
-/// either edge, at every reference size. At 1280 by 800 the cards, the
-/// section headings and Update this computer… stand at their reference
-/// positions, within a point; the Catalog's card within a point and a half.
+/// Where the words of row `i` of section `part` stand, title and line
+/// together, from the top of the row's first line to the foot of its last.
+fn words_rect(rt: &Runtime<App>, part: Part, i: usize) -> [f32; 4] {
+    let piece = rect_of(rt, &piece_key(pane_id(&rt.state), part, i)).unwrap();
+    let line = &part.shown(&now_facts(rt)).rows[i];
+    let texts = line
+        .title
+        .iter()
+        .map(String::as_str)
+        .chain((!line.detail.is_empty()).then_some(line.detail.as_str()))
+        .map(|words| text_rect(rt, words, piece));
+    texts
+        .reduce(|a, b| {
+            let (right, foot) = ((a[0] + a[2]).max(b[0] + b[2]), b[1] + b[3]);
+            [a[0].min(b[0]), a[1], right - a[0].min(b[0]), foot - a[1]]
+        })
+        .unwrap()
+}
+
+fn middle(rect: [f32; 4]) -> f32 {
+    rect[1] + rect[3] / 2.
+}
+
+/// Every row of the page is as high as every other while its words fit, with
+/// its words and its button in the row's middle, whatever a check found.
 #[test]
 fn the_cards_keep_their_layout_at_each_reference_size() {
-    type Facts = fn(Option<i64>) -> Updates;
-    let states: [(&str, Facts, Option<Drawing>); 6] = [
-        (
-            "ready",
-            sample_updates::ready,
-            Some(Drawing {
-                computer_top: 232.,
-                computer_heading: 215.,
-                catalog_heading: 477.,
-                catalog_top: 520.,
-                foot_middle: Some(414.),
-            }),
-        ),
-        (
-            "restart",
-            sample_updates::restart,
-            Some(Drawing {
-                computer_top: 232.,
-                computer_heading: 215.,
-                catalog_heading: 360.,
-                catalog_top: 403.,
-                foot_middle: None,
-            }),
-        ),
-        (
-            "catalog",
-            sample_updates::catalog,
-            Some(Drawing {
-                computer_top: 232.,
-                computer_heading: 215.,
-                catalog_heading: 360.,
-                catalog_top: 403.,
-                foot_middle: None,
-            }),
-        ),
-        ("long", sample_updates::long, None),
-        (
-            "catalog incomplete",
-            sample_updates::catalog_incomplete,
-            None,
-        ),
-        (
-            "catalog incomplete, none confirmed",
-            sample_updates::catalog_incomplete_none,
-            None,
-        ),
-    ];
     for size in SIZES {
-        for (name, updates, drawing) in &states {
-            let (rt, _) = on_updates(size, *updates);
-            let pane = pane_id(&rt.state);
+        for (name, updates, fits) in [
+            ("ready", sample_updates::ready as Facts, true),
+            ("restart", sample_updates::restart, true),
+            ("catalog", sample_updates::catalog, true),
+            ("current", sample_updates::current, true),
+            ("unavailable", sample_updates::unavailable, true),
+            ("long", sample_updates::long, false),
+            ("incomplete", sample_updates::catalog_incomplete, true),
+            (
+                "none confirmed",
+                sample_updates::catalog_incomplete_none,
+                true,
+            ),
+        ] {
+            let (rt, _) = on_updates(size, updates);
             let at = format!("{name} at {size:?}");
-            let facts = now_facts(&rt);
-            for part in [Part::Computer, Part::Catalog] {
-                let shown = part.shown(&facts);
-                let least = part.least(shown.rows.len());
-                for (i, line) in shown.rows.iter().enumerate() {
-                    let piece = rect_of(&rt, &piece_key(pane, part, i)).unwrap();
-                    assert!(piece[3] >= least - 0.5, "row {i} at least {least}: {at}");
-                    if *name != "long" {
-                        assert!((piece[3] - least).abs() <= 0.5, "row {i} is {least}: {at}");
-                    }
-                    let words = line.title.as_deref().unwrap_or(&line.detail);
-                    let text = text_rect(&rt, words, piece);
-                    assert!(
-                        (text[0] - piece[0] - 18.).abs() <= 0.5,
-                        "{words:?} 18 in: {text:?} in {piece:?} at {at}"
-                    );
-                    if line.action.is_some() {
-                        let control = rect_of(&rt, &row_key(pane, part, line)).unwrap();
-                        let right = piece[0] + piece[2] - (control[0] + control[2]);
-                        assert!((right - 19.).abs() <= 0.5, "button 19 from the edge: {at}");
-                    }
-                    if i + 1 < shown.rows.len() {
-                        let rule = rect_of(&rt, &divider_key(pane, part, i)).unwrap();
-                        let ends = [rule[0] - piece[0], piece[0] + piece[2] - rule[0] - rule[2]];
-                        assert!(
-                            ends.iter().all(|end| (end - 18.).abs() <= 0.5),
-                            "the line between rows stops 18 short of each edge: {ends:?} at {at}"
-                        );
-                    }
-                }
-            }
-            let Some(drawing) = drawing.as_ref().filter(|_| size == (1280., 800.)) else {
+            check_rows(&rt, &[Part::Computer, Part::Catalog], fits, &at);
+        }
+    }
+}
+
+/// The button for a whole section stands at the end of its heading's own line,
+/// where the card ends, and the heading starts where the card starts. The
+/// first card stays where it is whether or not there is a button over it.
+#[test]
+fn a_sections_button_ends_its_headings_line() {
+    for size in SIZES {
+        let mut tops = Vec::new();
+        for updates in [
+            sample_updates::ready as Facts,
+            sample_updates::mixed,
+            sample_updates::cut_off,
+            sample_updates::restart,
+            sample_updates::current,
+        ] {
+            let (rt, _) = on_updates(size, updates);
+            let card = rect_of(&rt, &piece_key(pane_id(&rt.state), Part::Computer, 0)).unwrap();
+            let heading = all_in_page(&rt, facts::THIS_COMPUTER)[0];
+            assert!((heading[0] - card[0]).abs() <= 0.5, "{heading:?} {card:?}");
+            tops.push(card[1]);
+            let Some(button) = rect_of(&rt, &whole(&rt)) else {
                 continue;
             };
-            let computer = rect_of(&rt, &piece_key(pane, Part::Computer, 0)).unwrap();
-            let catalog = rect_of(&rt, &piece_key(pane, Part::Catalog, 0)).unwrap();
-            let page = rect_of(&rt, &scroll(pane, "page")).unwrap();
-            let heading = |words: &str| baseline(text_rect(&rt, words, page), 16.);
-            for (what, now, drawn, within) in [
-                (
-                    "This computer's card",
-                    computer[1],
-                    drawing.computer_top,
-                    1.,
-                ),
-                (
-                    "This computer",
-                    heading(facts::THIS_COMPUTER),
-                    drawing.computer_heading,
-                    1.,
-                ),
-                (
-                    "Catalog",
-                    heading(facts::CATALOG),
-                    drawing.catalog_heading,
-                    1.,
-                ),
-                ("the Catalog's card", catalog[1], drawing.catalog_top, 1.5),
-            ] {
-                assert!(
-                    (now - drawn).abs() <= within,
-                    "{what} at {now}, drawn at {drawn}: {at}"
-                );
-            }
-            if let Some(middle) = drawing.foot_middle {
-                let under = rect_of(&rt, &foot(&rt)).unwrap();
-                assert!((under[1] + under[3] / 2. - middle).abs() <= 1., "{at}");
-                assert!((under[0] + under[2] - 1245.).abs() <= 1., "{at}");
-            }
+            assert!((middle(button) - middle(heading)).abs() <= 0.5);
+            assert!((button[0] + button[2] - card[0] - card[2]).abs() <= 0.5);
+            assert!(button[1] + button[3] <= card[1]);
         }
+        assert!(
+            tops.iter().all(|top| (top - tops[0]).abs() <= 0.01),
+            "{tops:?} at {size:?}"
+        );
     }
 }
 
@@ -1328,8 +1293,8 @@ fn page_buttons(rt: &Runtime<App>) -> Vec<(String, String)> {
 }
 
 /// Each report says what its reference picture says, in its order: the
-/// update waiting for a restart over the updates to install, Update this
-/// computer… under them, the skipped software under its own heading with
+/// button for them all beside the heading, the update waiting for a restart over
+/// the updates to install, the skipped software under its own heading with
 /// nothing to press, then Catalog. Only an update with release notes offers
 /// them, nothing reads as up to date, and This computer draws no empty card
 /// over a skipped list alone.
@@ -1341,10 +1306,9 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     let order = [
         facts::THIS_COMPUTER,
         "Agent Foundational Toolkit",
-        "1.0.0 \u{2192} 2.0.0  \u{b7}  This module will restart.",
+        "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
         "CortexKit",
-        "1.0.0 \u{2192} 2.0.0  \u{b7}  The service will restart.",
-        facts::UPDATE_THIS_COMPUTER,
+        "1.0.0 \u{2192} 2.0.0 \u{b7} The service will restart.",
         "Not included in this update",
         "Model Catalog",
         "CortexKit setup does not manage this copy.",
@@ -1371,8 +1335,8 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert_eq!(vault.len(), 2, "{vault:?}");
     let order = [
         facts::THIS_COMPUTER,
-        "1.0.0 \u{2192} 2.0.0  \u{b7}  This module will restart.",
         facts::UPDATE_THIS_COMPUTER,
+        "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
         "Not included in this update",
         "Automations",
         "The installed version is unknown.",
@@ -1420,7 +1384,6 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
         facts::THIS_COMPUTER,
         "Alfonso 0.1.1 is ready",
         "Voice and Media",
-        facts::UPDATE_THIS_COMPUTER,
         facts::CATALOG,
     ]
     .map(|words| page_top(&rt, words));
@@ -1428,9 +1391,9 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert_eq!(
         page_buttons(&rt),
         [
+            button(facts::UPDATE_THIS_COMPUTER),
             button("Restart Alfonso: Alfonso 0.1.1 is ready"),
             button("Release notes: Voice and Media"),
-            button(facts::UPDATE_THIS_COMPUTER),
             button("Review update: CTO persona"),
         ]
     );
@@ -1493,15 +1456,15 @@ fn the_keyboard_reaches_each_report_button_in_order_and_return_acts_once() {
         let mut expected = Vec::new();
         let mut actions = Vec::new();
         let computer = Part::Computer.shown(&facts);
+        if let Some((_, action)) = &computer.all {
+            expected.push(whole(&rt));
+            actions.push(action.clone());
+        }
         for line in &computer.rows {
             if let Some((_, action)) = &line.action {
                 expected.push(row_key(pane, Part::Computer, line));
                 actions.push(action.clone());
             }
-        }
-        if let Some((_, action)) = &computer.foot {
-            expected.push(foot(&rt));
-            actions.push(action.clone());
         }
         expected.push(button(&rt, Part::Catalog, 0));
         actions.push(
@@ -1559,10 +1522,10 @@ fn rows_without_a_button_and_refused_presses_hand_nothing_on() {
     // Held on Update this computer… while the report becomes one with
     // nothing to install: the button is gone, and nothing is handed on.
     let (mut rt, pressed) = on_updates((1280., 800.), sample_updates::partial);
-    let under = foot(&rt);
+    let under = whole(&rt);
     held_across(&mut rt, &under, sample_updates::skipped(None));
     assert!(pressed.borrow().is_empty());
-    assert!(rect_of(&rt, &foot(&rt)).is_none());
+    assert!(rect_of(&rt, &whole(&rt)).is_none());
 
     // Held on the restart and on Release notes while the report becomes
     // only skipped software.
@@ -1596,7 +1559,7 @@ fn update_this_computer_held_across_a_new_skipped_list_hands_nothing_on() {
     };
 
     // Another program left out.
-    let under = foot(&rt);
+    let under = whole(&rt);
     let rows = Part::Computer.shown(&now_facts(&rt)).rows;
     let then = with_skipped(
         &rt,
@@ -1618,7 +1581,7 @@ fn update_this_computer_held_across_a_new_skipped_list_hands_nothing_on() {
         rows,
         "the updates themselves are as they were"
     );
-    let fresh = foot(&rt);
+    let fresh = whole(&rt);
     assert_ne!(fresh, under);
 
     // The same program, left out for another reason.
@@ -1634,7 +1597,7 @@ fn update_this_computer_held_across_a_new_skipped_list_hands_nothing_on() {
         pressed.borrow().is_empty(),
         "a held press across a new reason"
     );
-    let fresh = foot(&rt);
+    let fresh = whole(&rt);
     hit(&mut rt, &fresh);
     assert_eq!(
         pressed.borrow_mut().drain(..).collect::<Vec<_>>(),
@@ -1658,7 +1621,7 @@ fn update_this_computer_held_across_a_new_skipped_list_hands_nothing_on() {
         "a held Return across a new list"
     );
     // A fresh Return on the button now shown installs the list now shown.
-    let fresh = foot(&rt);
+    let fresh = whole(&rt);
     focus(&mut rt, &fresh);
     push(&mut rt, Key::Enter);
     assert_eq!(*pressed.borrow(), [Action::UpdateThisComputer]);
@@ -1712,6 +1675,25 @@ fn unread_facts_list_nothing_as_skipped_and_skipped_alone_has_no_entry() {
     assert!(pressed.borrow().is_empty());
 }
 
+/// The title bar says that an update was cut off, in words and to a screen
+/// reader, also where the bar is compact and shows the mark alone.
+#[test]
+fn the_title_entry_names_an_update_that_was_cut_off() {
+    let said = |rt: &Runtime<App>| {
+        let entry = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(UPDATES_TRIGGER));
+        entry.expect("the entry").label
+    };
+    let mut rt = window_of((1440., 900.));
+    give(&mut rt, sample_updates::ready(None));
+    assert_eq!(said(&rt).as_deref(), Some(facts::TITLE));
+    give(&mut rt, sample_updates::cut_off(None));
+    assert_eq!(said(&rt).as_deref(), Some(facts::NOT_FINISHED));
+    assert!(has(&rt, facts::NOT_FINISHED));
+}
+
 /// An update cut off by a power cut is named with what helps, and its button
 /// opens the window that finishes it.
 #[test]
@@ -1724,55 +1706,9 @@ fn a_cut_off_update_is_named_and_finished_from_the_page() {
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
     let button = (facts::FINISH_UPDATE.to_owned(), "button".to_owned());
     assert_eq!(page_buttons(&rt), [button]);
-    let finish = foot(&rt);
+    let finish = whole(&rt);
     hit(&mut rt, &finish);
     assert_eq!(*pressed.borrow(), [Action::UpdateThisComputer]);
-}
-
-/// Expected positions in each reference report at 1280 by 800: the top of
-/// This computer's card and the middle of Update this computer… when they
-/// show, the first baseline of the skipped list's heading and the top of
-/// its card when it shows, and the Catalog's heading and card.
-struct ReportDrawing {
-    computer_top: Option<f32>,
-    foot_middle: Option<f32>,
-    skipped: Option<(f32, f32)>,
-    catalog_heading: f32,
-    catalog_top: f32,
-}
-
-fn report_drawing(name: &str) -> ReportDrawing {
-    match name {
-        "mixed" => ReportDrawing {
-            computer_top: Some(232.),
-            foot_middle: Some(409.),
-            skipped: Some((452., 466.)),
-            catalog_heading: 585.,
-            catalog_top: 628.,
-        },
-        "partial" => ReportDrawing {
-            computer_top: Some(232.),
-            foot_middle: Some(335.),
-            skipped: Some((378., 392.)),
-            catalog_heading: 585.,
-            catalog_top: 628.,
-        },
-        "skipped" => ReportDrawing {
-            computer_top: None,
-            foot_middle: None,
-            skipped: Some((252., 266.)),
-            catalog_heading: 459.,
-            catalog_top: 502.,
-        },
-        "together" => ReportDrawing {
-            computer_top: Some(232.),
-            foot_middle: Some(409.),
-            skipped: None,
-            catalog_heading: 477.,
-            catalog_top: 520.,
-        },
-        _ => unreachable!("{name} has no drawing"),
-    }
 }
 
 /// Checks every card row of `parts` as set here: at least as tall as the
@@ -1785,22 +1721,28 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
     let facts = now_facts(rt);
     for &part in parts {
         let shown = part.shown(&facts);
-        let least = part.row_least(&facts);
         for (i, line) in shown.rows.iter().enumerate() {
             let piece = rect_of(rt, &piece_key(pane, part, i)).unwrap();
-            assert!(piece[3] >= least - 0.5, "row {i} at least {least}: {at}");
+            assert!(piece[3] >= UPDATES_ROW - 0.5, "row {i}: {piece:?} {at}");
+            // The edges and the line under the row are part of its height, so
+            // its middle can be half a point off.
+            let row_middle = middle(piece);
             if fits {
                 assert!(
-                    (piece[3] - least).abs() <= 0.5,
-                    "row {i} is {least}, not {}: {at}",
-                    piece[3]
+                    (piece[3] - UPDATES_ROW).abs() <= 0.5,
+                    "row {i}: {piece:?} {at}"
+                );
+                let words = middle(words_rect(rt, part, i));
+                assert!(
+                    (words - row_middle).abs() <= 1.,
+                    "row {i}'s words at {words} of {row_middle}: {at}"
                 );
             }
             let words: Vec<_> = line
                 .title
                 .iter()
                 .map(String::as_str)
-                .chain([line.detail.as_str()])
+                .chain((!line.detail.is_empty()).then_some(line.detail.as_str()))
                 .map(|words| text_rect(rt, words, piece))
                 .collect();
             let right = piece[0] + piece[2];
@@ -1825,6 +1767,10 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
                 );
                 if words_end <= control[0] + 0.5 {
                     assert!(
+                        (middle(control) - row_middle).abs() <= 1.,
+                        "row {i}'s button {control:?} in {piece:?}: {at}"
+                    );
+                    assert!(
                         (right - (control[0] + control[2]) - 19.).abs() <= 0.5,
                         "the button 19 from the edge: {at}"
                     );
@@ -1845,9 +1791,8 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
 }
 
 /// The parts of the page from top to bottom, as rectangles: This
-/// computer's heading, its card and its button when they show, the skipped
-/// list's heading and card when it shows, and the Catalog's heading and
-/// card.
+/// computer's heading and its card when it shows, the skipped list's heading
+/// and card when it shows, and the Catalog's heading and card.
 fn blocks(rt: &Runtime<App>) -> Vec<(&'static str, [f32; 4])> {
     let pane = pane_id(&rt.state);
     let facts = now_facts(rt);
@@ -1861,12 +1806,6 @@ fn blocks(rt: &Runtime<App>) -> Vec<(&'static str, [f32; 4])> {
     };
     let mut found = vec![("This computer", all_in_page(rt, facts::THIS_COMPUTER)[0])];
     found.extend(card(Part::Computer).map(|r| ("This computer's card", r)));
-    if Part::Computer.shown(&facts).foot.is_some() {
-        found.push((
-            "Update this computer\u{2026}",
-            rect_of(rt, &foot(rt)).unwrap(),
-        ));
-    }
     let skipped = Part::Skipped.shown(&facts);
     if !skipped.rows.is_empty() {
         found.push(("the skipped heading", all_in_page(rt, skipped.heading)[0]));
@@ -1879,10 +1818,8 @@ fn blocks(rt: &Runtime<App>) -> Vec<(&'static str, [f32; 4])> {
 }
 
 /// At every reference size each report's parts stand one under the other
-/// without overlapping, inside the page's column, with every card row at
-/// its reference height. At 1280 by 800 the headings, cards and Update this
-/// computer… stand at their reference positions, within a point; the
-/// Catalog's card within a point and a half, as for the earlier states.
+/// without overlapping, inside the page's column, with every card row as high
+/// as the others.
 #[test]
 fn the_reports_keep_their_layout_at_each_reference_size() {
     for size in SIZES {
@@ -1911,150 +1848,6 @@ fn the_reports_keep_their_layout_at_each_reference_size() {
                     "{what} {r:?} inside the page {page:?}: {at}"
                 );
             }
-            if size != (1280., 800.) {
-                continue;
-            }
-            let drawing = report_drawing(name);
-            let rect = |what: &str| {
-                found
-                    .iter()
-                    .find(|(name, _)| *name == what)
-                    .map(|(_, r)| *r)
-            };
-            let mut checks = vec![(
-                "This computer",
-                baseline(rect("This computer").unwrap(), 16.),
-                215.,
-                1.,
-            )];
-            assert_eq!(
-                rect("This computer's card").is_some(),
-                drawing.computer_top.is_some(),
-                "{at}"
-            );
-            if let Some(top) = drawing.computer_top {
-                checks.push((
-                    "This computer's card",
-                    rect("This computer's card").unwrap()[1],
-                    top,
-                    1.,
-                ));
-            }
-            if let Some(middle) = drawing.foot_middle {
-                let under = rect("Update this computer\u{2026}").unwrap();
-                checks.push((
-                    "Update this computer\u{2026}",
-                    under[1] + under[3] / 2.,
-                    middle,
-                    1.,
-                ));
-                assert!((under[0] + under[2] - 1245.).abs() <= 1., "{at}");
-            }
-            assert_eq!(
-                rect("the skipped card").is_some(),
-                drawing.skipped.is_some(),
-                "{at}"
-            );
-            if let Some((heading, top)) = drawing.skipped {
-                checks.push((
-                    "the skipped heading",
-                    baseline(rect("the skipped heading").unwrap(), 13.),
-                    heading,
-                    1.,
-                ));
-                checks.push((
-                    "the skipped card",
-                    rect("the skipped card").unwrap()[1],
-                    top,
-                    1.,
-                ));
-            }
-            checks.push((
-                "Catalog",
-                baseline(rect("Catalog").unwrap(), 16.),
-                drawing.catalog_heading,
-                1.,
-            ));
-            checks.push((
-                "the Catalog's card",
-                rect("the Catalog's card").unwrap()[1],
-                drawing.catalog_top,
-                1.5,
-            ));
-            let missed: Vec<_> = checks
-                .iter()
-                .filter(|(_, now, drawn, within)| (now - drawn).abs() > *within)
-                .collect();
-            assert!(
-                missed.is_empty(),
-                "{at}: {missed:?} (what, now, drawn, within) of {checks:?}"
-            );
-            // Each row's title and line sit at their expected offsets on a 74 point
-            // row, and its button at the row's middle.
-            let facts = now_facts(&rt);
-            for part in [Part::Computer, Part::Skipped] {
-                for (i, line) in part.shown(&facts).rows.iter().enumerate() {
-                    let piece = rect_of(&rt, &piece_key(pane, part, i)).unwrap();
-                    let title = text_rect(&rt, line.title.as_deref().unwrap(), piece);
-                    let detail = text_rect(&rt, &line.detail, piece);
-                    let lines = [
-                        baseline(title, 14.) - piece[1],
-                        baseline(detail, 12.5) - piece[1],
-                    ];
-                    assert!(
-                        (lines[0] - 30.).abs() <= 1. && (lines[1] - 51.).abs() <= 1.,
-                        "row {i}'s baselines {lines:?} for 30 and 51: {at}"
-                    );
-                    if line.action.is_some() {
-                        let control = rect_of(&rt, &row_key(pane, part, line)).unwrap();
-                        let middle = control[1] + control[3] / 2. - piece[1];
-                        assert!(
-                            (middle - 37.).abs() <= 1.,
-                            "row {i}'s button at {middle}: {at}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The earlier reference states keep their layout whatever the report
-/// reference pictures set: updates alone, an update waiting for a restart
-/// alone and an up to date computer put each row's words 13 points under
-/// its top, keep their rows' heights, and put Update this computer… 16
-/// points under the card.
-#[test]
-fn the_first_states_keep_their_layout() {
-    for (name, updates) in [
-        ("ready", sample_updates::ready as Facts),
-        ("restart", sample_updates::restart),
-        ("catalog", sample_updates::catalog),
-    ] {
-        let (rt, _) = on_updates((1280., 800.), updates);
-        let pane = pane_id(&rt.state);
-        let facts = now_facts(&rt);
-        let shown = Part::Computer.shown(&facts);
-        let count = shown.rows.len();
-        assert_eq!(
-            Part::Computer.row_least(&facts),
-            Part::Computer.least(count),
-            "{name}"
-        );
-        for (i, line) in shown.rows.iter().enumerate() {
-            let piece = rect_of(&rt, &piece_key(pane, Part::Computer, i)).unwrap();
-            let title = text_rect(&rt, line.title.as_deref().unwrap(), piece);
-            assert!(
-                (title[1] - piece[1] - 13.).abs() <= 0.01,
-                "{name} row {i}'s words at {} under its top",
-                title[1] - piece[1]
-            );
-        }
-        if shown.foot.is_some() {
-            let last = rect_of(&rt, &piece_key(pane, Part::Computer, count - 1)).unwrap();
-            let under = rect_of(&rt, &foot(&rt)).unwrap();
-            let room = under[1] - (last[1] + last[3]);
-            assert!((room - 16.).abs() <= 0.01, "{name}: {room} under the card");
         }
     }
 }
@@ -2183,7 +1976,7 @@ fn an_incomplete_catalog_check_lists_its_update_then_says_some_went_unchecked() 
         facts::CATALOG,
         facts::CATALOG_CAPTION,
         "CTO persona",
-        "1.0.0 \u{2192} 1.0.1  \u{b7}  @cortexkit/persona-cto",
+        "1.0.0 \u{2192} 1.0.1",
         facts::UNCHECKED,
     ] {
         assert!(has(&rt, words), "the page says {words:?}");
@@ -2348,10 +2141,7 @@ fn the_unchecked_line_adds_one_catalog_row_and_moves_nothing_above_it() {
         let [cx, cy, cw, ch] = incomplete[0];
         assert!((x - cx).abs() <= 0.5 && (w - cw).abs() <= 0.5, "{at}");
         assert!((y - (cy + ch)).abs() <= 0.5, "right under the update: {at}");
-        assert!(
-            (h - Part::Catalog.least(2)).abs() <= 0.5,
-            "one row's height: {h} {at}"
-        );
+        assert!((h - UPDATES_ROW).abs() <= 0.5, "one row's height: {h} {at}");
 
         let current = rows(sample_updates::current);
         let none = rows(sample_updates::catalog_incomplete_none);

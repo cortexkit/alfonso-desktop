@@ -82,7 +82,7 @@ fn a_revoke_goes_once_to_the_workshop_as_pinned() {
     let workshop = ability_computer(&agent, "list.granted", "choices.granted");
     let mut w = on_workshop(&workshop);
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Work \u{b7} 1")
+        changeable(rt) && drawn(rt, READS_WORK)
     });
     click_on(&mut w, CALENDAR, "check");
     assert_eq!(note(&w).as_deref(), Some("1 change"));
@@ -194,7 +194,7 @@ fn a_held_save_sends_nothing_once_the_abilities_moved_or_were_read_afresh() {
         ];
         let mut w = on(&both, "Workshop");
         w.until("what Calendar reads on the workshop", |rt| {
-            changeable(rt) && drawn(rt, "Work \u{b7} 1")
+            changeable(rt) && drawn(rt, READS_WORK)
         });
         click_on(&mut w, CALENDAR, "check");
         assert_eq!(note(&w).as_deref(), Some("1 change"), "{case}");
@@ -208,7 +208,7 @@ fn a_held_save_sends_nothing_once_the_abilities_moved_or_were_read_afresh() {
         let agent_now = agent.clone();
         w.until("a fresh list where the abilities are now", |rt| {
             let now = abilities_at(&rt.state.data, &agent_now);
-            now.is_some() && now != before && changeable(rt) && drawn(rt, "Work \u{b7} 1")
+            now.is_some() && now != before && changeable(rt) && drawn(rt, READS_WORK)
         });
         w.rt.pointer_up(x, y);
         w.idle();
@@ -366,7 +366,7 @@ const DRIVE: &str = "@cortexkit/plugin-drive";
 /// changes on three tabs.
 fn three_changes(w: &mut Paired) {
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Work \u{b7} 1")
+        changeable(rt) && drawn(rt, READS_WORK)
     });
     click_on(w, CALENDAR, "check");
     w.rt.update(|s, tx| persona_config::pick_tab(s, Tab::Abilities, tx));

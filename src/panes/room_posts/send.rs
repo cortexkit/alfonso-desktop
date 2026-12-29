@@ -5,6 +5,7 @@
 //! itself. The connection's calls run in `crate::source`.
 
 use alfonso_core::drafts::Shared;
+use alfonso_core::gate::Press;
 use alfonso_core::panes::room::posting;
 use alfonso_core::panes::room::quote_box::{self as quotes, Remove};
 use alfonso_core::wire::Op;
@@ -16,12 +17,13 @@ use crate::quote_box::{KeyUse, Keys};
 
 mod checked;
 
+use checked::agree_pressed;
 pub(super) use checked::{Again, Agreement, Retry, agree, retry};
 
 use super::{View, host_room, viewport};
 mod post_check;
 use crate::shown::{Shown, ShownBy};
-use crate::state::{App, Which};
+use crate::state::{App, Which, WindowId};
 
 pub(super) mod screenshot;
 
@@ -517,48 +519,120 @@ fn post(s: &mut App, post: &post_check::Post, tx: &mut Tx) {
     tx.scroll_to_bottom_instant(viewport(pane, &room.id));
 }
 
-/// `a` on the pane: agrees with the post core's rule picks, the one under
-/// the pointer first ([`posting::agree_target`]), as Agree on that post
-/// does ([`agree`]). A post the person already agreed with sends nothing:
-/// Prefrontal has no way to take an agreement back, and a second one would
-/// say nothing new.
+/// The post the first press of the Agree key named, waiting for the second.
+pub(super) struct Named {
+    /// The post as the window showed it at that press.
+    offer: Agreement,
+    /// When it stops waiting, on the window's clock.
+    until: f64,
+}
+
+impl Named {
+    /// Post `seq` of the room pane `pane` shows, named for good, for a
+    /// picture.
+    pub(super) fn for_scene(s: &App, window: WindowId, pane: u64, seq: u64) -> Option<Self> {
+        Some(Self {
+            offer: Agreement::of(s, window, pane, seq)?,
+            until: f64::INFINITY,
+        })
+    }
+
+    /// The post's number.
+    pub(super) fn seq(&self) -> u64 {
+        self.offer.seq()
+    }
+
+    /// Whether it has waited its time at `clock`.
+    pub(super) fn over(&self, clock: f64) -> bool {
+        self.until <= clock
+    }
+}
+
+/// `a` on the pane: the first press names the post core's rule picks, the
+/// one under the pointer first ([`posting::agree_target`]), and the second
+/// agrees with the post named, as Agree on that post does. Prefrontal has no
+/// way to take an agreement back, so a post the person already agreed with
+/// is not named, and one that is gone or changed since is let go.
 pub(super) fn agree_key(s: &mut App, pane: u64, tx: &mut Tx) {
     let Some(room) = writable(s, tx.window_key(), pane) else {
         return;
     };
-    let (pointed, opened, reached) = {
-        let views = s
-            .windows
-            .get(tx.window_key())
-            .panes
-            .room_posts
-            .views
-            .borrow();
+    let window = s.windows.id_of(tx.window_key());
+    let (pointed, opened, reached, named) = {
+        let views = s.windows.get(window).panes.room_posts.views.borrow();
         let Some(view) = views.get(&pane).filter(|view| view.room == room.id) else {
             return;
         };
         // The post a room dialog opened at, until the reader moved.
         let ring = (pane == crate::dialog::room::PANE)
-            .then(|| crate::dialog::room::opened(s, tx.window_key()))
+            .then(|| crate::dialog::room::opened(s, window))
             .flatten()
             .and_then(|open| open.request.ring(view.moved.get()));
+        let named = view
+            .named
+            .as_ref()
+            .filter(|named| !named.over(tx.clock()))
+            .map(|named| named.offer.clone());
         (
             view.pointed(),
             ring.or(view.mark.map(|(seq, _)| seq)),
             view.reached.as_ref().map(|(stop, _)| stop.post.clone()),
+            named,
         )
     };
+    if let Some(offer) = named
+        .filter(|offer| posting::agrees_with_named(offer.seq(), pointed))
+        .filter(|offer| offer.current(s, window).is_some())
+    {
+        let press = s.press_kind(AGREE_KEY, tx);
+        if press != Press::Refused {
+            name(s, window, pane, None);
+            agree_pressed(s, tx, press, offer);
+        }
+        return;
+    }
     let feed = s.data.room_feed(&room.id);
     let Some(history) = s.panes.room_posts.history(s, &room.id, feed) else {
         return;
     };
     let target = posting::agree_target(&history.rows, pointed, opened, reached.as_deref());
-    let Some(seq) = target.map(|post| post.seq) else {
+    let offer = target
+        .and_then(|post| Agreement::of(s, window, pane, post.seq))
+        .filter(|offer| offer.current(s, window).is_some());
+    let Some(offer) = offer else {
+        name(s, window, pane, None);
         return;
     };
-    let window = s.windows.id_of(tx.window_key());
-    if let Some(offer) = Agreement::of(s, window, pane, seq) {
-        agree(s, tx, "agree key", offer);
+    if s.press_kind(AGREE_KEY, tx) == Press::Refused {
+        return;
+    }
+    tx.announce(posting::agree_again(offer.seq()), rune::LiveRegion::Polite);
+    tx.wake_after(posting::AGREE_ARMED_FOR);
+    let until = tx.clock() + posting::AGREE_ARMED_FOR.as_secs_f64();
+    name(s, window, pane, Some(Named { offer, until }));
+}
+
+/// The name the Agree key's presses are counted and logged under.
+const AGREE_KEY: &str = "agree key";
+
+/// Keeps `named` as the post pane `pane` of the window `which` waits to agree
+/// with. Written only where it changes something, as a write builds the pane.
+pub(super) fn name(s: &mut App, which: WindowId, pane: u64, named: Option<Named>) {
+    let held = {
+        let views = s.windows.get(which).panes.room_posts.views.borrow();
+        views.get(&pane).is_some_and(|view| view.named.is_some())
+    };
+    if (held || named.is_some())
+        && let Some(view) = s
+            .windows
+            .get_mut(which)
+            .panes
+            .room_posts
+            .views
+            .get_mut()
+            .get_mut(&pane)
+    {
+        view.named = named;
     }
 }
 

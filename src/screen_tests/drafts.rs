@@ -121,7 +121,7 @@ fn show_ask(rt: &mut Runtime<App>) -> String {
 
 fn focus(rt: &mut Runtime<App>, key: &str) {
     assert!(rect_of(rt, key).is_some(), "the field is drawn: {key}");
-    rt.update(|_, tx| tx.focus(key, false));
+    rt.update(|_, tx| tx.focus(key, true));
     rt.frame(0.);
 }
 
@@ -143,6 +143,87 @@ fn caret(rt: &Runtime<App>) -> [usize; 2] {
         .iter()
         .find_map(|element| element.edit_range)
         .expect("the editor has focus")
+}
+
+/// A folder where the file belongs keeps the disk from taking it, as a full
+/// disk does. The bar says so after a while, and once the disk takes files
+/// again the words are on it without another letter.
+#[test]
+fn words_the_disk_refuses_are_told_of_and_saved_as_soon_as_it_takes_them() {
+    let config = Config::new();
+    let mut rt = config.window(false);
+    settle(&mut rt, 2);
+    super::focus_message_box(&mut rt);
+    let told = |rt: &Runtime<App>| rect_of(rt, crate::shell::UNSAVED).is_some();
+    let holds = |words: &str| config.contents().to_string().contains(words);
+    press_text(&mut rt, "first words");
+    rt.frame(2.);
+    settle(&mut rt, 2);
+    assert!(holds("first words") && !told(&rt));
+
+    std::fs::remove_file(config.file()).unwrap();
+    std::fs::create_dir_all(config.file().join("in the way")).unwrap();
+    press_text(&mut rt, " and forty minutes of work");
+    rt.frame(2.);
+    settle(&mut rt, 2);
+    assert!(!told(&rt), "it may be over in a moment");
+    rt.frame(3.);
+    assert!(!told(&rt));
+    rt.frame(2.);
+    settle(&mut rt, 1);
+    assert!(top_of(&rt, crate::drafts::UNSAVED).is_some());
+
+    std::fs::remove_dir_all(config.file()).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while told(&rt) {
+        assert!(std::time::Instant::now() < until, "the bar still says so");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(0.);
+    }
+    assert!(holds("first words and forty minutes of work"));
+}
+
+/// Closing asks for one last try, also for words whose pause isn't over, and
+/// knows from the disk's answer whether they would be lost.
+#[test]
+fn closing_knows_whether_the_last_try_kept_the_words() {
+    let config = Config::new();
+    let mut rt = config.window(false);
+    settle(&mut rt, 2);
+    let lost = |rt: &mut Runtime<App>| {
+        let mut lost = None;
+        rt.update(|s, _| lost = Some(crate::drafts::lost_by_closing(s)));
+        lost.unwrap()
+    };
+    assert!(!lost(&mut rt), "nothing was written");
+    let agent = super::focus_message_box(&mut rt);
+    press_text(&mut rt, "words of a moment ago");
+    assert!(!lost(&mut rt));
+    assert!(config.contents().to_string().contains("of a moment ago"));
+
+    std::fs::remove_file(config.file()).unwrap();
+    std::fs::create_dir_all(config.file().join("in the way")).unwrap();
+    press_text(&mut rt, " and more");
+    assert!(lost(&mut rt), "the disk refused them");
+    assert!(lost(&mut rt), "and again");
+    // So closing names them, as the only thing that would go.
+    let name = &rt.state.model.agent(&agent).unwrap().name;
+    let words =
+        alfonso_core::app_update::Unfinished::Unsaved(Some(format!("Chat with {name}"))).words();
+    let asks = |rt: &mut Runtime<App>| {
+        let mut asks = None;
+        rt.update(|s, tx| asks = Some(crate::dialog::before_closing::app(s, tx)));
+        settle(rt, 3);
+        asks.unwrap()
+    };
+    assert!(asks(&mut rt));
+    assert!(top_of(&rt, &words).is_some());
+    std::fs::remove_dir_all(config.file()).unwrap();
+    rt.update(|s, tx| s.close_dialog(tx.window_key()));
+    assert!(!asks(&mut rt), "the last try kept them");
+    assert!(top_of(&rt, &words).is_none());
+    assert!(!lost(&mut rt));
+    assert!(config.contents().to_string().contains("ago and more"));
 }
 
 #[test]
@@ -302,6 +383,7 @@ fn a_closed_ask_keeps_the_unsent_reply_until_discard_even_across_restarts() {
                 outcome: "dismissed".into(),
                 answer: None,
                 closed_at: s.model.now,
+                ..alfonso_core::model::ClosedAsk::default()
             };
             ask_dialog::open_closed(s, By::Itself(s.windows.first_id()), &ask.agent, &row).unwrap();
         });
@@ -565,6 +647,59 @@ fn closing_or_quitting_saves_pending_drafts_once_unless_a_script_is_driving() {
             );
         }
     }
+}
+
+/// The files a person added stand in the box again after a start, with their
+/// small pictures. One whose kept copy is gone says so and holds Send until it
+/// is taken out.
+#[test]
+fn files_added_to_a_message_are_back_after_a_start() {
+    use alfonso_core::attachments;
+    use alfonso_core::wire::files::Failure;
+
+    let folder = Config::new();
+    let mut rt = folder.window(false);
+    let agent = agents(&rt).remove(0);
+    show_chat(&mut rt, &agent);
+    type_words(&mut rt, &chat_box(), "Look at these");
+    let picture = attachments::stage("harbour.png", attachments::sample_png(40, 30)).unwrap();
+    let notes = attachments::stage("notes.txt", b"three piers".to_vec()).unwrap();
+    rt.update(|s, _| {
+        let files = s.composer_mut(&agent).unwrap().files_mut();
+        files.staged = vec![picture.clone(), notes.clone()];
+    });
+    assert!(crate::unfinished::before_closing(&rt.state, None).is_empty());
+    rt.update(crate::placement::close_or_quit);
+    drop(rt);
+
+    let mut rt = folder.window(false);
+    show_chat(&mut rt, &agent);
+    let held = |rt: &Runtime<App>| rt.state.composer(&agent).unwrap().files.staged.clone();
+    assert_eq!(held(&rt), [picture, notes]);
+    assert_eq!(rt.state.drafts.get(&agent).unwrap().text, "Look at these");
+    let key = crate::chat::files::picture_key(&held(&rt)[0]);
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.chat_files.picture(key).is_none() {
+        assert!(std::time::Instant::now() < limit, "no small picture came");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(&mut rt, 1);
+    }
+    drop(rt);
+
+    let gone = alfonso_core::wire::upload::sha256(b"three piers");
+    std::fs::remove_file(folder.dir.join("drafts-files").join(gone)).unwrap();
+    let mut rt = folder.window(false);
+    show_chat(&mut rt, &agent);
+    assert!(top_of(&rt, "notes.txt").is_some());
+    let words = Failure::Missing.words();
+    assert!(top_of(&rt, &words).is_some());
+    assert_eq!(held(&rt).len(), 1);
+    let can_send = |rt: &Runtime<App>| rt.state.composer(&agent).unwrap().files.can_send(true);
+    assert!(!can_send(&rt));
+    let out = rect_of(&rt, "drop-lost-0").expect("its button");
+    super::click(&mut rt, out);
+    settle(&mut rt, 2);
+    assert!(can_send(&rt) && top_of(&rt, &words).is_none());
 }
 
 /// The process ends right after a quit, and with it the threads that write,
@@ -963,6 +1098,20 @@ fn delivery_proof_refused_files_survive_a_restart_before_the_first_visit() {
     assert_eq!(editor.files.staged[0].bytes.as_ref(), &picture);
     assert!(rt.state.chat_sends.as_ref().unwrap().is_empty());
     assert!(folder.contents().get(sent_entry(agent)).is_none());
+    drop(rt);
+    let mut rt = folder.window(false);
+    rt.update(|s, _| {
+        let mut row = s.model.agents[0].clone();
+        row.id = agent.into();
+        row.name = "Linden".into();
+        s.model.agents.push(row);
+    });
+    show_chat(&mut rt, agent);
+    let editor = rt.state.composer(agent).unwrap();
+    assert_eq!(editor.draft.text, "Read these");
+    assert_eq!(editor.files.staged.len(), 1);
+    assert_eq!(editor.files.staged[0].bytes.as_ref(), &picture);
+    assert!(rt.state.data.outbox.for_agent(agent).next().is_none());
 }
 
 /// A message that couldn't reach Occipital waits in its chat and in the

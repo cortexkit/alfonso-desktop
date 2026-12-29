@@ -99,6 +99,7 @@ pub(super) fn line_keys(s: &App) -> Vec<String> {
         Some(super::budget_media::shown(s)),
         super::budget_uncounted::shown(s),
         &super::budget_named::marked(s),
+        &budget_shared::DayStarts::default(),
         s.model.now,
         s.zone(),
         None,
@@ -111,9 +112,11 @@ pub(super) fn heading_key(pane: u64, part: &str) -> String {
     format!("{}-head-{part}", list_key(pane))
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budgets_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budgets_tests.rs"]
+    mod tests;
+}
 
 /// Whether window `which` shows Budgets: an Analytics pane in sight on
 /// the Budgets tab, which is the person's own and shared by every window.
@@ -305,14 +308,18 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
         (!shared).then(|| super::budget_media::shown(s)),
         super::budget_uncounted::shown(s),
         &super::budget_named::marked(s),
+        &budget_shared::DayStarts::of(s, window),
         s.model.now,
         s.zone(),
         blocked,
     );
+    // Don't repeat the reset time when the day-start line already shows it.
     let reset = lines
         .shown()
         .and_then(|shown| shown.budget.as_ref())
-        .and_then(|budget| budget.reset.clone());
+        .and_then(|budget| budget.reset.clone())
+        .filter(|_| !budget_shared::day_start_said(s, window, pane));
+    let titled = reset.is_some();
     let head = col()
         .w_full()
         .min_w(0.)
@@ -326,7 +333,7 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
         ));
     // The choice of whose limits the page shows sits under the tabs, in the
     // list's own column.
-    let pick = budget_shared::scope_pick(s, window, pane).map(centred);
+    let pick = budget_shared::scope_pick(s, window, pane, titled).map(centred);
     let count = lines.lines.len();
     let estimate = (0..count).map(|at| lines.estimate(at)).sum::<f32>() / count.max(1) as f32;
     // Layout builds the lines after the pane returns, from this draw's page.
@@ -425,7 +432,7 @@ pub(super) fn alert(words: impl Into<String>, p: &Palette) -> El {
 
 /// A warning's icon and words, only as wide as they need, for a line that
 /// holds more after them.
-pub(super) fn warning(words: impl Into<String>, p: &Palette) -> El {
+pub(crate) fn warning(words: impl Into<String>, p: &Palette) -> El {
     row()
         .min_w(0.)
         .gap(S6)
@@ -478,6 +485,7 @@ impl Edge {
 /// is one scrolling list, so a long one builds only the lines near sight.
 enum Line {
     Intro,
+    WaitingTotals,
     /// The API keys that no limit counts.
     Uncounted,
     /// The Spending Tracker's notice in place of every row.
@@ -500,6 +508,12 @@ enum Line {
     },
     /// A quiet line about the money or the computers.
     Caption {
+        part: String,
+        words: String,
+    },
+    /// The same about a computer whose day starts at another hour, with the
+    /// way to one midnight.
+    DayStart {
         part: String,
         words: String,
     },
@@ -550,12 +564,16 @@ impl Lines {
     /// that no limit counts, why this window can't change the limits when it
     /// can't (`blocked`), the rows and what the page says about them, at
     /// `now` in the viewer's `zone`.
-    /// `lists` are the sections that say how this computer holds them.
+    /// `lists` are the sections that say how this computer holds them, and
+    /// `days` what is known of the hour at which the other computers' days
+    /// start.
+    #[expect(clippy::too_many_arguments, reason = "each is a read of its own")]
     fn of(
         page: Page,
         media: Option<super::budget_media::Shown>,
         uncounted: Option<super::budget_uncounted::Shown>,
         lists: &[Category],
+        days: &budget_shared::DayStarts,
         now: i64,
         zone: Zone,
         blocked: Option<String>,
@@ -572,12 +590,14 @@ impl Lines {
             Page::Unread(_) => lines.push(Line::Notice(page.notice().unwrap_or_default().into())),
             Page::Shown(shown) => {
                 if let Some(budget) = &shown.budget {
+                    lines.extend(shown.waiting_for_totals().then_some(Line::WaitingTotals));
                     lines.extend(uncounted.as_ref().map(|_| Line::Uncounted));
                     lines.extend(blocked.map(|words| Line::Caption {
                         part: "editing".into(),
                         words,
                     }));
-                    shown_lines(shown, budget, media.as_ref(), lists, now, zone, &mut lines);
+                    let computers = computer_lines(budget, days, now, zone);
+                    shown_lines(shown, budget, media.as_ref(), lists, computers, &mut lines);
                 }
             }
         }
@@ -618,12 +638,15 @@ impl Lines {
     fn key(&self, index: usize) -> String {
         match &self.lines[index] {
             Line::Intro => "intro".into(),
+            Line::WaitingTotals => "waiting-totals".into(),
             Line::Uncounted => "uncounted".into(),
             Line::Notice(_) => "notice".into(),
             Line::Sync(_) => "sync".into(),
             Line::NoneSet => "none-set".into(),
             Line::Head { part, .. } => format!("head-{part}"),
-            Line::Alert { part, .. } | Line::Caption { part, .. } => part.clone(),
+            Line::Alert { part, .. } | Line::Caption { part, .. } | Line::DayStart { part, .. } => {
+                part.clone()
+            }
             Line::Limit { rows, at, .. } => self.rows(*rows).get(*at).map_or_else(
                 || format!("row-{at}"),
                 |row| format!("row-{}", scope_key(&row.scope)),
@@ -650,7 +673,12 @@ impl Lines {
     /// About how tall line `index` is before it has been measured.
     fn estimate(&self, index: usize) -> f32 {
         match &self.lines[index] {
-            Line::Intro | Line::Usage | Line::Alert { .. } | Line::Caption { .. } => S24,
+            Line::Intro
+            | Line::WaitingTotals
+            | Line::Usage
+            | Line::Alert { .. }
+            | Line::Caption { .. }
+            | Line::DayStart { .. } => S24,
             Line::Sync(_) | Line::NoneSet | Line::Head { list: None, .. } => 2. * S24,
             Line::Head { .. } => 4. * S24,
             Line::Limit { .. } | Line::Computer { .. } | Line::Crossing { .. } => 2. * S24 + S10,
@@ -665,6 +693,7 @@ impl Lines {
         let key = format!("{}-{}", list_key(pane), self.key(index));
         match &self.lines[index] {
             Line::Intro => caption(rules::BUDGETS_INTRO, p),
+            Line::WaitingTotals => caption(rules::WAITING_TOTALS, p),
             Line::Uncounted => match &self.uncounted {
                 Some(shown) => super::budget_uncounted::build(s, pane, shown, lay),
                 None => el(),
@@ -686,6 +715,7 @@ impl Lines {
             Line::Head { title, .. } => heading(title, p),
             Line::Alert { words, .. } => alert(words, p),
             Line::Caption { words, .. } => col().w_full().pt(S8).child(caption(words, p)),
+            Line::DayStart { words, .. } => budget_shared::elsewhere(s, window, pane, words, &key),
             Line::Limit { rows, at, edge } => match self.rows(*rows).get(*at) {
                 Some(data) => card_piece(limited(s, window, pane, data, lay, &key), *edge, p),
                 None => el(),
@@ -718,8 +748,7 @@ fn shown_lines(
     budget: &rules::Budget,
     media: Option<&super::budget_media::Shown>,
     lists: &[Category],
-    now: i64,
-    zone: Zone,
+    computers: Vec<Line>,
     lines: &mut Vec<Line>,
 ) {
     lines.extend(budget.sync.map(Line::Sync));
@@ -766,9 +795,7 @@ fn shown_lines(
                 .map(Line::Media),
         );
     }
-    if budget.computers.section {
-        computer_lines(budget, now, zone, lines);
-    }
+    lines.extend(computers);
     for (section, part, title, rows, count, category) in [
         (
             Section::Alfonsos,
@@ -835,8 +862,18 @@ fn shown_lines(
 
 /// The By computer section's lines: a note at its head when this computer
 /// can't be told apart, a row for each computer with its Details, then
-/// the facts each computer's report gives, in the viewer's calendar.
-fn computer_lines(budget: &rules::Budget, now: i64, zone: Zone, lines: &mut Vec<Line>) {
+/// the facts each computer's report gives, in the viewer's calendar. None
+/// where the section doesn't show.
+fn computer_lines(
+    budget: &rules::Budget,
+    days: &budget_shared::DayStarts,
+    now: i64,
+    zone: Zone,
+) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if !budget.computers.section {
+        return lines;
+    }
     lines.push(Line::Head {
         part: "computers",
         title: computers::BY_COMPUTER,
@@ -862,12 +899,27 @@ fn computer_lines(budget: &rules::Budget, now: i64, zone: Zone, lines: &mut Vec<
             part: format!("differ-{at}"),
             words,
         }));
-        lines.extend(machine.set_differently_words().into_iter().enumerate().map(
-            |(fact, words)| Line::Caption {
-                part: format!("set-differently-{at}-{fact}"),
-                words,
-            },
-        ));
+        let own = machine.id.as_ref().is_some_and(|id| days.own.contains(id));
+        let facts = machine.set_differently(own).into_iter().enumerate();
+        lines.extend(facts.map(|(fact, (words, day))| {
+            let part = format!("set-differently-{at}-{fact}");
+            // One with a zone of its own goes on in it, whatever all share.
+            if day && !own && days.offered {
+                Line::DayStart { part, words }
+            } else if day
+                && machine
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| days.pending.contains(id))
+            {
+                Line::Caption {
+                    part,
+                    words: format!("{words} {}", rules::day_start::WAITING),
+                }
+            } else {
+                Line::Caption { part, words }
+            }
+        }));
         for (fact, words) in [
             ("month-only", machine.month_only_words(now, zone)),
             ("excluded", machine.excluded_words()),
@@ -878,6 +930,7 @@ fn computer_lines(budget: &rules::Budget, now: i64, zone: Zone, lines: &mut Vec<
             }));
         }
     }
+    lines
 }
 
 /// The notice while paid work under a limit waits for this computer to
@@ -962,7 +1015,7 @@ fn columns(words: &str, lay: Layout, p: &Palette) -> El {
         .pb(S8)
         .px(lay.pad)
         .gap(lay.gap)
-        .items_end()
+        .items_baseline()
         .child(
             el().grow(1.)
                 .min_w(0.)
@@ -1034,8 +1087,13 @@ fn line_up(lay: Layout, names: El, cells: [El; 2], action: El) -> El {
         .py(S10)
         .center_y()
         .child(names.grow(1.).shrink())
-        .children(cells)
-        .child(action)
+        .child(
+            row()
+                .gap(lay.gap)
+                .items_baseline()
+                .children(cells)
+                .child(action),
+        )
 }
 
 /// An amount's column: the amount at its right edge, over a bar when it
@@ -1085,7 +1143,7 @@ pub(super) fn meter(bar: Bar, key: String, p: &Palette) -> El {
 /// the period's bar.
 fn cell(at: &Cell, label: &str, key: String, lay: Layout, p: &Palette) -> El {
     let words = if at.waiting {
-        styled(at.words(), TEXT, p.ink_3).wrap()
+        waiting_amount(p)
     } else {
         match at.spent {
             Spent::Unavailable => styled("\u{2014}", BODY, p.page_note),
@@ -1104,7 +1162,7 @@ fn cell(at: &Cell, label: &str, key: String, lay: Layout, p: &Palette) -> El {
                     .flex_wrap()
                     .justify_end()
                     .gaps(S2, S4)
-                    .items_end()
+                    .items_baseline()
                     .child(
                         styled(
                             money::dollars(spent),
@@ -1124,6 +1182,10 @@ fn cell(at: &Cell, label: &str, key: String, lay: Layout, p: &Palette) -> El {
         at.bar.filter(|_| !at.waiting).map(|bar| (bar, key)),
         p,
     )
+}
+
+fn waiting_amount(p: &Palette) -> El {
+    styled("\u{2026}", TEXT, p.ink_3).nowrap()
 }
 
 pub(super) fn tag(words: &str, ink: Color, fill: Color, rule: Color) -> El {
@@ -1181,8 +1243,8 @@ impl Column {
     }
 }
 
-fn spoken(name: &str, mark: Option<Mark>, about: Option<&str>, day: &str, month: &str) -> String {
-    let mut words = name.to_owned();
+fn spoken(data: &Row, mark: Option<Mark>, about: Option<&str>, day: &str, month: &str) -> String {
+    let mut words = data.name.clone();
     match mark {
         Some(Mark::AtItsLimit) => words.push_str(&format!(", {}", rules::AT_ITS_LIMIT)),
         Some(Mark::AsksFirst) => words.push_str(&format!(", {}", rules::ASKS_FIRST)),
@@ -1191,11 +1253,15 @@ fn spoken(name: &str, mark: Option<Mark>, about: Option<&str>, day: &str, month:
     if let Some(about) = about {
         words.push_str(&format!(", {about}"));
     }
-    format!(
-        "{words}. {}: {day}. {}: {month}.",
+    words.push_str(&format!(
+        ". {}: {day}. {}: {month}.",
         rules::TODAY,
         rules::THIS_MONTH
-    )
+    ));
+    if let Some(without) = &data.without {
+        words.push_str(&format!(" {without}"));
+    }
+    words
 }
 
 /// A limit's row: its name with At its limit or Asks you first beside it,
@@ -1222,7 +1288,11 @@ fn limited(s: &App, window: WindowId, pane: u64, data: &Row, lay: Layout, key: &
     let mark = data.mark.filter(|_| day.reached || month.reached);
     // An entry of this computer's own list says what the shared one holds
     // where they differ.
-    let about = super::budget_named::about(s, data);
+    let detail = super::budget_named::about_detail(s, data);
+    let with_detail = |about: Option<&str>| match (about, detail.as_deref()) {
+        (Some(about), Some(detail)) => Some(format!("{about} \u{b7} {detail}")),
+        (about, detail) => about.or(detail).map(str::to_owned),
+    };
     let names = row()
         .min_w(0.)
         .gap(S10)
@@ -1258,9 +1328,13 @@ fn limited(s: &App, window: WindowId, pane: u64, data: &Row, lay: Layout, key: &
                         })),
                 )
                 .children(
-                    about
-                        .as_deref()
+                    with_detail(data.visible_about())
                         .map(|about| styled(about, TEXT, p.ink_3).min_w(0.).shrink().truncate()),
+                )
+                .children(
+                    data.without
+                        .as_deref()
+                        .map(|words| styled(words, TEXT, p.ink_3).min_w(0.).wrap()),
                 )
                 .children(
                     (!shared)
@@ -1292,9 +1366,9 @@ fn limited(s: &App, window: WindowId, pane: u64, data: &Row, lay: Layout, key: &
         .focusable(!shared && budget_shared::has_override(s, &data.scope))
         .tab_index(-1)
         .label(spoken(
-            &data.name,
+            data,
             mark,
-            about.as_deref(),
+            with_detail(data.about.as_deref()).as_deref(),
             &day.words,
             &month.words,
         ))
@@ -1309,16 +1383,38 @@ fn limited(s: &App, window: WindowId, pane: u64, data: &Row, lay: Layout, key: &
         })
     };
     let open = fields.is_some();
-    let body = col().w_full().min_w(0.).child(summary).children(fields);
+    let credit =
+        alfonso_core::analytics::credit::periods(data.day.paid_extras, data.month.paid_extras);
+    let body = col()
+        .w_full()
+        .min_w(0.)
+        .child(summary)
+        .children(credit.map(|words| {
+            col()
+                .w_full()
+                .min_w(0.)
+                .pl(lay.pad + LEAD + S10)
+                .pr(lay.pad)
+                .pb(S10)
+                .child(
+                    styled(words.clone(), META, p.ink_3)
+                        .wrap()
+                        .min_w(0.)
+                        .role("label")
+                        .label(words),
+                )
+        }))
+        .children(fields);
     if open { body.fill(p.picked_wash) } else { body }
 }
 
 /// One computer's amount for a period: its report's three parts added up,
 /// or a dash, which is not a zero.
 fn computer_cell(amount: &Amount, label: &str, lay: Layout, p: &Palette) -> El {
-    let words = match amount.report() {
-        Some(report) => styled(money::of_nanos(report.counted_nanos()), TITLE, p.ink).nowrap(),
-        None => styled("\u{2014}", BODY, p.page_note),
+    let words = match (amount, amount.report()) {
+        (Amount::Waiting, _) => waiting_amount(p),
+        (_, Some(report)) => styled(money::of_nanos(report.counted_nanos()), TITLE, p.ink).nowrap(),
+        (_, None) => styled("\u{2014}", BODY, p.page_note),
     };
     amount_column(lay, label, words, None, p)
 }

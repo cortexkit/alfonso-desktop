@@ -24,6 +24,8 @@ use super::{
     admission::FrozenPair,
 };
 
+#[path = "companion.rs"]
+mod companion;
 #[path = "first_allow.rs"]
 mod first_allow;
 #[path = "press.rs"]
@@ -33,6 +35,8 @@ mod replies;
 #[path = "retry.rs"]
 mod retry;
 
+use companion::{Companion, Held, SentCompanion};
+pub use companion::{CompanionCall, CompanionState};
 pub use first_allow::ReviewedChange;
 use press::ActiveSigning;
 pub use press::{DispatchTicket, PublishHandoff, PublishPress, SigningJob, SigningResult};
@@ -199,6 +203,9 @@ pub enum ReviewState<'a> {
 pub struct ReviewDraft<'a> {
     pub revision: u64,
     pub edit: &'a Edit,
+    /// A second setting of the same module that the same press saves with
+    /// the first, compared with the same reads.
+    pub also: Option<&'a Edit>,
     pub schema: &'a Schema,
     pub reference: &'a ShowPair,
 }
@@ -280,6 +287,7 @@ struct Frozen {
     epoch: u64,
     edit: Edit,
     reference: Arc<FrozenPair>,
+    also: Option<Companion>,
 }
 
 impl Frozen {
@@ -288,7 +296,15 @@ impl Frozen {
             (ticket.phase != PairPhase::Initial
                 || reply.pair.shown.base_generation == self.reference.base_generation)
                 && self.reference.matches(reply.schema, &self.edit, reply.pair)
+                && self.also.as_ref().is_none_or(|also| also.matches(&reply))
         })
+    }
+
+    /// Whether `reply` describes every setting of the change, whatever its
+    /// values are.
+    fn describes(&self, reply: &PairReply<'_>) -> bool {
+        FrozenPair::new(reply.schema, &self.edit, reply.pair).is_some()
+            && self.also.as_ref().is_none_or(|also| also.described(reply))
     }
 
     fn current_pair<'a>(
@@ -313,8 +329,29 @@ impl Frozen {
         })
     }
 
-    fn status(&self, rows: &[ConfigFleetSubject]) -> Option<StatusEvidence> {
-        StatusEvidence::from_status(rows, &self.edit.module_id, &self.edit.path, None).ok()
+    fn status(&self, rows: &[ConfigFleetSubject]) -> Option<Held> {
+        let of =
+            |edit: &Edit| StatusEvidence::from_status(rows, &edit.module_id, &edit.path, None).ok();
+        let also = match &self.also {
+            Some(also) => Some(of(also.edit())?),
+            None => None,
+        };
+        Some(Held {
+            first: of(&self.edit)?,
+            also,
+        })
+    }
+
+    /// The call that plans `edit`, one of the settings of this change.
+    fn plan(&self, ticket: PlanTicket, edit: &Edit) -> PlanRequest {
+        PlanRequest {
+            ticket,
+            base_generations: BTreeMap::from([(
+                edit.module_id.clone(),
+                self.reference.base_generation,
+            )]),
+            edit: edit.config_edit(),
+        }
     }
 
     fn invalidation(&self, rules: &Rules, machine_id: Option<&str>) -> Option<Cause> {
@@ -343,19 +380,31 @@ struct Prepared {
     frozen: Box<Frozen>,
     plan: ValidatedPlan,
     predecessor: Option<SubjectEvidence>,
+    /// The plan of [`Frozen::also`], and what its setting held before.
+    also: Option<(ValidatedPlan, Option<SubjectEvidence>)>,
+}
+
+impl Prepared {
+    /// Everything one press signs, in the order it is sent.
+    fn plans(&self) -> Vec<&ValidatedPlan> {
+        let also = self.also.as_ref().map(|(plan, _)| plan);
+        std::iter::once(&self.plan).chain(also).collect()
+    }
 }
 
 enum Work {
     Pair(PairTicket, Box<Frozen>),
     Base(StatusTicket, Box<Frozen>),
-    Plan(PlanTicket, Box<Frozen>, Box<StatusEvidence>),
+    /// The last member is the first setting's plan while the second one's is
+    /// being made.
+    Plan(PlanTicket, Box<Frozen>, Box<Held>, Option<ValidatedPlan>),
     PostPlan(StatusTicket, Box<Prepared>),
 }
 
 impl Work {
     fn frozen(&self) -> &Frozen {
         match self {
-            Self::Pair(_, frozen) | Self::Base(_, frozen) | Self::Plan(_, frozen, _) => frozen,
+            Self::Pair(_, frozen) | Self::Base(_, frozen) | Self::Plan(_, frozen, ..) => frozen,
             Self::PostPlan(_, prepared) => &prepared.frozen,
         }
     }
@@ -418,7 +467,8 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
         else {
             return Err(Review::rejected(identity, Cause::Ineligible));
         };
-        let Some(reference) = FrozenPair::new(draft.schema, draft.edit, draft.reference) else {
+        let reference = FrozenPair::new(draft.schema, draft.edit, draft.reference);
+        let (Some(reference), Ok(also)) = (reference, Companion::of(&draft)) else {
             return Err(Review::rejected(identity, Cause::CheckFailed));
         };
         let frozen = Box::new(Frozen {
@@ -426,6 +476,7 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
             epoch: checked.epoch(),
             edit: draft.edit.clone(),
             reference: Arc::new(reference),
+            also,
         });
         let ticket = identity.pair(&frozen, PairPhase::Initial, frozen.epoch);
         let pending = Self {
@@ -459,9 +510,7 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
             // aren't enough: a malformed value or missing source is not a
             // verified change to the comparison either.
             review.initial_pair_changed =
-                Frozen::current_pair(ticket, reply).is_some_and(|reply| {
-                    FrozenPair::new(reply.schema, &frozen.edit, reply.pair).is_some()
-                });
+                Frozen::current_pair(ticket, reply).is_some_and(|reply| frozen.describes(&reply));
             return Some(Preparation::Finished(review));
         }
         let next = self.identity.status(frozen.epoch, StatusPhase::Base);
@@ -490,26 +539,27 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
         if actual_filter.is_some() || actual_filter != ticket.filter() {
             return Some(self.rejected(Cause::CheckFailed));
         }
-        let Some(status) = rows.and_then(|rows| work.frozen().status(rows)) else {
+        let Some(held) = rows.and_then(|rows| work.frozen().status(rows)) else {
             return Some(self.rejected(Cause::CheckFailed));
         };
         Some(match work {
             Work::Base(_, frozen) => {
                 let ticket = PlanTicket(self.identity.request_id(frozen.epoch));
-                let request = PlanRequest {
-                    ticket,
-                    base_generations: BTreeMap::from([(
-                        frozen.edit.module_id.clone(),
-                        frozen.reference.base_generation,
-                    )]),
-                    edit: frozen.edit.config_edit(),
-                };
-                self.work = Some(Work::Plan(ticket, frozen, Box::new(status)));
+                let request = frozen.plan(ticket, &frozen.edit);
+                self.work = Some(Work::Plan(ticket, frozen, Box::new(held), None));
                 Preparation::Plan(request)
             }
             Work::PostPlan(_, prepared) => {
-                if prepared.predecessor.as_ref() != status.subject()
-                    || status.contains_id(prepared.plan.record_key().id())
+                let moved = |status: &StatusEvidence,
+                             plan: &ValidatedPlan,
+                             predecessor: Option<&SubjectEvidence>| {
+                    predecessor != status.subject() || status.contains_id(plan.record_key().id())
+                };
+                let also = prepared.also.as_ref().zip(held.also.as_ref());
+                if moved(&held.first, &prepared.plan, prepared.predecessor.as_ref())
+                    || also.is_some_and(|((plan, predecessor), status)| {
+                        moved(status, plan, predecessor.as_ref())
+                    })
                 {
                     self.rejected(Cause::CheckFailed)
                 } else {
@@ -518,6 +568,7 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
                         outcome: Outcome::Ready(prepared),
                         refresh: None,
                         initial_pair_changed: false,
+                        companion: None,
                     })
                 }
             }
@@ -537,7 +588,7 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
             machine_id,
             |work| matches!(work, Work::Plan(live, ..) if *live == ticket),
         )?;
-        let Work::Plan(_, frozen, base) = (match work {
+        let Work::Plan(_, frozen, held, first) = (match work {
             Ok(work) => work,
             Err(review) => return Some(Preparation::Finished(review)),
         }) else {
@@ -549,11 +600,15 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
                 return Some(self.rejected(Cause::PlanFailed(Some(Box::new(error)))));
             }
         };
+        let (edit, status) = match (&first, &frozen.also, &held.also) {
+            (Some(_), Some(also), Some(status)) => (also.edit(), status),
+            _ => (&frozen.edit, &held.first),
+        };
         let registration = &frozen.registration;
         let Ok(plan) = ValidatedPlan::validate(
             reply,
-            &frozen.edit,
-            &base,
+            edit,
+            status,
             PlanBinding {
                 registered_at_ms: registration.registered_at_ms,
                 signer_fingerprint: &registration.key_fingerprint,
@@ -561,11 +616,27 @@ impl<Owner: Copy + Eq> PendingReview<Owner> {
         ) else {
             return Some(self.rejected(Cause::PlanFailed(None)));
         };
+        let (plan, also) = match (first, &frozen.also) {
+            // The service plans one setting at a time, so the second one's
+            // plan follows the first's.
+            (None, Some(also)) => {
+                let ticket = PlanTicket(self.identity.request_id(frozen.epoch));
+                let request = frozen.plan(ticket, also.edit());
+                self.work = Some(Work::Plan(ticket, frozen, held, Some(plan)));
+                return Some(Preparation::Plan(request));
+            }
+            (None, None) => (plan, None),
+            (Some(first), _) => {
+                let held = held.also.as_ref().and_then(StatusEvidence::subject);
+                (first, Some((plan, held.cloned())))
+            }
+        };
         let next = self.identity.status(frozen.epoch, StatusPhase::PostPlan);
         let prepared = Box::new(Prepared {
             frozen,
             plan,
-            predecessor: base.subject().cloned(),
+            predecessor: held.first.subject().cloned(),
+            also,
         });
         self.work = Some(Work::PostPlan(next.clone(), prepared));
         Some(Preparation::ReadStatus(next))
@@ -645,6 +716,9 @@ pub struct Review<Owner> {
     // A refresh can outlive the signing job it cancels.
     refresh: Option<Box<PairTicket>>,
     initial_pair_changed: bool,
+    /// The second setting's call once the first one's left. Its answer can
+    /// come after the first setting is known to be saved.
+    companion: Option<Box<SentCompanion>>,
 }
 
 impl<Owner: Copy + Eq> Review<Owner> {
@@ -654,6 +728,7 @@ impl<Owner: Copy + Eq> Review<Owner> {
             outcome: Outcome::Rejected(cause),
             refresh: None,
             initial_pair_changed: false,
+            companion: None,
         }
     }
 

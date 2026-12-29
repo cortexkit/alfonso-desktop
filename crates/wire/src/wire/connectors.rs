@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use super::Op;
 
 pub mod cost;
+pub mod manage;
+pub mod moving;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Connector {
@@ -70,6 +72,11 @@ pub struct Connector {
     /// person keeps one before the vault takes any other change to it.
     #[serde(default)]
     pub sync_conflict: Option<super::sync::Conflict>,
+    /// The sign-in is on its way to another of the person's computers, which
+    /// keeps it from then on. Older vaults never send it. A member the app
+    /// can't read leaves the row, as one that isn't on its way.
+    #[serde(default, deserialize_with = "moving::or_none")]
+    pub moving: Option<moving::Moving>,
     /// Cost settings may come from a newer vault. Unreadable settings must
     /// not hide the rest of the connector or be mistaken for an unset basis.
     #[serde(flatten, deserialize_with = "cost::decode_metadata")]
@@ -244,12 +251,54 @@ pub enum ConditionReason {
 /// Keep every kind and the service's order: names are not unique.
 /// A failed read must not be mistaken for an empty inventory.
 pub fn decode_list(body: &[u8]) -> Result<Vec<Connector>, ReplyError> {
+    decode_inventory(body).map(|inventory| inventory.rows)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub rows: Vec<Connector>,
+    pub lost_logins: Vec<LostLogin>,
+    pub hidden_logins: Vec<HiddenLogin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LostLogin {
+    pub id: String,
+    pub home_computer: String,
+    /// The vault need not know the name of the removed computer.
+    pub home_computer_name: Option<String>,
+    pub lost_at_ms: i64,
+    /// Only sent when the vault can open a sign-in for this login.
+    pub sign_in: Option<LostSignIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LostSignIn {
+    pub provider: String,
+    /// The exact address for a login that needs one, such as an MCP server.
+    pub resource: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HiddenLogin {
+    pub id: String,
+    pub home_computer: String,
+    /// The vault need not know the name of the other computer.
+    pub home_computer_name: Option<String>,
+}
+
+pub fn decode_inventory(body: &[u8]) -> Result<Inventory, ReplyError> {
     #[derive(Deserialize)]
-    struct Inventory {
+    struct Reply {
         rows: Vec<Value>,
+        // An older vault or one with no such logins omits these lists.
+        #[serde(default)]
+        lost_logins: Value,
+        #[serde(default)]
+        hidden_logins: Value,
     }
 
-    let inventory: Inventory = decode_result(body)?;
+    let inventory: Reply = decode_result(body)?;
     let had_rows = !inventory.rows.is_empty();
     let mut rows = Vec::with_capacity(inventory.rows.len());
     for (index, row) in inventory.rows.into_iter().enumerate() {
@@ -271,7 +320,30 @@ pub fn decode_list(body: &[u8]) -> Result<Vec<Connector>, ReplyError> {
     if had_rows && rows.is_empty() {
         return Err(ReplyError::AllRowsUnreadable);
     }
-    Ok(rows)
+    Ok(Inventory {
+        rows,
+        lost_logins: decode_other_logins(&inventory.lost_logins, "lost_logins"),
+        hidden_logins: decode_other_logins(&inventory.hidden_logins, "hidden_logins"),
+    })
+}
+
+fn decode_other_logins<T: serde::de::DeserializeOwned>(list: &Value, field: &str) -> Vec<T> {
+    let Some(rows) = list.as_array() else {
+        if !list.is_null() {
+            crate::log_line!("connectors.list: unreadable {field}");
+        }
+        return Vec::new();
+    };
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| match T::deserialize(row) {
+            Ok(row) => Some(row),
+            Err(_) => {
+                crate::log_line!("connectors.list: unreadable {field} row at index {index}");
+                None
+            }
+        })
+        .collect()
 }
 
 /// A refusal carries only the information the app needs, not provider text.
@@ -353,6 +425,9 @@ pub enum RefusalCode {
     SyncConflictUnresolved,
     /// A change to a synced name did not name the reviewed set of versions.
     StatementOutdated,
+    /// The sign-in is on its way to another computer and takes no other
+    /// change until it is there or the person stops it.
+    CredentialMoving,
     #[serde(other)]
     Unknown,
 }
@@ -407,6 +482,10 @@ pub enum Action<'a> {
         id: &'a str,
         items: Option<&'a [super::sync::Item]>,
     },
+    /// Only dismisses a lost login's line; cannot remove a live credential.
+    DropLostLogin {
+        credential_id: &'a str,
+    },
     Logout {
         id: &'a str,
     },
@@ -430,6 +509,16 @@ pub enum Action<'a> {
         this_computer_only: bool,
         items: Option<&'a [super::sync::Item]>,
     },
+    /// Lets the computer with the member id `to` keep the sign-in from now
+    /// on.
+    MoveLogin {
+        credential_id: &'a str,
+        to: &'a str,
+    },
+    /// Stops the sign-in's move while the other computer hasn't taken it.
+    StopLoginMove {
+        credential_id: &'a str,
+    },
     RevokeGrant(GrantSelector<'a>),
 }
 
@@ -450,6 +539,9 @@ pub fn action_request(action: Action<'_>) -> super::Request {
             id,
             items: Some(items),
         } => json!({"op":"admin.remove", "v":1, "id":id, "items":items}),
+        DropLostLogin { credential_id } => {
+            json!({"op":"admin.lost_login_drop", "v":1, "credential_id":credential_id})
+        }
         Logout { id } => json!({"op":"admin.logout", "v":1, "id":id}),
         Reactivate { id } => json!({"op":"admin.reactivate", "v":1, "id":id}),
         SetPlan {
@@ -482,6 +574,12 @@ pub fn action_request(action: Action<'_>) -> super::Request {
             }
             params
         }
+        MoveLogin { credential_id, to } => {
+            json!({"op":"admin.login_move", "v":2, "credential_id":credential_id, "to":to})
+        }
+        StopLoginMove { credential_id } => {
+            json!({"op":"admin.login_move_cancel", "v":2, "credential_id":credential_id})
+        }
         RevokeGrant(grant) => {
             json!({"op":"admin.grant_revoke_v2", "v":2,
                 "principal_kind":grant.principal_kind, "principal_id":grant.principal_id,
@@ -496,6 +594,15 @@ pub fn action_request(action: Action<'_>) -> super::Request {
 pub fn decode_ack(body: &[u8]) -> Result<(), ReplyError> {
     let result = super::decode::<Value>(body).map_err(|_| ReplyError::Unreadable)?;
     check_refusal(&result)
+}
+
+pub fn decode_lost_login_drop(body: &[u8]) -> Result<(), ReplyError> {
+    #[derive(Deserialize)]
+    struct Dropped {
+        dropped: bool,
+    }
+    let answer: Dropped = decode_result(body)?;
+    answer.dropped.then_some(()).ok_or(ReplyError::Unreadable)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -543,6 +650,44 @@ mod tests {
 
     use super::*;
     use crate::wire::{Op, request};
+
+    #[test]
+    fn other_computers_lists_are_optional_and_read_rows_independently() {
+        let body = fixture!("connectors-v2-other-computers-pretag/other-computers.json");
+        let inventory = decode_inventory(body.as_bytes()).unwrap();
+        assert_eq!(inventory.rows[0].id, "oauth:anthropic");
+        assert_eq!(
+            inventory.hidden_logins[0].home_computer_name.as_deref(),
+            Some("Mac Studio")
+        );
+        assert_eq!(inventory.lost_logins.len(), 3);
+        assert_eq!(inventory.lost_logins[0].lost_at_ms, 1767657600000);
+        assert_eq!(inventory.lost_logins[1].id, "oauth:cursor");
+        assert_eq!(inventory.lost_logins[1].sign_in, None);
+        assert_eq!(
+            inventory.lost_logins[2]
+                .sign_in
+                .as_ref()
+                .unwrap()
+                .resource
+                .as_deref(),
+            Some("https://tools.example.test/mcp")
+        );
+
+        let mut bare: Value = serde_json::from_str(body).unwrap();
+        let bare = bare["result"].as_object_mut().unwrap();
+        bare.get_mut("hidden_logins")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"id":"missing-home"}));
+        assert_eq!(
+            decode_inventory(&serde_json::to_vec(bare).unwrap()),
+            Ok(inventory)
+        );
+        let old = decode_inventory(br#"{"rows": []}"#).unwrap();
+        assert!(old.lost_logins.is_empty() && old.hidden_logins.is_empty());
+    }
 
     #[test]
     fn the_phone_inventory_is_readable_without_phone_management() {

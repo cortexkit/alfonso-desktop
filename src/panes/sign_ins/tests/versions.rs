@@ -48,7 +48,9 @@ fn record(effect: Effect) {
         Effect::Read(read) => recorded.reads.push(read),
         Effect::WatchInventory(watch) => recorded.watch = Some(watch),
         Effect::WatchSession(_) => {}
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 
@@ -244,6 +246,7 @@ fn keep_studio(rt: &mut Runtime<App>) {
             json!({"items": [value('2', 1, STUDIO, now - 100_000_000, true)]}),
         ),
     );
+    crate::dialog::discard::let_go_if_asked(rt);
     wait(rt, "the dialog closed", |rt| !dialog_open(rt));
     wait(rt, "the row no longer offers a choice", |rt| {
         rect_of(rt, &versions_button()).is_none()
@@ -421,6 +424,7 @@ fn a_refused_resolve_keeps_the_dialog_says_why_and_needs_a_fresh_press() {
     assert_eq!(writes().len(), 1, "nothing was sent again by itself");
     // Cancel closes it and sends nothing.
     press(&mut rt, CANCEL);
+    crate::dialog::discard::let_go_if_asked(&mut rt);
     wait(&mut rt, "the dialog closed", |rt| !dialog_open(rt));
     assert!(rt.state.panes.sign_ins.vault.versions().is_none());
     assert_eq!(writes().len(), 1);
@@ -459,6 +463,7 @@ fn the_keyboard_reaches_every_control_of_the_dialog() {
     });
     // Escape closes the dialog and gives the keyboard back to the row.
     key(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go_if_asked(&mut rt);
     wait(&mut rt, "Escape closed the dialog", |rt| !dialog_open(rt));
     assert_eq!(writes().len(), 1);
 }
@@ -563,6 +568,7 @@ fn closing_and_opening_again_while_keep_waits_sends_nothing_more_until_the_answe
     press(&mut rt, KEEP);
     wait(&mut rt, "Keep sent one resolve", |_| writes().len() == 1);
     press(&mut rt, CANCEL);
+    crate::dialog::discard::let_go_if_asked(&mut rt);
     wait(&mut rt, "the dialog closed", |rt| !dialog_open(rt));
     press(&mut rt, &versions_button());
     wait(&mut rt, "the dialog opened again", dialog_open);

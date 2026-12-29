@@ -226,7 +226,9 @@ fn white(colour: [u8; 3]) -> bool {
 }
 
 fn dark(colour: [u8; 3]) -> bool {
-    colour.iter().all(|&c| c <= 90)
+    // The page's shadow and the rounding of the graphics driver change the
+    // ground by a little.
+    colour.iter().all(|&c| c <= 110)
 }
 
 #[test]

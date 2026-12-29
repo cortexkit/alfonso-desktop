@@ -30,6 +30,254 @@ fn at_rest(rt: &Runtime<App>) -> bool {
     matches!(opened(&rt.state, FIRST).unwrap().page, Page::Rows)
 }
 
+fn permission_control(rt: &Runtime<App>, id: &str, action: &str) -> Option<String> {
+    element(rt, |e| {
+        e.key.as_deref().is_some_and(|key| {
+            key.starts_with("details-permission-") && key.contains(id) && key.ends_with(action)
+        })
+    })?
+    .key
+}
+
+fn details_permissions_list(rt: &mut Runtime<App>, id: &str) -> serde_json::Value {
+    let list = super::scenes::permission_sample(id);
+    rt.update(|s, _| super::scenes::permission_inventory(s, &list));
+    show(rt, id);
+    key(rt, Key::Text("5".into()));
+    assert_eq!(part(rt), Part::Permissions);
+    list
+}
+
+#[test]
+fn details_permissions_lists_only_the_fonso_and_counts_linked_rows() {
+    let (mut rt, id, _) = window();
+    let mut list = details_permissions_list(&mut rt, &id);
+    let mut other = list["modules"][1]["grants"][0].clone();
+    other["id"] = "foreign-mail".into();
+    other["agent_id"] = "another-fonso".into();
+    other["holder"]["agent_id"] = "another-fonso".into();
+    other["subject_label"] = "Read someone else’s mail".into();
+    list["modules"][1]["grants"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    rt.update(|s, _| super::scenes::permission_inventory(s, &list));
+    settle(&mut rt, 3);
+    let tab = list_key(Part::Permissions);
+    assert!(
+        element(&rt, |e| e.key.as_deref() == Some(&tab)
+            && e.label.as_deref() == Some("Permissions, 6"))
+        .is_some()
+    );
+    assert!(text(&rt, "Orchard GitHub bot"));
+    assert!(text(&rt, "Comment on pull requests"));
+    assert!(text(&rt, "On pull requests marked ready"));
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some("In the Orchard repository"))
+            .count(),
+        1
+    );
+    let remove = permission_control(&rt, "delete-events", "-revoke").expect("block's Remove");
+    assert!(
+        element(&rt, |e| e.key.as_deref() == Some(remove.as_str())
+            && e.label.as_deref() == Some("Remove"))
+        .is_some()
+    );
+    assert!(!text(&rt, "Read someone else’s mail"));
+}
+
+#[test]
+fn details_permissions_empty_and_failed_have_no_count() {
+    use alfonso_core::panes::permissions::READING;
+    let (mut rt, id, _) = window();
+    show(&mut rt, &id);
+    key(&mut rt, Key::Text("5".into()));
+    assert!(text(&rt, READING));
+    let name = rt.state.agent(&id).unwrap().name.clone();
+    rt.update(|s, _| {
+        s.data
+            .apply_permission_inventory(Err("Couldn’t read permissions.".into()))
+    });
+    settle(&mut rt, 3);
+    assert!(text(&rt, "Couldn’t read permissions."));
+    assert!(rect_of(&rt, "details-permissions-retry").is_some());
+    rt.update(|s, _| {
+        super::scenes::permission_inventory(s, &serde_json::json!({"version":"empty","modules":[]}))
+    });
+    settle(&mut rt, 3);
+    assert!(text(&rt, &format!("{name} has no permissions yet.")));
+    let tab = list_key(Part::Permissions);
+    assert!(
+        element(&rt, |e| e.key.as_deref() == Some(tab.as_str())
+            && e.label.as_deref() == Some("Permissions"))
+        .is_some()
+    );
+    assert!(rect_of(&rt, "details-permissions-retry").is_none());
+}
+
+#[test]
+fn details_permissions_revoke_checks_one_exact_linked_row() {
+    use crate::panes::device_approvals::calls::{Calls, requests};
+    use serde_json::json;
+    for changed in [false, true] {
+        let (mut rt, id, _) = window();
+        rt.update(|s, _| {
+            s.model.source = alfonso_core::model::Source::Live;
+            s.computer_calls = Some(Calls::default());
+        });
+        let mut list = details_permissions_list(&mut rt, &id);
+        let revoke = permission_control(&rt, "bot-orchard", "-revoke").expect("parent's Revoke");
+        press(&mut rt, &revoke);
+        assert!(rect_of(&rt, BACK).is_some());
+        assert!(text(&rt, "This also ends:"));
+        assert!(text(&rt, "Open issues"));
+        assert!(text(&rt, "On pull requests marked ready"));
+        let confirm = element(&rt, |e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("permission-review-revoke-"))
+        })
+        .unwrap()
+        .key
+        .unwrap();
+        assert!(
+            requests(&rt)
+                .iter()
+                .all(|(op, _)| *op != Op::PermissionsRevoke)
+        );
+        if changed {
+            list["version"] = json!("changed");
+            list["modules"][0]["grants"][1]["scope_label"] = json!("In the Maple repository");
+            rt.update(|s, _| super::scenes::permission_inventory(s, &list));
+            settle(&mut rt, 3);
+            assert!(rect_of(&rt, &confirm).is_none());
+            assert!(text(&rt, alfonso_core::panes::permissions::INVALIDATED));
+        } else {
+            press(&mut rt, &confirm);
+            assert!(rect_of(&rt, BACK).is_none());
+        }
+        let requests: Vec<_> = requests(&rt)
+            .into_iter()
+            .filter(|(op, _)| *op == Op::PermissionsRevoke)
+            .collect();
+        if changed {
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(
+                requests,
+                [(
+                    Op::PermissionsRevoke,
+                    json!({"method":"permissions.revoke","params":{"module":"claustrum","id":"bot-orchard"}})
+                )]
+            );
+        }
+    }
+}
+
+#[test]
+fn details_permissions_keyboard_back_preserves_the_reading_position() {
+    let (mut rt, id, _) = window_sized((1280., 560.));
+    details_permissions_list(&mut rt, &id);
+    let revoke = permission_control(&rt, "bot-orchard", "-revoke").expect("parent's Revoke");
+    key(&mut rt, Key::Right);
+    for _ in 0..14 {
+        if focused(&rt, &revoke) {
+            break;
+        }
+        key(&mut rt, Key::Down);
+    }
+    assert!(focused(&rt, &revoke));
+    let before = rect_of(&rt, &revoke).unwrap();
+    key(&mut rt, Key::Enter);
+    assert!(rect_of(&rt, BACK).is_some());
+    key(&mut rt, Key::Escape);
+    assert!(focused(&rt, &revoke));
+    let after = rect_of(&rt, &revoke).unwrap();
+    assert!(
+        (before[1] - after[1]).abs() < 1.,
+        "before: {before:?}, after: {after:?}"
+    );
+}
+
+#[test]
+fn details_permissions_reads_from_the_paired_fonsos_computer() {
+    use alfonso_core::panes::permissions::elsewhere::Reach;
+    let mut rt = crate::screen_tests::window_starting((1280., 860.), |s| {
+        let (agent, holder) = super::super::scenes::remote::story(s, false).unwrap();
+        let mut there = alfonso_core::wire::permissions::Permissions::default();
+        there.apply_read(alfonso_core::wire::permissions::inventory(
+            &super::scenes::permission_sample(&agent),
+        ));
+        crate::source::permission_reads::elsewhere::scene(
+            s,
+            vec![(
+                holder.member,
+                holder.fingerprint,
+                Reach::Away,
+                Some(1_000_000),
+                there,
+            )],
+        );
+        super::show(s, Part::Permissions, &mut rune::Tx::default());
+    });
+    settle(&mut rt, 3);
+    assert!(text(&rt, "Orchard GitHub bot"));
+    assert!(
+        element(&rt, |e| e
+            .text
+            .as_ref()
+            .is_some_and(|text| text.contains("Studio isn’t connected")))
+        .is_some()
+    );
+    assert!(permission_control(&rt, "bot-orchard", "-revoke").is_none());
+}
+
+#[test]
+fn workers_divider_starts_at_the_row_text() {
+    let (_, scene) = *super::scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "details-window-workers")
+        .unwrap();
+    let mut rt = crate::screen_tests::window_starting((1280., 800.), scene);
+    settle(&mut rt, 3);
+    let elements = rt.elements();
+    let rows = elements
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("persona-config-worker-"))
+        })
+        .collect::<Vec<_>>();
+    assert!(rows.len() >= 2);
+    for pair in rows.windows(2) {
+        let [before, after] = [pair[0], pair[1]];
+        let divider = elements
+            .iter()
+            .find(|e| {
+                e.parent == after.parent
+                    && e.fill == rt.state.palette.rule
+                    && (e.rect[3] - 1.).abs() < 0.1
+                    && e.rect[1] > before.rect[1]
+                    && e.rect[1] < after.rect[1]
+            })
+            .expect("a divider between workers");
+        let title = elements
+            .iter()
+            .find(|e| !e.exiting && e.path.starts_with(&after.path) && e.text.is_some())
+            .expect("worker title");
+        assert!(
+            (divider.rect[0] - title.rect[0]).abs() < 0.5,
+            "divider at {:?}, title at {:?}",
+            divider.rect,
+            title.rect
+        );
+    }
+}
+
 #[test]
 fn details_pages_follow_the_arrows_and_digits_in_the_list() {
     let (mut rt, id, _) = window();
@@ -43,6 +291,8 @@ fn details_pages_follow_the_arrows_and_digits_in_the_list() {
     key(&mut rt, Key::Up);
     assert_eq!(part(&rt), Part::About, "the list ends at its top");
     key(&mut rt, Key::Text("5".into()));
+    assert_eq!(part(&rt), Part::Permissions);
+    key(&mut rt, Key::Down);
     assert_eq!(part(&rt), Part::Folders);
     key(&mut rt, Key::Text("1".into()));
     assert_eq!(part(&rt), Part::About);
@@ -124,6 +374,39 @@ fn details_ask_before_typed_words_go_with_their_page() {
     assert_eq!(part(&rt), Part::Memory);
     assert!(at_rest(&rt));
     assert!(sent(&calls, Op::AgentRename).is_empty());
+}
+
+#[test]
+fn closing_details_counts_a_typed_name_or_purpose() {
+    use super::super::PURPOSE_CHANGE;
+    use super::closing::{DISCARD, KEEP, QUESTION};
+
+    let (mut rt, id, calls) = window();
+    for (open, title) in [
+        (RENAME, rules::NAME_AND_AVATAR),
+        (PURPOSE_CHANGE, alfonso_core::panes::hire::PURPOSE),
+    ] {
+        show(&mut rt, &id);
+        press(&mut rt, open);
+        key(&mut rt, Key::Text("Juniper".into()));
+        press(&mut rt, crate::dialog::CLOSE_BUTTON);
+        assert!(rect_of(&rt, QUESTION).is_some());
+        let note = element(&rt, |e| e.key.as_deref() == Some("persona-config-note")).unwrap();
+        assert_eq!(note.help.as_deref(), Some(title));
+        press(&mut rt, KEEP);
+        assert!(
+            opened(&rt.state, FIRST)
+                .unwrap()
+                .edit
+                .text
+                .contains("Juniper")
+        );
+        press(&mut rt, crate::dialog::CLOSE_BUTTON);
+        press(&mut rt, DISCARD);
+        assert!(opened(&rt.state, FIRST).is_none());
+    }
+    assert!(sent(&calls, Op::AgentRename).is_empty());
+    assert!(sent(&calls, Op::CoreAgentSetPurpose).is_empty());
 }
 
 /// Numbers nobody knows yet stand empty; the window never says zero for them.

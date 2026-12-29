@@ -2,25 +2,88 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alfonso_core::drafts::{self, Draft, Drafts, SAVE_AFTER, Store};
+use alfonso_core::panes::ask_dialog::unsent::SavedQuestion;
 use alfonso_core::wire::notes::Notes;
-use alfonso_core::wire::outbox::SavedMessage;
+use alfonso_core::wire::outbox::{SavedFile, SavedMessage};
 use alfonso_core::wire::reviews::Subject;
 use alfonso_core::wire::rooms::SavedPost;
 use rune::{TextEdit, Tx};
 
 use crate::shared_clock::Now;
-use crate::snapshot_writer::{Queued, Saves};
+use crate::shown::Shown;
+use crate::snapshot_writer::{AT_QUIT, Queued, Saves};
 
+/// A separate draft key, never a message addressed to a Fonso or a room.
 pub(crate) const HIRE_DRAFT: &str = "restart/hire";
+use crate::state::App;
 
 /// A reopened field continues writing after its last character.
 pub(crate) fn words(text: &str) -> TextEdit {
     let mut edit = TextEdit::new(text);
     edit.set_selection(text.len(), text.len());
     edit
+}
+
+/// What the status bar says while the disk doesn't take the drafts.
+pub(crate) const UNSAVED: &str = "Alfonso can’t save your drafts on this disk right now.";
+/// How long the disk may refuse them before it does. Most often another program
+/// holds the file for a moment only.
+const SAID_AFTER: f64 = 5.;
+
+/// Whether what the person wrote and hasn't sent is on the disk.
+#[derive(Default)]
+pub(crate) struct Unsaved {
+    /// Since when it isn't, on the clock all windows share.
+    since: Option<f64>,
+    /// The status bar says so.
+    pub(crate) said: bool,
+}
+
+/// Notes since when the disk owes the person their words, and has the status
+/// bar say it after a while. Returns whether the bar changed.
+pub(crate) fn follow_disk(s: &mut App, clock: Now, tx: &mut Tx) -> bool {
+    if s.windows.get(tx.window_key()).gate.looks_only() {
+        // It saves nothing, so a picture keeps the line it was set up with.
+        return false;
+    }
+    let now = clock.seconds();
+    let held = Shown::peek(&s.unsaved);
+    let owes = Shown::peek(&s.drafts).owes();
+    let since = owes.then(|| held.since.unwrap_or(now));
+    let due = since.map(|since| since + SAID_AFTER);
+    let said = due.is_some_and(|due| due <= now);
+    let changed = held.said != said;
+    if held.since != since {
+        Shown::quiet(&mut s.unsaved).since = since;
+    }
+    if let Some(due) = due.filter(|_| !said) {
+        tx.wake_at(clock.wake(due));
+    }
+    if changed {
+        s.unsaved.said = said;
+        if said {
+            tx.announce(UNSAVED.to_owned(), rune::LiveRegion::Polite);
+        }
+    }
+    changed
+}
+
+/// Saves the drafts one last time and returns whether the person's unsent words
+/// would still be lost if Alfonso closed now. It waits for the disk, as closing
+/// does, and at most as long. The question before Alfonso closes
+/// ([`crate::dialog::before_closing`]) names it when it is true: nothing else
+/// would tell the person that the words are gone.
+pub(crate) fn lost_by_closing(s: &mut App) -> bool {
+    if s.windows.iter().all(|window| window.gate.looks_only()) {
+        return false;
+    }
+    let drafts = Shown::quiet(&mut s.drafts);
+    drafts.flush_pending(false);
+    (drafts.file.as_ref()).is_some_and(|file| !drafts.saves.last_try(file, AT_QUIT))
 }
 
 #[derive(Default)]
@@ -35,10 +98,15 @@ pub(crate) struct DraftsFile {
     /// Only a draft read at startup can bring back the Hire form. A save in
     /// progress must never open a second form in this process.
     pub(crate) resume_hire: bool,
+    /// A queued snapshot can supersede an earlier one. Only the writer knows
+    /// which snapshot reached disk. Keep keys, not a second copy of drafts.
+    saved: Arc<AtomicU64>,
+    snapshot: u64,
+    edited: HashMap<String, u64>,
     changed: bool,
     /// The change waiting to be saved must be saved at once, not after a
-    /// pause: it is a post or a message on its way, which a restart must
-    /// not lose.
+    /// pause: it is a post, a message or a question on its way, which a
+    /// restart must not lose.
     at_once: bool,
     due: Option<f64>,
     wake: Option<f64>,
@@ -143,11 +211,40 @@ impl DraftsFile {
     }
 
     pub(crate) fn set(&mut self, key: &str, draft: Draft) {
-        self.changed |= self.held.set(key, draft);
+        if self.held.set(key, draft) {
+            self.edited(key);
+        }
     }
 
     pub(crate) fn set_text(&mut self, key: &str, text: String) {
-        self.changed |= self.held.set_text(key, text);
+        if self.held.set_text(key, text) {
+            self.edited(key);
+        }
+    }
+
+    /// The files added to the unsent message under `key`.
+    pub(crate) fn files(&self, key: &str) -> &[SavedFile] {
+        self.held.files.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn set_files(&mut self, key: &str, files: Vec<SavedFile>) {
+        if self.held.set_files(key, files) {
+            self.edited(key);
+        }
+    }
+
+    fn edited(&mut self, key: &str) {
+        self.changed = true;
+        self.edited.insert(key.to_owned(), self.snapshot + 1);
+    }
+
+    pub(crate) fn unsaved_keys(&self) -> impl Iterator<Item = &str> {
+        let saved = self.saved.load(Ordering::Acquire);
+        self.edited.iter().filter_map(move |(key, revision)| {
+            (*revision > saved
+                && (self.held.messages.contains_key(key) || self.held.files.contains_key(key)))
+            .then_some(key.as_str())
+        })
     }
 
     /// Each room's posts the module hasn't taken yet, by room id.
@@ -178,13 +275,37 @@ impl DraftsFile {
         }
     }
 
+    /// The question about each ask that Agent Coordination hasn't taken yet,
+    /// by ask id.
+    pub(crate) fn questions(&self) -> &HashMap<String, SavedQuestion> {
+        &self.held.questions
+    }
+
+    /// Keeps the question about ask `ask` that wasn't taken yet, or forgets
+    /// it. A change of the question itself is saved at the next poll without
+    /// the pause typing waits for; what is written in its box since waits for
+    /// that pause as any typing does.
+    pub(crate) fn set_question(&mut self, ask: &str, question: Option<SavedQuestion>) {
+        let typed_alone = match (self.held.questions.get(ask), &question) {
+            (Some(held), Some(now)) => held.stands_as(now),
+            _ => false,
+        };
+        if self.held.set_question(ask, question) {
+            self.changed = true;
+            self.at_once |= !typed_alone;
+        }
+    }
+
     pub(crate) fn forget_ask(&mut self, ask: &str) {
         self.changed |= drafts::forget_ask(&mut self.held.messages, ask);
+        self.changed |= drafts::forget_ask(&mut self.held.files, ask);
+        self.set_question(ask, None);
     }
 
     /// Forgets all the person wrote to ask `ask` but field `kept`.
     pub(crate) fn forget_ask_but(&mut self, ask: &str, kept: &str) {
         self.changed |= drafts::forget_ask_but(&mut self.held.messages, ask, kept);
+        self.changed |= drafts::forget_ask_but(&mut self.held.files, ask, kept);
     }
 
     /// The drafts as core holds them, to look at.
@@ -268,15 +389,27 @@ impl DraftsFile {
             return;
         };
         let (held, store) = (self.held.clone(), store.clone());
+        let saved = self.saved.clone();
+        let done = saved.load(Ordering::Acquire);
+        self.edited.retain(|_, rev| *rev > done);
+        self.snapshot += 1;
+        let snapshot = self.snapshot;
         self.saves.queue(file, move || {
             // A save that panicked left the file as it was, so this goes on.
             let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-            store.save(held.clone())
+            store.save(held.clone())?;
+            saved.store(snapshot, Ordering::Release);
+            Ok(())
         });
         #[cfg(test)]
         {
             self.writes += 1;
         }
+    }
+
+    /// Whether the disk hasn't taken the last save.
+    fn owes(&self) -> bool {
+        (self.file.as_ref()).is_some_and(|file| self.saves.owes(file))
     }
 
     /// The writes of the file asked for so far, for a request that must be

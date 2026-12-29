@@ -25,9 +25,30 @@ pub(super) enum Reply {
     Stored(Option<artifacts::Described>, Content),
     Link(artifacts::Described),
     Failed(String, bool),
+    Sourced(Original, Box<Reply>),
+}
+
+#[derive(Clone)]
+pub(super) enum Original {
+    Stored(artifacts::OriginalFile),
+    Chat(String),
 }
 
 impl Reply {
+    pub(super) fn with_original(self, original: Option<Original>) -> Self {
+        match original {
+            Some(original) => Self::Sourced(original, Box::new(self)),
+            None => self,
+        }
+    }
+
+    pub(super) fn preview(&self) -> &Self {
+        match self {
+            Self::Sourced(_, reply) => reply,
+            reply => reply,
+        }
+    }
+
     pub(super) fn absent() -> Self {
         Self::Failed(
             files::Failure::Other(alfonso_core::wire::reconnect::THERE_IS_NO_LINK.into()).words(),
@@ -128,25 +149,59 @@ impl crate::source::Live {
     }
 }
 
-pub(super) fn address(document: &Document, asks: &[Ask]) -> Option<Address> {
+/// `apart` as in [`rules::attachment_address`].
+pub(super) fn address(document: &Document, asks: &[Ask], apart: bool) -> Option<Address> {
     match document {
         Document::Artifact { id } => Some(Address::Artifact(id.clone())),
         Document::Changes { media } => Some(Address::Artifact(media.artifact.clone()?)),
-        _ => rules::attachment_address(document, asks),
+        _ => rules::attachment_address(document, asks, apart),
     }
+}
+
+/// A question supplies the file's title and path, so reading its attachment
+/// skips artifact.get. Keep those facts with the verified bytes for an ID-only
+/// link. The type and size come from the file itself, not the question.
+pub(super) fn attachment_description(
+    document: &Document,
+    original: &artifacts::OriginalFile,
+) -> Option<Described> {
+    let Document::Attachment {
+        title, source_path, ..
+    } = document
+    else {
+        return None;
+    };
+    if title.trim().is_empty() {
+        return None;
+    }
+    Some(Described {
+        kind: "file".into(),
+        title: title.clone(),
+        source_path: source_path.clone(),
+        mime: original.mime.clone(),
+        byte_count: Some(original.size),
+        made_by: None,
+        url: None,
+    })
 }
 
 pub(super) fn stored_reply(
     result: Result<ReadContent, String>,
     described: Option<Described>,
+    document: &Document,
     keep: impl FnOnce(ReadContent, Option<Described>),
 ) -> Reply {
     match result {
         Ok(read) => {
             if read.verified() {
-                keep(read.clone(), described.clone());
+                let metadata = described.clone().or_else(|| {
+                    read.original()
+                        .and_then(|file| attachment_description(document, file))
+                });
+                keep(read.clone(), metadata);
             }
-            Reply::Stored(described, read.into_content())
+            let original = read.original().cloned().map(Original::Stored);
+            Reply::Stored(described, read.into_content()).with_original(original)
         }
         Err(reason) => Reply::Failed(reason, true),
     }
@@ -176,7 +231,7 @@ async fn stored(
         sent,
         received: Instant::now(),
     });
-    stored_reply(result, described, keep)
+    stored_reply(result, described, document, keep)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,8 +262,10 @@ async fn fetch(
         mime,
     } = &document
     {
-        return match media::full(&conn, chat, sha256, media::FULL_LIMIT).await {
-            Ok((mime, bytes)) => Reply::ChatFile(mime, bytes),
+        return match media::full_for_reader(&conn, chat, sha256, media::FULL_LIMIT).await {
+            Ok((stored_mime, (mime, bytes))) => {
+                Reply::ChatFile(mime, bytes).with_original(Some(Original::Chat(stored_mime)))
+            }
             Err(failed) => {
                 let (words, retry) = rules::chat_file_failure(&failed, name, mime.as_deref());
                 Reply::Failed(words, retry)
@@ -227,6 +284,8 @@ async fn fetch(
         return stored(from, address, None, &document, keep, sent, span).await;
     }
     let described = match &address {
+        // The question has said what its file is.
+        Address::Artifact(_) if matches!(document, Document::Attachment { .. }) => None,
         Address::Artifact(id) | Address::AskArtifact { artifact: id, .. } => {
             match artifacts::fetch_described(&from, id).await {
                 Ok(described) if described.kind == "link" => return Reply::Link(described),

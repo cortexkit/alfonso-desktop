@@ -70,15 +70,25 @@ pub(crate) struct Flow {
     /// What the list step offers, as the registry and the fleet said when
     /// the window last looked.
     choices: Choices,
+    computers: Vec<String>,
     /// The hire form the person left with Esc, with the step it was for,
-    /// kept for coming back to that same place.
+    /// kept for coming back to that same place. A form for another place
+    /// takes the words typed in it.
     kept: Option<(Step, Box<hire::Opened>)>,
+    /// The private persona chosen before opening the place steps.
+    saved_persona: Option<alfonso_core::wire::persona_authoring::SlotReference>,
     /// Whether the step showing came in by the person's move, which plays
     /// its entrance; a picture's steps are set up already standing.
     moved: bool,
     /// Whether the start page opened these steps: the hire then ends in Focus
     /// with the keyboard in the new Fonso's message box.
     pub(crate) from_start: bool,
+}
+
+impl Flow {
+    pub(super) fn keeps_changes(&self) -> bool {
+        (self.kept.as_ref()).is_some_and(|(_, form)| form.holds_changes())
+    }
 }
 
 /// What the press on Hire does before the hire, a workspace or project it
@@ -122,7 +132,12 @@ fn choices(s: &App, step: &Step) -> Choices {
 impl Flow {
     /// The rows the list step shows for `typed`.
     pub(super) fn sections(&self, typed: &str) -> Vec<Section<Choice>> {
-        rules::rows(self.rules.step(), &self.choices, typed)
+        let computers = if self.saved_persona.is_some() {
+            &[][..]
+        } else {
+            &self.computers
+        };
+        rules::rows(self.rules.step(), &self.choices, typed, computers)
             .into_iter()
             .map(|section| {
                 section.with_entries(|row| Choice {
@@ -151,6 +166,7 @@ impl Flow {
 /// `typed` in its search.
 fn show_list(s: &mut App, which: WindowId, mut flow: Box<Flow>, typed: String) {
     flow.choices = choices(s, flow.rules.step());
+    flow.computers = crate::panes::projects::other_computers(s, flow.rules.step());
     let list = Opened::steps(flow, typed);
     s.open_dialog(which, Dialog::Commands(Box::new(list)));
 }
@@ -199,7 +215,24 @@ pub(crate) fn begin(s: &mut App, typed: &str, tx: &mut Tx) {
     if hire::resume(s, tx) {
         return;
     }
-    let flow = Flow::standing(rules::Flow::new(typed));
+    begin_steps(s, which, Flow::standing(rules::Flow::new(typed)), tx);
+}
+
+pub(crate) fn begin_with_saved_persona(
+    s: &mut App,
+    slot: alfonso_core::wire::persona_authoring::SlotReference,
+    tx: &mut Tx,
+) {
+    let which = s.windows.id_of(tx.window_key());
+    if s.windows.get(which).dialog.is_some() {
+        return;
+    }
+    let mut flow = Flow::standing(rules::Flow::new(""));
+    flow.saved_persona = Some(slot);
+    begin_steps(s, which, flow, tx);
+}
+
+fn begin_steps(s: &mut App, which: WindowId, flow: Box<Flow>, tx: &mut Tx) {
     show_list(s, which, flow, String::new());
     stepped(s, which, tx);
     crate::ui::focus_when_shown(tx, FIELD);
@@ -208,12 +241,11 @@ pub(crate) fn begin(s: &mut App, typed: &str, tx: &mut Tx) {
 /// Whether a hire into project `id` asks which workspace the project should
 /// go into, because it belongs to none.
 pub(crate) fn asks_workspace_for(s: &App, id: &str) -> bool {
-    rules::asks_for_workspace()
-        && s.data
-            .projects
-            .registry
-            .as_ref()
-            .is_some_and(|list| rules::unplaced(list, id).is_some())
+    s.data
+        .projects
+        .registry
+        .as_ref()
+        .is_some_and(|list| rules::unplaced(list, id).is_some())
 }
 
 /// Opens New Alfonso at the question of which workspace the project `id`,
@@ -277,13 +309,9 @@ pub(crate) fn save_personas(
     opening: &str,
     result: Result<PersonaChoices, Failure>,
 ) {
-    if s.windows
-        .get(which)
-        .dialog
-        .as_ref()
-        .is_some_and(|dialog| sent(dialog, opening))
+    if let Some(Dialog::Commands(list)) = s.dialog_in_mut(which, |dialog| sent(dialog, opening))
+        && let Some(flow) = list.flow.as_mut()
     {
-        let flow = opened_mut(s, which).unwrap().flow.as_mut().unwrap();
         flow.personas.finish(result);
     }
 }
@@ -345,6 +373,20 @@ pub(super) fn picked(s: &mut App, picked: Picked, tx: &mut Tx) {
             to_hire(s, which, Spot::Project { id, name }, tx)
         }
         Picked::Row(Pick::WorkspaceHead) => to_hire(s, which, Spot::WorkspaceHead, tx),
+        Picked::Row(Pick::AnotherComputer) => {
+            let Some(list) = opened(s, which) else {
+                return;
+            };
+            let Some(flow) = list.flow.as_ref() else {
+                return;
+            };
+            if flow.saved_persona.is_some() {
+                return;
+            }
+            let step = flow.rules.step().clone();
+            let typed = list.edit.text.clone();
+            crate::panes::projects::add_on_another_computer(s, step, typed, tx);
+        }
     }
 }
 
@@ -410,7 +452,10 @@ pub(crate) fn place(s: &App, space: &Space, spot: &Spot) -> Option<(Place, Optio
         (Spot::WorkspaceHead, Space::New { .. } | Space::Unassigned) => None,
         (Spot::NewProject { .. } | Spot::Unplaced { .. }, _) => {
             let list = s.data.projects.registry.as_ref()?;
-            let ids = rules::new_ids(list, space, spot, &outbox::new_id())?;
+            let ids = {
+                let own = alfonso_core::panes::projects::id_part(&outbox::new_id());
+                rules::new_ids(list, space, spot, &own)?
+            };
             let keys = (outbox::new_id(), outbox::new_id());
             let pending = rules::place_writes(
                 space,
@@ -448,7 +493,8 @@ fn to_hire(s: &mut App, which: WindowId, spot: Spot, tx: &mut Tx) {
 
 /// A list step goes on to the hire form as `enter` moves the steps, which it
 /// gives what is typed. The form is filled for the place picked: the very
-/// form the person left for the same place, or a new one.
+/// form the person left for the same place, or a new one with the words they
+/// typed for another place.
 fn on_to_hire(
     s: &mut App,
     which: WindowId,
@@ -467,9 +513,17 @@ fn on_to_hire(
     let step = flow.rules.step().clone();
     let form = match flow.kept.take() {
         Some((kept, form)) if kept == step => Some(form),
-        _ => match &step {
-            Step::Hire(space, spot) => place(s, space, spot)
-                .map(|(place, writes)| hire::Opened::in_steps(s, place, writes)),
+        left => match &step {
+            Step::Hire(space, spot) => place(s, space, spot).map(|(place, writes)| {
+                let mut form = hire::Opened::in_steps(s, place, writes);
+                if let Some((_, left)) = left {
+                    form.take_words(&left);
+                }
+                if let Some(slot) = &flow.saved_persona {
+                    form.pick_saved_persona(slot);
+                }
+                form
+            }),
             _ => None,
         },
     };
@@ -488,6 +542,23 @@ fn on_to_hire(
 /// Esc, or Backspace in an empty search, at a list step: back to the step
 /// before, or to the command list from the workspace step.
 pub(super) fn back_from_list(s: &mut App, tx: &mut Tx) -> bool {
+    let which = s.windows.id_of(tx.window_key());
+    // Back from the first step leaves the steps, and a hire form kept for
+    // coming back to its place goes with them.
+    let first = (opened(s, which).and_then(|list| list.flow.as_ref()))
+        .is_some_and(|flow| *flow.rules.step() == Step::Workspace);
+    if first && crate::dialog::discard::ask_to_leave_steps(s, tx) {
+        return true;
+    }
+    step_back(s, tx)
+}
+
+/// Back from the first step without its kept form, which the person let go.
+pub(crate) fn leave_first_step(s: &mut App, tx: &mut Tx) {
+    step_back(s, tx);
+}
+
+fn step_back(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let Some(mut flow) = opened_mut(s, which).and_then(|list| list.flow.take()) else {
         return false;
@@ -550,11 +621,14 @@ pub(crate) fn sync(s: &mut App, which: WindowId) -> bool {
         return false;
     };
     let now = choices(s, flow.rules.step());
-    if now == flow.choices {
+    let computers = crate::panes::projects::other_computers(s, flow.rules.step());
+    if now == flow.choices && computers == flow.computers {
         return false;
     }
     let list = opened_mut(s, which).expect("the open list");
-    list.flow.as_mut().expect("the steps").choices = now;
+    let flow = list.flow.as_mut().expect("the steps");
+    flow.choices = now;
+    flow.computers = computers;
     // The keyboard stays on the row it was on, found by what the row picks.
     // When that has gone it is on no row, so that Return picks nothing the
     // person didn't choose.
@@ -593,6 +667,16 @@ pub(crate) fn wants_registry(s: &App) -> bool {
             let dialog = s.windows.get(window).dialog.as_ref();
             in_steps(dialog) || super::new_project::asks(dialog)
         })
+}
+
+/// A New Fonso picker needs the same computer names and offers as the
+/// Projects form before it can show a way to that form.
+pub(crate) fn wants_project_computers(s: &App) -> bool {
+    s.windows.ids().into_iter().any(|which| {
+        opened(s, which)
+            .and_then(|list| list.flow.as_ref())
+            .is_some_and(|flow| matches!(flow.rules.step(), Step::Workspace | Step::Project(_)))
+    })
 }
 
 /// Whether `dialog` is one of the steps: the list or the hire form, whose
@@ -732,7 +816,9 @@ impl Flow {
             opening: outbox::new_id(),
             personas: rules::Personas::default(),
             choices: Choices::Reading,
+            computers: Vec::new(),
             kept: None,
+            saved_persona: None,
             moved: false,
             from_start: false,
         })

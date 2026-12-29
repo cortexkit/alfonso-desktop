@@ -18,12 +18,14 @@
 //! computer's own check; and one `ability_access.revoke` for each unticked,
 //! which needs none. While a grant is in the draft, Save names the check.
 //! An ability whose call was refused keeps the person's choice, and its row
-//! says why in the words below; the rest of the save stands. A helper that
-//! reads data for abilities on their computer and couldn't be verified, or
-//! is at another version than Browser and Computer Use there, is named on
-//! the row whether the ability is ticked on or saved on. The row says the
-//! ability stays on or off only when that helper is the ability's own and
-//! the list confirms it.
+//! says why in the words below; the rest of the save stands. One just ticked
+//! on whose choices can't be read goes back to off, and its row says why.
+//!
+//! A helper that reads data for abilities on their computer and couldn't be
+//! verified, or is at another version than Browser and Computer Use there,
+//! is named on the row whether the ability was ticked on or is saved on. The
+//! row says the ability stays on or off only when that helper is the
+//! ability's own and the list confirms it.
 //!
 //! An ability turned off while something of it was already under way, such
 //! as an email Apple Mail is sending, is off at once but not confirmed yet:
@@ -100,6 +102,7 @@ mod changes;
 mod entry;
 mod one_list;
 pub mod search;
+mod turned_back;
 mod unconfirmed;
 pub use batch::{BatchBefore, Checked, batch_refusal_words};
 pub use changes::{CHANGES, ChangesTick, gives};
@@ -1221,7 +1224,20 @@ fn refusal_detail(
         Refusal::SetupNeeded => {
             format!("{title} needs access on {here} first. Allow it there, then try again.")
         }
-        Refusal::SourceMissing => format!("{kept}: what it reads isn\u{2019}t on {here}."),
+        Refusal::SourceMissing { reader, remedy } => {
+            let mut words = match reader {
+                Some(reader) => {
+                    let on = if local { "this computer" } else { here };
+                    format!("{kept}: {} on {on} yet.", nothing_to_read(*reader))
+                }
+                None => format!("{kept}: what it reads isn\u{2019}t on {here}."),
+            };
+            if let Some(remedy) = remedy {
+                words.push(' ');
+                words.push_str(remedy);
+            }
+            words
+        }
         Refusal::ReaderUnverified(which) => format!(
             "Alfonso couldn\u{2019}t verify the {} reader on {here}. {update}",
             reader(which)
@@ -1279,6 +1295,17 @@ fn refusal_detail(
             format!("{words} Couldn\u{2019}t confirm the changes to {title}.")
         }
         Refusal::Unknown(words) => format!("{words} Its check shows what {here} has now."),
+    }
+}
+
+/// What isn't there for `reader`, before the computer it isn't on.
+fn nothing_to_read(reader: Reader) -> &'static str {
+    match reader {
+        Reader::Calendar => "there\u{2019}s no calendar",
+        Reader::Contacts => "there are no contacts",
+        Reader::Reminders => "there are no reminders",
+        Reader::Mail => "no mail account is set up",
+        Reader::Messages => "there are no messages",
     }
 }
 
@@ -1360,6 +1387,8 @@ pub struct Read<'a> {
     pub list: Option<&'a [Ability]>,
     /// What that list said of grants of several abilities.
     pub grant_items: GrantItems,
+    /// Whether this Mac can limit the local Mail and Messages reader to selected folders.
+    pub separate_folders: bool,
     /// Why the last read failed, while it did.
     pub failed: Option<&'a str>,
     /// Which computer's abilities these are, and whether a check may
@@ -1412,10 +1441,11 @@ pub struct PickList {
 pub struct AbilityRow {
     pub ability: String,
     pub title: String,
-    /// "@cortexkit · version 1.0.0 · It can read."
-    pub line: String,
-    /// What it may do alone, the end of that line: "It can read."
-    pub may: &'static str,
+    /// The publisher and version, apart from the access already visible in
+    /// the heading when the Catalog has no description.
+    pub publisher_version: String,
+    /// The access saved for this ability, such as “Reads your calendars.”
+    pub may: String,
     pub check: Check,
     /// Whether a press on the check changes it.
     pub checkable: bool,
@@ -1451,6 +1481,12 @@ pub struct AbilityRow {
     /// Why it can't run on its computer, and what the person can do, under
     /// a row the list marks as unavailable.
     pub unusable: Option<Unusable>,
+}
+
+impl AbilityRow {
+    pub fn line(&self) -> String {
+        format!("{} · {}", self.publisher_version, self.may)
+    }
 }
 
 /// What the section's card holds.
@@ -1528,25 +1564,40 @@ fn publisher(id: &str) -> Option<&str> {
         .filter(|scope| scope.starts_with('@') && scope.len() > 1)
 }
 
-/// "@cortexkit · version 1.0.0 · It can read.": the ability's publisher,
-/// version and whether it can make changes, as its package says, or, where the
-/// person decides that, as is saved (`may_change`), whatever the tick says.
-fn line(ability: &Ability, may_change: Option<bool>) -> String {
-    let acts = may(ability, may_change);
+fn publisher_version(ability: &Ability) -> String {
     publisher(&ability.ability)
         .map(str::to_owned)
         .into_iter()
-        .chain([format!("version {}", ability.version), acts.to_owned()])
+        .chain([format!("version {}", ability.version)])
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
 }
 
-fn may(ability: &Ability, may_change: Option<bool>) -> &'static str {
-    if may_change.unwrap_or(ability.acts) {
-        "It can read and make changes."
-    } else {
-        "It can read."
+/// What the ability is for, in words that are as true of one that is switched
+/// off as of one that is on: they don't say that the Alfonso can do it now.
+fn may(ability: &Ability, may_change: Option<bool>) -> String {
+    let changes = may_change.unwrap_or(ability.acts);
+    match (yours(&ability.ability), changes) {
+        (Some(yours), false) => format!("Reads your {yours}."),
+        (Some(yours), true) => format!("Reads and changes your {yours}."),
+        (None, false) => "Reads only.".to_owned(),
+        (None, true) => "Reads and makes changes.".to_owned(),
     }
+}
+
+/// What of the person's one of CortexKit's own abilities is about, by its
+/// package. None for any other: only its publisher knows what it reads.
+fn yours(package: &str) -> Option<&'static str> {
+    Some(match package.strip_prefix("@cortexkit/ability-")? {
+        "calendar" => "calendars",
+        "contacts" => "contacts",
+        "reminders" => "reminders",
+        "messages" => "messages",
+        "mail" => "mail",
+        "notes" => "notes",
+        "photos" => "photos",
+        _ => return None,
+    })
 }
 
 /// What an ability's lists list, when every list names it the same.
@@ -1629,6 +1680,20 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
         (true, _) => Asked::TurnOn,
     };
     let words = |refusal: &Refusal, granting: bool| {
+        if matches!(read.place, Place::Here)
+            && granting
+            && let Some(reader) = turned_back::disk_reader(ability)
+        {
+            match refusal {
+                Refusal::SetupNeeded if read.separate_folders => {
+                    return format!("In Files & Folders, let “Mail and Messages for Fonsos” access the {} folder.", reader.name());
+                }
+                Refusal::SetupNeeded => return "Give “Mail and Messages for Fonsos” Full Disk Access.".into(),
+                Refusal::SourceMissing { .. } if reader == Reader::Mail => return "Open Apple Mail, add an account if needed and wait for your mail to load.".into(),
+                Refusal::SourceMissing { .. } => return "Open Messages and sign in on this Mac.".into(),
+                _ => {}
+            }
+        }
         if let Refusal::AddressTaken(agent) = refusal {
             let name = agent
                 .as_deref()
@@ -1701,6 +1766,10 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
         .line(ability)
         .filter(|_| saved != Some(true))
         .map(str::to_owned);
+    let changed_since = || {
+        let at = paired.map_or("this computer", plugins::computer);
+        outdated(&ability.title, at)
+    };
     let mut refused = draft
         .refused
         .get(id)
@@ -1719,12 +1788,30 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
             !matches!(refusal, batch::RowRefusal::OnlyReading)
                 || draft.saved_changes(ability) != Some(true)
         })
-        .map(|(asked, refusal)| match refusal {
-            batch::RowRefusal::Reason(refusal) => words(refusal, asked),
-            batch::RowRefusal::AlsoRefused => "Nothing was saved. Check this one too.".into(),
-            batch::RowRefusal::OnlyReading => changes::only_reading(&ability.title),
+        // Returning from Settings checks the reader again without turning
+        // it on. The new result replaces the reason the switch went off.
+        .and_then(|(asked, refusal)| {
+            if matches!(read.place, Place::Here) && draft.reader_turned_back(ability) {
+                match held {
+                    Some(ChoicesRead::Read(_)) => return None,
+                    Some(ChoicesRead::Refused(now)) => return Some(words(now, true)),
+                    Some(ChoicesRead::Outdated) => return Some(changed_since()),
+                    _ => {}
+                }
+            }
+            Some(match refusal {
+                batch::RowRefusal::Reason(refusal) => words(refusal, asked),
+                batch::RowRefusal::AlsoRefused => "Nothing was saved. Check this one too.".into(),
+                batch::RowRefusal::OnlyReading => changes::only_reading(&ability.title),
+                batch::RowRefusal::Outdated => changed_since(),
+            })
         })
         .or_else(|| match held {
+            Some(ChoicesRead::Refused(refusal))
+                if matches!(read.place, Place::Here) && draft.reader_setup(ability, held) =>
+            {
+                Some(words(refusal, true))
+            }
             // Nor can a tick for changes be saved without the choices, so
             // the row says why where it would otherwise keep quiet.
             Some(ChoicesRead::Refused(refusal))
@@ -1747,10 +1834,7 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
                 refusal @ (Refusal::ReaderUnverified(_) | Refusal::ReaderMismatch(_)),
             )) if on == Some(true) => Some(words(refusal, true)),
             // Under a saved grant too, which shows nothing it reads.
-            Some(ChoicesRead::Outdated) if on == Some(true) => Some(outdated(
-                &ability.title,
-                paired.map_or("this computer", plugins::computer),
-            )),
+            Some(ChoicesRead::Outdated) if on == Some(true) => Some(changed_since()),
             _ => None,
         });
     // What was wrong with the typed address stands under its field, while
@@ -1780,7 +1864,7 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
     AbilityRow {
         ability: id.clone(),
         changes: draft.changes_tick(ability, read.name, noun(choices), checkable),
-        line: line(ability, draft.saved_changes(ability)),
+        publisher_version: publisher_version(ability),
         may: may(ability, draft.saved_changes(ability)),
         check: match on {
             Some(true) => Check::On,

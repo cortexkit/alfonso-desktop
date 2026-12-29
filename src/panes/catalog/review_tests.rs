@@ -32,6 +32,116 @@ mod rows;
 mod signed;
 mod used_by;
 
+#[test]
+fn publisher_notes_keep_the_access_decision_and_identify_affected_fonsos() {
+    for (name, set) in [
+        (
+            "changes",
+            (|s: &mut App| scenes::many::update_notes(s, false, true)) as fn(&mut App),
+        ),
+        ("access", scenes::access_notes),
+    ] {
+        let mut rt = showing(set);
+        let before = read(&rt);
+        let sent = recording(&mut rt);
+        assert!(before.0);
+        let avatars = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("catalog-use-avatar-"))
+            })
+            .count();
+        assert_eq!(
+            avatars,
+            match name {
+                "access" => 6,
+                "changes" => 4,
+                _ => 0,
+            },
+            "{name}"
+        );
+        if name == "access" {
+            assert!(crate::screen_tests::top_of(&rt, "+37").is_some());
+            assert!(!before.2);
+            assert!(crate::screen_tests::top_of(&rt, "Used by 43 Fonsos").is_some());
+            assert!(
+                crate::screen_tests::top_of(&rt, "Allow more access for GitHub activity").is_some()
+            );
+        }
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .all(|(op, _)| !matches!(op, Op::CatalogReviewApply))
+        );
+    }
+}
+
+#[test]
+fn updates_open_on_changes_and_switch_by_click_and_keyboard_without_approval() {
+    use crate::screen_tests::{rect_of, top_of};
+    use rune::{Key, KeyEvent, Mods};
+    let mut rt = showing(|s| scenes::many::update_notes(s, false, true));
+    let sent = recording(&mut rt);
+    let change = "If the Fonso works on another branch, it names that branch in its reply.";
+    assert!(top_of(&rt, "What’s new").is_some());
+    assert!(top_of(&rt, "From CortexKit").is_some());
+    assert!(top_of(&rt, "Used by 4 Fonsos").is_some());
+    assert!(rect_of(&rt, "catalog-review-compare").is_none());
+    assert!(!rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| t.contains("No new permissions"))
+    }));
+    // The Catalog behind the review also lists the parent persona.
+    let parent_in_review = |rt: &Runtime<App>| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.path.contains(crate::dialog::SURFACE)
+                && e.text.as_deref() == Some("Fonso base")
+        })
+    };
+    assert!(!parent_in_review(&rt));
+    assert!(top_of(&rt, change).is_some());
+    let original = read(&rt);
+    assert!(original.0 && original.2, "{original:?}");
+    super::tests::press(&mut rt, "catalog-update-details");
+    settle(&mut rt, 3);
+    assert!(parent_in_review(&rt));
+    assert!(top_of(&rt, change).is_none());
+    assert!(rect_of(&rt, "catalog-review-compare").is_some());
+    rt.update(|_, tx| tx.focus("catalog-update-changes", false));
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, change).is_some());
+    assert!(!parent_in_review(&rt));
+    assert!(rect_of(&rt, "catalog-review-compare").is_none());
+    assert_eq!(read(&rt), original);
+    assert!(
+        !sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, _)| matches!(op, Op::CatalogReviewApply | Op::CatalogReviewCompare))
+    );
+}
+
+#[test]
+fn a_first_install_has_no_update_tabs() {
+    let rt = showing(|s| scenes::recorded(s, Look::Persona));
+    assert!(crate::screen_tests::rect_of(&rt, "catalog-update-changes").is_none());
+    assert!(crate::screen_tests::rect_of(&rt, "catalog-update-details").is_none());
+    assert!(read(&rt).2);
+}
+
 /// A window of 1280 by 800 points, one of the sizes the review was drawn
 /// at, showing the picture `scene`.
 fn showing(scene: fn(&mut App)) -> Runtime<App> {
@@ -148,6 +258,66 @@ fn applies(sent: &std::sync::Mutex<Vec<Op>>) -> usize {
         .iter()
         .filter(|op| **op == Op::CatalogReviewApply)
         .count()
+}
+
+#[test]
+fn catalog_review_setup_offer_keeps_the_review_without_reapplying() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    use crate::screen_tests::rect_of;
+    const OFFER: &str = "catalog-review-setup-operator-prompt";
+    for reason in ["setup_required", "timeout"] {
+        let mut rt = showing(|s| scenes::recorded(s, Look::UpdateWithPicks));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        rt.update(move |s, _| {
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+            setup::service_setup_required(s);
+            Shown::quiet(&mut s.data.cloud_catalog).calls = Some(Arc::new(move |request| {
+                log.lock().unwrap().push(request.op());
+                if request.op() != Op::CatalogReviewApply {
+                    return Err(CallError::NotSent("not in this test".into()));
+                }
+                Err(CallError::Module(serde_json::from_value(json!({
+                    "code": "operator_presence_unavailable", "message": "Verification unavailable",
+                    "detail": {"reason": reason}
+                })).unwrap()))
+            }));
+        });
+        let picked = |rt: &Runtime<App>| {
+            super::review::opened(&rt.state, rt.state.windows.first_id())
+                .unwrap()
+                .dialog
+                .reviewed()
+                .unwrap()
+                .picked()
+                .clone()
+        };
+        let defaults = picked(&rt);
+        let id = drawn(&rt).0;
+        rt.update(move |s, tx| super::review::pick(s, id, "calendar", "cal-shared", tx));
+        rt.update(move |s, tx| super::review::pick(s, id, "digest", "room-updates", tx));
+        settle(&mut rt, 3);
+        let before = picked(&rt);
+        assert_ne!(before, defaults, "the choice differs from a fresh review");
+        assert!(read(&rt).2, "the review is ready to update");
+        let (id, drawn) = drawn(&rt);
+        rt.update(move |s, tx| super::review::install_pressed(s, id, &drawn, tx));
+        setup::wait_for(&mut rt, |rt| {
+            super::review::opened(&rt.state, rt.state.windows.first_id())
+                .is_some_and(|opened| opened.dialog.ending().is_some())
+        });
+        if reason == "timeout" {
+            assert!(rect_of(&rt, OFFER).is_none());
+        } else {
+            setup::wait_for(&mut rt, |rt| rect_of(rt, OFFER).is_some());
+            setup::visit_sheet(&mut rt, OFFER);
+            rt.update(|s, _| setup::service_ready(s));
+            setup::wait_for(&mut rt, |rt| read(rt).2);
+            assert_eq!(picked(&rt), before);
+            assert!(rect_of(&rt, OFFER).is_none());
+        }
+        assert_eq!(applies(&sent), 1);
+    }
 }
 
 /// A press on Install drawn for the skill's review approves it once,
@@ -310,6 +480,8 @@ fn clipping_users_does_not_hide_the_total_or_claim_that_files_are_missing() {
     };
     assert!(lines(&rt).iter().any(|text| text == "1 more"));
     assert!(service.sent(Op::CatalogReviewCompare).is_empty());
+    super::tests::press(&mut rt, "catalog-update-details");
+    settle(&mut rt, 3);
     super::tests::press(&mut rt, "catalog-review-compare");
     settle(&mut rt, 6);
     assert_eq!(service.sent(Op::CatalogReviewCompare).len(), 1);

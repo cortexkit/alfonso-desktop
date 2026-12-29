@@ -63,10 +63,20 @@ pub(super) fn change_answer(
             terminal(peer, reply)
         }
         Ok((reply, MutationVerdict::DidNotRun)) => {
-            // The verdict alone decides that the change didn't run; the
-            // terminal's refusal, when it has one, only says why, for the log.
-            if reply.kind == CallFrameKind::Error && !reply.binary {
-                refusal(&reply.body, false);
+            // Only the verdict proves the change didn't run. A restore hint
+            // explains the wait without changing whether we may try again.
+            if reply.kind == CallFrameKind::Error
+                && !reply.binary
+                && let Some(LinkError::Refused {
+                    code,
+                    detail: Some(detail),
+                    ..
+                }) = refusal(&reply.body, false)
+                && code == "fed_target_unavailable"
+                && serde_json::from_slice::<serde_json::Value>(&detail)
+                    .is_ok_and(|d| d["host_reason"] == "restoring")
+            {
+                return Err(LinkError::NotSentRestoring);
             }
             Err(LinkError::NotSent { timed_out })
         }

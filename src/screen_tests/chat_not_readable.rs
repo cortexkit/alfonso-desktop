@@ -9,7 +9,7 @@ use crate::source::reach::fake::refusal;
 use crate::state::App;
 use crate::views::{self, Component, Node};
 
-const WORDS: &str = "This chat can't be shown in the app.";
+const WORDS: &str = "This chat can’t be shown in the app.";
 const PAGE: &[u8] = include_bytes!("../../fixtures/phone-reader-chat-not-readable-v1/01-page.json");
 
 /// The side beside a worker's transcript. It makes reads of its own (the
@@ -191,7 +191,7 @@ fn chat_not_readable_notice_replaces_the_workers_transcript() {
         &window.rt,
         "Token counts are unavailable for this chat."
     ));
-    assert!(drawn(&window.rt, "gpt-6.1-sol"));
+    assert!(drawn(&window.rt, "GPT-6.1 Sol"));
 }
 
 #[test]

@@ -77,6 +77,10 @@ impl Entorhinal {
                     Ok(serde_json::to_vec(&json!({"result": {"packages": packages}})).unwrap())
                 }
                 Op::CatalogUsedBy => {
+                    let mut queued = held.queued.lock().unwrap();
+                    if let Some(at) = queued.iter().position(|(op, _)| *op == Op::CatalogUsedBy) {
+                        return queued.remove(at).1;
+                    }
                     let alfonso = held.alfonso.lock().unwrap().clone();
                     served(USES, "read-from-peer", |reply| {
                         reply["result"]["package"] = body["params"]["package"].clone();
@@ -154,6 +158,74 @@ fn side(rt: &Runtime<App>) -> u64 {
         .find(|(_, kind)| *kind == Component::Package)
         .unwrap()
         .0
+}
+
+#[test]
+fn catalog_remove_setup_offer_keeps_the_plan_without_resending() {
+    use crate::dialog::setup::operator_prompt_scenes as setup;
+    const PACKAGE: &str = "@cortexkit/plugin-sample";
+    for reason in ["setup_required", "timeout"] {
+        let service = Entorhinal::default();
+        service.queue(
+            Op::CatalogRemovePreview,
+            served(REMOVALS, "preview", |_| {}),
+        );
+        service.queue(
+            Op::CatalogRemoveFromAll,
+            Err(CallError::Module(
+                serde_json::from_value(json!({
+                    "code": "operator_presence_unavailable", "message": "Verification unavailable",
+                    "detail": {"reason": reason}
+                }))
+                .unwrap(),
+            )),
+        );
+        let mut rt = picked(&service, PACKAGE, "plugin", true);
+        rt.update(|s, _| setup::service_setup_required(s));
+        let pane = side(&rt);
+        press(&mut rt, &manage::remove_key(pane));
+        until(&mut rt, |rt| shows(rt, removal::UNINSTALLS));
+        let confirm = format!("catalog-{pane}-remove-confirm");
+        let offer = format!("catalog-{pane}-remove-setup-operator-prompt");
+        press(&mut rt, &confirm);
+        let removal = |rt: &Runtime<App>| {
+            rt.state
+                .data
+                .cloud_catalog
+                .removals
+                .of(PACKAGE)
+                .unwrap()
+                .write
+                .is_some()
+        };
+        setup::wait_for(&mut rt, |rt| {
+            rt.state
+                .data
+                .cloud_catalog
+                .removals
+                .of(PACKAGE)
+                .unwrap()
+                .write
+                .as_ref()
+                .is_some_and(|write| {
+                    matches!(
+                        write.stage,
+                        removal::Stage::Failed(_) | removal::Stage::CannotAsk(_)
+                    )
+                })
+        });
+        if reason == "timeout" {
+            assert!(rect_of(&rt, &offer).is_none());
+        } else {
+            setup::wait_for(&mut rt, |rt| rect_of(rt, &offer).is_some());
+            setup::visit_sheet(&mut rt, &offer);
+            rt.update(|s, _| setup::service_ready(s));
+            setup::wait_for(&mut rt, |rt| !removal(rt));
+            assert!(rect_of(&rt, &offer).is_none());
+            assert!(rect_of(&rt, &confirm).is_some());
+        }
+        assert_eq!(service.sent(Op::CatalogRemoveFromAll).len(), 1);
+    }
 }
 
 #[test]
@@ -285,6 +357,145 @@ fn catalog_remove_confirms_the_plan_shown_and_reads_a_stale_one_again() {
         "f5e0aeac263bcc6e61016c7c505956c628b9c3c766763faa4aa490d6672d046b"
     );
     assert_ne!(sent[1]["request_key"], sent[0]["request_key"]);
+}
+
+#[test]
+fn an_enabled_plugin_is_not_unused_while_the_main_computer_catches_up() {
+    const PLUGIN: &str = "@cortexkit/plugin-sample";
+    let service = Entorhinal::default();
+    service.queue(
+        Op::CatalogUsedBy,
+        Ok(serde_json::to_vec(&json!({"result":{"package":PLUGIN,"users":[]}})).unwrap()),
+    );
+    service.queue(
+        Op::CatalogRemovePreview,
+        served(REMOVALS, "preview", |_| {}),
+    );
+    let mut rt = picked(&service, PLUGIN, "plugin", true);
+    let count_here = |s: &mut App, count| {
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/connections-app-v1.26/plugin-sign-in-watch.json"
+        ))
+        .unwrap();
+        let mut body = recorded["overview"]["reply"]["body"].clone();
+        let mut plugin = body["connections"][0].clone();
+        assert!(plugin["credential"].is_null());
+        assert_eq!(plugin["state"], "auth_required");
+        plugin["plugin"] = json!(PLUGIN);
+        plugin["enabled_for"] = json!(count);
+        body["connections"] = json!([plugin]);
+        let (overview, targets) = alfonso_core::wire::connections::overview_and_targets(Ok(
+            serde_json::to_vec(&body).unwrap(),
+        ))
+        .unwrap();
+        s.data.connections.overview = Some(overview);
+        s.data.connections.targets = targets;
+        assert_eq!(plugin_enabled_for(s, PLUGIN), Some(count));
+    };
+    rt.update(|s, _| count_here(s, 1));
+    until(&mut rt, |rt| {
+        shows(rt, "Enabled for 1 Fonso on this computer.")
+    });
+    assert!(!shows(&rt, "No Fonso enabled"));
+    assert!(shows(&rt, "Sign in…"));
+    assert!(!shows(&rt, "Sign in again…"));
+    let pane = side(&rt);
+    let confirm = format!("catalog-{pane}-remove-confirm");
+    let names_consequences = |rt: &Runtime<App>| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.text.as_deref().is_some_and(|s| {
+                    s.contains("Also removes") || s.contains("What you allowed or blocked")
+                })
+        })
+    };
+    press(&mut rt, &manage::remove_key(pane));
+    until(&mut rt, |rt| shows(rt, removal::INCOMPLETE));
+    assert!(!shows(&rt, removal::NOTHING));
+    assert!(!names_consequences(&rt));
+    assert!(rect_of(&rt, &confirm).is_none());
+
+    // A grant can arrive after the button was drawn, before the next frame.
+    rt.update(|s, _| count_here(s, 0));
+    until(&mut rt, |rt| rect_of(rt, &confirm).is_some());
+    assert!(names_consequences(&rt));
+    rt.update(|_, tx| crate::ui::focus(tx, confirm.clone()));
+    until(&mut rt, |rt| holds(rt, &confirm));
+    rt.frame(1.);
+    count_here(&mut rt.state, 1);
+    crate::gate::take_authorized();
+    key(&mut rt, rune::Key::Enter);
+    assert!(crate::gate::take_authorized().is_empty());
+    assert!(service.sent(Op::CatalogRemoveFromAll).is_empty());
+    until(&mut rt, |rt| shows(rt, removal::INCOMPLETE));
+    let (agent, _) = first_alfonso(&rt);
+    service.queue(
+        Op::CatalogRemovePreview,
+        served(REMOVALS, "preview_detach", |reply| {
+            reply["result"]["uses"][0]["package"] = json!(PLUGIN);
+            reply["result"]["uses"][0]["user"]["id"] = json!(agent);
+        }),
+    );
+    service.queue(
+        Op::CatalogRemoveFromAll,
+        Err(CallError::Module(
+            serde_json::from_value(json!({"code":"hub_unavailable","message":"offline"})).unwrap(),
+        )),
+    );
+    key(&mut rt, rune::Key::Escape);
+    until(&mut rt, |rt| {
+        rect_of(rt, &manage::remove_key(pane)).is_some()
+    });
+    rt.frame(1.);
+    press(&mut rt, &manage::remove_key(pane));
+    until(&mut rt, |rt| rect_of(rt, &confirm).is_some());
+    rt.frame(1.);
+    press(&mut rt, &confirm);
+    until(&mut rt, |rt| {
+        shows(
+            rt,
+            "The main computer didn’t confirm the removal. Check that it’s online, then check the Catalog.",
+        )
+    });
+    assert_eq!(service.sent(Op::CatalogRemoveFromAll).len(), 1);
+    assert!(rect_of(&rt, &confirm).is_none());
+    assert!(!names_consequences(&rt));
+    key(&mut rt, rune::Key::Enter);
+    assert_eq!(service.sent(Op::CatalogRemoveFromAll).len(), 1);
+}
+
+#[test]
+fn a_new_dependency_closes_removal_even_for_a_directly_selected_package() {
+    let service = Entorhinal::default();
+    let name = "@cortexkit/plugin-sample";
+    let mut rt = picked(&service, name, "plugin", true);
+    let pane = side(&rt);
+    service.queue(
+        Op::CatalogRemovePreview,
+        served(REMOVALS, "preview", |_| {}),
+    );
+    // The older listing omits the dependency graph. Its normal preview
+    // is still available, but a new requirement invalidates that preview.
+    press(&mut rt, &manage::remove_key(pane));
+    let confirm = format!("catalog-{pane}-remove-confirm");
+    until(&mut rt, |rt| rect_of(rt, &confirm).is_some());
+    rt.update(|_, tx| crate::ui::focus(tx, confirm.clone()));
+    until(&mut rt, |rt| holds(rt, &confirm));
+    rt.frame(1.);
+    lifecycle_scenes::installed(&mut rt.state, |rows| {
+        let row = rows.iter_mut().find(|row| row["name"] == name).unwrap();
+        row["pinned"] = true.into();
+        row["here"] = "active".into();
+        row["selected"] = true.into();
+        row["required_by"] = json!(["@example/another-package"]);
+    });
+    crate::gate::take_authorized();
+    key(&mut rt, rune::Key::Enter);
+    until(&mut rt, |rt| shows(rt, "@example/another-package"));
+    assert!(rect_of(&rt, &confirm).is_none());
+    assert!(rect_of(&rt, &manage::remove_key(pane)).is_none());
+    assert!(crate::gate::take_authorized().is_empty());
+    assert!(service.sent(Op::CatalogRemoveFromAll).is_empty());
 }
 
 /// The list changes after the review was drawn, before the next press.

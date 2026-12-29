@@ -228,6 +228,7 @@ impl Desktop {
         self.record("never-checked");
         self.cursor(0);
         self.step();
+        self.press();
         self.record("recent");
         self.step();
         self.record("complete-no-offer");
@@ -244,6 +245,7 @@ impl Desktop {
         self.record("never-checked");
         self.cursor(0);
         self.step();
+        self.press();
         self.record("started");
         self.step();
         self.expect(Op::CatalogInstalled, bytes(reply));
@@ -265,17 +267,57 @@ fn bytes(reply: &Value) -> Answer {
 }
 
 #[test]
-fn hidden_discovery_uses_the_service_at_the_deadline_and_manual_refresh_joins() {
+fn a_service_check_updates_two_windows_without_a_background_request() {
+    let mut d = Desktop::new();
+    d.two_windows();
+    d.step();
+    d.record("complete-with-offer");
+    d.cursor(0);
+    d.step();
+    d.step();
+    assert!(
+        catalog::discovered_updates(&d.app).unwrap().rows()[0]
+            .choice()
+            .is_some()
+    );
+    assert_eq!(d.facts().checked_at, Some(700));
+    for _ in 0..6 {
+        d.now += Duration::from_secs(600);
+        d.step();
+        d.counts(0, 1, 0);
+        assert!(d.held().check_wake.is_none());
+    }
+    d.cursor(1);
+    d.record("complete-no-offer");
+    d.step();
+    d.step();
+    d.section(Section::Known(Vec::new()), Some(600700));
+    d.counts(0, 2, 0);
+    d.press();
+    d.record("recent");
+    d.step();
+    d.counts(1, 2, 0);
+    d.record("complete-no-offer");
+    d.step();
+    d.step();
+    d.section(Section::Known(Vec::new()), Some(600700));
+    d.counts(1, 3, 0);
+    assert!(d.held().check_wake.is_none());
+}
+
+#[test]
+fn hidden_discovery_waits_for_the_service_and_repeated_manual_refresh_joins() {
     let mut d = Desktop::new();
     d.two_windows();
     d.verify_empty();
     let due = d.now + Duration::from_secs(600);
-    assert_eq!(d.held().check_wake.as_ref().unwrap().deadline, due);
+    assert!(d.held().check_wake.is_none());
     d.now = due - Duration::from_millis(1);
     d.step();
     d.counts(1, 2, 0);
 
     d.now = due;
+    d.press();
     d.record("started");
     d.step();
     d.section(Section::Checking, None);
@@ -325,6 +367,7 @@ fn catalog_visibility_does_not_retire_baseline_or_verification_reads() {
     d.counts(0, 1, 1);
 
     d.quiet().events.push(baseline);
+    d.press();
     d.record("recent");
     d.step();
     d.record("complete-with-offer");
@@ -340,10 +383,7 @@ fn catalog_visibility_does_not_retire_baseline_or_verification_reads() {
     d.step();
     assert!(matches!(d.facts().catalog, Section::Known(_)));
     assert_eq!(d.facts().checked_at, Some(700));
-    assert_eq!(
-        d.held().check_wake.as_ref().unwrap().deadline,
-        d.now + Duration::from_secs(600)
-    );
+    assert!(d.held().check_wake.is_none());
     assert!(
         catalog::discovered_updates(&d.app).unwrap().rows()[0]
             .choice()
@@ -359,6 +399,7 @@ fn a_reported_resync_retires_verification_before_the_watch_event_is_applied() {
     d.record("never-checked");
     d.cursor(0);
     d.step();
+    d.press();
     d.record("started");
     d.step();
     d.record("complete-with-offer");
@@ -396,7 +437,7 @@ fn a_reported_resync_withdraws_known_as_checking_before_inbox_delivery() {
     let mut d = Desktop::new();
     d.two_windows();
     d.verify_empty();
-    let due = d.held().check_wake.as_ref().unwrap().deadline;
+    assert!(d.held().check_wake.is_none());
 
     d.quiet().local.report_notice_for_test(1);
     assert!(!catalog::refresh_updates(&mut d.app));
@@ -419,7 +460,7 @@ fn a_reported_resync_withdraws_known_as_checking_before_inbox_delivery() {
     d.section(Section::Checking, None);
     d.step();
     d.section(Section::Known(Vec::new()), Some(600700));
-    assert_eq!(d.held().check_wake.as_ref().unwrap().deadline, due);
+    assert!(d.held().check_wake.is_none());
     d.counts(1, 3, 0);
 }
 
@@ -446,7 +487,7 @@ fn reported_watch_loss_does_not_appear_as_an_ordinary_resync() {
 fn notices_and_hidden_retirements_coalesce_after_the_outstanding_inventory() {
     let mut d = Desktop::new();
     d.verify_empty();
-    let due = d.held().check_wake.as_ref().unwrap().deadline;
+    assert!(d.held().check_wake.is_none());
     d.cursor(1);
     d.record("complete-with-offer");
     d.step();
@@ -466,7 +507,7 @@ fn notices_and_hidden_retirements_coalesce_after_the_outstanding_inventory() {
     assert!(rows.iter().all(|row| row.inventory.offer.is_none()));
     d.step();
     d.section(Section::Known(Vec::new()), Some(600700));
-    assert_eq!(d.held().check_wake.as_ref().unwrap().deadline, due);
+    assert!(d.held().check_wake.is_none());
     d.counts(1, 4, 0);
 }
 
@@ -490,6 +531,7 @@ fn a_refused_check_latches_until_a_press_or_a_new_watch_incarnation() {
         d.record("never-checked");
         d.cursor(0);
         d.step();
+        d.press();
         refuse(&d);
         d.step();
         d.record("complete-no-offer");
@@ -525,6 +567,7 @@ fn a_refused_check_latches_until_a_press_or_a_new_watch_incarnation() {
         d.record("never-checked");
         d.step();
         assert!(catalog::discovered_updates(&d.app).is_none());
+        d.press();
         d.record("recent");
         d.step();
         d.section(Section::Checking, None);
@@ -565,6 +608,7 @@ fn reconnect_retires_the_check_reply_and_failed_initial_watch_does_not_restart()
     d.counts(2, 3, 0);
 
     d.quiet().events.push(check);
+    d.press();
     d.record("recent");
     d.step();
     d.section(Section::Checking, None);
@@ -578,6 +622,7 @@ fn interruption_and_expiry_wait_for_a_cursor_and_the_old_check_to_drain() {
     d.record("never-checked");
     d.cursor(0);
     d.step();
+    d.press();
     d.record("started");
     d.step();
     let check = d.quiet().events.pop().unwrap();
@@ -597,10 +642,11 @@ fn interruption_and_expiry_wait_for_a_cursor_and_the_old_check_to_drain() {
     d.cursor(0);
     d.step();
     d.step();
-    d.section(Section::Checking, None);
+    assert!(matches!(d.facts().catalog, Section::Known(_)));
     d.counts(1, 2, 0);
 
     d.quiet().events.push(check);
+    d.press();
     d.record("recent");
     d.step();
     d.section(Section::Checking, None);
@@ -652,7 +698,7 @@ fn inactive_source_withdraws_known_and_discards_the_press() {
     ] {
         let mut d = Desktop::new();
         d.verify_empty();
-        let wake = d.held().check_wake.as_ref().unwrap().token.clone();
+        assert!(d.held().check_wake.is_none());
         d.app.data.sign_ins_transport_epoch = epoch;
         d.quiet().check_eligible = allowed;
         assert!(!catalog::refresh_updates(&mut d.app));
@@ -664,7 +710,7 @@ fn inactive_source_withdraws_known_and_discards_the_press() {
         assert!(matches!(d.facts().computer, Section::Known(_)));
         assert!(catalog::discovered_updates(&d.app).is_none());
         assert!(d.held().check_wake.is_none());
-        assert!(!catalog::fire_check_wake(&mut d.app, &wake));
+        assert!(d.held().check_wake.is_none());
         d.counts(1, 2, 0);
 
         d.app.data.sign_ins_transport_epoch = Some(21);
@@ -751,6 +797,7 @@ fn picker_and_software_report_proceed_while_the_catalog_check_is_unresolved() {
     d.record("never-checked");
     d.poll(picker);
     d.counts(0, 2, 1);
+    d.press();
     d.record("started");
     d.poll(picker);
     let check = d.quiet().events.pop().unwrap();
@@ -803,6 +850,7 @@ fn active_source_section_and_checked_time_follow_service_precedence() {
     d.counts(0, 1, 0);
 
     // The inventory before a check cannot prove the check is complete.
+    d.press();
     d.record("recent");
     d.step();
     d.section(Section::Checking, None);
@@ -874,6 +922,7 @@ fn active_source_section_and_checked_time_follow_service_precedence() {
     d.counts(1, 7, 0);
 
     d.now += Duration::from_secs(600);
+    d.press();
     d.expect(
         Op::CatalogCheckUpdates,
         bytes(&json!({"result":{"state":"unknown"}})),
@@ -894,6 +943,7 @@ fn active_source_section_and_checked_time_follow_service_precedence() {
     d.counts(2, 8, 0);
 
     d.now += Duration::from_secs(600);
+    d.press();
     d.record("agent-refused");
     d.step();
     d.section(Section::Checking, None);
@@ -912,6 +962,7 @@ fn active_source_section_and_checked_time_follow_service_precedence() {
     d.section(Section::Checking, None);
     assert!(catalog::discovered_updates(&d.app).is_none());
     d.counts(3, 10, 0);
+    d.press();
     d.record("recent");
     d.step();
     let mut verified = recording(CHECK, "complete-no-offer")["reply"].clone();
@@ -993,6 +1044,7 @@ fn service_section_covers_verification_partial_failure_denial_and_watch_refusal(
     d.counts(1, 3, 0);
 
     d.now += Duration::from_secs(600);
+    d.press();
     d.record("agent-refused");
     d.step();
     d.record("incomplete-with-offer");
@@ -1039,6 +1091,7 @@ fn complete_memory_offers_remain_display_only_in_the_typed_projection() {
         d.record("never-checked");
         d.cursor(0);
         d.step();
+        d.press();
         d.record("recent");
         d.step();
 
@@ -1180,6 +1233,7 @@ fn a_verified_partial_check_offers_only_its_choices_and_no_checked_time() {
     d.cursor(0);
     d.step();
     d.section(Section::Checking, None);
+    d.press();
     d.record("started");
     d.step();
     d.section(Section::Checking, None);
@@ -1392,6 +1446,53 @@ fn looking_for_updates_again_leaves_the_last_answer_standing() {
     d.watch(local::WatchEvent::Refused(installed_watch::Refusal::Denied));
     d.step();
     stands(&d, "the watch is refused");
+}
+
+#[test]
+fn a_finished_update_retires_the_old_offers_before_the_next_check() {
+    let mut d = Desktop::new();
+    d.verify_with(&recording(CHECK, "complete-no-offer")["reply"]);
+    let catalog = d.facts().catalog.clone();
+    assert!(!catalog_only(d.facts()).title_entry());
+    let mut status = subc_client_rs::UpdatesStatus::new(
+        Some(
+            serde_json::from_str(include_str!(
+                "../../../../fixtures/updates-v1/ck-service-and-module.json"
+            ))
+            .unwrap(),
+        ),
+        false,
+    );
+    let show = |d: &mut Desktop, status: &subc_client_rs::UpdatesStatus| {
+        d.app.data.software.0 = Report::Snapshot(Arc::new(status.clone()));
+        catalog::refresh_updates(&mut d.app);
+    };
+    show(&mut d, &status);
+    assert!(d.facts().title_entry());
+    assert_eq!(d.facts().computer().rows.len(), 2);
+    assert!(d.facts().computer().all.is_some());
+    let checked = status.report.as_ref().unwrap().checked_at_ms;
+    status.apply = Some(json!({
+        "run_id": "installed", "state": "succeeded", "result": "updated",
+        "finished_at_ms": checked + 13_405
+    }));
+    for refreshing in [false, true] {
+        status.refreshing = refreshing;
+        show(&mut d, &status);
+        assert_eq!(d.facts().computer, Section::Checking);
+        assert_eq!(d.facts().checked_at, None);
+        assert!(!d.facts().title_entry());
+        assert!(d.facts().computer().all.is_none());
+        assert_eq!(d.facts().catalog, catalog);
+    }
+    status.refreshing = false;
+    let report = status.report.as_mut().unwrap();
+    report.checked_at_ms += 61_679;
+    report.updates.clear();
+    show(&mut d, &status);
+    assert_eq!(d.facts().computer, Section::Known(Default::default()));
+    assert!(!d.facts().title_entry());
+    assert!(d.facts().checked_at.is_some());
 }
 
 mod switch;

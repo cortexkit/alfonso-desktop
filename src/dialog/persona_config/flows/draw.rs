@@ -19,7 +19,7 @@ use super::{
 };
 use crate::dialog::BODY_TAB;
 use crate::dialog::details::window::cards::{TITLE_LINE, marked};
-use crate::dialog::persona_config::draw::{CHECK_ROOM, card_slice, checkbox, held};
+use crate::dialog::persona_config::draw::{CHECK_ROOM, card_slice, check_glyph, checkbox, held};
 use crate::dialog::persona_config::{Opened, frozen, install, toggle};
 use crate::icons;
 use crate::state::{App, InWindow};
@@ -28,8 +28,8 @@ use crate::ui::icon;
 use crate::ui::scale::{
     FLOW_CHEVRON, FLOW_DISCLOSURE_INSET, FLOW_FACT_LABEL_WIDTH, FLOW_GLYPH_ICON, FLOW_GLYPH_TILE,
     FLOW_HEADING, FLOW_ITEM_GAP, FLOW_ITEM_PAD_Y, FLOW_KIND_INSET, FLOW_KIND_NAME_WIDTH,
-    FLOW_KIND_PAD_Y, FLOW_LOCK, FLOW_SECONDARY, FLOW_TITLE, FLOW_TRIGGER, FLOW_WHEN_WIDTH,
-    RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16, S24,
+    FLOW_KIND_PAD_Y, FLOW_SECONDARY, FLOW_TITLE, FLOW_TRIGGER, FLOW_WHEN_WIDTH, RADIUS_CARD, S2,
+    S4, S6, S8, S10, S12, S16, S24,
 };
 
 /// A flow row approximates the average height with disclosures open.
@@ -607,7 +607,7 @@ fn kind_check(s: &App, kind: &Kind, frozen: bool) -> El {
             .label(label)
             .checked(true)
             .disabled(true)
-            .child(icon(&icons::LOCK, FLOW_LOCK, s.palette.ink_3).a11y_hidden());
+            .child(check_glyph(s, Check::Locked));
     }
     let item = kind.row.item.clone();
     let check = checkbox(
@@ -745,8 +745,11 @@ fn choice_row(s: &App, kind: &Kind, drawn: &Drawn<'_>) -> El {
         .min_w(0.)
         .shrink()
         .gap(S2)
-        .opacity(if greyed { 0.6 } else { 1. })
-        .child(words(kind.row.title.clone(), FLOW_TITLE, p.ink))
+        .child(words(
+            kind.row.title.clone(),
+            FLOW_TITLE,
+            if greyed { p.ink_3 } else { p.ink },
+        ))
         .children(
             kind.package
                 .clone()

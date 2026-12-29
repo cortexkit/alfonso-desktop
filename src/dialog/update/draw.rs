@@ -8,14 +8,13 @@ use alfonso_core::setup::upgrade::{NeedsApproval, Preview};
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text};
 
 use super::{BACKUP, Opened, backup_ticked, key_of, open_settings, settings_key};
-use crate::dialog::setup::draw::{part_row, part_row_saying, prompt, words};
+use crate::dialog::setup::draw::{part_row, part_row_saying, prompt, run_in_a_terminal, words};
 use crate::dialog::{Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{
-    BODY, CODE, FOLDER_COMPUTER, RADIUS_CHIP, S2, S4, S8, S10, S12, S16, TOOL_TITLE,
-};
+use crate::ui::scale::{BODY, FOLDER_COMPUTER, S2, S4, S8, S10, S12, S16, TOOL_TITLE};
+use crate::ui::tick::tick_box;
 use crate::ui::{MEDIUM, REGULAR, icon, pressable};
 
 const WIDTH: f32 = 560.;
@@ -107,10 +106,24 @@ fn action(s: &InWindow, button: rules::Button) -> FootAction {
         Weight::Plain
     };
     let act = button.act;
-    foot_action(s, key_of(&act), button.label, weight).bind(move |control| {
-        pressable(control.focusable(true), move |s: &mut App, tx: &mut Tx| {
+    let foot = foot_action(s, key_of(&act), button.label, weight);
+    if act == Act::Stopping {
+        return foot.bind(|control| control.disabled(true));
+    }
+    foot.bind(move |control| {
+        // A release goes to the current handler at the pressed path. A new
+        // run must not receive the release of a press on the previous run.
+        let parent = match &act {
+            Act::Stop(id) => Some(format!("update-stop-run-{id}")),
+            _ => None,
+        };
+        let control = pressable(control.focusable(true), move |s: &mut App, tx: &mut Tx| {
             super::act(s, act.clone(), tx);
-        })
+        });
+        match parent {
+            Some(key) => row().key(key).child(control),
+            None => control,
+        }
     })
 }
 
@@ -119,12 +132,18 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
     let run = s.data.update.run.as_ref();
     match page {
         Page::Reading => vec![line(p, rules::READING).role("status")],
-        Page::CantPlan(why) | Page::Failed(why) => vec![line(p, why)],
-        Page::CutOff(last) => rules::cut_off_lines(last)
+        Page::CantPlan(why)
+        | Page::MacosTooOld(why)
+        | Page::PartlyTold(why)
+        | Page::Failed(why) => vec![line(p, why)],
+        Page::CutOff(last) => rules::cut_off_lines(last, s.data.update.left.as_ref())
             .iter()
             .map(|value| line(p, value))
             .collect(),
-        Page::TooOld => vec![line(p, rules::TOO_OLD), command(p)],
+        Page::TooOld => vec![
+            line(p, rules::TOO_OLD),
+            run_in_a_terminal(p, rules::TOO_OLD_COMMAND, BODY),
+        ],
         Page::UpToDate => vec![line(
             p,
             alfonso_core::panes::settings::updates::COMPUTER_CURRENT,
@@ -137,7 +156,7 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
             let rows = state
                 .parts
                 .iter()
-                .map(|part| part_row(p, part, setup_rules::under_way(state)));
+                .map(|part| part_row(p, part, setup_rules::standing(state)));
             // A prompt's box says what happens now, before the first stage.
             let waits = state.prompt.is_some() && state.phase.is_none();
             (!waits)
@@ -149,19 +168,23 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
                         .as_deref()
                         .map(|sentence| prompt(p, sentence, rules::PROMPT_NOTE)),
                 )
-                .chain(list(rows, height))
+                // Notices, such as what became of a cut-off update, stand above
+                // the parts while the run goes on.
                 .chain(notices(p, state))
+                .chain(run.stop_note().map(|note| line(p, note).role("status")))
+                .chain(list(rows, height))
                 .collect()
         }),
         Page::OutOfSight => vec![line(p, rules::LOST_SIGHT)],
         Page::Updated | Page::Partly => run.map_or_else(Vec::new, |run| {
-            let rows = run
-                .end_rows()
-                .into_iter()
-                .map(|part| part_row_saying(p, part, &rules::end_line(part).unwrap_or_default()));
+            let rows = run.end_rows().into_iter().map(|part| {
+                let said = rules::end_line(part).unwrap_or_default();
+                part_row_saying(p, part, setup_rules::standing(&run.state), &said)
+            });
+            let notes = rules::end_notes(run);
             list(rows, height)
                 .into_iter()
-                .chain(notices(p, &run.state))
+                .chain(notes.iter().map(|note| line(p, note)))
                 .collect()
         }),
         Page::NothingChanged { up_to_date } => {
@@ -176,11 +199,12 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
                 })
             }
         }
+        Page::Stopped => vec![line(p, rules::STOPPED_NOTE)],
         Page::Unseen => vec![line(p, rules::UNSEEN_NOTE)],
     }
 }
 
-/// `ck`'s notices, which stay in sight whatever the page shows.
+/// `ck`'s notices on a running page, above its parts.
 fn notices(p: &Palette, state: &alfonso_core::setup::state::SetupState) -> Vec<El> {
     state.notices.iter().map(|notice| line(p, notice)).collect()
 }
@@ -201,27 +225,6 @@ fn list(rows: impl Iterator<Item = El>, height: f32) -> Option<El> {
             .scroll(ScrollSpec::default())
             .children(rows)
     })
-}
-
-/// The command for a `ck` too old for this dialog, written as code.
-fn command(p: &Palette) -> El {
-    let [before, after] = rules::TOO_OLD_NOTE;
-    let plain = |value: &str| text(value.trim()).font(BODY).color(p.ink_2);
-    row()
-        .label(format!("{before}{}{after}", rules::TOO_OLD_COMMAND))
-        .role("note")
-        .gap(S4)
-        .center_y()
-        .child(plain(before).a11y_hidden())
-        .child(
-            row()
-                .px(S4)
-                .radius(RADIUS_CHIP)
-                .fill(p.sheet_3)
-                .a11y_hidden()
-                .child(text(rules::TOO_OLD_COMMAND).font(CODE).color(p.ink)),
-        )
-        .child(plain(after).a11y_hidden())
 }
 
 fn review(s: &InWindow, plan: &Preview, note: Option<&str>, height: f32) -> Vec<El> {
@@ -347,21 +350,6 @@ fn backup(s: &InWindow, plan: &Preview) -> El {
     let possible = plan.backup.possible;
     let ticked = possible && backup_ticked(s, s.id());
     let ink: Color = if possible { p.ink } else { p.ink_3 };
-    let square = row()
-        .size(16., 16.)
-        .center()
-        .radius(RADIUS_CHIP)
-        .a11y_hidden();
-    let square = if ticked {
-        square
-            .fill(p.picked_mark)
-            .child(icon(&icons::CHECK, 12., p.sheet))
-    } else {
-        square
-            .fill(if possible { p.sheet } else { p.sheet_3 })
-            .border(1.5, p.control_rule)
-            .border_layout()
-    };
     let value = rules::backup_line(plan);
     let control = row()
         .key(BACKUP)
@@ -379,7 +367,7 @@ fn backup(s: &InWindow, plan: &Preview) -> El {
         .w_full()
         .min_w(0.)
         .gap(S10)
-        .child(el().pt(1.).child(square))
+        .child(el().pt(1.).child(tick_box(p, ticked, possible)))
         .child(
             words(&value, TEXT, REGULAR, ink)
                 .grow(1.)

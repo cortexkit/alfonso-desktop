@@ -9,7 +9,9 @@ use crate::wire::secrets::{
 
 use super::super::search::Query;
 use super::super::state::Input;
-use super::words::{CORRUPT, flow_holder_of, flow_timing_of, no_access, timing_of};
+use super::words::{
+    CORRUPT, NONE_LISTED_HERE, flow_holder_of, flow_timing_of, last_used, timing_of,
+};
 use super::{State, authorize};
 
 pub const CATCHING_UP: &str = "This computer is still catching up with your other computers. Permissions show here when it’s done.";
@@ -21,17 +23,35 @@ pub const MAY_DIFFER: &str = "May not be the same key as this computer’s";
 pub const ONLY_ELSEWHERE: &str = "ONLY ON OTHER COMPUTERS";
 pub const UNPAIRED: &str = "A computer that isn’t paired here";
 
-/// What the page says once the vault took a revoke, by the name of the other
-/// computer the grant is on, if it's on one.
-pub fn revoked(elsewhere: Option<&str>) -> String {
-    match elsewhere {
-        None => "Revoked. The Fonso has to ask again.".into(),
-        Some(computer) => format!("The revoke is on its way to {computer}."),
+/// What the page says once a Fonso's access on this computer has ended.
+pub const REVOKED_FONSO: &str = "Revoked. The Fonso has to ask again.";
+
+/// What the page says once the vault took a revoke from `holder`, by the name
+/// of the other computer the grant is on, if it's on one.
+pub fn revoked(holder: &Holder, elsewhere: Option<&str>) -> String {
+    match (elsewhere, holder) {
+        (None, Holder::Agent { .. }) => REVOKED_FONSO.into(),
+        (None, Holder::Flow(flow)) => {
+            format!("Revoked for the automation {}.", flow.flow_id)
+        }
+        (Some(computer), _) => format!("The revoke is on its way to {computer}."),
     }
 }
 
-/// What the question before a revoke says, with `who` holding the grant.
-pub fn revoke_means(who: &str, elsewhere: Option<&str>) -> String {
+/// What the question before a revoke says, with `who` holding `grant`. An
+/// automation goes on running: another permission may still cover what it needs,
+/// and nothing asks for this one again by itself.
+pub fn revoke_means(grant: &FleetGrant, who: &str, elsewhere: Option<&str>) -> String {
+    if let Holder::Flow(flow) = &grant.holder {
+        let when = elsewhere.map_or_else(
+            || "the next time it needs it".to_owned(),
+            |computer| format!("when it needs it after {computer} has heard of it"),
+        );
+        return format!(
+            "The automation {} stays installed, but it may fail {when}. It gets access back only with a new approval.",
+            flow.flow_id
+        );
+    }
     match elsewhere {
         None => format!("{who} will have to ask again."),
         Some(computer) => {
@@ -129,14 +149,14 @@ impl State {
     /// forwarded mode they are today's; in fleet mode they count the grants
     /// that serve here, and say nothing while this computer catches up or
     /// when the vault left the grants out. A key the vault can't use says why
-    /// under its name instead ([`super::state_line`]). `paired` is whether the
-    /// person has other computers paired with this one.
-    pub fn summary(&self, entry: &Entry, now_ms: i64, paired: bool) -> Option<String> {
-        if entry.unusable_reason == Some(secrets::Unusable::AddressRefused) {
+    /// under its name instead ([`super::state_line`]). The app's pairing list
+    /// does not tell us whether this vault knows of every other copy.
+    pub fn summary(&self, entry: &Entry, now_ms: i64) -> Option<String> {
+        if super::unusable(entry).is_some() {
             return None;
         }
         if self.fleet.is_none() {
-            return Some(super::who(entry, now_ms, paired));
+            return Some(super::who(entry, now_ms));
         }
         if entry.state == SecretState::Corrupt {
             return Some(CORRUPT.into());
@@ -148,7 +168,7 @@ impl State {
         let (flows, agents): (Vec<_>, Vec<_>) =
             serving.partition(|grant| matches!(grant.holder, Holder::Flow(_)));
         Some(match (agents.as_slice(), flows.as_slice()) {
-            ([], []) => no_access(paired).into(),
+            ([], []) => NONE_LISTED_HERE.into(),
             ([], [flow]) => holder(flow, None),
             ([_], _) => "A Fonso may use it".into(),
             ([], flows) => format!("{} may use it", flows.len()),
@@ -160,7 +180,7 @@ impl State {
     pub fn took_revoke(&mut self, revoke: &Revoke) {
         if let Place::Copy { computer } = &revoke.place {
             let grant = revoke.grant.grant_id.clone();
-            self.removing.insert((computer.clone(), grant));
+            self.removing.insert((computer.clone(), grant), false);
         }
     }
 
@@ -174,22 +194,28 @@ impl State {
             && (grant.removing
                 || self
                     .removing
-                    .iter()
+                    .keys()
                     .any(|(at, id)| at == computer && *id == grant.grant_id))
     }
 
-    /// Lets go of the revokes whose grants a caught-up list says are gone.
+    /// Lets go of the revokes whose grants a caught-up list says are gone, and
+    /// of those the vault marked and then didn't any more: they failed, and may
+    /// be started again.
     pub(super) fn forget_removed(&mut self) {
         let Some(fleet) = self.fleet.as_ref().filter(|fleet| fleet.caught_up) else {
             return;
         };
         let computers = fleet.other_computers.as_deref().unwrap_or_default();
-        self.removing.retain(|(at, id)| {
+        self.removing.retain(|(at, id), marked| {
             let there = computers.iter().filter(|other| other.computer == *at);
             let mut grants = there
                 .flat_map(|other| &other.secrets)
                 .flat_map(|copy| &copy.fleet_grants);
-            grants.any(|grant| grant.grant_id == *id && grant.state != GrantState::Removed)
+            let listed =
+                grants.find(|grant| grant.grant_id == *id && grant.state != GrantState::Removed);
+            let failed = *marked && listed.is_some_and(|grant| !grant.removing);
+            *marked |= listed.is_some_and(|grant| grant.removing);
+            listed.is_some() && !failed
         });
     }
 
@@ -227,14 +253,19 @@ fn live(grant: &FleetGrant, now_ms: i64) -> bool {
     grant.expires_at_ms.is_none_or(|expires| expires > now_ms)
 }
 
-/// Whether the page offers Revoke on `grant`: not on a flow's grant, which
-/// keeps its use until the flow is uninstalled, as in forwarded mode; not
-/// on one whose removal has started; and not on one that has ended.
+/// Whether the page offers Revoke on `grant`: not on one whose removal has
+/// started, and not on one that has ended.
 pub fn revocable(grant: &FleetGrant, now_ms: i64) -> bool {
-    !matches!(grant.holder, Holder::Flow(_))
-        && grant.state != GrantState::Removed
-        && !grant.removing
-        && live(grant, now_ms)
+    grant.state != GrantState::Removed && !grant.removing && live(grant, now_ms)
+}
+
+/// Who loses access with Revoke on `grant`, inside a sentence: "the automation
+/// nightly-deploy", or as [`holder`] names a Fonso.
+pub fn loses(grant: &FleetGrant, agent: Option<&str>) -> String {
+    match &grant.holder {
+        Holder::Agent { .. } => holder(grant, agent),
+        Holder::Flow(flow) => format!("the automation {}", flow.flow_id),
+    }
 }
 
 /// Who holds `grant`, with `agent` the app's name for its agent if known.
@@ -252,13 +283,28 @@ pub fn holder(grant: &FleetGrant, agent: Option<&str>) -> String {
     }
 }
 
-/// How long `grant` lasts and when it was last used.
-pub fn timing(grant: &FleetGrant, now_ms: i64) -> String {
+/// The scope of a saved login belongs to the permission, even on a copy
+/// whose computer has not yet confirmed that it is active.
+pub fn permission_line(grant: &FleetGrant, place: &Place, now_ms: i64) -> String {
+    let timing = timing(grant, place, now_ms);
+    if grant.sign_in && matches!(grant.holder, Holder::Agent { .. }) {
+        format!("Fill in and sign in · {timing}")
+    } else {
+        timing
+    }
+}
+
+/// How long `grant` lasts and, for one of this computer's, when it was last
+/// used. This computer's vault never learns when a key was used on another
+/// computer, so a copy without that time may well have been used, and its row
+/// says nothing about it.
+pub fn timing(grant: &FleetGrant, place: &Place, now_ms: i64) -> String {
     match &grant.holder {
         Holder::Agent { .. } => timing_of(
             &grant.duration,
             grant.expires_at_ms,
-            grant.last_use_ms,
+            (*place == Place::Own || grant.last_use_ms.is_some())
+                .then(|| last_used(grant.last_use_ms, now_ms)),
             now_ms,
         ),
         Holder::Flow(flow) => flow_timing_of(flow, &grant.methods, grant.last_use_ms, now_ms),

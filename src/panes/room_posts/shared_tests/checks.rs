@@ -14,7 +14,7 @@ use subc_client_rs::{AppConfirmScreenReaderOutcome as Outcome, CallError};
 
 use super::{DISMISS, REPAIR, ROOM, result, vector};
 use crate::panes::room_posts::send;
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{assert_put_back, click, let_pass, look, rect_of, settle, window_of};
 use crate::shared_room_scenes as scenes;
 use crate::source::Data;
 use crate::source::connection::testing::LinkControl;
@@ -250,6 +250,11 @@ fn reply(op: Op) -> Result<Vec<u8>, CallError> {
 /// open. The gate's records start empty.
 fn checked(write: Write) -> Runtime<App> {
     let mut rt = window_of((1280., 820.));
+    checked_in(&mut rt, write);
+    rt
+}
+
+fn checked_in(rt: &mut Runtime<App>, write: Write) {
     rt.update(move |s, _| {
         scene(write, s);
         s.model.source = alfonso_core::model::Source::Live;
@@ -260,7 +265,7 @@ fn checked(write: Write) -> Runtime<App> {
             post_authorizations: Vec::new(),
         });
     });
-    settle(&mut rt, 4);
+    settle(rt, 4);
     rt.update(|s, _| {
         *s.data.link = Link::Connected {
             modules: 4,
@@ -270,19 +275,85 @@ fn checked(write: Write) -> Runtime<App> {
         s.screen_reader.recorded = Some(Recorder::new(8));
     });
     if write.family() == Family::Post {
-        rt.update(|s, _| send::edit(s, ROOM, |draft| draft.insert(DRAFT)));
+        rt.update(|s, _| send::edit(s, ROOM, |draft| draft.replace_text(DRAFT)));
     }
-    settle(&mut rt, 3);
+    settle(rt, 3);
     if write == Repair {
-        ask_repair(&mut rt);
+        ask_repair(rt);
     }
     crate::gate::take_attempted();
     crate::gate::take_authorized();
     assert!(
-        rect_of(&rt, &write.control(&rt)).is_some(),
+        rect_of(rt, &write.control(rt)).is_some(),
         "{write:?} is not offered"
     );
-    rt
+}
+
+/// One window that the cases about one write use in turn, each starting as
+/// in a new one ([`checked`]).
+struct InTurn {
+    write: Write,
+    rt: Runtime<App>,
+    /// What the window showed as the first case began; none before that.
+    new: Option<Vec<String>>,
+}
+
+impl InTurn {
+    fn new(write: Write) -> Self {
+        Self {
+            write,
+            rt: window_of((1280., 820.)),
+            new: None,
+        }
+    }
+
+    /// The window for the case `what`. Everything the case before it did to
+    /// the rooms, their writes and the check is dropped and made anew, as
+    /// [`checked_in`] makes it, and the window must then show what it showed
+    /// when it was new.
+    fn checked(&mut self, what: &str) -> &mut Runtime<App> {
+        self.again();
+        self.as_new(what)
+    }
+
+    /// The same with a connection that takes queued changes ([`go_live`]).
+    fn live(&mut self, what: &str) -> (&mut Runtime<App>, LinkControl) {
+        self.again();
+        let link = go_live(&mut self.rt);
+        (self.as_new(what), link)
+    }
+
+    fn again(&mut self) {
+        let rt = &mut self.rt;
+        if self.new.is_some() {
+            rt.update(|s, tx| {
+                tx.blur();
+                s.close_dialog(s.windows.first_id());
+                *s.live = None;
+                *s.panes.room_posts = Default::default();
+                s.windows.first_mut().boxes.rooms = Default::default();
+                *s.data.rooms = Default::default();
+                *s.data.room_writes = Default::default();
+                *s.data.room_dismissals = Default::default();
+                *s.data.room_creations = Default::default();
+                s.screen_reader = Default::default();
+                // What the check that ended said, which goes by itself.
+                *s.windows.first_mut().page_toast = None;
+            });
+            rt.pointer_move(-1., -1.);
+            // Long enough that the next click is no second one of a pair.
+            let_pass(rt, 1.);
+        }
+        checked_in(rt, self.write);
+    }
+
+    fn as_new(&mut self, what: &str) -> &mut Runtime<App> {
+        let rt = &mut self.rt;
+        let new = self.new.get_or_insert_with(|| look(rt));
+        assert_put_back(rt, new, what);
+        assert_nothing_done(rt, self.write, what);
+        rt
+    }
 }
 
 /// Opens Repair's question with a click, which sends and asks nothing.
@@ -554,33 +625,30 @@ fn confirm_writes(rt: &mut Runtime<App>, at: usize, write: Write, case: &str) {
     assert_wrote_once(rt, write, Press::Assistive, case);
 }
 
-/// One final press of `write` of the kind `kind`: the person's own click
+/// One final press of the write of `window`, of the kind `kind`: the person's own click
 /// or Return writes at once, and any other press asks one computer check,
 /// passes nothing at the gate, writes nothing and shows nothing done until
 /// it is confirmed. Either way the write goes once, as the same request.
-fn final_press_case(write: Write, kind: Kind) {
+fn final_press_case(window: &mut InTurn, kind: Kind) {
+    let write = window.write;
     let case = format!("{write:?} by {kind:?}");
-    let mut rt = checked(write);
-    final_press(&mut rt, write, kind);
+    let rt = window.checked(&case);
+    final_press(rt, write, kind);
     if kind.hardware() {
-        assert_eq!(prompts(&mut rt), [], "{case}: asked");
-        assert_wrote_once(&mut rt, write, Press::Direct, &case);
+        assert_eq!(prompts(rt), [], "{case}: asked");
+        assert_wrote_once(rt, write, Press::Direct, &case);
     } else {
-        assert_eq!(
-            prompts(&mut rt),
-            [(write.summary(), false)],
-            "{case}: asked"
-        );
-        settle(&mut rt, 4);
-        assert_nothing_done(&mut rt, write, &format!("{case} before the answer"));
-        confirm_writes(&mut rt, 0, write, &case);
+        assert_eq!(prompts(rt), [(write.summary(), false)], "{case}: asked");
+        settle(rt, 4);
+        assert_nothing_done(rt, write, &format!("{case} before the answer"));
+        confirm_writes(rt, 0, write, &case);
     }
     assert_eq!(
-        prompts(&mut rt).len(),
+        prompts(rt).len(),
         usize::from(!kind.hardware()),
         "{case}: asked again"
     );
-    assert_eq!(spoken(&mut rt), [], "{case}: spoke");
+    assert_eq!(spoken(rt), [], "{case}: spoke");
 }
 
 // A click or the person's own Return writes at once. A screen reader's
@@ -589,8 +657,9 @@ fn final_press_case(write: Write, kind: Kind) {
 #[test]
 fn each_kind_of_final_press_writes_at_once_or_asks_one_check_first() {
     for write in WRITES {
+        let mut window = InTurn::new(write);
         for kind in KINDS {
-            final_press_case(write, kind);
+            final_press_case(&mut window, kind);
         }
     }
 }
@@ -604,53 +673,54 @@ fn each_kind_of_final_press_writes_at_once_or_asks_one_check_first() {
 #[test]
 fn an_ended_check_writes_nothing_and_a_fresh_press_writes_once() {
     for write in WRITES {
+        let mut window = InTurn::new(write);
         for case in ["declined", "lost", "direct press", "scripted"] {
             let label = format!("{write:?}, {case}");
-            let mut rt = checked(write);
-            open_check(&mut rt, write);
+            let rt = window.checked(&label);
+            open_check(rt, write);
             let mut said = Vec::new();
             match case {
                 "declined" => {
-                    assert!(answer(&mut rt, 0, declined()), "{label}");
+                    assert!(answer(rt, 0, declined()), "{label}");
                     rt.frame(0.);
-                    said.push((first(&rt), CANCELLED));
+                    said.push((first(rt), CANCELLED));
                 }
                 "lost" => {
-                    asks(&mut rt)[0].lose();
+                    asks(rt)[0].lose();
                     rt.frame(0.);
-                    said.push((first(&rt), UNAVAILABLE));
+                    said.push((first(rt), UNAVAILABLE));
                 }
-                "direct press" => final_press(&mut rt, write, Kind::Pointer),
+                "direct press" => final_press(rt, write, Kind::Pointer),
                 _ => {
                     rt.update(|s, _| s.windows.first_mut().gate.look_only());
                     rt.frame(0.);
                 }
             }
-            assert!(asks(&mut rt)[0].closed(), "{label}: the check still waits");
+            assert!(asks(rt)[0].closed(), "{label}: the check still waits");
             if !matches!(case, "declined" | "lost") {
                 assert!(
-                    !answer(&mut rt, 0, confirmed()),
+                    !answer(rt, 0, confirmed()),
                     "{label}: the window still took the answer"
                 );
             }
-            settle(&mut rt, 4);
-            assert_eq!(spoken(&mut rt), said, "{label}");
+            settle(rt, 4);
+            assert_eq!(spoken(rt), said, "{label}");
             if case == "direct press" {
-                assert_eq!(asks(&mut rt).len(), 1, "{label}: asked again");
-                assert_wrote_once(&mut rt, write, Press::Direct, &label);
+                assert_eq!(asks(rt).len(), 1, "{label}: asked again");
+                assert_wrote_once(rt, write, Press::Direct, &label);
                 continue;
             }
-            assert_nothing_done(&mut rt, write, &label);
+            assert_nothing_done(rt, write, &label);
             if case == "scripted" {
                 for kind in KINDS {
-                    final_press(&mut rt, write, kind);
+                    final_press(rt, write, kind);
                 }
-                assert_eq!(asks(&mut rt).len(), 1, "{label}: asked again");
-                assert_nothing_done(&mut rt, write, &format!("{label}, pressed again"));
+                assert_eq!(asks(rt).len(), 1, "{label}: asked again");
+                assert_nothing_done(rt, write, &format!("{label}, pressed again"));
                 continue;
             }
-            open_check(&mut rt, write);
-            confirm_writes(&mut rt, 1, write, &format!("{label}, a fresh press"));
+            open_check(rt, write);
+            confirm_writes(rt, 1, write, &format!("{label}, a fresh press"));
         }
     }
 }
@@ -866,12 +936,13 @@ fn changes(write: Write) -> (Vec<&'static str>, Vec<&'static str>) {
 #[test]
 fn a_change_to_what_was_pressed_ends_its_check_but_other_changes_do_not() {
     for write in WRITES {
+        let mut window = InTurn::new(write);
         let (ending, holding) = changes(write);
         for case in ending.iter().chain(&holding).copied() {
             let label = format!("{write:?}, {case}");
             let holds = holding.contains(&case);
-            let mut rt = checked(write);
-            open_check(&mut rt, write);
+            let rt = window.checked(&label);
+            open_check(rt, write);
             match case {
                 "draft edited" => {
                     rt.update(|s, _| send::edit(s, ROOM, |draft| draft.insert(" and more")));
@@ -881,27 +952,27 @@ fn a_change_to_what_was_pressed_ends_its_check_but_other_changes_do_not() {
             }
             rt.frame(0.);
             assert_eq!(
-                asks(&mut rt)[0].cancelled(),
+                asks(rt)[0].cancelled(),
                 !holds,
                 "{label}: whether the check ended"
             );
-            assert_eq!(answer(&mut rt, 0, confirmed()), holds, "{label}");
+            assert_eq!(answer(rt, 0, confirmed()), holds, "{label}");
             rt.frame(0.);
-            settle(&mut rt, 4);
+            settle(rt, 4);
             if holds {
-                assert_wrote_once(&mut rt, write, Press::Assistive, &label);
+                assert_wrote_once(rt, write, Press::Assistive, &label);
             } else {
-                assert_nothing_sent(&mut rt, &label);
+                assert_nothing_sent(rt, &label);
             }
             if case == "draft edited" {
                 let kept = format!("{DRAFT} and more");
                 assert!(
-                    draft(&rt).starts_with(&kept),
+                    draft(rt).starts_with(&kept),
                     "{label}: the words written while it waited were lost: {:?}",
-                    draft(&rt)
+                    draft(rt)
                 );
             }
-            assert_eq!(spoken(&mut rt), [], "{label}");
+            assert_eq!(spoken(rt), [], "{label}");
         }
     }
 }
@@ -936,6 +1007,7 @@ fn queue(rt: &Runtime<App>, change: impl FnOnce(&mut Data) + Send + 'static) {
 #[test]
 fn a_change_put_back_within_one_batch_of_arrivals_ends_its_check() {
     for write in WRITES {
+        let mut window = InTurn::new(write);
         let (ending, holding) = changes(write);
         let ending = ending.into_iter().filter(|case| {
             matches!(
@@ -951,13 +1023,12 @@ fn a_change_put_back_within_one_batch_of_arrivals_ends_its_check() {
             .chain(holding.map(|case| (case, true)))
         {
             let label = format!("{write:?}, {case}");
-            let mut rt = checked(write);
-            let _link = go_live(&mut rt);
-            open_check(&mut rt, write);
-            queue(&rt, move |data| alter(data, write, case));
+            let (rt, _link) = window.live(&label);
+            open_check(rt, write);
+            queue(rt, move |data| alter(data, write, case));
             if !holds {
                 let room = rt.state.data.rooms.rows.get(write.room()).cloned();
-                queue(&rt, move |data| {
+                queue(rt, move |data| {
                     if case == "room retitled" {
                         let room = room.unwrap();
                         data.rooms.rows.insert(room.id.clone(), room);
@@ -968,18 +1039,18 @@ fn a_change_put_back_within_one_batch_of_arrivals_ends_its_check() {
             }
             rt.frame(0.);
             assert_eq!(
-                asks(&mut rt)[0].cancelled(),
+                asks(rt)[0].cancelled(),
                 !holds,
                 "{label}: whether the check ended"
             );
-            assert_eq!(answer(&mut rt, 0, confirmed()), holds, "{label}");
-            settle(&mut rt, 4);
+            assert_eq!(answer(rt, 0, confirmed()), holds, "{label}");
+            settle(rt, 4);
             if holds {
-                assert_wrote_once(&mut rt, write, Press::Assistive, &label);
+                assert_wrote_once(rt, write, Press::Assistive, &label);
             } else {
-                assert_nothing_done(&mut rt, write, &label);
+                assert_nothing_done(rt, write, &label);
             }
-            assert_eq!(spoken(&mut rt), [], "{label}");
+            assert_eq!(spoken(rt), [], "{label}");
         }
     }
 }

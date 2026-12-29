@@ -8,8 +8,9 @@ fn fleet_readers(page: &str) -> &'static [&'static str] {
     match page {
         "Fleet" => &["Asks #1", "Fonsos #2"],
         "Rooms" => &["Members #3"],
-        "Flows" => &["Flows #1", "Flow #2"],
-        "Computers" => &["Device approvals #2", "Permissions #3"],
+        "Flows" => &["Automations #1", "Automation #2"],
+        "Computers" => &["Device approvals #2"],
+        "Permissions" => &["Permissions #2"],
         "Settings" => &["Settings #1"],
         "Asks" => &["Asks #1"],
         _ => &[],
@@ -95,11 +96,11 @@ pub(super) fn may_build<'a>(
         // The list beside it names modules, and what is known of those is
         // marked as read before the connection went.
         "transport dropped" | "transport restored" if page == "Flows" => {
-            &["Flows #1", "Flow #2", "status"]
+            &["Automations #1", "Automation #2", "status"]
         }
         // A permission names the module that keeps it, from the same list.
-        "transport dropped" | "transport restored" if page == "Computers" => {
-            &["Permissions #3", "status"]
+        "transport dropped" | "transport restored" if page == "Permissions" => {
+            &["Permissions #2", "status"]
         }
         // Settings lists the modules, and says so while they are listed again
         // after the connection went.
@@ -155,15 +156,15 @@ pub(super) fn may_build<'a>(
                 &[]
             }
         }
-        "flows overview read" => &["Flows #1", "Flow #2"],
+        "flows overview read" => &["Automations #1", "Automation #2"],
         // The keys the status bar names on that page follow what the account
         // says of this computer.
-        // That page's list held computers, and this read of it has none, so
-        // their names go for Permissions, too.
-        "account computers read" if page == "Computers" => {
-            &["Computers #1", "Permissions #3", "status"]
+        "account computers read" | "inventory read keeping names" if page == "Computers" => {
+            &["Computers #1", "status"]
         }
-        "inventory read keeping names" if page == "Computers" => &["Computers #1", "status"],
+        // The list held computers, and this read of it has none, so their names
+        // go for the permissions that count on them.
+        "account computers read" if page == "Permissions" => &["Permissions #2"],
         // Settings names the account's computers.
         "account computers read" | "inventory read keeping names" if page == "Settings" => {
             &["Settings #1"]
@@ -172,7 +173,8 @@ pub(super) fn may_build<'a>(
         // It gives this computer its name, which any pane may show.
         "computer inventory read" => return mounted.collect(),
         "computer inventory watch ended" => &[],
-        "permission inventory read" => &["Permissions #3"],
+        "permission inventory read" if page == "Permissions" => &["Permissions #2"],
+        "permission inventory read" => &[],
         "place artifact list read" => &["Artifacts #1", "Reader #2"],
         "reader content" => &["Artifacts #1", "Reader #2"],
         "review reading" | "review file list" => &["Reader #2"],

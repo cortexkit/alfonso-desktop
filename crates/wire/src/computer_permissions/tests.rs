@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use subc_client_rs::PermissionSetupPermission as P;
+use subc_client_rs::{PermissionSetupPermission as P, PermissionSetupProgram};
 
 use super::test_support::requests;
 use super::*;
@@ -102,7 +102,7 @@ fn each_answer_reads_as_its_state() {
     let after_restart = Some(json!({"state": "granted", "relaunch_required": true}));
     let running = Some(json!({"state": "granted", "relaunch_required": false}));
     let restarts = "Browser and Computer Use restarts by itself when no Fonso is using it.";
-    let rule = "A rule on this Mac doesn\u{2019}t allow it.";
+    let unavailable = "CortexKit couldn’t check this permission.";
     let cases: Vec<Case<'_>> = vec![
         (&controls, state("granted"), State::Allowed, None),
         (&pim, state("granted"), State::Allowed, None),
@@ -121,9 +121,14 @@ fn each_answer_reads_as_its_state() {
             &controls,
             state("unavailable"),
             State::NotAvailable,
-            Some(rule),
+            Some(unavailable),
         ),
-        (&pim, state("unavailable"), State::NotAvailable, Some(rule)),
+        (
+            &pim,
+            state("unavailable"),
+            State::NotAvailable,
+            Some(unavailable),
+        ),
         (&controls, state("unknown"), State::NotKnown, None),
         (&pim, state("unknown"), State::CheckedWhenUsed, None),
         (&disk, state("unknown"), State::CheckedWhenUsed, None),
@@ -133,6 +138,14 @@ fn each_answer_reads_as_its_state() {
     ];
     for (rows, answer, expected, note) in cases {
         for (feature, permission) in rows {
+            if *permission == "input-monitoring"
+                && answer != state("denied")
+                && expected != State::AfterRestart
+            {
+                let reading = checked(&[(feature, permission, true, answer.clone())]);
+                assert!(super::rows(&reading, &Presses::default(), (27, 3)).is_empty());
+                continue;
+            }
             let row = only(&[(feature, permission, true, answer.clone())]);
             let line = &row.lines[0];
             let what = format!("{feature} {permission} {answer:?}");
@@ -148,7 +161,9 @@ fn each_answer_reads_as_its_state() {
             assert_eq!(line.press.is_some(), settings, "{what}");
             // Only a list with a + takes the file from Finder.
             let takes = !pim.contains(&(feature, permission));
-            assert_eq!(line.finder.is_some(), settings && takes, "{what}");
+            // What can be denied apart from control is in its list already.
+            let takes = takes && *permission != "input-monitoring";
+            assert_eq!(row.finder.is_some(), settings && takes, "{what}");
         }
     }
     let words = [
@@ -205,35 +220,153 @@ fn what_macos_allows_shows_for_a_program_that_is_not_verified_too() {
         assert_eq!(
             unknown.lines[0].note.as_deref(),
             Some(
-                "CortexKit couldn\u{2019}t verify ck-cerebellum-fda on this Mac. That\u{2019}s normal for a development build."
+                "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac. That\u{2019}s normal for a development build."
             )
         );
     }
 }
 
-/// The program macOS lists is the file the person looks for in that list.
 #[test]
 fn a_program_that_is_not_verified_offers_nothing_to_press() {
     let row = only(&[("computer-use", "accessibility", false, state("denied"))]);
     let line = &row.lines[0];
     assert_eq!(line.state, State::CantBeSetUp);
-    assert_eq!((&line.press, &line.finder), (&None, &None));
+    assert_eq!((&line.press, &row.finder), (&None, &None));
     assert_eq!(
         line.note.as_deref(),
         Some(
-            "CortexKit couldn\u{2019}t verify ck-cerebellum on this Mac. Run the check on the CortexKit page."
+            "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac. Run the check on the CortexKit page."
         )
     );
     assert!(row.needs);
-    let row = only(&[("mail", "full-disk-access", true, state("unknown"))]);
+}
+
+/// The person looks in macOS's list for the name that stands there: the app's,
+/// or the file's where a file stands there. A check that couldn't tell names
+/// neither.
+#[test]
+fn the_way_without_the_card_names_what_the_list_shows() {
+    let row = ("mail", "full-disk-access", true, state("unknown"));
+    let says = |reading: &Reading| {
+        let page = super::rows(reading, &Presses::default(), (27, 0));
+        page[0].finder.clone().unwrap().words
+    };
+    let named = |name: &str| {
+        let names = vec![(PermissionSetupProgram::CerebellumFda, name.to_owned())];
+        checked(std::slice::from_ref(&row)).named(names)
+    };
     assert_eq!(
-        row.lines[0].finder.as_deref(),
-        Some("Or press + in that list and choose ck-cerebellum-fda.")
+        says(&named("Mail and Messages Reader")),
+        "If Mail and Messages Reader isn\u{2019}t in the list, add it from Finder."
+    );
+    assert_eq!(
+        says(&named("ck-cerebellum-fda")),
+        "If ck-cerebellum-fda isn\u{2019}t in the list, add it from Finder."
+    );
+    assert_eq!(
+        says(&checked(&[row])),
+        "If the app isn\u{2019}t in the list, add it from Finder."
     );
 }
 
-/// A row says Allowed only when every one of its permissions was just
-/// answered granted.
+#[test]
+fn mac_27_3_explains_the_picker_and_the_scope_before_opening_settings() {
+    let reading = checked(&[
+        ("computer-use", "accessibility", true, state("denied")),
+        ("mail", "full-disk-access", true, state("unknown")),
+    ])
+    .named(vec![
+        (PermissionSetupProgram::Cerebellum, "Computer helper".into()),
+        (PermissionSetupProgram::CerebellumFda, "Mail helper".into()),
+    ]);
+    let page = super::rows(&reading, &Presses::default(), (27, 3));
+    assert_eq!(page.len(), 2);
+    let line = &page[0].lines[0];
+    assert_eq!(line.name, "System & App Protection Override");
+    assert!(line.press.is_some());
+    assert!(line.sentence.unwrap().contains("all your data"));
+    assert_eq!(page[1].lines[0].name, "Mail folders");
+    let finders = page.iter().map(|row| row.finder.as_ref().unwrap());
+    for (finder, name) in finders.zip(["Computer helper", "Mail helper"]) {
+        assert!(finder.words.contains(name), "{}", finder.words);
+    }
+    let earlier = super::rows(&reading, &Presses::default(), (27, 2));
+    assert_eq!(earlier[1].lines[0].name, "Full Disk Access");
+}
+
+#[test]
+fn the_two_folder_guides_still_require_their_own_verified_program() {
+    let reading = checked(&[
+        ("messages", "full-disk-access", true, state("unknown")),
+        ("mail", "full-disk-access", false, state("unknown")),
+    ]);
+    let page = super::rows(&reading, &Presses::default(), (27, 3));
+    let lines = &page[0].lines;
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].name, "Messages folders");
+    assert_eq!(lines[0].state, State::CheckedWhenUsed);
+    assert_eq!(
+        lines[0].press.as_ref().unwrap().feature,
+        PermissionSetupFeature::Messages
+    );
+    assert_eq!(lines[1].name, "Mail folders");
+    assert_eq!(lines[1].state, State::CantBeChecked);
+    assert!(lines[1].press.is_none());
+    assert_eq!(
+        super::rows(&reading, &Presses::default(), (27, 2))[0]
+            .lines
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn control_comes_first_and_only_an_explicit_denial_adds_input_monitoring() {
+    for (response, denied) in [
+        (
+            fixture!("permission-status-v1-pretag/desktop-computer-use-nothing-yet-response.json"),
+            false,
+        ),
+        (
+            fixture!("permission-status-v1-pretag/desktop-input-monitoring-off-response.json"),
+            true,
+        ),
+    ] {
+        let reply: Value = serde_json::from_str(response).unwrap();
+        let answers = reply["result"]["rows"].as_array().unwrap();
+        let reversed: Vec<Sample<'_>> = answers
+            .iter()
+            .rev()
+            .map(|a| {
+                (
+                    a["feature"].as_str().unwrap(),
+                    a["permission"].as_str().unwrap(),
+                    true,
+                    Some(a.clone()),
+                )
+            })
+            .collect();
+        let reading = checked(&reversed);
+        for version in [(15, 0), (26, 0), (27, 2), (27, 3)] {
+            let page = super::rows(&reading, &Presses::default(), version);
+            let row = &page[0];
+            assert_eq!(row.lines[0].permission, P::Accessibility);
+            assert_eq!(row.lines[1].permission, P::ScreenRecording);
+            assert_eq!(row.lines.len(), if denied { 3 } else { 2 });
+            if denied {
+                assert_eq!(row.words, "1 of 3 off");
+                assert!(row.needs);
+                assert_eq!(row.lines[2].permission, P::InputMonitoring);
+                assert!(row.lines[2].press.is_some());
+            } else {
+                assert_eq!(row.words, "Not known");
+                assert!(!row.needs);
+            }
+        }
+    }
+}
+
+/// A row says Allowed only when the required permissions were just granted.
 #[test]
 fn a_row_never_says_allowed_while_one_of_its_permissions_is_not_known() {
     let granted = || state("granted");
@@ -247,6 +380,10 @@ fn a_row_never_says_allowed_while_one_of_its_permissions_is_not_known() {
     );
     assert_eq!(
         said([granted(), granted(), None]),
+        ("Allowed".into(), Tone::Good, false)
+    );
+    assert_eq!(
+        said([None, granted(), granted()]),
         ("Not known".into(), Tone::Neutral, false)
     );
     assert_eq!(
@@ -255,17 +392,29 @@ fn a_row_never_says_allowed_while_one_of_its_permissions_is_not_known() {
     );
     assert_eq!(
         said([state("denied"), granted(), granted()]),
-        ("1 of 3 off".into(), Tone::Warning, true)
+        ("1 of 2 off".into(), Tone::Warning, true)
     );
     assert_eq!(
         said([state("denied"), state("not_requested"), None]),
-        ("2 of 3 off".into(), Tone::Warning, true)
+        ("2 of 2 off".into(), Tone::Warning, true)
     );
     // Without one that is off, the first in the table's order that isn't
     // allowed.
     let restart = Some(json!({"state": "granted", "relaunch_required": true}));
+    let changing = computer_use([granted(), granted(), restart.clone()]);
+    assert_eq!(changing.words, "Allowed after a restart");
+    let monitoring = &changing.lines[2];
+    assert_eq!(monitoring.permission, P::InputMonitoring);
+    assert!(monitoring.press.is_none());
+    assert!(
+        monitoring
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("restarts by itself")
+    );
     assert_eq!(
-        said([None, state("unavailable"), restart]),
+        said([restart, state("unavailable"), None]),
         ("Allowed after a restart".into(), Tone::Neutral, false)
     );
     assert_eq!(
@@ -312,8 +461,6 @@ fn the_rows_keep_the_pages_order_and_leave_out_what_is_not_served() {
     assert_eq!(names, ["Computer Use", "Contacts", "Mail and Messages"]);
     assert_eq!(page[2].lines.len(), 1, "one permission for both");
     assert_eq!(page[2].spoken(), "Mail and Messages, Checked when used");
-    let served: Vec<_> = Feature::ALL.map(|feature| feature.about()).into();
-    assert_eq!(served.len(), 5);
 }
 
 /// While a module is replaced, two of its processes can list the same
@@ -357,6 +504,21 @@ fn two_processes_of_one_program_must_agree() {
         let module = &inventory.modules[at];
         assert_eq!(row.lines[0].press, VerifiedRow::of(module, &module.rows[0]));
     }
+}
+
+/// Several permissions of one program share the one line about Finder.
+#[test]
+fn a_row_says_once_how_its_program_gets_into_a_list() {
+    let row = computer_use([state("denied"), None, state("denied")]);
+    assert_eq!(row.lines.len(), 3);
+    assert!(row.lines.iter().all(|line| line.press.is_some()));
+    assert_eq!(
+        row.finder.unwrap().press,
+        row.lines[0].press.clone().unwrap()
+    );
+    // The monitoring list shows its switch only for a program it holds.
+    let row = computer_use([state("granted"), state("granted"), state("denied")]);
+    assert_eq!(row.finder, None);
 }
 
 /// What a press came to shows on its own permission only.
@@ -414,20 +576,6 @@ fn the_names_are_the_ones_this_macos_uses() {
         [old, new, new, new, new, new, new]
     );
     assert_eq!(names(P::FullDiskAccess), ["Full Disk Access"; 7]);
-}
-
-#[test]
-fn computer_use_points_to_the_new_chooser_only_from_27_3() {
-    let reading = checked(&[("computer-use", "accessibility", true, state("denied"))]);
-    for (version, changed) in [((27, 2), false), ((27, 3), true), ((28, 0), true)] {
-        let rows = super::rows(&reading, &Presses::default(), version);
-        let line = &rows[0].lines[0];
-        assert_eq!(
-            line.finder.as_ref().unwrap().contains("Recently Requested"),
-            changed
-        );
-        assert_eq!(line.sentence.contains("all your data"), changed);
-    }
 }
 
 fn words(hints: &Hints) -> Vec<String> {

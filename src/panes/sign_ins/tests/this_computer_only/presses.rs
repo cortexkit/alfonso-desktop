@@ -52,7 +52,9 @@ fn record(effect: Effect) {
         Effect::Read(read) => recorded.reads.push(read),
         Effect::WatchInventory(watch) => recorded.watch = Some(watch),
         Effect::WatchSession(_) => {}
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 

@@ -326,7 +326,10 @@ fn message(s: &mut App, place: Place, reason: Cow<'static, str>, tx: &mut Tx) {
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let answered = open_answer(s, tx);
-    follow(s, tx) || answered
+    let followed = follow(s, tx);
+    let controls = crate::source::worker_control::poll(s, tx);
+    let review = super::controls::expire(s, tx);
+    followed || answered || controls || review
 }
 
 /// Keeps the work in the open window as it is now, so that a clock which runs

@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use alfonso_core::analytics::{Tab, plan_models, scores};
 use alfonso_core::panes::model_dialog;
+use alfonso_core::panes::work_side::{self, SideTab};
 use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::model_names::{self, ModelNames, Names};
 use alfonso_core::wire::transcript::{FallbackRound, NextModel};
@@ -139,6 +140,15 @@ pub(crate) fn wanted(s: &App, which: impl Which) -> Vec<String> {
         let span = s.windows.get(which).panes.stats.span;
         ids.extend(s.data.stats_reads.catalog_ids(span));
     }
+    // A Fonso's delegated work, and the chart of a consult or a campaign.
+    for (pane, component) in &shown {
+        if *component == Component::Work
+            && let Some((_, agent)) = root.pane_subject(*pane)
+        {
+            ids.extend(crate::panes::work::model_ids(s, agent));
+        }
+    }
+    ids.extend(crate::panes::run_chart::model_ids(s, which));
     let mc = s.magic_context(which);
     if super::magic_context::visible(s, which)
         && let Some(run) = mc.run_detail()
@@ -147,6 +157,11 @@ pub(crate) fn wanted(s: &App, which: impl Which) -> Vec<String> {
             .any(|line| matches!(line, crate::state::magic_context::TabLine::Models))
     {
         ids.extend(run.run.models.iter().cloned());
+    }
+    // The side of a worker's transcript names the model it runs on.
+    if let Some((SideTab::Details, worker)) = crate::dialog::work::side_in_sight(s, which) {
+        let facts = s.data.work_facts.of(&worker.key);
+        ids.extend(work_side::catalog_id(&worker, facts));
     }
     // The model dialog names and searches every model routing lists for it,
     // and the details dialog's choice of another harness names every model

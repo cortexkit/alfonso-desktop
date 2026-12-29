@@ -123,7 +123,7 @@ pub(super) fn press_kind(s: &mut App, key: &str, tx: &Tx) -> Press {
 }
 
 /// A press on Unpair in the row of the computer `fingerprint`. A
-/// computer that added phones or apps here is asked about first
+/// computer with dependent devices or sign-ins is asked about first
 /// ([`super::unpair`]); any other is unpaired by a second press.
 pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
     // One at a time: the button of each other computer is off meanwhile.
@@ -162,7 +162,8 @@ pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
                 .check_press(press, now)
                 .is_ok() =>
         {
-            let until = tx.clock() + actions::ARMED_FOR.as_secs_f64();
+            let lasts = actions::unpair_armed_for(&s.data.computers, fingerprint);
+            let until = tx.clock() + lasts.as_secs_f64();
             let own = &mut s.windows.get_mut(tx.window_key()).panes.computers;
             own.panes.entry(pane).or_default().armed = Some((fingerprint.into(), until));
             tx.wake_at(until);
@@ -416,6 +417,36 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     super::sight::poll(s, window, &shown, tx);
+    super::main_computer::reveal_resume(s, window, &shown, tx);
+    let restored: Vec<_> = s
+        .windows
+        .get(window)
+        .panes
+        .computers
+        .panes
+        .iter()
+        .filter_map(|(&pane, pick)| {
+            pick.pair_again
+                .as_ref()
+                .filter(|id| {
+                    !shown.contains(&pane)
+                        || !s.panes.computers.account.pairings_ended.contains(*id)
+                })
+                .map(|_| pane)
+        })
+        .collect();
+    for pane in restored {
+        if let Some(pick) = s
+            .windows
+            .get_mut(window)
+            .panes
+            .computers
+            .panes
+            .get_mut(&pane)
+        {
+            pick.pair_again = None;
+        }
+    }
     let gone: Vec<_> = s
         .windows
         .get(window)

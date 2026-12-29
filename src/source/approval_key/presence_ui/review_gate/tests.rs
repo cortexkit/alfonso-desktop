@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 use subc_protocol::operator_review::{OperatorReview, OperatorReviewHeader};
 
 use super::*;
+
+mod continuity;
 use crate::dialog::{CLOSE_BUTTON, Dialog, SURFACE};
 use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, rect_of, window_of};
@@ -1035,19 +1037,21 @@ async fn a_lost_watch_keeps_the_review_in_sight_with_both_answers_off() {
     assert!(!f.open());
 }
 
-/// What the dialog's clock line says: the time left, or why it ended.
-fn clock_line(rt: &Runtime<App>) -> String {
-    drawn(rt, "review-clock")
+/// What the dialog says in place of its Close and Decline instructions.
+fn end_line(rt: &Runtime<App>) -> String {
+    drawn(rt, presence_review::END_KEY)
         .and_then(|line| line.text)
         .unwrap()
 }
 
 /// Whether the dialog's clock line counts down, as in "4:59".
 fn counts_down(rt: &Runtime<App>) -> bool {
-    clock_line(rt)
-        .split_once(':')
-        .is_some_and(|(minutes, seconds)| {
-            minutes.parse::<u32>().is_ok() && seconds.parse::<u32>().is_ok()
+    drawn(rt, "review-clock")
+        .and_then(|line| line.text)
+        .is_some_and(|line| {
+            line.split_once(':').is_some_and(|(minutes, seconds)| {
+                minutes.parse::<u32>().is_ok() && seconds.parse::<u32>().is_ok()
+            })
         })
 }
 
@@ -1098,7 +1102,7 @@ async fn an_ended_review_says_why_and_keeps_saying_it_after_a_disconnect() {
             f.feed(&ended_as(&notice, reason));
             if drawn_first {
                 settle(&mut f.rt);
-                assert_eq!(clock_line(&f.rt), expected, "{reason}");
+                assert_eq!(end_line(&f.rt), expected, "{reason}");
             }
             for change in ["disconnect", "reconnect"] {
                 match change {
@@ -1106,7 +1110,7 @@ async fn an_ended_review_says_why_and_keeps_saying_it_after_a_disconnect() {
                     _ => f.reconnect(),
                 }
                 settle(&mut f.rt);
-                assert_eq!(clock_line(&f.rt), expected, "{reason}, then {change}");
+                assert_eq!(end_line(&f.rt), expected, "{reason}, then {change}");
                 assert!(!says_unreachable(&f.rt, &notice), "{reason}, {change}");
                 assert!(!live(&f.rt, APPROVE) && !live(&f.rt, DECLINE));
             }
@@ -1146,7 +1150,7 @@ async fn a_disconnect_alone_never_says_the_review_ended() {
             }
         }
         step(&mut f.rt, 8.);
-        assert_eq!(clock_line(&f.rt), words::EXPIRED);
+        assert_eq!(end_line(&f.rt), words::EXPIRED);
     }
 }
 
@@ -1158,10 +1162,10 @@ async fn a_late_withdrawal_leaves_an_expired_review_expired() {
     let identity = feed_expiring(&mut f, &targeted());
     f.show(&identity);
     step(&mut f.rt, 8.);
-    assert_eq!(clock_line(&f.rt), words::EXPIRED);
+    assert_eq!(end_line(&f.rt), words::EXPIRED);
     f.feed(&ended(&targeted()));
     settle(&mut f.rt);
-    assert_eq!(clock_line(&f.rt), words::EXPIRED);
+    assert_eq!(end_line(&f.rt), words::EXPIRED);
 }
 
 /// One review's end says nothing about another from the same computer, open
@@ -1181,7 +1185,7 @@ async fn one_reviews_end_leaves_an_unrelated_review_as_it_was() {
     });
     f.feed(&ended(&targeted()));
     settle(&mut f.rt);
-    assert_eq!(clock_line(&f.rt), words::WITHDRAWN);
+    assert_eq!(end_line(&f.rt), words::WITHDRAWN);
     f.rt.with_window(&b, |w| {
         settle(w);
         assert!(counts_down(w), "the second review is still open");
@@ -1190,7 +1194,7 @@ async fn one_reviews_end_leaves_an_unrelated_review_as_it_was() {
     .expect("B is open");
     f.disconnect();
     settle(&mut f.rt);
-    assert_eq!(clock_line(&f.rt), words::WITHDRAWN);
+    assert_eq!(end_line(&f.rt), words::WITHDRAWN);
     f.rt.with_window(&b, |w| {
         settle(w);
         assert!(counts_down(w), "a disconnect ended the second review");
@@ -1488,11 +1492,33 @@ async fn a_review_that_ended_elsewhere_says_why_for_ten_seconds() {
     let identity = f.feed(&shared()).unwrap();
     f.show(&identity);
     f.feed(&ended(&shared()));
+    // Exercise the inference from an absent row on the same watch, rather
+    // than from the end notice's already remembered reason.
+    f.rt.update(|s, _| {
+        s.data
+            .approval_keys
+            .full_reviews
+            .reviews
+            .get_mut(&identity)
+            .unwrap()
+            .ended = None;
+    });
     settle(&mut f.rt);
-    assert_eq!(clock_line(&f.rt), words::SHARED_ENDED);
-    step(&mut f.rt, 9.5);
-    assert_eq!(clock_line(&f.rt), words::SHARED_ENDED);
-    step(&mut f.rt, 0.6);
+    let version = |rt: &Runtime<App>| {
+        crate::shown::Shown::version(&rt.state.windows.get(rt.state.windows.first_id()).dialog)
+    };
+    let ended = version(&f.rt);
+    assert_eq!(end_line(&f.rt), words::SHARED_ENDED);
+    for _ in 0..2 {
+        f.disconnect();
+        settle(&mut f.rt);
+        assert_eq!(end_line(&f.rt), words::SHARED_ENDED);
+        f.reconnect();
+        step(&mut f.rt, 4.5);
+        assert_eq!(end_line(&f.rt), words::SHARED_ENDED);
+        assert_eq!(version(&f.rt), ended, "the result wasn't drawn again");
+    }
+    step(&mut f.rt, 1.1);
     settle(&mut f.rt);
     assert!(!f.open());
 }

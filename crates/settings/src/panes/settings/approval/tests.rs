@@ -5,7 +5,7 @@ use super::*;
 use crate::panes::settings::file_change;
 use crate::wire::settings::approval::decode_approval;
 use crate::wire::settings::{
-    DraftKey, Level, decode_modules, decode_plan, decode_schema, decode_show,
+    DraftKey, Level, decode_modules, decode_plan, decode_schema, decode_show, plan_of,
 };
 
 fn read(set: &str, name: &str) -> Value {
@@ -62,6 +62,80 @@ fn page(name: &str) -> Approval {
     let mut page = Approval::default();
     reread(&mut page, answers(status(name)));
     page
+}
+
+/// A released app on a computer without a phone can see both surfaces missing.
+/// Only an explicit refusal for this copy stops the invitation and the review.
+#[test]
+fn only_the_refusal_of_this_copy_stops_offering_the_change() {
+    for (name, turn) in [
+        ("status-unstamped.json", Turn::On),
+        ("status-stamped.json", Turn::Off),
+    ] {
+        let mut page = Approval::default();
+        reread(&mut page, answers(status(name)));
+        assert_eq!(page.says_instead(), None);
+        assert!(page.offer().is_some());
+
+        let mut reply = read("config-stamp-v1", name)["reply"].clone();
+        reply["status"]["missing_approval_surfaces"] =
+            json!(["phone", "desktop (required for stamp)"]);
+        let own = decode_approval(&bytes(&reply)).unwrap();
+        reread(&mut page, answers(own.clone()));
+        assert_eq!(page.says_instead(), None);
+        assert_eq!(page.offer(), Some((turn, true)));
+
+        let mut page = reviewed(turn);
+        let digest = pressed(&mut page);
+        let message = "Use the released app to change protection.";
+        let mut refusal = ErrorBody::new("person_only", message);
+        refusal.detail = Some(json!({"reason":"app_not_released"}));
+        let answer = apply_answer(Err(&CallError::Module(refusal)));
+        assert_eq!(page.answered("another digest", answer.clone()), None);
+        assert_eq!(page.says_instead(), None);
+        page.answered(&digest, answer);
+        assert_eq!(view(&page).trouble.unwrap().words, message);
+        assert!(page.operation().is_none());
+        page.close();
+        reread(&mut page, answers(own));
+        assert_eq!(page.says_instead(), Some(NEEDS_RELEASE));
+        assert!(page.offer().is_none() && !page.invites());
+        assert_eq!(page.open(turn), None);
+    }
+}
+
+/// Only a service answer of Yes or No settles whether the page is served: an
+/// Unknown answer leaves it not known, or keeps what was known before.
+#[test]
+fn whether_protection_is_served_is_known_only_once_answered_yes_or_no() {
+    let mut page = Approval::default();
+    assert!(!page.served_known());
+    assert!(!page.listed());
+
+    let unknown = Read {
+        served: Served::Unknown,
+        ..answers(status("status-unstamped.json"))
+    };
+    reread(&mut page, unknown.clone());
+    assert!(!page.served_known(), "an unknown answer settles nothing");
+
+    reread(
+        &mut page,
+        Read {
+            served: Served::No,
+            ..unknown.clone()
+        },
+    );
+    assert!(page.served_known());
+    assert!(!page.listed());
+
+    reread(&mut page, unknown);
+    assert!(page.served_known(), "an unknown answer keeps the known one");
+    assert!(!page.listed());
+
+    reread(&mut page, answers(status("status-unstamped.json")));
+    assert!(page.served_known());
+    assert!(page.listed());
 }
 
 /// The page with the review of turning approval `turn` read.
@@ -168,11 +242,11 @@ fn an_older_service_can_only_turn_the_protection_off() {
     assert_eq!(page.standing(), Standing::Off);
     assert!(page.listed() && !page.invites());
     assert_eq!(page.offer(), None);
-    assert!(page.too_old_says().is_some());
+    assert!(page.says_instead().is_some());
     assert_eq!(page.open(Turn::On), None);
     reread(&mut page, old("status-stamped.json"));
     assert_eq!(page.offer(), Some((Turn::Off, true)));
-    assert_eq!(page.too_old_says(), None);
+    assert_eq!(page.says_instead(), None);
 }
 
 #[test]
@@ -230,6 +304,9 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
         .view(&state, &ModuleNames::default(), &|_| None)
         .unwrap();
     let ReviewBody::Approves {
+        differences,
+        expanded,
+        level,
         settings,
         defaults,
         releases,
@@ -238,6 +315,12 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
     else {
         panic!("the list of what counts as approved");
     };
+    assert!(
+        differences.is_empty(),
+        "the older reply has no differences list"
+    );
+    assert_eq!(expanded, None, "there is no comparison on an older service");
+    assert_eq!(level, None);
     assert_eq!(releases, None, "the recorded plan doesn't say");
     assert_eq!(defaults, []);
     let rows: Vec<_> = settings
@@ -270,6 +353,225 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
             choice: "Turn on".into()
         })
     );
+}
+
+fn review_reply(turn: Turn, reply: &Value) -> ReviewView {
+    let mut page = page(match turn {
+        Turn::On => "status-unstamped.json",
+        Turn::Off => "status-stamped.json",
+    });
+    let Some(Request::Plan { review, .. }) = page.open(turn) else {
+        panic!("the review asks for its plan");
+    };
+    let typed = serde_json::from_value(reply["view"].clone()).unwrap();
+    assert_eq!(
+        page.planned(review, planned(Ok(plan_of(typed).unwrap()))),
+        None
+    );
+    view(&page)
+}
+
+#[test]
+fn protection_line_needs_the_same_reviewed_value_and_module() {
+    let plan = plan("stamp-plan.not-standard.json");
+    let mut levels =
+        crate::wire::settings::safety::decode_levels(&bytes(&json!({"stamped":false,"entries":[{
+            "module_id":"daemon", "display_name":"CortexKit", "path":"/settings_changes",
+            "current":"no_prompt", "matched_levels":["open"],
+            "levels":{"open":{"value":"no_prompt", "line":"Settings can change without asking."}}
+        }]})))
+        .unwrap();
+    let explain = |levels: &Levels| {
+        protection_line(levels, &plan, "daemon", "/settings_changes").map(str::to_owned)
+    };
+    assert_eq!(
+        explain(&levels).as_deref(),
+        Some("Settings can change without asking.")
+    );
+    levels.entries[0].current = json!("prompt_loosening");
+    assert_eq!(explain(&levels), None);
+    levels.entries[0].current = json!("no_prompt");
+    levels.entries[0].module_id = "different".into();
+    assert_eq!(explain(&levels), None);
+}
+
+#[test]
+fn the_stamp_review_shows_the_recorded_setup_differences_in_order() {
+    let reply = &read("config-stamp-v1", "stamp-plan.not-standard.json")["reply"];
+    let view = review_reply(Turn::On, reply);
+    let ReviewBody::Approves { differences, .. } = view.body else {
+        panic!("the list of what counts as approved");
+    };
+    assert_eq!(
+        view.operation.unwrap().target,
+        reply["view"]["digest"].as_str().unwrap()
+    );
+    let rows: Vec<_> = differences
+        .iter()
+        .map(|row| (row.message.as_str(), row.file.as_deref()))
+        .collect();
+    assert_eq!(
+        differences
+            .iter()
+            .map(|row| row.routine)
+            .collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    assert_eq!(
+        rows,
+        [
+            (
+                "CortexKit: Port differs from what Setup installs.",
+                Some("/home/example/subc.jsonc")
+            ),
+            (
+                "Automations starts with different options than Setup uses.",
+                Some("/home/example/subc.jsonc")
+            ),
+            (
+                "CortexKit: Confirmation for settings changes gives less protection than Balanced.",
+                Some("/home/example/cortexkit/daemon.jsonc")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_standard_installation_and_the_review_of_turning_off_have_no_setup_block() {
+    let mut reply = read("config-stamp-v1", "stamp-plan.standard.json")["reply"].clone();
+    let no_rows = |reply: &Value| {
+        let ReviewBody::Approves { differences, .. } = review_reply(Turn::On, reply).body else {
+            panic!("the list of what counts as approved");
+        };
+        assert!(differences.is_empty());
+    };
+    no_rows(&reply);
+    let rows = json!([{"code": "arguments", "message": "Automations starts with other options."}]);
+    reply["view"]["not_standard"] = rows.clone();
+    no_rows(&reply);
+
+    let mut reply = read("config-stamp-v1", "unstamp.json")["reply"].clone();
+    reply["view"]["not_standard"] = rows;
+    assert!(matches!(
+        review_reply(Turn::Off, &reply).body,
+        ReviewBody::Changes(_)
+    ));
+}
+
+#[test]
+fn setup_differences_keep_unknown_codes_and_only_drop_settings_already_in_sight() {
+    let mut reply = read("config-stamp-v1", "stamp-plan.not-standard.json")["reply"].clone();
+    reply["view"]["not_standard"] = json!([
+        {"code": "future", "message": "A newer kind of difference."},
+        {"code": "setting_changed", "message": "Already listed.", "module_id": "daemon", "setting": "/settings_changes"},
+        {"code": "setting_changed", "message": "Another setting.", "module_id": "daemon", "setting": "/proxy"},
+        {"code": "setting_changed", "message": "Another module.", "module_id": "basal", "setting": "/settings_changes"},
+        {"code": "looser_than_balanced", "message": "Less protection.", "module_id": "daemon", "setting": "/settings_changes"},
+    ]);
+    let mut page = page("status-unstamped.json");
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("expected a plan")
+    };
+    page.planned(review, planned(Ok(decode_plan(&bytes(&reply)).unwrap())));
+    let before = page.operation().unwrap();
+    let ReviewBody::Approves {
+        differences,
+        expanded,
+        settings,
+        ..
+    } = view(&page).body
+    else {
+        panic!("the list of exceptions");
+    };
+    assert_eq!(expanded, Some(false));
+    assert!(settings.is_empty());
+    assert_eq!(differences.len(), 4);
+    assert!(
+        !differences[0].routine,
+        "unknown reasons must remain in sight"
+    );
+    assert_eq!(
+        differences[1].message,
+        "CortexKit: Proxy differs from what Setup installs."
+    );
+    assert!(
+        differences
+            .iter()
+            .all(|row| !row.message.contains("Already listed."))
+    );
+    assert!(page.toggle_list());
+    assert_eq!(page.operation(), Some(before));
+    let ReviewBody::Approves {
+        differences,
+        expanded,
+        ..
+    } = view(&page).body
+    else {
+        panic!("the list of what counts as approved");
+    };
+    assert_eq!(expanded, Some(true));
+    let messages: Vec<_> = differences.iter().map(|row| row.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "CortexKit: check Settings in the full list. This version can’t explain the difference.",
+            "CortexKit: Proxy differs from what Setup installs.",
+            "Automations: /settings_changes differs from what Setup installs.",
+            "CortexKit: Confirmation for settings changes gives less protection than Balanced."
+        ]
+    );
+}
+
+#[test]
+fn only_an_explicit_comparison_can_fold_the_settings() {
+    let mut reply = read("config-stamp-v1", "stamp-plan.standard.json")["reply"].clone();
+    let summary = |reply: &Value| {
+        let ReviewBody::Approves {
+            level, expanded, ..
+        } = review_reply(Turn::On, reply).body
+        else {
+            panic!("expected a stamp plan")
+        };
+        (level, expanded)
+    };
+    assert_eq!(
+        summary(&reply),
+        (Some("Safety level: Balanced".into()), Some(false))
+    );
+    reply["view"]["standard"] = json!(false);
+    assert_eq!(summary(&reply).1, None, "exceptions missing");
+    reply["view"]["not_standard"] = json!([{"code":"other","message":" "}]);
+    assert_eq!(summary(&reply).1, None, "no readable reason");
+}
+
+#[test]
+fn the_full_list_names_the_two_safety_choices_even_before_their_schemas_arrive() {
+    let mut reply = read("config-stamp-v1", "stamp.json")["reply"].clone();
+    let rows = &mut reply["view"]["plan"]["changeset"]["fields"];
+    let mut item = rows[0].clone();
+    let mut setting = |id: &str, path: &str, value: &str| {
+        item["module_id"] = json!(id);
+        item["path"] = json!(path);
+        item["new"] = json!({"kind":"value", "value":value});
+        item["new_source"] = json!("user");
+        item.clone()
+    };
+    *rows = json!([
+        setting("cerebellum", "/computer_use/takeover_approval", "timed"),
+        setting("entorhinal", "/agent_requests", "ask_allow_always"),
+        setting("another", "/agent_requests", "ask_allow_always"),
+    ]);
+    let ReviewBody::Approves { settings, .. } = review_reply(Turn::On, &reply).body else {
+        panic!("expected the full list")
+    };
+    let value = |id: &str| {
+        settings.iter().find(|g| g.module_id == id).unwrap().rows[0]
+            .value
+            .as_str()
+    };
+    assert!(value("cerebellum").contains("30 minutes"));
+    assert!(value("entorhinal").contains("Always allow"));
+    assert!(!value("another").contains("Always allow"));
 }
 
 /// The first review names every setting that has a value (issue #50). Those at
@@ -573,6 +875,40 @@ fn changed_file(name: &str) -> Waiting {
     let serial = files.begin_read().unwrap();
     files.read_answered(serial, file_change::Read::Plan(Box::new(plan)));
     files
+}
+
+#[test]
+fn a_wait_without_a_card_is_visible_but_only_a_file_capture_can_be_approved() {
+    let mut reply = read("config-stamp-v1", "status-stamped.json")["reply"].clone();
+    reply["status"]["pending_settings_card_reason"] =
+        json!("no approving device to send the card to");
+    let mut page = Approval::default();
+    let state = SettingsState::default();
+    let names = ModuleNames::default();
+    let mut files = Waiting::default();
+    files.recheck();
+    let serial = files.begin_read().unwrap();
+    files.read_answered(
+        serial,
+        file_change::Read::Plan(Box::new(plan("pending-proposal.json"))),
+    );
+    for (count, title) in [
+        (1, "1 change to settings is waiting"),
+        (2, "2 changes to settings are waiting"),
+    ] {
+        reply["status"]["pending_proposals"] = json!(count);
+        reread(&mut page, answers(decode_approval(&bytes(&reply)).unwrap()));
+        let rows = page.waiting(&files, &state, &names);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, title);
+        assert!(!rows[0].review);
+        let rows = page.waiting(&changed_file("pending-proposal.json"), &state, &names);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].review);
+    }
+    reply["status"]["pending_proposals"] = json!(0);
+    reread(&mut page, answers(decode_approval(&bytes(&reply)).unwrap()));
+    assert!(page.waiting(&files, &state, &names).is_empty());
 }
 
 #[test]

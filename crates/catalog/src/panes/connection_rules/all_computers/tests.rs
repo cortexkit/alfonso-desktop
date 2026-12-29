@@ -100,6 +100,26 @@ fn one_question_is_out_at_a_time_and_an_older_answer_is_dropped() {
     assert_eq!(all.ask(3, start + ms(9_000)), None, "answered");
 }
 
+/// The button is drawn anew for each revision, and a press held on it then
+/// counts for nothing.
+#[test]
+fn an_answer_with_nothing_to_say_leaves_the_button_as_it_is() {
+    for (says, renews) in [
+        (Answer::Nothing, false),
+        (Answer::StaysHere(None), true),
+        (Answer::Refused(Refusal::StoppedByDeny), true),
+    ] {
+        let start = Instant::now();
+        let mut all = AllComputers::default();
+        all.settle(Some(wanted(TOOL)), EPOCH, start);
+        all.ask(1, start + PAUSE).unwrap();
+        let before = all.revision();
+        all.answered(1, says);
+        assert_eq!(all.revision() != before, renews);
+        assert_eq!(all.wait(start + PAUSE), None, "it isn't asked again");
+    }
+}
+
 /// Back on what it was before, the form is asked about again: its first
 /// answer went with the change.
 #[test]
@@ -144,11 +164,11 @@ fn the_block_says_where_the_rule_counts() {
     let day = 24 * 60 * 60 * 1000;
     assert_eq!(
         said(Some(until), until - 60_001),
-        "Counts on this computer only. On all your computers from 08:02."
+        "Counts on this computer only. From 08:02 you can allow it on all your computers."
     );
     assert_eq!(
         said(Some(until), until - day),
-        "Counts on this computer only. On all your computers from 15 Jan 08:02."
+        "Counts on this computer only. From 15 Jan 08:02 you can allow it on all your computers."
     );
     for (from, now) in [(None, 0), (Some(until), until), (Some(until), until + day)] {
         assert_eq!(said(from, now), HERE_ONLY);

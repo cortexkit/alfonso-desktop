@@ -474,13 +474,13 @@ fn a_persona_maker_and_keeper_are_named_as_basal_records_them() {
     flow["made_by"] = json!({"kind": "agent", "agent_id": AGENT});
     assert_eq!(
         only(flow.clone()).source.as_deref(),
-        Some("Custom flow by Clio")
+        Some("Custom automation by Clio")
     );
     // Another Alfonso, by its name when it is known; else nothing.
     flow["made_by"]["agent_id"] = json!(ALMA);
     assert_eq!(
         only(flow.clone()).source.as_deref(),
-        Some("Custom flow by Alma")
+        Some("Custom automation by Alma")
     );
     flow["made_by"]["agent_id"] = json!("agent_unknown");
     assert_eq!(only(flow).source, None);
@@ -712,7 +712,7 @@ fn a_first_match_ending_and_an_expiry_are_said_apart_from_when_it_runs() {
     assert_eq!(shown.when.as_deref(), Some("A pull request gets feedback"));
     assert_eq!(shown.ends, Some(FIRST_MATCH));
     assert_eq!(shown.cadence, None, "nothing says it repeats without end");
-    assert_eq!(shown.fact(EXPIRES), Some("1 May at 01:00"));
+    assert_eq!(shown.fact(ENDS), Some("1 May at 01:00"));
     assert!(shown.spoken().contains(FIRST_MATCH));
     // An ending this app doesn't know is still an ending, said in no words.
     let mut other = first_match();
@@ -807,11 +807,11 @@ fn the_disclosure_lists_what_is_reported_and_never_reads_a_missing_run_as_none()
     };
     let shown = ran("failed");
     let labels: Vec<&str> = shown.facts.iter().map(|fact| fact.label).collect();
-    assert_eq!(labels, [WHAT_IT_DOES, FROM, RUNS, EXPIRES, LAST_RUN]);
+    assert_eq!(labels, [WHAT_IT_DOES, FROM, RUNS, ENDS, LAST_RUN]);
     assert_eq!(shown.fact(WHAT_IT_DOES), Some("A test flow."));
     assert_eq!(shown.fact(FROM), Some("Clio \u{b7} remind-at v1"));
     assert_eq!(shown.fact(RUNS), Some("at 2026-05-01 00:30:00 UTC"));
-    assert_eq!(shown.fact(EXPIRES), Some("1 May at 01:00"));
+    assert_eq!(shown.fact(ENDS), Some("1 May at 01:00"));
     assert_eq!(shown.fact(LAST_RUN), Some("Failed \u{b7} 1 May at 00:35"));
     assert_eq!(
         ran("succeeded").fact(LAST_RUN),

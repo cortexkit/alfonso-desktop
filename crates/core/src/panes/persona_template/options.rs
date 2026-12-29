@@ -74,7 +74,7 @@ pub const IDS_NOTE: &str = "Insert condition uses these IDs. You can choose by t
 pub const CHOICE: &str = "Choice";
 pub const REMOVE: &str = "Remove";
 /// Between choices in a row.
-const BETWEEN: &str = "  \u{b7}  ";
+const BETWEEN: &str = " \u{b7} ";
 
 /// The line under an option naming the choice taken when nothing is
 /// picked: "Default: Brief".
@@ -82,7 +82,7 @@ pub fn default_words(title: &str) -> String {
     format!("Default: {title}")
 }
 
-/// An option's choices on one line: "Brief  ·  Detailed".
+/// An option's choices on one line: "Brief · Detailed".
 pub fn choices_words<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
     titles.into_iter().collect::<Vec<_>>().join(BETWEEN)
 }

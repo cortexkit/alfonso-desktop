@@ -15,8 +15,8 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::app_icon;
 use crate::ui::scale::{HEADING, S4, S8, S16, TEXT};
 
-#[cfg(all(test, tests_in = "dialogs"))]
-mod tests;
+#[cfg(test)]
+tests_in! { dialogs: mod tests; }
 
 /// The parts list's width: wider than the sheet's, as the window has room.
 pub(super) const PARTS: f32 = 340.;
@@ -39,7 +39,7 @@ pub(super) const BAR: &str = "setup-window-bar";
 /// otherwise a sheet, which the page hides or stands under. Such a page ends
 /// the welcome, so only what was drawn last can tell the two apart.
 pub(crate) fn draw(s: &InWindow, cx: &Cx<App>) -> Option<El> {
-    let opened = super::opened(s, s.id())?;
+    let opened = super::standing(s, s.id())?;
     // A scene's sample page of restoring a vault stands in place of
     // setup's own step; no live run ever sets one.
     #[cfg(any(feature = "tooling", test))]

@@ -21,7 +21,7 @@ use crate::state::{App, WindowId};
 /// A pending ask's issuer is independent of the computer running its author.
 /// Only an explicit Here route denotes this computer, never a missing link.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct AskKey {
+pub struct AskKey {
     pub(crate) issuer: Option<String>,
     pub(crate) id: String,
 }
@@ -42,9 +42,11 @@ impl AskKey {
 
 /// What a dialog that one window at most may hold acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Held {
+pub enum Held {
     /// An ask, waiting or closed, by issuer and id.
     Ask(AskKey),
+    /// Settings tracks one file review, including the time before its card arrives.
+    SettingsChange,
     /// A device joining or leaving the account, by its card's id.
     Device(String),
     /// A module's command on one chat.
@@ -97,11 +99,16 @@ pub(crate) enum Held {
     CatalogUpdates,
     /// A shared registration has just one open removal review, not one per window.
     Registration(alfonso_core::panes::projects::Pick),
+    /// What one removed project left on this computer.
+    ProjectLeftovers(String),
     /// Turning on backup for a paired computer, by its fingerprint.
     BackupSetup(String),
     /// The cost dialog of one saved API key, by the key's id: one window at
     /// most edits it, so two windows never review two edits of one key.
     KeyCost(String),
+    /// Letting another computer keep a sign-in, by the sign-in's id: its
+    /// answer goes to the one window that asked.
+    MoveSignIn(String),
     /// Whether to restart Alfonso. It closes every window, so one window at
     /// most asks, and an answer goes to the window that pressed.
     RestartAlfonso,
@@ -141,6 +148,7 @@ impl Dialog {
     pub(crate) fn held(&self) -> Option<Held> {
         match self {
             Self::Ask(opened) => opened.held_key().map(Held::Ask),
+            Self::SettingsChange => Some(Held::SettingsChange),
             Self::Hire(opened) => opened.held_key().map(Held::Ask),
             Self::DeviceApproval(opened) => Some(Held::Device(opened.card_id().to_owned())),
             Self::CommandSheet(opened) => Some(opened.held()),
@@ -153,6 +161,7 @@ impl Dialog {
             Self::RecoveryManage(_)
             | Self::RecoveryKey(_)
             | Self::RecoveryChoice(_)
+            | Self::RecoveryOneKey(_)
             | Self::PasskeyFile(_)
             | Self::RecoveryImport(_) => Some(Held::RecoveryKey),
             Self::AddSignIn(_) => Some(Held::AddSignIn),
@@ -160,15 +169,17 @@ impl Dialog {
             // A review whose permission changed holds nothing.
             Self::PermissionReview(opened) => opened.held(),
             Self::PermissionNote(opened) => opened.held(),
+            Self::Details(opened) => super::details::permission_held(opened),
             Self::CatalogReview(opened) => opened.held(),
             Self::UpdateAll(_) => Some(Held::CatalogUpdates),
             Self::RemoveRegistration(opened) => Some(opened.held()),
             Self::KeyCost(opened) => Some(Held::KeyCost(opened.key().to_owned())),
+            Self::MoveSignIn(opened) => Some(Held::MoveSignIn(opened.id().to_owned())),
             Self::RemovalReview(opened) => Some(opened.held()),
             Self::RestartAlfonso(_) => Some(Held::RestartAlfonso),
-            Self::BackupSetup(opened) => Some(Held::BackupSetup(opened.computer().to_owned())),
             Self::AddPhone(_) => Some(Held::AddPhone),
             Self::Doctor(_) => Some(Held::Doctor),
+            Self::Of(dialog) => dialog.held(),
             Self::AccountRemoval(opened) => Some(Held::AccountRemoval(opened.device().to_owned())),
             _ => None,
         }
@@ -176,7 +187,7 @@ impl Dialog {
 }
 
 /// How an opening came about, and the window it is for.
-pub(crate) enum By<'t> {
+pub enum By<'t> {
     /// A press or key in the window whose input handler is running, with
     /// that handler's `Tx`, which can bring another window forward. A click
     /// on one of the app's notifications counts as one: the person clicked
@@ -223,7 +234,7 @@ pub(crate) enum Handed {
 
 /// Where a dialog that one window at most may hold is, after an opening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Landed {
+pub enum Landed {
     /// No window held it, and it opened in this one.
     Here(WindowId),
     /// Another window's dialog, as it stood, moved into this window.
@@ -349,7 +360,7 @@ impl App {
 
     /// Opens `dialog` over the window `by` names, unless another window
     /// holds the same one ([`App::hand_over`]). Returns where it is now.
-    pub(crate) fn open_dialog_by(&mut self, dialog: Dialog, by: By<'_>) -> Landed {
+    pub fn open_dialog_by(&mut self, dialog: Dialog, by: By<'_>) -> Landed {
         let Some(held) = dialog.held() else {
             let here = by.window(self);
             self.place_dialog(here, dialog);

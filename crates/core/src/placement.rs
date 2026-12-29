@@ -4,7 +4,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod records;
-pub use records::{WindowRecord, WindowRecords, WindowRegistry};
+pub use records::{
+    FieldLeft, KeyboardLeft, WaylandSize, WindowRecord, WindowRecords, WindowRegistry,
+};
 
 /// A window's width and height in points when nothing is saved.
 pub const DEFAULT_SIZE: (f32, f32) = (1280., 820.);

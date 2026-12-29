@@ -260,7 +260,7 @@ fn set_up_from_a_card_leads_to_what_the_one_read_after_it_says() {
             "{outcome}"
         );
         assert_eq!(
-            f.drawn(&words::not_allowed(TEST_VM, HERE)),
+            f.drawn(&super::not_allowed_drawn()),
             outcome == "lost",
             "{outcome}"
         );
@@ -297,7 +297,7 @@ fn a_read_out_when_set_up_was_pressed_counts_for_nothing_after_it() {
     assert_eq!(f.status_reads(), 3, "a read beside the one that is out");
     release.send(()).unwrap();
     let first = f.first();
-    let not_allowed = words::not_allowed(TEST_VM, HERE);
+    let not_allowed = super::not_allowed_drawn();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !f.drawn(&not_allowed) {
         f.rt.frame(0.);

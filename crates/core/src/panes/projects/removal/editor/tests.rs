@@ -13,6 +13,8 @@ const E: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 /// Both recorded reviews expire at this time.
 const END: u64 = 1_802_592_000_000;
 const NOW: u64 = END - 1;
+// Leave time for the service to warm up without expiring the review itself.
+const RETRY_START: u64 = END - 300_000;
 const OPENING: u64 = 3;
 
 const ROSTER: &str = "The computers with records of this project can't be listed right now. You can still take the project off your lists. Its records stay on every computer.";

@@ -1,9 +1,9 @@
 //! What closing a persona editor would lose. Compare editable content, not
 //! revision counts: returning a field or choice to its original value is clean.
 
-use super::Start;
 use super::draft::{Draft, Field};
 use super::lists::Lists;
+use super::{Start, Tab};
 use crate::panes::persona_template::condition::Instructions;
 use crate::panes::persona_template::options::Options;
 use crate::wire::persona_authoring::Body;
@@ -43,16 +43,37 @@ impl Baseline {
         options: &Options,
         instructions: &Instructions,
     ) -> bool {
-        [Field::Title, Field::Name, Field::Summary]
+        Tab::ALL
             .into_iter()
-            .any(|field| self.overview.text(field) != overview.text(field))
-            || self.overview.builds_on() != overview.builds_on()
-            || self.overview.base_version() != overview.base_version()
-            || self.lists.capabilities() != lists.capabilities()
-            || self.lists.skills() != lists.skills()
-            || self.lists.flows() != lists.flows()
-            || self.options.own() != options.own()
-            || self.instructions.text() != instructions.text()
+            .any(|tab| self.changed(tab, overview, lists, options, instructions))
+    }
+
+    pub fn changed(
+        &self,
+        tab: Tab,
+        draft: &Draft,
+        lists: &Lists,
+        options: &Options,
+        instructions: &Instructions,
+    ) -> bool {
+        let instructions_changed = self.instructions.text() != instructions.text();
+        match tab {
+            Tab::Persona => {
+                instructions_changed
+                    || [Field::Title, Field::Summary]
+                        .into_iter()
+                        .any(|field| self.overview.text(field) != draft.text(field))
+            }
+            Tab::Advanced => {
+                instructions_changed
+                    || self.overview.builds_on() != draft.builds_on()
+                    || self.overview.base_version() != draft.base_version()
+                    || self.options.own() != options.own()
+            }
+            Tab::Tools => self.lists.capabilities() != lists.capabilities(),
+            Tab::Skills => self.lists.skills() != lists.skills(),
+            Tab::Flows => self.lists.flows() != lists.flows(),
+        }
     }
 }
 

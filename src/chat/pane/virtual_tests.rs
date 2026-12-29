@@ -6,11 +6,10 @@ use std::time::{Duration, Instant};
 
 use crate::chat::scenes::{give_page, reply};
 use crate::chat::served::Served;
-use crate::screen_tests::{rect_of, settle, window_at_scale, window_of};
+use crate::screen_tests::{chat_area, rect_of, settle, window_at_scale, window_of};
 use crate::views::{Component, NodeView};
 
 const PANE: u64 = 2;
-const VIEW: &str = "chat-2";
 const ROWS: usize = 240;
 const PHOTO: usize = ROWS / 2;
 const SIZE: (f32, f32) = (1728., 1080.);
@@ -104,7 +103,7 @@ fn scroll_to_row(rt: &mut Runtime<App>, agent: &str, i: usize) {
 }
 
 fn wheel(rt: &mut Runtime<App>, delta: f32) {
-    let [x, y, w, h] = rect_of(rt, VIEW).unwrap();
+    let [x, y, w, h] = rect_of(rt, &chat_area(&rt.state, 2)).unwrap();
     rt.wheel(x + w / 2., y + h / 2., delta);
     rt.frame(0.);
 }
@@ -121,7 +120,7 @@ fn position(rt: &Runtime<App>) -> f32 {
 }
 
 fn assert_covered(rt: &Runtime<App>, agent: &str) {
-    assert_covered_in(rt, PANE, agent, VIEW);
+    assert_covered_in(rt, PANE, agent, &chat_area(&rt.state, 2));
 }
 
 fn assert_covered_in(rt: &Runtime<App>, pane: u64, chat_key: &str, viewport: &str) {
@@ -183,7 +182,7 @@ fn chat_builds_at_most_two_viewports_of_rows_away_from_the_end() {
     // the bubble's 8 pt padding on each side, and the room above it.
     scroll_to_row(&mut rt, &agent, ROWS / 4);
     settle(&mut rt, 8);
-    let height = rect_of(&rt, VIEW).unwrap()[3];
+    let height = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[3];
     let min_row = super::super::rows::APART + 18. + 2. * 8.;
     let bound = (2. * height / min_row).ceil() as usize + 1;
     let (built, mounted) = builds_and_elements(&mut rt, &agent);
@@ -201,7 +200,7 @@ fn a_chat_at_its_end_builds_only_what_its_viewport_and_reach_need() {
     // A short window, so that fewer rows fit than the 32 Rune keeps built
     // at a list's end when the list doesn't say how many it wants.
     let (mut rt, agent, _) = long_chat((1728., 600.));
-    let [_, top, _, height] = rect_of(&rt, VIEW).unwrap();
+    let [_, top, _, height] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     let last = shown(&rt.state, PANE, &agent).list.len() - 1;
     let [_, y, _, h] = row(&rt, &agent, last).expect("the newest row is built");
     assert!(
@@ -232,7 +231,7 @@ fn a_large_wheel_move_both_ways_fills_the_chat_in_its_frame() {
     let (mut rt, agent, _) = long_chat(SIZE);
     scroll_to_row(&mut rt, &agent, ROWS / 4);
     settle(&mut rt, 8);
-    let h = rect_of(&rt, VIEW).unwrap()[3];
+    let h = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[3];
     assert_covered(&rt, &agent);
     for direction in [1., -1.] {
         let before = position(&rt);
@@ -270,7 +269,7 @@ fn the_chat_restores_selected_words_after_scrolling_out_and_back() {
     rt.update(|_, tx| tx.select_text(text.path.clone(), 8..13));
     rt.frame(0.);
     assert_eq!(rt.selected_text().as_deref(), Some("build"));
-    let [_, y, _, h] = rect_of(&rt, VIEW).unwrap();
+    let [_, y, _, h] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     let before = position(&rt);
     wheel(&mut rt, -3.5 * h);
     assert!(position(&rt) - before > 2. * h);
@@ -295,7 +294,7 @@ fn the_chat_restores_selected_words_after_scrolling_out_and_back() {
 #[test]
 fn a_tall_picture_row_is_requested_before_it_is_visible_without_moving_the_reader() {
     let (mut rt, agent, _) = long_chat(SIZE);
-    let [_, top, _, h] = rect_of(&rt, VIEW).unwrap();
+    let [_, top, _, h] = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     scroll_to_row(
         &mut rt,
         &agent,
@@ -560,7 +559,7 @@ fn what_is_read_follows_the_first_visible_row_not_the_mounted_rows() {
     let named = |at: usize| (Some(format!("recorded-{at}")), false);
     assert_eq!(first(&rt), named(NEAR_TOP), "the offscreen row counted");
     let above = row(&rt, &agent, NEAR_TOP).unwrap();
-    let top = rect_of(&rt, VIEW).unwrap()[1];
+    let top = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[1];
     wheel(&mut rt, above[1] - top + 2.);
     assert_eq!(
         shown(&rt.state, PANE, &agent).in_sight().start,
@@ -599,7 +598,7 @@ fn a_message_reveal_builds_the_unmounted_row_in_the_request_frame() {
     });
     rt.frame(0.);
     let target = row(&rt, &agent, index).expect("the requested message was built in the frame");
-    let y = rect_of(&rt, VIEW).unwrap()[1];
+    let y = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[1];
     assert!(
         (target[1] - y).abs() < 1.,
         "{target:?}, viewport starts at {y}"
@@ -622,7 +621,7 @@ fn streaming_chat_follows_the_end_at_scale(scale: f32) {
     let (mut rt, agent, _) = long_chat_window(SIZE, true, scale);
     let mut served = served(&mut rt, &agent);
     let at_foot = |rt: &Runtime<App>| {
-        let [_, y, _, h] = rect_of(rt, VIEW).unwrap();
+        let [_, y, _, h] = rect_of(rt, &chat_area(&rt.state, 2)).unwrap();
         let [_, top, _, height] = rect_of(rt, "end").expect("chat's last row was built");
         assert!(
             (top + height - y - h).abs() * scale < 1.,
@@ -681,7 +680,8 @@ fn streaming_chat_follows_the_end_at_scale(scale: f32) {
 #[test]
 fn a_distance_scroll_reaches_previously_unmounted_rows() {
     let (mut rt, agent, _) = long_chat((650., 305.));
-    let exceeds_overscan = CHAT_SCROLL_STEP > rect_of(&rt, VIEW).unwrap()[3] * 0.5;
+    let exceeds_overscan =
+        CHAT_SCROLL_STEP > rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[3] * 0.5;
     assert!(exceeds_overscan);
     for (up, index) in [(true, ROWS / 4), (false, ROWS / 3)] {
         scroll_to_row(&mut rt, &agent, index);
@@ -772,9 +772,9 @@ fn ten_distance_scrolls_each_move_the_text_by_the_step_through_unbuilt_rows() {
 fn step_scroll(rt: &mut Runtime<App>, up: bool) {
     // The chat's arrows pick stops now. Exercise the same viewport operation
     // that the read-only transcript's line keys still use.
-    rt.update(|_, tx| {
+    rt.update(|s, tx| {
         tx.scroll_by(
-            VIEW,
+            chat_area(s, 2),
             0.,
             if up {
                 -CHAT_SCROLL_STEP
@@ -862,7 +862,7 @@ fn newest_survives_switching_between_two_scrolled_chats() {
         give_page(s, &second, &rows("second"), Level::Everything);
     });
     settle(&mut rt, 6);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(true));
     for (i, who) in [&first, &second, &first].into_iter().enumerate() {
         if i != 0 {
             rt.update(|s, tx| s.show_alfonso(who, tx));
@@ -878,11 +878,11 @@ fn newest_survives_switching_between_two_scrolled_chats() {
             who
         );
         if i < 2 {
-            rt.update(|_, tx| tx.scroll_by(VIEW, 0., -1000.));
+            rt.update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., -1000.));
             settle(&mut rt, 6);
         }
         assert_eq!(
-            rt.scroll_at_bottom(VIEW),
+            rt.scroll_at_bottom(&chat_area(&rt.state, 2)),
             Some(false),
             "visit {i} must still be reading history"
         );
@@ -893,8 +893,9 @@ fn newest_survives_switching_between_two_scrolled_chats() {
         rt.frame(30.);
     }
     press_newest(&mut rt);
-    crate::screen_tests::glide_to_end(&mut rt, VIEW);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
+    let area = chat_area(&rt.state, 2);
+    crate::screen_tests::glide_to_end(&mut rt, &area);
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(true));
     assert!(rect_of(&rt, NEWEST).is_none());
 }
 
@@ -909,9 +910,9 @@ fn newest_tracks_each_window_even_if_the_chat_and_pane_are_the_same() {
     let page = rt.state.windows.first().pages.shown.clone();
     crate::screen_tests::window_draws::in_window(&mut rt, &other, |s, tx| s.open_view(&page, tx));
     settle(&mut rt, 6);
-    rt.update(|_, tx| tx.scroll_by(VIEW, 0., -1200.));
+    rt.update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., -1200.));
     settle(&mut rt, 4);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(false));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(false));
     assert!(rect_of(&rt, NEWEST).is_some());
     rt.with_window(&other, |second| {
         settle(second, 6);
@@ -925,20 +926,30 @@ fn newest_tracks_each_window_even_if_the_chat_and_pane_are_the_same() {
                 .1,
             agent
         );
-        assert_eq!(second.scroll_at_bottom(VIEW), Some(true));
+        assert_eq!(
+            second.scroll_at_bottom(&chat_area(&second.state, 2)),
+            Some(true)
+        );
         assert!(rect_of(second, NEWEST).is_none());
-        second.update(|_, tx| tx.scroll_by(VIEW, 0., -400.));
+        second.update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., -400.));
         settle(second, 4);
-        assert_eq!(second.scroll_at_bottom(VIEW), Some(false));
+        assert_eq!(
+            second.scroll_at_bottom(&chat_area(&second.state, 2)),
+            Some(false)
+        );
         assert!(rect_of(second, NEWEST).is_some());
     })
     .unwrap();
     press_newest(&mut rt);
-    crate::screen_tests::glide_to_end(&mut rt, VIEW);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
+    let area = chat_area(&rt.state, 2);
+    crate::screen_tests::glide_to_end(&mut rt, &area);
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(true));
     rt.with_window(&other, |second| {
         settle(second, 4);
-        assert_eq!(second.scroll_at_bottom(VIEW), Some(false));
+        assert_eq!(
+            second.scroll_at_bottom(&chat_area(&second.state, 2)),
+            Some(false)
+        );
         assert!(rect_of(second, NEWEST).is_some());
     })
     .unwrap();
@@ -959,7 +970,7 @@ fn newest_survives_taking_keyboard_focus_in_a_scrolled_chat() {
             .ringed()
             .is_some()
     );
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(false));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(false));
     assert!(
         rect_of(&rt, NEWEST).is_some(),
         "creating a pane reader lost the position"
@@ -970,9 +981,9 @@ fn newest_survives_taking_keyboard_focus_in_a_scrolled_chat() {
 /// the Newest button.
 fn above_the_end(up: f32) -> (Runtime<App>, String) {
     let (mut rt, agent, _) = writable_long_chat(SIZE);
-    rt.update(|_, tx| tx.scroll_by(VIEW, 0., -up));
+    rt.update(|s, tx| tx.scroll_by(chat_area(s, 2), 0., -up));
     settle(&mut rt, 4);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(false));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(false));
     (rt, agent)
 }
 
@@ -989,19 +1000,20 @@ fn newest_glides_to_the_chats_end_and_lands_exactly_on_it() {
     press_newest(&mut rt);
     settle(&mut rt, 2);
     assert!(
-        position(&rt) > start && rt.scroll_at_bottom(VIEW) == Some(false),
+        position(&rt) > start && rt.scroll_at_bottom(&chat_area(&rt.state, 2)) == Some(false),
         "Newest jumped, or did not move: {start} to {}",
         position(&rt)
     );
-    let frames = crate::screen_tests::glide_to_end(&mut rt, VIEW);
+    let area = chat_area(&rt.state, 2);
+    let frames = crate::screen_tests::glide_to_end(&mut rt, &area);
     println!("Newest glided for {frames} frames");
     assert!(frames <= 45, "a glide of {frames} frames is not short");
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(true));
     assert!(rect_of(&rt, NEWEST).is_none(), "Newest is drawn at the end");
     // Where an instant jump to the end puts the list is where the glide
     // left it.
     let landed = position(&rt);
-    rt.update(|_, tx| tx.scroll_to_bottom_instant(VIEW));
+    rt.update(|s, tx| tx.scroll_to_bottom_instant(chat_area(s, 2)));
     rt.frame(0.);
     assert_eq!(position(&rt), landed, "the glide stopped short of the end");
 }
@@ -1012,8 +1024,8 @@ fn with_reduced_motion_newest_lands_on_the_chats_end_in_the_press_frame() {
     rt.set_system_reduced_motion(true);
     settle(&mut rt, 2);
     press_newest(&mut rt);
-    assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
-    assert_eq!(rt.scroll_pinned(VIEW), Some(true));
+    assert_eq!(rt.scroll_at_bottom(&chat_area(&rt.state, 2)), Some(true));
+    assert_eq!(rt.scroll_pinned(&chat_area(&rt.state, 2)), Some(true));
 }
 
 /// The indices of the chat's rows Rune has mounted, which a list that
@@ -1036,7 +1048,7 @@ fn mounted_rows(rt: &Runtime<App>, agent: &str) -> std::collections::BTreeSet<us
 #[test]
 fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
     let (mut rt, agent, _) = writable_long_chat(SIZE);
-    rt.update(|_, tx| tx.scroll_to_y(VIEW, 0.));
+    rt.update(|s, tx| tx.scroll_to_y(chat_area(s, 2), 0.));
     settle(&mut rt, 6);
     assert!(
         row(&rt, &agent, 0).is_some(),
@@ -1052,15 +1064,19 @@ fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
     for _ in 0..90 {
         rt.frame(1. / 60.);
         on_the_way.extend(mounted_rows(&rt, &agent));
-        if rt.scroll_pinned(VIEW) == Some(true) {
+        if rt.scroll_pinned(&chat_area(&rt.state, 2)) == Some(true) {
             break;
         }
     }
     settle(&mut rt, 2);
-    assert_eq!(rt.scroll_pinned(VIEW), Some(true), "Newest did not land");
+    assert_eq!(
+        rt.scroll_pinned(&chat_area(&rt.state, 2)),
+        Some(true),
+        "Newest did not land"
+    );
     let built = shown(&rt.state, PANE, &agent).built_rows.get();
     let rows = shown(&rt.state, PANE, &agent).list.len();
-    let height = rect_of(&rt, VIEW).unwrap()[3];
+    let height = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[3];
     // The same least row as above. Rune measures the end, cuts to two
     // viewports above it and glides the rest: three viewports of rows, and
     // what the list builds past each edge, stay within four.

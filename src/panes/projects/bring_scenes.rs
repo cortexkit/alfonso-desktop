@@ -630,6 +630,8 @@ fn refusal(name: &str) -> CallError {
     CallError::Module(serde_json::from_value(sample(name)).expect("a recorded error frame"))
 }
 
-#[cfg(all(test, tests_in = "projects"))]
-#[path = "tests/bring_windows.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { projects:
+    #[path = "tests/bring_windows.rs"]
+    mod tests;
+}

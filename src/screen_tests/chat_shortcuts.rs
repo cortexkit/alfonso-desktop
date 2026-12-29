@@ -75,7 +75,7 @@ fn type_then_go(rt: &mut Runtime<App>, agent: &str, place: Place) {
     press_text(rt, WORDS);
     assert_eq!(draft(rt, agent).text, WORDS, "typing reached the box");
     if let Place::Chat = place {
-        rt.update(|_, tx| tx.focus(pane_key(PANE), false));
+        rt.update(|_, tx| tx.focus(pane_key(PANE), true));
         settle(rt, 2);
         assert_eq!(keyboard_at(rt), Some(pane_key(PANE)));
     }

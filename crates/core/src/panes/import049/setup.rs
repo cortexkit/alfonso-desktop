@@ -26,8 +26,8 @@ use crate::panes::hire::name_fits;
 
 mod models;
 pub use models::{
-    CHOOSE_MODEL, List, Listing, Models, has_to_choose, model, model_label, models_needed, offers,
-    pick, revisit_models, runs_on, speeds_offered,
+    CHOOSE_MODEL, List, Listing, Models, has_to_choose, model, model_for_picker, model_label,
+    models_needed, offers, pick, revisit_models, runs_on, speeds_offered,
 };
 mod workspaces;
 pub(super) use workspaces::same_name;
@@ -355,7 +355,7 @@ pub fn page(project: &Project, group: &Group, known: &Known, at: usize, total: u
                     Some(from) => format!("Continues {} \u{b7} {from}", title(&one.chat)),
                     None => format!("Continues {}", title(&one.chat)),
                 },
-                harness: harness_words(&one.chat.harness),
+                harness: super::continues_in(&one.chat.harness),
             }
         })
         .collect();

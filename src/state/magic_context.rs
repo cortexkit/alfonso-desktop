@@ -10,13 +10,17 @@ use alfonso_core::{
         dreamer,
         memories::{BulkBar, Edit, KindCount, NO_HITS, PageRows, PageStore, Paged, StatusFilter},
         place::{
-            Destination, LeftList, LeftRow, Sight, WorkspaceLine, workspace_line,
+            Destination, LeftList, LeftRow, Sight, Tab, WorkspaceLine, workspace_line,
             workspaces_unlisted,
         },
+        removed::{Found, Removed, leftovers::LocalReview},
     },
+    panes::notes::List as NoteList,
     wire::{
         commands::AppPreviewRequest,
-        memories::{DreamerStatus, Memory, MemoryDetail, Observation, RunDetail, RunPage, Stats},
+        memories::{
+            DreamerStatus, Memory, MemoryDetail, Note, Observation, RunDetail, RunPage, Stats,
+        },
         projects::Listing,
     },
 };
@@ -33,6 +37,9 @@ pub(crate) enum Slot {
     Task(usize),
     Run(u64),
     Note(u64),
+    /// The note opened on a removed project's page.
+    ProjectNote,
+    Leftovers,
 }
 
 /// The fields of one memory as a window's person has them, and the memory as
@@ -265,6 +272,21 @@ pub(crate) struct Place {
     pub there: BTreeMap<String, Place>,
     /// The memory list's pages, by query, and what the last bulk run did.
     pub pages: PageStore,
+    /// The removed projects that left something on this computer.
+    pub removed: Found,
+    pub leftovers: BTreeMap<String, LeftoversPage>,
+    /// Every note of a removed project whose notes a window shows, by
+    /// project.
+    pub project_notes: BTreeMap<String, NoteList>,
+}
+
+#[derive(Default)]
+pub(crate) struct LeftoversPage {
+    pub review: Option<LocalReview>,
+    pub busy: bool,
+    pub deleting: bool,
+    pub notice: Option<String>,
+    pub kept_shared: bool,
 }
 
 /// A project tab's own part of one window's view: the task it shows the
@@ -539,6 +561,30 @@ impl<'a> Seen<'a> {
         self.view.project()
     }
 
+    /// The removed project whose page this is.
+    pub fn removed(&self) -> Option<&'a Removed> {
+        self.held.removed.get(self.project()?)
+    }
+
+    pub fn tabs(&self) -> &'static [Tab] {
+        if self.removed().is_some() {
+            &Tab::REMOVED
+        } else {
+            self.view.destination.tabs()
+        }
+    }
+
+    /// The notes the Notes tab lists, once read.
+    pub fn notes(&self) -> Option<&'a NoteList> {
+        self.held.project_notes.get(self.project()?)
+    }
+
+    /// The note this window opened there, while the list has it.
+    pub fn note(&self) -> Option<&'a Note> {
+        let open = self.view.notes.open?;
+        self.notes()?.rows().iter().find(|note| note.id == open)
+    }
+
     pub fn stats(&self) -> Option<&'a Stats> {
         match &self.view.destination {
             Destination::You => self.held.you.as_ref(),
@@ -753,10 +799,23 @@ impl<'a> Seen<'a> {
         })
     }
 
-    pub fn left_list<'b>(&self, listing: &'b Listing) -> LeftList<'b> {
+    pub fn left_list<'b>(&self, listing: &'b Listing) -> LeftList<'b>
+    where
+        'a: 'b,
+    {
+        self.projects(listing, &self.view.project_search.text)
+            .with_removed(self.held.removed.listed(), self.view.shows_removed())
+    }
+
+    /// The first project of the menu, whatever was typed into its search.
+    pub fn first_project<'b>(&self, listing: &'b Listing) -> Option<&'b str> {
+        self.projects(listing, "").first_project()
+    }
+
+    fn projects<'b>(&self, listing: &'b Listing, query: &str) -> LeftList<'b> {
         LeftList::new(
             listing,
-            &self.view.project_search.text,
+            query,
             &self.held.project_stats,
             &self.held.unknown_projects,
             &self.held.workspace_stats,

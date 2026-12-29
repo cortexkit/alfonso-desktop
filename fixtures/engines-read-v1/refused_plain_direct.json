@@ -1,0 +1,13 @@
+{
+  "code": "not_admitted",
+  "detail": {
+    "causes": [
+      {
+        "code": "not_allowed_here",
+        "group": "permission"
+      }
+    ],
+    "class": "permanent"
+  },
+  "message": "Only Alfonso and paired devices can read which models are available."
+}

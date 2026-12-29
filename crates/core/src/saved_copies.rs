@@ -46,6 +46,23 @@ pub struct SavedFile {
 /// How long after a copy opened itself again the next one doesn't.
 const REOPENED_LATELY_MS: i64 = 10 * 60 * 1000;
 
+/// How long what a copy noted of its windows counts for the next one. Opening
+/// again takes seconds. Later it is the person who opened Alfonso.
+const WINDOWS_LEFT_FOR_MS: i64 = 90 * 1000;
+
+/// How the windows of a copy stood as it closed by itself to be opened again.
+/// The person may have been in another program meanwhile, and the next copy
+/// mustn't come in front of that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsLeft {
+    at_ms: i64,
+    /// The person was in one of them.
+    pub active: bool,
+    /// Which were minimized, by their place among the saved windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minimized: Vec<usize>,
+}
+
 /// What `version.json` holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -66,6 +83,9 @@ pub struct Record {
     /// A file without this member tells of none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reopened_at_ms: Option<i64>,
+    /// What that copy noted of its windows, until the next one has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_left: Option<WindowsLeft>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +114,7 @@ impl Record {
             seen,
             notes: Vec::new(),
             reopened_at_ms: None,
+            windows_left: None,
         }
     }
 
@@ -108,6 +129,30 @@ impl Record {
     /// This copy is about to do so.
     pub fn reopens(&mut self, now: i64) {
         self.reopened_at_ms = Some(now);
+    }
+
+    /// This copy closes by itself at `now`, with its windows as they stand.
+    pub fn leaves(&mut self, now: i64, active: bool, minimized: Vec<usize>) {
+        self.windows_left = Some(WindowsLeft {
+            at_ms: now,
+            active,
+            minimized,
+        });
+    }
+
+    /// What the copy before noted of its windows, where this one opened in its
+    /// place a short time after.
+    pub fn windows_left(&self, now: i64) -> Option<&WindowsLeft> {
+        let left = self.windows_left.as_ref()?;
+        (0..=WINDOWS_LEFT_FOR_MS)
+            .contains(&now.saturating_sub(left.at_ms))
+            .then_some(left)
+    }
+
+    /// Lets go of that note, whatever its age: it counts for one start. Returns
+    /// whether there was one.
+    pub fn forget_windows_left(&mut self) -> bool {
+        self.windows_left.take().is_some()
     }
 
     /// What is left to say about the update to the running version.
@@ -183,6 +228,7 @@ pub fn start(folder: &Path, version: &str, now: i64, files: &[SavedFile]) -> Rec
             Record {
                 notes: held.notes.clone(),
                 reopened_at_ms: held.reopened_at_ms,
+                windows_left: held.windows_left.clone(),
                 ..Record::new(version, now, false)
             }
         }
@@ -191,6 +237,7 @@ pub fn start(folder: &Path, version: &str, now: i64, files: &[SavedFile]) -> Rec
         Some(held) => Record {
             notes: held.notes.clone(),
             reopened_at_ms: held.reopened_at_ms,
+            windows_left: held.windows_left.clone(),
             ..Record::new(version, now, true)
         },
         // The first start ever, or files from before this record existed:

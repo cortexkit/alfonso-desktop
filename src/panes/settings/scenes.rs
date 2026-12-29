@@ -167,6 +167,7 @@ pub(super) mod hints;
 mod input;
 pub(super) mod licenses;
 pub(crate) mod model_choice;
+pub(crate) mod model_kinds;
 pub(super) mod project_rows;
 pub(super) mod review_dialog;
 pub(crate) mod rework;
@@ -181,6 +182,7 @@ pub(crate) use browser::BROWSER_SCENES;
 pub(crate) use capy::CAPY_SCENES;
 pub(crate) use input::INPUT_SCENES;
 pub(crate) use licenses::LICENSES_SCENES;
+pub(crate) use model_kinds::MODEL_KINDS_SCENES;
 pub(crate) use safety::SAFETY_SCENES;
 pub(crate) use update_all::UPDATE_ALL_SCENES;
 pub(crate) use updates::UPDATES_SCENES;
@@ -266,6 +268,16 @@ pub(crate) const STORY_SCENES: &[crate::Scene] = &[
     ("settings-fleet-magic-context", fleet::magic_context),
     ("settings-fleet-broca", fleet::broca),
     ("settings-fleet-refused", fleet::prefrontal),
+    ("settings-link-dropped", |s| {
+        use subc_client_rs::ConnectionState::Dropped;
+        fleet::daemon(s);
+        s.data.settings.schemas.remove(sample::DAEMON);
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 28,
+            ready: 28,
+        };
+        s.data.health.connection_changed(Dropped);
+    }),
     ("settings-fleet-chat-views", fleet::chat_views),
     ("settings-file-waiting", |s| {
         file_change::show(s, file_change::Scene::Waiting)
@@ -328,6 +340,9 @@ pub(crate) const STORY_SCENES: &[crate::Scene] = &[
     }),
     ("settings-review-dialog", |s| {
         review_dialog::show(s, review_dialog::Scene::Review)
+    }),
+    ("settings-review-inherited", |s| {
+        review_dialog::show(s, review_dialog::Scene::Inherited)
     }),
     ("settings-review-changed", |s| {
         review_dialog::show(s, review_dialog::Scene::Changed)

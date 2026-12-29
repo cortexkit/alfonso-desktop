@@ -336,6 +336,7 @@ fn item(value: Value, lane: &str, unreadable: &mut Vec<String>) -> Option<Item> 
     });
     let follow_up = raw.follow_up.filter(|text| !text.trim().is_empty());
     Some(Item {
+        id: (id != "?" && !id.is_empty()).then_some(id),
         text: raw.text,
         state,
         wait,

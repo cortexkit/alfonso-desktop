@@ -21,7 +21,10 @@ async fn read_fixture(
     }});
     let mut stats = 0;
     let mut ranges = 0;
-    let read = read_at_with(address, preview, |op, params| {
+    let purpose = preview.map_or(Purpose::Ordinary, |(name, declared)| {
+        Purpose::Preview(name, declared)
+    });
+    let read = read_at_with(address, purpose, |op, params| {
         assert_eq!(params.get("requestID"), address.params().get("requestID"));
         assert_eq!(params.get("artifactId"), address.params().get("artifactId"));
         assert_eq!(params.get("index"), address.params().get("index"));
@@ -176,7 +179,7 @@ async fn pdf_preview_rejects_bad_ranges_and_does_not_cache_an_unproved_attachmen
         (None, &b"abc"[..], None, 1),
     ] {
         let mut ranges = 0;
-        let read = read_at_with(&address, Some(("Notes.pdf", None)), |op, _| {
+        let read = read_at_with(&address, Purpose::Preview("Notes.pdf", None), |op, _| {
             ready(Ok(match op {
                 Op::CoreArtifactStat => serde_json::to_vec(&json!({"result": {
                     "artifactId": id, "mime": "application/pdf", "sealed": true,
@@ -192,7 +195,7 @@ async fn pdf_preview_rejects_bad_ranges_and_does_not_cache_an_unproved_attachmen
         })
         .await;
         if let Some(reason) = failure {
-            assert_eq!(read.unwrap_err(), reason);
+            assert_eq!(read.unwrap_err().reason, reason);
         } else {
             let read = read.unwrap();
             assert!(!read.verified());
@@ -218,14 +221,12 @@ fn pdf_preview_can_read_a_file_prefetch_declined() {
     );
     artifacts.finish_ahead(
         id.clone(),
-        Ok(ReadContent {
-            content: Content::TooLarge {
-                size: 10_918_882,
-                limit: MAX_BYTES,
-                preview: false,
-            },
-            verified_id: None,
-        }),
+        Ok(Content::TooLarge {
+            size: 10_918_882,
+            limit: MAX_BYTES,
+            preview: false,
+        }
+        .into()),
         ReadSpan {
             sent: now,
             received: now,

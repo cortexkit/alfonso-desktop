@@ -422,6 +422,7 @@ fn answers(map: Map, state: State) -> Option<[Settled; 2]> {
                     } else {
                         Billing::Subscription
                     },
+                    title: None,
                 })
                 .collect(),
         )
@@ -672,5 +673,5 @@ fn long(s: &mut App) {
     sample::install(s, (schema, show));
 }
 
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }

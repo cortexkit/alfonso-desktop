@@ -346,6 +346,11 @@ fn approximate(amount: &Money) -> String {
     format!("\u{2248} {}", money(&amount.currency, amount.nanos))
 }
 
+/// "1 day pending", "12 days pending": the days whose fees aren't spread yet.
+pub fn pending(days: u64) -> String {
+    counted(days, "day pending", "days pending")
+}
+
 /// The deduced cost beside `cost`, as served: a dash when there is none,
 /// and for an execution with no calls in the cell's part.
 pub fn deduced(cost: &Cost, deduced: Option<&Deduced>) -> DeducedCell {
@@ -354,8 +359,7 @@ pub fn deduced(cost: &Cost, deduced: Option<&Deduced>) -> DeducedCell {
     };
     let beneath = match deduced.pending_days {
         0 => None,
-        1 => Some("1 day pending".into()),
-        days => Some(format!("{} days pending", number(days as f64))),
+        days => Some(pending(days)),
     };
     DeducedCell {
         words: approximate(&Money {
@@ -386,6 +390,9 @@ fn counted(n: u64, one: &str, many: &str) -> String {
 /// [`NOTE_SEPARATOR`]; empty when the totals are complete.
 pub fn totals_note(totals: &Totals) -> Vec<String> {
     let mut parts = Vec::new();
+    if let Some(extra) = totals.paid_extras {
+        parts.push(crate::analytics::credit::dollars(extra));
+    }
     if totals.pending_measurements > 0 {
         parts.push(counted(
             totals.pending_measurements,

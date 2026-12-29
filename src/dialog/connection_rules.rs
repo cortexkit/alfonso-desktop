@@ -87,6 +87,14 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether the form that adds a rule holds something of the person's.
+    pub(super) fn holds_changes(&self) -> bool {
+        let listed = self.state.listed.as_ref();
+        (self.state.form()).is_some_and(|form| form.changed(listed, &self.to.text))
+    }
+}
+
+impl Opened {
     pub(crate) fn new(connection: &str, name: String, return_focus: Option<String>) -> Self {
         Self {
             state: State::new(connection),
@@ -150,10 +158,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed |= for_all::returned(s, here);
     let mut later = Vec::new();
     for event in source::take(s) {
-        let holder = s.window_with_dialog(|dialog| {
-            matches!(dialog, Dialog::ConnectionRules(opened)
-                if opened.state.connection == event.connection())
-        });
+        let holder = s.window_holding_dialog(|dialog| about(dialog, event.connection()));
         match holder {
             Some(window) if window == here => changed |= answered(s, here, event, tx),
             Some(_) => later.push(event),
@@ -208,10 +213,19 @@ fn start_reads(s: &mut App, here: WindowId) -> bool {
     changed
 }
 
-/// Applies one answer to the dialog in `here`.
+/// Whether `dialog` is this one, for `connection`.
+fn about(dialog: &Dialog, connection: &str) -> bool {
+    matches!(dialog, Dialog::ConnectionRules(opened) if opened.state.connection == connection)
+}
+
+/// Applies one answer to the dialog in `here`, also under another one, which
+/// then keeps the keyboard.
 fn answered(s: &mut App, here: WindowId, event: source::Event, tx: &mut Tx) -> bool {
     for_all::publish_taken(s, here, &event);
-    let Some(opened) = opened_mut(s, here) else {
+    let on_top = opened(s, here).is_some();
+    let Some(Dialog::ConnectionRules(opened)) =
+        s.dialog_in_mut(here, |dialog| about(dialog, event.connection()))
+    else {
         return false;
     };
     let state = &mut opened.state;
@@ -227,7 +241,9 @@ fn answered(s: &mut App, here: WindowId, event: source::Event, tx: &mut Tx) -> b
         source::Event::Added { id, answer, .. } => match state.add_answered(id, &answer) {
             Some(true) => {
                 opened.to = TextEdit::default();
-                crate::ui::focus_when_shown(tx, ADD_RULE);
+                if on_top {
+                    crate::ui::focus_when_shown(tx, ADD_RULE);
+                }
                 true
             }
             Some(false) => true,
@@ -239,7 +255,10 @@ fn answered(s: &mut App, here: WindowId, event: source::Event, tx: &mut Tx) -> b
             id,
             signed,
             answer,
-        } => for_all::added(opened, &wanted, id, signed, answer, tx),
+        } => {
+            let tx = on_top.then_some(tx);
+            for_all::added(opened, &wanted, id, signed, answer, tx)
+        }
     }
 }
 

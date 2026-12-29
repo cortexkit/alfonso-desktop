@@ -163,6 +163,18 @@ pub struct AccountQuestion {
     pub replace: &'static str,
 }
 
+impl AccountQuestion {
+    /// Only the vault knows which account the second sign-in used. A missing
+    /// identity on the saved one isn't proof that the two accounts differ.
+    pub(crate) fn with_message(mut self, message: Option<&str>) -> Self {
+        if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
+            self.title = "Replace the saved sign-in?";
+            self.text = message.into();
+        }
+        self
+    }
+}
+
 /// The question about the saved `account`, or about one with no name.
 pub fn account_question(account: Option<&str>) -> AccountQuestion {
     let (saved, keep) = match account {
@@ -211,6 +223,24 @@ pub fn failure(reason: Failure, mode: Mode, provider: &str) -> Cow<'static, str>
     }
 }
 
+/// Which automations a replaced key stopped. Installing the same version again
+/// asks for nothing, so what helps is a new one.
+pub fn automations_waiting(count: u64) -> Option<Cow<'static, str>> {
+    match count {
+        0 => None,
+        1 => Some("1 automation used the old key and needs your approval again. Ask the Fonso that set it up to install a new version.".into()),
+        _ => Some(format!("{count} automations used the old key and need your approval again. Ask the Fonsos that set them up to install new versions.").into()),
+    }
+}
+
+pub fn automations_kept(count: u64) -> Option<Cow<'static, str>> {
+    match count {
+        0 => None,
+        1 => Some("1 automation goes on with the new key.".into()),
+        _ => Some(format!("{count} automations go on with the new key.").into()),
+    }
+}
+
 pub fn done_notes(notes: &[Note], name: &str) -> Vec<Cow<'static, str>> {
     let mut lines: Vec<_> = notes.iter().filter_map(|note| match note {
         Note::KeyUnvalidated => Some(format!("Saved. {name} has no way to check a key, so it was saved unchecked.").into()),
@@ -228,8 +258,17 @@ pub fn done_notes(notes: &[Note], name: &str) -> Vec<Cow<'static, str>> {
     lines
 }
 
+/// The vault answered with a state newer than this app.
+pub(super) const UNKNOWN_STATE: &str = "The vault reports a state this app doesn’t know.";
+
+/// The vault gave no answer, or none this app can read.
+pub(super) const UNREACHABLE: &str = "The vault can’t be reached right now.";
+
 pub(super) const STATEMENT_OUTDATED: &str =
     "Nothing changed. Update Alfonso, then review the saved versions again.";
+
+/// A change refused because another computer is about to keep the sign-in.
+pub(super) const ALREADY_MOVING: &str = "It’s already on its way to another computer.";
 
 /// What names a thing the page shows when the call that was refused has no
 /// name for it.
@@ -260,12 +299,13 @@ pub fn refusal(code: RefusalCode, provider: &str, name: Option<&str>) -> Cow<'st
         }
         NotFound => "This is no longer in the vault.",
         StatementOutdated => STATEMENT_OUTDATED,
+        CredentialMoving => ALREADY_MOVING,
         InvalidParams => "The vault didn’t accept this request.",
         LoginProviderUnknown
         | LoginProviderUnsupported
         | OperatorOpNotAllowed
         | OpVersionUnsupported => {
-            "This can’t be done from the app yet. Use `ck auth` in a terminal on this computer."
+            "This can’t be done from the app yet. Use ck auth in a terminal on this computer."
         }
         LoginSessionLimit => {
             "Four sign-ins are already running. Finish or cancel one, then try again."

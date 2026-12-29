@@ -72,6 +72,7 @@ pub struct Stands<'a> {
     /// The harnesses, as routing lists models for them, whose program became
     /// ready only just now.
     pub fresh: &'a BTreeSet<&'static str>,
+    pub routing: Option<&'a str>,
 }
 
 /// What a project's page can do about a program while routing offers no model
@@ -88,6 +89,7 @@ pub(super) enum Offer {
         label: String,
     },
     KeptOut,
+    SwitchedOff,
 }
 
 /// What stands between the chats of `program` and a model, by the program
@@ -99,6 +101,9 @@ pub(super) fn offer(program: &str, stands: Stands) -> Option<Offer> {
     let name = install::name(program)?;
     let row = programs.row(program);
     let state = row.map(|row| row.state);
+    if row.is_some_and(|row| row.switched_off) {
+        return Some(Offer::SwitchedOff);
+    }
     if programs.rows().is_none() && programs.answers() == 0 {
         return Some(Offer::Unread);
     }
@@ -150,8 +155,9 @@ pub fn became_ready(
         .filter_map(|harness| {
             let (_, runs) = runner_of(harness)?;
             let program = program_of(harness)?;
-            match programs.row(program)?.state {
-                State::Ready => unready.remove(program).then_some(runs),
+            let row = programs.row(program)?;
+            match row.state {
+                State::Ready if row.ready() => unready.remove(program).then_some(runs),
                 State::Unknown => None,
                 _ => {
                     unready.insert(program);
@@ -163,9 +169,7 @@ pub fn became_ready(
 }
 
 fn ready(program: &str, programs: &Programs) -> bool {
-    programs
-        .row(program)
-        .is_some_and(|row| row.state == State::Ready)
+    programs.row(program).is_some_and(Program::ready)
 }
 
 /// How a program stands for the chats that need it.
@@ -185,6 +189,9 @@ enum Stand {
 
 fn stand(program: &str, programs: &Programs, missing: &Missing) -> Stand {
     let row = programs.row(program);
+    if row.is_some_and(|row| row.switched_off) {
+        return Stand::KeptOut;
+    }
     if programs.sending(program) == Some(Write::Install)
         || row.is_some_and(|row| row.state == State::Installing)
     {
@@ -255,6 +262,11 @@ pub fn without<'a>(scan: &'a Scan, out: &[&str]) -> Cow<'a, Scan> {
 /// Whether a chat of `scan` can still be picked.
 pub fn any_left(scan: &Scan) -> bool {
     scan.chats.iter().any(|chat| off(chat).is_none())
+}
+
+pub fn switched_off_words(program: &str) -> String {
+    let name = install::name(program).unwrap_or(program);
+    format!("Turn on {name} in Settings → Third-Party Harnesses to import its chats.")
 }
 
 /// Why the chats of `program` can't come.
@@ -415,6 +427,11 @@ impl Installs {
         self.failed.is_some()
     }
 
+    pub fn cannot_ask_step(&self) -> Option<String> {
+        let (program, failure) = self.failed.as_ref()?;
+        failure.cannot_ask.then(|| step_id(program))
+    }
+
     /// The programs a press has to install now, which its operation names.
     pub fn left(&self, programs: &Programs) -> Vec<&'static str> {
         self.programs
@@ -433,6 +450,10 @@ impl Installs {
         for program in self.programs.iter().copied() {
             if programs.sending(program).is_some() {
                 return Next::Wait;
+            }
+            if programs.row(program).is_some_and(|row| row.switched_off) {
+                self.failed = Some((program, install::failure(program, programs)));
+                return Next::Stopped;
             }
             match programs.row(program).map(|row| row.state) {
                 Some(State::Ready) => {}
@@ -461,8 +482,9 @@ impl Installs {
                 let row = programs.row(program);
                 let failed = self.failed.as_ref().filter(|(one, _)| one == program);
                 let (mark, says, button) = if let Some((_, failure)) = failed {
-                    let moved = row
-                        .is_some_and(|row| matches!(row.state, State::Ready | State::Installing));
+                    let moved = row.is_some_and(|row| {
+                        !row.switched_off && matches!(row.state, State::Ready | State::Installing)
+                    });
                     (
                         Mark::Failed,
                         failure.says.clone(),

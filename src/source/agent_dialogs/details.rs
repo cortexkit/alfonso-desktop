@@ -24,11 +24,14 @@ use alfonso_core::panes::details_dialog::remote_actions::Unsent;
 pub(crate) enum Call {
     Agent(wire::Request),
     Refresh(wire::Request),
+    CheckPersona(wire::Request),
     Check(wire::Request),
     Pack(projects::Request),
     Folders(projects::Request),
     FolderWrite(projects::Write),
     ArchiveList,
+    /// Like the paired holder’s targets, but on the local connection only.
+    ArchiveHere(wire::Request),
     /// Routing's models on the harness a move would go to, by the harness
     /// and the runner Prefrontal's list of targets names for it.
     Models(String, String),
@@ -37,10 +40,9 @@ pub(crate) enum Call {
     /// computer the followed move started on. It may carry what its answer
     /// must show to settle an attempt whose answer was lost.
     MoveRead(wire::Request, At, Option<Box<change::Proof>>),
-    /// A read the archive form makes of the paired computer that holds the
-    /// Alfonso, over that computer's own link: its open work, or how it
-    /// would protect an archive file (`agent.archive_targets`). The Retire
-    /// page reads that protection too, for Archive instead.
+    /// Ask the paired computer that hosts the Fonso about its open work,
+    /// any archive in progress and how it would protect a new archive file.
+    /// The Retire page reads that protection too, for Archive instead.
     ArchiveRead(wire::Request),
     /// The Retire page's read of an Alfonso's open work on a paired
     /// computer, over that computer's own link: the holder's preview before
@@ -74,13 +76,14 @@ pub(crate) enum Answer {
     Renamed(wire::Request, Result<wire::Renamed, wire::Failure>),
     AvatarChanged(wire::Request, Result<wire::AvatarChanged, wire::Failure>),
     Retired(wire::Request, Result<wire::Disposed, wire::Failure>),
-    Applied(Result<wire::PersonaChanged, wire::Failure>),
+    Applied(Result<wire::PersonaChanged, wire::PersonaFailure>),
     /// What Prefrontal stored as the Alfonso's purpose.
     Purpose(
         wire::Request,
         Result<alfonso_core::wire::hire::PurposeSet, wire::Failure>,
     ),
     Refreshed(Result<wire::PersonaChoices, wire::Failure>),
+    PersonaSaved(Result<wire::PersonaChoices, wire::Failure>),
     Work(Result<wire::OpenWork, wire::Failure>),
     Checked(Result<wire::OpenWork, wire::Failure>),
     Pack(Result<projects::PackRead, ()>),
@@ -154,10 +157,13 @@ impl Call {
     /// The operation the call makes, for where it may go.
     fn op(&self) -> Op {
         match self {
-            Self::Agent(req) | Self::Refresh(req) | Self::Check(req) => req.op(),
+            Self::Agent(req) | Self::Refresh(req) | Self::CheckPersona(req) | Self::Check(req) => {
+                req.op()
+            }
             Self::Pack(req) | Self::Folders(req) | Self::FolderRead(req, ..) => req.op(),
             Self::FolderWrite(write) => write.request().op(),
             Self::ArchiveList => Op::ArchiveList,
+            Self::ArchiveHere(req) => req.op(),
             Self::Models(..) => Op::RoutingHeadChoices,
             Self::MoveRead(req, ..) | Self::ArchiveRead(req) | Self::RetireRead(req, _) => req.op(),
             Self::Browse(req, _) => req.op(),
@@ -189,11 +195,12 @@ impl Call {
             Self::ArchiveList => Answer::ArchiveList(archive::reply(reply)),
             Self::Models(harness, _) => Answer::Models(harness, moves::choices_reply(reply)),
             Self::Refresh(_) => Answer::Refreshed(wire::persona_choices_reply(reply)),
+            Self::CheckPersona(_) => Answer::PersonaSaved(wire::persona_choices_reply(reply)),
             Self::Check(_) => Answer::Checked(wire::open_work_reply(reply)),
             Self::Folders(_) => Answer::Folders(folder_list(reply)),
             Self::FolderWrite(_) => Answer::FolderWritten(Err(projects::Failure::Unanswered)),
             Self::Change(change) => Answer::Changed(Box::new(change.unsent(Unsent::NoLink))),
-            Self::ArchiveRead(req) => match req.op() {
+            Self::ArchiveRead(req) | Self::ArchiveHere(req) => match req.op() {
                 Op::AgentArchiveTargets => Answer::ArchiveTargets(agent_move::targets_reply(reply)),
                 Op::CoreAgentOpenWork => Answer::Work(wire::open_work_reply(reply)),
                 _ => unreachable!("not a read the archive form makes"),
@@ -275,9 +282,11 @@ impl Call {
             }
             Self::Agent(req)
             | Self::Refresh(req)
+            | Self::CheckPersona(req)
             | Self::Check(req)
             | Self::MoveRead(req, ..)
             | Self::ArchiveRead(req)
+            | Self::ArchiveHere(req)
             | Self::RetireRead(req, _) => (req.op(), req.body()),
             Self::Pack(req) | Self::Folders(req) | Self::FolderRead(req, ..) => {
                 (req.op(), req.body())
@@ -399,7 +408,11 @@ pub(crate) fn send(
             .held_details_replies
             .as_mut()
             .unwrap_or(&mut state.replies)
-            .push(reply(answer));
+            .push(reply(if route == Some(Route::Holder) {
+                from_holder(answer)
+            } else {
+                answer
+            }));
         return;
     }
     if route == Some(Route::Holder) {
@@ -438,9 +451,11 @@ pub(crate) fn send(
                 }
                 Call::Agent(req)
                 | Call::Refresh(req)
+                | Call::CheckPersona(req)
                 | Call::Check(req)
                 | Call::MoveRead(req, ..)
                 | Call::ArchiveRead(req)
+                | Call::ArchiveHere(req)
                 | Call::RetireRead(req, _) => req.call(&consumer).await,
                 Call::Pack(req) | Call::Folders(req) => req.call(&consumer).await,
                 Call::Models(harness, runner) => {
@@ -509,6 +524,19 @@ pub(crate) fn send(
     }
 }
 
+/// A paired refusal must never suggest setting up this computer, even if
+/// the agent is back on this computer when the answer arrives.
+fn from_holder(answer: Answer) -> Answer {
+    let refused = || wire::Failure::Refused(projects::PRESENCE_UNAVAILABLE.into());
+    match answer {
+        Answer::Moved(Err(StartFailure::Other(wire::Failure::CannotAsk))) => {
+            Answer::Moved(Err(StartFailure::Other(refused())))
+        }
+        Answer::Stopped(Err(wire::Failure::CannotAsk)) => Answer::Stopped(Err(refused())),
+        answer => answer,
+    }
+}
+
 /// Sends a call about `agent`, which lives on another computer, over the
 /// pairing to that computer. A read is made through the binding it is read
 /// through now, and its answer is dropped when it lands after that binding
@@ -537,7 +565,7 @@ fn to_holder(
                 Call::Agent(req) => write.call(req.op(), req.params(), req.options()).await,
                 _ => Err(withheld("not a change the other computer takes")),
             };
-            let reply = reply(call.answer(result));
+            let reply = reply(from_holder(call.answer(result)));
             out.change(move |data| data.agent_dialogs.replies.push(reply));
         });
         return;
@@ -551,7 +579,7 @@ fn to_holder(
     let task = async move {
         let conn = &held.conn;
         let result = match &call {
-            Call::Agent(req) | Call::Refresh(req) | Call::Check(req) => {
+            Call::Agent(req) | Call::Refresh(req) | Call::CheckPersona(req) | Call::Check(req) => {
                 conn.call(req.op(), req.params(), req.options()).await
             }
             Call::Models(harness, runner) => {

@@ -100,6 +100,9 @@ fn on_workshop_with(
             (WORKSHOP_BOX, "Workshop"),
         );
         in_project(s, agent);
+        // The list of quick sessions looks at every paired computer. These
+        // tests are of what the details ask one.
+        s.data.quick_sessions.need_nothing();
         if let Some(view) = approval {
             s.data.approval_keys.scene(WORKSHOP, view);
         }

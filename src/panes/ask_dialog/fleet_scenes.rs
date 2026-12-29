@@ -18,6 +18,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("fleet-local-long", |s| show(s, Picture::Long)),
     ("fleet-local-null-agent", |s| show(s, Picture::NoFonso)),
     ("fleet-local-sudo", |s| show(s, Picture::Sudo)),
+    ("fleet-local-login", |s| show(s, Picture::Login)),
+    ("fleet-local-login-list", |s| {
+        // The same request in the title bar's list.
+        s.data.fleet.agents.insert(FONSO.into(), fonso("Cedar"));
+        let card = consent::card(&record(Picture::Login)).expect("a served fleet card");
+        s.model.now = card.created_at + 60_000;
+        crate::approvals_panel::scenes::only(s, vec![card]);
+    }),
 ];
 
 #[derive(Clone, Copy)]
@@ -32,6 +40,8 @@ enum Picture {
     NoFonso,
     /// The served local-v2 card for the sudo password.
     Sudo,
+    /// The served card for a saved login.
+    Login,
 }
 
 /// The Fonso the served cards name.
@@ -50,6 +60,9 @@ fn record(picture: Picture) -> Value {
                 "../../../fixtures/secret-use-fleet-statements-v1.9/null-agent-v4-get.json"
             )
         }
+        Picture::Login => include_str!(
+            "../../../fixtures/secret-use-fleet-statements-v1.9/v4-flat-login-get.json"
+        ),
         Picture::Sudo => include_str!(
             "../../../fixtures/secret-use-fleet-statements-v1.9/local-desktop-local-v2-get.json"
         ),

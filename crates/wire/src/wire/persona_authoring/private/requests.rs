@@ -1,9 +1,9 @@
-//! The typed request forms of `persona.save` and `persona.delete`.
+//! The typed requests that save, save and assign, or delete private personas.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::super::super::Op;
+use super::super::super::{Op, agent_details::Apply};
 use super::super::{
     Base, Body, Capability, Digest, ExactVersion, Flow, OptionDef, PackageName, Requires, Skill,
     SlotReference, Slug,
@@ -517,6 +517,49 @@ impl Write {
     /// The request body as it goes out.
     pub fn body(&self) -> Vec<u8> {
         crate::wire::request(self.op(), &self.params()).2
+    }
+}
+
+/// A save that also gives the saved version to one Fonso. A deletion cannot
+/// be used as its save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveForAgent {
+    save: Write,
+    agent: String,
+    apply: Option<Apply>,
+}
+
+impl SaveForAgent {
+    pub fn new(save: Write, agent: &str, apply: Option<Apply>) -> Option<Self> {
+        (!matches!(save, Write::Delete(_)) && !agent.is_empty()).then(|| Self {
+            save,
+            agent: agent.into(),
+            apply,
+        })
+    }
+
+    pub fn save(&self) -> &Write {
+        &self.save
+    }
+
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    pub fn params(&self) -> Value {
+        let mut params = self.save.params();
+        params["agent_id"] = json!(self.agent);
+        if let Some(apply) = self.apply {
+            params["apply"] = json!(apply.wire());
+        }
+        params.sort_all_objects();
+        params
+    }
+
+    /// The receipt belongs to these exact parameters, including the Fonso,
+    /// apply choice and the original key.
+    pub fn status_params(&self) -> Value {
+        json!({"operation": Op::CorePersonaSaveForAgent.name(), "params": self.params()})
     }
 }
 

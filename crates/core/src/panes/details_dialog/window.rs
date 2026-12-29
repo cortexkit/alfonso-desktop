@@ -139,6 +139,7 @@ pub enum Part {
     Abilities,
     Skills,
     Automations,
+    Permissions,
     Folders,
     GitHub,
     Memory,
@@ -147,11 +148,12 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::About,
         Self::Abilities,
         Self::Skills,
         Self::Automations,
+        Self::Permissions,
         Self::Folders,
         Self::GitHub,
         Self::Memory,
@@ -165,6 +167,7 @@ impl Part {
             Self::Abilities => "Abilities",
             Self::Skills => "Skills",
             Self::Automations => "Automations",
+            Self::Permissions => "Permissions",
             Self::Folders => "Folders",
             Self::GitHub => "GitHub",
             Self::Memory => "Memory",
@@ -182,7 +185,7 @@ impl Part {
             Self::Automations => Some(Tab::Flows),
             Self::Tools => Some(Tab::Tools),
             Self::Workers => Some(Tab::Workers),
-            Self::About | Self::Folders | Self::GitHub | Self::Memory => None,
+            Self::About | Self::Permissions | Self::Folders | Self::GitHub | Self::Memory => None,
         }
     }
 
@@ -322,6 +325,18 @@ pub fn saved(name: &str) -> String {
     format!("Saved. It counts from {name}\u{2019}s next message.")
 }
 
+/// A checked on-demand kind is available to set up, not a running copy.
+pub fn saved_on_demand(name: &str, enabled: &[String]) -> String {
+    let what = match enabled {
+        [] => return saved(name),
+        // A title can be a plural, such as "GitHub CI failures", so no article.
+        [one] => format!("\u{201c}{one}\u{201d}"),
+        [one, two] => format!("\u{201c}{one}\u{201d} and \u{201c}{two}\u{201d}"),
+        more => format!("{} more automations", more.len()),
+    };
+    format!("Saved. {name} can set up {what} from its next message on. Ask {name} for it.")
+}
+
 /// The titles of what `draft` changes, in the order the pages show them, for
 /// the help of the bar's count.
 pub fn changed_titles(draft: &Draft) -> Vec<String> {
@@ -397,6 +412,7 @@ mod tests {
                 "Abilities",
                 "Skills",
                 "Automations",
+                "Permissions",
                 "Folders",
                 "Memory",
                 "Tools",
@@ -417,9 +433,11 @@ mod tests {
     #[test]
     fn a_digit_opens_the_page_at_its_place_and_no_other() {
         assert_eq!(by_digit("1", true), Some(Part::About));
-        assert_eq!(by_digit("9", true), Some(Part::Workers));
-        assert_eq!(by_digit("9", false), None);
-        assert_eq!(by_digit("6", false), Some(Part::Memory));
+        assert_eq!(by_digit("5", true), Some(Part::Permissions));
+        assert_eq!(by_digit("5", false), Some(Part::Permissions));
+        assert_eq!(by_digit("9", true), Some(Part::Tools));
+        assert_eq!(by_digit("9", false), Some(Part::Workers));
+        assert_eq!(by_digit("7", false), Some(Part::Memory));
         for key in ["0", "10", "a", ""] {
             assert_eq!(by_digit(key, true), None, "{key}");
         }
@@ -464,6 +482,27 @@ mod tests {
     fn closing_counts_what_would_be_lost() {
         assert_eq!(not_saved(1), "1 change isn\u{2019}t saved.");
         assert_eq!(not_saved(3), "3 changes aren\u{2019}t saved.");
+    }
+
+    #[test]
+    fn saved_on_demand_words_describe_setup_not_running() {
+        let flows = ["Daily check-in", "GitHub CI failures", "Review reminders"].map(str::to_owned);
+        assert_eq!(
+            saved_on_demand("Bob", &flows[..0]),
+            "Saved. It counts from Bob’s next message."
+        );
+        assert_eq!(
+            saved_on_demand("Bob", &flows[..1]),
+            "Saved. Bob can set up “Daily check-in” from its next message on. Ask Bob for it."
+        );
+        assert_eq!(
+            saved_on_demand("Bob", &flows[..2]),
+            "Saved. Bob can set up “Daily check-in” and “GitHub CI failures” from its next message on. Ask Bob for it."
+        );
+        assert_eq!(
+            saved_on_demand("Bob", &flows),
+            "Saved. Bob can set up 3 more automations from its next message on. Ask Bob for it."
+        );
     }
 
     #[test]

@@ -51,6 +51,18 @@ pub fn row_words(counts: Counts) -> String {
     parts(counts).join(", ")
 }
 
+/// A folder can bring just one note, just one memory, or both.
+pub(super) fn going_into(counts: Counts, name: &str) -> String {
+    let verb = match (counts.memories, counts.notes) {
+        (1, 0) | (0, 1) => "goes",
+        _ => "go",
+    };
+    format!(
+        "Its {} {verb} into {name}, too.",
+        parts(counts).join(" and ")
+    )
+}
+
 /// On Review. The numbers are what the agents still used, and an import
 /// brings what was put away as well.
 pub fn review_words(counts: Counts) -> String {

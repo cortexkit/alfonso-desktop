@@ -37,7 +37,7 @@ fn window() -> (Paired, ChatKey) {
         };
         let page = json!({"result": {"version": "history:1", "activity": "busy",
         "lastRun": {"runId": "run-1", "state": "active"},
-        "sender": {"interrupt": true, "modes": ["steer"]},
+        "sender": {"interrupt": true, "stopAll": true, "modes": ["steer"]},
         "model": {"provider": "anthropic", "model": "the-first"},
         "messages": [
             {"messageId": "m1", "ordinal": 1, "role": "user",
@@ -96,7 +96,10 @@ fn stop_everything_names_the_run_that_goes_on_when_the_chats_tab_was_turned() {
             crate::dialog::stop_everything::open(s, by, &agent);
         });
         // As when the button was held to its end.
-        w.rt.update(|s, _| crate::dialog::stop_everything::send(s, FIRST));
+        w.rt.update(|s, _| {
+            crate::dialog::stop_everything::aim(s, FIRST).expect("a stop to hold for");
+            crate::dialog::stop_everything::send(s, FIRST);
+        });
         let here = w.here.clone();
         w.until("the stop", |_| {
             here.asked().iter().any(|asked| asked.method == STOP)

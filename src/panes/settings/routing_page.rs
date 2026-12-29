@@ -16,7 +16,7 @@ use alfonso_core::panes::settings::routing_page::draft::{HeldId, Off, RequestId}
 use alfonso_core::panes::settings::routing_page::models::Colour;
 use alfonso_core::panes::settings::routing_page::save::{Says, TakesEffect};
 use alfonso_core::panes::settings::routing_page::tasks::follows_order;
-use alfonso_core::panes::settings::routing_page::words;
+use alfonso_core::panes::settings::routing_page::words::{self, Names};
 use alfonso_core::panes::settings::{self as rules, Page, rows};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::routing_page::Task;
@@ -38,6 +38,7 @@ use crate::ui::{REGULAR, SEMIBOLD};
 mod advanced;
 mod asks;
 mod bar;
+mod keys_withheld;
 mod models;
 mod paid_choice;
 mod plans;
@@ -46,11 +47,12 @@ mod simulation;
 mod tabs;
 mod task_page;
 mod tasks;
-#[cfg(all(test, tests_in = "settings"))]
-mod tests;
+#[cfg(test)]
+tests_in! { settings: mod tests; }
 
 pub(super) use advanced::{controls_off, says_locked};
 pub(super) use bar::bar;
+pub(crate) use task_page::{add_to_order, order_joins};
 
 /// The page's type: 14-point words and its smaller ones, at 1.45 lines.
 const BASE_SIZE: f32 = 14.;
@@ -157,6 +159,12 @@ pub(super) fn shows_own_draft(s: &App, which: impl Which) -> bool {
     shown(s, which).is_some_and(|tab| tab != Tab::Advanced)
 }
 
+/// What the page calls `task`.
+pub(crate) fn task_name(s: &App, task: &str) -> String {
+    let page = s.data.routing_page.draft().page();
+    page.map_or_else(|| task.to_owned(), |page| Names::of(page).task(task))
+}
+
 /// The task whose own page is open in window `which`, while the page still
 /// has it.
 fn open_task(s: &App, which: impl Which) -> Option<&Task> {
@@ -218,6 +226,7 @@ pub(super) fn arrive(own: &mut Views, to: RoutingPlace) {
 /// The person goes to `to` in window `window`: another tab, a task's page
 /// or back from it. Each is a step in the window's history.
 pub(super) fn go_to(s: &mut App, window: WindowId, pane: u64, to: RoutingPlace, tx: &mut Tx) {
+    super::clear_restoring_page(s, window);
     if views(s, window).routing == to {
         return;
     }
@@ -404,6 +413,7 @@ fn own_draft(s: &InWindow, pane: u64, fit: Fit, tab: Tab) -> El {
                 .key(part_key(pane, "locked"))
                 .mb(CARD_GAP)
         }))
+        .children(keys_withheld::notice(s, pane, page).map(|notice| notice.mb(CARD_GAP)))
         .children(paid_choice::card(s, pane, names).map(|card| card.mb(CARD_GAP)))
         .child(content.key(part_key(pane, "content")))
         .children(added(s, pane))
@@ -525,18 +535,27 @@ fn link(
     p: &Palette,
     press: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
-    let face = row()
+    fields::activate(link_face(said, BASE, p), part_key(pane, part), press)
+}
+
+/// A link with its words in `style`, before it does anything.
+fn link_face(said: &str, style: TextStyle, p: &Palette) -> El {
+    link_look(said, style, p)
         .role("link")
         .label(said)
         .focusable(true)
         .cursor(Cursor::Pointer)
+}
+
+/// What a link looks like, and so the room it takes.
+fn link_look(said: &str, style: TextStyle, p: &Palette) -> El {
+    row()
         .px(LINK_PAD_X)
         .py(S4)
         .radius(RADIUS_CHIP)
         .min_w(0.)
         .shrink()
-        .child(wrapping(said, BASE, p.link_ink).shrink().a11y_hidden());
-    fields::activate(face, part_key(pane, part), press)
+        .child(wrapping(said, style, p.link_ink).shrink().a11y_hidden())
 }
 
 /// The colour of `model`, the same on every tab as long as the page is

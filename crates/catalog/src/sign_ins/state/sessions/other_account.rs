@@ -39,7 +39,11 @@ impl State {
                 ..
             } => key.id(),
             Form::Rescope { account, .. } => account,
-            Form::Row { .. } | Form::Add { .. } | Form::Connect { .. } | Form::Personal { .. } => {
+            Form::Row { .. }
+            | Form::Add { .. }
+            | Form::Restore(_)
+            | Form::Connect { .. }
+            | Form::Personal { .. } => {
                 return None;
             }
         };
@@ -71,12 +75,12 @@ impl State {
     /// replace the saved one. False, and nothing changes, when the person
     /// already said yes for that session, or when the saved sign-in isn't
     /// the listed one any more.
-    pub(super) fn ask_about_account(&mut self) -> bool {
+    pub(super) fn ask_about_account(&mut self, message: Option<&str>) -> bool {
         let Some(question) = self
             .panel()
             .filter(|panel| !panel.replaces_account)
             .and_then(|panel| self.still_saved(panel))
-            .map(|row| words::account_question(self.account_of(row)))
+            .map(|row| words::account_question(self.account_of(row)).with_message(message))
         else {
             return false;
         };

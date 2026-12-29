@@ -56,10 +56,11 @@ impl Drawn {
         })
     }
 
-    /// The box the words of the element at `at` take.
+    /// The box the words of the element at `at` take. Words that can't be
+    /// seen only keep the room of others, so they run over nothing.
     fn words(&self, at: usize) -> Option<[f32; 4]> {
         let e = &self.elements[at];
-        let [w, h] = e.text_size?;
+        let [w, h] = e.text_size.filter(|_| e.opacity > 0.)?;
         let [left, top, _, _] = e.inset;
         (w > 0. && !e.text.as_deref()?.trim().is_empty()).then_some([
             e.rect[0] + left,

@@ -274,8 +274,10 @@ fn the_keyboard_alone_opens_ticks_reads_approves_and_closes() {
     key(&mut rt, space());
     key(&mut rt, Key::Home);
     assert_eq!(reached(&rt), Some(Place::Group(Label::Read)));
-    // Escape closes it, sends nothing, and gives the keyboard back.
+    // Escape asks about the ticks, then closes it, sends nothing, and gives
+    // the keyboard back.
     key(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(!is_open(&rt));
     assert!(focused(&rt, &review));
     assert_eq!(writes(), 0);

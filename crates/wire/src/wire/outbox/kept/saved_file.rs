@@ -1,4 +1,5 @@
-//! The files of a message on its way, as the drafts file keeps them: each by
+//! The files of a message on its way, or of one that isn't sent yet, as the
+//! drafts file keeps them: each by
 //! its name, its type and the SHA-256 of its bytes. The bytes stand once in a
 //! file of their own beside the drafts file, so saving a word typed anywhere
 //! doesn't write them again. Files from before that hold the bytes in the
@@ -11,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::attachments::Staged;
 
-/// One file of a message on its way.
+/// One file of a message on its way or not sent yet.
 #[derive(Clone, Debug)]
 pub struct SavedFile {
     name: String,
@@ -37,7 +38,7 @@ impl PartialEq for SavedFile {
 }
 
 impl SavedFile {
-    pub(super) fn of(file: &Staged) -> Self {
+    pub fn of(file: &Staged) -> Self {
         Self {
             name: file.name.clone(),
             mime: file.mime.clone(),
@@ -57,12 +58,16 @@ impl SavedFile {
         }
     }
 
-    pub(super) fn staged(&self) -> Staged {
+    pub fn staged(&self) -> Staged {
         Staged {
             name: self.name.clone(),
             mime: self.mime.clone(),
             bytes: self.bytes.clone(),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn bytes(&self) -> &Arc<[u8]> {

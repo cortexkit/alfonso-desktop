@@ -16,7 +16,9 @@ use serde_json::Value;
 use super::check_support::physical_send_chord;
 use super::*;
 use crate::panes::document::{self, Reply, scenes};
-use crate::screen_tests::{click, labelled, press_return, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{
+    click, labelled, let_pass, press_return, rect_of, settle, top_of, window_of,
+};
 use crate::state::Options;
 
 mod checks;
@@ -24,6 +26,156 @@ mod moved;
 
 const DOC: &str = include_str!("example.md");
 const PATH: &str = "/Work/garden/path-notes.md";
+
+#[test]
+fn a_formatted_note_quotes_rendered_words_without_changing_the_source() {
+    let mut rt = crate::screen_tests::window_starting((1280., 800.), |s| {
+        scene::note_scene(s, scene::NoteScene::Refused)
+    });
+    settle(&mut rt, 4);
+    let note_has = |rt: &Runtime<App>, words| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.path.contains("note-d:d1") && e.text.as_deref() == Some(words))
+    };
+    assert!(note_has(&rt, "bold tail"));
+    assert!(!note_has(&rt, "bold** tail"));
+    let exact = |rt: &Runtime<App>| {
+        let (view, source) = shown(&rt.state, crate::state::FIRST).expect("formatted notes");
+        let cards = rules::cards(
+            &view.subject,
+            source,
+            view.sample_notes.as_ref(),
+            false,
+            None,
+        );
+        let first = cards.iter().find(|card| card.id == "d:d1").unwrap();
+        assert_eq!(first.quote.as_deref(), Some("bold** tail"));
+        assert_eq!(&source[first.found.clone().unwrap()], "bold** tail");
+    };
+    exact(&rt);
+    let source = rect_of(&rt, "document-face-Source").expect("Source tab");
+    click(&mut rt, source);
+    settle(&mut rt, 4);
+    assert!(top_of(&rt, "First **bold** tail.").is_some());
+    let formatted = rect_of(&rt, "document-face-Formatted").expect("Formatted tab");
+    click(&mut rt, formatted);
+    settle(&mut rt, 4);
+    exact(&rt);
+    assert!(note_has(&rt, "bold tail"));
+}
+
+#[test]
+fn notes_and_find_reuse_the_rendered_text_until_the_document_changes() {
+    let mut rt = crate::screen_tests::window_starting((1280., 800.), |s| {
+        scene::note_scene(s, scene::NoteScene::Cards)
+    });
+    let builds = |rt: &Runtime<App>| {
+        document::active(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .rendered
+            .builds
+            .get()
+    };
+    let note_has = |rt: &Runtime<App>, words| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.path.contains("note-d:d1") && e.text.as_deref() == Some(words))
+    };
+    settle(&mut rt, 4);
+    assert!(note_has(&rt, "bold tail"));
+    assert_eq!(builds(&rt), 1);
+
+    rt.update(|s, _| {
+        let view = active_mut(&mut s.windows.first_mut().dialog).unwrap();
+        let notes = view.notes.as_mut().unwrap().sample_notes.as_mut().unwrap();
+        let id = notes.drafts[0].client_id.clone();
+        notes.edit(&id, Some("An edited note".into()), None);
+        view.sample_find("tail", 0);
+    });
+    settle(&mut rt, 4);
+    assert!(note_has(&rt, "An edited note") && note_has(&rt, "bold tail"));
+    assert_eq!(
+        builds(&rt),
+        1,
+        "redrawing the note and using Find share the map"
+    );
+
+    escape(&mut rt);
+    for face in ["document-face-Source", "document-face-Formatted"] {
+        let at = rect_of(&rt, face).expect("the document's face switch");
+        click(&mut rt, at);
+        settle(&mut rt, 4);
+    }
+    assert!(note_has(&rt, "bold tail"));
+    assert_eq!(
+        builds(&rt),
+        1,
+        "the face switch does not change the document"
+    );
+
+    rt.update(|s, _| {
+        let view = active_mut(&mut s.windows.first_mut().dialog).unwrap();
+        let notes = view.notes.as_mut().unwrap().sample_notes.take();
+        // Use single emphasis so one of the two closing asterisks is visible.
+        // The exact quoted bytes and their position in the file stay the same.
+        let next = DOC.replace("First **", "First  *");
+        view.show(
+            Reply::File(next.into_bytes().into()),
+            (&s.data, &s.drafts),
+            &s.model,
+        );
+        view.notes.as_mut().unwrap().sample_notes = notes;
+    });
+    settle(&mut rt, 4);
+    let (view, source) = shown(&rt.state, crate::state::FIRST).expect("the updated note view");
+    let cards = rules::cards(
+        &view.subject,
+        source,
+        view.sample_notes.as_ref(),
+        false,
+        None,
+    );
+    assert!(cards[0].found.is_some(), "the quote is still anchored");
+    assert!(note_has(&rt, "bold* tail"));
+    assert!(!note_has(&rt, "bold tail"));
+    assert_eq!(builds(&rt), 2);
+}
+
+#[test]
+fn a_suggested_changes_draft_status_is_not_cut_by_its_controls() {
+    for size in [(1280., 800.), (980., 640.)] {
+        let mut rt = crate::screen_tests::window_starting(size, |s| {
+            scene::note_scene(s, scene::NoteScene::Refused)
+        });
+        settle(&mut rt, 4);
+        let elements = rt.elements();
+        let find = |words| {
+            elements
+                .iter()
+                .find(|e| {
+                    !e.exiting && e.path.contains("note-d:d3") && e.text.as_deref() == Some(words)
+                })
+                .expect("the suggested change card")
+        };
+        let state = find("Draft");
+        assert!(
+            !state.truncate && !state.text_cut,
+            "{size:?}: Draft must stay whole at {:?}",
+            state.rect
+        );
+        assert!(
+            state.rect[2] + 0.5
+                >= rune::text::measure(
+                    "Draft",
+                    &[],
+                    rune::TextStyle::new(11., crate::ui::REGULAR),
+                    None
+                )
+                .0
+        );
+    }
+}
 
 fn linked_file(rt: &mut Runtime<App>, key: (String, String)) {
     rt.update(move |s, tx| {
@@ -956,7 +1108,7 @@ fn losing_the_answer_keeps_the_round_and_only_another_press_sends_identical_byte
         )
         .is_some()
     );
-    rt.frame(120.);
+    let_pass(&mut rt, 120.);
     settle(&mut rt, 5);
     assert_eq!(calls.borrow().len(), 1, "time passing resent the round");
     physical_send_chord(&mut rt, false);
@@ -1066,8 +1218,8 @@ fn selectable_source_tracking_does_not_change_the_documents_picture() {
         // The same reader Markdown and fonts, only source bookkeeping toggled.
         markdown_with(
             &crate::state::InWindow::new(&view.0, crate::state::FIRST),
-            rune_kit::markdown::Markdown::new(DOC).track_source(view.1),
             (DOC, None),
+            rune_kit::markdown::Markdown::new(DOC).track_source(view.1),
             |_, _, _| {},
         )
         .key("parity-markdown")
@@ -1297,10 +1449,7 @@ fn the_review_beside_an_open_document_is_read_again_while_it_shows() {
     assert!(!wanted(&rt).reviews.contains(&review), "it closed");
 }
 
-/// A sent note in the margin takes a reply and Done as drafts, which wait
-/// with the document's other drafts and go to its review in one round.
-#[test]
-fn a_reply_and_done_on_a_sent_note_wait_in_the_margin_and_go_in_one_round() {
+fn document_with_sent_note() -> Runtime<App> {
     use alfonso_core::wire::reviews as review;
 
     let mut rt = reader(1280.);
@@ -1336,6 +1485,15 @@ fn a_reply_and_done_on_a_sent_note_wait_in_the_margin_and_go_in_one_round() {
         s.data.reviews.apply_read(id, Ok((detail, Vec::new())));
     });
     settle(&mut rt, 5);
+    rt
+}
+
+/// A sent note in the margin takes a reply and Done as drafts, which wait
+/// with the document's other drafts and go to its review in one round.
+#[test]
+fn a_reply_and_done_on_a_sent_note_wait_in_the_margin_and_go_in_one_round() {
+    let mut rt = document_with_sent_note();
+    let drafts = shown(&rt.state, crate::state::FIRST).unwrap().0.key.clone();
     let calls = wire(&mut rt, vec![taken()], true);
     hit(&mut rt, "reply-path");
     assert!(rect_of(&rt, REPLY_FIELD).is_some(), "Reply opens the field");
@@ -1374,6 +1532,41 @@ fn a_reply_and_done_on_a_sent_note_wait_in_the_margin_and_go_in_one_round() {
         rt.state.drafts.notes(&drafts).is_none(),
         "the round took both"
     );
+}
+
+#[test]
+fn multiline_document_reply_keeps_both_lines_in_one_draft() {
+    let mut rt = document_with_sent_note();
+    rt.update(|s, _| s.input.plain = alfonso_core::input::KeyChoice::NewLine);
+    let calls = wire(&mut rt, vec![], true);
+    hit(&mut rt, "reply-path");
+    text(&mut rt, "The second one.");
+    key(&mut rt, Key::Enter, Mods::default());
+    assert!(rect_of(&rt, REPLY_FIELD).is_some());
+    let (view, _) = shown(&rt.state, crate::state::FIRST).unwrap();
+    assert!(
+        rt.state
+            .drafts
+            .notes(&view.key)
+            .is_none_or(|notes| notes.replies.is_empty())
+    );
+    text(&mut rt, "By the gate.");
+    key(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rect_of(&rt, REPLY_FIELD).is_none());
+    assert!(
+        calls.borrow().is_empty(),
+        "adding a reply does not send its round"
+    );
+    let replies = &held(&rt).replies;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "The second one.\nBy the gate.");
 }
 
 #[test]

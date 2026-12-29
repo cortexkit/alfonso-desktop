@@ -20,6 +20,8 @@ fn used_by(size: (f32, f32), scale: f32, users: impl FnOnce(&App) -> Vec<Value>)
         });
     });
     settle(&mut rt, 3);
+    crate::panes::catalog::tests::press(&mut rt, "catalog-update-details");
+    settle(&mut rt, 3);
     rt.update(|_, tx| tx.scroll_page("dialog-content", 100_000));
     settle(&mut rt, 3);
     rt

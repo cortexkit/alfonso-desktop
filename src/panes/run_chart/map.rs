@@ -90,15 +90,8 @@ pub(super) fn draw(s: &App, opened: &Opened, runs: &Runs, graph: Option<&Graph>)
         .children(tree.cards.iter().filter_map(|c| {
             let bounds = float(c.x, c.y, CARD_W, CARD_H);
             (visible(bounds) || dragging == Some(c.node)).then(|| {
-                card(
-                    &graph.nodes[c.node],
-                    c.node,
-                    bounds,
-                    view.k,
-                    selected == Some(c.node),
-                    (now, s.zone()),
-                    p,
-                )
+                let picked = selected == Some(c.node);
+                card(s, &graph.nodes[c.node], c.node, (bounds, view.k), picked)
             })
         }))
         .child(zoom::tools("run", view, "Fit the whole run", p, zoom))
@@ -112,16 +105,18 @@ fn rim(selected: bool, rest: Color, p: &Palette) -> Color {
     if selected { p.picked_rule } else { rest }
 }
 
+/// The card of the step `node`, the chart's number `index`, at its bounds and
+/// scale on the screen.
 fn card(
+    s: &App,
     node: &Node,
     index: usize,
-    bounds: (f32, f32, f32, f32),
-    k: f32,
+    (bounds, k): ((f32, f32, f32, f32), f32),
     selected: bool,
-    (now, zone): (i64, alfonso_core::clock::Zone),
-    p: &Palette,
 ) -> El {
-    let (model, why) = rules::card_lines(node);
+    let p = &s.palette;
+    let (now, zone) = (s.fleet_model().now, s.zone());
+    let (model, why) = rules::card_lines(node, &s.data.model_names);
     let status = rules::status(node, now, zone);
     let id = node.id.clone();
     let detail = |value, colour| {

@@ -25,7 +25,7 @@ fn quotas_draws_pinned_limits_credit_and_reset_marks_without_buttons() {
     assert_eq!(codex[1], claude[1], "the cards start side by side");
     assert!(codex[0] < claude[0]);
     for words in [
-        "Shared · 5 hours · 0.6 of 2 left",
+        "Shared · 5 hours · 1.4 of 2 used",
         "100% used · resets in 3h 25m",
         "Reading from 1 h ago: the provider isn’t answering",
         "No reading: the sign-in was refused",
@@ -47,7 +47,7 @@ fn quotas_draws_pinned_limits_credit_and_reset_marks_without_buttons() {
     assert!(!recessed(&rt, 2));
     assert!(rect_of(&rt, "quota-card-2-codex").is_none());
     assert!(top_of(&rt, "USAGE").is_some());
-    assert!(top_of(&rt, "Codex 31% left").is_some());
+    assert!(top_of(&rt, "Codex 69% used").is_some());
 }
 
 #[test]
@@ -219,7 +219,7 @@ fn quotas_draws_unmetered_pools_by_name_with_words_where_a_bar_goes() {
         "Gemini Models weekly"
     ));
     // The tile's summary is the one window's.
-    assert!(top_of(&rt, "58% left").is_some());
+    assert!(top_of(&rt, "42% used").is_some());
 
     let rt = unmetered_window(include_bytes!(
         "../../../fixtures/insula-unmetered-v1-pretag/usage-get-unknown-charge.json"
@@ -391,8 +391,8 @@ fn a_narrow_pane_puts_a_limits_bar_under_its_name_and_share_and_its_reset_under_
         .expect("the first limit's bar");
     let bottom = |e: &ElementInfo| e.rect[1] + e.rect[3];
     let right = |e: &ElementInfo| e.rect[0] + e.rect[2];
-    // The card's inside less the padding of the account's own row.
-    let row = card[2] - 2. * (1. + CARD_X + S8);
+    // The card's inside, which the row's own room hangs over.
+    let row = card[2] - 2. * (1. + CARD_X);
     assert!(
         (bar.rect[2] - row).abs() < 0.5,
         "the bar takes the whole row: {} of {row}",
@@ -430,6 +430,89 @@ fn a_provider_named_limit_is_whole_on_one_line_in_a_wide_pane() {
         })
         .expect("a wide pane keeps the share and the reset in one line");
     assert_eq!(words.rect[1], name.rect[1], "on the name's line");
+}
+
+/// A label stands at the first line of its value, also where that takes two,
+/// and every line of a card starts where its name does.
+#[test]
+fn labels_stand_at_the_first_line_and_at_the_cards_edge() {
+    // How wide the words are is the system's typeface's to say, so one of
+    // several widths wraps them.
+    let mut wrapped = 0;
+    for width in [1200., 1120., 1040., 980.] {
+        let rt = live_window((width, 900.));
+        let elements = rt.elements();
+        let texts = || elements.iter().filter(|e| !e.exiting && e.text.is_some());
+        for credit in texts().filter(|e| e.text.as_deref() == Some("Credit")) {
+            let value = texts()
+                .filter(|e| e.rect[0] > credit.rect[0] + credit.rect[2] - 0.5)
+                .find(|e| {
+                    e.rect[1] <= credit.rect[1] + 1. && credit.rect[1] < e.rect[1] + e.rect[3]
+                })
+                .expect("the credit's words");
+            assert!(
+                (value.rect[1] - credit.rect[1]).abs() <= 0.5,
+                "{value:?} {credit:?}"
+            );
+            wrapped += usize::from(value.rect[3] > 1.5 * credit.rect[3]);
+        }
+    }
+    assert!(
+        wrapped > 0,
+        "one credit takes two lines at one of the widths"
+    );
+
+    let rt = live_window((1200., 900.));
+    let elements = rt.elements();
+    let texts = || elements.iter().filter(|e| !e.exiting && e.text.is_some());
+
+    for (account, card) in rows_drawn(&rt, 1200.)
+        .iter()
+        .map(|(account, card, _)| (account, card))
+    {
+        let name = texts()
+            .find(|e| e.text.as_deref() == Some(&account.name))
+            .expect("the account's name");
+        let edge = card[0] + 1. + CARD_X;
+        assert!((name.rect[0] - edge).abs() <= 0.5, "{name:?} at {edge}");
+    }
+}
+
+/// The tiles and the rows under them count one thing: what is used, with the
+/// bar filled from the left by as much.
+#[test]
+fn a_tile_and_its_rows_say_what_is_used() {
+    let rt = live_window((1200., 900.));
+    assert!(!rt.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|text| text.ends_with("% left") || text.contains(" of 2 left"))
+    }));
+    let View::Cards(shown) = rules::view(
+        &rt.state.data.quotas,
+        rt.state.fleet_model().now,
+        [1200., 900.],
+        GUTTER,
+        rt.state.zone(),
+    ) else {
+        panic!("the pane shows cards");
+    };
+    let mut said = 0;
+    for tile in &shown.tiles {
+        let (Some(figure), Some(bar)) = (&tile.figure, &tile.bar) else {
+            continue;
+        };
+        said += 1;
+        assert!(figure.ends_with("% used"), "{figure}");
+        let percent: f64 = figure.trim_end_matches("% used").parse().unwrap();
+        assert!(
+            (bar.fraction * 100. - percent).abs() <= 0.5,
+            "{figure} {bar:?}"
+        );
+        assert!(top_of(&rt, &tile.line).is_some(), "{}", tile.line);
+        assert!(tile.line.contains("reset"), "{}", tile.line);
+    }
+    assert!(said > 1);
 }
 
 /// What a screen reader hears under `node`, in order.

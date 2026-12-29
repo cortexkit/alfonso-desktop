@@ -16,7 +16,7 @@ use alfonso_core::panes::settings::routing_page::draft::{Off, RequestId, Unused}
 use alfonso_core::panes::settings::routing_page::save::{NotSaved, NotYet, Says};
 use alfonso_core::panes::settings::routing_page::words::{self, Effect, Named, Taker};
 use alfonso_core::panes::settings::{ABSENT, safety};
-use rune::{Color, El, LiveRegion, ScrollFade, ScrollSpec, Tx, col, row, text};
+use rune::{Color, El, LiveRegion, ScrollSpec, Tx, col, row, text};
 
 use super::{
     CARD_GAP, DOT_GAP, SMALL, STRONG, dot, link, part_key, saved_words, shows_own_draft, tint,
@@ -419,15 +419,17 @@ fn changes(s: &InWindow, pane: u64, height: Option<f32>, effect: &Effect) -> El 
         let share = height * LIST_SHARE;
         share.min(height - BESIDE_LIST).max(LIST_LEAST)
     });
-    let view = col()
-        .key(key.clone())
-        .w_full()
-        .min_w(0.)
-        .mt(S2)
-        .role("group")
-        .label(words::WHAT_CHANGES)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(LIST_FADE).linear().full_at(0.5));
+    let view = crate::ui::scroll_fade(
+        col()
+            .key(key.clone())
+            .w_full()
+            .min_w(0.)
+            .mt(S2)
+            .role("group")
+            .label(words::WHAT_CHANGES)
+            .scroll(ScrollSpec::default()),
+        LIST_FADE,
+    );
     let view = match most {
         Some(most) => view.max_h(most),
         None => view,

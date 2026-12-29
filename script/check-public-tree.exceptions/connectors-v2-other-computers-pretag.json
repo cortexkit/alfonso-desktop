@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/connectors-v2-other-computers-pretag/other-computers.json",
+    "category": "account-id",
+    "sha256": "3e8ff67da9d76ab8f4d63824e2f0f61371e7a9d45eae6d820798d8aa86c720bb",
+    "reason": "The id of an invented tool server's sign-in, written by the vault's test program"
+  }
+]

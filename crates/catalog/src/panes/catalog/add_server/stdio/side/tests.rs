@@ -15,6 +15,10 @@ use crate::wire::settings::{decode_plan, decode_show};
 
 use Access::{FoldersInternet, FoldersOffline, Full};
 
+mod change;
+mod recorded;
+mod removal;
+
 const NOTES: &str = "/home/ada/Notes";
 const GENERATION: u64 = 12;
 
@@ -715,7 +719,13 @@ fn while_the_settings_hold_another_sandbox_the_adapters_stays_and_nothing_can_be
         };
         assert_eq!(current.access, FoldersOffline, "{what}");
         assert_eq!(current.folders, [NOTES], "{what}");
-        assert_eq!(side.notes, [Note::NotLoaded], "{what}");
+        // Settings without the server say so, whatever sandbox it runs in.
+        let note = if held.own.is_some() {
+            Note::NotLoaded
+        } else {
+            Note::Missing
+        };
+        assert_eq!(side.notes, [note], "{what}");
         assert_eq!(side.change, DISABLED, "{what}");
         assert_eq!(sides.open("notes"), None, "{what}");
 
@@ -1256,6 +1266,76 @@ fn an_approval_is_for_its_own_opening_link_and_values_alone() {
     assert!(sides.press(&approval).is_some());
     assert_eq!(sides.press(&approval), None, "a second time");
     assert_eq!(sides.approval().err(), Some(Blocked::Busy));
+}
+
+/// The server's page and the pages that change its sandbox call running
+/// without one what the form called it, by the same arguments.
+#[test]
+fn a_containers_server_is_called_isolated_on_its_page_too() {
+    let run = |args: &[&str], access| {
+        let entry = with(
+            &entry_with(access, &[]),
+            "command",
+            json!("/usr/bin/docker"),
+        );
+        Held::new(&with(&entry, "args", json!(args)))
+    };
+    let shown = |args: &[&str], access| {
+        let mut row = overview_row("notes");
+        row.command = Some("/usr/bin/docker".into());
+        row.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let sides = sides(&list_with(access, &[]), &run(args, access));
+        let Shown::Current(current) = side_of(&sides, &row).sandbox else {
+            panic!("the sandbox is known");
+        };
+        (current.title, current.notice)
+    };
+    let apart: &[&str] = &["run", "-i", "--rm", "notes"];
+    let opened_up: &[&str] = &["run", "-i", "-v", "/:/host", "notes"];
+    let gateway: &[&str] = &["mcp", "gateway", "run"];
+    let without = "No sandbox \u{b7} runs as you";
+    for (args, title, notice) in [
+        (
+            apart,
+            "Isolated (Docker)",
+            "Docker keeps this server apart from your computer.",
+        ),
+        (
+            opened_up,
+            without,
+            "This Docker command gives the server access to parts of your computer.",
+        ),
+        (
+            gateway,
+            without,
+            "The program can read and change files and use the internet with your permissions.",
+        ),
+    ] {
+        assert_eq!(shown(args, Full), (title, Some(notice)), "{args:?}");
+        assert_eq!(
+            shown(args, FoldersInternet),
+            ("Write to selected folders \u{b7} internet on", None)
+        );
+    }
+
+    let restarts = |args: &[&str]| {
+        let mut sides = opened_with(&run(args, FoldersInternet));
+        pick(&mut sides, Full, &[]);
+        let review = sides.review().unwrap();
+        assert_eq!(review.container(), sides.container());
+        assert!(review.container().is_some());
+        let note = review.note("Studio");
+        note.strip_prefix(
+            "This computer asks you to verify it\u{2019}s you. The server will then restart",
+        )
+        .expect("what the press does")
+        .to_owned()
+    };
+    // "Without a sandbox" would contradict "Isolated" above it, and only there.
+    assert_eq!(restarts(apart), ".");
+    assert_eq!(restarts(opened_up), " without a sandbox.");
+    assert_eq!(restarts(gateway), " without a sandbox.");
+    assert_eq!(opened(Full, &[]).container(), None);
 }
 
 #[test]

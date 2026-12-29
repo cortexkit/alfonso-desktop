@@ -382,3 +382,30 @@ fn a_picked_file_is_replaced_whole_and_leaves_no_half() {
     assert!(!gone.exists(), "it made a folder nobody picked");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The next copy reads the note, also where it is another version, and no copy
+/// after it does. One opened much later was opened by the person.
+#[test]
+fn what_a_copy_noted_of_its_windows_counts_for_the_next_start_and_for_a_short_time() {
+    const CLOSED: i64 = 50_000;
+    for version in ["0.1.0", "0.1.1", "0.0.9"] {
+        let folder = Folder::new(&format!("windows-left-{version}"));
+        let mut record = start(&folder.0, "0.1.0", 0, OLD);
+        assert_eq!(record.windows_left(CLOSED), None);
+        record.leaves(CLOSED, false, vec![1]);
+        record.write(&folder.0).unwrap();
+
+        let mut next = start(&folder.0, version, CLOSED + 4_000, OLD);
+        let left = next.windows_left(CLOSED + 4_000).expect("the note");
+        assert_eq!((left.active, &*left.minimized), (false, &[1][..]));
+        assert!(next.windows_left(CLOSED + 90_000).is_some());
+        for later in [CLOSED + 90_001, CLOSED + DAY, CLOSED - 1] {
+            assert_eq!(next.windows_left(later), None, "{later}");
+        }
+        assert!(next.forget_windows_left() && !next.forget_windows_left());
+        next.write(&folder.0).unwrap();
+        let after = start(&folder.0, version, CLOSED + 5_000, OLD);
+        assert_eq!(after.windows_left(CLOSED + 5_000), None, "{version}");
+        assert!(!folder.text(VERSION_FILE).unwrap().contains("windows_left"));
+    }
+}

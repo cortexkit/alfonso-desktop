@@ -12,13 +12,16 @@ use alfonso_core::panes::spending::editors::{Rule, Ticket};
 use alfonso_core::panes::spending::foot::Saving;
 use alfonso_core::panes::spending::named_maps::Category;
 use alfonso_core::panes::spending::review::{self as words, Change, Field};
-use alfonso_core::panes::spending::{self as rules, Scope, Span, Spent};
+use alfonso_core::panes::spending::{self as rules, Scope, Span, Spent, day_start};
 use rune::{El, Tx, col, el, row};
 
 use super::{Dialog, Foot, Frame, Ground, Head, Weight, foot_action, form_button};
 use crate::panes::analytics::{
     budget_draw, budget_edit, budget_media, budget_media_edit, budget_named,
-    budget_shared::{self, restore},
+    budget_shared::{
+        self,
+        restore::{self, Own},
+    },
     budgets,
 };
 use crate::source::settings_reads::Driver;
@@ -74,12 +77,41 @@ pub enum Opened {
     Shared(SharedOpened),
 }
 
+impl Opened {
+    /// Whether one of the two dialogs that change a rule holds a choice that
+    /// its Done hasn't put into the budgets' draft. The reviews show that
+    /// draft, which stays on the page.
+    pub(super) fn holds_changes(&self, s: &App) -> bool {
+        match self {
+            Self::Rules { .. } => budget_edit::rules_changed(s),
+            Self::Media(_) => {
+                let media = budget_edit::editors(s).media();
+                media
+                    .is_some_and(alfonso_core::panes::spending::media::editor::MediaDialog::changed)
+            }
+            Self::Review { .. }
+            | Self::Restore { .. }
+            | Self::Facts { .. }
+            | Self::Check(_)
+            | Self::Named(_)
+            | Self::Shared(_) => false,
+        }
+    }
+}
+
 pub enum SharedOpened {
     Review(crate::source::settings_reads::shared::Owner),
     Results { pane: u64 },
 }
 
 impl Opened {
+    /// Whether the computer is asking the person to verify it's them for the
+    /// shared limit this reviews.
+    pub(crate) fn verifies(&self, s: &App) -> bool {
+        matches!(self, Self::Shared(SharedOpened::Review(owner))
+            if crate::source::settings_reads::shared::verifies(s, *owner))
+    }
+
     pub(crate) fn review(plan: PlanId, pane: u64) -> Self {
         Self::Review {
             plan,
@@ -190,7 +222,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         Opened::Facts { rule, pane } => facts::draw(s, rule, *pane),
         Opened::Check(form) => check::draw(s, form),
         Opened::Shared(SharedOpened::Review(owner)) => shared::draw(s, *owner),
-        Opened::Shared(SharedOpened::Results { pane }) => shared::results::draw(s, *pane, None),
+        Opened::Shared(SharedOpened::Results { pane }) => {
+            shared::results::draw(s, *pane, None, None)
+        }
     }
 }
 
@@ -200,31 +234,59 @@ fn restore_review(s: &InWindow, plan: &PlanId) -> Frame {
     let (saving, ready) = saving(s, plan);
     let current = restore::can_apply(s, plan);
     let mut body = col().w_full().min_w(0.).px(REVIEW_INSET_X).py(S16).gap(S16);
-    if let Some(preview) = restore::held(s, plan) {
-        let period = budget_shared::period(preview.span());
+    // The setting that goes back to the shared one: whose it is, its name,
+    // what this computer uses now and would use, and what that means.
+    let going = restore::held(s, plan).map(|own| match own {
+        Own::Limit(preview) => {
+            let period = budget_shared::period(preview.span());
+            let mut detail = format!(
+                "This computer will follow the shared {}, including future changes.",
+                period.to_lowercase()
+            );
+            let (other, unchanged) = preview.other();
+            if let Some(cents) = unchanged.filter(|_| current) {
+                detail.push_str(&format!(
+                    " The {} stays at {}.",
+                    budget_shared::period(other).to_lowercase(),
+                    rules::money::dollars(cents)
+                ));
+            }
+            (
+                format!(
+                    "This computer · {}",
+                    budget_shared::scope_words(preview.scope())
+                ),
+                period,
+                rules::money::dollars(preview.local()),
+                rules::money::dollars(preview.shared()),
+                "Remove the override on this computer.",
+                detail,
+            )
+        }
+        Own::Zone(zones) => {
+            let (now, shared) = zones.own().unwrap_or_default();
+            (
+                words::THIS_COMPUTER_ONLY.to_owned(),
+                day_start::TITLE,
+                now.to_owned(),
+                shared.to_owned(),
+                day_start::REMOVE_OWN,
+                day_start::FOLLOWS.to_owned(),
+            )
+        }
+    });
+    if let Some((place, title, now, new, lead, detail)) = going {
         // Both columns grow from nothing, so they share the width equally
-        // and New starts at the same place whatever either amount says.
-        let amount = |label, cents| {
+        // and New starts at the same place whatever either value says.
+        let value = |label, value: String| {
             col()
                 .min_w(0.)
                 .grow(1.)
                 .shrink()
                 .gap(S4)
                 .child(words_in(label, TEXT, p.ink_3).wrap())
-                .child(words_in(rules::money::dollars(cents), PAGE, p.ink).wrap())
+                .child(words_in(value, PAGE, p.ink).wrap())
         };
-        let mut detail = format!(
-            "This computer will follow the shared {}, including future changes.",
-            period.to_lowercase()
-        );
-        let (other, unchanged) = preview.other();
-        if let Some(cents) = unchanged.filter(|_| current) {
-            detail.push_str(&format!(
-                " The {} stays at {}.",
-                budget_shared::period(other).to_lowercase(),
-                rules::money::dollars(cents)
-            ));
-        }
         body = body
             .child(
                 col()
@@ -236,26 +298,16 @@ fn restore_review(s: &InWindow, plan: &PlanId) -> Frame {
                             .w_full()
                             .min_w(0.)
                             .gap(S12)
-                            .child(
-                                words_in(
-                                    format!(
-                                        "This computer · {}",
-                                        budget_shared::scope_words(preview.scope())
-                                    ),
-                                    TEXT,
-                                    p.ink_3,
-                                )
-                                .wrap(),
-                            )
-                            .child(words_in(period, TITLE, p.ink).wrap())
+                            .child(words_in(place, TEXT, p.ink_3).wrap())
+                            .child(words_in(title, TITLE, p.ink).wrap())
                             .child(
                                 row()
                                     .w_full()
                                     .min_w(0.)
                                     .gap(S24)
                                     .flex_wrap()
-                                    .child(amount("Current", preview.local()))
-                                    .child(amount("New", preview.shared())),
+                                    .child(value("Current", now))
+                                    .child(value("New", new)),
                             ),
                     )
                     .child(el().w_full().h(1.).fill(p.rule)),
@@ -264,7 +316,7 @@ fn restore_review(s: &InWindow, plan: &PlanId) -> Frame {
                 col()
                     .min_w(0.)
                     .gap(S2)
-                    .child(words_in("Remove the override on this computer.", TITLE, p.ink).wrap())
+                    .child(words_in(lead, TITLE, p.ink).wrap())
                     .child(words_in(detail, TEXT, p.ink_3).wrap()),
             );
     }
@@ -434,8 +486,9 @@ fn row_of<'a>(page: &'a rules::Page, scope: &Scope) -> Option<&'a rules::Row> {
 }
 
 /// How much of a period's spending counts toward the one limit a review
-/// changes, as the Spending Tracker reports it.
-fn counts(page: &rules::Page, change: &Change) -> Option<String> {
+/// changes, as the Spending Tracker reports it, and what that amount is known
+/// to leave out.
+fn counts(page: &rules::Page, change: &Change) -> Option<(String, Option<String>)> {
     let Field::Period(span) = change.field else {
         return None;
     };
@@ -445,7 +498,9 @@ fn counts(page: &rules::Page, change: &Change) -> Option<String> {
         Span::Month => &row.month,
     };
     match cell.spent {
-        Spent::Cents(cents) if !cell.waiting => Some(words::counts_toward(span, cents)),
+        Spent::Cents(cents) if !cell.waiting => {
+            Some((words::counts_toward(span, cents), row.without.clone()))
+        }
         _ => None,
     }
 }
@@ -529,7 +584,15 @@ fn review(
     let can_apply = can_apply && lists.iter().all(|listed| listed.said.is_ok());
     body = body
         .child(el().w_full().h(1.).fill(p.rule))
-        .children(counted.map(|words| words_in(words, TITLE, p.ink).min_w(0.).wrap()))
+        .children(counted.map(|(words, without)| {
+            let without = without.map(|words| words_in(words, TEXT, p.ink_3).min_w(0.).wrap());
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S2)
+                .child(words_in(words, TITLE, p.ink).min_w(0.).wrap())
+                .children(without)
+        }))
         .children(note.map(|words| {
             words_in(words.clone(), TEXT, p.ink_3)
                 .role("status")
@@ -664,7 +727,9 @@ fn rules_dialog(s: &InWindow, ticket: Ticket, pane: u64, refused: Option<&str>) 
             // nothing.
             if budget_edit::rules_on_top(s, tx.window_key(), ticket) {
                 crate::dialog::close(s, tx);
-                crate::ui::focus_when_shown(tx, budget_draw::rules_key(pane));
+                if !crate::dialog::discard::asks(s, tx.window_key()) {
+                    crate::ui::focus_when_shown(tx, budget_draw::rules_key(pane));
+                }
             }
         },
     ));
@@ -679,7 +744,7 @@ fn rules_dialog(s: &InWindow, ticket: Ticket, pane: u64, refused: Option<&str>) 
             }
             match budget_edit::rules_done(s, ticket, tx) {
                 Ok(()) => {
-                    crate::dialog::close(s, tx);
+                    crate::dialog::close_now(s, tx);
                     crate::ui::focus_when_shown(tx, budget_draw::rules_key(pane));
                 }
                 Err(why) => {

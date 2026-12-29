@@ -19,11 +19,14 @@ use super::pages::{SIZES, every_dialog_fits, within};
 use super::*;
 use crate::dialog::one_holder;
 use crate::panes::catalog::side::program::{
-    change_key, retry_key, sandbox_again_key, settings_again_key, tools_key,
+    accept_key, box_key, cancel_key, change_key, check_key, confirm_key, remove_key, retry_key,
+    sandbox_again_key, settings_again_key, settings_key, tools_key,
 };
 use crate::source::connections::add_server::stdio::side as source;
 
+mod accepting;
 mod changing;
+mod removing;
 mod settling;
 
 const ID: &str = "plugin-added__notes";
@@ -31,9 +34,9 @@ const JOURNAL: &str = "/Users/sam/Projects/journal";
 const FOLDER: &str = "/Users/sam/Projects/notes";
 const GENERATION: u64 = 12;
 const TOOLS: &str = "connections.tools";
-const REHOLD: &str = include_str!("../../../../../fixtures/connections-local-mcp-v1.4/rehold.json");
+const REHOLD: &str = include_str!("../../../../../fixtures/connections-local-mcp-v1.6/rehold.json");
 const ERRORS: &str =
-    include_str!("../../../../../fixtures/connections-local-mcp-v1.4/start-errors.json");
+    include_str!("../../../../../fixtures/connections-local-mcp-v1.6/start-errors.json");
 
 /// The overview with the recorded program's row under the server `notes`,
 /// with the members of `more`.
@@ -187,13 +190,14 @@ fn answer_nth_list(rt: &mut Runtime<App>, nth: usize, list: &[u8]) {
 }
 
 /// Nothing was asked of the settings but reads, and Service Connections was
-/// asked for nothing but its overview and the tools.
+/// asked for nothing but its overview, the tools and the rules.
 fn nothing_written(rt: &Runtime<App>) {
     assert!(settings_calls(rt).is_empty(), "{:?}", settings_calls(rt));
     let other = SENT.with_borrow(|sent| {
         sent.iter()
             .filter(|body| {
-                !["connections.overview", TOOLS].contains(&body["method"].as_str().unwrap_or(""))
+                !["connections.overview", TOOLS, "policies.list"]
+                    .contains(&body["method"].as_str().unwrap_or(""))
                     && body["op"] != "connectors.list"
             })
             .count()
@@ -393,6 +397,27 @@ fn find(rt: &mut Runtime<App>, found: Found) {
 
 const ONLINE: &str = "Write to selected folders \u{b7} internet on";
 const OFFLINE: &str = "Write to selected folders \u{b7} internet off";
+
+#[test]
+fn a_ready_program_waits_for_its_first_tool_list_before_claiming_it_is_idle() {
+    let mut rt = picked(&json!({}));
+    answer_list(&mut rt, RECORDED);
+    answer_show(&mut rt, Some(settings(GENERATION, &online(), &json!({}))));
+    assert_eq!(read(&rt), [1, 1, 1]);
+    assert!(shows(&rt, ONLINE));
+    assert!(!shows(&rt, "Tools on this computer"));
+    assert!(
+        !shows(&rt, "Starts when a Fonso uses it"),
+        "the tools call is still out"
+    );
+    assert!(shows(&rt, "Checking for tools…"));
+    answer(&mut rt, TOOLS, tools_of("tools_before"));
+    assert!(shows(&rt, "Starts when a Fonso uses it"));
+    assert!(shows(&rt, "Read note"));
+    assert!(!shows(&rt, "Checking for tools…"));
+    assert_eq!(read(&rt), [1, 1, 1]);
+    nothing_written(&rt);
+}
 
 #[test]
 fn the_side_shows_the_adapters_own_row() {
@@ -758,11 +783,15 @@ fn a_server_at_an_address_reads_nothing_of_the_adapter() {
 /// spoken name. Tab reaches each control of the dialog, and each on the side.
 #[test]
 fn every_picture_fits_and_the_keyboard_reaches_every_control() {
+    // Which of the two a picture is shows without drawing it.
+    let mut told = window_of((980., 640.));
     let (dialogs, sides): (Vec<crate::Scene>, Vec<crate::Scene>) =
         scenes::SCENES.iter().copied().partition(|(_, scene)| {
-            let mut rt = window_of((980., 640.));
-            rt.update(|s, _| scene(s));
-            opened(&rt).is_some()
+            told.update(|s, _| {
+                *s.windows.first_mut().dialog = None;
+                scene(s);
+            });
+            opened(&told).is_some()
         });
     assert!(dialogs.len() >= 8 && sides.len() >= 8);
     every_dialog_fits(&dialogs, &SIZES);
@@ -816,7 +845,14 @@ fn side_fits(rt: &mut Runtime<App>, name: &str, size: (f32, f32)) {
             left.extend(e.key.clone().filter(|key| key.contains("-program-")));
         }
     }
-    if !["catalog-mcp-program-refused", "catalog-mcp-program-changed"].contains(&name) {
+    if ![
+        "catalog-mcp-program-refused",
+        "catalog-mcp-program-changed",
+        "catalog-mcp-program-remove",
+        "catalog-mcp-program-accept-rules",
+    ]
+    .contains(&name)
+    {
         return;
     }
     assert!(left.len() >= 2, "{name} at {size:?}: {left:?}");

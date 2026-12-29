@@ -1,0 +1,46 @@
+name: Build setup
+description: Gets a computer ready to compile the app. Used by every job of ci.yml that does.
+
+inputs:
+  cache:
+    description: Names the cache of compiled dependencies. Jobs that build with the same settings share one.
+    required: true
+  save-cache:
+    description: Whether this job may write that cache. One job is enough for each name and system.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # The packages are kept for as long as GitHub's image of Ubuntu stays the
+    # same, so that no job waits for Ubuntu's servers.
+    - name: Name the system image
+      id: image
+      if: runner.os == 'Linux'
+      shell: bash
+      run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.os == 'Linux'
+      with:
+        path: ~/linux-packages
+        key: linux-packages-${{ steps.image.outputs.version }}-${{ hashFiles('script/linux-packages') }}
+
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      shell: bash
+      run: script/linux-packages ~/linux-packages
+
+    - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      with:
+        components: clippy, rustfmt
+
+    # Rune and the crates it patches resolve to one exact commit from the
+    # lockfile, so their build products are worth caching across runs; a cold
+    # build of them dominates a job. Only a push writes the cache: a pull
+    # request reads what the branch it goes to has written, and its own copies
+    # would push those out of the 10 GB GitHub keeps for a repository.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache }}
+        save-if: ${{ inputs.save-cache == 'true' && github.event_name == 'push' }}

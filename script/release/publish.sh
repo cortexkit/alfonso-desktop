@@ -15,15 +15,14 @@ repo=$GITHUB_REPOSITORY
 checked=$(bash "$scripts/check-finished.sh" .)
 assets=()
 while IFS= read -r file; do assets+=("$file"); done <<< "$checked"
-[[ ${#assets[@]} == 20 ]] || { echo 'Expected ten archives and their checksums' >&2; exit 1; }
 floor=$(sort -V glibc-linux-x64.txt glibc-linux-arm64.txt | tail -n 1)
 
 # What the version brings, written by hand, then what each system's files are.
 # A version without its text isn't released.
 text="$scripts/../../.cortexkit/release-notes/$version.md"
 test -s "$text" || { echo "$version has no text in .cortexkit/release-notes" >&2; exit 1; }
-# Its links lead to pages that must be online already. A rehearsal can come
-# before them, so there it is only said.
+# An unavailable page stops publication. A rehearsal can run before the
+# documentation is online, so it reports a missing page and continues.
 grep -o 'https://docs.cortexkit.io/[^)]*' "$text" | sort -u | while read -r page; do
     code=$(curl --silent --location --output /dev/null --write-out '%{http_code}' "$page")
     [[ "$code" == 200 ]] && continue

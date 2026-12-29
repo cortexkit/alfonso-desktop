@@ -917,8 +917,9 @@ async fn the_list_here_asks_for_settings_cards_while_they_can_be_approved_here()
     }
     let retired = deliveries.recv().await.unwrap();
     assert!(matches!(retired.event, WatchEvent::Retire(None)));
-    // A paired computer's list never asks.
+    // The local capability must not be baked into the common features.
     assert!(!list_features().contains(&feature));
+    assert!(features_on(include_settings(true, false)).contains(&feature));
     drop(asks);
     task.await.unwrap();
 }

@@ -27,9 +27,6 @@ fn the_question_names_the_folder_and_shows_it_without_an_answer() {
     let mut rig = connected((1280., 800.));
     let script = rig.service().script.clone();
     script.set_rows(vec![own_row(HERE, "Desk")]);
-    rig.rt.update(|s, _| {
-        s.windows.first_mut().quick_sessions.offered = true;
-    });
     rig.ready_here();
     rig.service()
         .notice(json!({"version": 1, "changed": [OWN]}));

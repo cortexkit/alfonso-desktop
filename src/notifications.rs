@@ -40,16 +40,14 @@ struct Click {
     token: Option<String>,
 }
 
-/// A press on a notification, left for a window: what it opens there, and the
-/// desktop's permission to bring that window forward ([`Click::token`]).
+/// A press delivered to its window. Only navigation waits for a frame.
 pub(crate) struct Pressed {
     opens: Opens,
-    token: Option<String>,
 }
 
 impl From<Opens> for Pressed {
     fn from(opens: Opens) -> Self {
-        Self { opens, token: None }
+        Self { opens }
     }
 }
 
@@ -131,6 +129,22 @@ impl<'a> Items<'a> {
             data: Some(data),
         }
     }
+
+    /// Whether the person already read what a notice about their notes would
+    /// tell: the answers stood beside a document they have open.
+    fn shows_already(&self, opens: &Opens, why: &Why) -> bool {
+        let (Opens::Ask(id), Why::Reviewed { changed: false, .. }, Some(data)) =
+            (opens, why, self.data)
+        else {
+            return false;
+        };
+        let mut listed = self.asks.iter().flatten();
+        listed.find(|held| held.ask.id == *id).is_some_and(|held| {
+            !held.ask.reviews.iter().any(|review| {
+                (review.answered_at).is_some_and(|at| data.seen_reviews.is_new(&review.id, at))
+            })
+        })
+    }
 }
 
 impl Policy {
@@ -151,6 +165,8 @@ impl Policy {
                     let due = clock + REPLY_GRACE.as_secs_f64();
                     self.replies.push(Reply { due, opens, why });
                     next = Some(due);
+                } else if items.shows_already(&opens, &why) {
+                    // The person has the document open and read the answers there.
                 } else {
                     self.post(&opens, &why, items, poster);
                 }
@@ -294,7 +310,7 @@ impl Policy {
         }
     }
 
-    fn clicked(&mut self, click: Click) -> Option<Opens> {
+    fn clicked(&mut self, click: Click) -> Option<(Opens, Option<String>)> {
         if click.run != self.run {
             return None;
         }
@@ -303,7 +319,7 @@ impl Policy {
             return None;
         }
         self.notifier.opened(&opens);
-        Some(opens)
+        Some((opens, click.token))
     }
 }
 
@@ -311,7 +327,6 @@ pub(crate) struct Driver {
     policy: Policy,
     pub(crate) creature_writer: Option<creature::Writer>,
     platform: platform::System,
-    clicks: Receiver<Click>,
     listed: bool,
     checked: Option<f64>,
     permission: Option<Receiver<Option<bool>>>,
@@ -340,15 +355,26 @@ impl Following {
 }
 
 impl Driver {
-    pub(crate) fn start(live: &Live, pictures: Option<creature::Cache>) -> Self {
+    pub(crate) fn start(
+        live: &Live,
+        pictures: Option<creature::Cache>,
+        app: rune::AppHandle<App>,
+    ) -> Self {
         use std::hash::{BuildHasher as _, Hasher as _, RandomState};
         let run = format!("{:016x}", RandomState::new().build_hasher().finish());
-        let (send, clicks) = std::sync::mpsc::channel();
-        let wake = live.poll_waker();
         let platform = platform::System::new(live, move |click| {
-            if send.send(click).is_ok() {
-                wake();
-            }
+            // Wayland can withhold frames from a covered window. Ask for
+            // focus on the event loop, not in the frame that focus enables.
+            app.update_if(move |s, _| {
+                let Some(driver) = crate::shown::Shown::quiet(&mut s.notifications).as_mut() else {
+                    return false;
+                };
+                let Some((opens, token)) = driver.policy.clicked(click) else {
+                    return false;
+                };
+                open::activate(s, opens, token, platform::focus);
+                true
+            });
         });
         Self {
             creature_writer: pictures.as_ref().map(|cache| cache.start(live)),
@@ -358,7 +384,6 @@ impl Driver {
                 ..Policy::default()
             },
             platform,
-            clicks,
             listed: false,
             checked: None,
             permission: None,
@@ -390,7 +415,7 @@ impl Driver {
 
 impl App {
     pub(crate) fn poll_notifications(&mut self, changed: bool, tx: &mut Tx) -> bool {
-        // Clicks another window's frame heard and left for this one.
+        // Only this window can navigate to what the click named.
         let left = open::run_clicks(self, tx);
         let now = crate::shared_clock::now(self, tx);
         let clock = now.seconds();
@@ -450,21 +475,6 @@ impl App {
             |id, at| self.panes.needs.reply_seen(id, at),
             &mut driver.platform,
         );
-        let clicks = driver
-            .clicks
-            .try_iter()
-            .filter_map(|mut click| {
-                let token = click.token.take();
-                let opens = driver.policy.clicked(click)?;
-                Some(Pressed { opens, token })
-            })
-            .collect::<Vec<_>>();
-        let clicked = !clicks.is_empty();
-        for pressed in clicks {
-            open::clicked(self, pressed);
-        }
-        // A click left for another window wakes it, as any change does.
-        let opened = open::run_clicks(self, tx);
-        permission_changed || clicked || opened || left
+        permission_changed || left
     }
 }

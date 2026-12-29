@@ -3,7 +3,7 @@
 //! aren't in this repository, as `quick_personas.rs` writes the ways into it.
 //! Written by hand, on a computer with a graphics device:
 //!
-//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test --bin alfonso-desktop -- \
+//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_form`
 //!
 //! writes `<folder>/quick-personas/<state>-<width>.png` and `.json` for the states

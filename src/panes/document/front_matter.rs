@@ -21,10 +21,10 @@ pub(super) fn draw(s: &InWindow, matter: &FrontMatter<'_>) -> El {
         // The metadata has its own Markdown root, so its markup does not shift body offsets.
         // Use the ordinary table's bottom margin between the two roots.
         let source = table_source(&columns);
-        let markdown = Markdown::new(source.clone())
+        let markdown = Markdown::new(source.as_str())
             .autolink(false)
             .block_keys([(0, TABLE)]);
-        return super::draw::markdown_with(s, markdown, (&source, None), |_, _, _| {}).mb(16.);
+        return super::draw::markdown_with(s, (&source, None), markdown, |_, _, _| {}).mb(16.);
     }
     col()
         .w_full()

@@ -105,7 +105,7 @@ fn flow_toggle_refusal_uses_uninstalls_place_and_a_lost_answer_reads_once() {
             expected.push((Op::BasalFlowOverview, json!({})));
             assert!(top_of(&rt, "Resume").is_some());
         } else {
-            assert!(top_of(&rt, "This computer refused to pause the flow.").is_some());
+            assert!(top_of(&rt, "This computer refused to pause the automation.").is_some());
         }
         assert_eq!(calls.requests(), expected);
         assert!(rt.state.data.flows.toggling(FLOW).is_none());

@@ -15,8 +15,8 @@ use alfonso_chat::list::shared::View;
 use super::chat_beside::OnScreen;
 use super::chat_readers::ReaderKey;
 use super::*;
-use crate::chat::pane::listed::{Lines, Listed, Moves};
-use crate::chat::pane::place::{Coming, Place, Shows};
+use crate::chat::pane::listed::Lines;
+use crate::chat::pane::place::{Coming, Moves, Place, Shows, Stands};
 use crate::source::chat_list::{FindId, QuickRoutes, copies_folder};
 use crate::source::chat_messages::Around;
 use crate::source::reach::QuickLink;
@@ -241,6 +241,24 @@ impl App {
         crate::panes::context_map::say_reads(self);
         let mut screens = std::mem::take(&mut self.chat_screens);
         crate::dialog::call::say_what_is_read(self, &mut screens);
+        // The rail can open Stop everything without a pane on that chat. Its
+        // entry tells the dialog whether it can offer a hold, even when idle.
+        for window in self.windows.ids() {
+            let state = self.windows.get(window);
+            if let Some(crate::dialog::Dialog::StopEverything(opened)) = Shown::peek(&state.dialog)
+            {
+                let place = SpotPlace::Dialog(Shown::peek(&state.covered_dialogs).len());
+                screens.says(
+                    Spot { window, place },
+                    opened.key.clone(),
+                    Sees {
+                        view: View::Simple,
+                        at_end: true,
+                        between: None,
+                    },
+                );
+            }
+        }
         let live = Shown::quiet(&mut self.live).as_mut();
         let data = &mut self.data;
         let mut told = false;
@@ -386,7 +404,10 @@ impl App {
             let window = self.windows.get_mut(pane.window);
             let viewport = pane.on.subject.viewport(pane.pane);
             let away = window.chat_ring_positions.at_end(&viewport).offered();
-            let shown = window.chat_arrivals.get(&pane.pane).map(|(born, _)| *born);
+            let shown = window
+                .chat_arrivals
+                .get(&pane.pane)
+                .map(|followed| followed.born);
             let drawn = self.data.chat_drawn.of(screen);
             let mut asks = None;
             let mut sees = Sees {
@@ -418,11 +439,10 @@ impl App {
                 let born = reader.arrivals().0;
                 // An empty list is always at its end, which says nothing of where
                 // the pane stands in the chat.
-                let says = shown == Some(born) && reader.has_rows();
+                if shown == Some(born) && reader.has_rows() {
+                    reader.stands.at_end = !away;
+                }
                 if let Some(listed) = reader.listed_mut() {
-                    if says {
-                        listed.at_end = !away;
-                    }
                     listed.draws = pane.draws(listed.draws.part.clone());
                     asks = Some(listed.draws.clone());
                 }
@@ -468,14 +488,15 @@ impl App {
     /// has to be looked for.
     fn looks_for_its_place(&mut self, pane: &Pane) {
         let readers = &mut self.windows.get_mut(pane.window).pane_chats;
-        let reader = ShownBy::quiet(readers).get_mut(&pane.key);
-        if let Some(listed) = reader.and_then(PaneChat::listed_mut)
+        let Some(reader) = ShownBy::quiet(readers).get_mut(&pane.key) else {
+            return;
+        };
+        let Stands { at_end, place, .. } = &reader.stands;
+        let knows = place.as_ref().is_some_and(|place| place.shows.is_some());
+        let looks = knows && !at_end;
+        if let Some(listed) = reader.listed_mut()
             && listed.draws.of == pane.on.of
-            && !listed.at_end
-            && listed
-                .place
-                .as_ref()
-                .is_some_and(|place| place.shows.is_some())
+            && looks
         {
             listed.coming = Coming::Looks;
         }
@@ -493,16 +514,24 @@ impl App {
             return;
         };
         let coming = listed.coming;
-        let shows = listed.place.as_ref().and_then(|place| place.shows.clone());
-        let list = self.data.held_chat_list(&pane.on.of.chat);
+        let stands = reader.map(|reader| &reader.stands);
+        let shows = stands.and_then(|stands| {
+            let place = stands.place.as_ref().filter(|_| !stands.at_end);
+            place.and_then(|place| place.shows.clone())
+        });
         // Whoever scrolled to the last of these rows goes to the end.
-        let Some((shows, list)) = shows.zip(list).filter(|_| !listed.at_end) else {
+        let Some(shows) = shows else {
             self.note_in_chat_reader(pane.window, pane.pane, &pane.key.2, |reader| {
                 if let Some(listed) = reader.listed_mut() {
                     listed.coming = Coming::No;
                 }
                 false
             });
+            return;
+        };
+        // A chat that was let go of whole is opened anew a moment after a screen
+        // shows it. Its place is looked for then.
+        let Some(list) = self.data.held_chat_list(&pane.on.of.chat) else {
             return;
         };
         let held = shows.find(list.held()).map(|entry| entry.id.clone());
@@ -529,8 +558,8 @@ impl App {
                 Ok(part) => (listed.draws.part, listed.coming) = (part, Coming::No),
                 Err(Some(asked)) => listed.coming = Coming::Asks(asked),
                 Err(None) => {
-                    listed.turns_to(Part::End);
-                    listed.moves = Some(Moves::End);
+                    reader.turns_to(Part::End);
+                    reader.stands.moves = Some(Moves::End);
                 }
             }
             true
@@ -585,7 +614,7 @@ impl App {
         self.refresh_chat_beside(&chats);
         let (passed, mut changed) = self.pass_chat_screens(&chats);
         changed |= is_new;
-        self.word_chat_lines(&chats);
+        let activity_due = self.word_chat_lines(&chats);
         crate::source::call_dialog::list_titles(self, &chats);
         self.let_arrived_go(&chats);
         for (screen, pane, _) in panes {
@@ -593,6 +622,10 @@ impl App {
             let held = self.data.held_chat_list(&pane.on.of.chat);
             let drawn = self.data.chat_drawn.of(screen).zip(beside).zip(held);
             let asks = self.data.chat_drawn.draws(screen);
+            let unseen = match &pane.on.subject {
+                Subject::Alfonso(agent) => self.data.moved_away(agent).is_some(),
+                _ => false,
+            };
             let window = self.windows.get_mut(pane.window);
             let mut any = false;
             ShownBy::apply_key(&mut window.pane_chats, &pane.key, |store| {
@@ -620,18 +653,19 @@ impl App {
                 };
                 let held = held.held();
                 let lines = Lines {
-                    elapsed: &beside.elapsed,
+                    since: beside.since(),
                     doing: &beside.doing,
                     controls: &beside.controls,
                     titles: &beside.titles,
                 };
+                reader.note_unseen(unseen);
                 let synced = reader.take_drawn(drawn, held, &lines);
                 any = synced.any || shown;
                 synced.pane || shown
             });
             changed |= any;
         }
-        (changed, passed.due)
+        (changed, passed.due.into_iter().chain(activity_due).min())
     }
 
     /// Lets the messages go that their chat's list has, once no pane draws one
@@ -686,19 +720,18 @@ impl App {
         part: Part,
     ) {
         self.note_in_chat_reader(which, pane, subject, |reader| {
-            let Some(listed) = reader.listed_mut() else {
-                return false;
-            };
-            listed.turns_to(part);
+            reader.turns_to(part);
             true
         });
     }
 }
 
-/// Keeps the place of a pane on a chat's list. One that `came` into sight goes
-/// back to where it was read, and `had` says that its place in the window had
-/// another chat until now. Of any other the place is noted, in case it leaves:
-/// Rune forgets where a list stood that it no longer draws.
+/// Keeps the place of a pane on a chat. One that `came` into sight goes back to
+/// where it was read, and `had` says that its place in the window had another chat
+/// until now. Of any other the place is noted, in case it leaves: Rune forgets where
+/// a list stood that it no longer draws. It makes no difference what took the chat
+/// out of sight: another Fonso, another tab, another page, or a quick session over
+/// the page.
 pub(super) fn stand(
     reader: &mut PaneChat,
     key: &ReaderKey,
@@ -709,11 +742,9 @@ pub(super) fn stand(
 ) {
     let rows = crate::chat::pane::rows_key(key.1);
     let born = reader.arrivals().0;
-    let Some(listed) = reader.listed_mut() else {
-        return;
-    };
-    let place = listed.place.as_ref();
-    match listed.moves.take() {
+    let stands = &mut reader.stands;
+    let place = stands.place.as_ref();
+    match stands.moves.take() {
         Some(Moves::Row(row)) => {
             let at = place.map_or(0., |place| place.at);
             return tx.scroll_key_to(format!("{rows}/{row}"), at);
@@ -729,8 +760,8 @@ pub(super) fn stand(
         }
         return;
     }
-    if listed.at_end {
-        listed.place = None;
+    if stands.at_end {
+        stands.place = None;
         return;
     }
     let key = key.clone();
@@ -755,12 +786,12 @@ impl App {
         born: u64,
         (row, at): (String, f32),
     ) {
-        let Some(listed) = self.reads_further_up(window, key, born) else {
+        let Some(stands) = self.reads_further_up(window, key, born) else {
             return;
         };
         // What a row shows is looked up once. From then on the pane follows it by
         // itself, as its rows are made.
-        if let Some(place) = &mut listed.place
+        if let Some(place) = &mut stands.place
             && place.row == row
             && place.shows.is_some()
         {
@@ -768,26 +799,27 @@ impl App {
             return;
         }
         let shows = self.shown_in_row(window, key, &row);
-        if let Some(listed) = self.reads_further_up(window, key, born) {
-            listed.place = Some(Place { row, at, shows });
+        if let Some(stands) = self.reads_further_up(window, key, born) {
+            stands.place = Some(Place { row, at, shows });
         }
     }
 
-    /// What the pane that `key` names keeps of its chat. None when it stands at the
-    /// chat's end, and when its reader was made anew and has another number than
-    /// `born`: what a frame said of the old one's rows doesn't hold for it.
+    /// Where the pane that `key` names stands. None when that is the chat's end, and
+    /// when its reader was made anew and has another number than `born`: what a frame
+    /// said of the old one's rows doesn't hold for it.
     fn reads_further_up(
         &mut self,
         window: WindowId,
         key: &ReaderKey,
         born: u64,
-    ) -> Option<&mut Listed> {
+    ) -> Option<&mut Stands> {
         let readers = ShownBy::quiet(&mut self.windows.get_mut(window).pane_chats);
         let reader = readers.get_mut(key)?;
-        let listed = (reader.arrivals().0 == born).then(|| reader.listed_mut())??;
         // Until its place is found, the pane has rows that nothing is known of.
-        let is_there = !matches!(listed.coming, Coming::Asks(_));
-        (!listed.at_end && is_there).then_some(listed)
+        let listed = reader.listed();
+        let is_there = listed.is_none_or(|listed| !matches!(listed.coming, Coming::Asks(_)));
+        let is_same = reader.arrivals().0 == born;
+        (is_same && is_there && !reader.stands.at_end).then_some(&mut reader.stands)
     }
 
     /// What the row `row` of the pane that `key` names shows of its chat.

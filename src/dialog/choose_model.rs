@@ -15,20 +15,29 @@
 //! over, and "Use this model" sends the change to the session's computer
 //! ([`models`]). The dialog waits for the answer: it closes once the session
 //! has the model, and else says what became of the change.
+//!
+//! It also adds a model to a task's own order in AI Model Routing's settings.
+//! There it lists what routing lets join that order, and its button asks for
+//! the changed order, as the other controls of that page do.
 
 use alfonso_core::panes::import049::ChatRef;
 use alfonso_core::panes::model_dialog::{self as rules, Offers, Picker};
 use alfonso_core::panes::quick_sessions::{ModelState, OpenDraftId, OwnerKey};
-use alfonso_core::wire::head_model::Selection;
+use alfonso_core::panes::stats::reads::Place;
+use alfonso_core::wire::head_model::{Choices, Selection};
+use alfonso_core::wire::quick_chat::QuickChatKey;
 use rune::{El, HasPopup, Tx};
 
 use super::model::{self, Around, Panel};
 use super::{Dialog, Frame, hire, import049};
+use crate::panes::settings;
 use crate::shown::Shown;
+use crate::source::model_lists;
 use crate::source::quick_sessions::area::{Showing, showing};
 use crate::source::quick_sessions::deletes::Asked;
 use crate::source::quick_sessions::{forms, models};
 use crate::source::reach::QuickReached;
+use crate::source::stats_reads::quick_place;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::Painted;
 
@@ -46,21 +55,26 @@ pub(crate) enum Of {
     Import(ChatRef),
     /// A quick session that runs, by the visit whose message box opened it.
     Session(Asked),
+    /// The person's own order of models for this task.
+    Order(String),
 }
 
 /// Where the chat will run, as the form says now.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct RunsOn {
+pub(crate) struct RunsOn {
     /// Tells a quick session's computers apart. A New Fonso's form that goes
     /// to another computer is a new opening, and an import is always made on
     /// this computer.
     pub(super) computer: Option<OwnerKey>,
+    /// Empty for a task's order: no chat runs from it.
     pub(super) harness: &'static str,
 }
 
 /// A form's list of models.
-pub(super) enum List<'a> {
+pub(crate) enum List<'a> {
     Read(Offers<'a>),
+    /// What can join a task's order.
+    Joins(Choices),
     /// Still to come, as after a new connection to the same computer.
     Reading,
     /// It couldn't be read. The form says so under the dialog.
@@ -68,11 +82,25 @@ pub(super) enum List<'a> {
 }
 
 /// What a form holds now, for the dialog over it.
-pub(super) struct Held<'a> {
+pub(crate) struct Held<'a> {
     pub(super) runs_on: RunsOn,
     pub(super) list: List<'a>,
-    /// The model the form holds, with its effort and level.
+    /// The choice the picker edits, without a recommendation supplied by the form.
     pub(super) model: Option<Selection>,
+}
+
+impl Held<'_> {
+    /// What a task's order holds for the dialog.
+    pub(crate) fn of_order(list: List<'_>) -> Held<'_> {
+        Held {
+            runs_on: RunsOn {
+                computer: None,
+                harness: "",
+            },
+            list,
+            model: None,
+        }
+    }
 }
 
 pub struct Opened {
@@ -86,6 +114,16 @@ pub struct Opened {
     /// Over a running session: how its change stands.
     over: Option<Over>,
     pub(super) panel: Panel,
+}
+
+impl Opened {
+    /// The chat of the running session the dialog is over; none over a form.
+    pub(super) fn session(&self) -> Option<&QuickChatKey> {
+        match &self.of {
+            Of::Session(asked) => Some(&asked.shown.chat),
+            Of::Quick(_) | Of::Hire(_) | Of::Import(_) | Of::Order(_) => None,
+        }
+    }
 }
 
 /// What a dialog over a running session holds besides its picks.
@@ -113,6 +151,7 @@ fn held<'a>(s: &'a App, window: WindowId, of: &Of) -> Option<Held<'a>> {
         Of::Hire(opening) => hire::model_choice(s, window, opening),
         Of::Import(chat) => import049::model_choice(s, window, chat),
         Of::Session(asked) => session(s, window, asked),
+        Of::Order(task) => settings::order_joins(s, window, task).map(Held::of_order),
     }
 }
 
@@ -165,7 +204,8 @@ fn quick(s: &App, window: WindowId, id: OpenDraftId) -> Option<Held<'_>> {
     if showing(s, window) != Some(Showing::Form(id)) {
         return None;
     }
-    let picks = forms::form(s, id)?.picks();
+    let form = forms::form(s, id)?;
+    let picks = form.picks();
     let (owner, harness) = (picks.owner.as_ref()?, picks.harness?);
     let lists = forms::lists(s);
     let list = match lists.models(owner, harness) {
@@ -179,7 +219,7 @@ fn quick(s: &App, window: WindowId, id: OpenDraftId) -> Option<Held<'_>> {
             harness,
         },
         list,
-        model: picks.model.clone(),
+        model: form.model_for_picker(),
     })
 }
 
@@ -192,7 +232,7 @@ fn computer(s: &App, window: WindowId, of: &Of, runs_on: &RunsOn) -> Option<Stri
             .map(|owner| crate::rail::quick_form::on(s, owner)),
         Of::Session(asked) => Some(models::computer(s, &asked.shown).1),
         Of::Hire(opening) => hire::model_computer(s, window, opening),
-        Of::Import(_) => None,
+        Of::Import(_) | Of::Order(_) => None,
     }
 }
 
@@ -202,20 +242,28 @@ pub(crate) fn open(s: &mut App, of: Of, field: String, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
     let Some(Held {
         runs_on,
-        list: List::Read(offers),
+        list,
         model,
     }) = held(s, window, &of)
     else {
         return;
     };
-    if offers.is_empty() {
-        return;
-    }
-    let picker = Picker::for_form(model, true, offers, Shown::peek(&s.data.model_names));
-    let computer = computer(s, window, &of, &runs_on);
-    let over_dialog = !matches!(of, Of::Quick(_));
+    let names = Shown::peek(&s.data.model_names);
+    let picker = match list {
+        List::Read(offers) if !offers.is_empty() => Picker::for_form(model, true, offers, names),
+        List::Joins(choices) if !choices.models.is_empty() => Picker::for_order(choices, names),
+        _ => return,
+    };
+    let subtitle = match &of {
+        Of::Order(task) => rules::add_subtitle(&settings::task_name(s, task)),
+        _ => {
+            let computer = computer(s, window, &of, &runs_on);
+            rules::choose_subtitle(runs_on.harness, computer.as_deref())
+        }
+    };
+    let over_dialog = matches!(of, Of::Hire(_) | Of::Import(_));
     let opened = Dialog::ChooseModel(Box::new(Opened {
-        subtitle: rules::choose_subtitle(runs_on.harness, computer.as_deref()),
+        subtitle,
         of,
         runs_on,
         return_focus: field.clone(),
@@ -280,7 +328,7 @@ enum Next {
     Close,
     /// The form's list is still to come, or came back as it was.
     Ready(bool),
-    List(alfonso_core::wire::head_model::Choices),
+    List(Choices),
     /// A running session's list couldn't be read.
     Unread(String),
     /// Whether a change of a running session's model is on its way, how the
@@ -307,9 +355,13 @@ fn next(s: &App, window: WindowId) -> Next {
         List::Failed => Next::Close,
         List::Read(offers) if offers.is_empty() && opened.over.is_none() => Next::Close,
         List::Read(offers) if !opened.panel.picker.holds(offers) => Next::List(offers.choices()),
-        List::Read(_) if !opened.ready => Next::Ready(true),
+        List::Joins(choices) if choices.models.is_empty() => Next::Close,
+        List::Joins(choices) if !opened.panel.picker.holds(Offers::Listed(&choices)) => {
+            Next::List(choices)
+        }
+        List::Read(_) | List::Joins(_) if !opened.ready => Next::Ready(true),
         List::Reading if opened.ready => Next::Ready(false),
-        List::Read(_) | List::Reading => Next::Nothing,
+        List::Read(_) | List::Joins(_) | List::Reading => Next::Nothing,
     }
 }
 
@@ -374,12 +426,35 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         match next(s, window) {
             Next::Nothing => return changed,
             Next::Close => {
-                super::close(s, tx);
+                super::close_now(s, tx);
                 return true;
             }
-            next => apply(s, window, next, tx),
+            next => {
+                let read = matches!(next, Next::List(_) | Next::Ready(true));
+                apply(s, window, next, tx);
+                if read {
+                    hand_on(s, window);
+                }
+            }
         }
         changed = true;
+    }
+}
+
+/// Hands on the list the picker over a session of this computer holds, which
+/// was just read: the model under the message box is judged by it too.
+fn hand_on(s: &mut App, window: WindowId) {
+    let Some(Dialog::ChooseModel(opened)) = Shown::peek(&s.windows.get(window).dialog) else {
+        return;
+    };
+    let (Some(chat), Some((_, choices))) = (opened.session(), opened.panel.picker.in_question())
+    else {
+        return;
+    };
+    if quick_place(&s.data, chat) == Some(Place::Here) {
+        let (runner, harness) = (chat.runner().to_owned(), chat.harness().to_owned());
+        let choices = choices.clone();
+        model_lists::learned(&mut s.data, &runner, Some(&harness), &choices);
     }
 }
 
@@ -390,9 +465,15 @@ fn apply(s: &mut App, window: WindowId, next: Next, tx: &mut Tx) {
     };
     match next {
         Next::Nothing | Next::Close => return,
-        Next::Ready(ready) => opened.ready = ready,
+        Next::Ready(ready) => {
+            opened.ready = ready;
+            if ready {
+                opened.panel.listed();
+            }
+        }
         Next::List(choices) => {
             opened.ready = true;
+            opened.panel.listed();
             // There was no search to type in before a session's first list.
             let first = opened.panel.picker.notice().is_some();
             opened
@@ -423,8 +504,9 @@ fn apply(s: &mut App, window: WindowId, next: Next, tx: &mut Tx) {
     tx.instant();
 }
 
-/// "Use this model": puts the pick `shown` stands for into the form and
-/// closes, or sends it to a running session's computer and waits. The model
+/// "Use this model" or "Add model": puts the pick `shown` stands for into the
+/// form or the order and closes, or sends it to a running session's computer
+/// and waits. The model
 /// that is held already only closes. A pick the form can't take now leaves
 /// the dialog as it is.
 pub(super) fn take(s: &mut App, tx: &mut Tx, shown: &Painted<Selection>) {
@@ -437,13 +519,13 @@ pub(super) fn take(s: &mut App, tx: &mut Tx, shown: &Painted<Selection>) {
     }
     let of = opened.of.clone();
     let Some(held) = held(s, window, &of).filter(|held| held.runs_on == opened.runs_on) else {
-        super::close(s, tx);
+        super::close_now(s, tx);
         return;
     };
     let to = &shown.action;
     if let Of::Session(asked) = &of {
         if held.model.is_some_and(|now| now.same_as(to)) {
-            super::close(s, tx);
+            super::close_now(s, tx);
         } else {
             change(s, window, asked, to, tx);
         }
@@ -454,13 +536,14 @@ pub(super) fn take(s: &mut App, tx: &mut Tx, shown: &Painted<Selection>) {
             Of::Quick(id) => forms::pick_model(s, *id, to),
             Of::Hire(opening) => hire::take_model(s, window, opening, to),
             Of::Import(chat) => import049::take_model(s, window, chat, to),
+            Of::Order(task) => settings::add_to_order(s, window, task, to),
             Of::Session(_) => false,
         };
         if !taken {
             return;
         }
     }
-    super::close(s, tx);
+    super::close_now(s, tx);
 }
 
 /// Sends the running session `asked` names the model `to`, if the input gate
@@ -473,9 +556,27 @@ fn change(s: &mut App, window: WindowId, asked: &Asked, to: &Selection, tx: &mut
     let Some(link) = link.map(|over| over.link.clone()) else {
         return;
     };
+    use super::model_moment::{self, For};
+    let pays = match s.windows.get(window).dialog.as_ref() {
+        Some(Dialog::ChooseModel(opened)) => {
+            model_moment::pays(opened.panel.picker.picked_row().map(|row| row.billing))
+        }
+        _ => return,
+    };
+    let target = For::Quick {
+        asked: asked.clone(),
+        link: link.clone(),
+    };
+    if model_moment::pick(s, target, to.clone(), pays, USE, None, tx) {
+        return;
+    }
     let Some(number) = models::press(s, (asked, &link), to, USE, tx) else {
         return;
     };
+    note_sent(s, window, number, tx);
+}
+
+pub(super) fn note_sent(s: &mut App, window: WindowId, number: u64, tx: &mut Tx) {
     if let Some(Dialog::ChooseModel(opened)) = &mut *s.windows.get_mut(window).dialog
         && let Some(over) = &mut opened.over
     {
@@ -490,6 +591,9 @@ fn change(s: &mut App, window: WindowId, asked: &Asked, to: &Selection, tx: &mut
 }
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+    if let Some(frame) = super::model_moment::draw(s, None) {
+        return frame;
+    }
     let session = opened.over.is_some();
     let empty = || {
         let computer = opened.runs_on.computer.as_ref();
@@ -502,7 +606,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         &opened.panel,
         Around {
             tile: None,
-            title: rules::CHOOSE_TITLE.into(),
+            title: match &opened.of {
+                Of::Order(_) => rules::ADD_TITLE,
+                _ => rules::CHOOSE_TITLE,
+            }
+            .into(),
             subtitle: opened.subtitle.clone(),
             main: USE,
             cancel: super::close,

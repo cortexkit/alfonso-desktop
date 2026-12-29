@@ -59,6 +59,7 @@ fn form(version: &str) -> Form {
         version: version.into(),
         license: "MIT".into(),
         source: "https://example.org/reviewer".into(),
+        changes: "Reviews each change.".into(),
     }
 }
 
@@ -155,6 +156,7 @@ fn the_request_names_the_exact_digest_the_picked_publisher_and_the_typed_version
         request.params(),
         json!({
             "digest": DIGEST, "license": "MIT", "request_key": "k1", "scope": "example",
+            "changes": ["Reviews each change."],
             "source": "https://example.org/reviewer", "version": "1.0.0",
         })
     );
@@ -176,6 +178,9 @@ fn the_form_s_problems_send_nothing() {
     let request = |form: Form| preparation.request(&digest(), &form, key("k"));
     assert_eq!(request(form("v1.0.0")), Err(Problem::Version));
     assert_eq!(request(form("1.0")), Err(Problem::Version));
+    let mut blank = form("");
+    blank.changes.clear();
+    assert!(matches!(request(blank), Err(Problem::Changes(_))));
     let mut no_license = form("");
     no_license.license = "  ".into();
     assert_eq!(request(no_license), Err(Problem::License));
@@ -375,7 +380,10 @@ fn a_prepared_release_shows_its_whole_manifest_and_folder() {
         ("Source", "https://example.test/persona-release"),
         ("Copied from", "@example/persona-source 1.0.0"),
         ("Builds on", "@example/persona-parent"),
-        ("Includes", "No tool groups, 1 skill, 1 flow and 1 option"),
+        (
+            "Includes",
+            "No tool groups, 1 skill, 1 automation and 1 option",
+        ),
         (
             "Needs",
             "@example/flow-inherited =1.2.3, @example/persona-parent =1.2.3, \
@@ -530,6 +538,14 @@ fn the_gate_authorises_exactly_the_request_but_its_key() {
     assert!(!operation.choice.contains("k1"));
     assert!(operation.choice.contains("\"version\":\"1.0.0\""));
     assert!(operation.choice.contains("\"scope\":\"example\""));
+    assert!(operation.choice.contains("Reviews each change."));
+    let mut edited = form("1.0.0");
+    edited.changes = "Reviews a different file.".into();
+    let edited = preparation.request(&digest(), &edited, key("k1")).unwrap();
+    assert_ne!(
+        super::prepare::operation(&ComputerId::new("here"), &edited),
+        operation
+    );
     let other = preparation
         .request(&digest(), &form("1.0.1"), key("k1"))
         .unwrap();
@@ -1587,7 +1603,7 @@ mod release {
         assert_eq!(publish_title("Reviewer"), "Publish Reviewer to Catalog?");
         assert_eq!(
             package_line("@example/persona-reviewer", "1.0.0"),
-            "@example/persona-reviewer  \u{b7}  1.0.0"
+            "@example/persona-reviewer \u{b7} 1.0.0"
         );
         assert_eq!(
             publish_to("https://catalog.example.org"),
@@ -1595,11 +1611,11 @@ mod release {
         );
         assert_eq!(
             license_line("MIT", "https://example.org/reviewer"),
-            "MIT  \u{b7}  https://example.org/reviewer"
+            "MIT \u{b7} https://example.org/reviewer"
         );
         assert_eq!(
             fork_of("@cortexkit/persona-code", "2.0.0"),
-            "Fork of @cortexkit/persona-code 2.0.0"
+            "Copy of @cortexkit/persona-code 2.0.0"
         );
         assert_eq!(CONFIRM, "This computer asks you to verify it\u{2019}s you.");
 

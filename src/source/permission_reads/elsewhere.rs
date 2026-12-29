@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use alfonso_core::panes::permissions::Removals;
-use alfonso_core::panes::permissions::elsewhere::{Reach, offered};
+use alfonso_core::panes::permissions::elsewhere::Reach;
 use alfonso_core::wire::permissions::{ListSource, Permissions};
 
 use super::paired::{self, Interest, machine_id, route_now};
@@ -35,6 +35,9 @@ struct Computer {
     machine: Option<String>,
     fingerprint: String,
     reach: Reach,
+    // The Dismiss operation can be given or withdrawn without changing
+    // the paired computer's permission to share or revoke grants.
+    notice_link: Option<u64>,
 }
 
 /// One paired computer as the page draws it, without its name.
@@ -54,7 +57,7 @@ static UNREAD: LazyLock<(Permissions, Removals)> = LazyLock::new(Default::defaul
 /// Whether the account's list of computers doesn't say that the paired
 /// computer `fingerprint` is out of reach. A link can still be there then,
 /// and a read over it would only run into its time limit.
-pub(super) fn connected(data: &Data, fingerprint: &str) -> bool {
+pub(crate) fn connected(data: &Data, fingerprint: &str) -> bool {
     let inventory = Shown::peek(&data.computers).inventory.as_ref();
     let device = inventory.and_then(|inventory| {
         inventory
@@ -80,13 +83,19 @@ fn reach(data: &Data, machine: Option<&str>, fingerprint: &str) -> Reach {
     let Some(route) = route_now(data, machine) else {
         return Reach::Reading;
     };
-    match route.shared(machine) {
+    match route.lists(machine) {
         None => return Reach::Reading,
         Some(false) => return Reach::Older,
         Some(true) => {}
     }
     match data.permission_reads.paired.machines.get(machine) {
-        Some(schedule) if schedule.current_over(&route) => Reach::Ready,
+        Some(schedule) if schedule.current_over(&route) => {
+            if route.shared(machine) == Some(true) {
+                Reach::Ready
+            } else {
+                Reach::ReadOnly
+            }
+        }
         Some(schedule) if schedule.failed_over(&route) => Reach::Failed,
         _ => Reach::Reading,
     }
@@ -94,32 +103,34 @@ fn reach(data: &Data, machine: Option<&str>, fingerprint: &str) -> Reach {
 
 impl Data {
     /// The paired computers the page lists permissions of, in the account's
-    /// order; none while the page shows this computer's alone. A draw that
-    /// reads them is built again when any of it changes.
+    /// order. A draw that reads them is built again when any of it changes.
     pub(crate) fn permissions_elsewhere(&self) -> Vec<Held<'_>> {
-        if !offered() {
-            return Vec::new();
-        }
+        self.permission_computers().collect()
+    }
+
+    /// Details uses only the computer holding its Fonso.
+    pub(crate) fn permission_computer(&self, machine: &str) -> Option<Held<'_>> {
+        self.permission_computers()
+            .find(|one| one.machine == machine)
+    }
+
+    fn permission_computers(&self) -> impl Iterator<Item = Held<'_>> {
         let schedules = &self.permission_reads.paired.machines;
-        self.elsewhere
-            .computers
-            .iter()
-            .map(|computer| {
-                let machine = computer.machine.as_deref();
-                let schedule = machine.and_then(|machine| schedules.get(machine));
-                let (held, removals) = schedule.map_or((&UNREAD.0, &UNREAD.1), |schedule| {
-                    (&schedule.held, &schedule.removals)
-                });
-                Held {
-                    machine: machine.unwrap_or(&computer.fingerprint),
-                    fingerprint: &computer.fingerprint,
-                    reach: computer.reach,
-                    held,
-                    removals,
-                    read_at: schedule.and_then(|schedule| schedule.read_at),
-                }
-            })
-            .collect()
+        self.elsewhere.computers.iter().map(move |computer| {
+            let machine = computer.machine.as_deref();
+            let schedule = machine.and_then(|machine| schedules.get(machine));
+            let (held, removals) = schedule.map_or((&UNREAD.0, &UNREAD.1), |schedule| {
+                (&schedule.held, &schedule.removals)
+            });
+            Held {
+                machine: machine.unwrap_or(&computer.fingerprint),
+                fingerprint: &computer.fingerprint,
+                reach: computer.reach,
+                held,
+                removals,
+                read_at: schedule.and_then(|schedule| schedule.read_at),
+            }
+        })
     }
 }
 
@@ -127,7 +138,7 @@ impl Data {
 /// paired computer's list.
 pub(crate) fn follow_pages(s: &mut App) {
     let mut pages = HashSet::new();
-    if offered() && !s.sample() {
+    if !s.sample() {
         for window in s.windows.ids() {
             for (pane, component) in s.panes_in_sight(window) {
                 if component == Component::Permissions {
@@ -140,13 +151,29 @@ pub(crate) fn follow_pages(s: &mut App) {
         }
     }
     s.data.page_wants(pages);
+    let details = if s.sample() {
+        Vec::new()
+    } else {
+        s.windows
+            .ids()
+            .into_iter()
+            .filter_map(|window| {
+                let agent = crate::dialog::details::permissions_in_sight(s, window)?;
+                Some((
+                    window,
+                    crate::dialog::details::permissions_machine(&s.data, agent)?.to_owned(),
+                ))
+            })
+            .collect()
+    };
+    s.data.details_want(details);
 }
 
 /// Brings what the page draws of the other computers up to date with their
 /// schedules, their links and what they share. Says whether any of it
 /// changed. The design sample keeps what its picture was given.
 pub(crate) fn settle(s: &mut App) -> bool {
-    if !offered() || s.sample() {
+    if s.sample() {
         return false;
     }
     let now = s.app_clock_ms();
@@ -192,6 +219,19 @@ pub(crate) fn settle(s: &mut App) -> bool {
         .into_iter()
         .map(|(machine, fingerprint)| Computer {
             reach: reach(data, machine.as_deref(), &fingerprint),
+            notice_link: machine.as_deref().and_then(|id| {
+                let notice = data
+                    .permission_reads
+                    .paired
+                    .machines
+                    .get(id)?
+                    .held
+                    .inventory
+                    .as_ref()?
+                    .restored?;
+                paired::dismissal::Target::for_notice(data, Some(id), notice)
+                    .map(|target| target.binding())
+            }),
             machine,
             fingerprint,
         })
@@ -245,6 +285,7 @@ pub(crate) fn scene(
                 machine: Some(machine),
                 fingerprint,
                 reach,
+                notice_link: None,
             }
         })
         .collect();

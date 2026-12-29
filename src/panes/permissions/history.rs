@@ -8,9 +8,7 @@ use std::rc::Rc;
 use alfonso_core::panes::permissions::history::{
     self as rules, Answers, Content, Face, Fact, Opened, Query, Row,
 };
-use rune::{
-    Cursor, El, GrowthSpec, Key, KeyEvent, LiveRegion, Mods, TextStyle, Tx, col, el, row, text,
-};
+use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
 use super::{Component, Drawn, END, GUTTER, allowed_now, group_alfonso, room, scroll, step_key};
 use crate::icons;
@@ -27,7 +25,8 @@ use crate::ui::scale::{
 };
 use crate::ui::{self, avatar, icon};
 
-const COLUMN: f32 = 700.;
+use super::COLUMN;
+use crate::ui::picker;
 const ROW: f32 = 50.;
 const TILE: f32 = 22.;
 const RADIUS: f32 = 9.;
@@ -57,12 +56,10 @@ struct Near {
 struct Pick {
     history: bool,
     answers: Answers,
-    fonso: Option<String>,
+    // Both tabs use the same selected Fonso. The filter also works without History.
+    fonso: Option<rules::Whose>,
     open: Option<rules::Key>,
     reached: Option<rules::Key>,
-    /// The Fonso whose permissions alone the other tab shows, once an answer
-    /// led there.
-    allowed_fonso: Option<rules::Whose>,
 }
 
 fn state(s: &App, window: WindowId) -> &State {
@@ -90,7 +87,9 @@ pub(crate) fn offered(s: &App) -> bool {
 fn query_of(pick: &Pick, group: Option<&str>) -> Query {
     Query {
         answered_by: pick.answers.by(),
-        agent: group.or(pick.fonso.as_deref()).map(str::to_owned),
+        agent: group
+            .map(str::to_owned)
+            .or_else(|| pick.fonso.as_ref().map(|who| who.id.clone())),
     }
 }
 
@@ -145,10 +144,10 @@ pub(super) fn allowed_fonso(s: &App, window: WindowId, pane: u64) -> Option<&str
 /// The Fonso whose permissions alone pane `pane` shows because an answer led
 /// there. A pane in a Fonso's group shows that Fonso's anyway.
 pub(super) fn only(s: &App, window: WindowId, pane: u64) -> Option<&rules::Whose> {
-    if !offered(s) || group_alfonso(&s.view_of(window).root, pane).is_some() {
+    if group_alfonso(&s.view_of(window).root, pane).is_some() {
         return None;
     }
-    state(s, window).panes.get(&pane)?.allowed_fonso.as_ref()
+    state(s, window).panes.get(&pane)?.fonso.as_ref()
 }
 
 fn part(pane: u64, name: &str) -> String {
@@ -177,12 +176,7 @@ fn disclosure_key(pane: u64, key: &rules::Key) -> String {
 
 fn select(s: &mut App, pane: u64, history: bool, tx: &mut Tx) {
     let pick = picks(s, pane, tx);
-    // The tab in use, pressed while it shows one Fonso's permissions, shows
-    // everybody's again.
-    if pick.history != history || pick.allowed_fonso.is_some() {
-        pick.history = history;
-        pick.allowed_fonso = None;
-    }
+    pick.history = history;
 }
 
 pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
@@ -195,7 +189,7 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let group = group_alfonso(&s.view().root, pane);
     let query = query_of(&pick, group);
     let held = &s.data.answer_history;
-    let view = pick.history.then(|| {
+    let view = (offered(s) && pick.history).then(|| {
         rules::view(
             held.lists.list(&query),
             &rules::Shown {
@@ -210,25 +204,58 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             },
         )
     });
-    let bar = bar(s, pane, &pick, group);
+    let bar = offered(s).then(|| bar(s, pane, &pick));
     let mut drawn = match view {
         Some(view) => Drawn {
             body: history_list(s, pane, h, view, &pick, query),
             count: None,
             bare: false,
-            trailing: (!held.offered.is_empty()).then(|| more_button(s, pane)),
+            trailing: None,
             recessed: true,
-            column: Some(COLUMN),
+            column: Some(COLUMN + 2. * GUTTER),
         },
         None => allowed_now(s, pane)?,
     };
+    let standalone = s.view().id == "Permissions";
+    if standalone {
+        drawn.count = None;
+    }
+    let mut heading = row()
+        .w_full()
+        .max_w(COLUMN + 2. * GUTTER)
+        .px(GUTTER)
+        .pt(S16)
+        .pb(S8)
+        .center_y()
+        .gap(S8)
+        .child(
+            text("Permissions")
+                .font(ui::scale::PAGE)
+                .color(s.palette.ink)
+                .role("heading"),
+        )
+        .children(
+            drawn
+                .count
+                .take()
+                .map(|n| text(n).font(BODY).color(s.palette.ink_3)),
+        )
+        .child(el().grow(1.));
+    if group.is_none() {
+        if standalone && !active(s, s.id(), pane) {
+            heading = heading.flex_wrap().child(super::search::field(s, pane));
+        }
+        heading = heading.child(search_button(s, pane, &pick));
+    }
+    drawn.bare = true;
     drawn.body = col()
         .w_full()
         .h_full()
         .min_w(0.)
         .min_h(0.)
         .items_center()
-        .child(bar)
+        .child(heading)
+        .children(bar)
         .child(drawn.body.grow(1.).shrink().min_h(0.));
     Some(drawn)
 }
@@ -254,7 +281,7 @@ fn more_button(s: &InWindow, pane: u64) -> El {
     )
 }
 
-fn bar(s: &InWindow, pane: u64, pick: &Pick, group: Option<&str>) -> El {
+fn bar(s: &InWindow, pane: u64, pick: &Pick) -> El {
     let on = pick.history;
     let tabs = choice(
         s,
@@ -313,78 +340,103 @@ fn bar(s: &InWindow, pane: u64, pick: &Pick, group: Option<&str>) -> El {
                 items,
                 Answers::ALL.iter().position(|&value| value == answers),
             ));
-        if group.is_none() {
-            controls = controls.child(fonso_menu(s, pane, pick.fonso.as_deref()));
+        if !s.data.answer_history.offered.is_empty() {
+            controls = controls.child(more_button(s, pane));
         }
         bar = bar.child(controls);
-    } else if let Some(whose) = only(s, s.id(), pane) {
-        bar = bar.child(only_line(whose, pane, &s.palette));
     }
     bar
 }
 
-/// Whose permissions the list shows, with the button that shows all again.
-fn only_line(whose: &rules::Whose, pane: u64, p: &Palette) -> El {
-    row()
-        .min_w(0.)
-        .shrink()
-        .center_y()
-        .gap(S8)
-        .child(
-            text(whose.only())
-                .key(part(pane, "only"))
-                .font(TEXT)
-                .color(p.ink_2)
-                .role("status")
-                .live_region(LiveRegion::Polite)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
-        .child(ui::pressable(
-            action::button(p, "Show all", Weight::Plain, Size::Compact, true)
-                .key(part(pane, "show-all")),
-            move |s, tx| {
-                select(s, pane, false, tx);
-                // The button is gone with the line.
-                ui::focus(tx, crate::holder::pane_key(pane));
-            },
-        ))
+fn search_button(s: &InWindow, pane: u64, pick: &Pick) -> El {
+    let key = part(pane, "find-fonso");
+    let open = picker::open_from(s, s.id(), &key);
+    let name = pick
+        .fonso
+        .as_ref()
+        .map_or(ALL_FONSOS, |who| who.name.as_str());
+    let lead = pick
+        .fonso
+        .as_ref()
+        .map(|who| picker::Lead::Creature(who.id.clone()))
+        .unwrap_or(picker::Lead::Mark(&icons::SEARCH));
+    picker::button(
+        s,
+        key,
+        name,
+        Some(lead),
+        pick.fonso.as_ref().map_or_else(
+            || format!("Find a Fonso: {name}"),
+            |who| format!("Find a Fonso: {}", who.only()),
+        ),
+        open,
+        move |s, tx| {
+            let Some(window) = s.windows.id(tx.window_key()) else {
+                return;
+            };
+            let opened = search(s, window, pane);
+            picker::open(s, opened, tx);
+        },
+    )
 }
 
-fn fonso_menu(s: &InWindow, pane: u64, pick: Option<&str>) -> El {
-    let ordered = rules::fonsos(&s.data.answer_history.lists, pick);
-    let checked = ordered
+fn search(s: &App, window: WindowId, pane: u64) -> picker::Opened {
+    let picked = state(s, window)
+        .panes
+        .get(&pane)
+        .and_then(|p| p.fonso.as_ref())
+        .map(|who| who.id.as_str());
+    let mut names: HashMap<_, _> = rules::fonsos(&s.data.answer_history.lists, picked)
+        .into_iter()
+        .collect();
+    for agent in &s.model.agents {
+        names.insert(agent.id.clone(), agent.name.clone());
+    }
+    let mut choices: Vec<_> = names
+        .into_iter()
+        .map(|(id, name)| rules::Whose { id, name })
+        .collect();
+    choices.sort_by_key(|who| (who.name.to_lowercase(), who.id.clone()));
+    let mut rows = vec![picker::Row {
+        label: ALL_FONSOS.into(),
+        lead: picker::Lead::Mark(&icons::USERS),
+        line: None,
+        mark: None,
+    }];
+    rows.extend(
+        choices
+            .iter()
+            .map(|who| picker::Row::fonso(who.id.clone(), who.name.clone())),
+    );
+    let selected = choices
         .iter()
-        .position(|(id, _)| Some(id.as_str()) == pick)
-        .map_or(0, |at| at + 1);
-    let face = checked
-        .checked_sub(1)
-        .map_or_else(|| ALL_FONSOS.to_owned(), |at| ordered[at].1.clone());
-    let items = move || {
-        let mut items = vec![Item::action(ALL_FONSOS, move |s, tx| {
-            filters(s, pane, None, Some(None), tx)
-        })];
-        items.extend(ordered.iter().cloned().map(|(id, name)| {
-            Item::action(name, move |s, tx| {
-                filters(s, pane, None, Some(Some(id)), tx)
-            })
-        }));
-        items
-    };
-    menu_button(s, pane, "Fonso", face, items, Some(checked))
+        .position(|who| Some(who.id.as_str()) == picked)
+        .map_or(0, |i| i + 1);
+    picker::Opened::new(
+        part(pane, "find-fonso"),
+        picker::FONSOS,
+        rows,
+        Some(selected),
+        move |s, at, tx| {
+            let who = at.checked_sub(1).and_then(|i| choices.get(i)).cloned();
+            filters(s, pane, None, Some(who), tx);
+        },
+    )
 }
 
 fn filters(
     s: &mut App,
     pane: u64,
     answers: Option<Answers>,
-    fonso: Option<Option<String>>,
+    fonso: Option<Option<rules::Whose>>,
     tx: &mut Tx,
 ) {
     let pick = picks(s, pane, tx);
     let answers = answers.unwrap_or(pick.answers);
     let fonso = fonso.unwrap_or_else(|| pick.fonso.clone());
+    if pick.fonso != fonso {
+        tx.scroll_to_instant(super::viewport(pane), 0., 0.);
+    }
     if (answers, &fonso) != (pick.answers, &pick.fonso) {
         pick.answers = answers;
         pick.fonso = fonso;
@@ -900,7 +952,7 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
             .children(facts(p, &opened.refused));
     }
     body = body
-        .child(caption("Your answer").pt(S4))
+        .child(caption(opened.caption).pt(S4))
         .child(detail_text(&opened.answer, TOOL_TITLE, p.ink))
         .child(detail_text(&opened.when, style, p.ink_3))
         .children(
@@ -926,9 +978,8 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
                 action::button(p, &whose.button(), Weight::Plain, Size::Compact, true)
                     .key(part(pane, "allowed")),
                 move |s, tx| {
-                    let pick = picks(s, pane, tx);
-                    pick.history = false;
-                    pick.allowed_fonso = Some(fonso.clone());
+                    filters(s, pane, None, Some(Some(fonso.clone())), tx);
+                    select(s, pane, false, tx);
                     ui::focus(tx, crate::holder::pane_key(pane));
                 },
             )),
@@ -937,5 +988,5 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
     body
 }
 
-#[cfg(all(test, tests_in = "panes"))]
-mod tests;
+#[cfg(test)]
+tests_in! { panes: mod tests; }

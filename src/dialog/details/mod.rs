@@ -8,6 +8,7 @@ use alfonso_core::panes::details_dialog::remote_actions::Review;
 use alfonso_core::panes::details_dialog::shown_source::ShownSource;
 use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::details_dialog::{self as rules, Page, Reading};
+use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::wire::agent_details::{self as wire, Apply, Failure, Persona};
 use alfonso_core::wire::{outbox, projects};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
@@ -34,6 +35,13 @@ pub(crate) mod scenes;
 #[cfg(test)]
 pub(in crate::dialog) mod tests;
 pub(in crate::dialog) mod window;
+pub(crate) use window::permissions::{
+    Pressed as PermissionsPress, held as permission_held, in_sight as permissions_in_sight,
+    machine as permissions_machine, open_review as open_permission_review,
+    return_from_review as return_from_permission_review, review as permission_review,
+    review_mut as permission_review_mut,
+};
+pub(crate) use window::scenes::permission_sample as linked_permissions_sample;
 
 pub(crate) const RENAME: &str = "details-rename";
 pub(crate) const NAME: &str = "details-name";
@@ -70,14 +78,13 @@ pub struct Opened {
     /// The persona change on its way, and the page visit it was sent from,
     /// which its answer comes back with: an answer to an earlier change is
     /// never taken for this one.
-    persona_write: Option<(Apply, Persona, usize)>,
+    persona_write: Option<(Persona, usize)>,
     /// Where the Alfonso was shown from when its purpose or persona editor
     /// last opened. The edit, and a persona change it sent, belong to that
     /// computer and binding alone: once the details show the Alfonso from
     /// anywhere else, the editor goes back to the rows unsent and the
     /// change's answer lands nowhere.
     edit_for: Option<ShownSource>,
-    after_refresh: bool,
     assistive_ready: bool,
     avatar: avatar::State,
     archive: Option<archive::Form>,
@@ -134,6 +141,30 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// The person answered a request to let this computer's routing see
+    /// withheld keys. The harnesses' lists that are empty because it couldn't
+    /// see them are read again. The lists of a Fonso on a paired computer come
+    /// from that computer's routing, for which nothing changed.
+    pub(crate) fn keys_answered(&mut self, data: &crate::source::Data, now: std::time::Instant) {
+        if !data.elsewhere(self.agent()) {
+            self.destinations.reread_withheld(now);
+        }
+    }
+
+    /// Whether the details offer a private persona of this computer, or name
+    /// the one their Fonso runs here, so this computer's list of them has to
+    /// be read. A paired computer's isn't.
+    pub(crate) fn offers_private_here(&self, s: &App) -> bool {
+        matches!(s.data.shown_source(self.agent()), ShownSource::Local)
+            && (self.persona_choices.has_private()
+                || s.data
+                    .details
+                    .by_agent
+                    .get(self.agent())
+                    .and_then(|details| details.persona.as_ref())
+                    .is_some_and(Persona::is_private))
+    }
+
     fn new(s: &App, agent: &Agent) -> Self {
         Self {
             opening: outbox::new_id(),
@@ -146,7 +177,6 @@ impl Opened {
             persona_choices: rules::ChoiceRead::default(),
             persona_write: None,
             edit_for: None,
-            after_refresh: false,
             assistive_ready: false,
             avatar: avatar::State::default(),
             archive: None,
@@ -200,6 +230,7 @@ impl Opened {
             || self.folders.picked().is_some()
             || self.questions.changed()
             || self.own_bot().is_some()
+            || window::permissions::has_review(self)
             || self.made_of().holds_draft()
     }
 
@@ -215,6 +246,7 @@ impl Opened {
     }
 
     fn change_page(&mut self, page: Page) {
+        window::permissions::leave_review(self);
         if matches!(self.page, Page::Avatar(_)) {
             self.avatar.close_picker();
         }
@@ -251,6 +283,9 @@ impl Opened {
         // The personas read through the old binding were that computer's
         // list; the next one is read through the new binding.
         self.persona_choices = rules::ChoiceRead::default();
+        if let Page::Persona(browser) = &mut self.page {
+            browser.read_saved(Err(Failure::Unanswered));
+        }
         if let Some(form) = &mut self.archive {
             form.requeue();
         }
@@ -374,6 +409,12 @@ pub(crate) fn open(s: &mut App, id: &str, tx: &mut Tx) {
 
 /// Puts the details of `id` in the place of whatever dialog is open.
 fn put_in_place(s: &mut App, id: &str, tx: &mut Tx) {
+    // Keep an open result stable, including while another window is saving a copy.
+    if archive::done(s, id) && s.window_holding_dialog(|dialog| {
+        matches!(dialog, Dialog::Details(view) if view.agent() == id && view.archive.is_some())
+    }).is_none() {
+        crate::source::archive::forget_receipt_if_back(s, id);
+    }
     if let Some(agent) = s
         .agent(id)
         .or_else(|| s.data.archives.get(id).map(|entry| &entry.agent))
@@ -411,6 +452,12 @@ fn opened(s: &App, which: impl Which) -> Option<&Opened> {
         return None;
     };
     Some(opened)
+}
+
+/// A retirement review needs the Fonso’s automation list before any press.
+pub(crate) fn retirement_preview(s: &App, which: impl Which) -> Option<&str> {
+    let opened = opened(s, which)?;
+    (matches!(opened.page, Page::Retire(_)) && !opened.retirement_sent()).then(|| opened.agent())
 }
 
 /// Opens the details of `id` again as going back or forward reaches them,
@@ -585,6 +632,34 @@ fn edit_allowed(
 }
 
 fn open_persona(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
+    open_persona_into(s, drawn, None, tx);
+}
+
+/// A saved persona can be proposed to a Fonso here; the ordinary change
+/// buttons still ask how and when to apply it.
+pub(in crate::dialog) fn open_for_saved(
+    s: &mut App,
+    id: &str,
+    slot: &alfonso_core::wire::persona_authoring::SlotReference,
+    title: &str,
+    tx: &mut Tx,
+) {
+    if s.windows.get(tx.window_key()).dialog.is_some()
+        || !can_open(s, id)
+        || s.data.shown_source(id) != ShownSource::Local
+    {
+        return;
+    }
+    put_in_place(s, id, tx);
+    open_persona_into(s, None, Some((slot, title)), tx);
+}
+
+fn open_persona_into(
+    s: &mut App,
+    drawn: Option<&Drawn>,
+    saved: Option<(&alfonso_core::wire::persona_authoring::SlotReference, &str)>,
+    tx: &mut Tx,
+) {
     let Some(opened) = opened(s, tx.window_key()).filter(|opened| {
         opened.persona_write.is_none()
             && elsewhere::can_press(s, opened, Change::Persona)
@@ -595,7 +670,10 @@ fn open_persona(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
     let source = s.data.shown_source(opened.agent());
     let opened = opened_mut(s, tx.window_key()).expect("the persona row is open");
     opened.edit = TextEdit::new("");
-    let browser = opened.persona_choices.enter();
+    let mut browser = opened.persona_choices.enter();
+    if let Some((slot, title)) = saved {
+        browser.select_saved(slot, title);
+    }
     opened.change_page(Page::Persona(browser));
     opened.edit_for = Some(source);
     crate::ui::focus_when_shown(tx, SEARCH);
@@ -718,6 +796,9 @@ pub(crate) fn open_agent_retirement(s: &mut App, id: &str, tx: &mut Tx) {
 }
 
 pub(super) fn back(s: &mut App, tx: &mut Tx) -> bool {
+    if return_from_permission_review(s, tx, false) {
+        return true;
+    }
     if window::close_bot(s, tx) {
         return true;
     }
@@ -766,7 +847,13 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape {
         let window = s.windows.id_of(tx.window_key());
-        return folders::cancel(s, tx) || back(s, tx) || questions::cancel(s, window, tx);
+        return folders::cancel(s, tx)
+            || back(s, tx)
+            || (opened(s, window).is_some_and(Opened::on_about)
+                && questions::cancel(s, window, tx));
+    }
+    if window::permissions::key(s, ev, tx) {
+        return true;
     }
     if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Avatar(_))) {
         return avatar::key(s, ev, tx);
@@ -826,9 +913,18 @@ fn rename(s: &mut App, tx: &mut Tx) {
     send(s, Call::Agent(req), tx);
 }
 
-/// One press on a persona change, drawn as `drawn`, sends it, once, to
-/// where the Alfonso is shown from.
-fn change_persona(s: &mut App, apply: Apply, drawn: Option<&Drawn>, tx: &mut Tx) {
+/// One press on a persona change, drawn as `drawn` for the persona `shown`,
+/// sends it, once, to where the Alfonso is shown from. A private persona
+/// whose newer version took the shown one's place since has not been seen, so
+/// a press made for the earlier one sends nothing.
+fn change_persona(
+    s: &mut App,
+    apply: Apply,
+    shown: &str,
+    drawn: Option<&Drawn>,
+    retry: bool,
+    tx: &mut Tx,
+) {
     let which = s.windows.id_of(tx.window_key());
     let Some(opened) = opened(s, which) else {
         return;
@@ -836,11 +932,22 @@ fn change_persona(s: &mut App, apply: Apply, drawn: Option<&Drawn>, tx: &mut Tx)
     let Page::Persona(browser) = &opened.page else {
         return;
     };
+    let picked = draw::picked_id(browser);
+    if picked != shown {
+        return;
+    }
+    if retry != (browser.saved() == Some((apply, rules::SavedPersona::Saved))) {
+        return;
+    }
     let Some((op, req, to)) = browser.request(opened.agent(), apply) else {
         return;
     };
-    let control = draw::apply_key(apply);
-    if !edit_allowed(s, which, control, drawn, Change::Persona, &to.id, op, tx) {
+    let control = if retry {
+        draw::PERSONA_RETRY
+    } else {
+        draw::apply_key(apply)
+    };
+    if !edit_allowed(s, which, control, drawn, Change::Persona, &picked, op, tx) {
         return;
     }
     let opened = opened_mut(s, which).expect("the persona browser is open");
@@ -848,8 +955,41 @@ fn change_persona(s: &mut App, apply: Apply, drawn: Option<&Drawn>, tx: &mut Tx)
         unreachable!()
     };
     browser.start(apply);
-    opened.persona_write = Some((apply, to, opened.phase));
+    opened.persona_write = Some((to, opened.phase));
     send(s, Call::Agent(req), tx);
+}
+
+fn read_saved_persona(s: &mut App, which: WindowId) {
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    let agent = opened.agent().to_owned();
+    if opened.edit_leaves(&s.data.shown_source(&agent)) {
+        return;
+    }
+    let (opening, phase) = (opened.opening.clone(), opened.phase);
+    source::send(
+        s,
+        which,
+        &agent,
+        Call::CheckPersona(wire::persona_choices(&agent)),
+        opening,
+        phase,
+    );
+    if !s.data.agent_dialogs.replies.is_empty() {
+        s.wake_for_poll();
+    }
+}
+
+fn check_saved_persona_again(s: &mut App, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    if let Some(opened) = opened_mut(s, which)
+        && let Page::Persona(browser) = &mut opened.page
+        && browser.check_saved_again()
+    {
+        read_saved_persona(s, which);
+        tx.instant();
+    }
 }
 
 fn send(s: &mut App, call: Call, tx: &mut Tx) {
@@ -877,6 +1017,45 @@ fn bound(
     operation: alfonso_core::gate::Operation,
 ) -> alfonso_core::gate::Operation {
     s.data.write_place(agent).operation(None, operation)
+}
+
+/// Takes what the app knows of the private personas' versions into the open
+/// details of the window `which` and their picker, written only when it is
+/// something new. True when they changed.
+fn follow_versions(s: &mut App, which: WindowId) -> bool {
+    let Some(held) = opened(s, which).filter(|held| held.persona_choices.has_private()) else {
+        return false;
+    };
+    let versions = match s.data.shown_source(held.agent()) {
+        ShownSource::Local => {
+            crate::source::persona_list::versions(crate::shown::Shown::peek(&s.data.persona_list))
+        }
+        ShownSource::Paired(holder) => Versions::There(holder.name.clone()),
+        ShownSource::Unavailable(_) => Versions::There(None),
+    };
+    let trails = |held: &Opened| match &held.page {
+        Page::Persona(browser) => browser.trails(&held.persona_choices),
+        _ => false,
+    };
+    if !held.persona_choices.learns(&versions) && !trails(held) {
+        return false;
+    }
+    let picked = |held: &Opened| match &held.page {
+        Page::Persona(browser) => Some(draw::picked_id(browser)),
+        _ => None,
+    };
+    let was = picked(held);
+    let held = opened_mut(s, which).expect("the details learning their personas' versions");
+    held.persona_choices.set_versions(versions);
+    if let Page::Persona(browser) = &mut held.page {
+        browser.follow(&held.persona_choices, &held.edit.text);
+    }
+    if was != picked(held) {
+        // The buttons change to another persona, or another version of it,
+        // than a press on its way was made for.
+        crate::gate::rest_again(s, which);
+    }
+    true
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -937,6 +1116,8 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         ShownSource::Paired(_) => elsewhere::can_press(s, held, Change::Persona),
         ShownSource::Unavailable(_) => false,
     };
+    let versions_changed = follow_versions(s, window);
+    let held = opened(s, tx.window_key()).expect("the dialog being polled");
     let pack_due = held.original.project_id.is_some() && held.pack == Reading::Queued;
     let folders_due = matches!(source, ShownSource::Local)
         && held.original.project_id.is_some()
@@ -967,7 +1148,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             _ => false,
         };
     if !(pack_due || folders_due || folders_there.any() || choices_due || page_due) {
-        return pictures_changed || archive_changed || rebound || observed;
+        return pictures_changed || archive_changed || rebound || observed || versions_changed;
     }
     let opened = opened_mut(s, tx.window_key()).expect("the dialog requesting a read");
     let mut calls = Vec::new();
@@ -1044,12 +1225,36 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
         Answer::ComputerMoved(Err(failure)) | Answer::ComputerStopped(Err(failure)) => {
             failure.cannot_ask()
         }
+        Answer::Moved(Err(alfonso_core::wire::harness_switch::StartFailure::Other(failure)))
+        | Answer::Stopped(Err(failure)) => {
+            failure.cannot_ask()
+                && opened(s, which).is_some_and(|opened| local_agent(s, opened.agent()))
+        }
         _ => false,
     };
     let prompt = s.data.operator_prompt_after_refusal(cannot_ask).cloned();
     if cannot_ask {
         s.wake_for_poll();
     }
+    // A Fonso on another computer moves to a program there, of which this
+    // computer knows nothing.
+    let new_program = matches!(&reply.answer, Answer::Models(harness, _)
+        if alfonso_core::panes::harness_install::chat_program(harness)
+            .is_some_and(|program| s.data.harness_programs.programs.just_ready(program, now)))
+        && opened(s, which).is_some_and(|opened| {
+            matches!(s.data.shown_source(opened.agent()), ShownSource::Local)
+        });
+    let edit_moved = matches!(&reply.answer, Answer::PersonaSaved(_))
+        && opened(s, which)
+            .is_some_and(|opened| opened.edit_leaves(&s.data.shown_source(opened.agent())));
+    let routing = s
+        .data
+        .module_names
+        .running_version(alfonso_core::wire::Op::RoutingSettingsPage.module())
+        .filter(|_| new_program)
+        .map(str::to_owned);
+    let hand_over =
+        *s.windows.get(which).window_active && tx.focused() == Some(harness::MODELS_OPEN);
     let opened = opened_mut(s, which).expect("the dialog taking its reply");
     let answer = reply.answer;
     match answer {
@@ -1087,15 +1292,39 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
             return browse::browsed(s, which, reply.phase, request, browsed, tx);
         }
         Answer::Applied(result) => return applied(s, which, reply.phase, result, tx),
+        Answer::PersonaSaved(result) => {
+            if !edit_moved
+                && reply.phase == opened.phase
+                && let Page::Persona(browser) = &mut opened.page
+            {
+                return browser.read_saved(result);
+            }
+            return false;
+        }
         Answer::Refreshed(result) => {
-            if let Page::Persona(browser) = &mut opened.page {
+            // A list read again reaches the picker with what is known of its
+            // versions, which keeps the pick on its persona.
+            if !opened.persona_choices.rereading()
+                && let Page::Persona(browser) = &mut opened.page
+                && browser.saved().is_none()
+            {
                 browser.finish_read(result.clone(), &opened.edit.text);
             }
             opened.persona_choices.finish(result);
+            let private = opened.persona_choices.has_private();
+            follow_versions(s, which);
+            if private {
+                // Another part of the step reads the list of versions.
+                s.wake_for_poll();
+            }
             return true;
         }
         Answer::Models(harness, result) => {
-            return harness::listed(opened, &harness, result, now, tx);
+            let result = match new_program {
+                true => result.map(|list| list.of_a_new_program(routing.as_deref())),
+                false => result,
+            };
+            return harness::listed(opened, &harness, result, new_program, now, hand_over, tx);
         }
         // Where a move may go belongs to the opening, whichever page shows.
         Answer::Targets(result) => return harness::targets_read(s, which, result),
@@ -1240,7 +1469,7 @@ fn applied(
     s: &mut App,
     which: WindowId,
     phase: usize,
-    result: Result<wire::PersonaChanged, Failure>,
+    result: Result<wire::PersonaChanged, wire::PersonaFailure>,
     tx: &mut Tx,
 ) -> bool {
     let Some(opened) = opened_mut(s, which) else {
@@ -1251,41 +1480,66 @@ fn applied(
     if !opened
         .persona_write
         .as_ref()
-        .is_some_and(|(_, _, sent)| *sent == phase)
+        .is_some_and(|(_, sent)| *sent == phase)
     {
         return false;
     }
-    let Some((apply, to, _)) = opened.persona_write.take() else {
+    let Some((to, _)) = opened.persona_write.take() else {
         return false;
     };
     let result = result.and_then(|reply| match reply.persona {
-        Some(id) if reply.agent_id == opened.agent() && id == to.id => Ok(Some(to)),
+        Some(taken) if reply.agent_id == opened.agent() && taken.is(&to) => Ok(Some(to)),
         None if reply.agent_id == opened.agent() => Ok(None),
-        _ => Err(Failure::Unanswered),
+        _ => Err(wire::PersonaFailure::Other(Failure::Unanswered)),
     });
     if opened.phase == phase
         && let Page::Persona(browser) = &mut opened.page
     {
         browser.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
+        if matches!(browser.saved(), Some((_, rules::SavedPersona::Checking))) {
+            read_saved_persona(s, which);
+            return true;
+        }
+        if let Err(wire::PersonaFailure::Other(failure)) = &result {
+            opened.persona_choices.refused(failure);
+        }
     }
     if let Ok(persona) = result {
-        opened.after_refresh = apply == Apply::NextRefresh;
         opened.persona_choices = rules::ChoiceRead::default();
         opened.change_page(Page::Rows);
         let id = opened.original.id.clone();
-        // The reply identifies the chosen persona or restores the default.
-        // The details reader supersedes this value whenever it next answers.
-        crate::shown::ShownBy::apply_key(&mut s.data.details, &id, |held| {
-            let detail = held.by_agent.entry(id.clone()).or_default();
-            if detail.persona == persona {
-                return false;
-            }
-            detail.persona = persona;
-            true
-        });
+        note_pending_persona(s, &id, persona);
         crate::ui::focus_when_shown(tx, PERSONA);
     }
     true
+}
+
+pub(in crate::dialog) fn instructions_saved(
+    s: &mut App,
+    which: WindowId,
+    id: &str,
+    persona: Persona,
+) {
+    if let Some(opened) = opened_mut(s, which).filter(|opened| opened.agent() == id) {
+        opened.persona_choices = rules::ChoiceRead::default();
+    }
+    note_pending_persona(s, id, Some(persona));
+}
+
+fn note_pending_persona(s: &mut App, id: &str, persona: Option<Persona>) {
+    // The change confirms a selection, not that the runner took it. Only a
+    // newer details read can replace the active persona and the waiting one.
+    crate::shown::ShownBy::apply_key(&mut s.data.details, id, |held| {
+        held.forget(id);
+        let detail = held.by_agent.entry(id.to_owned()).or_default();
+        let pending = persona.filter(|chosen| Some(chosen) != detail.persona.as_ref());
+        if detail.persona_pending == pending {
+            return false;
+        }
+        detail.persona_pending = pending;
+        true
+    });
+    read_afresh(s, id);
 }
 
 /// The details in a window whose room for a dialog is `room`.
@@ -1316,11 +1570,18 @@ pub(crate) fn drop_cannot_ask_refusals(s: &mut App, window: crate::state::Window
                 Page::Rename(rename) => rename.clear_cannot_ask(),
                 Page::Avatar(picker) => picker.clear_cannot_ask(),
                 Page::Computer(picker) => picker.clear_cannot_ask(),
+                Page::Harness(chooser) => chooser.clear_cannot_ask(),
                 _ => false,
             };
             let folders_cleared = opened.folders.clear_cannot_ask();
             let supervisor_cleared = opened.supervisor.clear_cannot_ask();
-            changed |= page_cleared || folders_cleared || supervisor_cleared;
+            let harness_cleared = opened.presses.clear_cannot_ask();
+            let before = crate::shown::write_stamp();
+            crate::shown::Shown::apply(&mut s.data.archives, |archives| {
+                archives.clear_cannot_ask(opened.agent())
+            });
+            changed |= crate::shown::write_stamp() != before;
+            changed |= page_cleared || folders_cleared || supervisor_cleared || harness_cleared;
         }
     }
     changed

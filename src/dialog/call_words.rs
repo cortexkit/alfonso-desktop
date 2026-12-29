@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use alfonso_chat::call_record::{START_MISSING, Who};
+use alfonso_chat::call_record::{Who, start_missing};
 use alfonso_core::history::{CallReading, HISTORY_HINT, Shown};
 use alfonso_core::model::Agent;
 use rune::{
@@ -109,7 +109,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     let title = format!("Call with {}", name(fonso));
     let mut head = Head::new(s, title.as_str());
     head.fill = Some(p.sheet);
-    head.subtitle = Some(reading.call.call.heading(s.model.now, s.zone()));
+    head.subtitle = Some(reading.call.call.heading(
+        s.model.now,
+        s.zone(),
+        sentences::Language::English,
+    ));
     head.tile = fonso.map(|fonso| avatar(s, fonso, 32.).a11y_hidden());
     let mut foot = Foot::new([HISTORY_HINT]);
     foot.fill = Some(p.sheet);
@@ -147,7 +151,7 @@ fn talk(s: &InWindow, reading: &CallReading, room: f32) -> El {
     let width = Width::default().points().min(room);
     let call = &reading.call.call;
     let start_missing = (call.omitted_lines > 0).then(|| {
-        text(START_MISSING)
+        text(start_missing(sentences::Language::English))
             .font(TEXT)
             .color(s.palette.ink_3)
             .align(Align::Center)

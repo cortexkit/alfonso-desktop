@@ -214,31 +214,6 @@ fn markdown_link_to_a_list_split_by_rune_keeps_its_paragraph_anchor() {
     );
 }
 
-#[cfg(not(debug_assertions))]
-pub(super) mod timing {
-    use std::{cell::Cell, time::Instant};
-
-    pub(crate) enum Stage {
-        Parsing,
-        Parsed,
-        Building,
-        Built,
-    }
-
-    thread_local! {
-        pub(super) static PROFILE: Cell<Option<[Option<Instant>; 4]>> = const { Cell::new(None) };
-    }
-
-    // Measure only the first draw of the linked trial, not ordinary release tests.
-    pub(crate) fn checkpoint(stage: Stage) {
-        let Some(mut times) = PROFILE.get() else {
-            return;
-        };
-        times[stage as usize].get_or_insert_with(Instant::now);
-        PROFILE.set(Some(times));
-    }
-}
-
 #[test]
 #[cfg(not(debug_assertions))]
 fn markdown_link_times_opening_a_transcript_near_the_end() {
@@ -261,7 +236,7 @@ fn markdown_link_times_opening_a_transcript_near_the_end() {
             let mut rt = reader(text);
             let linked = name == "Formatted at linked line";
             if linked {
-                timing::PROFILE.set(Some([None; 4]));
+                super::markdown_link_timing::PROFILE.set(Some([None; 4]));
             }
             let start = Instant::now();
             open_href(&mut rt, href);
@@ -270,7 +245,7 @@ fn markdown_link_times_opening_a_transcript_near_the_end() {
             if linked {
                 linked_block_at_top(&rt, "the transcript must open formatted");
                 assert_eq!(visible_link_marks(&rt), 1);
-                let [parsing, parsed, building, built] = timing::PROFILE.take().unwrap();
+                let [parsing, parsed, building, built] = super::markdown_link_timing::PROFILE.take().unwrap();
                 let ms = |start: Option<Instant>, end: Option<Instant>| {
                     end.unwrap().duration_since(start.unwrap()).as_secs_f64() * 1_000.
                 };

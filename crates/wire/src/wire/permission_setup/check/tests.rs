@@ -99,7 +99,7 @@ impl Calls for Played {
             .unwrap()
             .push(serde_json::to_value(&row).unwrap());
         let next = self.files.lock().unwrap().pop_front();
-        next.expect("one more file")
+        next.unwrap_or(Err(PermissionSetupError::OutcomeUnknown))
             .map(|body| serde_json::from_value(body).unwrap())
     }
 }
@@ -146,7 +146,12 @@ async fn a_check_asks_each_module_once_as_the_example_does() {
         ],
         [Ok(serde_json::from_str(example(12)).unwrap())],
     );
-    assert!(check(&calls).await.unwrap().was_checked());
+    assert!(
+        check(&calls, &Names::default())
+            .await
+            .unwrap()
+            .was_checked()
+    );
     assert_eq!(
         calls.asked(),
         [json!({
@@ -168,7 +173,7 @@ async fn a_check_asks_about_a_program_that_is_not_verified_too() {
         [inventory(7, &rows), inventory(7, &rows)],
         [Ok(serde_json::from_str(example(12)).unwrap())],
     );
-    let reading = check(&calls).await.unwrap();
+    let reading = check(&calls, &Names::default()).await.unwrap();
     let [asked] = &calls.asked()[..] else {
         panic!("asked once");
     };
@@ -184,6 +189,100 @@ async fn a_check_asks_about_a_program_that_is_not_verified_too() {
         [Some(PermissionStatusState::Granted), None]
     );
     assert_eq!(states(&reading.without_states()), [None, None]);
+}
+
+/// The installed file says what macOS's lists call its program: the app it is
+/// installed as, or the file itself where it is one. Each program is asked for
+/// once, and one that is allowed already isn't asked for at all.
+#[tokio::test]
+async fn a_check_learns_what_the_lists_call_a_program() {
+    let recording = (
+        "computer-use",
+        "screen-recording",
+        "ck-cerebellum",
+        Some("i1"),
+    );
+    let calendar = ("calendar", "calendars", "ck-cerebellum-pim", Some("i2"));
+    let rows = [ACCESSIBILITY, recording, calendar];
+    let denied = json!({"result": {"rows": [
+        {"feature": "computer-use", "permission": "accessibility", "state": "denied"},
+        {"feature": "computer-use", "permission": "screen-recording", "state": "denied"},
+        {"feature": "calendar", "permission": "calendars", "state": "unknown"},
+    ]}});
+    let mut file: Value = serde_json::from_str(example(10)).unwrap();
+    file["program"] = json!("ck-cerebellum");
+    for (path, name) in [
+        (
+            "/example/bin/Browser and Computer Use.app/Contents/MacOS/ck-cerebellum",
+            "Browser and Computer Use",
+        ),
+        ("/example/bin/ck-cerebellum", "ck-cerebellum"),
+    ] {
+        file["path"] = json!(path);
+        let calls = Played {
+            files: Mutex::new([Ok(file.clone())].into()),
+            ..Played::new([7, 7].map(|n| inventory(n, &rows)), [Ok(denied.clone())])
+        };
+        let reading = check(&calls, &Names::default()).await.unwrap();
+        assert_eq!(
+            reading.name_of(PermissionSetupProgram::Cerebellum),
+            Some(name)
+        );
+        assert_eq!(reading.name_of(PermissionSetupProgram::CerebellumPim), None);
+        // Both only read: the states, and where one program's file is.
+        let asked = calls.asked();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0]["body"].is_object(), "{asked:?}");
+        assert_eq!(asked[1]["install_id"], "i1", "{asked:?}");
+    }
+    let calls = Played::new(
+        [7, 7].map(|n| inventory(n, &[ACCESSIBILITY])),
+        [Ok(granted())],
+    );
+    let reading = check(&calls, &Names::default()).await.unwrap();
+    assert_eq!(reading.name_of(PermissionSetupProgram::Cerebellum), None);
+    assert_eq!(calls.asked().len(), 1);
+}
+
+/// A name is asked for once for each installation. A later check has it
+/// already, and an update, whose installation has another id, asks again. No
+/// reply, or a refusal, leaves the program without a name and the next check
+/// free to ask.
+#[tokio::test]
+async fn a_name_is_asked_for_again_only_for_another_installation() {
+    let denied = json!({"result": {"rows": [
+        {"feature": "computer-use", "permission": "accessibility", "state": "denied"},
+    ]}});
+    let mut file: Value = serde_json::from_str(example(10)).unwrap();
+    file["program"] = json!("ck-cerebellum");
+    let known = Names::default();
+    let mut looks_up = async |install: &str, reply: Option<&str>| {
+        let row = (
+            ACCESSIBILITY.0,
+            ACCESSIBILITY.1,
+            ACCESSIBILITY.2,
+            Some(install),
+        );
+        let calls = Played::new([7, 7].map(|n| inventory(n, &[row])), [Ok(denied.clone())]);
+        if let Some(app) = reply {
+            file["install_id"] = json!(install);
+            file["path"] = json!(format!("/example/{app}.app/Contents/MacOS/ck-cerebellum"));
+            calls.files.lock().unwrap().push_back(Ok(file.clone()));
+        }
+        let reading = check(&calls, &known).await.unwrap();
+        let name = reading.name_of(PermissionSetupProgram::Cerebellum);
+        // The first is the question for the states, which every check asks.
+        (calls.asked().len() - 1, name.map(str::to_owned))
+    };
+    assert_eq!(looks_up("i1", None).await, (1, None));
+    let first = Some("Browser".to_owned());
+    assert_eq!(looks_up("i1", Some("Browser")).await, (1, first.clone()));
+    assert_eq!(looks_up("i1", Some("Unasked")).await, (0, first));
+    let second = Some("Browser and Computer Use".to_owned());
+    assert_eq!(
+        looks_up("i2", Some("Browser and Computer Use")).await,
+        (1, second)
+    );
 }
 
 /// An answer counts only for the program both inventories name: another
@@ -204,7 +303,7 @@ async fn a_program_that_changed_during_the_check_is_asked_again() {
             [inventory(7, &[ACCESSIBILITY]), after.clone(), after],
             [Ok(granted()), Ok(denied)],
         );
-        let reading = check(&calls).await.unwrap();
+        let reading = check(&calls, &Names::default()).await.unwrap();
         assert_eq!(
             states(&reading),
             [Some(PermissionStatusState::Denied)],
@@ -220,7 +319,7 @@ async fn a_program_that_keeps_changing_has_no_known_state() {
         [7, 8, 9].map(|spawn| inventory(spawn, &[ACCESSIBILITY])),
         [Ok(granted()), Ok(granted())],
     );
-    let reading = check(&calls).await.unwrap();
+    let reading = check(&calls, &Names::default()).await.unwrap();
     assert!(reading.was_checked());
     assert_eq!(states(&reading), [None], "asked twice, then left unknown");
     assert_eq!(calls.asked().len(), 2);
@@ -238,7 +337,10 @@ async fn a_module_that_fails_or_answers_unreadably_leaves_its_rows_unanswered() 
         ]}})),
     ] {
         let calls = Played::new([7, 7].map(|n| inventory(n, &[ACCESSIBILITY])), [status]);
-        assert_eq!(states(&check(&calls).await.unwrap()), [None]);
+        assert_eq!(
+            states(&check(&calls, &Names::default()).await.unwrap()),
+            [None]
+        );
     }
 }
 
@@ -263,7 +365,7 @@ async fn an_inventory_that_is_missing_refused_or_empty_says_why() {
             inventories: Mutex::new([first].into()),
             ..Played::default()
         };
-        assert_eq!(check(&calls).await, Err(why));
+        assert_eq!(check(&calls, &Names::default()).await, Err(why));
         assert!(calls.asked().is_empty(), "nothing else is asked");
     }
     // The second inventory counts as much as the first.
@@ -278,7 +380,10 @@ async fn an_inventory_that_is_missing_refused_or_empty_says_why() {
         statuses: Mutex::new([Ok(granted())].into()),
         ..Played::default()
     };
-    assert_eq!(check(&calls).await, Err(Gone::Unreadable));
+    assert_eq!(
+        check(&calls, &Names::default()).await,
+        Err(Gone::Unreadable)
+    );
 }
 
 /// A press names exactly the row it is on, and takes only an answer about

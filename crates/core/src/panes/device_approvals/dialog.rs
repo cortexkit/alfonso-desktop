@@ -67,14 +67,17 @@ pub fn prompt(card: &Card, decision: Decision, own: Option<&OwnRequest>, again: 
             )
         }
         (Kind::Join, Decision::Cancel) => {
-            format!("{name} won\u{2019}t join your account. Cancelling asks nothing more.")
+            format!("{name} won’t join your account. If you cancel, this device can ask again only after 24 hours.")
         }
         (Kind::Removal, Decision::Approve) => {
             "Type the code from the card. Then you verify it\u{2019}s you.".into()
         }
-        (Kind::Removal, Decision::Cancel) if again => "Cancelling asks nothing more.".into(),
+        // Whether this asks "Verify it's you" depends on the service's version.
+        (Kind::Removal, Decision::Cancel) if again => {
+            format!("{name} stays in your account.")
+        }
         (Kind::Removal, Decision::Cancel) => {
-            "Type the code from the card. Cancelling asks nothing more.".into()
+            format!("Type the code from the card. {name} stays in your account.")
         }
     };
     Prompt {
@@ -160,6 +163,37 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_joins_warns_about_the_wait_but_cancelling_removals_does_not() {
+        let cards = sample_cards();
+        let own = OwnRequest::new(
+            &cards[0].id,
+            crate::wire::device_approvals::tests::OWN_FINGERPRINT,
+            Some("4182-0796-3551"),
+        )
+        .unwrap();
+        let warning = "this device can ask again only after 24 hours.";
+        for request in [None, Some(&own)] {
+            assert!(
+                prompt(&cards[0], Decision::Cancel, request, false)
+                    .instructions
+                    .contains(warning)
+            );
+            assert!(
+                !prompt(&cards[0], Decision::Approve, request, false)
+                    .instructions
+                    .contains(warning)
+            );
+            for decision in [Decision::Approve, Decision::Cancel] {
+                assert!(
+                    !prompt(&cards[1], decision, request, false)
+                        .instructions
+                        .contains(warning)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_dialog_refuses_eleven_digits_without_a_sendable_code() {
         let cards = sample_cards();
         assert_eq!(
@@ -173,7 +207,8 @@ mod tests {
         let cards = sample_cards();
         let asked = prompt(&cards[1], Decision::Cancel, None, true);
         assert!(!asked.needs_code);
-        assert_eq!(asked.instructions, "Cancelling asks nothing more.");
+        let stays = format!("{} stays in your account.", quoted(&cards[1]));
+        assert_eq!(asked.instructions, stays);
         let sent = code(&cards[1], Decision::Cancel, "", None, true).unwrap();
         assert_eq!(sent, cards[1].code.as_deref().and_then(typed_code));
         assert!(sent.is_some());

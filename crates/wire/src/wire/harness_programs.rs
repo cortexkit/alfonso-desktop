@@ -118,6 +118,7 @@ pub enum ReasonCode {
     ChecksumMismatch,
     DiskFull,
     DoesntStart,
+    TookTooLong,
     UnsafePath,
     /// `internal`, and any code newer than this app, which reads the same.
     #[serde(other)]
@@ -130,6 +131,13 @@ pub enum ReasonCode {
 pub struct Program {
     pub harness: String,
     pub state: State,
+    /// Omitted for an enabled program. Installing it and allowing it to
+    /// run chats are independent, so even a ready copy can be switched off.
+    #[serde(default)]
+    pub switched_off: bool,
+    /// Only some failed downloads identify the connection problem.
+    #[serde(default)]
+    pub connection: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -160,6 +168,10 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn ready(&self) -> bool {
+        !self.switched_off && self.state == State::Ready
+    }
+
     /// Whether the sign-in kept as `vault_id` works through this program:
     /// its id is one the row names, or begins with one and a colon, as a
     /// second account's does.
@@ -195,7 +207,8 @@ impl Program {
 
     /// Whether a press on Install can help now.
     pub fn can_install(&self) -> bool {
-        self.installable()
+        !self.switched_off
+            && self.installable()
             && !self.settings_copy_fails()
             && matches!(
                 self.state,
@@ -265,6 +278,10 @@ pub enum Why {
     NoList,
     /// Its copy is in use, or another change is under way.
     Busy,
+    /// The program isn't busy. A confirmation window already waits for the person.
+    AlreadyAsking,
+    TooManyQuestions,
+    Unanswered,
     /// The tested version needs a newer CortexKit.
     UpdateRequired,
     /// The maker has no version for this kind of computer.
@@ -273,8 +290,11 @@ pub enum Why {
     HarnessBroken,
     /// CortexKit's record of what it installed can't be used.
     RecordDamaged,
-    /// The person declined the system's check of them.
+    /// The person declined the system's check of them, or it ended without an
+    /// answer.
     Declined,
+    /// This computer has no way yet to ask whether it's the person.
+    CannotAsk,
     Other,
 }
 
@@ -286,9 +306,12 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    pub fn of(code: &str, message: &str) -> Self {
+    pub fn of(code: &str, message: &str, detail: Option<&Value>) -> Self {
+        let reason = detail.and_then(|d| d.get("reason")).and_then(Value::as_str);
         let why = match code {
             "no_list" | "not_listed" => Why::NoList,
+            "busy" if reason == Some("already_asking") => Why::AlreadyAsking,
+            "busy" if reason == Some("too_many_questions") => Why::TooManyQuestions,
             "busy" => Why::Busy,
             "update_required" => Why::UpdateRequired,
             "unsupported_platform" => Why::UnsupportedPlatform,
@@ -297,6 +320,11 @@ impl Refusal {
             "operator_declined" | "operator_confirmation_declined" | "confirmation_declined" => {
                 Why::Declined
             }
+            super::projects::PRESENCE_UNAVAILABLE if reason == Some("not_answered_in_time") => {
+                Why::Unanswered
+            }
+            _ if super::projects::cannot_ask(code, detail) => Why::CannotAsk,
+            super::projects::PRESENCE_UNAVAILABLE => Why::Declined,
             _ => Why::Other,
         };
         Self {
@@ -338,7 +366,11 @@ pub fn answer(write: Write, harness: &str, reply: Result<Vec<u8>, CallError>) ->
         },
         Err(CallError::Module(refusal)) => {
             super::log_write_refusal(MODULE_ID, name, &refusal);
-            Answer::Refused(Refusal::of(&refusal.code, &refusal.message))
+            Answer::Refused(Refusal::of(
+                &refusal.code,
+                &refusal.message,
+                refusal.detail.as_ref(),
+            ))
         }
         Err(error) => {
             let words = out_of_reach(MODULE_ID, &error);
@@ -502,6 +534,16 @@ impl Programs {
         self.trouble.remove(harness).is_some()
     }
 
+    /// Forgets the presses that failed because this computer couldn't ask the
+    /// person, once it can. Returns whether there was one.
+    pub fn put_away_cannot_ask(&mut self) -> bool {
+        let before = self.trouble.len();
+        self.trouble.retain(|_, (_, trouble)| {
+            !matches!(trouble, Trouble::Refused(refusal) if refusal.why == Why::CannotAsk)
+        });
+        self.trouble.len() != before
+    }
+
     /// Asks for a read as soon as a place that shows a program is in sight:
     /// one just came into sight, or the connection came back.
     pub fn look(&mut self) {
@@ -516,7 +558,9 @@ impl Programs {
     /// Notes a press's write on `harness` as sent. False, noting nothing,
     /// while an earlier one there awaits its answer: one press sends one.
     pub fn begin(&mut self, write: Write, harness: &str) -> bool {
-        if self.sent.contains_key(harness) {
+        if self.sent.contains_key(harness)
+            || (write == Write::Install && self.row(harness).is_some_and(|row| row.switched_off))
+        {
             return false;
         }
         self.trouble.remove(harness);

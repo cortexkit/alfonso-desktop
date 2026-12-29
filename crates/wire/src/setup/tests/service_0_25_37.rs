@@ -26,18 +26,16 @@ fn protection(member: Option<Value>) -> Option<Protection> {
 fn the_end_says_whether_settings_protection_is_on() {
     let end = |stdout: &str| replay(stdout).summary.unwrap().settings_protection;
     assert_eq!(
-        end(fixture!(
-            "ck-setup-stream-v1-0.25.37-pretag/protection-on.jsonl"
-        )),
+        end(fixture!("ck-setup-stream-v1/protection-on.jsonl")),
         Some(Protection::On)
     );
     for (stdout, reason) in [
         (
-            fixture!("ck-setup-stream-v1-0.25.37-pretag/protection-nobody-to-ask.jsonl"),
+            fixture!("ck-setup-stream-v1/protection-nobody-to-ask.jsonl"),
             "Nobody can be asked on this computer yet.",
         ),
         (
-            fixture!("ck-setup-stream-v1-0.25.37-pretag/protection-not-standard.jsonl"),
+            fixture!("ck-setup-stream-v1/protection-not-standard.jsonl"),
             "Agent Foundational Toolkit starts with settings that somebody added by hand.",
         ),
     ] {
@@ -85,7 +83,7 @@ fn a_question_names_its_headings_by_their_places() {
 /// said before, while setup stays at work on it.
 #[test]
 fn a_new_text_for_a_part_at_work_replaces_the_old_one() {
-    let stdout = fixture!("ck-setup-stream-v1-0.25.37-pretag/operator-prompt-all-three.jsonl");
+    let stdout = fixture!("ck-setup-stream-v1/operator-prompt-all-three.jsonl");
     let mut state = SetupState::default();
     let mut said = Vec::new();
     for line in stdout.lines() {
@@ -111,9 +109,7 @@ fn a_new_text_for_a_part_at_work_replaces_the_old_one() {
 
 #[test]
 fn an_update_that_fails_before_setup_ends_it_with_the_updates_error() {
-    let state = replay(fixture!(
-        "ck-setup-stream-v1-0.25.37-pretag/update-first-failed.jsonl"
-    ));
+    let state = replay(fixture!("ck-setup-stream-v1/update-first-failed.jsonl"));
     assert_eq!(state.failed_part().unwrap().plan.component, "claustrum");
     let error = state.error.as_ref().unwrap();
     assert_eq!(error.code.as_deref(), Some("download_failed"));

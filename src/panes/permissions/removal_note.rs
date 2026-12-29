@@ -4,7 +4,9 @@
 
 use rune::Tx;
 
+use crate::dialog::details::{self, PermissionsPress};
 use crate::dialog::one_holder::{By, Held};
+use crate::dialog::permission_review::Inside;
 use crate::dialog::{self, Dialog};
 use crate::source::permission_reads::paired::{revoke_link, revoke_operation};
 use crate::source::screen_reader;
@@ -33,9 +35,11 @@ pub struct Opened {
     serial: u64,
     pane: u64,
     view: String,
+    details: Option<PermissionsPress>,
     paragraphs: Vec<String>,
+    linked: Option<(rules::LinkedRows, String)>,
     title: String,
-    confirm: &'static str,
+    confirm: String,
     target: Target,
     invalidated: bool,
 }
@@ -50,11 +54,24 @@ impl Opened {
     pub(crate) fn paragraphs(&self) -> &[String] {
         &self.paragraphs
     }
+    pub(crate) fn linked(&self) -> Option<(&rules::LinkedRows, Option<&str>, &Grant)> {
+        let (question, holder) = self.linked.as_ref()?;
+        let grant = match &self.target {
+            Target::Local { pressed, .. } => &pressed.grant,
+            Target::There { grant, .. } => grant,
+            Target::Picture => return None,
+        };
+        Some((
+            question,
+            self.details.is_none().then_some(holder.as_str()),
+            grant,
+        ))
+    }
     pub(crate) fn title(&self) -> &str {
         &self.title
     }
-    pub(crate) fn confirm(&self) -> &'static str {
-        self.confirm
+    pub(crate) fn confirm(&self) -> &str {
+        &self.confirm
     }
     pub(crate) fn invalidated(&self) -> bool {
         self.invalidated
@@ -80,24 +97,29 @@ impl Opened {
     }
 
     fn holds(&self, s: &App, owner: WindowId) -> bool {
-        s.view_of(owner).id == self.view
-            && s.shown_panes(owner)
-                .contains(&(self.pane, Component::Permissions))
-            && match &self.target {
-                Target::Local { pressed, link } => {
-                    s.data.permission_reads.link() == *link && pressed.holds(s, owner)
-                }
-                Target::There {
-                    machine,
-                    grant,
-                    link,
-                    asked,
-                } => {
-                    revoke_link(&s.data, machine, grant).as_ref() == Some(link)
-                        && elsewhere::question(s, machine, grant).as_ref() == Some(asked)
-                }
-                Target::Picture => s.sample(),
+        self.details.as_ref().map_or_else(
+            || {
+                s.view_of(owner).id == self.view
+                    && s.shown_panes(owner)
+                        .contains(&(self.pane, Component::Permissions))
+            },
+            |pressed| pressed.holds(s, owner),
+        ) && match &self.target {
+            Target::Local { pressed, link } => {
+                s.data.permission_reads.link() == *link && pressed.holds(s, owner)
             }
+            Target::There {
+                machine,
+                grant,
+                link,
+                asked,
+            } => {
+                revoke_link(&s.data, machine, grant).as_ref() == Some(link)
+                    && elsewhere::question_from(s, machine, grant, self.details.is_some()).as_ref()
+                        == Some(asked)
+            }
+            Target::Picture => s.sample(),
+        }
     }
 
     pub(crate) fn stale(&self, s: &App, owner: WindowId) -> bool {
@@ -112,15 +134,27 @@ impl Opened {
 pub(super) fn open_local(s: &mut App, pressed: Pressed, tx: &mut Tx) {
     let pane = pressed.pane;
     let link = s.data.permission_reads.link();
-    open(s, pane, Target::Local { pressed, link }, tx);
+    let details = pressed.details.clone();
+    open(s, pane, Target::Local { pressed, link }, details, tx);
 }
 
 /// Asks before `grant`, a permission of the paired computer `machine` alone,
 /// is revoked there. Nothing opens while it can't be.
 pub(super) fn open_there(s: &mut App, pane: u64, machine: &str, grant: &Grant, tx: &mut Tx) {
+    open_there_from(s, pane, machine, grant, None, tx);
+}
+
+pub(super) fn open_there_from(
+    s: &mut App,
+    pane: u64,
+    machine: &str,
+    grant: &Grant,
+    details: Option<PermissionsPress>,
+    tx: &mut Tx,
+) {
     let (Some(link), Some(asked)) = (
         revoke_link(&s.data, machine, grant),
-        elsewhere::question(s, machine, grant),
+        elsewhere::question_from(s, machine, grant, details.is_some()),
     ) else {
         return;
     };
@@ -133,6 +167,7 @@ pub(super) fn open_there(s: &mut App, pane: u64, machine: &str, grant: &Grant, t
             link,
             asked,
         },
+        details,
         tx,
     );
 }
@@ -158,14 +193,44 @@ fn asked_here(grant: &Grant) -> (Vec<String>, bool) {
     (paragraphs, denial)
 }
 
-fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
+fn open(s: &mut App, pane: u64, target: Target, details: Option<PermissionsPress>, tx: &mut Tx) {
     let owner = s.windows.id_of(tx.window_key());
     let state = s.windows.get(owner);
-    if tx.key_repeat() || state.dialog.is_some() || state.menu.is_some() {
+    if tx.key_repeat()
+        || details.as_ref().map_or(state.dialog.is_some(), |pressed| {
+            !pressed.can_open(s, owner)
+        })
+        || state.menu.is_some()
+    {
         return;
     }
-    let (title, paragraphs, confirm) = match &target {
-        Target::Local { pressed, .. } => {
+    let linked = match &target {
+        Target::Local { pressed, .. } => rules::linked_rows(&pressed.grant).map(|rows| {
+            (
+                rows,
+                pressed.heading.clone(),
+                s.data.this_label().unwrap_or("this computer").to_owned(),
+            )
+        }),
+        Target::There { grant, machine, .. } => {
+            elsewhere::with_source(s, machine, details.is_some(), |one| {
+                let rows = rules::linked_rows(grant)?;
+                Some((
+                    rows,
+                    rules::group_name(one.held, &s.model, grant),
+                    one.name.to_owned(),
+                ))
+            })
+        }
+        Target::Picture => None,
+    };
+    let (title, paragraphs, confirm) = match (&linked, &target) {
+        (Some((_, _, computer)), _) => (
+            rules::TITLE.to_owned(),
+            Vec::new(),
+            format!("Revoke on {computer}"),
+        ),
+        (None, Target::Local { pressed, .. }) => {
             let (paragraphs, denial) = asked_here(&pressed.grant);
             if !denial && pressed.grant.removal_note.is_none() {
                 return;
@@ -178,18 +243,22 @@ fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
             } else {
                 (rules::TITLE, "Revoke")
             };
-            (title.to_owned(), paragraphs, confirm)
+            (title.to_owned(), paragraphs, confirm.to_owned())
         }
-        Target::Picture => return,
-        Target::There { asked, .. } => {
-            (asked.title.clone(), asked.paragraphs.clone(), asked.confirm)
-        }
+        (None, Target::Picture) => return,
+        (None, Target::There { asked, .. }) => (
+            asked.title.clone(),
+            asked.paragraphs.clone(),
+            asked.confirm.to_owned(),
+        ),
     };
     let opened = Opened {
         serial: dialog::permission_review::next_opening(),
         pane,
         view: s.view_of(owner).id.clone(),
+        details,
         paragraphs,
+        linked: linked.map(|(rows, holder, _)| (rows, holder)),
         title,
         confirm,
         target,
@@ -205,7 +274,11 @@ fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
     {
         return;
     }
-    s.open_dialog_by(Dialog::PermissionNote(Box::new(opened)), By::Press(tx));
+    if let Some(pressed) = opened.details.clone() {
+        details::open_permission_review(s, &pressed, Inside::Note(Box::new(opened)), tx);
+    } else {
+        s.open_dialog_by(Dialog::PermissionNote(Box::new(opened)), By::Press(tx));
+    }
     tx.instant();
 }
 
@@ -217,9 +290,11 @@ pub(super) fn show_sample(s: &mut App, pane: u64, asked: rules::elsewhere::Quest
         serial: dialog::permission_review::next_opening(),
         pane,
         view: s.view_of(window).id.clone(),
+        details: None,
         paragraphs: asked.paragraphs,
+        linked: None,
         title: asked.title,
-        confirm: asked.confirm,
+        confirm: asked.confirm.to_owned(),
         target: Target::Picture,
         invalidated: false,
     };
@@ -227,10 +302,15 @@ pub(super) fn show_sample(s: &mut App, pane: u64, asked: rules::elsewhere::Quest
 }
 
 fn top(s: &App, owner: WindowId, serial: u64) -> Option<&Opened> {
-    match s.windows.get(owner).dialog.as_ref()? {
-        Dialog::PermissionNote(opened) if opened.serial == serial => Some(opened),
-        _ => None,
-    }
+    let opened = match s.windows.get(owner).dialog.as_ref()? {
+        Dialog::PermissionNote(opened) => opened,
+        Dialog::Details(opened) => match details::permission_review(opened)? {
+            Inside::Note(opened) => opened,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (opened.serial == serial).then_some(opened)
 }
 
 pub(super) fn current(s: &App, owner: WindowId, serial: u64) -> bool {
@@ -283,7 +363,7 @@ fn send_there(s: &mut App, serial: u64, machine: String, grant: Grant, tx: &mut 
         move |s, tx| {
             if s.revoke_paired_permission(&machine, &grant) {
                 tx.instant();
-                dialog::close(s, tx);
+                dialog::permission_review::close_sent(s, tx);
             }
         },
     );

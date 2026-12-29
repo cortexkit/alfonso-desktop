@@ -3,9 +3,9 @@
 //! waits until the end of the card was in sight, so that nobody allows what
 //! they weren't shown.
 
-/// The tip of an answer that waits for the rest of the card, and what a
-/// screen reader says of it.
-pub const READ_FIRST: &str = "Read to the end to answer";
+/// The tip of an answer that waits for the rest of the card, what a screen
+/// reader says of it, and the button at the edge that leads there.
+pub const READ_FIRST: &str = "Read to the end before approving";
 
 /// Less than this below the edge, in points, is no part of the card: a
 /// position rounded to the screen's pixels can stop short of the end by it.
@@ -37,11 +37,13 @@ pub fn below(left: f32, after: Option<f32>, line: f32) -> Option<Below> {
 }
 
 impl Below {
-    /// The words of the button at the edge.
-    pub fn words(self) -> String {
+    /// The words of the button at the edge. `waits` says that an answer that
+    /// allows something still waits for the end of the card.
+    pub fn words(self, waits: bool) -> String {
         match self {
             Self::Lines(1) => "1 more line".into(),
             Self::Lines(lines) => format!("{lines} more lines"),
+            Self::More if waits => READ_FIRST.into(),
             Self::More => "More below".into(),
         }
     }
@@ -53,7 +55,7 @@ mod tests {
 
     #[test]
     fn the_edge_counts_the_lines_of_a_command_and_names_nothing_else() {
-        let words = |left, after| below(left, after, 20.).map(Below::words);
+        let words = |left, after| below(left, after, 20.).map(|below| below.words(false));
         // 160 points of the command and 100 after it are out of sight.
         assert_eq!(words(260., Some(100.)).as_deref(), Some("8 more lines"));
         // A line cut in two still follows.
@@ -62,6 +64,9 @@ mod tests {
         // The whole command was shown; the agent's reason still follows.
         assert_eq!(words(100., Some(100.)).as_deref(), Some("More below"));
         assert_eq!(words(100., None).as_deref(), Some("More below"));
+        // While an answer waits, the button says for what.
+        assert_eq!(Below::More.words(true), READ_FIRST);
+        assert_eq!(Below::Lines(8).words(true), "8 more lines");
     }
 
     #[test]

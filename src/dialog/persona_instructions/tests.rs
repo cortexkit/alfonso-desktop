@@ -6,8 +6,8 @@
 use alfonso_core::panes::persona_authoring::{ComputerId, OpeningToken};
 use alfonso_core::panes::persona_editor::{Entry, Origin, Start, Tab};
 use alfonso_core::panes::persona_template::condition::{
-    ADD_CONDITION, CONDITION_TITLE, HEADING, INCLUDE_WHEN, INSERT, INSERT_CONDITION, INSERT_VALUE,
-    INSERT_VALUE_TITLE, PREVIEW, PUBLIC_NOTE, TEMPLATE_INPUTS, TEMPLATE_INPUTS_TITLE, wrap,
+    ADD_CONDITION, CONDITION_TITLE, INCLUDE_WHEN, INSERT, INSERT_CONDITION, INSERT_VALUE,
+    INSERT_VALUE_TITLE, PREVIEW, TEMPLATE_INPUTS, TEMPLATE_INPUTS_TITLE, wrap,
 };
 use alfonso_core::wire::persona_authoring::private::ForkedFrom;
 use alfonso_core::wire::persona_authoring::{ExactVersion, PackageName};
@@ -25,7 +25,7 @@ use crate::dialog::Dialog;
 use crate::dialog::persona_editor::{Opened as Editor, held_mut};
 use crate::panes::catalog::personas::HERE;
 use crate::screen_tests::buttons::scene;
-use crate::screen_tests::settle;
+use crate::screen_tests::{click, rect_of, settle};
 use crate::state::{App, FIRST};
 
 const SIZE: (f32, f32) = (1280., 800.);
@@ -131,12 +131,11 @@ fn reopen(rt: &mut Runtime<App>, name: &str) -> OpeningToken {
 fn the_tab_shows_the_instructions_and_their_actions() {
     let rt = scene("persona-editor-instructions", SIZE);
     for words in [
-        HEADING,
+        "Instruction template",
         INSERT_VALUE,
         INSERT_CONDITION,
         PREVIEW,
         TEMPLATE_INPUTS,
-        PUBLIC_NOTE,
     ] {
         assert!(shows(&rt, words), "{words}");
     }
@@ -151,6 +150,37 @@ fn the_tab_shows_the_instructions_and_their_actions() {
         "template-inputs",
     ] {
         assert!(!disabled(&rt, &key(token, control)), "{control}");
+    }
+}
+
+/// A new persona has no text yet. Clicking blank space must focus the
+/// editor both before and after the first line has been typed.
+#[test]
+fn the_whole_instructions_box_accepts_typing() {
+    for offset in [0.08, 0.5, 0.9] {
+        let mut rt = scene("persona-editor-created", SIZE);
+        let opening = token(&rt);
+        rt.update(|s, _| {
+            let window = s.windows.first_id();
+            crate::dialog::persona_editor::pick_tab(s, window, opening, Tab::Advanced);
+        });
+        settle(&mut rt, 3);
+        let field = field_key(opening);
+        assert_eq!(text(&rt).as_deref(), Some(""));
+        let [x, y, width, height] = rect_of(&rt, &field).unwrap();
+        let controls = rect_of(&rt, &key(opening, "template-inputs")).unwrap();
+        assert!(controls[1] + controls[3] < y);
+        for (dy, letter, expected) in [(height * offset, "a", "a"), (height * 0.8, "b", "ab")] {
+            click(&mut rt, [x, y + dy, width, 1.]);
+            settle(&mut rt, 2);
+            assert_eq!(
+                focused(&rt).as_deref(),
+                Some(field.as_str()),
+                "click at {dy}"
+            );
+            press(&mut rt, Key::Text(letter.into()));
+            assert_eq!(text(&rt).as_deref(), Some(expected), "click at {dy}");
+        }
     }
 }
 
@@ -286,9 +316,11 @@ fn the_keyboard_selects_and_inserts_a_condition() {
     }
     assert_eq!(editor(&rt).instructions.edit.selected(), EXAMPLE);
 
-    // Back past Preview… to Insert condition….
+    // Back past Preview… and Template inputs… to Insert condition….
     press_with(&mut rt, Key::Tab, shift());
     assert_eq!(focused(&rt), Some(key(token, "preview")));
+    press_with(&mut rt, Key::Tab, shift());
+    assert_eq!(focused(&rt), Some(key(token, "template-inputs")));
     press_with(&mut rt, Key::Tab, shift());
     assert_eq!(focused(&rt), Some(condition_key(token)));
     press(&mut rt, Key::Enter);
@@ -366,7 +398,7 @@ fn insert_condition_with_no_option_leads_to_add_option() {
     focus(&mut rt, condition_key(token));
     press(&mut rt, Key::Enter);
     assert!(dialog(&rt).is_none());
-    assert_eq!(editor(&rt).tab(), Tab::Options);
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
     assert_eq!(
         focused(&rt),
         Some(format!("persona-options-{}-add", token.0))
@@ -399,7 +431,7 @@ fn a_copy_says_its_source_is_being_read_and_changes_nothing() {
             Some("Studio".into()),
             String::new(),
         )
-        .on(Tab::Instructions);
+        .on(Tab::Advanced);
         s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
     });
     settle(&mut rt, 2);
@@ -413,7 +445,7 @@ fn a_copy_says_its_source_is_being_read_and_changes_nothing() {
     rt.update(move |s, tx| open_as_drawn(s, window, token, tx));
     settle(&mut rt, 2);
     assert!(dialog(&rt).is_none());
-    assert_eq!(editor(&rt).tab(), Tab::Instructions);
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
     assert_eq!(text(&rt), None);
 }
 
@@ -462,14 +494,14 @@ fn tab_presses_drawn_for_an_earlier_opening_do_nothing() {
         rt.update(crate::dialog::close);
         settle(&mut rt, 2);
     }
-    // With no option, a stale Insert condition… doesn't switch tabs either.
+    // With no option, a stale Insert condition… doesn’t open the options.
     let now = reopen(&mut rt, name);
     rt.update(move |s, tx| open_as_drawn(s, window, earlier, tx));
     settle(&mut rt, 2);
-    assert_eq!(editor(&rt).tab(), Tab::Instructions);
+    assert!(!shows(&rt, "Hide options"));
     rt.update(move |s, tx| open_as_drawn(s, window, now, tx));
     settle(&mut rt, 2);
-    assert_eq!(editor(&rt).tab(), Tab::Options);
+    assert!(shows(&rt, "Hide options"));
 }
 
 /// Every press in the dialog acts only on the dialog it was drawn for:

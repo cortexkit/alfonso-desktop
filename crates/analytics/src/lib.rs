@@ -23,7 +23,7 @@ extern crate alfonso_wire;
 
 #[allow(unused_imports)]
 use alfonso_wire::{
-    clock, computer_labels, model, module_name, module_names, phrases, times, wire,
+    clock, computer_labels, model, module_name, module_names, phrases, provider_names, times, wire,
 };
 
 pub mod analytics;

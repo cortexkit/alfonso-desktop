@@ -10,6 +10,8 @@
 //! end, so the steps show only what it reported: none while the hire is on its
 //! way, and on its answer the steps it finished, the one that failed and why.
 
+use std::borrow::Cow;
+
 use crate::gate::Operation;
 use crate::model::harness_name;
 use crate::wire::agent_details::{Failure, PersonaChoice, PersonaChoices, PersonaSource, Request};
@@ -24,6 +26,7 @@ use super::details_dialog::Reading;
 use super::details_dialog::harness::{Label, Offered, label, model_words, offered};
 use super::model_dialog::chosen_model_words;
 use super::paid_fold;
+use super::private_personas::{self, Follow, Versions};
 
 pub mod computers;
 pub mod follow;
@@ -204,13 +207,16 @@ pub fn name_fits(name: &str) -> bool {
     (1..=24).contains(&name.trim().chars().count())
 }
 
-/// The harness the form starts on: the head's, so a hire runs where the
-/// Alfonso it reports to runs, else OpenCode.
+/// A head's program index, or the starting index for older computers that
+/// cannot list programs. A new computer's list can have a different order.
 pub fn first_harness(head_harness: Option<&str>) -> usize {
     head_harness
         .and_then(|harness| HARNESSES.iter().position(|one| *one == harness))
         .unwrap_or(0)
 }
+
+/// What the form asks for before it can hire, while no model is picked.
+pub const PICK_MODEL: &str = "Pick a model it runs.";
 
 pub fn only_models(harness: &str) -> String {
     format!("Only models {} can run are listed.", harness_name(harness))
@@ -285,12 +291,18 @@ pub fn persona_line(choice: &PersonaChoice) -> String {
         .join(" ")
 }
 
+/// Whether a hire may take `choice` whatever else is listed. A private
+/// persona is offered by [`Form::hireable`], which knows its other versions.
 fn hireable_persona(choice: &PersonaChoice) -> bool {
     choice.selectable
         && matches!(
             choice.persona.source,
             PersonaSource::Builtin | PersonaSource::Catalog { .. }
         )
+}
+
+fn is_private(choice: &PersonaChoice) -> bool {
+    matches!(choice.persona.source, PersonaSource::Local { .. })
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -305,6 +317,14 @@ enum Listing {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reread {
+    #[default]
+    Idle,
+    Queued,
+    InFlight,
+}
+
 /// A new Fonso may start with its supervisor's model if offered. A proposal
 /// or a pick already shown in the form may not be replaced without the
 /// person choosing again.
@@ -314,16 +334,24 @@ enum WantedModel {
     Held(Selection),
 }
 
-fn preferred(model: ModelRef) -> WantedModel {
-    WantedModel::Preferred(Selection::plain(&model.provider, &model.model))
-}
-
 fn selection_words(model: &Selection, names: &Names) -> String {
     let named = ModelRef {
         provider: model.provider.clone(),
         model: model.model.clone(),
     };
     chosen_model_words(model_words(&named, names), model)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Program {
+    /// There is no previous choice. Only the selected computer can supply one.
+    Waiting,
+    /// A computer without a program list is tried by its model lists instead.
+    FromModels(usize),
+    /// A refresh must not pick again, but changing computers starts afresh.
+    FromComputer,
+    /// Explicit, inherited and restored choices outrank the computer's list.
+    Chosen,
 }
 
 /// The form's choices besides its two fields: the persona, and the harness
@@ -336,13 +364,23 @@ pub struct Form {
     /// The persona picked before the form went to another computer, which
     /// stays picked when that computer lists the very same one.
     kept_persona: Option<(String, PersonaSource)>,
-    /// A draft must never select the default in place of a removed persona.
+    /// A restored draft must not fall through to the current default if the
+    /// saved persona or its version is no longer available.
     restoring_persona: bool,
+    /// What is known of the private personas' versions.
+    private: Follow,
+    /// The persona picked is no longer in the list, so the person has to
+    /// pick another.
+    persona_gone: bool,
     harness: usize,
-    /// The harness the form started on, until the person picks one.
-    started: Option<usize>,
+    program: Program,
     lists: [Listing; 3],
+    /// The lists to read once more while what they said goes on showing.
+    rereads: [Reread; 3],
     model: Option<Selection>,
+    /// On a form’s own model, keep the recommendation separate from a
+    /// person’s choice so a new list can update only the former.
+    recommend_effort: bool,
     /// What to pick when the first list arrives from this computer.
     wanted_model: Option<WantedModel>,
     /// The proposal this hire changes, and what the form copies from it.
@@ -350,8 +388,9 @@ pub struct Form {
     /// What each persona the Made of row has shown is made of, by the id
     /// it was read under.
     previews: std::collections::BTreeMap<String, Preview>,
-    /// The last press's refusal, in words, until the form changes.
-    refused: Option<String>,
+    /// The last press's refusal and the first line for its local setup offer,
+    /// if the computer couldn't ask. The words go when the form changes.
+    refused: Option<(String, Option<String>)>,
     /// The avatar the new Alfonso is made with; none until one is drawn.
     avatar: Option<NewAvatar>,
     /// The folder a project hire's first chat starts in.
@@ -362,12 +401,13 @@ pub struct Form {
     /// The Catalog persona the form opened for, which this computer may not
     /// have installed yet ([`Form::ask_for_persona`]).
     asked: Option<PersonaChoice>,
+    asked_private: Option<String>,
 }
 
 impl Form {
     /// A form for `place`, starting on the harness `harness` (an index into
     /// [`HARNESSES`]) and preferring `model` there when it is offered.
-    pub fn new(place: Place, harness: usize, model: Option<ModelRef>) -> Self {
+    pub fn new(place: Place, harness: usize, model: Option<Selection>) -> Self {
         let start = if place.in_project() {
             start::Start::new(None, &place.folders)
         } else {
@@ -379,11 +419,15 @@ impl Form {
             persona: None,
             kept_persona: None,
             restoring_persona: false,
+            private: Follow::default(),
+            persona_gone: false,
             harness: harness.min(HARNESSES.len() - 1),
-            started: Some(harness.min(HARNESSES.len() - 1)),
+            program: Program::FromModels(harness.min(HARNESSES.len() - 1)),
             lists: Default::default(),
+            rereads: Default::default(),
             model: None,
-            wanted_model: model.map(preferred),
+            recommend_effort: false,
+            wanted_model: model.map(WantedModel::Preferred),
             proposal: None,
             previews: Default::default(),
             refused: None,
@@ -392,24 +436,29 @@ impl Form {
             paired: None,
             model_needs_pick: false,
             asked: None,
+            asked_private: None,
         }
     }
 
     /// Forgets what was read of the computer the form was on. The persona
     /// picked is remembered, and the harness and model start again from
     /// `harness` and `model`, as when a form opens.
-    fn restart(&mut self, harness: usize, model: Option<ModelRef>) {
+    fn restart(&mut self, harness: usize, model: Option<Selection>) {
         self.restoring_persona = false;
         if let Some(choice) = self.persona() {
             self.kept_persona = Some((choice.persona.id.clone(), choice.persona.source.clone()));
         }
         self.personas = Reading::Queued;
         self.persona = None;
+        self.private = Follow::default();
+        self.persona_gone = false;
         self.harness = harness.min(HARNESSES.len() - 1);
-        self.started = Some(self.harness);
+        self.program = Program::FromModels(self.harness);
         self.lists = Default::default();
+        self.rereads = Default::default();
         self.model = None;
-        self.wanted_model = model.map(preferred);
+        self.recommend_effort = false;
+        self.wanted_model = model.map(WantedModel::Preferred);
         self.model_needs_pick = false;
         self.previews.clear();
         self.refused = None;
@@ -417,7 +466,7 @@ impl Form {
 
     /// Puts a new hire on the paired computer called `computer`: its
     /// personas, models and folders are read from there from now on.
-    pub fn go_there(&mut self, computer: Option<&str>, harness: usize, model: Option<ModelRef>) {
+    pub fn go_there(&mut self, computer: Option<&str>, harness: usize, model: Option<Selection>) {
         self.restart(harness, model);
         self.start = start::Start::default();
         self.paired = Some(Box::new(start::PairedStart::new(
@@ -429,7 +478,7 @@ impl Form {
 
     /// Puts a new hire back on this computer, whose folders of the project
     /// are `folders` now.
-    pub fn come_here(&mut self, folders: Folders, harness: usize, model: Option<ModelRef>) {
+    pub fn come_here(&mut self, folders: Folders, harness: usize, model: Option<Selection>) {
         self.restart(harness, model);
         self.paired = None;
         self.start = start::Start::new(None, &folders);
@@ -440,6 +489,7 @@ impl Form {
     /// read from it anew, and what the person picked stays picked where the
     /// computer still offers it.
     pub fn read_there_again(&mut self, computer: Option<&str>) {
+        let program = self.program;
         let picked = self.start.clone();
         let wanted = self
             .model
@@ -447,9 +497,12 @@ impl Form {
             .map(WantedModel::Held)
             .or(self.wanted_model.take());
         let needs_pick = self.model_needs_pick;
+        let recommend_effort = self.recommend_effort;
         self.go_there(computer, self.harness, None);
+        self.program = program;
         self.wanted_model = wanted;
         self.model_needs_pick = needs_pick;
+        self.recommend_effort = recommend_effort;
         self.start = picked;
         self.start.close();
     }
@@ -475,11 +528,41 @@ impl Form {
         self.proposal.as_ref().map(|from| from.ask.as_str())
     }
 
+    /// Takes the answer to a read of the personas. One that reads them again
+    /// and fails leaves the list as it is; one that succeeds leaves the pick
+    /// on the same persona, for a private one on its newest version.
     pub fn finish_personas(&mut self, result: Result<PersonaChoices, Failure>) {
+        let again = self.private.rereading();
+        self.private.done();
+        if again && result.is_err() && matches!(self.personas, Reading::Read(_)) {
+            return;
+        }
+        let held = match self.persona {
+            Some(PersonaAt::Choice(_)) if again => self.persona().cloned(),
+            _ => None,
+        };
         self.personas.finish(result);
         let Reading::Read(read) = &self.personas else {
             return;
         };
+        self.private.check(read);
+        if let Some(held) = held {
+            self.persona = self
+                .private
+                .again(&read.choices, &held)
+                .filter(|at| is_private(&held) || hireable_persona(&read.choices[*at]))
+                .map(PersonaAt::Choice);
+            self.persona_gone = self.persona.is_none();
+            return;
+        }
+        if self.asked_private.is_some() {
+            self.pick_asked_private();
+            return;
+        }
+        if again && self.persona_gone {
+            return;
+        }
+        self.persona_gone = false;
         // The proposal's own persona stays picked: it isn't among the
         // choices.
         if self.persona == Some(PersonaAt::Proposal) {
@@ -504,21 +587,149 @@ impl Form {
             self.persona = read
                 .choices
                 .iter()
-                .position(|choice| same(choice) && hireable_persona(choice))
+                .enumerate()
+                .position(|(at, choice)| same(choice) && self.hireable(at))
                 .map(PersonaAt::Choice);
+            self.persona_gone = self.persona.is_none();
             return;
         }
         self.persona = read
             .choices
             .iter()
-            .position(|choice| same(choice) && hireable_persona(choice))
+            .enumerate()
+            .position(|(at, choice)| same(choice) && self.hireable(at))
             .or_else(|| {
                 read.choices
                     .iter()
                     .position(|choice| choice.is_default == Some(true) && hireable_persona(choice))
             })
             .or_else(|| read.choices.iter().position(hireable_persona))
+            .or_else(|| (0..read.choices.len()).find(|at| self.hireable(*at)))
             .map(PersonaAt::Choice);
+    }
+
+    /// Whether the choice at `at` can be hired with now: a private persona
+    /// only as the one version that stands for it.
+    fn hireable(&self, at: usize) -> bool {
+        let Reading::Read(read) = &self.personas else {
+            return false;
+        };
+        read.choices.get(at).is_some_and(|choice| {
+            hireable_persona(choice)
+                || choice.selectable
+                    && is_private(choice)
+                    && self
+                        .private
+                        .rows(&read.choices)
+                        .iter()
+                        .any(|row| row.at == at && row.why.is_none())
+        })
+    }
+
+    /// Whether the list holds a private persona, whose versions the form then
+    /// has to know.
+    pub fn has_private(&self) -> bool {
+        matches!(&self.personas, Reading::Read(read) if private_personas::any(read))
+    }
+
+    /// Whether `versions` is something new to [`Form::set_versions`].
+    pub fn learns(&self, versions: &Versions) -> bool {
+        self.private.versions() != versions
+    }
+
+    /// Takes what is known of the private personas' versions. The pick moves
+    /// to the newest version of the persona picked. False when nothing
+    /// changed.
+    pub fn set_versions(&mut self, versions: Versions) -> bool {
+        let read = match &self.personas {
+            Reading::Read(read) => Some(read),
+            _ => None,
+        };
+        if !self.private.set(versions, read) {
+            return false;
+        }
+        if let Some(read) = read
+            && let Some(PersonaAt::Choice(at)) = self.persona
+            && let Some(held) = read.choices.get(at).filter(|held| is_private(held))
+        {
+            self.persona = self
+                .private
+                .again(&read.choices, held)
+                .map(PersonaAt::Choice);
+        }
+        self.pick_asked_private();
+        true
+    }
+
+    /// Whether the personas have to be read now, for the first time or again.
+    pub fn personas_due(&self) -> bool {
+        self.personas == Reading::Queued || self.rereads_personas()
+    }
+
+    /// Whether a list already shown has to be read again. It stands until the
+    /// answer.
+    pub fn rereads_personas(&self) -> bool {
+        self.private.due() && matches!(self.personas, Reading::Read(_))
+    }
+
+    /// Whether a list already shown is being read again.
+    pub fn rereading_personas(&self) -> bool {
+        self.private.rereading() && matches!(self.personas, Reading::Read(_))
+    }
+
+    /// That read is on its way.
+    pub fn start_personas(&mut self) {
+        self.personas.start();
+        self.private.start();
+    }
+
+    /// The list read again says what the one held says.
+    pub fn personas_unchanged(&mut self) {
+        if !self.private.due() {
+            self.private.done();
+        }
+    }
+
+    /// Takes the refusal of a hire, by its code: one that says the persona is
+    /// not what the list says has the list read again.
+    pub fn persona_refused(&mut self, code: Option<&str>) {
+        if code.is_some_and(|code| PERSONA_REFUSALS.contains(&code)) {
+            self.private.ask_again();
+        }
+    }
+
+    /// The version of the private persona picked, which the form shows and a
+    /// press on Hire is for; none for any other persona.
+    pub fn picked_version(&self) -> Option<String> {
+        self.persona()?.slot()
+    }
+
+    /// The person opened the list: one that couldn't be read again for a
+    /// newer version is asked for once more.
+    pub fn list_opened(&mut self) {
+        if let Reading::Read(read) = &self.personas {
+            self.private.opened(read);
+        }
+    }
+
+    /// What a persona of the list is called.
+    pub fn persona_title<'a>(&'a self, choice: &'a PersonaChoice) -> &'a str {
+        self.private.versions().title(&choice.persona)
+    }
+
+    /// The private personas that can't be picked, each by its name, with why.
+    pub fn private_waiting(&self) -> Vec<(&str, Cow<'static, str>)> {
+        let Reading::Read(read) = &self.personas else {
+            return Vec::new();
+        };
+        self.private
+            .rows(&read.choices)
+            .into_iter()
+            .filter_map(|row| {
+                let choice = &read.choices[row.at];
+                Some((self.private.versions().name(&choice.persona), row.why?))
+            })
+            .collect()
     }
 
     /// The persona picked among Prefrontal's choices, or the one the form
@@ -532,17 +743,22 @@ impl Form {
         }
     }
 
-    /// The personas the person may pick from, by their place in the list.
+    /// The personas the person may pick from, by their place in the list: the
+    /// private ones after the rest, as the form groups them.
     pub fn persona_rows(&self) -> Vec<(usize, &PersonaChoice, bool)> {
         let Reading::Read(read) = &self.personas else {
             return Vec::new();
         };
-        read.choices
+        let mut rows: Vec<_> = read
+            .choices
             .iter()
             .enumerate()
-            .filter(|(_, choice)| hireable_persona(choice))
+            .filter(|(at, _)| self.hireable(*at))
             .filter(|(_, choice)| {
+                // A private persona is named by its version, so another of
+                // its name is no matter.
                 self.paired.is_none()
+                    || is_private(choice)
                     || read
                         .choices
                         .iter()
@@ -551,7 +767,9 @@ impl Form {
                         == 1
             })
             .map(|(at, choice)| (at, choice, self.persona == Some(PersonaAt::Choice(at))))
-            .collect()
+            .collect();
+        rows.sort_by_key(|(_, choice, _)| is_private(choice));
+        rows
     }
 
     /// Picks the persona at `at`: one of the choices the form lists, or the
@@ -568,7 +786,9 @@ impl Form {
         if !listed {
             return false;
         }
+        self.asked_private = None;
         self.persona = Some(at);
+        self.persona_gone = false;
         self.refused = None;
         true
     }
@@ -646,20 +866,66 @@ impl Form {
         self.harness
     }
 
+    /// Called once on arrival at a computer. A head can supply its program
+    /// before the list arrives, even if it is the first entry in HARNESSES.
+    pub fn begin_program(&mut self, inherited: bool) {
+        self.program = if inherited {
+            Program::Chosen
+        } else {
+            Program::Waiting
+        };
+    }
+
+    pub fn waiting_for_program(&self) -> bool {
+        self.program == Program::Waiting
+    }
+
+    pub fn chosen_program(&self) -> Option<usize> {
+        (self.program == Program::Chosen).then_some(self.harness)
+    }
+
+    /// `None` means the computer does not support listing programs. An
+    /// empty or failed list is not that answer and leaves the form waiting.
+    pub fn start_program(&mut self, program: Option<&str>) -> bool {
+        if !self.waiting_for_program() {
+            return false;
+        }
+        if let Some(name) = program {
+            let Some(at) = HARNESSES.iter().position(|&id| id == name) else {
+                return false;
+            };
+            self.harness = at;
+            self.program = Program::FromComputer;
+        } else {
+            self.program = Program::FromModels(self.harness);
+        }
+        true
+    }
+
     /// Picking another harness picks the first model it offers: the model the
     /// form started with belonged to the harness it started on.
     pub fn pick_harness(&mut self, at: usize) -> bool {
-        if at >= HARNESSES.len() || at == self.harness {
+        if at >= HARNESSES.len() {
+            return false;
+        }
+        let changed = self.waiting_for_program() || at != self.harness;
+        self.program = Program::Chosen;
+        if !changed {
             return false;
         }
         self.harness = at;
-        self.started = None;
         self.wanted_model = None;
-        if self.paired.is_some() {
+        // A list read before fills the form at once and is read again behind it.
+        // A paired computer's is waited for: an answer that comes while its list
+        // stands could be one from the computer picked before.
+        if self.paired.is_none() && matches!(self.lists[at], Listing::Read { .. }) {
+            self.queue_model_reread(at);
+        } else {
             self.lists[at] = Listing::Queued;
+            self.rereads[at] = Reread::Idle;
         }
         self.model_needs_pick = false;
-        self.model = self.first_model();
+        self.model = self.start_on_first_model();
         self.refused = None;
         true
     }
@@ -674,26 +940,42 @@ impl Form {
 
     /// The model picked, in words.
     pub fn model_words(&self, names: &Names) -> Option<String> {
-        self.model().map(|model| selection_words(model, names))
+        self.model().map(|model| selection_words(&model, names))
     }
 
     /// The model picked, as the Model field names it.
     pub fn model_label(&self, names: &Names) -> Option<Label> {
         let model = self.model()?;
-        let mut label = label(self.models(), self.listed_model(model)?, names)?;
-        label.name = chosen_model_words(label.name, model);
+        let mut label = label(self.models(), self.listed_model(&model)?, names)?;
+        label.name = chosen_model_words(label.name, &model);
         Some(label)
     }
 
     /// The harness whose models the window should read next, once.
     pub fn models_due(&self) -> Option<&'static str> {
-        (self.lists[self.harness] == Listing::Queued).then(|| self.harness())
+        if self.waiting_for_program() {
+            return None;
+        }
+        let at = self.harness;
+        (self.lists[at] == Listing::Queued || self.rereads[at] == Reread::Queued)
+            .then(|| self.harness())
+    }
+
+    /// Whether the current program's models are already being read.
+    pub fn models_reading(&self) -> bool {
+        self.lists[self.harness] == Listing::InFlight
+            || self.rereads[self.harness] == Reread::InFlight
     }
 
     pub fn start_models(&mut self, harness: &str) {
-        if let Some(at) = HARNESSES.iter().position(|one| *one == harness)
-            && (self.paired.is_none() || (at == self.harness && self.lists[at] == Listing::Queued))
-        {
+        let Some(at) = HARNESSES.iter().position(|one| *one == harness) else {
+            return;
+        };
+        if self.rereads[at] == Reread::Queued {
+            self.rereads[at] = Reread::InFlight;
+            return;
+        }
+        if self.paired.is_none() || (at == self.harness && self.lists[at] == Listing::Queued) {
             self.lists[at] = Listing::InFlight;
         }
     }
@@ -703,8 +985,14 @@ impl Form {
         let Some(at) = HARNESSES.iter().position(|one| *one == harness) else {
             return false;
         };
-        if self.paired.is_some() && (at != self.harness || self.lists[at] != Listing::InFlight) {
+        if self.paired.is_some()
+            && (at != self.harness
+                || (self.lists[at] != Listing::InFlight && self.rereads[at] != Reread::InFlight))
+        {
             return false;
+        }
+        if self.rereads[at] == Reread::InFlight {
+            self.rereads[at] = Reread::Idle;
         }
         let next = match result {
             Ok(choices) => {
@@ -743,7 +1031,7 @@ impl Form {
                     Some(WantedModel::Preferred(model)) if self.listed_model(&model).is_some() => {
                         Some(model)
                     }
-                    _ => self.first_model(),
+                    _ => self.start_on_first_model(),
                 };
             }
             self.leave_empty_harness();
@@ -755,7 +1043,9 @@ impl Form {
     /// shown has no model here, as on a new computer where its program isn't
     /// installed. With no model anywhere, the form is back where it started.
     fn leave_empty_harness(&mut self) {
-        let Some(started) = self.started else { return };
+        let Program::FromModels(started) = self.program else {
+            return;
+        };
         let empty =
             |list: &Listing| matches!(list, Listing::Read { names, .. } if names.is_empty());
         // A proposal names its harness, and a model that was refused is
@@ -772,7 +1062,7 @@ impl Form {
             .find(|at| !empty(&self.lists[*at]))
             .unwrap_or(started);
         self.wanted_model = None;
-        self.model = self.first_model();
+        self.model = self.start_on_first_model();
     }
 
     fn models(&self) -> &[Offered] {
@@ -782,8 +1072,9 @@ impl Form {
         }
     }
 
-    /// The first model an account's plan covers, without choosing its options.
-    fn first_model(&self) -> Option<Selection> {
+    /// The first model an account’s plan covers, at the program’s recommended effort.
+    fn start_on_first_model(&mut self) -> Option<Selection> {
+        self.recommend_effort = true;
         let models = self.models();
         self.plain_model_at(paid_fold::first(models.len(), |at| models[at].paid())?)
     }
@@ -842,6 +1133,7 @@ impl Form {
         self.wanted_model = None;
         self.model_needs_pick = true;
         self.lists[self.harness] = Listing::Queued;
+        self.rereads[self.harness] = Reread::Idle;
         true
     }
 
@@ -866,22 +1158,57 @@ impl Form {
         }
     }
 
+    /// Whether there are models to pick from: the list was read and isn't
+    /// empty.
+    pub fn lists_models(&self) -> bool {
+        self.offers_listed()
+            .is_some_and(|list| !list.models.is_empty())
+    }
+
     pub fn pending_models(&self) -> bool {
         self.offers_listed().is_some_and(|list| {
             list.empty_reason == Some(crate::wire::head_model::EmptyReason::ListPending)
         })
     }
 
+    /// Has the lists read again that are empty because routing may not see
+    /// some keys, each once its harness is picked. The form goes on saying so
+    /// until the new list comes. Only this computer's lists: what a paired
+    /// one keeps from its routing is changed there.
+    pub fn reread_withheld_models(&mut self) {
+        if self.paired.is_some() {
+            return;
+        }
+        for at in 0..self.lists.len() {
+            if matches!(&self.lists[at], Listing::Read { choices, .. } if choices.withheld().is_some())
+            {
+                self.queue_model_reread(at);
+            }
+        }
+    }
+
+    fn queue_model_reread(&mut self, at: usize) {
+        if self.rereads[at] == Reread::Idle {
+            self.rereads[at] = Reread::Queued;
+        }
+    }
+
+    /// Asks for a fresh list without taking the previous answer out of sight.
     pub fn reread_models(&mut self) {
-        self.lists[self.harness] = Listing::Queued;
+        if matches!(self.lists[self.harness], Listing::Read { .. }) {
+            self.queue_model_reread(self.harness);
+        }
     }
 
     /// The form is opened again after the person left it for another page, such as
     /// Sign-ins & keys. What they did there can change the models of every program,
     /// so each list is read again once its program is picked.
     pub fn resume_models(&mut self) {
-        self.started = None;
+        if !self.waiting_for_program() {
+            self.program = Program::Chosen;
+        }
         self.lists = Default::default();
+        self.rereads = Default::default();
         self.previews
             .retain(|_, preview| *preview != Preview::Reading);
     }
@@ -893,10 +1220,12 @@ impl Form {
     /// Takes the picker choice only while routing offers that exact model,
     /// effort and speed. False when nothing changed.
     pub fn pick_selection(&mut self, model: &Selection) -> bool {
-        if self.model() == Some(model) || self.listed_model(model).is_none() {
+        if self.model.as_ref() == Some(model) || self.listed_model(model).is_none() {
             return false;
         }
         self.model = Some(model.clone());
+        self.recommend_effort = model.variant.is_none();
+        self.program = Program::Chosen;
         self.model_needs_pick = false;
         self.refused = None;
         true
@@ -907,8 +1236,17 @@ impl Form {
             .is_some_and(|model| self.pick_selection(&model))
     }
 
-    pub fn model(&self) -> Option<&Selection> {
+    /// The picker edits the choice, not the recommendation the form supplies.
+    pub fn model_for_picker(&self) -> Option<&Selection> {
         self.model.as_ref()
+    }
+
+    pub fn model(&self) -> Option<Selection> {
+        let picked = self.model.clone()?;
+        match self.offers_listed() {
+            Some(list) if self.recommend_effort => Some(list.with_recommended_effort(picked)),
+            _ => Some(picked),
+        }
     }
 
     /// The edit of a field clears the last refusal: it spoke of what the
@@ -918,7 +1256,19 @@ impl Form {
     }
 
     pub fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
+        self.refused.as_ref().map(|(words, _)| words.as_str())
+    }
+
+    pub fn refusal_before_setup(&self) -> Option<&str> {
+        self.refused.as_ref()?.1.as_deref()
+    }
+
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if self.refusal_before_setup().is_none() {
+            return false;
+        }
+        self.refused = None;
+        true
     }
 
     /// Why one press can't hire yet: a field the person must fill, a choice
@@ -926,12 +1276,38 @@ impl Form {
     pub fn blocked(&self, purpose: &str, name: &str) -> Option<&'static str> {
         missing(&self.place.placement, purpose, name)
             .or_else(|| self.catalog_picked().then_some(PROPOSED_CATALOG))
+            .or_else(|| self.persona_blocked())
             .or_else(|| {
                 (self.persona().is_none() && self.proposal_persona().is_none())
                     .then_some(READING_PERSONAS)
             })
-            .or_else(|| self.model().is_none().then_some("Pick a model it runs."))
+            .or_else(|| self.model().is_none().then_some(PICK_MODEL))
             .or_else(|| self.folder_blocked())
+    }
+
+    /// Why the persona picked can't be hired with now: it is gone, or a newer
+    /// version of it isn't in the list yet.
+    fn persona_blocked(&self) -> Option<&'static str> {
+        if self.persona_gone {
+            return Some(if self.paired.is_some() {
+                private_personas::GONE_THERE
+            } else {
+                private_personas::GONE_HERE
+            });
+        }
+        match (&self.personas, self.persona) {
+            (Reading::Read(read), Some(PersonaAt::Choice(at)))
+                if self.persona().is_some_and(is_private) && !self.hireable(at) =>
+            {
+                Some(match self.private.why(&read.choices, at) {
+                    Cow::Borrowed(why) => why,
+                    // Said with the computer's name in the list; the form
+                    // names that computer in a row of its own.
+                    Cow::Owned(_) => private_personas::CANT_TELL,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The hire one press on Hire authorises, under a new `key`, or none
@@ -959,7 +1335,7 @@ impl Form {
             configuration,
             purpose: purpose_of(purpose).map(str::to_owned),
             harness: self.harness().into(),
-            model: self.model()?.clone(),
+            model: self.model()?,
             placement: self.place.placement.clone(),
             proposal: self.proposal().map(str::to_owned),
             avatar: self.avatar.clone(),
@@ -972,7 +1348,11 @@ impl Form {
     /// A refusal brings the form back with its words; the next press sends
     /// a new hire under a new key.
     pub fn refuse(&mut self, words: String) {
-        self.refused = Some(words);
+        self.refuse_here(words, None);
+    }
+
+    pub fn refuse_here(&mut self, words: String, setup_first: Option<String>) {
+        self.refused = Some((words, setup_first));
     }
 }
 
@@ -1167,6 +1547,14 @@ impl Making {
 
     pub fn request(&self) -> &Request {
         &self.request
+    }
+
+    /// The hire `was` was refused with nothing made, and goes again as `next`.
+    /// What the person tries again later is that one.
+    pub fn goes_as(&mut self, was: &Request, next: Request) {
+        if *was == self.request && self.state == State::Sending {
+            self.request = next;
+        }
     }
 
     /// Takes the answer to `request`; false for an answer to another send.
@@ -1481,6 +1869,12 @@ impl Making {
 }
 
 const FAILED: &str = "The hire couldn't be made.";
+/// Refusals that say the persona is no longer what the form's list says.
+const PERSONA_REFUSALS: [&str; 3] = [
+    private_personas::MISSING,
+    "hire_local_persona_ambiguous",
+    "hire_persona_changed",
+];
 /// Prefrontal goes on with a hire whose step failed.
 const RETRIED: &str = "It's tried again by itself.";
 const CATALOG_NEEDS_PROJECT: &str = "A catalog persona needs a project. Hire it into a project, or give the workspace head a built-in or local persona.";
@@ -1558,6 +1952,9 @@ fn reason(
         "identity_refused" => format!("{name} couldn't be made under that name."),
         // A project registered in a terminal belongs to no workspace, and a
         // Fonso is hired into one.
+        "project_unknown" => format!(
+            "This project is new, and {on} doesn\u{2019}t know it yet. Hire again in a moment."
+        ),
         "unresolved_workspace" => "This project isn\u{2019}t in a workspace yet. Open it under \
                                    Projects & Workspaces, choose Move to, then hire again."
             .into(),
@@ -1572,6 +1969,20 @@ fn reason(
         // The second is the same step for a persona from the Catalog.
         "persona_failed" | "hire_catalog_activation_pending" => {
             "Its persona couldn't be set.".into()
+        }
+        private_personas::MISSING => private_personas::gone(on),
+        // Two personas the person made have one name.
+        "hire_local_persona_ambiguous" => {
+            format!("More than one persona on {on} has that name. Pick one again.")
+        }
+        "hire_persona_changed" => {
+            "This persona changed in the meantime. Pick it again, then hire.".into()
+        }
+        "persona_dependency_missing" => {
+            format!(
+                "Something this persona needs isn\u{2019}t installed on {on}. Install it, then \
+                 hire."
+            )
         }
         "persona_not_ready" => explained(detail, "Its persona isn't ready to use yet."),
         "persona_not_head_persona" => {

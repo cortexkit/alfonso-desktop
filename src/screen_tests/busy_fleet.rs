@@ -74,6 +74,7 @@ pub(super) fn window(page: &str) -> Runtime<App> {
             "Fleet" => crate::apply_cache_feed(s, crate::cache_feed_page()),
             "Rooms" => room_readings(s),
             "Artifacts" => artifact_readings(s),
+            "Permissions" => permission_readings(s),
             _ => {}
         }
         if let Some(root) = custom_root(s, page) {

@@ -185,6 +185,174 @@ fn a_busy_runner_is_left_as_long_as_it_asks_and_at_least_thirty_seconds() {
     assert_eq!(outbox.due_retries_at(41.5, until).due, ["client-1"]);
 }
 
+/// A locked vault opens when the person unlocks it, so a message whose chat
+/// can't be opened until then never ends as not sent, and says what it waits
+/// for. Coming back to a window tries at once, whatever time was named.
+#[test]
+fn a_message_waits_for_a_locked_vault_without_an_end() {
+    let locked = json!({"class": "transient", "cause": "key_unavailable", "retryAfterMs": 300_000});
+    let mut outbox = one(SendState::Sending);
+    answer(&mut outbox, Err(refusal("runner_refused", locked.clone())));
+    let start = super::now_ms();
+    outbox.due_retries_at(0., start);
+    outbox.due_retries_at(6., start + 6_000);
+    let shown = shown_at(&outbox, start + 6_000);
+    assert_eq!(shown.line, "Waiting for the Credential Vault");
+    assert!(shown.reason.as_deref().unwrap().ends_with("once it opens."));
+    let offered: Vec<_> = shown.choices().collect();
+    assert!(
+        offered.contains(&Choice::TryNow),
+        "the person can try it sooner: {offered:?}"
+    );
+    // Hours later it still waits, also after the app was closed in between.
+    let later = start + 5 * 3_600_000;
+    let kept = outbox.kept();
+    let mut outbox = Outbox::default();
+    for (agent, saved) in &kept {
+        outbox.restore_kept(agent, saved, CLOSED_WHILE_SENDING);
+    }
+    outbox.due_retries_at(0., later);
+    assert!(outbox.sent[0].resends());
+    outbox.retry_waiting_now();
+    assert_eq!(outbox.due_retries_at(1., later).due, ["client-1"]);
+    // Any other refusal after that counts from then on.
+    answer(
+        &mut outbox,
+        Err(refusal("runner_refused", json!({"class": "transient"}))),
+    );
+    assert!(outbox.sent[0].keeps_trying().is_some());
+    assert_ne!(
+        shown_at(&outbox, later).line,
+        "Waiting for the Credential Vault"
+    );
+}
+
+/// So does one whose chat isn't back from the backup yet, and it says what the
+/// runner waits for. What never changes by itself ends as not sent.
+#[test]
+fn a_message_waits_for_a_chat_that_comes_back_from_the_backup() {
+    let mut outbox = one(SendState::Sending);
+    let restoring = json!({"class": "transient", "runnerCode": "session_restoring",
+        "cause": "needs_folder", "path": "/home/robin/bakehouse"});
+    answer(&mut outbox, Err(refusal("runner_refused", restoring)));
+    let start = super::now_ms();
+    outbox.due_retries_at(0., start);
+    let a_day = start + 24 * 3_600_000;
+    outbox.due_retries_at(6., a_day);
+    let shown = shown_at(&outbox, a_day);
+    assert_eq!(shown.line, "Waiting for this chat to come back");
+    assert_eq!(
+        shown.reason.as_deref(),
+        Some(
+            "This chat comes back once its folder is chosen on this computer. It was \
+             /home/robin/bakehouse."
+        )
+    );
+    assert!(shown.choices().any(|choice| choice == Choice::TryNow));
+    for (detail, words) in [
+        (
+            json!({"class": "final", "runnerCode": "session_not_backed_up"}),
+            "chat\u{2019}s messages are missing on this computer, and the backup doesn\u{2019}t \
+             hold them",
+        ),
+        (
+            json!({"class": "final", "runnerCode": "session_restoring", "cause": "needs_owner"}),
+            "chat can be read here, but nobody on this computer answers for its account yet",
+        ),
+    ] {
+        let mut outbox = one(SendState::Sending);
+        answer(&mut outbox, Err(refusal("runner_refused", detail)));
+        assert!(!outbox.sent[0].resends());
+        let shown = shown_at(&outbox, start);
+        let said = format!("{} {}", shown.line, shown.reason.unwrap_or_default());
+        assert!(said.contains(words), "{said}");
+    }
+}
+
+/// A chat whose last reply is paused takes no message until the reply goes on
+/// or is stopped, and the message says what the pause waits for.
+#[test]
+fn a_message_behind_a_paused_reply_says_what_the_pause_waits_for() {
+    for (cause, words) in [
+        (
+            Some("auth_required"),
+            "until its sign-in or key works again",
+        ),
+        (Some("account_limit"), "until a model account has room"),
+        (Some("spend_limit"), "A spending limit pauses"),
+        (Some("spend_check"), "spending"),
+        (Some("tool_held"), "waits for an approval"),
+        (Some("restart"), "goes on after a restart"),
+        (Some("brand_new"), "last reply is paused"),
+        (None, "last reply is paused"),
+    ] {
+        let mut outbox = one(SendState::Sending);
+        let mut detail = json!({"class": "transient", "runnerCode": "run_paused"});
+        if let Some(cause) = cause {
+            detail["cause"] = cause.into();
+        }
+        answer(&mut outbox, Err(refusal("runner_refused", detail)));
+        assert!(outbox.sent[0].resends(), "{cause:?}: it is given up");
+        let start = super::now_ms();
+        outbox.due_retries_at(0., start);
+        outbox.due_retries_at(6., start);
+        let shown = shown_at(&outbox, start);
+        let said = format!("{} {}", shown.line, shown.reason.unwrap_or_default());
+        assert!(said.contains(words), "{cause:?}: {said}");
+        // A message behind a paused reply follows that reply's deadline.
+        let without_end = !matches!(cause, Some("restart" | "brand_new") | None);
+        outbox.due_retries_at(7., start + 24 * 3_600_000);
+        assert_eq!(
+            outbox.sent[0].resends(),
+            without_end,
+            "{cause:?} a day later"
+        );
+        assert_eq!(
+            said.contains("Waiting for the reply before it"),
+            without_end
+        );
+    }
+}
+
+/// The time an account's refusal named belongs to the model it was about. With
+/// another model, and after a new sign-in, the message tries once.
+#[test]
+fn a_new_model_or_sign_in_ends_the_wait_for_the_old_ones_account() {
+    let at_limit = || {
+        let mut outbox = one(SendState::Sending);
+        answer(
+            &mut outbox,
+            Err(refusal(
+                "runner_refused",
+                json!({"class": "transient", "runnerCode": "account_limit_exhausted",
+                       "retryAfterMs": 10_800_000}),
+            )),
+        );
+        outbox
+    };
+    let mut outbox = at_limit();
+    let agents = outbox.wait_for_accounts();
+    let [agent] = agents.as_slice() else {
+        panic!("one Fonso waits: {agents:?}");
+    };
+    assert!(
+        !outbox.model_is(agent, "claude"),
+        "what it had when it was refused"
+    );
+    assert!(!outbox.model_is(agent, "claude"));
+    assert!(!outbox.model_is("another", "gpt"));
+    assert!(outbox.due_retries_at(60., super::now_ms()).due.is_empty());
+    assert!(outbox.model_is(agent, "gpt"));
+    assert_eq!(
+        outbox.due_retries_at(61., super::now_ms()).due,
+        ["client-1"]
+    );
+    let mut outbox = at_limit();
+    outbox.due_retries_at(0., super::now_ms());
+    assert!(outbox.accounts_changed());
+    assert_eq!(outbox.due_retries_at(1., super::now_ms()).due, ["client-1"]);
+}
+
 /// A message refused for a reason waiting won't change couldn't be sent: it
 /// never goes again, says why on its own line, and offers Edit and Delete.
 #[test]

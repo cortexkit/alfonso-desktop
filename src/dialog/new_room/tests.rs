@@ -231,6 +231,51 @@ fn fields(rt: &Runtime<App>) -> (String, bool, String, String, Option<String>, b
     )
 }
 
+/// The answer to the form's room comes while a question that the person
+/// reached by its notification covers the form.
+#[test]
+fn a_room_answered_under_a_question_lands_in_its_form() {
+    for is_made in [false, true] {
+        let mut rt = window(made());
+        let ids = filled_form(&mut rt, 1);
+        assert_eq!(ids.len(), 1);
+        let before = fields(&rt);
+        let asks = rt.state.model.asks.iter();
+        let mut asks = asks.filter(|ask| ask.hire.is_none());
+        let question = asks.next().expect("the sample has a question").id.clone();
+        // The room is on its way.
+        rt.update(|s, _| super::opened(s, FIRST).unwrap().sending = Some("sent-1".into()));
+        crate::screen_tests::click_notification(&mut rt, &question);
+        let result = if is_made {
+            made()(Op::CoreRoomCreate)
+        } else {
+            refused()
+        };
+        rt.update(move |s, _| {
+            super::finished(s, "sent-1", TITLE.trim(), wire::creation_outcome(result));
+        });
+        settle(&mut rt, 2);
+        let window = rt.state.windows.first();
+        assert!(
+            matches!(&*window.dialog, Some(Dialog::Ask(opened)) if opened.id == question),
+            "made: {is_made}: the question went"
+        );
+        assert_eq!(window.covered_dialogs.len(), usize::from(!is_made));
+        key(&mut rt, Key::Escape, Mods::default());
+        if is_made {
+            assert!(rt.state.windows.first().dialog.is_none());
+            continue;
+        }
+        let after = fields(&rt);
+        assert_eq!(
+            (&after.0, after.1, &after.2),
+            (&before.0, before.1, &before.2)
+        );
+        assert!(after.4.is_some(), "the form doesn't say why");
+        assert!(!after.5, "the form still waits");
+    }
+}
+
 fn sent(rt: &Runtime<App>) -> &[(Op, Vec<u8>)] {
     &rt.state
         .room_calls

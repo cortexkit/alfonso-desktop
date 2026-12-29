@@ -99,6 +99,9 @@ fn words(parts: &[Part]) -> Vec<String> {
             Part::Title(words) => format!("# {words}"),
             Part::Code(words) => format!("code {words}"),
             Part::Line(words) => words.clone(),
+            Part::Tick { label, ticked } => {
+                format!("[{}] {label}", if *ticked { "x" } else { " " })
+            }
             Part::List(listed) => {
                 let line = |one: &Listed| match &one.more {
                     Some(more) => format!("- {}: {more}", one.words),
@@ -351,6 +354,66 @@ fn the_code_asks_whether_both_computers_show_it() {
     );
 }
 
+fn next_events(id: &str) -> Vec<serde_json::Value> {
+    let vectors: serde_json::Value =
+        serde_json::from_str(fixture!("computer-pairing-ops-v13-pretag/cases.json")).unwrap();
+    vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == id)
+        .unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn callosum_recordings_the_second_person_gets_the_new_pairing_deadline() {
+    let mut pairing = at(Step::Waiting);
+    let events = next_events("watch_live_to_paired");
+    // At the instant the other person says yes, the first deadline has only
+    // 75 seconds left, while the person here gets another full two minutes.
+    let now = 4_000_000_045_000;
+    let shown =
+        |pairing: &Pairing| words(&strip(&computer("available"), names(), pairing, None, now));
+    for event in &events[..3] {
+        let notice = crate::wire::pairing::notice(&serde_json::to_vec(event).unwrap())
+            .unwrap()
+            .unwrap();
+        pairing.apply_notice(pairing.generation(), Ok(notice));
+    }
+    assert_eq!(
+        shown(&pairing)[2],
+        "Compare it with the code on Build box. Answer within 1:15."
+    );
+    let peer = crate::wire::pairing::notice(&serde_json::to_vec(&events[3]).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(pairing.apply_notice(pairing.generation(), Ok(peer)));
+    assert_eq!(
+        shown(&pairing)[2..4],
+        ["Build box says they match.", "Answer within 2:00."]
+    );
+}
+
+#[test]
+fn callosum_recordings_a_copy_has_no_old_computer_to_unpair() {
+    let events = next_events("watch_failed_copy_of_this_computer");
+    let event = crate::wire::pairing::step(&serde_json::to_vec(&events[0]).unwrap())
+        .unwrap()
+        .unwrap();
+    let pairing = at(event);
+    assert_eq!(
+        words(&parts(&pairing, None)),
+        [
+            "# Nothing was paired.",
+            "Build box has the same computer ID as this computer, as a copy of it would. CortexKit can’t use the copy as a computer of its own: install it on a system that never had CortexKit.",
+            "[Close]",
+        ]
+    );
+}
+
 /// Where the app goes along, one more line under the code says what the
 /// press adds, and only what will be sent: without the approval key it
 /// doesn't speak of answering. The press names the same at the gate, and
@@ -375,6 +438,7 @@ fn the_line_under_the_code_and_the_gate_name_what_goes_along() {
         let along = Along {
             device_key: device.clone(),
             approval,
+            computers: None,
         };
         let pairing = at(code(false));
         let candidate = computer("available");
@@ -411,6 +475,67 @@ fn the_line_under_the_code_and_the_gate_name_what_goes_along() {
     }
 }
 
+/// The box says what the other computer may do here, the operation names it
+/// once it is ticked, and a press drawn beside another state of it does
+/// nothing.
+#[test]
+fn the_box_about_adding_computers_is_part_of_they_match() {
+    let pairing = at(code(false));
+    let candidate = computer("available");
+    let held = crate::wire::computers::Computers::default();
+    let along = |computers| Along {
+        device_key: "ab".repeat(32),
+        approval: None,
+        computers,
+    };
+    let under = |computers| UnderCode {
+        also: None,
+        computers,
+    };
+    for (computers, line, named) in [
+        (None, None, false),
+        (
+            Some(false),
+            Some("[ ] Build box may also add computers to mac-garden"),
+            false,
+        ),
+        (
+            Some(true),
+            Some("[x] Build box may also add computers to mac-garden"),
+            true,
+        ),
+    ] {
+        let along = along(computers);
+        let shown = super::strip(
+            &candidate,
+            names(),
+            &pairing,
+            None,
+            Some(&along),
+            None,
+            1_000_000,
+        );
+        let shown = words(&shown);
+        // It stands last before the buttons.
+        let last = shown[shown.len() - 2].as_str();
+        assert_eq!(last.starts_with('[').then_some(last), line);
+        let press = |drawn| {
+            let along = Some(along.clone());
+            press_reviewed(Action::Match, &candidate, &pairing, along, &held, &drawn)
+        };
+        let Press::Send(write) = press(under(computers)) else {
+            panic!("They match sends");
+        };
+        let choice = write.operation().choice;
+        assert_eq!(choice.ends_with("; may add computers here"), named);
+        for other in [None, Some(false), Some(true)] {
+            if other != computers {
+                assert_eq!(press(under(other)), Press::Ignore);
+            }
+        }
+    }
+}
+
 /// "They match" takes one press: it sends the answer at once, and the row
 /// then waits on the system's prompt with no buttons.
 #[test]
@@ -438,6 +563,48 @@ fn they_match_sends_on_one_press_and_the_row_waits_for_the_prompt() {
     assert_eq!(
         press(Action::Mismatch, &computer("available"), &pairing),
         Press::Ignore
+    );
+}
+
+/// Once this computer's answer went through, the row says whose turn it is and
+/// never asks here again, also when the code comes once more with a later end.
+#[test]
+fn after_its_own_yes_the_row_waits_for_the_other_computer() {
+    let mut pairing = at(code(false));
+    let generation = pairing.generation();
+    pairing.change(generation, |session| session.confirmed = true);
+    assert_eq!(
+        words(&parts(&pairing, None)),
+        [
+            "# Now answer on Build box",
+            "code 482 913",
+            "mac-garden says they match. Build box has 1:58 to answer.",
+            "[Cancel (c)]",
+        ]
+    );
+    for action in [Action::Match, Action::Mismatch] {
+        let press = press(action, &computer("available"), &pairing);
+        assert_eq!(press, Press::Ignore);
+    }
+    pairing.change(generation, |session| {
+        session.step = Step::Code {
+            code: "482 913".into(),
+            confirm_by: 1_000_000 + 120_000,
+            peer_confirmed: false,
+        };
+    });
+    assert_eq!(
+        words(&parts(&pairing, None))[2],
+        "mac-garden says they match. Build box has 2:00 to answer."
+    );
+    pairing.change(generation, |session| session.step = code(true));
+    assert_eq!(
+        words(&parts(&pairing, None))[..3],
+        [
+            "# Pairing with Build box\u{2026}",
+            "code 482 913",
+            "Both computers say they match.",
+        ]
     );
 }
 

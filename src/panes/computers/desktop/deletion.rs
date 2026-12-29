@@ -225,14 +225,16 @@ fn sign_in_steps(s: &InWindow, pane: u64, sign_in: Option<&Joining>) -> El {
                 account.refusal.as_deref(),
                 account.page.is_some() || (preview && matches!(joining, Joining::Browser { .. })),
                 s.panes.computers.desktop.copied_until.is_some(),
+                (s.model.now, s.zone()),
             );
             col()
                 .min_w(0.)
                 .gap(scale::S8)
                 .children(parts.into_iter().map(|part| {
                     match part {
-                        Part::Line(message) => words(message, p),
+                        Part::Line(message) => words(s, message),
                         Part::Code(code) => big_code(code, p),
+                        Part::Command(command) => super::waiting_command(s, pane, command),
                         Part::Field(asks) => field(s, pane, asks),
                         Part::Buttons(buttons) => group().children(
                             buttons

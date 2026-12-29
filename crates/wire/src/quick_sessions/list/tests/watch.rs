@@ -41,6 +41,41 @@ fn activity_notices_relist_once_per_scope_and_replace_old_activity() {
 }
 
 #[test]
+fn quick_session_error_mark_uses_the_list_and_not_the_model_receipt() {
+    let (mut s, owner, _, watch) = start(None);
+    let (first, _) = take(&mut s, &owner, None);
+    let mut a = row(COMPUTER, "P", "a");
+    let address = key(&owner, "a");
+    end(&mut s, &first, [a.clone()]);
+
+    refresh(&mut s, &watch, 1);
+    let (page, _) = take(&mut s, &owner, None);
+    assert!(s.observe_model(&owner, serde_json::from_value(a.clone()).unwrap()));
+    a["last_turn_failed"] = json!({
+        "at_ms": 100, "code": "provider_code", "message": "provider message", "in_a_row": 1,
+    });
+    end(&mut s, &page, [a.clone()]);
+    assert_eq!(
+        s.row(&address)
+            .unwrap()
+            .last_turn_failed
+            .as_ref()
+            .unwrap()
+            .at_ms,
+        100
+    );
+
+    a.as_object_mut().unwrap().remove("last_turn_failed");
+    assert!(s.observe_model(&owner, serde_json::from_value(a.clone()).unwrap()));
+    assert!(s.row(&address).unwrap().last_turn_failed.is_some());
+
+    refresh(&mut s, &watch, 2);
+    let (page, _) = take(&mut s, &owner, None);
+    end(&mut s, &page, [a]);
+    assert!(s.row(&address).unwrap().last_turn_failed.is_none());
+}
+
+#[test]
 fn one_subscription_only_while_held_and_usable() {
     let owner = OwnerKey::new(COMPUTER);
     let mut s = Sessions::new(2);

@@ -689,7 +689,7 @@
  "work": {
   "Clio": [
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Comment review: pickup sketch",
     "state": "running",
     "at": 1792843140000,
@@ -697,7 +697,7 @@
     "note": "Reading five files"
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Comment review: opening hours comment",
     "state": "delivered",
     "at": 1792833840000,
@@ -705,7 +705,7 @@
     "note": "Nothing to fix"
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Calendar tool docs",
     "state": "delivered",
     "at": 1792670400000,
@@ -713,14 +713,14 @@
     "note": "Eleven pages read"
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Florist’s order form read",
     "state": "delivered",
     "at": 1792670400000,
     "model": "sonnet 4.x"
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Payment emails reread",
     "state": "delivered",
     "at": 1792670400000,
@@ -728,7 +728,7 @@
     "note": "17 quotes not checked"
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "cake photo file size report",
     "state": "settled",
     "at": 1787572800000,
@@ -737,7 +737,7 @@
     "score": 92
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Order page accessibility inventory",
     "state": "settled",
     "at": 1787572800000,
@@ -746,7 +746,7 @@
     "score": 93
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Old order emails study",
     "state": "settled",
     "at": 1787572800000,
@@ -755,7 +755,7 @@
     "score": 95
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "date-picker form validation",
     "state": "settled",
     "at": 1787572800000,
@@ -765,7 +765,7 @@
   ],
   "Celia": [
    {
-    "type": "consult",
+    "type": "Athena",
     "title": "Athena: who may turn the main switch back on",
     "state": "delivered",
     "at": 1792828800000,
@@ -773,7 +773,7 @@
     "note": "Verdict: only from the settings page, for now"
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Shared check for plugs and heating",
     "state": "settled",
     "at": 1792756800000,
@@ -784,7 +784,7 @@
   ],
   "Mae": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Reader page: sentence pairs",
     "state": "running",
     "at": 1792841880000,
@@ -793,7 +793,7 @@
     "note": "Three of five tests pass"
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Reader page: changed words list",
     "state": "running",
     "at": 1792842660000,
@@ -801,7 +801,7 @@
     "iq": 50
    },
    {
-    "type": "consult",
+    "type": "Athena",
     "title": "Athena: reader page plan review",
     "state": "delivered",
     "at": 1792832400000,
@@ -809,7 +809,7 @@
     "note": "Three remarks, all fixed"
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Glossary page field names",
     "state": "delivered",
     "at": 1792825200000,
@@ -818,7 +818,7 @@
   ],
   "Colin": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Walk detail page sections",
     "state": "running",
     "at": 1792842360000,
@@ -826,7 +826,7 @@
     "iq": 70
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Map loads in parts",
     "state": "settled",
     "at": 1792821600000,
@@ -835,7 +835,7 @@
     "score": 90
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Phone map tile loading rules",
     "state": "delivered",
     "at": 1792818000000,
@@ -844,7 +844,7 @@
   ],
   "Alma": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Waiting list reads from its own walk",
     "state": "running",
     "at": 1792843020000,
@@ -852,14 +852,14 @@
     "iq": 85
    },
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Sign-up form changes since August 21",
     "state": "running",
     "at": 1792843080000,
     "model": "sonnet 4.x"
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Calendar reads the walk’s end",
     "state": "settled",
     "at": 1792670400000,
@@ -870,7 +870,7 @@
   ],
   "Milo": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Slip printer: 80 mm paper and test page",
     "state": "running",
     "at": 1792842540000,
@@ -878,7 +878,7 @@
     "iq": 70
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Spare box: network and printer setup",
     "state": "delivered",
     "at": 1792840800000,
@@ -888,7 +888,7 @@
   ],
   "Stella": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Queued emails sent out in order",
     "state": "settled",
     "at": 1792832400000,
@@ -897,7 +897,7 @@
     "score": 91
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Pauses between retries",
     "state": "settled",
     "at": 1792825200000,
@@ -908,14 +908,14 @@
   ],
   "Abel": [
    {
-    "type": "sidekick",
+    "type": "Sidekick",
     "title": "Search result sample, week one",
     "state": "delivered",
     "at": 1792825200000,
     "model": "sonnet 4.x"
    },
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Better sorting",
     "state": "settled",
     "at": 1792756800000,
@@ -926,7 +926,7 @@
   ],
   "Theodore": [
    {
-    "type": "mason",
+    "type": "Mason",
     "title": "Per-album size report",
     "state": "settled",
     "at": 1792836000000,

@@ -4,7 +4,13 @@ pub use occipital_lang::{DisplayText, MarkdownKind, Tree, TreeNode, TreeValue};
 
 pub mod refresh;
 
-use crate::panes::call_view::{page::PageParts, resumed};
+use crate::panes::{
+    call_view::{
+        page::{PageParts, PagePictures},
+        resumed,
+    },
+    document,
+};
 use crate::wire::tool_display::{
     Call, Display, PinView, Read, Slot, SlotState, ToolDisplay, page_reads,
 };
@@ -244,7 +250,7 @@ pub fn several_named_diffs(tree: &Tree) -> bool {
     count(&tree.blocks) >= 2
 }
 
-/// A written file and the line boundary between its preview and the rest.
+/// A written or read file and the line boundary between its preview and the rest.
 pub struct FileContent<'a> {
     pub path: &'a str,
     pub text: &'a str,
@@ -255,14 +261,29 @@ pub struct FileContent<'a> {
 
 impl<'a> FileContent<'a> {
     pub fn from_props(props: &'a [(DisplayText, TreeValue)]) -> Self {
+        // The template supplies the whole file, not a cut preview.
+        Self::of(text_prop(props, "path"), text_prop(props, "text"))
+    }
+
+    pub fn of(path: &'a str, text: &'a str) -> Self {
         // A document needs a contiguous prefix so its Markdown can still be
-        // parsed. The template supplies the whole file, not a cut preview.
-        Self::new(text_prop(props, "path"), text_prop(props, "text"), 17)
+        // parsed.
+        Self::new(path, text, 17)
     }
 
     fn new(path: &'a str, text: &'a str, limit: usize) -> Self {
         let lines = text.lines().count();
-        let kept = limit.min(lines);
+        let mut kept = limit.min(lines);
+        // A table's head without the row of dashes below it is no table yet,
+        // and would show its bars. It stays with the rows that are hidden.
+        if kept > 1 && document::language(path) == "markdown" {
+            let mut around = text.lines().skip(kept - 1);
+            if around.next().is_some_and(|head| head.contains('|'))
+                && around.next().is_some_and(is_table_rule)
+            {
+                kept -= 1;
+            }
+        }
         let hidden = lines - kept;
         let cut = if hidden == 0 {
             text.len()
@@ -279,7 +300,7 @@ impl<'a> FileContent<'a> {
     }
 
     pub fn is_markdown(&self) -> bool {
-        crate::panes::document::language(self.path) == "markdown"
+        document::language(self.path) == "markdown"
     }
 
     pub fn line_count(&self) -> String {
@@ -290,6 +311,15 @@ impl<'a> FileContent<'a> {
     pub fn preview(&self) -> (&'a str, usize) {
         (&self.text[..self.cut], self.hidden)
     }
+}
+
+/// Whether `line` is the row of dashes between a table's head and its rows.
+fn is_table_rule(line: &str) -> bool {
+    line.contains('|')
+        && line.contains('-')
+        && line
+            .chars()
+            .all(|mark| matches!(mark, '|' | '-' | ':' | '>' | ' ' | '\t'))
 }
 
 fn every(nodes: &[TreeNode], known: &dyn Fn(&str) -> bool) -> bool {
@@ -350,6 +380,7 @@ pub fn say_lowered(
         copying: false,
         shell: &no_shell,
         lowered,
+        pictures: None,
     };
     words(node, path, parts, &reading);
 }
@@ -372,6 +403,7 @@ pub fn copy_text_with_shell<'a>(
         copying: true,
         shell: &shell,
         lowered: None,
+        pictures: None,
     };
     let parts = read_blocks(tree, &reading);
     (!parts.is_empty()).then(|| parts.join("\n"))
@@ -387,14 +419,25 @@ pub(crate) fn lowered_words(
     now_ms: u64,
     copying: bool,
 ) -> Vec<String> {
+    let pictures = (!copying).then(|| lowered.pictures());
     let reading = Reading {
         waiting,
         now_ms,
         copying,
         shell: &no_shell,
         lowered: Some(lowered),
+        pictures: pictures.as_ref(),
     };
-    read_blocks(tree, &reading)
+    let mut parts = read_blocks(tree, &reading);
+    if let Some(pictures) = pictures.filter(|_| lowered.attachments_before.is_none()) {
+        parts.extend(
+            pictures
+                .attached
+                .iter()
+                .map(|&at| lowered.attachments[at].name.clone()),
+        );
+    }
+    parts
 }
 
 fn read_blocks<'a, F>(tree: &Tree, reading: &Reading<'_, F>) -> Vec<String>
@@ -423,12 +466,30 @@ struct Reading<'r, F> {
     /// component. Their words and a followed shell's live output then
     /// come from the lowered page.
     lowered: Option<&'r PageParts>,
+    pictures: Option<&'r PagePictures>,
 }
 
 fn words<'a, F>(node: &TreeNode, path: &[usize], parts: &mut Vec<String>, reading: &Reading<'_, F>)
 where
     F: Fn(ShellOutput<'_>) -> Option<&'a str>,
 {
+    if let (Some(lowered), Some(pictures)) = (reading.lowered, reading.pictures) {
+        if lowered.attachments_before.as_deref() == Some(path) {
+            parts.extend(
+                pictures
+                    .attached
+                    .iter()
+                    .map(|&at| lowered.attachments[at].name.clone()),
+            );
+        }
+        if pictures
+            .hidden
+            .iter()
+            .any(|&(block, _)| lowered.blocks[block].path == path)
+        {
+            return;
+        }
+    }
     let TreeNode::Component {
         name,
         props,
@@ -645,6 +706,19 @@ mod tests {
         assert_eq!(file.line_count(), "3 lines");
         assert_eq!(file.preview(), ("é\r\n\r\n", 1));
         assert_eq!(file.text, "é\r\n\r\nlast\n");
+    }
+
+    #[test]
+    fn a_preview_never_ends_between_a_tables_head_and_its_dashes() {
+        let text = "# Tides\n\n| Harbour | High |\n| --- | ---: |\n| North | 4.1 |\n";
+        let (shown, hidden) = FileContent::new("tides.md", text, 3).preview();
+        assert_eq!((shown, hidden), ("# Tides\n\n", 3), "the bars would show");
+        for limit in [2, 4] {
+            let (shown, hidden) = FileContent::new("tides.md", text, limit).preview();
+            assert_eq!((shown.lines().count(), hidden), (limit, 5 - limit));
+        }
+        let (code, _) = FileContent::new("tides.txt", text, 3).preview();
+        assert_eq!(code.lines().count(), 3, "plain text shows its bars anyway");
     }
 
     #[test]

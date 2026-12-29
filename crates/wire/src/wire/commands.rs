@@ -315,16 +315,33 @@ fn same_value(default: Option<&Value>, value: &Value) -> bool {
     }
 }
 
-pub fn reason_words(code: &str) -> &'static str {
-    match code {
+/// A preview can use saved state without reading the whole chat. Only the
+/// run may discover that there's nothing to do. Neither reply means that
+/// a change was applied or that the command failed.
+pub fn nothing_to_do(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "no_safe_boundary" | "within_keep" | "nothing_to_summarize" => "Nothing to summarize yet.",
         "nothing_to_land" => "Nothing is waiting to land.",
         "queued_in_recent_tail" => "What's queued is all recent work, which a flush keeps for now.",
+        _ => return None,
+    })
+}
+
+const NOT_READY: &str = "Not ready yet. Try again in a moment.";
+const SUMMARY_OFF: &str = "Summaries are turned off for this chat.";
+const SUMMARY_WAIT: &str = "A summary is in progress. Try again when it finishes.";
+
+pub fn reason_words(code: &str) -> &'static str {
+    match code {
+        "not_ready" => NOT_READY,
+        "summarizer_disabled" => SUMMARY_OFF,
+        "waiting_for_numbers_summary" => SUMMARY_WAIT,
         "thinking_hold" => "Recent thinking would be lost. This clears after the next turn.",
         "summary_running" => "A summary is about to land, and this goes with it.",
         "not_managed" => "Not managed for this chat.",
         // AFT's: the chat's session has no project for AFT to index.
         "not_bound" => "This chat has no project for it to read.",
-        _ => "Not available right now.",
+        _ => nothing_to_do(code).unwrap_or("Not available right now."),
     }
 }
 
@@ -348,22 +365,26 @@ pub fn outcome_words(code: &str) -> &'static str {
         "device_proof_required" => "This needs approval from a device that proves it's yours.",
         "approval_declined" => "The approval was declined. Nothing ran.",
         "approval_expired" => "The approval wasn't answered in time. Nothing ran.",
-        // The computer's check isn't set up, couldn't be shown, or a restart
-        // cut it off.
-        "approval_unavailable" => "The approval couldn't be shown. Nothing ran.",
-        // Another approval is waiting, or recent declines paused new ones.
-        "approval_busy" => "Another approval is waiting. Nothing ran. Try again later.",
+        // The computer's check isn't set up, couldn't be shown, was cut off by
+        // a restart, or nobody answered it for two minutes.
+        "approval_unavailable" => "The computer couldn't ask, or nobody answered. Nothing ran.",
+        // A check that was declined keeps new ones back for a moment.
+        "approval_busy" => {
+            "Another approval is waiting, or one was just declined. Nothing ran. Try again in a minute."
+        }
         "request_conflict" => "This run clashed with an earlier one. Nothing ran.",
         "failed" => "It failed. Nothing changed.",
         "not_managed" => "Not managed for this chat. Nothing ran.",
         // Magic Context hasn't read the chat yet, or that read failed for a
         // reason that passes by itself: nothing ran and the person tries again.
-        "not_ready" => "Not ready yet. Try again in a moment.",
+        "not_ready" => NOT_READY,
+        "summarizer_disabled" => SUMMARY_OFF,
+        "waiting_for_numbers_summary" => SUMMARY_WAIT,
         "summary_running" => "A summary is about to land, and this goes with it. Nothing ran.",
         "thinking_hold" => {
             "Recent thinking would be lost. This clears after the next turn. Nothing ran."
         }
-        _ => UNKNOWN_OUTCOME,
+        _ => nothing_to_do(code).unwrap_or(UNKNOWN_OUTCOME),
     }
 }
 
@@ -1027,8 +1048,8 @@ mod tests {
 
     use super::*;
 
-    /// The same set includes available and unavailable flush previews.
-    const SET: &str = "phone-commands-v4";
+    /// Chat Views' command calls, each request beside its reply.
+    const SETS: [&str; 1] = ["phone-commands-v4"];
 
     fn sample_in(set: &str, name: &str) -> Vec<u8> {
         std::fs::read(
@@ -1041,7 +1062,7 @@ mod tests {
     }
 
     fn sample(name: &str) -> Vec<u8> {
-        sample_in(SET, name)
+        sample_in(SETS[0], name)
     }
 
     fn value_in(set: &str, name: &str) -> Value {
@@ -1091,152 +1112,164 @@ mod tests {
     }
 
     #[test]
-    fn tagged_desktop_requests_and_subjects_are_verbatim() {
-        let set = SET;
-        for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
-            let request = value_in(set, &format!("{stem}.request.json"));
-            let p = &request["params"];
+    fn recorded_desktop_requests_and_subjects_are_verbatim() {
+        for set in SETS {
+            for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
+                let request = value_in(set, &format!("{stem}.request.json"));
+                let p = &request["params"];
+                assert_request(
+                    set,
+                    Op::OccipitalSessionDetails,
+                    &details_request(
+                        p["session"].as_str().unwrap(),
+                        p["harness"].as_str().unwrap(),
+                    ),
+                    &format!("{stem}.request.json"),
+                );
+                let triple = decode_subject(&sample_in(set, &format!("{stem}.json")))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    serde_json::to_value(triple).unwrap(),
+                    value_in(set, &format!("{stem}.json"))["result"]["subject"]
+                );
+            }
             assert_request(
                 set,
-                Op::OccipitalSessionDetails,
-                &details_request(
-                    p["session"].as_str().unwrap(),
-                    p["harness"].as_str().unwrap(),
-                ),
-                &format!("{stem}.request.json"),
+                Op::OccipitalCommandsList,
+                &ListRequest::new(subject()),
+                "05-list-opencode2.request.json",
             );
-            let triple = decode_subject(&sample_in(set, &format!("{stem}.json")))
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                serde_json::to_value(triple).unwrap(),
-                value_in(set, &format!("{stem}.json"))["result"]["subject"]
+            assert_request(
+                set,
+                Op::OccipitalCommandsPreview,
+                &params(),
+                "06-preview-flush.request.json",
+            );
+            let unknown = AppPreviewRequest::new(
+                "no-such-module",
+                "flush",
+                subject(),
+                serde_json::Map::new(),
+            );
+            assert_request(
+                set,
+                Op::OccipitalCommandsPreview,
+                &unknown,
+                "09-unknown-module.request.json",
+            );
+            let stale = value_in(set, "08-run-flush-stale.request.json");
+            let run = AppRunRequest::new(
+                params(),
+                stale["params"]["preview_version"].as_str().unwrap(),
+                stale["params"]["request_id"].as_str().unwrap(),
+            );
+            assert_request(
+                set,
+                Op::OccipitalCommandsRun,
+                &run,
+                "08-run-flush-stale.request.json",
+            );
+            let preview: Preview =
+                decode(&sample_in(set, "10-preview-flush-available.json")).unwrap();
+            let scheduled = value_in(set, "11-run-flush-scheduled.request.json");
+            let triple = scheduled["params"]["subject"].clone();
+            let p = AppPreviewRequest::new(
+                "magic-context",
+                "flush",
+                serde_json::from_value(triple).unwrap(),
+                serde_json::Map::new(),
+            );
+            let run = AppRunRequest::new(
+                p,
+                preview.version,
+                scheduled["params"]["request_id"].as_str().unwrap(),
+            );
+            assert_request(
+                set,
+                Op::OccipitalCommandsRun,
+                &run,
+                "11-run-flush-scheduled.request.json",
+            );
+            assert_request(
+                set,
+                Op::OccipitalCommandsRun,
+                &run,
+                "12-run-flush-repeat.request.json",
             );
         }
-        assert_request(
-            set,
-            Op::OccipitalCommandsList,
-            &ListRequest::new(subject()),
-            "05-list-opencode2.request.json",
-        );
-        assert_request(
-            set,
-            Op::OccipitalCommandsPreview,
-            &params(),
-            "06-preview-flush.request.json",
-        );
-        let unknown =
-            AppPreviewRequest::new("no-such-module", "flush", subject(), serde_json::Map::new());
-        assert_request(
-            set,
-            Op::OccipitalCommandsPreview,
-            &unknown,
-            "09-unknown-module.request.json",
-        );
-        let stale = value_in(set, "08-run-flush-stale.request.json");
-        let run = AppRunRequest::new(
-            params(),
-            stale["params"]["preview_version"].as_str().unwrap(),
-            stale["params"]["request_id"].as_str().unwrap(),
-        );
-        assert_request(
-            set,
-            Op::OccipitalCommandsRun,
-            &run,
-            "08-run-flush-stale.request.json",
-        );
-        let preview: Preview = decode(&sample_in(set, "10-preview-flush-available.json")).unwrap();
-        let scheduled = value_in(set, "11-run-flush-scheduled.request.json");
-        let triple = scheduled["params"]["subject"].clone();
-        let p = AppPreviewRequest::new(
-            "magic-context",
-            "flush",
-            serde_json::from_value(triple).unwrap(),
-            serde_json::Map::new(),
-        );
-        let run = AppRunRequest::new(
-            p,
-            preview.version,
-            scheduled["params"]["request_id"].as_str().unwrap(),
-        );
-        assert_request(
-            set,
-            Op::OccipitalCommandsRun,
-            &run,
-            "11-run-flush-scheduled.request.json",
-        );
-        assert_request(
-            set,
-            Op::OccipitalCommandsRun,
-            &run,
-            "12-run-flush-repeat.request.json",
-        );
     }
 
     #[test]
-    fn every_tagged_reply_decodes_in_its_live_envelope() {
-        let set = SET;
-        for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
-            assert!(
-                decode_subject(&sample_in(set, &format!("{stem}.json")))
-                    .unwrap()
-                    .is_some()
-            );
-        }
-        for (stem, code) in [
-            ("04-details-opencode1", "invalid_request"),
-            ("09-unknown-module", "unknown_command"),
-        ] {
+    fn every_recorded_reply_decodes_in_its_live_envelope() {
+        for set in SETS {
+            for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"].into_iter() {
+                assert!(
+                    decode_subject(&sample_in(set, &format!("{stem}.json")))
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            for (stem, code) in [
+                ("04-details-opencode1", "invalid_request"),
+                ("09-unknown-module", "unknown_command"),
+            ] {
+                assert_eq!(
+                    decode::<Value>(&sample_in(set, &format!("{stem}.json")))
+                        .unwrap_err()
+                        .code(),
+                    Some(code)
+                );
+            }
             assert_eq!(
-                decode::<Value>(&sample_in(set, &format!("{stem}.json")))
-                    .unwrap_err()
-                    .code(),
-                Some(code)
-            );
-        }
-        let list: ListReply = decode(&sample("05-list-opencode2.json")).unwrap();
-        assert_eq!(list.commands.len(), 2);
-        let blocked: Preview = decode(&sample("13-preview-flush-unavailable.json")).unwrap();
-        assert!(!blocked.available);
-        assert_eq!(blocked.reason.as_deref(), Some("queued_in_recent_tail"));
-        for stem in [
-            "06-preview-flush",
-            "07-preview-status",
-            "10-preview-flush-available",
-        ] {
-            let preview: Preview = decode(&sample_in(set, &format!("{stem}.json"))).unwrap();
-            assert!(!preview.version.is_empty());
-        }
-        for (stem, outcome) in [
-            ("08-run-flush-stale", "preview_stale"),
-            ("11-run-flush-scheduled", "scheduled"),
-            ("12-run-flush-repeat", "scheduled"),
-        ] {
-            assert_eq!(
-                decode::<RunReply>(&sample_in(set, &format!("{stem}.json")))
+                decode::<ListReply>(&sample_in(set, "05-list-opencode2.json"))
                     .unwrap()
-                    .outcome,
-                outcome
+                    .commands
+                    .len(),
+                2
             );
+            for stem in [
+                "06-preview-flush",
+                "07-preview-status",
+                "10-preview-flush-available",
+            ]
+            .into_iter()
+            {
+                let preview: Preview = decode(&sample_in(set, &format!("{stem}.json"))).unwrap();
+                assert!(!preview.version.is_empty());
+            }
+            for (stem, outcome) in [
+                ("08-run-flush-stale", "preview_stale"),
+                ("11-run-flush-scheduled", "scheduled"),
+                ("12-run-flush-repeat", "scheduled"),
+            ] {
+                assert_eq!(
+                    decode::<RunReply>(&sample_in(set, &format!("{stem}.json")))
+                        .unwrap()
+                        .outcome,
+                    outcome
+                );
+            }
+            assert_eq!(
+                sample_in(set, "11-run-flush-scheduled.json"),
+                sample_in(set, "12-run-flush-repeat.json")
+            );
+            assert_eq!(decode_subject(br#"{"result":{"usage":{}}}"#).unwrap(), None);
+            assert!(matches!(
+                decode::<Preview>(br#"{"version":"bare","available":true}"#),
+                Err(Failure::Invalid(_))
+            ));
         }
-        assert_eq!(
-            sample_in(set, "11-run-flush-scheduled.json"),
-            sample_in(set, "12-run-flush-repeat.json")
-        );
-        assert_eq!(decode_subject(br#"{"result":{"usage":{}}}"#).unwrap(), None);
-        assert!(matches!(
-            decode::<Preview>(br#"{"version":"bare","available":true}"#),
-            Err(Failure::Invalid(_))
-        ));
     }
 
-    /// The commands with settings: AFT's status on an OpenCode 2 and a Broca
+    /// Chat Views' recording of the Agent Foundational Toolkit status in an OpenCode 2 and a Model Runner
     /// chat, and Magic Context's Summarize history (`wrapup`), the first
     /// command with a setting. Its request carries the setting the person
     /// chose, and each command's list entry names the setting the sheet asks
     /// for. The two "not here" answers read in the app's own words.
     #[test]
-    fn commands_read_settings_and_not_here_answers() {
+    fn recording_reads_settings_and_not_here_answers() {
+        const SET: &str = "phone-commands-v4";
         for stem in ["14-list-opencode2", "15-list-broca"] {
             let list = decode_list(&sample_in(SET, &format!("{stem}.json"))).unwrap();
             let ids: Vec<_> = list
@@ -1330,7 +1363,7 @@ mod tests {
     /// asked; and a value not of its kind is caught here, never sent.
     #[test]
     fn settings_send_only_what_differs_from_the_defaults() {
-        let list = decode_list(&sample_in(SET, "14-list-opencode2.json")).unwrap();
+        let list = decode_list(&sample_in("phone-commands-v4", "14-list-opencode2.json")).unwrap();
         let wrapup = &list.commands[3].command.args;
         let opened: Vec<_> = wrapup.iter().map(given_default).collect();
         assert_eq!(opened, [Given::Typed("20".into())]);
@@ -1778,11 +1811,11 @@ mod tests {
         );
         assert_eq!(
             outcome_words("approval_unavailable"),
-            "The approval couldn't be shown. Nothing ran."
+            "The computer couldn't ask, or nobody answered. Nothing ran."
         );
         assert_eq!(
             outcome_words("approval_busy"),
-            "Another approval is waiting. Nothing ran. Try again later."
+            "Another approval is waiting, or one was just declined. Nothing ran. Try again in a minute."
         );
         assert_eq!(reason_words("future"), "Not available right now.");
         assert_eq!(

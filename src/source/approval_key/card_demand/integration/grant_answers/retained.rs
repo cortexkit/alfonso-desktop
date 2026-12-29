@@ -87,7 +87,7 @@ fn redraw_rows(s: &mut App, change: impl FnOnce(&mut Drawn)) {
 /// Lets the reply `release` holds go, and waits until it is in the app's
 /// mailbox without drawing a frame, so the next frame both takes it and
 /// handles whatever key the test presses first.
-fn in_the_mailbox(w: &mut Window, release: oneshot::Sender<()>) {
+pub(super) fn in_the_mailbox(w: &mut Window, release: oneshot::Sender<()>) {
     let posted = w.arrivals.load(Ordering::SeqCst);
     release.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);

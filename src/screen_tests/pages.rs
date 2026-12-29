@@ -8,6 +8,7 @@ use super::{App, click, keyboard_at, press_key, press_text, rect_of, settle, win
 
 mod lock;
 mod saved_layouts;
+mod tabs;
 
 fn window() -> Runtime<App> {
     window_of((1728., 1080.))
@@ -146,6 +147,8 @@ fn rename_walk(rt: &mut Runtime<App>) {
     command(rt, PageAction::Rename);
     press_text(rt, "Never kept");
     press_key(rt, Key::Escape);
+    let discard = rect_of(rt, crate::dialog::discard::DISCARD).expect("the question");
+    click(rt, discard);
     assert_eq!(rt.state.view_of(crate::state::FIRST).title(), "My page");
 
     command(rt, PageAction::Rename);

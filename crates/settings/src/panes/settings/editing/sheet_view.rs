@@ -9,6 +9,7 @@
 
 use super::complete_add::{Place, Reading, Refused, row_columns};
 use super::{field_allows, forms, split};
+use crate::panes::settings::models::kinds::takes_level;
 use crate::panes::settings::state::SettingsState;
 use crate::panes::settings::{label_of, words};
 use crate::wire::settings::{DraftKey, Field, FieldKind, Level};
@@ -112,15 +113,26 @@ pub fn number_help(field: &Field) -> Option<String> {
     if !matches!(field.kind, FieldKind::Integer | FieldKind::Number) {
         return None;
     }
-    let grouped = |bound: f64| super::super::units::bound(field, bound);
+    use super::super::units::{bound, help_bound};
+    let grouped = |n: f64| bound(field, n);
+    let lower = |n: &f64| help_bound(*n, true);
+    let upper = |n: &f64| help_bound(*n, false);
     let said: Vec<String> = [
-        field.minimum.map(|n| words::minimum(grouped(n))),
+        field
+            .minimum
+            .filter(lower)
+            .map(|n| words::minimum(grouped(n))),
         field
             .exclusive_minimum
+            .filter(lower)
             .map(|n| words::exclusive_minimum(grouped(n))),
-        field.maximum.map(|n| words::maximum(grouped(n))),
+        field
+            .maximum
+            .filter(upper)
+            .map(|n| words::maximum(grouped(n))),
         field
             .exclusive_maximum
+            .filter(upper)
             .map(|n| words::exclusive_maximum(grouped(n))),
     ]
     .into_iter()
@@ -142,7 +154,8 @@ pub struct Member<'a> {
 /// the schema's order, the fields of an object inside it included: each
 /// plain value this level may set. A field that needs a chooser (a file
 /// or folder, a model, a sign-in, JSON) or is a list or map of its own is
-/// set on the entry once it is added, never on the sheet.
+/// set on the entry once it is added, never on the sheet. A model that can
+/// have a thinking level is typed there.
 pub fn entry_members<'a>(entry: &'a Field, level: &Level) -> Vec<Member<'a>> {
     let mut found = Vec::new();
     members_into(entry, level, "", &mut found);
@@ -159,6 +172,13 @@ fn members_into<'a>(object: &'a Field, level: &Level, at: &str, found: &mut Vec<
         };
         let path = super::join(at, &name);
         match forms::form(child, forms::Position::Row) {
+            forms::Form::Scalar(forms::Scalar::Model) if takes_level(child) => {
+                found.push(Member {
+                    at: path,
+                    field: child,
+                    control: forms::Scalar::Text,
+                });
+            }
             forms::Form::Scalar(forms::Scalar::Model | forms::Scalar::Path(_)) => {}
             forms::Form::Scalar(control) => found.push(Member {
                 at: path,
@@ -383,6 +403,29 @@ mod tests {
             )),
             "Requests per minute"
         );
+    }
+
+    #[test]
+    fn number_help_hides_json_limits_without_changing_validation() {
+        let safe = 9_007_199_254_740_991_i64;
+        let bounded = field(json!({"type": "integer", "minimum": 1, "maximum": safe}));
+        assert_eq!(
+            number_help(&bounded).as_deref(),
+            Some("Must be at least 1.")
+        );
+        assert!(
+            super::super::super::validation::validate(&bounded, &json!(safe + 1), "").is_some()
+        );
+
+        let bounded =
+            field(json!({"type": "number", "exclusiveMinimum": -safe - 1, "maximum": 2.5}));
+        assert_eq!(
+            number_help(&bounded).as_deref(),
+            Some("Must be at most 2.5.")
+        );
+        let unbounded =
+            field(json!({"type": "integer", "minimum": -safe, "exclusiveMaximum": safe + 1}));
+        assert_eq!(number_help(&unbounded), None);
     }
 
     #[test]

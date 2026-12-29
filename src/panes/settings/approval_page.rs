@@ -30,12 +30,13 @@ use crate::ui::{MEDIUM, REGULAR, icon};
 /// so the keyboard is on it again after the review turned it the other way.
 pub(crate) const SWITCH: &str = "settings-approval-switch";
 pub(crate) const TRY_AGAIN: &str = "settings-approval-try-again";
+const REVIEW_PROJECT_FILES: &str = "settings-approval-review-project-files";
 /// The service's sentence saying why this computer can't ask.
 pub(crate) const CANT_ASK: &str = "settings-approval-cant-ask";
+pub(super) const SET_UP_CHECK: &str = "settings-approval-setup-operator-prompt";
 
 const ABOUT_SIZE: f32 = 13.;
 const ROW_SIZE: f32 = 13.;
-const HELP_WIDTH: f32 = 520.;
 
 /// The notice's two buttons.
 pub(crate) const INVITE_REVIEW: &str = "settings-approval-invite-review";
@@ -60,7 +61,7 @@ pub(super) fn listed(s: &App) -> bool {
 /// Whether the protection is offered on this computer now: the notice over
 /// Settings' pages and the row in the title bar's Approvals list.
 pub(crate) fn invites(s: &App) -> bool {
-    state(s).invites()
+    state(s).invites() && s.data.module_names.release_install()
 }
 
 /// The notice that offers the protection, over every page but the
@@ -167,7 +168,6 @@ pub(super) fn standing(s: &App) -> Option<El> {
 fn about(words: &str, p: &Palette) -> El {
     line(words, ABOUT_SIZE, REGULAR, p.ink_2)
         .min_w(0.)
-        .max_w(HELP_WIDTH)
         .wrap_anywhere()
 }
 
@@ -229,9 +229,62 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                                 }))
                         }))
                 }))
+                .children(project_files(s))
                 .child(switch(s))
         }
     }
+}
+
+fn project_files(s: &App) -> Option<El> {
+    let files = s.data.settings_waiting.waiting.project_files();
+    if files.is_empty() {
+        return None;
+    }
+    let p = &s.palette;
+    let rows = rules::project_files(files, &s.data.settings, &s.data.module_names, &|project| {
+        super::project_name(s, project)
+    });
+    Some(
+        col()
+            .key("settings-approval-project-files")
+            .w_full()
+            .min_w(0.)
+            .pt(S16)
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .center_y()
+                    .gap(S8)
+                    .pb(S8)
+                    .child(
+                        section(rules::PROJECTS_WAITING, p)
+                            .pt(0.)
+                            .pb(0.)
+                            .min_w(0.)
+                            .grow(1.)
+                            .shrink()
+                            .wrap_anywhere(),
+                    )
+                    .child(file_change::project_review_button(p, REVIEW_PROJECT_FILES)),
+            )
+            .children(rows.into_iter().enumerate().map(|(at, file)| {
+                let entry = col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S2)
+                    .px(S16)
+                    .py(S10)
+                    .key(format!("settings-approval-project-file-{at}"))
+                    .child(
+                        line(&file.title, ROW_SIZE, MEDIUM, p.ink)
+                            .min_w(0.)
+                            .wrap_anywhere(),
+                    )
+                    .child(caption(file.path, p));
+                frame(entry, Edge::at(at, files.len()), p)
+            })),
+    )
 }
 
 /// One thing that waits, and the way to its review.
@@ -299,7 +352,7 @@ fn review_program(s: &mut App, pane: u64, module: &str, tx: &mut Tx) {
 /// Turn on.
 fn switch(s: &App) -> El {
     let p = &s.palette;
-    if let Some(why) = state(s).too_old_says() {
+    if let Some(why) = state(s).says_instead() {
         return col()
             .key("settings-approval-turn")
             .w_full()
@@ -330,7 +383,17 @@ fn switch(s: &App) -> El {
         .pt(super::pages::SECTION_GAP)
         .gap(S10)
         .child(row().child(control))
-        .children(state(s).prompt_says().map(|why| cant_ask(why, p)))
+        .children(state(s).prompt_says().map(|why| {
+            use crate::ui::setup_offer;
+            if !state(s).prompt_matches(s.data.operator_prompt()) || !setup_offer::can_offer(s) {
+                return cant_ask(why, p);
+            }
+            let offer = setup_offer::OfferedLine {
+                words: alfonso_core::panes::setup::operator_prompt::CANT_CHECK_YET.to_owned(),
+                button: true,
+            };
+            setup_offer::element(s, SET_UP_CHECK, &offer, |words| cant_ask(words, p))
+        }))
 }
 
 /// The service's sentence with its command drawn as code, which can be
@@ -359,7 +422,6 @@ fn cant_ask(why: &str, p: &Palette) -> El {
                 .color(p.ink_2)
                 .spans(spans)
                 .min_w(0.)
-                .max_w(HELP_WIDTH)
                 .shrink()
                 .wrap_anywhere()
                 .selectable(true),

@@ -540,6 +540,59 @@ fn wont_fix_asks_why_and_waits_with_its_reason_until_undo() {
 }
 
 #[test]
+fn multiline_reason_keeps_both_lines_in_one_mark() {
+    let (mut rt, _config) = window(1080.);
+    rt.update(|s, _| s.input.plain = alfonso_core::input::KeyChoice::NewLine);
+    letter(&mut rt, "f");
+    settle(&mut rt, 2);
+    letter(&mut rt, "It is the original spelling.");
+    enter(&mut rt);
+    assert!(drafts(&rt).is_none());
+    assert!(rect_of(&rt, "note-writing").is_some());
+    letter(&mut rt, "Keep the citation as written.");
+    key(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    settle(&mut rt, 2);
+    let marks = drafts(&rt).unwrap().marks;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        marks[0].reason.as_deref(),
+        Some("It is the original spelling.\nKeep the citation as written.")
+    );
+}
+
+#[test]
+fn multiline_reader_reply_keeps_both_lines_in_one_draft() {
+    let (mut rt, _config) = window(1080.);
+    rt.update(|s, _| s.input.plain = alfonso_core::input::KeyChoice::NewLine);
+    enter(&mut rt);
+    settle(&mut rt, 2);
+    letter(&mut rt, "First line.");
+    enter(&mut rt);
+    assert!(drafts(&rt).is_none());
+    assert!(rect_of(&rt, &field_key(READER)).is_some());
+    letter(&mut rt, "Second line.");
+    key(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    settle(&mut rt, 2);
+    let replies = drafts(&rt).unwrap().replies;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "First line.\nSecond line.");
+}
+
+#[test]
 fn escape_closes_the_reply_field_and_keeps_nothing() {
     let (mut rt, _config) = window(1080.);
     enter(&mut rt);

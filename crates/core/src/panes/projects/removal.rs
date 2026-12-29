@@ -168,6 +168,21 @@ pub fn consequences(plan: &Plan) -> Vec<String> {
     lines
 }
 
+/// What a removal that offers no choice about it leaves behind. Magic Context
+/// keeps it under the project's id, which no later project gets. `listed`
+/// says that the Memories place shows what removed projects left.
+pub fn left_behind(plan: &Plan, listed: bool) -> Option<String> {
+    let stays =
+        "Its memories, notes and chat summaries stay where they are. No Fonso uses them any more.";
+    matches!(plan.registration, Registration::Project { .. }).then(|| {
+        if listed {
+            format!("{stays} {}", crate::magic_context::removed::FOUND_UNDER)
+        } else {
+            stays.to_owned()
+        }
+    })
+}
+
 fn number(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -182,6 +197,9 @@ pub fn problem(failure: &Failure, sent: bool) -> &'static str {
         }
         Failure::NoAnswer | Failure::Unreadable => {
             "The removal details are unavailable. Nothing was removed."
+        }
+        Failure::CannotAsk => {
+            "This computer couldn’t ask you to verify it’s you. Nothing was removed."
         }
         Failure::Refused(code) => match code.as_str() {
             "not_found" => "This item is no longer in the list.",
@@ -212,7 +230,8 @@ fn problem_with_prompt(
     prompt: Option<&crate::wire::settings::lifecycle::OperatorPrompt>,
 ) -> String {
     let first = problem(failure, sent);
-    if matches!(failure, Failure::Refused(code) if code == crate::wire::projects::PRESENCE_UNAVAILABLE)
+    if matches!(failure, Failure::CannotAsk)
+        || matches!(failure, Failure::Refused(code) if code == crate::wire::projects::PRESENCE_UNAVAILABLE)
     {
         return crate::wire::projects::cannot_ask_words(first, prompt).into_owned();
     }

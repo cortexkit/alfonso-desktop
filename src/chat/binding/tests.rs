@@ -334,7 +334,9 @@ fn level_and_width_changes_reach_only_the_supplied_binding() {
         })
         .is_some_and(|open| {
             rt.elements().iter().any(|e| {
-                e.path.starts_with(&open.path) && e.text.as_deref() == Some(Level::Work.name())
+                e.path.starts_with(&open.path)
+                    && e.text.as_deref()
+                        == Some(Level::Work.name(sentences::Language::English).as_str())
             })
         });
     assert!(

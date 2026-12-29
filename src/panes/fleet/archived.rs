@@ -41,8 +41,12 @@ pub(crate) fn date(s: &App, created_at: i64, long: bool) -> String {
     s.zone().at(created_at).map_or_else(
         || "—".into(),
         |date| {
-            date.format(if long { "%-d %B %Y" } else { "%-d %B" })
-                .to_string()
+            date.format(if long {
+                "%-d %B %Y, %H:%M"
+            } else {
+                "%-d %B, %H:%M"
+            })
+            .to_string()
         },
     )
 }
@@ -113,6 +117,10 @@ fn again_key(pane: u64) -> String {
     format!("fleet-{pane}-archive-again")
 }
 
+fn pick_key(pane: u64) -> String {
+    format!("fleet-{pane}-from-file")
+}
+
 fn bring_key(pane: u64, file: &str) -> String {
     format!("fleet-{pane}-bring-{file}")
 }
@@ -125,15 +133,18 @@ fn retire_key(pane: u64, file: &str) -> String {
     format!("fleet-{pane}-retire-{file}")
 }
 
-/// The controls Tab stops at under the fleet, in the order drawn: Try again
+/// The controls Tab stops at under the fleet, in the order drawn: the file picker, Try again
 /// while the files are `unread`, one of the `cards`, and what the picked card
 /// offers. The cards themselves are one stop, the picked one or the first;
 /// the arrows go from there to the others.
 pub(super) fn stops(s: &InWindow, pane: u64, cards: &[Card], unread: bool) -> Vec<Stop> {
-    let mut stops: Vec<Stop> = unread
-        .then(|| Stop::new(again_key(pane)))
-        .into_iter()
-        .collect();
+    let mut stops = vec![];
+    if !cards.is_empty() && source::can_pick(s) {
+        stops.push(Stop::new(pick_key(pane)));
+    }
+    if unread {
+        stops.push(Stop::new(again_key(pane)));
+    }
     let picked = cards
         .iter()
         .position(|card| picked(s, s.id(), pane, &card.id));
@@ -232,14 +243,23 @@ pub(super) const UNREAD_HEIGHT: f32 = super::rules::GRID_PAD + 16. + S8 + UNREAD
 const UNREAD_LINE: f32 = 28.;
 
 /// The heading over the archive cards, with how many there are.
-fn heading(s: &InWindow, count: usize) -> El {
+fn heading(s: &InWindow, pane: u64, count: usize) -> El {
     row()
+        .w_full()
+        .min_w(0.)
         .gap(S8)
         .center_y()
         .child(super::line(rules::ARCHIVED, 12., SEMIBOLD, s.palette.ink_2))
         .children(
             (count > 0).then(|| super::line(count.to_string(), 12., REGULAR, s.palette.ink_3)),
         )
+        .children((count > 0 && source::can_pick(s)).then(|| {
+            crate::ui::action::compact(s, rules::BRING_BACK_FROM_FILE, None, true, source::pick)
+                .key(pick_key(pane))
+                .press_on_return()
+                .min_w(0.)
+                .shrink()
+        }))
 }
 
 /// Says that the archive files here couldn't be read, with Try again.
@@ -282,7 +302,7 @@ pub(super) fn group(
                 .w_full()
                 .pt(if follows { super::rules::GRID_PAD } else { 0. })
                 .gap(S8)
-                .child(heading(s, 0))
+                .child(heading(s, pane, 0))
                 .child(unread_line(s, pane))
         });
     }
@@ -294,14 +314,14 @@ pub(super) fn group(
     let pad = super::rules::GRID_PAD;
     let gap = super::rules::GRID_GAP;
     let cw = ((w - pad * 2. - gap * (columns - 1) as f32) / columns as f32).max(0.);
-    let ch = if cards
+    // Expanding every row would push the selected file out of view, especially
+    // when the person selected one near the end of a long list.
+    let expanded = cards
         .iter()
-        .any(|card| card.here && picked(s, window, pane, &card.id))
-    {
-        if cw >= 320. { 224. } else { 284. }
-    } else {
-        112.
-    };
+        .position(|card| card.here && picked(s, window, pane, &card.id))
+        .map(|at| at / columns);
+    let tall = if cw >= 320. { 224. } else { 284. };
+    let height = move |r| if Some(r) == expanded { tall } else { 112. };
     let count = cards.len();
     let order = Rc::new(cards);
     let keys = order.clone();
@@ -310,7 +330,7 @@ pub(super) fn group(
             .w_full()
             .pt(if follows { pad } else { 0. })
             .gap(S8)
-            .child(heading(s, count))
+            .child(heading(s, pane, count))
             .children(unread.then(|| unread_line(s, pane)))
             .child(
                 col()
@@ -321,7 +341,7 @@ pub(super) fn group(
                     .growth(rune::GrowthSpec::default())
                     .virtual_rows(
                         count.div_ceil(columns),
-                        ch + gap,
+                        112. + gap,
                         move |_: &App, r| row_key(pane, &keys[r * columns].id).into(),
                         move |s: &App, r| {
                             // Rune builds the rows in sight later, handing each the app.
@@ -337,15 +357,20 @@ pub(super) fn group(
                                 .w_full()
                                 .gap(gap)
                                 .pb(gap)
-                                .children(cards.iter().map(|card| draw(s, pane, card, cw, ch)))
+                                .children(
+                                    cards.iter().map(|card| {
+                                        draw(s, pane, card, cw, height(r), &cards[0].id)
+                                    }),
+                                )
                         },
                     )
+                    .virtual_row_heights(move |_: &App, r| height(r) + gap)
                     .virtual_overscan(0., 0.),
             ),
     )
 }
 
-fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
+fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32, first: &str) -> El {
     let p = &s.palette;
     let id = &card.id;
     let reached = picked(s, s.id(), pane, id);
@@ -370,7 +395,7 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
     let header = row()
         .key(card_key(pane, id))
         .role("button")
-        .label(name)
+        .label(format!("{name}, {}", card.subtitle))
         .focusable(true)
         .center_y()
         .w_full()
@@ -394,7 +419,11 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
         )
         .on_press({
             let id = id.clone();
-            move |s: &mut App, tx: &mut Tx| select(s, pane, &id, tx)
+            let row = row_key(pane, first);
+            move |s: &mut App, tx: &mut Tx| {
+                select(s, pane, &id, tx);
+                tx.scroll_into_view(row.clone());
+            }
         });
     tile = tile.child(header);
     let file = card.here.then(|| source::local_file(s, id)).flatten();

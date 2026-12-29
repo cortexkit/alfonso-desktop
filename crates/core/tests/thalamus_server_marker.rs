@@ -125,7 +125,7 @@ fn the_page_the_app_reads_names_both_models_as_thalamus_recorded_them() {
         assert_eq!(models.answered, profile.answered, "{name}");
         assert!(models.reason.is_none(), "{name}: no reason was recorded");
         assert_eq!(
-            fallback_note(models, &Names::default()),
+            fallback_note(models, &Names::default(), sentences::Language::English),
             format!(
                 "Answered by {} instead of {}.",
                 profile.answered, profile.requested

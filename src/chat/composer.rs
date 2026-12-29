@@ -17,6 +17,7 @@ use crate::composer_mentions::BoxAt;
 use crate::quote_box::{Draft, KeyUse, Keys};
 use crate::source::quick_sessions::chats as quick;
 use crate::state::{App, InWindow, Which, WindowId};
+use crate::views::NodeView as _;
 
 /// The input gate's name for the composer control that handles Return.
 const MESSAGE_BOX: &str = "message-box";
@@ -73,6 +74,24 @@ pub(crate) fn draft_field<'a>(
         ChatRef::Agent(agent) => s.chat_draft_field(which, agent, before),
         ChatRef::Quick(key) => quick::field(s, which, key, before),
     }
+}
+
+/// The field keyed `key` of a Fonso's message box on the page the window
+/// `which` shows, as that window edits it.
+pub(crate) fn field_keyed<'a>(
+    s: &'a mut App,
+    which: impl Which,
+    key: &str,
+) -> Option<&'a mut TextEdit> {
+    let window = s.windows.id_of(which);
+    let (agent, before) = s.shown_panes(window).into_iter().find_map(|(pane, _)| {
+        let (_, agent) = s.view_of(window).root.pane_subject(pane)?;
+        let quotes = s.composer(agent)?.draft.quotes.len();
+        let keys = keys(pane, ChatRef::Agent(agent));
+        let before = (0..quotes).find(|at| keys.before(*at) == key);
+        (before.is_some() || keys.after == key).then(|| (agent.to_owned(), before))
+    })?;
+    Some(s.chat_draft_field(window, &agent, before))
 }
 
 /// Passes on the window `which`'s edit of the box over `chat`.
@@ -140,12 +159,28 @@ pub(super) fn quote(
 
 /// Whether the box over `chat` takes words: not once a quick session is gone,
 /// whose words are only kept to copy, nor while a Fonso lives where its chat
-/// can't be reached, whose box isn't there.
-pub(super) fn takes_words(s: &App, chat: ChatRef) -> bool {
+/// can't be reached, or once its chat never starts any more, whose box isn't
+/// there.
+pub(crate) fn takes_words(s: &App, chat: ChatRef) -> bool {
     match chat {
-        ChatRef::Agent(agent) => s.data.moved_away(agent).is_none(),
+        ChatRef::Agent(agent) => s.data.moved_away(agent).is_none() && !never_starts(s, agent),
         ChatRef::Quick(key) => s.data.quick_sessions.chats.sendable(key),
     }
+}
+
+/// Whether the chat of `agent` didn't start and nothing tries it again, so
+/// that nothing can be sent to it. A chat with messages did start once: a
+/// Fonso brought back to a folder it may not use says that its start failed
+/// too, and it goes on with a message once the folder is there.
+pub(super) fn never_starts(s: &App, agent: &str) -> bool {
+    use alfonso_core::panes::chat_start;
+    s.data
+        .chat_start(agent)
+        .is_some_and(chat_start::cannot_start_here)
+        && !s
+            .data
+            .chat_of(agent)
+            .is_some_and(|chat| s.data.chat_has_messages(&chat))
 }
 
 /// The window `which`'s own editors of the box over `chat`.
@@ -161,7 +196,7 @@ fn draft_mut<'a>(s: &'a mut App, which: impl Which, chat: ChatRef) -> Option<&'a
 /// How many files the window `which`'s box over `chat` holds, with those that
 /// aren't ready yet; none for a chat with no box.
 fn files_held(s: &App, which: impl Which, chat: ChatRef) -> Option<usize> {
-    let count = |files: &ChatFiles| files.staged.len() + files.preparing();
+    let count = |files: &ChatFiles| files.staged.len() + files.lost.len() + files.preparing();
     match chat {
         ChatRef::Agent(agent) => s.composer(agent).map(|chat| count(&chat.files)),
         ChatRef::Quick(key) => {
@@ -375,6 +410,91 @@ pub(crate) fn chord_does(s: &App, ev: &KeyEvent) -> Option<input::Does> {
     }
 }
 
+/// A plain Return reaches the field's submit even when it should insert a line.
+pub(crate) fn message_submit(
+    s: &mut App,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut App, input::Does, &mut Tx),
+) {
+    let does = return_does(s);
+    if !tx.key_repeat() || does == input::Does::NewLine {
+        act(s, does, tx);
+    }
+}
+
+/// Take a sending chord before the field edits its text. A held key still
+/// belongs to the field, but must not submit again.
+pub(crate) fn message_chord(
+    s: &mut App,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut App, input::Does, &mut Tx),
+) -> bool {
+    let Some(does) = chord_does(s, ev) else {
+        return false;
+    };
+    if !tx.key_repeat() {
+        act(s, does, tx);
+    }
+    true
+}
+
+/// Which key sends and which starts a new line in a box that can't interrupt.
+pub(crate) fn message_keys(s: &App) -> (&'static [&'static str], &'static [&'static str]) {
+    const RETURN: &[&str] = &["Return"];
+    const SHIFT_RETURN: &[&str] = &["Shift", "Return"];
+    if return_does(s) == input::Does::NewLine {
+        (SHIFT_RETURN, RETURN)
+    } else {
+        (RETURN, SHIFT_RETURN)
+    }
+}
+
+pub(crate) fn message_hints(s: &App, send_action: &'static str) -> [crate::dialog::Hint; 2] {
+    let (send, newline) = message_keys(s);
+    [(send, send_action), (newline, "New line")]
+}
+
+/// The same keys written in a sentence or in the window's status bar.
+pub(crate) fn message_key_labels(s: &App) -> (&'static str, &'static str) {
+    let shifted = if cfg!(target_os = "macos") {
+        "Shift+Return"
+    } else {
+        "Shift+Enter"
+    };
+    if return_does(s) == input::Does::NewLine {
+        (shifted, input::RETURN)
+    } else {
+        (input::RETURN, shifted)
+    }
+}
+
+/// Bind a multiline text input that has its own submit, rather than a chat
+/// draft. Rune normally calls `changed` after editing. We call it too when
+/// plain Return reaches submit but is supposed to insert a line.
+pub(crate) fn message_input(
+    field: El,
+    edit: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
+    changed: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+    submit: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    let (typed, edited) = (edit.clone(), changed.clone());
+    let act = move |s: &mut App, does, tx: &mut Tx| {
+        if matches!(does, input::Does::Send { .. }) {
+            submit(s, tx);
+        } else {
+            edit(s).insert("\n");
+            edited(s, tx);
+        }
+    };
+    let plain = act.clone();
+    field
+        .on_edit(typed)
+        .on_input_change(changed)
+        .on_submit(move |s, tx| message_submit(s, tx, &plain))
+        .on_input_key(move |s, ev, tx| message_chord(s, ev, tx, &act))
+}
+
 /// `key` was pressed in a field of the chat's message box: it does what
 /// the person set it to do (Settings, Appearance, Input). While no reply
 /// runs every choice but New line sends; a key set to Interrupt where
@@ -401,6 +521,10 @@ fn press(
                 return;
             }
             if let (ChatRef::Agent(agent), Drawn::Agent(wake_shown, shown)) = (chat, shown) {
+                if let Some(over) = super::too_long::agent(s, agent, false) {
+                    super::too_long::notice(over, tx);
+                    return;
+                }
                 s.begin_interrupt(pane, agent, key, (*wake_shown, shown), tx);
             }
         }

@@ -6,7 +6,7 @@ use alfonso_core::panes::settings::Page;
 use alfonso_core::panes::settings::computer_permissions::Feature;
 use alfonso_core::wire::permission_setup::{Gone, Reading};
 use serde_json::{Value, json};
-use subc_client_rs::PermissionSetupWatchSnapshot;
+use subc_client_rs::{PermissionSetupProgram, PermissionSetupWatchSnapshot};
 
 use super::super::{sample, views_mut};
 use super::Opened;
@@ -16,6 +16,11 @@ use crate::state::App;
 const MACOS: i64 = 27;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("settings-computer-permissions-folders", |s| {
+        page(s, Ok(reading(&usual("granted"))), MACOS);
+        s.data.permission_setup.show_version((27, 3));
+        open(s, &[Feature::MailAndMessages]);
+    }),
     // Computer Use is open by itself, since two of its three are off.
     ("settings-computer-permissions", |s| {
         page(s, Ok(reading(&usual("denied"))), MACOS);
@@ -45,7 +50,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     // The row comes after the rest, open by itself.
     ("settings-computer-permissions-local-network", |s| {
         page(s, Ok(reading(&usual("granted"))), MACOS);
-        crate::panes::computers::local_network::stand_in(s, true);
+        refuse_local_network(s, true);
     }),
     // The names System Settings had before macOS 15.
     ("settings-computer-permissions-macos-14", |s| {
@@ -120,6 +125,15 @@ fn other_states() -> Vec<Sample> {
     ]
 }
 
+/// Has macOS refuse the local network, or not, with the name its list has for
+/// the app that asked.
+pub(crate) fn refuse_local_network(s: &mut App, refused: bool) {
+    crate::panes::computers::local_network::stand_in(s, refused);
+    if let Some(inventory) = &mut s.data.computers.inventory {
+        inventory.local_network_name = refused.then(|| "Connected Devices".to_owned());
+    }
+}
+
 /// What a check found of `rows`, read as a live reply is.
 pub(crate) fn reading(rows: &[Sample]) -> Reading {
     let program = |feature: &str| match feature {
@@ -156,7 +170,18 @@ pub(crate) fn reading(rows: &[Sample]) -> Reading {
         .collect();
     let module = &inventory.modules[0];
     let answers = vec![(module.module_id, module.target.clone(), states)];
-    Reading::checked(inventory, answers)
+    // Installed as an app, as on every Mac but a developer's own.
+    let names = [
+        (
+            PermissionSetupProgram::Cerebellum,
+            "Browser and Computer Use".to_owned(),
+        ),
+        (
+            PermissionSetupProgram::CerebellumFda,
+            "Mail and Messages for Fonsos".to_owned(),
+        ),
+    ];
+    Reading::checked(inventory, answers).named(names.into())
 }
 
 /// The open requests a watch would list.

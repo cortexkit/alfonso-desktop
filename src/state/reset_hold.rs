@@ -141,6 +141,28 @@ impl PhysicalHold {
 }
 
 impl App {
+    /// A hold begun in any window before a refresh does not count as a new
+    /// press after the refresh, even if its deadline hasn't arrived yet.
+    pub(crate) fn drop_reset_holds(&mut self, target: &Target) {
+        let operation = target.operation();
+        let now = crate::gate::now(self);
+        for window in self.windows.iter_mut() {
+            if window.holding.as_ref().is_some_and(|holding| {
+                matches!(&holding.action, HeldFor::Physical(hold)
+                    if matches!(&hold.action, Action::Reset(held) if held == target))
+            }) {
+                if window.gate.authorized(&operation, now) {
+                    let _ = window.gate.consume(&operation, now);
+                }
+                window.holds.let_go();
+                *window.holding = None;
+            }
+        }
+        if self.panes.quotas.confirmation.ready(target, now) {
+            self.panes.quotas.clear_confirmation();
+        }
+    }
+
     pub(crate) fn begin_archive_delete(
         &mut self,
         pane: u64,
@@ -381,13 +403,25 @@ impl App {
         let Some(stage) = desktop::leaving(self) else {
             return;
         };
+        let operation = match stage {
+            desktop::Leaving::Ended(reason) => alfonso_core::gate::Operation {
+                kind: "account.remove_saved",
+                target: String::new(),
+                choice: match reason {
+                    alfonso_fed::AccountEnded::Removed => "removed",
+                    alfonso_fed::AccountEnded::SignInEnded => "sign_in_ended",
+                }
+                .into(),
+            },
+            _ => Leave.operation("").unwrap(),
+        };
         self.begin_physical_hold(
             pane,
             Start {
                 action: Action::LeaveAccount(stage),
                 key: rules::LEAVE_ID.into(),
                 button: desktop::leave_key(pane),
-                operation: Leave.operation("").unwrap(),
+                operation,
                 length: rules::HOLD,
             },
             by_key.then(|| Leave.key().unwrap().into()),

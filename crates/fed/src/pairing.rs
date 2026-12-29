@@ -266,8 +266,8 @@ impl RemotePairingStore for FedStore {
         expected: &PairingReceipt,
         machine_id: Option<&MachineId>,
     ) -> Result<bool> {
-        self.write(|tx| {
-            let target = expected.start.target;
+        let target = expected.start.target;
+        let granted = self.write(|tx| {
             let peer = target.to_hex();
             if read_record(tx, target)? != Some(PairingRecord::Matched(*expected))
                 || !expected.is_unexpired()
@@ -283,7 +283,11 @@ impl RemotePairingStore for FedStore {
             .map_err(backend)?;
             remove_record(tx, target)?;
             Ok(true)
-        })
+        })?;
+        if granted {
+            self.pairing_granted(target);
+        }
+        Ok(granted)
     }
 }
 

@@ -39,13 +39,13 @@ pub struct PairedComputer<'a> {
     pub box_id: Option<&'a str>,
 }
 
-/// The paired computer holding the Alfonso, or `None` to use this computer.
-/// A placement names a daemon box, not a transport fingerprint.
-pub fn holder_fingerprint<'a>(
-    place: Option<&Place>,
-    paired: impl IntoIterator<Item = PairedComputer<'a>>,
-) -> Option<&'a str> {
-    let place = place.filter(|place| place.status == "held_elsewhere")?;
+/// Only `holder_box` confirms the computer. After a computer is removed and
+/// paired again, `holder` can still refer to the previous pairing. Its value
+/// can look like a box id but is not safe to use as one.
+pub fn remote_box(place: &Place) -> Option<&str> {
+    if place.status != "held_elsewhere" {
+        return None;
+    }
     let holder = place.holder_box.as_deref()?;
     if holder.len() != 32
         || !holder
@@ -55,6 +55,15 @@ pub fn holder_fingerprint<'a>(
         return None;
     }
 
+    Some(holder)
+}
+
+/// The fingerprint of the Fonso’s computer, when exactly one pairing matches.
+pub fn holder_fingerprint<'a>(
+    place: Option<&Place>,
+    paired: impl IntoIterator<Item = PairedComputer<'a>>,
+) -> Option<&'a str> {
+    let holder = remote_box(place?)?;
     let mut matches = paired
         .into_iter()
         .filter(|computer| computer.box_id == Some(holder));
@@ -719,6 +728,18 @@ mod tests {
         }
         away.holder_box = None;
         assert_eq!(holder_fingerprint(Some(&away), [paired]), None);
+        let mut reply = serde_json::json!({
+            "agent_id": "agent_a", "status": "held_elsewhere", "stale": false,
+            "holder": AWAY_BOX, "holder_name": null
+        });
+        let read = |reply: &Value| serde_json::from_value::<Place>(reply.clone()).unwrap();
+        assert_eq!(remote_box(&read(&reply)), None);
+        assert_eq!(holder_fingerprint(Some(&read(&reply)), [paired]), None);
+        reply["holder_box"] = serde_json::json!(AWAY_BOX);
+        assert_eq!(
+            holder_fingerprint(Some(&read(&reply)), [paired]),
+            Some("paired-a")
+        );
     }
 
     #[test]

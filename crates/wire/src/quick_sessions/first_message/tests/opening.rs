@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn a_failed_spending_check_keeps_both_ids_but_an_unconfirmed_start_only_reads() {
+    for code in ["spend_check_unavailable", "session_open_unconfirmed"] {
+        let mut s = Setup::chat();
+        let (ticket, original) = s.send(OPEN_KEY);
+        let problem = CallError::Module(subc_protocol::ErrorBody::new(code, "ignored"));
+        assert!(s.sessions.open_reply(&ticket, Err(&problem)));
+        assert_eq!(s.text(), HELLO);
+        let retry = s.sessions.review_open_retry(s.id, s.input.snapshots());
+        if code == "session_open_unconfirmed" {
+            assert!(retry.is_err());
+            s.assert_ambiguous();
+            continue;
+        }
+        let press = retry.unwrap();
+        let (second, request) = s
+            .sessions
+            .press_open_retry(s.id, &press, s.input.snapshots())
+            .unwrap();
+        assert_ne!(second, ticket);
+        assert_eq!(body(original.params()), body(request.params()));
+        assert_eq!(
+            s.sessions
+                .press_open_retry(s.id, &press, s.input.snapshots()),
+            Err(OpenBlock::StalePress)
+        );
+    }
+}
+
+#[test]
 fn sends_exact_folder_and_confirms_each_recorded_open() {
     for file in [
         "open-chat.json",
@@ -105,6 +134,33 @@ fn cancel_does_not_bind_and_refusal_keeps_text_but_spends_the_key() {
     assert_eq!(s.send_with(&fresh, OPEN_KEY), Err(OpenBlock::KeyUsed));
     assert_eq!(s.send_with(&fresh, "unused"), Err(OpenBlock::StalePress));
     assert_eq!(s.send("unused").1.params()["message"]["text"], HELLO);
+}
+
+/// The computer's own error can come after the runner took the message. The
+/// request is then kept with its ids and nothing else goes from this form, as
+/// after an answer that never came, until a check finds the session.
+#[test]
+fn an_error_that_proves_nothing_keeps_the_request_until_a_check_finds_the_session() {
+    for code in [
+        "session_store_unavailable",
+        "session_open_unconfirmed",
+        "a_code_of_tomorrow",
+    ] {
+        let mut s = Setup::chat();
+        let (ticket, _) = s.send(OPEN_KEY);
+        let error = CallError::Module(subc_protocol::ErrorBody::new(
+            code,
+            "This quick-session request couldn't be finished. Try again.",
+        ));
+        assert!(s.sessions.open_reply(&ticket, Err(&error)));
+        s.assert_ambiguous();
+        // Neither other words nor the same ones again make a second message.
+        for text in ["edited", HELLO] {
+            s.sessions.set_open_text(s.id, text.into());
+            s.assert_pending();
+        }
+        assert_eq!(s.sessions.check_again(s.id), Ok(()), "{code}");
+    }
 }
 
 #[test]

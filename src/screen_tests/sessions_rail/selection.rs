@@ -274,7 +274,6 @@ pub(super) fn open_second(rig: &mut Rig, name: &'static str) -> u64 {
         let id = s.windows.id(Some(name)).unwrap();
         let window = s.windows.get_mut(id);
         window.on_screen = true;
-        *window.quick_sessions = WindowChoice::offered();
         window.quick_sessions.sessions = true;
     });
     let number = rig

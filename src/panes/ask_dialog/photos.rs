@@ -3,12 +3,14 @@
 use std::path::PathBuf;
 
 use alfonso_core::attachments::Staged;
+use alfonso_core::drafts::ask_key;
 use alfonso_core::history::Document;
 use alfonso_core::model::{Ask, Form, QuestionKind};
 use alfonso_core::panes::{
     ask_dialog::{asker_name, composer::MentionField, photos as rules},
     chat_files::{self, Paste, Target},
 };
+use alfonso_core::wire::outbox::SavedFile;
 use rune::{ClipboardContent, Cursor, El, Tx, col, row};
 
 use super::{ANSWER, Dialog, parts, send};
@@ -53,15 +55,35 @@ fn writable<'a>(s: &'a App, which: impl Which, ask: &str, field: &str) -> Option
 }
 
 impl super::State {
-    /// Whether any field holds a photo that wasn't sent, ready or still being
-    /// prepared, or a question that isn't in the thread yet goes with one.
-    /// The drafts file keeps such a question's words alone.
-    pub(crate) fn holds_files(&self) -> bool {
-        self.kept.values().any(|draft| draft.pictures() > 0)
-            || self
-                .sent_questions
-                .values()
-                .any(|question| !question.send.files.is_empty())
+    pub(super) fn save_photos(
+        &self,
+        drafts: &mut crate::drafts::DraftsFile,
+        ask: &str,
+        field: &str,
+    ) {
+        let files = self
+            .kept
+            .get(&super::draft_at(ask, field))
+            .map(|kept| {
+                kept.staged
+                    .iter()
+                    .map(SavedFile::of)
+                    .chain(kept.lost.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        drafts.set_files(&ask_key(ask, field), files);
+    }
+
+    pub(crate) fn loading_photos(&self) -> std::collections::BTreeMap<&str, usize> {
+        let mut waiting = std::collections::BTreeMap::new();
+        for ((id, _), draft) in &self.kept {
+            let count: usize = draft.preparing.iter().map(|batch| batch.count).sum();
+            if count != 0 {
+                *waiting.entry(id.as_str()).or_default() += count;
+            }
+        }
+        waiting
     }
 }
 
@@ -70,11 +92,68 @@ impl super::Kept {
     /// prepared.
     pub(super) fn pictures(&self) -> usize {
         self.staged.len()
+            + self.lost.len()
             + self
                 .preparing
                 .iter()
                 .map(|batch| batch.count)
                 .sum::<usize>()
+    }
+}
+
+/// Only the two photo trays belong here. In particular this never looks at
+/// a secret editor, a pending upload or an answer's authorization.
+pub(super) fn restore(s: &mut App, ask: &str) {
+    for field in [ANSWER, super::ASKED] {
+        let files = s.drafts.files(&ask_key(ask, field));
+        if files.is_empty() {
+            continue;
+        }
+        s.panes
+            .ask_dialog
+            .kept
+            .entry(super::draft_at(ask, field))
+            .or_insert_with(|| {
+                let mut kept = super::Kept::default();
+                for file in files {
+                    if file.is_missing() {
+                        kept.lost.push(file.clone());
+                    } else {
+                        kept.staged.push(file.staged());
+                    }
+                }
+                kept
+            });
+        draw_again(s, ask, field);
+    }
+}
+
+pub(super) fn missing(s: &App, ask: &str, field: &str, tx: &mut Tx) -> bool {
+    if s.panes
+        .ask_dialog
+        .kept
+        .get(&super::draft_at(ask, field))
+        .is_some_and(|kept| !kept.lost.is_empty())
+    {
+        tx.announce(
+            "Remove the missing photo before sending.".to_owned(),
+            rune::LiveRegion::Polite,
+        );
+        return true;
+    }
+    false
+}
+
+/// Has the photos of field `field` of ask `ask` drawn that have no picture
+/// here: those that came back into the box with a question from before the
+/// app's start.
+pub(super) fn draw_again(s: &App, ask: &str, field: &str) {
+    let kept = s.panes.ask_dialog.kept.get(&(ask.into(), field.into()));
+    for photo in kept.iter().flat_map(|kept| &kept.staged) {
+        if s.chat_files.picture(files::picture_key(photo)).is_none() {
+            let digest = alfonso_core::wire::upload::sha256(&photo.bytes);
+            s.chat_files.reader_picture(&digest, &photo.bytes);
+        }
     }
 }
 
@@ -97,17 +176,25 @@ pub(super) fn removable_count(s: &App, which: impl Which, ask: &str, field: &str
         .ask_dialog
         .kept
         .get(&(ask.into(), field.into()))
-        .map_or(0, |draft| draft.staged.len())
+        .map_or(0, |draft| draft.staged.len() + draft.lost.len())
 }
 
 pub(super) fn remove(s: &mut App, which: impl Which, ask: &str, field: &str, index: usize) {
     if can_stage(s, which, ask, field)
         && let Some(draft) = s.panes.ask_dialog.kept.get_mut(&(ask.into(), field.into()))
-        && rules::remove(&mut draft.staged, &mut draft.uploads, index)
+        && if index < draft.staged.len() {
+            rules::remove(&mut draft.staged, &mut draft.uploads, index)
+        } else if index - draft.staged.len() < draft.lost.len() {
+            draft.lost.remove(index - draft.staged.len());
+            true
+        } else {
+            false
+        }
     {
         // A send of this field waiting for the computer check was pressed
         // with the photo.
         s.panes.ask_dialog.edited(ask, field);
+        s.panes.ask_dialog.save_photos(&mut s.drafts, ask, field);
         failure(s, which, ask, None);
     }
 }
@@ -167,7 +254,7 @@ pub(super) fn prepare<T: Send + 'static>(
     let state = &mut *s.panes.ask_dialog;
     let draft = state.kept.entry((ask.into(), field.into())).or_default();
     let room = rules::room(
-        draft.staged.len(),
+        draft.staged.len() + draft.lost.len(),
         draft.preparing.iter().map(|batch| batch.count).sum(),
     );
     let refused = files.len() > room;
@@ -223,6 +310,7 @@ pub(crate) fn ready(
         }
     }
     let done = draft.preparing.is_empty();
+    s.panes.ask_dialog.save_photos(&mut s.drafts, ask, field);
     if let Some(reason) = refused {
         // The window that hears of the photos first needn't be the one that
         // shows the question.
@@ -466,7 +554,7 @@ pub(super) fn attach(
 
 pub(super) fn tray(s: &InWindow, ask: &str, field: &'static str) -> Option<El> {
     let draft = s.panes.ask_dialog.kept.get(&(ask.into(), field.into()))?;
-    if draft.staged.is_empty() && draft.preparing.is_empty() {
+    if draft.pictures() == 0 {
         return None;
     }
     let removable = can_stage(s, s.id(), ask, field);
@@ -482,7 +570,29 @@ pub(super) fn tray(s: &InWindow, ask: &str, field: &'static str) -> Option<El> {
                 &draft.staged,
                 preparing,
                 removable.then_some(ask),
-            )),
+            ))
+            .children(draft.lost.iter().enumerate().map(|(index, file)| {
+                let at = draft.staged.len() + index;
+                let p = &s.palette;
+                let ask = ask.to_owned();
+                let button = removable.then(|| {
+                    files::take_out(
+                        p,
+                        format!("ask-{field}-remove-photo-{at}"),
+                        file.name(),
+                        move |s, tx| remove(s, tx.window_key(), &ask, field, at),
+                    )
+                });
+                row()
+                    .min_w(0.)
+                    .child(files::named_tile(
+                        p,
+                        file.name(),
+                        "Remove the missing photo before sending.".into(),
+                        p.danger,
+                    ))
+                    .children(button)
+            })),
     )
 }
 

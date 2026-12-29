@@ -35,7 +35,7 @@ const SHOWN: bool = false;
 
 /// [`SHOWN`], and always in tests.
 fn on() -> bool {
-    SHOWN || cfg!(test)
+    SHOWN || cfg!(any(test, feature = "test-support"))
 }
 
 /// Whether Continue leads to the picked entry's warning first.

@@ -20,6 +20,8 @@ use crate::state::App;
 pub(in crate::panes::settings) enum Scene {
     /// The plan in, Apply ready.
     Review,
+    /// One edit whose effect is the same in a registered project.
+    Inherited,
     /// The saved order changed under the review: Now saved beside the draft.
     Changed,
     /// Many accounts whose names run past their column, and a second change.
@@ -82,6 +84,18 @@ pub(in crate::panes::settings) fn show(s: &mut App, scene: Scene) {
         (schema.clone(), saved(schema.clone(), before.clone(), 1)),
     );
     let key = DraftKey::new(MODULE, Level::User);
+    if scene == Scene::Inherited {
+        crate::source::settings_reads::take_registry(
+            &mut s.data,
+            Some(
+                serde_json::from_value(json!({
+                    "workspaces": [{"workspaceId":"W", "name":"Home"}],
+                    "projects": [{"projectId":"P", "workspaceId":"W", "name":"plot"}]
+                }))
+                .unwrap(),
+            ),
+        );
+    }
     let mut draft = s.data.settings.draft_forms(&key).expect("the draft opens");
     draft.stage(ORDER, EditAction::Set(after.clone()));
     let mut rows = vec![sample::row(
@@ -90,6 +104,11 @@ pub(in crate::panes::settings) fn show(s: &mut App, scene: Scene) {
         (before.clone(), "user"),
         (after.clone(), "user"),
     )];
+    if scene == Scene::Inherited {
+        let mut inherited = rows[0].clone();
+        inherited["project_id"] = json!("P");
+        rows.push(inherited);
+    }
     if scene == Scene::Long {
         draft.stage(HOLD, EditAction::Set(json!("5m")));
         rows.push(sample::row(

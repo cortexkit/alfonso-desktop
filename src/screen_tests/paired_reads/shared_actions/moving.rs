@@ -99,6 +99,9 @@ fn held_on(workshop: &Arc<Recorder>, shed: &Arc<Recorder>) -> Paired {
     let mut w = window_with(|s, agent| {
         place_elsewhere(s, agent, &computers, (WORKSHOP_BOX, "Workshop"));
         in_project(s, agent);
+        // The list of quick sessions looks at every paired computer. These
+        // tests are of what the details ask one.
+        s.data.quick_sessions.need_nothing();
         s.data.approval_keys.scene(WORKSHOP, ready());
         s.data.approval_keys.scene(SHED, ready());
     });
@@ -1111,63 +1114,36 @@ fn a_lost_stop_is_settled_only_by_a_status_that_shows_it_was_asked() {
     );
 }
 
+/// The workshop takes another try of a stuck stop only from its own app, so
+/// none is offered here: the row says where to try again, and follows the move
+/// to its end once somebody did.
 #[test]
-fn try_again_under_a_stuck_stop_is_settled_only_by_a_status_that_moved_on() {
+fn a_stuck_stop_of_the_workshops_move_says_to_try_again_there_and_sends_nothing() {
     let agent = focus_agent();
     let workshop = mover(&agent, "sealed", TO_SHED);
-    let mut stuck = record(&agent, "sealed", TO_SHED);
-    stuck["status"] = json!("abort_stuck");
-    stuck["abort_requested"] = json!({"detail": null, "reason": "operator"});
-    workshop.replace_reply_when("agent.move_status", json!({}), &result(stuck));
-    workshop.replace_answer(
-        "agent.move_abort",
-        json!({}),
-        Err(PairedError::Failed(PairedFailure::TimedOut)),
-    );
     let shed = mover(&agent, "sealed", TO_SHED);
     let mut w = held_on(&workshop, &shed);
     start_to(&mut w, &workshop, "Shed", false);
     started(&workshop, &agent, SHED_BOX);
-    w.until("the stuck stop", |rt| shows(rt, TRY_AGAIN));
-    assert!(!shows(&w.rt, STOP), "Stop isn't offered under a stuck stop");
-    press_on(&mut w, TRY_AGAIN);
-    w.until("the lost try", |rt| {
-        drawn(rt, alfonso_core::panes::details_dialog::UNANSWERED)
-    });
-    let tries = asked(&workshop, "agent.move_abort");
-    assert_eq!(tries.len(), 1);
-    assert!(tries[0].1, "a try is a change");
-    assert_eq!(tries[0].0["cut_id"], json!(CUT));
-    let authorized = crate::gate::take_authorized();
-    assert_eq!(authorized.len(), 1);
-    assert_eq!(authorized[0].kind, "agent.move_abort");
-    assert_eq!(workshop_key(&w, &agent), Conflict::OtherAttempt);
+    w.until("the ordinary stop", |rt| shows(rt, STOP));
 
-    // Still stuck says nothing of the try.
+    let mut stuck = record(&agent, "sealed", TO_SHED);
+    stuck["status"] = json!("abort_stuck");
+    stuck["abort_requested"] = json!({"detail": null, "reason": "operator"});
+    workshop.replace_reply_when("agent.move_status", json!({}), &result(stuck));
     read_again(&mut w, &workshop);
-    assert_eq!(
-        workshop_key(&w, &agent),
-        Conflict::OtherAttempt,
-        "still held"
-    );
+    let there = "Once it’s fixed, try again in Alfonso on Workshop.";
+    w.until("where to try again", |rt| drawn(rt, there));
+    assert!(!shows(&w.rt, TRY_AGAIN), "a button the workshop refuses");
+    assert!(!shows(&w.rt, STOP), "Stop isn't offered under a stuck stop");
 
-    // Stopped: the try went through, and the move ended.
     let mut stopped = record(&agent, "aborted", TO_SHED);
     stopped["abort_requested"] = json!({"detail": null, "reason": "operator"});
     stopped["reason"] = json!("operator");
     workshop.replace_reply_when("agent.move_status", json!({}), &result(stopped));
     read_again(&mut w, &workshop);
-    assert_eq!(
-        workshop_key(&w, &agent),
-        Conflict::Clear,
-        "the proof releases it"
-    );
     w.until("the move stopped", |rt| drawn(rt, rules::STOPPED));
-    assert!(
-        kept(&w, &agent).is_none(),
-        "an ended move is no longer kept"
-    );
-    assert_eq!(count(&workshop, "agent.move_abort"), 1, "never sent again");
+    assert_eq!(count(&workshop, "agent.move_abort"), 0);
 }
 
 /// The workshop holds `agent`, and a move of it to the shed that another

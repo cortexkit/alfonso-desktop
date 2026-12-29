@@ -4,11 +4,10 @@
 
 use alfonso_core::panes::persona_authoring::{ComputerId, OpeningToken};
 use alfonso_core::panes::persona_editor::draft::{
-    FOR_HIRING_AND_QUICK_SESSIONS, FOR_HIRING_ONLY, Field, INHERITED_ALONGSIDE,
-    START_WITH_INSTRUCTIONS, alfonso_base,
+    FOR_HIRING_AND_QUICK_SESSIONS, FOR_HIRING_ONLY, Field, alfonso_base,
 };
 use alfonso_core::panes::persona_editor::{
-    COPIED_FROM, CREATE, Entry, Origin, Press, REVIEW_CHANGES, SAVE_COPY, Start, Tab,
+    CREATE, Entry, Origin, Press, REVIEW_CHANGES, SAVE_COPY, Start, Tab,
 };
 use rune::{Key, KeyEvent, Mods, Runtime};
 
@@ -79,12 +78,11 @@ fn opened_on(start: Start) -> Runtime<App> {
     rt
 }
 
-/// Each way in has its title, its main button and the computer at the
-/// foot, over the same six tabs.
+/// Each way in has its own title and main button, over the same five tabs.
 #[test]
-fn each_way_in_names_its_main_button_and_the_computer() {
+fn each_way_in_names_its_main_button_and_has_five_tabs() {
     for (state, title, action) in [
-        ("persona-editor-fork", "Fork Code", SAVE_COPY),
+        ("persona-editor-fork", "Make a copy of Code", SAVE_COPY),
         ("persona-editor-created", "New persona", CREATE),
         ("persona-editor-extended", "New persona", CREATE),
         (
@@ -96,7 +94,6 @@ fn each_way_in_names_its_main_button_and_the_computer() {
         let rt = scene(state, SIZE);
         assert!(shows(&rt, title), "{state}: {title}");
         assert!(shows(&rt, action), "{state}: {action}");
-        assert!(shows(&rt, "Private on Studio"), "{state}");
         for tab in Tab::ALL {
             assert!(shows(&rt, tab.words()), "{state}: {}", tab.words());
         }
@@ -110,17 +107,14 @@ fn a_new_persona_says_what_its_base_makes_it_available_for() {
     let rt = scene("persona-editor-created", SIZE);
     assert!(shows(&rt, "None"));
     assert!(shows(&rt, FOR_HIRING_AND_QUICK_SESSIONS));
-    assert!(shows(&rt, START_WITH_INSTRUCTIONS));
     // A new persona has no source; the Catalog's card behind may still
     // show its own Copied from.
     assert!(editor(&rt).draft().copied().is_none());
     assert_eq!(editor(&rt).draft().builds_on(), Some(None));
 
     let rt = scene("persona-editor-extended", SIZE);
-    assert!(shows(&rt, "Fonso base  \u{b7}  @cortexkit/persona-base"));
+    assert!(shows(&rt, "Fonso base"));
     assert!(shows(&rt, FOR_HIRING_ONLY));
-    assert!(shows(&rt, INHERITED_ALONGSIDE));
-    assert!(!shows(&rt, START_WITH_INSTRUCTIONS));
 }
 
 /// A copy of an installed release names it, says it won't follow it, and
@@ -130,19 +124,13 @@ fn a_new_persona_says_what_its_base_makes_it_available_for() {
 #[test]
 fn a_copy_names_its_source_and_keeps_its_summary_and_base() {
     let rt = scene("persona-editor-fork", SIZE);
-    assert!(shows(&rt, COPIED_FROM));
-    assert!(shows(&rt, "@cortexkit/persona-code  \u{b7}  2.0.0"));
-    assert!(shows(
-        &rt,
-        "This is an independent copy. Updates to Code will not change it."
-    ));
+    assert!(shows(&rt, "Changes to this copy won’t affect Code."));
     let draft = editor(&rt).draft();
-    assert_eq!(draft.text(Field::Title), Some("Reviewer"));
-    assert_eq!(draft.text(Field::Name), Some("persona-reviewer"));
+    assert_eq!(draft.text(Field::Title), Some("Code copy"));
     assert_eq!(draft.text(Field::Summary), None);
     assert_eq!(draft.builds_on(), None);
     assert!(rect_of(&rt, &key_of(&rt, Field::Title)).is_some());
-    assert!(rect_of(&rt, &key_of(&rt, Field::Name)).is_some());
+    assert_eq!(editor(&rt).edits.title.range(), (0, "Code copy".len()));
     // Summary and Builds on are values, not controls.
     assert!(rect_of(&rt, &key_of(&rt, Field::Summary)).is_none());
     assert!(rect_of(&rt, &key_of(&rt, Field::BuildsOn)).is_none());
@@ -166,14 +154,17 @@ fn a_copy_of_a_private_persona_shows_its_listed_summary_and_base() {
         .map(|(id, _)| *id)
         .expect("the Catalog place shows its side");
     let fork = crate::panes::catalog::personas::button_key(pane, Press::Fork);
-    let rect = rect_of(&rt, &fork).expect("Fork… is drawn");
+    let rect = rect_of(&rt, &fork).expect("Make a copy… is drawn");
     click(&mut rt, rect);
     settle(&mut rt, 2);
     let draft = editor(&rt).draft();
     let row = rt.state.data.persona_list.list().unwrap().rows()[0].clone();
     assert_eq!(draft.text(Field::Summary), Some(row.description()));
     assert_eq!(draft.builds_on(), row.extends());
-    assert_eq!(draft.text(Field::Title), Some(row.title()));
+    assert_eq!(
+        draft.text(Field::Title),
+        Some(format!("{} copy", row.title()).as_str())
+    );
     assert!(shows(&rt, row.description()));
 }
 
@@ -183,7 +174,7 @@ fn an_edit_shows_dashes_until_its_version_is_read() {
     let rt = scene("persona-editor-instructions", SIZE);
     let rt = {
         let mut rt = rt;
-        rt.update(|s, _| editor_mut(s).tab = Tab::Overview);
+        rt.update(|s, _| editor_mut(s).tab = Tab::Persona);
         settle(&mut rt, 2);
         rt
     };
@@ -200,7 +191,6 @@ fn typing_in_a_field_changes_the_draft() {
     assert_eq!(editor(&rt).draft().text(Field::Title), Some(""));
     for (field, words) in [
         (Field::Title, "Reviewer"),
-        (Field::Name, "reviewer"),
         (Field::Summary, "Checks changes."),
     ] {
         let control = key_of(&rt, field);
@@ -208,17 +198,79 @@ fn typing_in_a_field_changes_the_draft() {
         key(&mut rt, Key::Text(words.into()));
         assert_eq!(editor(&rt).draft().text(field), Some(words), "{field:?}");
     }
-    assert_eq!(editor(&rt).draft().revision(), 3);
+    assert_eq!(editor(&rt).draft().revision(), 2);
     assert_eq!(
         editor(&rt).draft().slug().map(|slug| slug.local_name()),
         Some("local:persona-reviewer".into())
     );
 }
 
+#[test]
+fn persona_copy_name_is_selected_and_replaced_by_typing() {
+    let mut rt = scene("persona-copy", SIZE);
+    let name = key_of(&rt, Field::Title);
+    assert_eq!(focused(&rt), Some(name));
+    key(&mut rt, Key::Text("Morning assistant".into()));
+    assert_eq!(
+        editor(&rt).draft().text(Field::Title),
+        Some("Morning assistant")
+    );
+    assert_eq!(
+        editor(&rt).draft().slug().unwrap().as_str(),
+        "morning-assistant"
+    );
+}
+
+#[test]
+fn persona_duplicate_of_an_installed_name_stays_below_name_and_cannot_save() {
+    let mut rt = scene("persona-copy", SIZE);
+    let name = key_of(&rt, Field::Title);
+    focus(&mut rt, name);
+    key(&mut rt, Key::Text(" CODE ".into()));
+    assert!(shows(
+        &rt,
+        alfonso_core::panes::persona_editor::names::DUPLICATE
+    ));
+    let opening = token(&rt);
+    let window = rt.state.windows.first_id();
+    rt.update(move |s, tx| {
+        crate::dialog::persona_save::main_pressed_as_drawn(s, window, opening, tx)
+    });
+    settle(&mut rt, 2);
+    assert_eq!(
+        editor(&rt).token(),
+        opening,
+        "the duplicate didn’t open a save step"
+    );
+}
+
+#[test]
+fn persona_and_advanced_edit_the_same_instructions() {
+    let mut rt = scene("persona-copy", SIZE);
+    let opening = token(&rt);
+    let instructions = crate::dialog::persona_instructions::field_key(opening);
+    focus(&mut rt, instructions.clone());
+    key(&mut rt, Key::Text("More words. ".into()));
+    let typed = editor(&rt).instructions.rules.text().unwrap().to_owned();
+    assert!(typed.contains("More words."));
+    let window = rt.state.windows.first_id();
+    rt.update(move |s, _| pick_tab(s, window, opening, Tab::Advanced));
+    settle(&mut rt, 2);
+    assert!(shows(&rt, "Instruction template"));
+    focus(&mut rt, instructions);
+    key(&mut rt, Key::Text("Another line. ".into()));
+    rt.update(move |s, _| pick_tab(s, window, opening, Tab::Persona));
+    settle(&mut rt, 2);
+    let words = editor(&rt).instructions.rules.text().unwrap();
+    assert!(words.contains("More words.") && words.contains("Another line."));
+}
+
 /// The keyboard alone opens Builds on and picks Fonso base.
 #[test]
 fn the_keyboard_picks_what_a_new_persona_builds_on() {
     let mut rt = opened_on(Start::New);
+    rt.update(|s, _| editor_mut(s).tab = Tab::Advanced);
+    settle(&mut rt, 2);
     let picker = key_of(&rt, Field::BuildsOn);
     focus(&mut rt, picker);
     key(&mut rt, Key::Enter);
@@ -230,7 +282,6 @@ fn the_keyboard_picks_what_a_new_persona_builds_on() {
     key(&mut rt, Key::Enter);
     assert_eq!(editor(&rt).draft().builds_on(), Some(Some(&alfonso_base())));
     assert!(shows(&rt, FOR_HIRING_ONLY));
-    assert!(shows(&rt, INHERITED_ALONGSIDE));
 }
 
 /// Tab moves from the tabs through the Overview's fields and picker.
@@ -249,7 +300,7 @@ fn tab_reaches_every_overview_control() {
             reached.push(focused);
         }
     }
-    for field in Field::ALL {
+    for field in [Field::Title, Field::Summary] {
         assert!(
             reached.contains(&key_of(&rt, field)),
             "{field:?} in {reached:?}"
@@ -288,7 +339,7 @@ fn persona_discard_escape_keeps_the_same_field_and_selection() {
     let selection = editor(&rt).edits.get(Field::Title).unwrap().range();
     key(&mut rt, Key::Escape);
     assert!(shows(&rt, "Discard this persona?"));
-    assert_eq!(focused(&rt).as_deref(), Some(super::discard::KEEP));
+    assert_eq!(focused(&rt).as_deref(), Some(crate::dialog::discard::KEEP));
     key(&mut rt, Key::Escape);
     assert_eq!(token(&rt), opened);
     assert_eq!(focused(&rt), Some(field));
@@ -327,7 +378,7 @@ fn persona_discard_cancel_and_close_ask_but_a_restored_text_does_not() {
 fn persona_discard_can_close_both_the_question_and_the_editor() {
     let mut rt = scene("persona-editor-discard-edit", SIZE);
     assert!(shows(&rt, "Discard your changes?"));
-    let discard = rect_of(&rt, super::discard::DISCARD).expect("Discard button");
+    let discard = rect_of(&rt, crate::dialog::discard::DISCARD).expect("Discard button");
     click(&mut rt, discard);
     settle(&mut rt, 2);
     assert!(rt.state.windows.first().dialog.is_none());
@@ -374,10 +425,10 @@ fn changes_drawn_for_an_earlier_opening_change_nothing() {
     settle(&mut rt, 2);
     assert!(rt.state.windows.first().menu.is_some());
 
-    rt.update(move |s, _| pick_tab(s, window, earlier, Tab::Options));
-    assert_eq!(editor(&rt).tab(), Tab::Overview);
-    rt.update(move |s, _| pick_tab(s, window, now, Tab::Options));
-    assert_eq!(editor(&rt).tab(), Tab::Options);
+    rt.update(move |s, _| pick_tab(s, window, earlier, Tab::Advanced));
+    assert_eq!(editor(&rt).tab(), Tab::Persona);
+    rt.update(move |s, _| pick_tab(s, window, now, Tab::Advanced));
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
 }
 
 // --- Pictures for crates/design-check ---
@@ -423,7 +474,7 @@ fn a_watch_frame_does_not_disturb_typed_text_cursor_or_basis() {
     let token = token(&rt);
     rt.update(move |s, _| {
         let window = s.windows.first_id();
-        pick_tab(s, window, token, Tab::Overview);
+        pick_tab(s, window, token, Tab::Persona);
         // Bring this computer's link up and follow it in open editors before
         // loading what the editor edits, so its opening is on the live count.
         *s.data.link = Link::Connected {

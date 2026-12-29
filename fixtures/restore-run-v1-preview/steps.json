@@ -1,0 +1,274 @@
+[
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "here",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "module": "example",
+      "op": "restore.step",
+      "phase": "here",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "module": "example",
+        "phase": "here",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        }
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "remove_lost",
+        "op": "restore.done",
+        "phase": "place",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "module": "remove_lost",
+      "op": "restore.step",
+      "phase": "place",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "module": "remove_lost",
+        "phase": "place"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "prepare",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+      "module": "example",
+      "op": "restore.step",
+      "phase": "prepare",
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "module": "example",
+        "phase": "prepare",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "settings",
+        "op": "restore.done",
+        "phase": "place",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "module": "settings",
+      "op": "restore.step",
+      "phase": "place",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "module": "settings",
+        "phase": "place"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "check",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+      "module": "example",
+      "op": "restore.step",
+      "phase": "check",
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "document_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "module": "example",
+        "phase": "check",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "place",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+      "module": "example",
+      "op": "restore.step",
+      "phase": "place",
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "document_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "module": "example",
+        "phase": "place",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "start",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "module": "example",
+      "op": "restore.step",
+      "phase": "start",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "module": "example",
+        "phase": "start",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        }
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "module": "example",
+        "op": "restore.done",
+        "phase": "undo",
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "module": "example",
+      "op": "restore.step",
+      "phase": "undo",
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+    },
+    "response": {
+      "op": "restore.step",
+      "step": {
+        "module": "example",
+        "phase": "undo",
+        "storage": {
+          "kind": "sqlite",
+          "path": "/example/data/example/store.db"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+      }
+    }
+  }
+]

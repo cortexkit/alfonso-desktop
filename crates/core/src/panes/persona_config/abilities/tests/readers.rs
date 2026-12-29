@@ -394,6 +394,10 @@ fn a_store_refusal_for_another_reason_says_only_it_was_refused() {
         ),
         (
             refused("source_missing", Some("cap/calendar.read@1")),
+            "Calendar stays off: there\u{2019}s no calendar on this computer yet.",
+        ),
+        (
+            refused("source_missing", Some("cap/notes.read@1")),
             "Calendar stays off: what it reads isn\u{2019}t on mac-garden.",
         ),
         (
@@ -414,4 +418,117 @@ fn a_store_refusal_for_another_reason_says_only_it_was_refused() {
         said(&read(&list(true), &held), &Abilities::new(), CALENDAR),
         None
     );
+}
+
+/// Where there is nothing to read, the row says what is missing by the kind of
+/// data the refusal names, and on a paired computer by that computer's name.
+#[test]
+fn what_isnt_there_to_read_is_said_by_its_kind() {
+    let off = list(false);
+    let mut draft = Abilities::new();
+    assert!(draft.toggle(&off, CALENDAR));
+    for (token, missing) in [
+        ("cap/calendar.read@1", "there\u{2019}s no calendar"),
+        ("cap/contacts.read@1", "there are no contacts"),
+        ("cap/reminders.read@1", "there are no reminders"),
+        ("cap/mail.read@1", "no mail account is set up"),
+        ("cap/messages.read@1", "there are no messages"),
+    ] {
+        let held = calendar_refused(refused("source_missing", Some(token)));
+        assert_eq!(
+            said(&read(&off, &held), &draft, CALENDAR),
+            Some(format!(
+                "Calendar stays off: {missing} on this computer yet."
+            ))
+        );
+        let there = paired(&off, &held, Some("Workshop"), true);
+        assert_eq!(
+            said(&there, &draft, CALENDAR),
+            Some(format!("Calendar stays off: {missing} on Workshop yet."))
+        );
+    }
+}
+
+/// A switch that was just turned on goes back to off when its ability's
+/// choices can't be read: nothing is staged, and the row goes on saying why
+/// until the switch is pressed again.
+#[test]
+fn a_switch_turned_on_goes_back_when_its_choices_cant_be_read() {
+    let off = list(false);
+    for (answer, words) in [
+        (
+            ChoicesRead::Refused(refused("future_reason", None)),
+            "Calendar stays off: Browser and Computer Use refused.",
+        ),
+        (
+            ChoicesRead::Outdated,
+            "Calendar changed on this computer. Reopen this page to check what it can access.",
+        ),
+    ] {
+        let mut draft = Abilities::new();
+        assert!(draft.toggle(&off, CALENDAR));
+        let reading = BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Reading)]);
+        assert!(!draft.turns_back(&off, &reading) && !draft.turn_back(&off, &reading));
+        assert_eq!(draft.on(&off[0]), Some(true), "while they are read");
+
+        let held = BTreeMap::from([(CALENDAR.to_owned(), answer)]);
+        assert!(draft.turns_back(&off, &held) && draft.turn_back(&off, &held));
+        assert!(!draft.turns_back(&off, &held), "once");
+        let shown = section(&read(&off, &held), &draft);
+        let calendar = row_of(&shown, CALENDAR);
+        assert_eq!((calendar.check, calendar.changed), (Check::Off, false));
+        assert_eq!(calendar.refused.as_deref(), Some(words));
+        assert!(!draft.holds(), "nothing waits for Save");
+        assert_eq!(draft.pending(&read(&off, &held)), AbilitySave::default());
+        // What is read for another page leaves the words as they are.
+        assert_eq!(
+            said(&read(&off, &reading), &draft, CALENDAR).as_deref(),
+            Some(words)
+        );
+
+        assert!(draft.toggle(&off, CALENDAR));
+        let shown = section(&read(&off, &reading), &draft);
+        let calendar = row_of(&shown, CALENDAR);
+        assert_eq!(calendar.check, Check::On);
+        assert_eq!(calendar.refused, None, "it is asked again");
+    }
+}
+
+#[test]
+fn a_reader_recheck_clears_the_setup_notice_without_enabling_the_ability() {
+    for reader in [Reader::Mail, Reader::Messages] {
+        let id = reader.ability();
+        let mut off = list(false);
+        off[0].ability = id.to_owned();
+        off[0].title = reader.name().to_owned();
+        let mut draft = Abilities::new();
+        let held = BTreeMap::from([(id.to_owned(), ChoicesRead::Refused(Refusal::SetupNeeded))]);
+        assert!(!draft.reader_setup(&off[0], held.get(id)));
+        assert!(draft.toggle(&off, id));
+        assert!(draft.turn_back(&off, &held));
+        assert!(draft.reader_setup(&off[0], held.get(id)));
+        assert!(
+            said(&read(&off, &held), &draft, id)
+                .unwrap()
+                .contains("Full Disk Access")
+        );
+        let ready = BTreeMap::from([(id.to_owned(), ChoicesRead::Read(choices("ungranted")))]);
+        assert!(!draft.reader_setup(&off[0], ready.get(id)));
+        assert_eq!(said(&read(&off, &ready), &draft, id), None);
+        assert_eq!(draft.on(&off[0]), Some(false));
+        assert!(!draft.holds());
+        assert_eq!(draft.pending(&read(&off, &ready)), AbilitySave::default());
+    }
+}
+
+/// An ability that is on keeps its switch while its choices can't be read,
+/// also when the person wants to change what it may do.
+#[test]
+fn an_ability_that_is_on_keeps_its_switch_when_its_choices_cant_be_read() {
+    let on = list(true);
+    let held = calendar_refused(refused("future_reason", None));
+    let mut draft = Abilities::new();
+    assert!(draft.show_lists(&on, CALENDAR));
+    assert!(!draft.turns_back(&on, &held) && !draft.turn_back(&on, &held));
+    assert_eq!(draft.on(&on[0]), Some(true));
 }

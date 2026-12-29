@@ -46,7 +46,9 @@ fn record(effect: Effect) {
             };
             route.writes.push((id, kind, body));
         }
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 
@@ -497,6 +499,8 @@ fn cancel_close_and_escape_end_the_flow_through_the_gate() {
     text(&mut rt, "not kept");
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::just_activated(crate::gate::now(s)));
     key(&mut rt, Key::Escape);
+    // The key typed is asked about before the sign-in is.
+    crate::dialog::discard::let_go(&mut rt);
     assert!(
         shown(&rt),
         "the dialog closed on a sign-in it couldn't cancel"

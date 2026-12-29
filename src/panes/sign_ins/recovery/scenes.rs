@@ -35,6 +35,19 @@ fn kept() -> Status {
     status(status_sample!("status.kept-agreeing.json"))
 }
 
+/// No key here, and one that the other computers share: the vault's recorded
+/// state on such a computer.
+fn joining() -> Status {
+    let samples: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/recovery-create-fleet-key-v1/samples.json"
+    ))
+    .expect("the recorded replies");
+    let mut joining = status(&samples["status_after_it"]["reply"].to_string());
+    // The recording's id is one letter 32 times.
+    joining.fleet_recovery_key_id = Some("98eb754175c8f03265af4994858466a0".into());
+    joining
+}
+
 /// The ids the prepare samples give a new key, and their deadline.
 fn ids() -> Ids {
     Ids {
@@ -98,6 +111,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("recovery-create", |s| {
         page(s, none(), Some(Step::intro(Intent::Create)))
+    }),
+    // A new key asked for all the same: the shared one is offered first.
+    ("recovery-one-key", |s| {
+        page(s, joining(), Some(Step::intro(Intent::Create)))
     }),
     ("recovery-checking", |s| {
         super::choice_scenes::choose(s, false, true, None);

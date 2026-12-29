@@ -18,7 +18,7 @@ use subc_client_rs::CallError;
 
 use super::{draw::words, keys};
 use crate::dialog::Dialog;
-use crate::screen_tests::{click, rect_of, window_of};
+use crate::screen_tests::{click, let_pass, rect_of, window_of};
 use crate::shown::Shown;
 use crate::source::connections::add_server as runtime;
 use crate::state::App;

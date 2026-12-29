@@ -81,6 +81,14 @@ pub struct Opened {
     picker_problem: Option<&'static str>,
 }
 
+impl Opened {
+    /// Whether words, a password or a file are given that brought no key.
+    pub(super) fn holds_changes(&self) -> bool {
+        !matches!(self.step, Step::Done)
+            && (self.words.typed() > 0 || !self.password.text.is_empty() || self.file.is_some())
+    }
+}
+
 impl Drop for Opened {
     fn drop(&mut self) {
         secret_words::wipe(&mut self.password);

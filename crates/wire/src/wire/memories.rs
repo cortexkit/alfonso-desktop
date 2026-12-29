@@ -299,6 +299,12 @@ pub fn notes_for_home(project: &str, session: &SessionRef, paging: Paging) -> Re
     read(Op::McNotesPage, params)
 }
 
+/// Every project with a memory or a note, whether it still exists or not:
+/// Magic Context doesn't know which ones were removed.
+pub fn projects() -> Read<StoredProjects> {
+    read(Op::McProjectsList, json!({}))
+}
+
 /// Malformed rows do not erase their readable neighbours. The array itself
 /// remains required, so a renamed list member is not mistaken for no rows.
 pub(super) fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(
@@ -757,6 +763,34 @@ pub struct NotePage {
     #[serde(deserialize_with = "rows")]
     pub notes: Vec<Note>,
     pub next: Option<String>,
+}
+
+/// The one changed last comes first.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StoredProjects {
+    #[serde(deserialize_with = "rows")]
+    pub projects: Vec<StoredProject>,
+    /// Magic Context couldn't finish looking for people's own projects, so a
+    /// row without the mark may still be one. Sent only then.
+    #[serde(default)]
+    pub unmanaged_unchecked: bool,
+}
+
+/// What Magic Context keeps of one project. It knows the project only by its
+/// id and never had a name for it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StoredProject {
+    pub project: String,
+    pub memories: CategoryCount,
+    /// Notes of every kind and status, as [`notes`] lists them without a
+    /// filter.
+    pub notes: u64,
+    /// When a memory or a note of it last changed.
+    pub changed_at: i64,
+    /// Somebody's own project, which CortexKit's list of projects never has,
+    /// so its absence there says nothing. Only such a row has the member.
+    #[serde(default)]
+    pub unmanaged: bool,
 }
 
 pub trait Page: DeserializeOwned + Clone {

@@ -26,6 +26,13 @@ pub(in crate::dialog::doctor) struct Fields {
     preview: Option<mpsc::Receiver<String>>,
 }
 
+impl Fields {
+    /// Whether a message or a key is typed that didn't go to the assistant.
+    pub(in crate::dialog::doctor) fn holds_changes(&self) -> bool {
+        !self.message.text.trim().is_empty() || !self.key.text.is_empty()
+    }
+}
+
 impl Default for Fields {
     fn default() -> Self {
         Self {

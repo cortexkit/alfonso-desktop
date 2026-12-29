@@ -1,12 +1,12 @@
-//! Readiness for new quick-session interactions, independent of whether the
-//! Sessions list is offered. A binding is ready only once it was registered.
+//! Readiness for new quick-session interactions. A binding is ready only once
+//! it was registered.
 //!
-//! Only a `sessions-preview` build registers a real link: this computer's
-//! connection while the module catalog read over it lists every operation a
-//! quick session needs ([`NEEDS`]), and a paired computer's link while that
-//! computer's own catalog, which the link holds, offers them all. Neither
-//! catalog says anything about another computer. A test registers its
-//! stand-ins, with a folder of their own for saved chats.
+//! This computer's connection is registered while the module catalog read
+//! over it lists every operation a quick session needs ([`NEEDS`]). A paired
+//! computer's link is registered while that computer's own catalog, which the
+//! link holds, offers them all. Neither catalog says anything about another
+//! computer. Tests can register stand-ins with a folder of their own for
+//! saved chats.
 
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
@@ -21,7 +21,7 @@ use alfonso_core::wire::Op;
 use alfonso_core::wire::bindings::Computer;
 use subc_client_rs::CatalogList;
 
-use super::{App, Binding, Conn, Data, LinkAnswer, OwnerKey, Shown, Which, local_link};
+use super::{App, Binding, Conn, Data, LinkAnswer, OwnerKey, Shown, local_link};
 use crate::source::project_computers::reach_for;
 
 /// Every operation of Agent Coordination a quick session needs: its list and
@@ -40,6 +40,11 @@ pub(crate) const NEEDS: [Op; 6] = [
 /// Records whether the module catalog of the daemon connection `epoch` lists
 /// every operation a quick session needs. The next pass acts on it.
 pub(in crate::source) fn observe_served(data: &mut Data, epoch: u64, catalog: &CatalogList) {
+    crate::source::programs::observe(data, Some((epoch, serves(catalog, Op::CoreChatHosts))));
+    super::restore::observe(
+        data,
+        serves(catalog, Op::HarnessChooseFolder).then_some(epoch),
+    );
     data.quick_sessions.interactions.served = Some(Served {
         epoch,
         all: NEEDS.into_iter().all(|op| serves(catalog, op)),
@@ -51,7 +56,8 @@ pub(in crate::source) fn observe_served(data: &mut Data, epoch: u64, catalog: &C
 /// computers say of each whether a session can start there. The observation
 /// reads what a link already holds and asks the computer nothing.
 pub(crate) fn offers_needed(data: &Data) -> BTreeSet<String> {
-    if !data.quick_sessions.interactions.follows() {
+    #[cfg(test)]
+    if data.quick_sessions.interactions.isolated.is_some() {
         return BTreeSet::new();
     }
     Shown::peek(&data.computer_bindings)
@@ -70,7 +76,8 @@ fn paired_reach(data: &Data, fingerprint: &str) -> Reach {
 /// Those of `bindings` over a paired computer's link whose catalog, read
 /// over that very link, offers all a quick session needs.
 pub(super) fn serving(data: &Data, bindings: &[Binding]) -> BTreeSet<OwnerKey> {
-    if !data.quick_sessions.interactions.follows() {
+    #[cfg(test)]
+    if data.quick_sessions.interactions.isolated.is_some() {
         return BTreeSet::new();
     }
     let held = Shown::peek(&data.computer_bindings);
@@ -94,16 +101,19 @@ pub(super) fn serving(data: &Data, bindings: &[Binding]) -> BTreeSet<OwnerKey> {
 }
 
 /// Whether a computer this app is paired with, or this one, lists what a
-/// quick session needs, in a build that offers quick sessions. The pass then
+/// quick session needs. The pass then
 /// works out the links before a window shows the Sessions list, so that the
 /// New menu can offer one.
 pub(super) fn wanted(s: &App) -> bool {
     let held = &s.data.quick_sessions.interactions;
-    held.follows()
-        && (held.served.is_some_and(|served| served.all)
-            || offers_needed(&s.data)
-                .iter()
-                .any(|fingerprint| paired_reach(&s.data, fingerprint) == Reach::Ready))
+    #[cfg(test)]
+    if held.isolated.is_some() {
+        return false;
+    }
+    held.served.is_some_and(|served| served.all)
+        || offers_needed(&s.data)
+            .iter()
+            .any(|fingerprint| paired_reach(&s.data, fingerprint) == Reach::Ready)
 }
 
 /// How the computer `owner` can be reached for a quick session now, the
@@ -128,9 +138,19 @@ pub(super) fn reach(s: &App, owner: Option<&OwnerKey>, fingerprint: Option<&str>
     }
 }
 
-/// The catalog is being read again, or the connection changed: what this
-/// computer serves isn't known until the next list.
+/// The connection changed: what the earlier one served no longer applies.
 pub(in crate::source) fn forget_served(data: &mut Data) {
+    crate::source::programs::observe(data, None);
+    suspend(data);
+}
+
+pub(in crate::source) fn catalog_relisting(data: &mut Data) {
+    crate::source::programs::relist_here(data);
+    suspend(data);
+}
+
+fn suspend(data: &mut Data) {
+    super::restore::observe(data, None);
     data.quick_sessions.interactions.served = None;
 }
 
@@ -147,9 +167,6 @@ pub(super) struct Readiness {
     links: BTreeMap<OwnerKey, Registered>,
     /// None until the catalog of the connection now was read.
     served: Option<Served>,
-    /// Has a test follow the catalogs as a `sessions-preview` build does.
-    #[cfg(test)]
-    pub(super) preview: bool,
     #[cfg(test)]
     isolated: Option<Isolation>,
 }
@@ -161,17 +178,8 @@ impl Readiness {
         self.isolated.as_ref().map(|held| held.cache.as_path())
     }
 
-    /// Whether links become ready by what their computers' catalogs say.
-    fn follows(&self) -> bool {
-        #[cfg(test)]
-        if self.isolated.is_some() || self.preview {
-            return self.isolated.is_none();
-        }
-        cfg!(feature = "sessions-preview")
-    }
-
     /// Whether the catalog of some connection to this computer lists what a
-    /// quick session needs, in any build.
+    /// quick session needs.
     #[cfg(test)]
     pub(super) fn serves(&self) -> bool {
         self.served.is_some_and(|served| served.all)
@@ -183,7 +191,8 @@ impl Readiness {
     /// paired one's while it is in `serving` ([`serving`]). A link a test
     /// registered stays that test's.
     pub(super) fn follow(&mut self, bindings: &[Binding], serving: &BTreeSet<OwnerKey>) {
-        if !self.follows() {
+        #[cfg(test)]
+        if self.isolated.is_some() {
             return;
         }
         self.links = bindings
@@ -213,6 +222,19 @@ impl Readiness {
 }
 
 #[cfg(test)]
+impl super::Host {
+    /// Has quick sessions need nothing of any computer, for a test of what
+    /// other places need.
+    pub(crate) fn need_nothing(&mut self) {
+        let directory = super::recorders::Sandbox::new();
+        self.interactions.isolated = Some(Isolation {
+            cache: directory.0.clone(),
+            _directory: directory,
+        });
+    }
+}
+
+#[cfg(test)]
 struct Isolation {
     cache: PathBuf,
     _directory: super::recorders::Sandbox,
@@ -233,13 +255,12 @@ pub(crate) struct Ready<'a> {
 }
 
 /// Allows an entry before a computer is chosen, not any operation on it.
-pub(crate) fn entry_ready(s: &App, which: impl Which) -> bool {
-    s.windows.get(which).quick_sessions.offered
-        && s.data
-            .quick_sessions
-            .bindings
-            .iter()
-            .any(|binding| ready_for(s, &binding.owner).is_some())
+pub(crate) fn entry_ready(s: &App) -> bool {
+    s.data
+        .quick_sessions
+        .bindings
+        .iter()
+        .any(|binding| ready_for(s, &binding.owner).is_some())
 }
 
 /// The chosen computer's current readiness, for both reads and gated writes.

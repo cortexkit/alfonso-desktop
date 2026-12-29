@@ -3,15 +3,13 @@
 //!
 //! This computer's fleet view leaves out the Alfonsos another computer
 //! holds, so the plan that waits for one of them is read from the holder's
-//! own `fleet.status_watch`, followed with [`super::Reopen::Afresh`]. Only
-//! each row's waiting plan leaves here, and what it says of a Fonso's start,
-//! for a hire that waits there; the rows' other facts stay with the watch. What the watch said counts from the moment a resync is whole until
-//! the watch ends or opens again: in between no plan from that computer is
-//! reported, so nothing is offered from a report that may be out of date.
+//! own `fleet.status_watch`, followed with [`super::Reopen::Afresh`]. The same
+//! watch reports hires' starts and recent turn failures. Its report only
+//! counts from a complete resync until the watch ends or opens again.
 
 use std::collections::HashMap;
 
-use super::{Residences, Update};
+use super::{Activity, LastTurnFailed, Residences, Update};
 use crate::wire::plan_change::Waiting;
 use crate::wire::start_status::StartNews;
 
@@ -28,6 +26,14 @@ pub struct HeldPlans {
     plans: HashMap<String, Waiting>,
     /// What the last update said of the Fonsos' starts.
     starts: Vec<(String, Option<StartNews>)>,
+    failure_rows_changed: bool,
+}
+
+/// A paired Fonso's failure and whether its chat is already in a new turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnFailure {
+    pub failure: LastTurnFailed,
+    pub working: bool,
 }
 
 impl Default for HeldPlans {
@@ -37,6 +43,7 @@ impl Default for HeldPlans {
             whole: false,
             plans: HashMap::new(),
             starts: Vec::new(),
+            failure_rows_changed: false,
         }
     }
 }
@@ -67,16 +74,19 @@ impl HeldPlans {
     /// reports, if anything did.
     pub fn apply(&mut self, update: Update) -> Option<PlansChange> {
         self.starts.clear();
+        self.failure_rows_changed = false;
         if !matches!(update, Update::Notice(_)) {
             // The watch opens again from nothing, so what it held goes; a
             // part of a resync, or a patch, that comes before the next whole
             // resync then has nothing to count against.
             self.rows = quiet_rows();
             self.plans.clear();
+            self.failure_rows_changed = self.whole;
             return std::mem::take(&mut self.whole).then_some(PlansChange::Lost);
         }
         let changes = self.rows.apply(update);
         if self.whole || changes.resynced {
+            self.failure_rows_changed = changes.resynced || !changes.agents.is_empty();
             let rows = &self.rows;
             self.starts = rows
                 .held
@@ -118,5 +128,24 @@ impl HeldPlans {
     /// isn't whole.
     pub fn take_starts(&mut self) -> Vec<(String, Option<StartNews>)> {
         std::mem::take(&mut self.starts)
+    }
+
+    /// The new complete set of failures when its source rows may have changed.
+    pub fn take_turn_failures(&mut self) -> Option<HashMap<String, TurnFailure>> {
+        std::mem::take(&mut self.failure_rows_changed).then(|| {
+            self.rows
+                .rows
+                .iter()
+                .filter_map(|(agent, row)| {
+                    Some((
+                        agent.clone(),
+                        TurnFailure {
+                            failure: row.last_turn_failed.clone()?,
+                            working: row.activity == Activity::Busy,
+                        },
+                    ))
+                })
+                .collect()
+        })
     }
 }

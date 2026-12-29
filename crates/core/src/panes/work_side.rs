@@ -3,14 +3,18 @@
 use crate::clock::Zone;
 use std::time::{Duration, Instant};
 
+use alfonso_wire::model_options::Options;
+
 use super::{
     ask_dialog, breakdown, context,
     run_map::{RunWidths, TRANSCRIPT_LEAST as RUN_TRANSCRIPT_LEAST},
+    work::Phase,
 };
 use crate::analytics::runs;
 use crate::model::{Work, WorkTask, clock_seconds, number, written_at, written_at_seconds};
 use crate::wire::context::{Breakdown, SessionRead, SessionRef};
 use crate::wire::graph::Node;
+use crate::wire::model_names::{self, Names};
 use crate::wire::runs::v2::{Execution, ExecutionId, Status};
 use crate::wire::session_facts::{SessionFacts, SessionFactsReads};
 use crate::wire::transcript::{Key, Message};
@@ -195,10 +199,34 @@ pub fn opening(item: &Work) -> Option<Opening<'_>> {
             started: item.started_at,
             ended: item.ended_at,
             state: item.shown_state().to_string(),
+            failure: item.failure.clone(),
             spend_limit: super::work::at_spend_limit(item)
                 .then(|| item.spend_limit.clone().map(Box::new)),
         },
     })))
+}
+
+/// A session belongs to exactly one execution. If the list contradicts
+/// that, neither its order nor the item's own id can decide whom to stop.
+pub fn current_execution(item: &Work) -> Option<&str> {
+    if !super::work::may_change(item) || item.id.is_empty() {
+        return None;
+    }
+    let active = &item.session.as_ref()?.session;
+    if active.is_empty() {
+        return None;
+    }
+    let mut matching = item
+        .executions
+        .iter()
+        .filter(|entry| entry.session == *active);
+    let one = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    one.execution_id
+        .as_deref()
+        .filter(|id| crate::wire::worker_control::is_execution_id(id))
 }
 
 /// The work a transcript dialog shows, with its chosen session and the other tasks.
@@ -264,6 +292,7 @@ pub struct WorkFacts {
     pub ended: Option<i64>,
     /// The state shown on the Delegated work row, such as running or paused.
     pub state: String,
+    pub failure: Option<String>,
     /// Set while the runner holds the work paused at a spending limit: the
     /// limit, when Prefrontal names it.
     pub spend_limit: Option<Option<Box<crate::model::SpendLimitPause>>>,
@@ -301,7 +330,8 @@ pub struct Worker {
     variant: Option<String>,
     started: Option<i64>,
     ended: Option<i64>,
-    running: bool,
+    phase: Phase,
+    failure: Option<String>,
     breakdown: bool,
     omit_missing: bool,
     /// Set while the runner holds the work paused at a spending limit: the
@@ -339,7 +369,8 @@ impl Worker {
             variant: work.facts.variant.clone(),
             started: work.facts.started,
             ended: work.facts.ended,
-            running: matches!(work.facts.state.as_str(), "running" | "waiting" | "paused"),
+            phase: Phase::of(&work.facts.state),
+            failure: work.facts.failure.clone(),
             breakdown: work.kind == "Mason",
             omit_missing: false,
             spend_limit: work.facts.spend_limit.clone(),
@@ -349,6 +380,7 @@ impl Worker {
     /// Facts for the selected step of a run chart.
     pub fn from_step(step: &Node) -> Option<Self> {
         let session = step.session.as_ref()?;
+        let phase = Phase::of(step.shown_state());
         Some(Self {
             id: None,
             name: step.label.clone(),
@@ -358,7 +390,13 @@ impl Worker {
             variant: step.variant.clone(),
             started: step.started,
             ended: step.ended,
-            running: matches!(step.shown_state(), "running" | "waiting" | "paused"),
+            phase,
+            // A failed or stopped step's detail may say why, without the provider's full text.
+            failure: step.failure.clone().or_else(|| {
+                matches!(phase, Phase::Failed | Phase::Stopped)
+                    .then(|| step.detail.clone())
+                    .flatten()
+            }),
             // A chart's execution step is a mason's run.
             breakdown: step.kind == "execution",
             omit_missing: true,
@@ -420,7 +458,8 @@ pub fn read_plan(
     breakdowns: &SessionRead<Breakdown>,
     now: Instant,
 ) -> ReadPlan {
-    let (revision, running) = (chat.revision, worker.running || chat.in_turn);
+    let revision = chat.revision;
+    let running = !worker.phase.over() && (worker.phase.session_open() || chat.in_turn);
     let facts_in = if chat.refused {
         None
     } else {
@@ -590,10 +629,39 @@ pub fn side_key(
 pub enum SectionBody<'a> {
     /// Label and value pairs, in order.
     Rows(Vec<Figure>),
+    /// Timing followed by the reason the worker failed or stopped.
+    TimeWithReason(Vec<Figure>, EndingReason),
     /// A note in place of figures that cannot be shown.
     Note(&'a str),
     /// The breakdown's bar, legend and total.
     Breakdown(breakdown::Shown),
+}
+
+pub struct EndingReason {
+    pub preview: String,
+    pub whole: Option<String>,
+    pub failed: bool,
+}
+
+const FAILURE_IN_CHAT: &str = "It failed. The reason is in the Fonso’s chat.";
+
+fn failure_preview(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    // Keep a provider's document or structured error body in Help and Copy;
+    // only prose belongs in the short line beside the transcript.
+    if text.starts_with(['<', '{']) || text.starts_with("[{") {
+        return None;
+    }
+    let line = text.lines().next()?.trim();
+    let line = super::notes::plain_lines(line).into_iter().next()?;
+    if !line.chars().any(char::is_alphabetic) || line.contains(['<', '>']) {
+        return None;
+    }
+    let end = line
+        .char_indices()
+        .find(|&(at, c)| matches!(c, '.' | '!' | '?') && line[at + 1..].starts_with(' '))
+        .map_or(line.len(), |(at, _)| at + 1);
+    Some(line[..end].trim().to_owned())
 }
 
 /// One section of the Details tab.
@@ -619,6 +687,27 @@ pub struct Figure {
     pub value: String,
     /// Whether the figure is set in under the one above it.
     pub inset: bool,
+    /// Since when the value counts, in Unix milliseconds, where it is the time
+    /// of something that still runs, and how it words that time.
+    pub counts: Option<(i64, Length)>,
+}
+
+/// How a time is worded: the same while it goes on as once it is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Length {
+    /// A delegated worker's: "5m 0s".
+    Worker,
+    /// A run's in Analytics: "5 min".
+    Run,
+}
+
+impl Length {
+    pub fn words(self, ms: i64) -> String {
+        match self {
+            Self::Worker => span(ms),
+            Self::Run => crate::times::duration(ms),
+        }
+    }
 }
 
 impl Figure {
@@ -627,6 +716,15 @@ impl Figure {
             label,
             value: value.unwrap_or_else(|| context::DASH.into()),
             inset: false,
+            counts: None,
+        }
+    }
+
+    /// How long something that began at `since` has run, which is `value` now.
+    fn running(value: String, since: i64, length: Length) -> Self {
+        Self {
+            counts: Some((since, length)),
+            ..Self::row(RUNNING_FOR, Some(value))
         }
     }
 
@@ -636,11 +734,42 @@ impl Figure {
     }
 }
 
-/// The Details sections in order, using the last good session facts when available.
+/// The provider and the model of `worker`'s session, by the ids the services
+/// know them by: as the session's runner names them, else as the row in
+/// Delegated work does.
+fn model_of<'a, E>(
+    worker: &'a Worker,
+    facts: Result<&'a SessionFacts, E>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    match facts {
+        Ok(SessionFacts {
+            model: Some(model), ..
+        }) => (model.provider.as_deref(), Some(&model.model)),
+        _ => match worker.model.as_deref() {
+            Some(named) => match named.split_once('/') {
+                Some((provider, model)) => (Some(provider), Some(model)),
+                None => (None, Some(named)),
+            },
+            None => (None, None),
+        },
+    }
+}
+
+/// The id by which the catalog names the model the Details tab shows for
+/// `worker`, for the read of its name.
+pub fn catalog_id<E>(worker: &Worker, facts: Result<&SessionFacts, E>) -> Option<String> {
+    let (provider, model) = model_of(worker, facts);
+    Some(model_names::id(model?, provider))
+}
+
+/// The Details sections in order, using the last good session facts when
+/// available. The provider, the model and the effort stand by the names a
+/// model's picker gives them.
 pub fn details<'a>(
     worker: &Worker,
     facts: Result<&SessionFacts, Option<&'a str>>,
     breakdown: Option<&'a Result<Breakdown, String>>,
+    names: &Names,
     now: i64,
     zone: Zone,
 ) -> [Section<'a>; 4] {
@@ -651,33 +780,24 @@ pub fn details<'a>(
         (!worker.omit_missing || value.is_some()).then(|| F::row(label, value))
     };
 
-    // Prefer the model as the session's runner names it; otherwise use the Delegated work row.
-    let (provider, model, variant) = match facts {
+    let effort = |effort: &str| Options::Effort.words(effort);
+    let (provider, model) = model_of(worker, facts);
+    let variant = match facts {
         Ok(SessionFacts {
             model: Some(model), ..
-        }) => (
-            model.provider.clone(),
-            Some(model.model.clone()),
-            model.variant.clone().or_else(|| {
-                model
-                    .default_variant
-                    .as_ref()
-                    .map(|effort| format!("{effort} (default)"))
-            }),
-        ),
-        _ => {
-            let (provider, model) = match worker.model.as_deref().map(|m| m.split_once('/')) {
-                Some(Some((provider, model))) => (Some(provider.into()), Some(model.into())),
-                Some(None) => (None, worker.model.clone()),
-                None => (None, None),
-            };
-            (provider, model, worker.variant.clone())
-        }
+        }) => model.variant.as_deref().map(effort).or_else(|| {
+            let default = model.default_variant.as_deref()?;
+            Some(format!("{} (default)", effort(default)))
+        }),
+        _ => worker.variant.as_deref().map(effort),
     };
     let model = Rows(
         [
-            row("Provider", provider),
-            row("Model", model),
+            row("Provider", provider.map(crate::analytics::provider_name)),
+            row(
+                "Model",
+                model.map(|model| model_names::shown(model, provider, names)),
+            ),
             row("Effort", variant),
         ]
         .into_iter()
@@ -714,27 +834,72 @@ pub fn details<'a>(
         Err(None) => Note("Reading…"),
         Err(Some(reason)) => Note(reason),
     };
-    let time = Rows(
-        [
-            row(
-                "Started",
-                worker.started.map(|at| written_at(at, now, zone)),
-            ),
-            if worker.running {
-                row("Finished", Some("Still running".into()))
+    // Pausing keeps the session open. Elapsed time since the start then
+    // includes the pause and cannot be reported as time spent running.
+    let running = worker.phase == Phase::Running;
+    let resting = match worker.phase {
+        Phase::Paused => Some("Paused"),
+        Phase::WorkerWaiting => Some("Waiting"),
+        _ => None,
+    };
+    let ended = match worker.phase {
+        Phase::Failed => "Failed",
+        Phase::Stopped | Phase::Skipped => "Stopped",
+        _ => "Finished",
+    };
+    let times = [
+        row(
+            "Started",
+            worker.started.map(|at| written_at(at, now, zone)),
+        ),
+        if let Some(state) = resting {
+            row("Status", Some(state.into()))
+        } else if running {
+            row("Finished", Some("Still running".into()))
+        } else {
+            let at = worker.ended.map(|at| written_at(at, now, zone));
+            if matches!(worker.phase, Phase::Failed | Phase::Stopped) {
+                Some(F::row(ended, at))
             } else {
-                row("Finished", worker.ended.map(|at| written_at(at, now, zone)))
+                row(ended, at)
+            }
+        },
+        match (worker.started, worker.ended, running) {
+            _ if resting.is_some() => None,
+            (Some(start), _, true) => Some(F::running(span(now - start), start, Length::Worker)),
+            (Some(start), Some(end), false) => row("Took", Some(span(end - start))),
+            _ => row("Took", None),
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let failed = worker.phase == Phase::Failed;
+    let whole = worker
+        .failure
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let reason = match worker.phase {
+        Phase::Failed => Some(
+            whole
+                .and_then(failure_preview)
+                .unwrap_or_else(|| FAILURE_IN_CHAT.into()),
+        ),
+        Phase::Stopped => whole.and_then(failure_preview),
+        _ => None,
+    };
+    let time_first = reason.is_some();
+    let time = match reason {
+        Some(preview) => SectionBody::TimeWithReason(
+            times,
+            EndingReason {
+                preview,
+                whole: whole.map(str::to_owned),
+                failed,
             },
-            match (worker.started, worker.ended, worker.running) {
-                (Some(start), _, true) => row("Running for", Some(span(now - start))),
-                (Some(start), Some(end), false) => row("Took", Some(span(end - start))),
-                _ => row("Took", None),
-            },
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-    );
+        ),
+        None => Rows(times),
+    };
     let context = if worker.breakdown {
         match breakdown {
             None => Note("Reading…"),
@@ -749,7 +914,7 @@ pub fn details<'a>(
     } else {
         Rows(Vec::new())
     };
-    [
+    let mut sections = [
         Section {
             caption: "Model",
             body: model,
@@ -766,7 +931,12 @@ pub fn details<'a>(
             caption: "Context breakdown",
             body: context,
         },
-    ]
+    ];
+    // The reason a run ended badly should be in sight before its model and token counts.
+    if time_first {
+        sections[..3].rotate_right(1);
+    }
+    sections
 }
 
 /// The parts that a mason's transcript can open, in the same order as the legend.
@@ -851,13 +1021,13 @@ pub fn run_subtitle(execution: &Execution, zone: Zone) -> String {
 /// say they are the whole job's, even for a job of one run.
 pub fn run_details(
     execution: &Execution,
-    names: &crate::wire::model_names::Names,
+    names: &Names,
     now: i64,
     zone: Zone,
 ) -> [Section<'static>; 3] {
     use Figure as F;
     let job = matches!(execution.key.id, ExecutionId::Job { .. });
-    let models = runs::words::Models::of(&execution.models, names).0;
+    let models = runs::words::Models::of(&execution.models, names).names;
     let model = SectionBody::Rows(vec![
         F::row(
             "Harness",
@@ -900,10 +1070,15 @@ pub fn run_details(
                     .map(|at| written_at_seconds(at, now, zone)),
             )
         },
-        F::row(
-            if running { "Running for" } else { "Took" },
-            Some(runs::words::duration(execution, now)),
-        ),
+        match (running, execution.started_at_ms, execution.ended_at_ms) {
+            (true, Some(start), None) => {
+                F::running(runs::words::duration(execution, now), start, Length::Run)
+            }
+            _ => F::row(
+                if running { RUNNING_FOR } else { "Took" },
+                Some(runs::words::duration(execution, now)),
+            ),
+        },
     ]);
     [
         Section {
@@ -957,6 +1132,9 @@ pub fn paired_input<'a>(messages: &'a [Message], anchor: &str) -> Option<&'a Mes
             .any(|part| matches!(part, Part::Tool { .. }));
     paired.then_some(input)
 }
+
+/// The label beside the time that a worker or a run has worked until now.
+const RUNNING_FOR: &str = "Running for";
 
 /// A length of time in words, such as "42s", "5m 0s" or "1h 3m".
 fn span(ms: i64) -> String {
@@ -1030,6 +1208,115 @@ mod tests {
     }
 
     #[test]
+    fn worker_failed_time_keeps_its_duration_and_does_not_refresh() {
+        let mut failed = worker("error");
+        let now = 62_000;
+        let time = |worker: &Worker| {
+            details(worker, Err(None), None, &Default::default(), now, Zone::Utc)
+                .into_iter()
+                .find(|section| section.caption == "Time")
+                .unwrap()
+                .body
+        };
+        assert_eq!(
+            details(
+                &failed,
+                Err(None),
+                None,
+                &Default::default(),
+                now,
+                Zone::Utc
+            )[0]
+            .caption,
+            "Time"
+        );
+        let SectionBody::TimeWithReason(rows, reason) = time(&failed) else {
+            panic!("the failed worker needs its reason under its time");
+        };
+        assert_eq!(
+            (rows[1].label, rows[1].value.clone()),
+            ("Failed", written_at(42_000, now, Zone::Utc))
+        );
+        assert_eq!(rows[2].spoken(), "Took: 42s");
+        assert_eq!(
+            reason.preview,
+            "It failed. The reason is in the Fonso’s chat."
+        );
+        assert!(reason.whole.is_none());
+        assert!(reason.failed);
+
+        let raw = "**The model refused.** It could not run.\nTrace with raw details";
+        failed.failure = Some(raw.into());
+        let SectionBody::TimeWithReason(_, reason) = time(&failed) else {
+            panic!("missing reason")
+        };
+        assert_eq!(reason.preview, "The model refused.");
+        assert_eq!(reason.whole.as_deref(), Some(raw));
+        assert_eq!(
+            failure_preview("<html><title>Proxy failure</title></html>"),
+            None
+        );
+        assert_eq!(failure_preview(r#"{"message":"Model refused"}"#), None);
+
+        for (state, label) in [("interrupt", "Stopped"), ("completed", "Finished")] {
+            assert_eq!(
+                details(
+                    &worker(state),
+                    Err(None),
+                    None,
+                    &Default::default(),
+                    now,
+                    Zone::Utc
+                )[0]
+                .caption,
+                "Model"
+            );
+            let SectionBody::Rows(rows) = time(&worker(state)) else {
+                panic!("not a failure")
+            };
+            assert_eq!(rows[1].label, label);
+            assert_eq!(rows[2].spoken(), "Took: 42s");
+        }
+
+        let mut stopped = worker("interrupt");
+        stopped.failure = Some("Its owner asked it to stop.".into());
+        assert_eq!(
+            details(
+                &stopped,
+                Err(None),
+                None,
+                &Default::default(),
+                now,
+                Zone::Utc
+            )[0]
+            .caption,
+            "Time"
+        );
+        let SectionBody::TimeWithReason(rows, reason) = time(&stopped) else {
+            panic!("stopped work can say why without claiming failure");
+        };
+        assert_eq!(rows[1].label, "Stopped");
+        assert_eq!(reason.preview, "Its owner asked it to stop.");
+        assert!(!reason.failed);
+
+        let plan = read_plan(
+            &failed,
+            ChatStands {
+                in_turn: true,
+                ..Default::default()
+            },
+            &Default::default(),
+            &Default::default(),
+            Instant::now(),
+        );
+        assert!(
+            !plan.running,
+            "stale chat activity cannot keep a failed worker live"
+        );
+        assert!(!plan.refresh_breakdown);
+    }
+
+    #[test]
     fn chart_takes_precedence_over_tasks_and_work_with_no_session_does_not_open() {
         for kind in ["Athena", "Spec"] {
             let mut item = item(kind, "done");
@@ -1067,6 +1354,18 @@ mod tests {
     }
 
     #[test]
+    fn an_open_but_paused_session_is_not_shown_as_running() {
+        for (state, words) in [("paused", "Status: Paused"), ("waiting", "Status: Waiting")] {
+            let worker = worker(state);
+            let names = Names::new();
+            let [_, _, time, _] = details(&worker, Err(None), None, &names, 62_000, Zone::Utc);
+            let rows = spoken(&time);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1], words);
+        }
+    }
+
+    #[test]
     fn details_keeps_absent_counts_distinct_from_zero_and_prefers_the_sessions_model() {
         let facts = SessionFacts {
             model: Some(SessionModel {
@@ -1086,6 +1385,7 @@ mod tests {
             &worker("running"),
             Ok(&facts),
             None,
+            &Names::new(),
             62_000,
             crate::clock::Zone::Local,
         );
@@ -1104,7 +1404,7 @@ mod tests {
         };
         assert_eq!(
             rows(0),
-            ["Provider: –", "Model: actual", "Effort: high (default)"]
+            ["Provider: –", "Model: Actual", "Effort: High (default)"]
         );
         assert_eq!(
             rows(1),
@@ -1126,6 +1426,35 @@ mod tests {
     }
 
     #[test]
+    fn a_model_stands_by_the_names_its_picker_gives_and_never_by_its_ids() {
+        let mut worker = worker("running");
+        worker.model = Some("openai/gpt-6.1-sol".into());
+        worker.variant = Some("xhigh".into());
+        let shown = |names: &Names| {
+            let zone = crate::clock::Zone::Utc;
+            let [model, ..] = details(&worker, Err(None), None, names, 62_000, zone);
+            spoken(&model)
+        };
+        let words = |model: &str| {
+            [
+                "Provider: OpenAI".to_owned(),
+                format!("Model: {model}"),
+                "Effort: Extra high".to_owned(),
+            ]
+        };
+        assert_eq!(shown(&Names::new()), words("GPT-6.1 Sol"));
+        // The catalog's own name comes first, by the id it is read for.
+        let id = catalog_id(&worker, Err(())).expect("a model");
+        let name = model_names::ModelName {
+            name: "GPT-6.1 Sol (preview)".into(),
+            provider: None,
+            variant: None,
+        };
+        let named = Names::from([(id, Some(name))]);
+        assert_eq!(shown(&named), words("GPT-6.1 Sol (preview)"));
+    }
+
+    #[test]
     fn details_distinguishes_unread_refused_and_unreported_totals() {
         let worker = worker("done");
         for (facts, expected) in [
@@ -1136,11 +1465,17 @@ mod tests {
                 "No step has reported its tokens yet.",
             ),
         ] {
-            let [model, tokens, time, _] =
-                details(&worker, facts, None, 62_000, crate::clock::Zone::Local);
+            let [model, tokens, time, _] = details(
+                &worker,
+                facts,
+                None,
+                &Names::new(),
+                62_000,
+                crate::clock::Zone::Local,
+            );
             assert!(matches!(tokens.body, SectionBody::Note(note) if note == expected));
             assert!(
-                matches!(model.body, SectionBody::Rows(rows) if rows[0].value == "given" && rows[1].value == "model")
+                matches!(model.body, SectionBody::Rows(rows) if rows[0].value == "Given" && rows[1].value == "Model")
             );
             assert!(
                 matches!(time.body, SectionBody::Rows(rows) if rows[2].spoken() == "Took: 42s")
@@ -1259,7 +1594,7 @@ mod tests {
             [model.caption, tokens.caption, time.caption],
             ["Model", "Tokens \u{b7} selected run", "Time"]
         );
-        assert_eq!(spoken(&model), ["Harness: Model Runner", "Model: sonnet"]);
+        assert_eq!(spoken(&model), ["Harness: Model Runner", "Model: Sonnet"]);
         // Each role as the service gave it: new input apart from the
         // cache, and reasoning a part of the output, not added to it.
         assert_eq!(

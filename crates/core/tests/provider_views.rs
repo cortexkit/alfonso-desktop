@@ -1,4 +1,4 @@
-//! Chat Views' recording of Code Tools and Browser and Computer Use together.
+//! Chat Views' recording of Agent Foundational Toolkit and Browser and Computer Use together.
 //! Resolve each template by its digest: two edits have different pages and
 //! several views share the same row.
 

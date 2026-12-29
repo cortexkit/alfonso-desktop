@@ -38,10 +38,11 @@ use crate::ui::scale::{
     CONTROL_FILTER, CONTROL_REGULAR, CONTROL_SORT, LABEL, META, RADIUS_CHIP, RADIUS_RAIL_CONTROL,
     RAIL_APPLY_WIDTH, RAIL_BRANCH, RAIL_CANCEL_WIDTH, RAIL_FILTER_FOOT_GAP, RAIL_FILTER_GAP,
     RAIL_FILTER_LINE, RAIL_FILTER_LINE_TALL, RAIL_FILTER_RULE_ABOVE, RAIL_FILTER_RULE_BELOW,
-    RAIL_FILTER_TREE_ABOVE, RAIL_FILTER_WIDTH, RAIL_SORT, RAIL_TICK_BOX, RAIL_TICK_CHEVRON,
+    RAIL_FILTER_TREE_ABOVE, RAIL_FILTER_WIDTH, RAIL_SORT, RAIL_TICK_CHEVRON,
     RAIL_TICK_CHEVRON_HIGH, RAIL_TICK_INDENT, RAIL_TICK_ROW, RAIL_TICK_ROWS_SHOWN, S2, S4, S6, S8,
     S12, TEXT, TITLE,
 };
+use crate::ui::tick::{Tick, tick_box};
 
 /// What the panel and the buttons that open it are called.
 pub(crate) const TITLE_WORDS: &str = "Filter and sort";
@@ -70,8 +71,7 @@ const SORTS: [(Sort, &str); 3] = [
     (Sort::Name, "Name"),
     (Sort::Project, "Project"),
 ];
-/// The tick or dash in a row's box, and the chevron before a workspace's.
-const TICK_GLYPH: f32 = 10.;
+/// The chevron before a workspace's box.
 const CHEVRON: f32 = 16.;
 /// The ring round the tree's row the keyboard reached, drawn inside the
 /// row's edge so the row keeps its size.
@@ -857,7 +857,7 @@ fn tick_row(s: &App, view: &TreeView, at: usize) -> El {
             },
         )
         .border_layout()
-        .child(tick_box(s, shown.mark))
+        .child(tick_box(p, tick_of(shown.mark), true))
         .child(
             text(shown.words.clone())
                 .font(if strong { RAIL_BRANCH } else { TEXT })
@@ -916,28 +916,14 @@ fn tick_row(s: &App, view: &TreeView, at: usize) -> El {
         .child(tick)
 }
 
-/// The box a row ticks: empty, ticked, or with a dash while only some of
+/// How a row's box stands: empty, ticked, or with a dash while only some of
 /// what is under a workspace is chosen.
-fn tick_box(s: &App, mark: Mark) -> El {
-    let p = &s.palette;
-    let empty = el()
-        .size(RAIL_TICK_BOX, RAIL_TICK_BOX)
-        .radius(RADIUS_CHIP)
-        .a11y_hidden();
-    let glyph = match mark {
-        Mark::Off => {
-            return empty.fill(p.raised).border(1., p.ink_4).border_layout();
-        }
-        Mark::On => &icons::CHECK,
-        Mark::Part => &icons::MINUS,
-    };
-    row()
-        .size(RAIL_TICK_BOX, RAIL_TICK_BOX)
-        .radius(RADIUS_CHIP)
-        .center()
-        .fill(p.picked_mark)
-        .a11y_hidden()
-        .child(icon(glyph, TICK_GLYPH, p.main_ink))
+fn tick_of(mark: Mark) -> Tick {
+    match mark {
+        Mark::Off => Tick::Off,
+        Mark::On => Tick::On,
+        Mark::Part => Tick::Part,
+    }
 }
 
 /// A button of the panel's foot.

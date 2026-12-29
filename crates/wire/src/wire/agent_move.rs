@@ -67,11 +67,7 @@ impl Failure {
         else {
             return None;
         };
-        if code != "agent_busy" {
-            return None;
-        }
-        let refs = detail.get("refs")?.as_array()?;
-        refs.iter().find_map(|entry| Busy::deserialize(entry).ok())
+        Busy::of(code, Some(detail))
     }
 }
 
@@ -86,6 +82,41 @@ pub struct Busy {
     /// own code, such as `run_active`.
     #[serde(default)]
     pub reason_code: Option<String>,
+}
+
+impl Busy {
+    /// The first entry of what keeps an Alfonso busy, in a refusal `code` of a
+    /// move or an archive with `detail`.
+    pub fn of(code: &str, detail: Option<&Value>) -> Option<Self> {
+        if code != "agent_busy" {
+            return None;
+        }
+        let refs = detail?.get("refs")?.as_array()?;
+        refs.iter().find_map(|entry| Self::deserialize(entry).ok())
+    }
+
+    /// What the person can end or settle themselves, for the Alfonso `name`,
+    /// so that `then` helps: `None` for a reply or a read that ends by itself.
+    pub fn yours_to_settle(&self, name: &str, then: &str) -> Option<String> {
+        let first = match (self.reason_code.as_deref()?, self.participant.as_deref()) {
+            // A card without a deadline can wait for months.
+            ("approval_open", _) => format!(
+                "An approval for one of {name}\u{2019}s automations still waits for you. Answer it \
+                 under Approvals"
+            ),
+            ("reconcile_open", _) => format!(
+                "One of {name}\u{2019}s automations isn\u{2019}t through with its last run yet. Look at \
+                 it under Flows"
+            ),
+            ("run_active", Some("basal")) => {
+                return Some(format!(
+                    "One of {name}\u{2019}s automations is running. Try again when it ends."
+                ));
+            }
+            _ => return None,
+        };
+        Some(format!("{first}, then {then}."))
+    }
 }
 
 /// Starts moving `agent` to the computer `to` names, its 32-hex member id.

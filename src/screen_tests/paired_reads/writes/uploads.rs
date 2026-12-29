@@ -4,6 +4,8 @@ use super::*;
 use alfonso_core::attachments::Staged;
 use alfonso_core::wire::{conn::Write, outbox, outbox::Upload};
 
+mod selected_turn;
+
 macro_rules! sample {
     ($name:literal) => {
         include_bytes!(concat!(
@@ -68,7 +70,7 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
     pending.sent.push(sent.clone());
     let prompt = json!({"parts": original["parts"]});
     workshop.reply_when(SEND, prompt.clone(), sample!("08-send-mixed-held"));
-    pending.apply_delivery(&id, outbox::deliver(link(), sent, kept).await);
+    pending.apply_delivery(&id, deliver_at_once(link(), sent).await);
     assert_eq!(pending.get(&id).unwrap().state, SendState::Held);
     assert_eq!(writes(&workshop, SEND), std::slice::from_ref(original));
     assert!(pending.retry(&id).is_none());
@@ -98,7 +100,7 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
     workshop.reply(SEND, sample!("12-send-paths"));
     let retry = pending.retry(&id).unwrap();
     assert_ne!(retry, id);
-    let result = outbox::deliver(link(), pending.get(&retry).unwrap(), kept).await;
+    let result = deliver_at_once(link(), pending.get(&retry).unwrap()).await;
     assert_eq!(result.state, SendState::Taken);
     assert_ne!(result.id, id);
     assert_ne!(result.id, retry);

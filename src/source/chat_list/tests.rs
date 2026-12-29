@@ -25,6 +25,24 @@ const WATCH: &str = "session.chat_watch";
 const READ: &str = "session.chat_read";
 const PANE: Screen = Screen(1);
 
+#[test]
+fn an_empty_watch_covers_the_end_where_the_first_message_will_arrive() {
+    use alfonso_chat::list::{follow::What, shared::Stretch};
+    let sample = Sample::of_page(&json!({"messages":[]}));
+    for view in [View::Simple, View::Full] {
+        let answer = served(
+            &sample.opening(),
+            &What::Watch {
+                view,
+                entries: 30,
+                after: None,
+            },
+        );
+        assert_eq!(answer.view, view);
+        assert_eq!(answer.stretches, [Stretch::new(None, None)]);
+    }
+}
+
 fn key(session: &str) -> Key {
     ("broca".into(), session.into())
 }
@@ -288,7 +306,7 @@ fn a_refusal_is_how_a_watch_ends_and_is_said_and_logged() {
     });
     assert_eq!(
         world.data.chat_list_words(&key("a")).as_deref(),
-        Some("This chat can't be shown in the app.")
+        Some("This chat can’t be shown in the app.")
     );
     let said = lines.iter().find(|line| line.contains("chat list: a: "));
     let said = said.expect("a line for the refusal");
@@ -769,6 +787,47 @@ fn the_line_about_a_program_that_is_away_stays_through_every_attempt() {
         // The next one goes on from here, with nothing new.
         answer["after"] = answer["asOf"].clone();
     }
+}
+
+/// Chat Views knows a new Fonso's chat only once its program has made it. Till
+/// then the chat isn't called gone, and it is there as soon as it is made.
+#[test]
+fn a_new_fonsos_chat_is_called_gone_only_after_a_minute() {
+    let mut world = World::new();
+    // The test advances this clock itself. Time spent waiting for the
+    // recorder to answer must not add another minute on a busy machine.
+    ShownBy::quiet(&mut world.data.chat_lists).clock.pause();
+    world.fonso("planner");
+    let chat = key("ses_planner");
+    let isnt_known = |world: &World| {
+        let refused = refusal("unknown_session");
+        world.here.end_watch(WATCH, Err(refused));
+    };
+    isnt_known(&world);
+    world.show(&[shown(PANE, "ses_planner")]);
+    // The follower reports a temporary refusal only if the first retry
+    // fails too. Advance its clock after the app has taken the first end.
+    world.until("the first refusal was taken", |world| {
+        world.watches() == 1 && ShownBy::peek(&world.data.chat_lists).tasks.is_empty()
+    });
+    assert_eq!(world.data.chat_list_words(&chat), None);
+    isnt_known(&world);
+    world.pass(1);
+    world.until("Chat Views refuses the new session again", |world| {
+        world.data.chat_list_words(&chat).is_some()
+    });
+    assert_eq!(world.watches(), 2);
+    assert_eq!(world.data.fonso_chat_words(&chat), None);
+    isnt_known(&world);
+    world.pass(58);
+    assert_eq!(world.data.fonso_chat_words(&chat), None);
+    let words = world.data.chat_list_words(&chat);
+    assert_eq!(words.as_deref(), Some("This chat is no longer kept."));
+    world.pass(1);
+    assert_eq!(world.data.fonso_chat_words(&chat), words);
+
+    let lists = ShownBy::quiet(&mut world.data.chat_lists);
+    assert!(lists.by[&chat].still, "the window was woken for it");
 }
 
 /// The window is woken to say that a chat stands still: at rest nothing else would

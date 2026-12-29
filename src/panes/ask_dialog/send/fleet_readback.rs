@@ -110,14 +110,18 @@ pub(in crate::panes::ask_dialog) fn start(
         return;
     }
     let now = s.app_clock_ms();
+    let settings = alfonso_core::wire::consent::include_settings(
+        route.computer().is_some(),
+        s.data.approval_keys.settings.asked(),
+    );
     let readbacks = &mut s.panes.ask_dialog.fleet_readbacks;
     #[cfg(test)]
     let fold = match &readbacks.declaring {
         Some(features) => Fold::declaring_for_tests(target, now, features),
-        None => Fold::new(target, now),
+        None => Fold::new(target, now, settings),
     };
     #[cfg(not(test))]
-    let fold = Fold::new(target, now);
+    let fold = Fold::new(target, now, settings);
     readbacks.next += 1;
     let serial = readbacks.next;
     let params = fold.first();

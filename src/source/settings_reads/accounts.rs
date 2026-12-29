@@ -409,5 +409,5 @@ pub(crate) fn answer(
     take(data, call, reply);
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

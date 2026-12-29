@@ -14,6 +14,7 @@ use rune::accesskit::Action;
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 
 use super::*;
+use crate::screen_tests::{assert_same_look, let_pass, look_without};
 use crate::source::screen_reader::{Asked, Recorder};
 use crate::state::WindowId;
 
@@ -151,41 +152,104 @@ struct Pressing {
 /// asked here reaches no computer, and the wire takes every send. A
 /// question's answer is held back, so that it shows on its way.
 fn ready(act: Act) -> (Runtime<App>, Shared, Pressing) {
+    let mut rt = window_of((1400., 900.));
+    let (wire, pressing) = ready_in(&mut rt, act);
+    (rt, wire, pressing)
+}
+
+fn ready_in(rt: &mut Runtime<App>, act: Act) -> (Shared, Pressing) {
     let replies = match act {
         AnswerAgain | QuestionAgain => vec![Err(lost()), Ok(None), Ok(None)],
         Question => Vec::new(),
         _ => vec![Ok(None); 3],
     };
-    let (mut rt, wire) = live(act.scene(), replies);
-    let id = opened(&rt).unwrap();
-    connect(&mut rt);
+    let wire = live_in(rt, act.scene(), replies, |_| {});
+    let id = opened(rt).unwrap();
+    connect(rt);
     match act {
-        OwnWords => write(&mut rt, ANSWER, WORDS),
-        Question => write(&mut rt, ASKED, ASKING),
-        Form => write(&mut rt, RETRY_WINDOW, "45"),
+        OwnWords => write(rt, ANSWER, WORDS),
+        Question => write(rt, ASKED, ASKING),
+        Form => write(rt, RETRY_WINDOW, "45"),
         AnswerAgain => {
-            write(&mut rt, ANSWER, WORDS);
-            click(&mut rt, &format!("{OWN_WORDS}-send"));
+            write(rt, ANSWER, WORDS);
+            click(rt, &format!("{OWN_WORDS}-send"));
         }
         QuestionAgain => {
-            write(&mut rt, ASKED, FIRST);
-            click(&mut rt, &format!("{QUESTION}-send"));
-            write(&mut rt, ASKED, NEXT);
+            write(rt, ASKED, FIRST);
+            click(rt, &format!("{QUESTION}-send"));
+            write(rt, ASKED, NEXT);
         }
         Choice | Dismiss => {}
     }
-    settle(&mut rt, 3);
+    settle(rt, 3);
     if matches!(act, AnswerAgain | QuestionAgain) {
-        assert!(held(&rt, act, &id), "{act:?}: no send was kept");
-        assert!(rect_of(&rt, &act.control()).is_some(), "{act:?}");
+        assert!(held(rt, act, &id), "{act:?}: no send was kept");
+        assert!(rect_of(rt, &act.control()).is_some(), "{act:?}");
     }
     crate::gate::take_attempted();
     crate::gate::take_authorized();
-    recorder(&mut rt).admitted.clear();
+    recorder(rt).admitted.clear();
     let ask = rt.state.model.asks.iter().find(|ask| ask.id == id).unwrap();
     let label = ask.options.first().map(|option| option.label.clone());
     let label = label.unwrap_or_default();
-    (rt, wire, Pressing { act, id, label })
+    (wire, Pressing { act, id, label })
+}
+
+/// One window that the cases about one send use in turn, each starting as
+/// in a new one ([`ready`]).
+struct InTurn {
+    act: Act,
+    rt: Runtime<App>,
+    /// The questions the window held before the first case put its own there.
+    asks: Vec<alfonso_core::model::Ask>,
+    /// What the window showed as the first case began; none before that.
+    new: Option<Vec<String>>,
+}
+
+impl InTurn {
+    fn new(act: Act) -> Self {
+        let mut rt = window_of((1400., 900.));
+        // A question on its way shows when it was asked. All cases ask theirs
+        // in one minute, however long they take.
+        let clock = std::rc::Rc::new(std::cell::Cell::new(rt.state.model.now));
+        rt.update(|s, _| s.test_clock = Some(clock));
+        let asks = rt.state.model.asks.clone();
+        Self {
+            act,
+            rt,
+            asks,
+            new: None,
+        }
+    }
+
+    /// The window for the case `what`. Everything the case before it did to
+    /// the questions, their dialog and the check is dropped and made anew, as
+    /// [`ready_in`] makes it, and the window must then show what it showed
+    /// when it was new.
+    fn ready(&mut self, what: &str) -> (&mut Runtime<App>, Shared, Pressing) {
+        let rt = &mut self.rt;
+        if self.new.is_some() {
+            let asks = self.asks.clone();
+            rt.update(|s, tx| {
+                tx.blur();
+                s.close_dialog(s.windows.first_id());
+                *s.panes.ask_dialog = Default::default();
+                *s.data.asks = Default::default();
+                s.model.asks = asks;
+                s.screen_reader = Default::default();
+                // What the check that ended said, which goes by itself.
+                *s.windows.first_mut().page_toast = None;
+            });
+            rt.pointer_move(-1., -1.);
+            // Long enough that the next click is no second one of a pair.
+            let_pass(rt, 1.);
+        }
+        let (wire, pressing) = ready_in(rt, self.act);
+        // An option's name says which listing of the question it is from.
+        let now = look_without(rt, "-for-");
+        assert_same_look(&now, self.new.get_or_insert_with(|| now.clone()), what);
+        (rt, wire, pressing)
+    }
 }
 
 /// Whether the send that `act` repeats, about ask `id`, is still held.
@@ -595,45 +659,38 @@ fn repeat(rt: &mut Runtime<App>, act: Act, physical: bool) {
 #[test]
 fn each_send_by_each_kind_of_press_asks_once_or_sends_at_once() {
     for act in ACTS {
+        let mut window = InTurn::new(act);
         // The presses that may not be the person's own come first: they
         // are the ones a press handler that skips the check gets wrong.
         for how in [LogicalKey, Reader, Pointer, PhysicalKey] {
             let case = format!("{act:?} by {how:?}");
-            let (mut rt, wire, pressing) = ready(act);
-            press_act(&mut rt, act, how);
+            let (rt, wire, pressing) = window.ready(&case);
+            press_act(rt, act, how);
             if how.direct() {
-                assert_eq!(summaries(&mut rt), [], "{case} asked");
+                assert_eq!(summaries(rt), [], "{case} asked");
                 if act == Question {
-                    assert!(on_its_way(&rt), "{case}: the question isn't on its way");
+                    assert!(on_its_way(rt), "{case}: the question isn't on its way");
                 }
-                assert_went(&mut rt, &wire, &pressing, Press::Direct, &case);
+                assert_went(rt, &wire, &pressing, Press::Direct, &case);
             } else {
-                assert_eq!(
-                    summaries(&mut rt),
-                    [(act.summary().to_owned(), false)],
-                    "{case}"
-                );
-                settle(&mut rt, 4);
+                assert_eq!(summaries(rt), [(act.summary().to_owned(), false)], "{case}");
+                settle(rt, 4);
                 let waiting = format!("{case} before");
-                assert_nothing_went(&mut rt, &wire, &pressing, &waiting);
-                assert_eq!(opened(&rt), Some(pressing.id.clone()), "{waiting}");
-                away(&mut rt);
-                assert!(answer_check(&mut rt, 0, confirmed()), "{case}: ended");
-                back(&mut rt);
+                assert_nothing_went(rt, &wire, &pressing, &waiting);
+                assert_eq!(opened(rt), Some(pressing.id.clone()), "{waiting}");
+                away(rt);
+                assert!(answer_check(rt, 0, confirmed()), "{case}: ended");
+                back(rt);
                 rt.frame(0.);
                 let dwell = format!("{case} in the dwell");
-                assert_nothing_went(&mut rt, &wire, &pressing, &dwell);
-                until(&mut rt, "the send after the dwell", |_| {
+                assert_nothing_went(rt, &wire, &pressing, &dwell);
+                until(rt, "the send after the dwell", |_| {
                     wire.borrow().sent.len() > before(act)
                 });
-                assert_went(&mut rt, &wire, &pressing, Press::Assistive, &case);
+                assert_went(rt, &wire, &pressing, Press::Assistive, &case);
             }
-            assert_eq!(
-                summaries(&mut rt).len(),
-                usize::from(!how.direct()),
-                "{case}"
-            );
-            assert_eq!(spoken(&mut rt), [], "{case}");
+            assert_eq!(summaries(rt).len(), usize::from(!how.direct()), "{case}");
+            assert_eq!(spoken(rt), [], "{case}");
         }
     }
 }
@@ -674,6 +731,7 @@ fn a_second_assistive_press_neither_replaces_the_pending_answer_nor_sends_twice(
 #[test]
 fn a_repeat_an_unsettled_or_a_scripted_window_asks_and_sends_nothing() {
     for act in ACTS {
+        let mut window = InTurn::new(act);
         for case in [
             "physical repeat",
             "logical repeat",
@@ -683,18 +741,18 @@ fn a_repeat_an_unsettled_or_a_scripted_window_asks_and_sends_nothing() {
             "scripted key",
         ] {
             let label = format!("{act:?}, {case}");
-            let (mut rt, wire, pressing) = ready(act);
+            let (rt, wire, pressing) = window.ready(&label);
             if case.ends_with("repeat") {
-                reach(&mut rt, act);
+                reach(rt, act);
                 if act.readies() {
                     // Readied by a press of its own, so that only the
                     // repeat could send.
                     match act {
-                        Choice => physical(&mut rt, Key::Text("1".into())),
-                        _ => physical(&mut rt, Key::Text("d".into())),
+                        Choice => physical(rt, Key::Text("1".into())),
+                        _ => physical(rt, Key::Text("d".into())),
                     }
                 }
-                repeat(&mut rt, act, case == "physical repeat");
+                repeat(rt, act, case == "physical repeat");
             } else {
                 rt.update(move |s, _| {
                     if case.starts_with("unsettled") {
@@ -704,15 +762,15 @@ fn a_repeat_an_unsettled_or_a_scripted_window_asks_and_sends_nothing() {
                     }
                 });
                 match case {
-                    "unsettled reader" | "scripted reader" => press_act(&mut rt, act, Reader),
-                    "unsettled pointer" => press_act(&mut rt, act, Pointer),
-                    _ => press_act(&mut rt, act, LogicalKey),
+                    "unsettled reader" | "scripted reader" => press_act(rt, act, Reader),
+                    "unsettled pointer" => press_act(rt, act, Pointer),
+                    _ => press_act(rt, act, LogicalKey),
                 }
             }
-            settle(&mut rt, 4);
-            assert_eq!(summaries(&mut rt), [], "{label} asked");
-            assert_nothing_went(&mut rt, &wire, &pressing, &label);
-            assert_eq!(spoken(&mut rt), [], "{label}");
+            settle(rt, 4);
+            assert_eq!(summaries(rt), [], "{label} asked");
+            assert_nothing_went(rt, &wire, &pressing, &label);
+            assert_eq!(spoken(rt), [], "{label}");
         }
     }
 }
@@ -727,6 +785,7 @@ fn a_repeat_an_unsettled_or_a_scripted_window_asks_and_sends_nothing() {
 #[test]
 fn an_ended_check_sends_nothing_and_a_fresh_press_sends_once() {
     for act in ACTS {
+        let mut window = InTurn::new(act);
         for case in [
             "declined",
             "lost",
@@ -737,33 +796,33 @@ fn an_ended_check_sends_nothing_and_a_fresh_press_sends_once() {
             "another page",
         ] {
             let label = format!("{act:?}, {case}");
-            let (mut rt, wire, pressing) = ready(act);
-            open_check(&mut rt, act);
+            let (rt, wire, pressing) = window.ready(&label);
+            open_check(rt, act);
             let mut said = Vec::new();
             match case {
                 "declined" => {
-                    assert!(answer_check(&mut rt, 0, declined()), "{label}");
+                    assert!(answer_check(rt, 0, declined()), "{label}");
                     rt.frame(0.);
-                    said.push((first(&rt), CANCELLED));
+                    said.push((first(rt), CANCELLED));
                 }
                 "lost" => {
-                    asks(&mut rt)[0].lose();
+                    asks(rt)[0].lose();
                     rt.frame(0.);
-                    said.push((first(&rt), UNAVAILABLE));
+                    said.push((first(rt), UNAVAILABLE));
                 }
                 "expired" => {
                     // An answer that reached the app longer ago than the
                     // gate lets a confirmation stand.
                     let now = crate::gate::now(&rt.state);
                     let at = now - EXPIRY - Duration::from_secs(1);
-                    assert!(asks(&mut rt)[0].answer(confirmed(), at), "{label}");
+                    assert!(asks(rt)[0].answer(confirmed(), at), "{label}");
                     rt.frame(0.);
-                    said.push((first(&rt), UNAVAILABLE));
+                    said.push((first(rt), UNAVAILABLE));
                 }
-                "direct press" => press_act(&mut rt, act, Pointer),
+                "direct press" => press_act(rt, act, Pointer),
                 "closed" => {
                     rt.update(|s, _| s.close_dialog(s.windows.first_id()));
-                    settle(&mut rt, 3);
+                    settle(rt, 3);
                 }
                 "the same question opened again" => {
                     let again = pressing.id.clone();
@@ -775,44 +834,41 @@ fn an_ended_check_sends_nothing_and_a_fresh_press_sends_once() {
                             &again,
                         );
                     });
-                    settle(&mut rt, 3);
+                    settle(rt, 3);
                     // A form opened again is read again before it is sent.
                     if matches!(act, Form) {
-                        crate::screen_tests::read_form(&mut rt);
+                        crate::screen_tests::read_form(rt);
                     }
                 }
                 _ => {
                     rt.update(|s, _| s.show_view_keyed(crate::views::SETTINGS_PLACE));
-                    settle(&mut rt, 3);
+                    settle(rt, 3);
                 }
             }
-            assert!(asks(&mut rt)[0].closed(), "{label}: the check still waits");
+            assert!(asks(rt)[0].closed(), "{label}: the check still waits");
             if !matches!(case, "declined" | "lost" | "expired") {
                 assert!(
-                    !answer_check(&mut rt, 0, confirmed()),
+                    !answer_check(rt, 0, confirmed()),
                     "{label}: the window still took the answer"
                 );
             }
-            settle(&mut rt, 4);
-            assert_eq!(spoken(&mut rt), said, "{label}");
+            settle(rt, 4);
+            assert_eq!(spoken(rt), said, "{label}");
             if case == "direct press" {
-                assert_went(&mut rt, &wire, &pressing, Press::Direct, &label);
+                assert_went(rt, &wire, &pressing, Press::Direct, &label);
                 continue;
             }
-            assert_nothing_went(&mut rt, &wire, &pressing, &label);
+            assert_nothing_went(rt, &wire, &pressing, &label);
             if matches!(case, "closed" | "another page") {
                 continue;
             }
-            open_check(&mut rt, act);
-            assert!(
-                answer_check(&mut rt, 1, confirmed()),
-                "{label}: the fresh check"
-            );
+            open_check(rt, act);
+            assert!(answer_check(rt, 1, confirmed()), "{label}: the fresh check");
             rt.frame(0.);
-            until(&mut rt, "the fresh send", |_| {
+            until(rt, "the fresh send", |_| {
                 wire.borrow().sent.len() > before(act)
             });
-            assert_went(&mut rt, &wire, &pressing, Press::Assistive, &label);
+            assert_went(rt, &wire, &pressing, Press::Assistive, &label);
         }
     }
 }
@@ -1052,46 +1108,45 @@ const CHANGES: [&str; 16] = [
     "another question's words",
 ];
 
-/// Opens a check on `act`, makes `case`, before the check's answer or,
-/// `after` it, while the send waits out the gate's dwell, and sees the
-/// check end silently or send once.
-fn change_during_a_check(act: Act, case: &'static str, after: bool) {
+/// Opens a check on the send of `window`, makes `case`, before the check's
+/// answer or, `after` it, while the send waits out the gate's dwell, and
+/// sees the check end silently or send once.
+fn change_during_a_check(window: &mut InTurn, case: &'static str, after: bool) {
+    let act = window.act;
     let Some(holds) = applies(act, case) else {
         return;
     };
     let label = format!("{act:?}, {case}, after the answer: {after}");
-    let (mut rt, wire, pressing) = ready(act);
-    open_check(&mut rt, act);
+    let (rt, wire, pressing) = window.ready(&label);
+    open_check(rt, act);
     if after {
-        away(&mut rt);
-        assert!(answer_check(&mut rt, 0, confirmed()), "{label}");
-        back(&mut rt);
+        away(rt);
+        assert!(answer_check(rt, 0, confirmed()), "{label}");
+        back(rt);
         rt.frame(0.);
     }
-    change(&mut rt, &pressing, case);
+    change(rt, &pressing, case);
     rt.frame(0.);
     if !after {
         assert_eq!(
-            asks(&mut rt)[0].cancelled(),
+            asks(rt)[0].cancelled(),
             !holds,
             "{label}: whether the check ended"
         );
-        assert_eq!(answer_check(&mut rt, 0, confirmed()), holds, "{label}");
+        assert_eq!(answer_check(rt, 0, confirmed()), holds, "{label}");
         rt.frame(0.);
     }
-    settle(&mut rt, 2);
+    settle(rt, 2);
     if holds {
-        until(&mut rt, "the send", |_| {
-            wire.borrow().sent.len() > before(act)
-        });
-        assert_went(&mut rt, &wire, &pressing, Press::Assistive, &label);
+        until(rt, "the send", |_| wire.borrow().sent.len() > before(act));
+        assert_went(rt, &wire, &pressing, Press::Assistive, &label);
     } else {
         for _ in 0..12 {
             rt.frame(0.25);
         }
-        assert_nothing_sent(&mut rt, &wire, &pressing, &label);
+        assert_nothing_sent(rt, &wire, &pressing, &label);
     }
-    assert_eq!(spoken(&mut rt), [], "{label}");
+    assert_eq!(spoken(rt), [], "{label}");
 }
 
 // A check on any send ends, silently and sending nothing, when the
@@ -1106,8 +1161,9 @@ fn change_during_a_check(act: Act, case: &'static str, after: bool) {
 #[test]
 fn a_change_to_what_was_pressed_ends_its_check() {
     for act in ACTS {
+        let mut window = InTurn::new(act);
         for case in CHANGES {
-            change_during_a_check(act, case, false);
+            change_during_a_check(&mut window, case, false);
         }
     }
 }
@@ -1116,8 +1172,9 @@ fn a_change_to_what_was_pressed_ends_its_check() {
 #[test]
 fn a_change_to_what_was_pressed_ends_its_check_after_the_answer() {
     for act in ACTS {
+        let mut window = InTurn::new(act);
         for case in CHANGES {
-            change_during_a_check(act, case, true);
+            change_during_a_check(&mut window, case, true);
         }
     }
 }
@@ -1133,6 +1190,7 @@ fn a_change_to_what_was_pressed_ends_its_check_after_the_answer() {
 fn a_question_changed_and_put_back_in_one_batch_of_arrivals_ends_a_check() {
     let holding = ["the same list again", "a reply in the thread"];
     for act in ACTS {
+        let mut window = InTurn::new(act);
         for case in [
             "asked again and put back",
             "asked otherwise and put back",
@@ -1144,8 +1202,8 @@ fn a_question_changed_and_put_back_in_one_batch_of_arrivals_ends_a_check() {
         .chain(holding)
         {
             let label = format!("{act:?}, {case}");
-            let (mut rt, wire, pressing) = ready(act);
-            open_check(&mut rt, act);
+            let (rt, wire, pressing) = window.ready(&label);
+            open_check(rt, act);
             let changed = pressing.id.clone();
             rt.update(move |s, _| {
                 let held = rows(s);
@@ -1204,22 +1262,20 @@ fn a_question_changed_and_put_back_in_one_batch_of_arrivals_ends_a_check() {
             rt.frame(0.);
             let holds = holding.contains(&case);
             assert_eq!(
-                asks(&mut rt)[0].cancelled(),
+                asks(rt)[0].cancelled(),
                 !holds,
                 "{label}: whether the check ended"
             );
-            assert_eq!(answer_check(&mut rt, 0, confirmed()), holds, "{label}");
+            assert_eq!(answer_check(rt, 0, confirmed()), holds, "{label}");
             rt.frame(0.);
-            settle(&mut rt, 4);
+            settle(rt, 4);
             if holds {
-                until(&mut rt, "the send", |_| {
-                    wire.borrow().sent.len() > before(act)
-                });
-                assert_went(&mut rt, &wire, &pressing, Press::Assistive, &label);
+                until(rt, "the send", |_| wire.borrow().sent.len() > before(act));
+                assert_went(rt, &wire, &pressing, Press::Assistive, &label);
             } else {
-                assert_nothing_went(&mut rt, &wire, &pressing, &label);
+                assert_nothing_went(rt, &wire, &pressing, &label);
             }
-            assert_eq!(spoken(&mut rt), [], "{label}");
+            assert_eq!(spoken(rt), [], "{label}");
         }
     }
 }

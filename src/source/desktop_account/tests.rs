@@ -2,8 +2,50 @@ use std::time::{Duration, Instant};
 
 use alfonso_core::panes::computers::desktop::Joining;
 
-use super::{Driver, Event, OlderSide, RuntimeError, RuntimeState, StoppedJoin};
+use super::{
+    Driver, Event, NAME_WAIT, OlderSide, RuntimeError, RuntimeState, StoppedJoin, join_name,
+};
 use crate::screen_tests::{labelled, top_of, window_of};
+
+mod pairings;
+
+#[test]
+fn email_code_rate_limit_keeps_the_first_handle_until_a_replacement_arrives() {
+    use super::{Started, Way, deletion::Answer};
+    let mut driver = Driver::for_test(RuntimeState::NotJoined { reason: None });
+    let mut replies = ["first", "", "second"].into_iter();
+    driver.deletion_calls(move |_| {
+        Answer::Started(Ok(match replies.next().unwrap() {
+            "" => Started::RateLimited,
+            handle => Started::Browser {
+                handle: handle.into(),
+                page: None,
+            },
+        }))
+    });
+    let address = "sample@example.test";
+    let deliver = |driver: &mut Driver| {
+        let answer = driver.queued.get_mut().pop_front().unwrap();
+        driver.apply(answer, None);
+    };
+    driver.sign_in(Way::Email, Some(address.into()));
+    deliver(&mut driver);
+    let first = driver.email_attempt().unwrap();
+    driver.send_again(address.into());
+    assert_eq!(driver.email_attempt(), None);
+    deliver(&mut driver);
+    assert_eq!(driver.handle.as_deref(), Some("first"));
+    assert!(driver.card_refusal().unwrap().contains("previous code"));
+    assert_ne!(driver.email_attempt().unwrap(), first);
+    driver.send_again(address.into());
+    deliver(&mut driver);
+    assert_eq!(driver.handle.as_deref(), Some("second"));
+    assert!(driver.card_refusal().is_none());
+    driver.change_address();
+    assert_eq!(driver.handle, None);
+    driver.apply(Event::Invalid(first, Way::Email), None);
+    assert_eq!(driver.sign_in, Some(Joining::EmailAddress));
+}
 
 #[test]
 fn computers_account_area_draws_join_or_unreadable_details_from_startup_state() {
@@ -126,12 +168,56 @@ fn joined() -> RuntimeState {
 
 fn pending() -> RuntimeState {
     RuntimeState::Pending(alfonso_fed::PendingApproval {
+        account_id: "01K00000000000000000000AA1".into(),
         enrollment_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
         fingerprint: "ab".repeat(32),
         code: Some("877037854794".into()),
+        activate_after_ms: None,
         expires_at: None,
         next_poll_at: None,
     })
+}
+
+#[tokio::test]
+async fn desktop_account_uses_the_computer_name_read_before_sending() {
+    let mut account = Driver::default();
+    let name = account.wait_for_name(Some("Birch"));
+    let until = tokio::time::Instant::now() + NAME_WAIT;
+    assert_eq!(
+        join_name(name, until, async { panic!("no system name needed") }).await,
+        "Alfonso on Birch"
+    );
+}
+
+#[tokio::test]
+async fn desktop_account_uses_the_computer_name_read_during_the_wait() {
+    let mut account = Driver::default();
+    let name = account.wait_for_name(None);
+    let until = tokio::time::Instant::now() + NAME_WAIT;
+    let waiting = join_name(name, until, async { panic!("no system name needed") });
+    tokio::pin!(waiting);
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    account.offer_name(Some("Alder"));
+    assert_eq!(waiting.await, "Alfonso on Alder");
+}
+
+#[tokio::test]
+async fn desktop_account_times_out_to_the_system_name_then_the_generic_name() {
+    for (system, expected) in [(Some("pine"), "Alfonso on pine"), (None, "Alfonso Desktop")] {
+        let mut account = Driver::default();
+        let name = account.wait_for_name(None);
+        assert_eq!(
+            join_name(name, tokio::time::Instant::now(), async {
+                system.map(str::to_owned)
+            })
+            .await,
+            expected
+        );
+        assert!(!account.needs_name());
+    }
 }
 
 fn state(state: RuntimeState) -> Event {
@@ -473,4 +559,63 @@ fn desktop_account_deletion_sign_in_asks_no_key_store() {
     account.sign_in(super::Way::GitHub, None);
     assert_eq!(account.requests, [super::Action::Way(super::Way::GitHub)]);
     assert_eq!(account.key_store_asked(), [0; 3]);
+}
+
+mod polls {
+    use std::time::Duration;
+
+    use alfonso_fed::login::{LoginOutcome, LoginStatus};
+
+    use super::super::{Polled, Polls, rules};
+
+    fn take(polls: &mut Polls, status: LoginStatus<()>) -> Polled<()> {
+        polls.take(LoginOutcome {
+            status,
+            retry_after: None,
+        })
+    }
+
+    /// The sign-in stays open when the provider doesn't answer the account
+    /// service once, so the next question can still bring its result.
+    #[test]
+    fn a_providers_hiccup_asks_again_and_a_no_ends_it() {
+        let every = Duration::from_secs(5);
+        let mut polls = Polls::every(every);
+        for status in [
+            LoginStatus::Pending,
+            LoginStatus::ProviderError,
+            LoginStatus::Pending,
+        ] {
+            assert!(matches!(take(&mut polls, status), Polled::Again));
+            assert_eq!(polls.wait, every);
+        }
+        assert_eq!(
+            polls.out_of_time(),
+            "The sign-in ran out of time. Start again."
+        );
+        assert!(matches!(
+            take(&mut polls, LoginStatus::ProviderError),
+            Polled::Again
+        ));
+        assert!(
+            polls
+                .out_of_time()
+                .starts_with("The sign-in provider had a problem.")
+        );
+        // A second failure in a row goes on counting from the first.
+        let since = polls.failing.unwrap();
+        take(&mut polls, LoginStatus::ProviderError);
+        assert_eq!(polls.failing, Some(since));
+        assert!(!polls.silent(since + rules::SILENT_AFTER / 2));
+        assert!(polls.silent(since + rules::SILENT_AFTER));
+        take(&mut polls, LoginStatus::Pending);
+        assert!(!polls.silent(since + rules::SILENT_AFTER));
+        assert!(matches!(
+            take(&mut polls, LoginStatus::Complete(())),
+            Polled::Done(())
+        ));
+        for status in [LoginStatus::Denied, LoginStatus::Expired] {
+            assert!(matches!(take(&mut polls, status), Polled::Ended(_)));
+        }
+    }
 }

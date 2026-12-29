@@ -18,6 +18,11 @@ const OTHER: &str = "4a6de0b19c57f382e1d04b7a9f3c5268";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
     Asked,
+    SignIns,
+    /// Laptop is the person's main computer.
+    AskedMain,
+    /// Office is, and its Unpair is readied by a first press.
+    ReadiedMain,
     Ticked,
     Long,
     DeviceStays,
@@ -29,6 +34,9 @@ enum Scene {
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-unpair-added", |s| show(s, Scene::Asked)),
+    ("computers-unpair-sign-ins", |s| show(s, Scene::SignIns)),
+    ("computers-unpair-added-main", |s| show(s, Scene::AskedMain)),
+    ("computers-unpair-main", |s| show(s, Scene::ReadiedMain)),
     ("computers-unpair-added-ticked", |s| show(s, Scene::Ticked)),
     ("computers-unpair-added-long", |s| show(s, Scene::Long)),
     ("computers-unpair-added-failed", |s| {
@@ -135,6 +143,11 @@ fn show(s: &mut App, scene: Scene) {
         } else {
             vec![laptop, office, phone, app, other]
         };
+        inventory.hub = match scene {
+            Scene::AskedMain => Some(LAPTOP.into()),
+            Scene::ReadiedMain => Some(OFFICE.into()),
+            _ => None,
+        };
         if scene == Scene::Copy {
             inventory
                 .devices
@@ -143,6 +156,9 @@ fn show(s: &mut App, scene: Scene) {
         s.data
             .computers
             .apply_devices(DeviceEvent::Snapshot(inventory));
+    }
+    if scene == Scene::SignIns {
+        sign_ins(s);
     }
     let pane = s
         .shown_panes(crate::state::SCENE)
@@ -153,7 +169,17 @@ fn show(s: &mut App, scene: Scene) {
     let own = &mut s.windows.scene_mut().panes.computers;
     let pick = own.panes.entry(pane).or_default();
     match scene {
-        Scene::Asked | Scene::Ticked | Scene::Long => {
+        Scene::SignIns => {
+            pick.id = Some(OFFICE.into());
+            pick.open = Some(OFFICE.into());
+            pick.unpair = Some(Asking::resting(OFFICE));
+        }
+        Scene::ReadiedMain => {
+            pick.id = Some(OFFICE.into());
+            pick.open = Some(OFFICE.into());
+            pick.armed = Some((OFFICE.into(), 5.));
+        }
+        Scene::Asked | Scene::AskedMain | Scene::Ticked | Scene::Long => {
             pick.id = Some(LAPTOP.into());
             pick.open = Some(LAPTOP.into());
             pick.unpair = Some(Asking {
@@ -194,4 +220,27 @@ fn show(s: &mut App, scene: Scene) {
             });
         }
     }
+}
+
+fn sign_ins(s: &mut App) {
+    use crate::panes::sign_ins::scenes::outside::{account, hold_overview, hold_rows};
+    use serde_json::json;
+
+    let names = [("oauth:linear", "Linear"), ("oauth:notion", "Notion")];
+    hold_rows(
+        s,
+        names
+            .into_iter()
+            .map(|(id, name)| {
+                let mut row = account(id, name, "ada@example.com");
+                row["home_computer"] = json!(format!("fed-computer:{OFFICE}"));
+                row
+            })
+            .collect(),
+    );
+    hold_overview(s, |body| {
+        body["connections"] = json!(names.map(|(id, name)| json!({
+            "connection_id": name, "credential": id, "state": "active"
+        })));
+    });
 }

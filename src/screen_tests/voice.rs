@@ -8,7 +8,7 @@
 use alfonso_core::gate::Operation;
 use alfonso_core::voice::engine::{Audio, Recognizer, Routed};
 use alfonso_core::voice::{End, Outcome, Phase};
-use alfonso_core::wire::voice::Pack;
+use alfonso_core::wire::voice::{Availability, Pack};
 
 use super::*;
 use crate::voice::{Arrival, Here, VoiceBox};
@@ -54,7 +54,7 @@ fn phase(rt: &Runtime<App>, agent: &str) -> Option<Phase> {
     rt.state
         .voice
         .held(&at(agent))
-        .map(|held| held.session.phase)
+        .map(|held| held.session.phase.clone())
 }
 
 fn recording(rt: &Runtime<App>, agent: &str) -> u64 {
@@ -182,8 +182,7 @@ fn the_microphone_shows_only_where_an_engine_can_turn_a_recording_into_text() {
     assert!(microphone(&rt, pane).is_some(), "Voice & Media");
 }
 
-#[test]
-fn routings_refusal_hides_a_microphone_only_voice_and_media_serves_for_an_hour() {
+fn checking() -> (Runtime<App>, String, u64) {
     let (mut rt, agent, pane) = chat();
     set_here(
         &mut rt,
@@ -194,6 +193,7 @@ fn routings_refusal_hides_a_microphone_only_voice_and_media_serves_for_an_hour()
     );
     let leaves = agent.clone();
     rt.update(move |s, _| {
+        *s.windows.first_mut().window_active = true;
         s.voice.set_pack(
             &leaves,
             Pack {
@@ -203,7 +203,138 @@ fn routings_refusal_hides_a_microphone_only_voice_and_media_serves_for_an_hour()
         )
     });
     settle(&mut rt, 2);
-    start(&mut rt, &agent, pane);
+    let mic = microphone(&rt, pane).unwrap();
+    click(&mut rt, mic);
+    settle(&mut rt, 4);
+    assert_eq!(phase(&rt, &agent), Some(Phase::Checking));
+    assert!(rt.state.voice.recorder().is_none());
+    assert!(crate::gate::take_authorized().is_empty());
+    (rt, agent, pane)
+}
+
+fn preview(rt: &mut Runtime<App>, recording: u64, result: Availability) {
+    rt.update(|s, _| {
+        s.voice.arrive(Arrival::Preview {
+            recording,
+            result,
+            audio: Audio::MayLeave,
+            bias: false,
+        })
+    });
+    settle(rt, 5);
+}
+
+#[test]
+fn a_missing_speech_engine_offers_setup_and_a_retry_without_recording() {
+    use alfonso_core::voice::Control;
+    let (mut rt, agent, pane) = checking();
+    let first = recording(&rt, &agent);
+    preview(&mut rt, first, Availability::NoMatch);
+    assert_eq!(phase(&rt, &agent), Some(Phase::Ended(End::NoMatch)));
+    assert!(rt.state.voice.recorder().is_none());
+    control(&rt, pane, Control::SpeechSetup);
+    let again = control(&rt, pane, Control::CheckAgain);
+    click(&mut rt, again);
+    settle(&mut rt, 5);
+    let second = recording(&rt, &agent);
+    assert_ne!(first, second);
+    preview(&mut rt, first, Availability::Ready);
+    assert!(rt.state.voice.recorder().is_none());
+    preview(&mut rt, second, Availability::Unknown);
+    assert_eq!(phase(&rt, &agent), Some(Phase::Ended(End::CheckFailed)));
+    assert!(rt.state.voice.recorder().is_none());
+    control(&rt, pane, Control::CheckAgain);
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn a_background_window_never_starts_recording_after_an_answer() {
+    let (mut rt, agent, _) = checking();
+    let number = recording(&rt, &agent);
+    rt.update(|s, _| *s.windows.first_mut().window_active = false);
+    preview(&mut rt, number, Availability::Ready);
+    assert_eq!(phase(&rt, &agent), Some(Phase::Ended(End::CheckFailed)));
+    assert!(rt.state.voice.recorder().is_none());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn a_late_system_permission_still_needs_the_same_foreground_composer() {
+    for (active, changed, starts) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let (mut rt, agent, pane) = checking();
+        rt.update(|s, tx| {
+            let spot = s.voice.held(&at(&agent)).unwrap().spot.clone();
+            let window = s.windows.first_id();
+            s.voice
+                .show(spot, window, alfonso_core::voice::Session::recording());
+            tx.focus(format!("chat-{pane}-voice-done"), true);
+        });
+        settle(&mut rt, 3);
+        let number = recording(&rt, &agent);
+        rt.update(|s, _| {
+            *s.windows.first_mut().window_active = active;
+            if changed {
+                s.voice.set_pack(
+                    &agent,
+                    Pack {
+                        audio: Audio::StaysHere,
+                        terms: vec![],
+                    },
+                );
+            }
+            s.voice.arrive(Arrival::Microphone {
+                recording: number,
+                granted: true,
+                preview: Some((Audio::MayLeave, false)),
+            });
+        });
+        settle(&mut rt, 4);
+        assert_eq!(
+            rt.state.voice.recorder().is_some(),
+            starts,
+            "active={active}, changed={changed}"
+        );
+        assert!(crate::gate::take_authorized().is_empty());
+    }
+}
+
+#[test]
+fn an_old_speech_check_cannot_start_the_microphone() {
+    for cancel in [true, false] {
+        let (mut rt, agent, pane) = checking();
+        let number = recording(&rt, &agent);
+        if cancel {
+            let button = control(&rt, pane, alfonso_core::voice::Control::Cancel);
+            click(&mut rt, button);
+        } else {
+            rt.update(|s, _| {
+                s.voice.set_pack(
+                    &agent,
+                    Pack {
+                        audio: Audio::StaysHere,
+                        terms: vec![],
+                    },
+                )
+            });
+        }
+        settle(&mut rt, 4);
+        preview(&mut rt, number, Availability::Ready);
+        assert!(rt.state.voice.recorder().is_none());
+        assert!(crate::gate::take_authorized().is_empty());
+    }
+}
+
+#[test]
+fn routings_refusal_hides_a_microphone_only_voice_and_media_serves_for_an_hour() {
+    let (mut rt, agent, pane) = checking();
+    let number = recording(&rt, &agent);
+    preview(&mut rt, number, Availability::Ready);
+    assert_eq!(phase(&rt, &agent), Some(Phase::Recording));
+    assert_eq!(keyboard_at(&rt), Some(format!("chat-{pane}-voice-done")));
     speak(&mut rt, 2.);
     press_return(&mut rt, false);
     let number = recording(&rt, &agent);

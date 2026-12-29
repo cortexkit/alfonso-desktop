@@ -150,6 +150,8 @@ fn node(
                 visit.named_in() == *id,
             );
             rune::memo::region_with(&key, drawn_as, || {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_support::at_rest::built(*id);
                 #[cfg(test)]
                 crate::screen_tests::pane_cells::built(*id, *component);
                 pane(s, *id, *component, tabs, None, None, false, panes).key(&key)
@@ -180,6 +182,8 @@ fn node(
                     can_drag,
                 ),
                 || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    crate::test_support::at_rest::built(*id);
                     #[cfg(test)]
                     crate::screen_tests::pane_cells::built(*id, *component);
                     #[cfg(test)]
@@ -700,6 +704,9 @@ fn pane(
             if !focused {
                 crate::layout_mode::left_session_pane(s, window, tx);
             }
+        }
+        if !focused {
+            crate::layout_mode::leave_for_typing(s, tx);
         }
         if focused {
             s.pointer_leads(window, !tx.focus_visible());

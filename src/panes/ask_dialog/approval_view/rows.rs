@@ -286,11 +286,12 @@ pub(in crate::panes::ask_dialog) fn set_up_choice(q: &Ask) -> Option<usize> {
 
 /// A paired card's rows at `stage`. Set up for the card's computer, its
 /// grants stay as the card names and orders them, and a card with one
-/// ordinary grant reads Approve. Media grants keep their exact scope, as
-/// the price is for one request. Before setup, one row stands in the
-/// first ordinary grant's place and the other grants are hidden; while
-/// where things stand is being read again, no grant shows; while a check is
-/// open for a press on this card, no grant can be pressed.
+/// ordinary grant usually reads Approve. A spending grant keeps the amount
+/// and scope, and a settings change keeps its action, even on first use.
+/// Before setup, one row replaces the first ordinary grant and the others
+/// are hidden. Grants stay hidden while the app checks whether the paired
+/// computer has registered this desktop's approval key. None can be pressed
+/// while the computer is verifying the person's identity.
 fn paired(
     opened: &Opened,
     q: &Ask,
@@ -300,6 +301,10 @@ fn paired(
     foot: &mut sheet::Foot<'_>,
 ) {
     let grants = q.options.iter().filter(|option| option.grant).count();
+    let keeps_action =
+        opened.approval_card.borrow().as_ref().is_some_and(|card| {
+            card.spend_scope.is_some() || approval::names_settings_action(card)
+        });
     // Set-up uses the same slot as a grant but does not approve the card.
     for row in rows_mut(foot).filter(|row| row.option.grant) {
         row.check = face
@@ -311,6 +316,11 @@ fn paired(
         // up; while it runs nothing on the card takes a press.
         CardStage::First(step) => {
             if grants == 1
+                && (!keeps_action
+                    || matches!(
+                        step,
+                        Some(alfonso_core::panes::approval_key::first_allow::Step::Key { .. })
+                    ))
                 && let Some(button) = &face.button
                 && let Some(row) = foot.ordinary.iter_mut().find(|row| row.option.grant)
             {
@@ -323,14 +333,13 @@ fn paired(
             }
         }
         CardStage::Ready => {
-            // Keep the specific action (such as Send) beside the preview,
-            // and the precise scope beside a media price.
-            let specific = opened.approval_card.borrow().as_ref().is_some_and(|card| {
-                card.transient_preview.is_some()
-                    || card.spend_scope.as_ref().is_some_and(|scope| {
-                        matches!(scope.kind, alfonso_core::wire::consent::Spending::Media(_))
-                    })
-            });
+            // A preview names its own action, such as Send.
+            let specific = keeps_action
+                || opened
+                    .approval_card
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|card| card.transient_preview.is_some());
             if grants == 1
                 && !specific
                 && let Some(button) = &face.button

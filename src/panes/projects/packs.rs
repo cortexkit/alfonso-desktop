@@ -10,14 +10,16 @@
 
 use alfonso_core::panes::catalog as catalog_rules;
 use alfonso_core::panes::projects::{Aim, PackChoice};
+use alfonso_core::phrases::Sentences as _;
 use alfonso_core::wire::projects::kinds::Answer;
 use alfonso_core::wire::projects::{Fallback, PackState};
-use rune::{Cursor, El, TextStyle, Tx, col, el, row, text};
+use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 
 use super::draw::{Tone, button, line};
 use super::*;
 use crate::source::projects::Domains;
 use crate::ui::scale::{RADIUS_CARD, S2, S6, S8, S10, S12};
+use crate::ui::tick::round_mark;
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD};
 
 /// The pack project `project` uses now: its own, or the one it falls back
@@ -525,6 +527,7 @@ fn ask(
         answer: None,
     });
     crate::ui::focus_when_shown(tx, Action::PackCancel.id());
+    crate::ui::sight::show(tx, super::DETAIL, super::draw::PACK_QUESTION);
     s.wake_for_poll();
 }
 
@@ -546,20 +549,6 @@ pub(super) fn controls(s: &App, picker: &PackPicker) -> Vec<Action> {
         actions.push(Action::PackUseDefault);
     }
     actions
-}
-
-fn radio(picked: bool, p: &crate::palette::Palette) -> El {
-    let ring = el()
-        .size(14., 14.)
-        .radius(7.)
-        .border(1.5, if picked { p.ink } else { p.ink_4 })
-        .border_layout()
-        .center();
-    if picked {
-        ring.child(el().size(6., 6.).radius(3.).fill(p.ink))
-    } else {
-        ring
-    }
 }
 
 /// A choice's title in the picker.
@@ -602,7 +591,7 @@ fn radio_row(
         .py(S8)
         .radius(RADIUS_CARD)
         .fill(if picked { p.neutral_wash } else { p.sheet })
-        .child(row().pt(S2).child(radio(picked, p)))
+        .child(row().pt(S2).child(round_mark(p, picked, true)))
         .child(
             col()
                 .grow(1.)
@@ -631,7 +620,7 @@ fn choice_row(s: &InWindow, pane: u64, choice: &PackChoice, picked: bool) -> El 
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
-    .join(". ");
+    .sentences();
     let head = row()
         .min_w(0.)
         .gap(S6)

@@ -15,11 +15,14 @@ use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
 use super::{Dialog, FOOT, SURFACE, agent_scenes, model};
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{click, let_pass, rect_of, settle, window_of};
 use crate::state::App;
 
 /// The three window sizes the tests use.
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
+
+/// Seconds within which a hint has opened under a pointer that rests.
+const HINT_OPENS: f64 = 2.;
 
 type Asked = Rc<RefCell<Vec<Op>>>;
 
@@ -147,7 +150,7 @@ fn the_service_level_explains_itself_under_its_own_control() {
         let (mut rt, _, _) = picker(size, choices);
         let effort = find(&rt, "model-effort").rect;
         let area = find(&rt, model::OPTIONS).rect;
-        for level in levels {
+        let button = |rt: &Runtime<App>, level: &str| {
             let at = match &*rt.state.windows.first().dialog {
                 Some(Dialog::Model(opened)) => opened
                     .panel
@@ -157,9 +160,13 @@ fn the_service_level_explains_itself_under_its_own_control() {
                     .unwrap_or_else(|| panic!("{level} isn't offered")),
                 _ => panic!("the picker closed"),
             };
+            format!("model-speed-{at}")
+        };
+        for level in levels {
             let expected = words.iter().find(|(one, _)| *one == level).unwrap().1;
-            let control = find(&rt, &format!("model-speed-{at}")).rect;
-            press_on(&mut rt, &format!("model-speed-{at}"));
+            let key = button(&rt, level);
+            let control = find(&rt, &key).rect;
+            press_on(&mut rt, &key);
             let note = rt
                 .elements()
                 .into_iter()
@@ -170,7 +177,7 @@ fn the_service_level_explains_itself_under_its_own_control() {
                 "{level}"
             );
             // Long enough for a hint to open under the resting pointer.
-            settle(&mut rt, 120);
+            let_pass(&mut rt, HINT_OPENS);
             assert_eq!(rt.help_tooltip(), None, "{level}: said twice");
             assert!(control[1] >= area[1] + 8., "{level}: clear of the edge");
             let Some(note) = note else { continue };
@@ -185,6 +192,14 @@ fn the_service_level_explains_itself_under_its_own_control() {
                 "{size:?} {level}: the line fits"
             );
         }
+        // A level that isn't picked has its words in a hint, which does open
+        // in the time the picked ones were given.
+        let [x, y, w, h] = find(&rt, &button(&rt, "standard")).rect;
+        rt.pointer_move(x + w / 2., y + h / 2.);
+        settle(&mut rt, 3);
+        let_pass(&mut rt, HINT_OPENS);
+        let hint = rt.help_tooltip().map(|(said, _)| said);
+        assert_eq!(hint, words[0].1, "standard's hint");
     }
 }
 

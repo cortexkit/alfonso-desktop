@@ -34,6 +34,12 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether the person is asked to verify it's them for the deletion they
+    /// pressed.
+    pub(crate) fn verifies(&self, s: &App) -> bool {
+        s.data.answer_history.deleting(&self.at)
+    }
+
     pub(crate) fn pane(&self) -> u64 {
         self.pane
     }

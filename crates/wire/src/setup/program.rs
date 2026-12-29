@@ -104,11 +104,10 @@ pub fn hint(installed: Here, packed: bool, misplaced: bool) -> Here {
 /// or was copied into the regular app's folder.
 pub const INCOMPLETE: &str = "This download is incomplete. Download Alfonso Setup again.";
 
-/// The title of the page on a computer that already has CortexKit: setup's
-/// own word for having finished.
-pub const ALREADY: &str = "CortexKit is set up";
-/// Its sentence when the regular app is installed too.
-pub const NOTHING_MORE: &str = "There is nothing more to set up on this computer.";
+/// Finding the installed files doesn't mean every setup question was answered.
+pub const ALREADY: &str = "CortexKit is installed";
+pub const REVIEW_SETUP: &str =
+    "To finish setup or change what’s installed, open Alfonso and go to Settings → Setup.";
 /// Its sentence when CortexKit was set up without the app.
 pub const NO_ALFONSO: &str = "Alfonso isn't on this computer yet.";
 /// The button that adds the app ([`super::inputs::Entry::Alfonso`]).

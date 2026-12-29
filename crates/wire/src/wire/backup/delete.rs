@@ -99,8 +99,9 @@ pub struct Plan {
     /// that was removed: the newest point of any other can't go.
     #[serde(default)]
     pub removes_last: bool,
-    /// About how much storage the deletion frees, once engram's nightly
-    /// cleanup has run; absent when the size of any point isn't known.
+    /// The most storage the deletion frees, once engram's nightly cleanup
+    /// has run: other points can hold some of the same data. Absent when the
+    /// size of any point isn't known.
     pub frees_about_bytes: Option<u64>,
     /// The digest a deletion of exactly this preview names. Only a preview
     /// has it.

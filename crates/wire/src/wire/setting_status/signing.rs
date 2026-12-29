@@ -1,6 +1,6 @@
 use crate::vault_card_approval::SignError;
 
-/// The canonical signing message for one approved shared setting.
+/// The canonical signing message for one approved shared setting or their list.
 ///
 /// A caller cannot choose which bytes to authorize:
 /// ```compile_fail,E0423
@@ -35,4 +35,26 @@ impl<'a> SigningInput<'a> {
 /// Run the computer's approval check and sign with its registered approval key.
 pub trait Signer {
     fn sign(&self, input: SigningInput<'_>) -> Result<Vec<u8>, SignError>;
+
+    /// Signs the texts that one press authorised: one per setting, or one text
+    /// for the whole list. Either all come back signed, in order, or none do. The
+    /// person is asked once where the system lets one check cover them all.
+    /// `wanted` says whether the signatures are still waited for; a signer
+    /// asks nobody, and gives nothing, once they aren't.
+    fn sign_each(
+        &self,
+        inputs: Vec<SigningInput<'_>>,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<Vec<u8>>, SignError> {
+        inputs
+            .into_iter()
+            .map(|input| {
+                if wanted() {
+                    self.sign(input)
+                } else {
+                    Err(SignError::Cancelled)
+                }
+            })
+            .collect()
+    }
 }

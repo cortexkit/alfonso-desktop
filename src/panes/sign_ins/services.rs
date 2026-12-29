@@ -45,7 +45,7 @@ pub(super) struct Service {
     /// What tells it from the others of its name, which it shares one row
     /// with. None for a service with a row of its own.
     pub(super) purpose: Option<String>,
-    /// How it stands, said beside its purpose alone.
+    /// How it stands, said beside its purpose or its own service line.
     health: Option<Health>,
 }
 
@@ -93,10 +93,13 @@ pub(super) fn for_row(s: &App, connector: &Connector) -> Vec<Service> {
     let mut listed = Vec::new();
     for row in purposes::rows(services) {
         let shared = row.shared();
-        listed.extend(row.connections.iter().map(|connection| Service {
-            purpose: connection.purpose.clone().filter(|_| shared),
-            health: Health::of(connection.state).filter(|_| shared),
-            ..service(connection, row.name)
+        listed.extend(row.connections.iter().map(|connection| {
+            Service {
+                purpose: connection.purpose.clone().filter(|_| shared),
+                health: Health::of(connection.state)
+                    .filter(|health| shared || *health == Health::NotWorking),
+                ..service(connection, row.name)
+            }
         }));
     }
     listed
@@ -178,21 +181,25 @@ pub(super) fn log_unnamed(s: &mut App) {
     }
 }
 
-/// The service lines under an open sign-in or key.
+/// The service lines under an open sign-in or key, and whether they already
+/// say a connection isn't working, so the sign-in's row needn't repeat it.
 pub(super) fn linked(
     s: &App,
     pane: u64,
     at: &Listing,
     connector: &Connector,
     narrow: bool,
-) -> Option<El> {
+) -> Option<(El, bool)> {
     let services = for_row(s, connector);
     if services.is_empty() {
         return None;
     }
     let shown = shown_accounts(s, connector);
     let key = services_key(pane, at);
-    Some(
+    let not_working = services
+        .iter()
+        .any(|service| service.health == Some(Health::NotWorking));
+    Some((
         col()
             .key(key.clone())
             .min_w(0.)
@@ -227,12 +234,13 @@ pub(super) fn linked(
                             .border_layout()
                     }),
             ),
-    )
+        not_working,
+    ))
 }
 
 /// The one row of the connections `services`, which share a name: the name,
-/// the state of the one that needs the person most, and under it each
-/// connection's own `line`.
+/// the state of the one that needs the person most (unless the purpose
+/// already says what isn't working), and under it each connection's own `line`.
 fn shared_row(s: &App, key: &str, services: &[Service], line: impl Fn(&Service) -> El) -> El {
     let p = &s.palette;
     let name = &services[0].name;
@@ -240,7 +248,8 @@ fn shared_row(s: &App, key: &str, services: &[Service], line: impl Fn(&Service) 
         .iter()
         .filter_map(|service| service.health)
         .filter(|health| health.warns())
-        .max();
+        .max()
+        .filter(|health| *health != Health::NotWorking);
     let key = format!("{key}-shared-{}", services[0].id);
     col()
         .key(key.clone())

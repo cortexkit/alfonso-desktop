@@ -99,6 +99,15 @@ fn key(s: &mut App, outcome: CheckOutcome, registered: bool) {
 }
 
 fn window(outcome: CheckOutcome, registered: bool, paired: Option<&'static str>) -> Window {
+    window_for(outcome, registered, paired, served)
+}
+
+fn window_for(
+    outcome: CheckOutcome,
+    registered: bool,
+    paired: Option<&'static str>,
+    record: impl FnOnce(i64) -> Value + 'static,
+) -> Window {
     let mut rt = window_of((1280., 800.));
     let (sent, checks) = (Wire::default(), Rc::new(RefCell::new(Vec::new())));
     let (wire, read) = (sent.clone(), checks.clone());
@@ -113,6 +122,7 @@ fn window(outcome: CheckOutcome, registered: bool, paired: Option<&'static str>)
                     {"workspaceId": "example-workspace", "name": "Example workspace"},
                 ],
                 "projects": [
+                    {"projectId": "A", "name": "Garden"},
                     {"projectId": "example-project", "name": "Example project"},
                     {"projectId": "long-project", "name": "Long project"},
                 ],
@@ -120,7 +130,7 @@ fn window(outcome: CheckOutcome, registered: bool, paired: Option<&'static str>)
             .unwrap(),
         );
         key(s, outcome, registered);
-        let card = consent::card(&served(s.app_clock_ms())).unwrap();
+        let card = consent::card(&record(s.app_clock_ms())).unwrap();
         match paired {
             Some(computer) => {
                 s.data.scene_paired(computer);
@@ -195,10 +205,237 @@ fn params(request: &AnswerRequest) -> serde_json::Value {
     body["params"].clone()
 }
 
+fn filed_project_card() -> Value {
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/config-plan-filed-v1/project-file-with-decline-does.json"
+    ))
+    .unwrap();
+    let reads = sample["operator_reads"].as_array().unwrap();
+    let list = reads
+        .iter()
+        .find(|row| row["route"] == "local_desktop" && row["method"] == "consent.list_pending")
+        .unwrap();
+    let card = list["reply"]["result"]["records"][0].clone();
+    assert_eq!(card["options"][0]["label"], "Use the new settings");
+    assert_eq!(card["changedBy"][0]["authors"][0]["by"], "tool");
+    card
+}
+
+fn filed_project() -> Window {
+    window_for(CheckOutcome::Approved, true, None, |_| filed_project_card())
+}
+
+#[test]
+fn tagged_filed_settings_cards_show_one_title_and_the_decline_action() {
+    for (name, decline) in [
+        ("own-file", "Don’t use the new settings"),
+        ("own-file-with-decline-does", "Undo the change"),
+        ("service-settings", "Don’t use the new settings"),
+        ("service-settings-with-decline-does", "Undo the change"),
+        ("project-file", "Keep the approved ones"),
+        ("project-file-with-decline-does", "Keep the approved ones"),
+        ("program-before-write", "Don’t use the new settings"),
+    ] {
+        let path = format!("fixtures/config-plan-filed-v1.1/{name}.json");
+        let sample: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for read in sample["operator_reads"].as_array().unwrap() {
+            let record = match read["method"].as_str().unwrap() {
+                "consent.list_pending" => &read["reply"]["result"]["records"][0],
+                "consent.get" => &read["reply"]["result"],
+                "consent.watch_pending" => &read["item"]["card"],
+                method => panic!("{path}: {method}"),
+            };
+            assert_eq!(record["title"], "Settings change approval", "{path}");
+            assert_eq!(record["requesterName"], "CortexKit settings", "{path}");
+            consent::card(record).unwrap_or_else(|error| panic!("{path}: {error}"));
+            if read["route"] == "local_desktop" && read["method"] == "consent.list_pending" {
+                let record = record.clone();
+                let w = window_for(CheckOutcome::Approved, true, None, |_| record);
+                assert!(w.drawn(DECLINE) && w.says(decline), "{path}: {decline}");
+                for text in ["CortexKit settings", "Review the settings changes."] {
+                    assert_eq!(
+                        w.rt.elements()
+                            .iter()
+                            .filter(|e| !e.exiting && e.text.as_deref() == Some(text))
+                            .count(),
+                        1,
+                        "{path}: {text}"
+                    );
+                }
+                assert!(!w.says("Settings change approval"), "{path}");
+                assert!(w.sent.borrow().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_card_names_the_writer_and_quotes_the_workers_command() {
+    let own: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/config-plan-filed-v1/own-file.json"
+    ))
+    .unwrap();
+    let own = own["operator_reads"][0]["reply"]["result"]["records"][0].clone();
+    for (name, record) in [("own", own), ("project", filed_project_card())] {
+        let authors = record["changedBy"][0]["authors"].clone();
+        let mut w = window_for(CheckOutcome::Approved, true, None, |_| record);
+        w.rt.update(|s, _| {
+            for (i, writer) in authors.as_array().unwrap().iter().enumerate() {
+                s.model.agents[i].id = writer["agent_id"].as_str().unwrap().into();
+                s.model.agents[i].name = ["Cedar", "Maple"][i].into();
+            }
+        });
+        settle(&mut w.rt, 3);
+        assert!(w.says("Changed by Cedar"));
+        assert!(!w.says("Changed by Maple"));
+        if name == "own" {
+            assert!(w.says("Changed while a command of one of Maple’s workers ran."));
+            assert!(w.says("The worker wrote: “Tidy the settings”"));
+        }
+        assert!(w.sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_changed_writer_during_confirmation_needs_a_new_press_on_the_same_plan() {
+    let mut w = filed_project();
+    crate::screen_tests::read_card(&mut w.rt);
+    hit(&mut w.rt, &send::option_key(APPROVE), 0.);
+    assert_eq!(w.planned(), 1);
+    w.rt.update(|s, _| {
+        let mut updated = filed_project_card();
+        updated["changedBy"][0]["authors"] =
+            json!([{"by":"command","description":"Check the lines"}]);
+        let card = consent::card(&updated).unwrap();
+        s.data.approvals.apply(Update::Changed(Box::new(card)));
+    });
+    w.check();
+    assert!(w.sent.borrow().is_empty());
+    assert!(w.says(alfonso_core::wire::vault_answer::STALE));
+    crate::screen_tests::read_card(&mut w.rt);
+    w.rt.frame(1.);
+    hit(&mut w.rt, &send::option_key(APPROVE), 0.);
+    w.check();
+    let sent = w.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(params(&sent[0])["choiceId"], "approve");
+    assert!(!params(&sent[0]).to_string().contains("Check the lines"));
+}
+
+#[test]
+fn the_settings_action_neither_renames_setup_nor_repeats_an_unknown_label() {
+    let _apart = alfonso_core::approval_registration::first_allow::switch(false);
+    let setup = window_for(CheckOutcome::Approved, false, None, |_| {
+        filed_project_card()
+    });
+    assert!(setup.says(words::SET_UP_APPROVALS));
+    assert!(!setup.says("Use the new settings"));
+    assert!(setup.sent.borrow().is_empty());
+
+    let other = window_for(CheckOutcome::Approved, true, None, |_| {
+        let mut card = filed_project_card();
+        card["options"][APPROVE]["label"] = json!("A different action");
+        card
+    });
+    assert!(other.drawn(APPROVE) && other.says(words::APPROVE));
+    assert!(!other.says("A different action"));
+    assert!(other.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_filed_project_edit_does_not_claim_a_person_changed_the_file() {
+    let w = filed_project();
+    assert!(w.says("This computer's settings") && !w.says("Connected Devices asks"));
+    assert!(w.says("Project: Garden"));
+    assert!(w.says("Accepts changes to .cortexkit/a.jsonc in /home/example/repos/project"));
+    assert!(w.sent.borrow().is_empty());
+}
+
+#[test]
+fn the_project_card_keeps_the_approved_action_until_verification_starts() {
+    let mut w = filed_project();
+    assert!(w.drawn(APPROVE) && w.drawn(DECLINE));
+    assert!(w.says(
+        "If you keep the approved ones, the file stays as it is and its new values have no effect."
+    ));
+    assert!(w.says("Keep the approved ones"));
+    assert!(w.says("Use the new settings"));
+    crate::screen_tests::read_card(&mut w.rt);
+    hit(&mut w.rt, &send::option_key(APPROVE), 0.);
+    assert!(w.says(words::WAITING));
+    assert_eq!((w.planned(), w.sent.borrow().len()), (1, 0));
+    w.check();
+    let sent = w.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(params(&sent[0])["choiceId"], "approve");
+}
+
+#[test]
+fn decline_explains_the_project_file_without_reusing_a_different_cards_note() {
+    const NOTE: &str =
+        "If you keep the approved ones, the file stays as it is and its new values have no effect.";
+    let mut legacy = filed_project_card();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("declineDoes")
+        .unwrap();
+    assert_eq!(legacy["answerNote"], NOTE);
+    let mut different = legacy.clone();
+    different["declineDoes"] = json!("restores_the_file");
+    let mut unknown = legacy.clone();
+    unknown["answerNote"] = json!("A different action");
+    for (record, shown, label) in [
+        (legacy, true, "Keep the approved ones"),
+        (different, false, "Undo the change"),
+        (unknown, false, "Don’t use the new settings"),
+    ] {
+        let w = window_for(CheckOutcome::Approved, true, None, |_| record);
+        assert!(w.drawn(DECLINE) && w.says(label));
+        assert_eq!(w.says(NOTE), shown);
+        assert!(!w.says("A different action"));
+        assert!(w.sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn only_a_confirmed_file_restore_offers_undo() {
+    for (effect, label) in [
+        (None, "Don’t use the new settings"),
+        (Some("other"), "Don’t use the new settings"),
+        (Some("restores_the_file"), "Undo the change"),
+    ] {
+        let w = window_for(CheckOutcome::Approved, true, None, move |now| {
+            let mut card = served(now);
+            card.as_object_mut().unwrap().remove("declineDoes");
+            if let Some(value) = effect {
+                card["declineDoes"] = json!(value);
+            }
+            card["options"][DECLINE]["label"] = json!("Undo the change");
+            card
+        });
+        assert!(w.drawn(DECLINE) && w.says(label));
+        assert_eq!(
+            w.says("Undo the change"),
+            effect == Some("restores_the_file")
+        );
+        assert_eq!(w.planned(), 0);
+        assert!(w.sent.borrow().is_empty());
+    }
+}
+
 #[test]
 fn one_press_sends_one_signed_answer_after_the_check() {
     let mut w = window(CheckOutcome::Approved, true, None);
     assert!(w.drawn(APPROVE) && !w.says(ON_YOUR_PHONE));
+    assert!(!w.says("Connected Devices asks"));
+    assert_eq!(
+        w.rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some("This computer's settings"))
+            .count(),
+        1
+    );
     assert!(w.says("Only in Example project"));
     hit(&mut w.rt, &send::option_key(APPROVE), 0.);
     assert_eq!((w.planned(), w.sent.borrow().len()), (1, 0));
@@ -289,6 +526,57 @@ fn a_dialog_closed_during_the_check_sends_nothing_and_frees_the_card() {
 }
 
 #[test]
+fn a_late_receipt_or_readback_cannot_close_a_replacement_settings_card() {
+    for readback in [false, true] {
+        for reopen in [false, true] {
+            let mut w = window(CheckOutcome::Approved, true, None);
+            let id = w.id.clone();
+            hit(&mut w.rt, &send::option_key(APPROVE), 0.);
+            w.check();
+            assert_eq!(w.sent.borrow().len(), 1);
+            if readback {
+                w.answer(AnswerDelivery::Uncertain("lost".into()));
+                assert_eq!(w.checks.borrow().len(), 1);
+            }
+            if reopen {
+                w.rt.update(|s, _| s.close_dialog(s.windows.first_id()));
+            }
+            let before = w.rt.state.data.approvals.cards[&id].created_at;
+            let mut record = served(before + 60_001);
+            record["configPlan"]["plan_digest"] = format!("sha256:{}", "cd".repeat(32)).into();
+            let fresh = consent::card(&record).unwrap();
+            assert_eq!(fresh.created_at, before + 1);
+            w.rt.update(|s, _| {
+                s.data
+                    .approvals
+                    .apply(Update::Changed(Box::new(fresh.clone())));
+                s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+            });
+            if reopen {
+                open_in_dialog(&mut w.rt, &id);
+            }
+            if readback {
+                let serial = w.checks.borrow()[0];
+                w.rt.update(|s, _| {
+                    s.data.approval_rechecks.push(ApprovalRecheck {
+                        serial,
+                        result: Ok(None),
+                    })
+                });
+                settle(&mut w.rt, 3);
+            } else {
+                w.answer(AnswerDelivery::Settled(consent::Answered::Taken));
+            }
+            assert!(w.rt.state.data.approvals.cards.get(&id) == Some(&fresh));
+            assert!(w.drawn(APPROVE), "readback={readback}, reopen={reopen}");
+            assert_eq!(w.sent.borrow().len(), 1);
+            number(&mut w.rt, "1");
+            assert_eq!(w.planned(), 1, "only the new press asks for confirmation");
+        }
+    }
+}
+
+#[test]
 fn a_lost_answer_is_read_back_once_and_never_sent_again() {
     let mut w = window(CheckOutcome::Approved, true, None);
     hit(&mut w.rt, &send::option_key(APPROVE), 0.);
@@ -364,7 +652,7 @@ fn a_refused_answer_leaves_only_decline() {
 }
 
 #[test]
-fn a_paired_computers_card_offers_only_decline_and_the_phone() {
+fn a_paired_card_without_a_verified_link_offers_only_decline_and_the_phone() {
     let mut w = window(
         CheckOutcome::Approved,
         true,

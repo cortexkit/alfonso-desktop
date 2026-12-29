@@ -9,8 +9,8 @@ use alfonso_core::panes::board::{
 };
 use alfonso_core::spoken;
 use rune::{
-    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx, col,
-    el, row, text,
+    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, col, el, row,
+    text,
 };
 
 use super::Drawn;
@@ -67,6 +67,7 @@ struct ReachedRow {
 
 #[derive(Default)]
 struct BoardState {
+    note: Option<String>,
     open: HashMap<String, bool>,
     finished: HashSet<String>,
     later: bool,
@@ -512,22 +513,23 @@ fn board_list(lanes: Vec<Lane>, name: &str, a: &Around<'_>) -> El {
             },
         )
         .virtual_overscan(0.0, 0.0);
-    col()
-        .key(list_key(a.pane))
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(ScrollFade::strength(FADE).full_at(0.5).linear())
-        .scroll_margin(FADE)
-        .child(
-            col()
-                .w_full()
-                .px(GUTTER)
-                .pb(END)
-                .children(empty)
-                .child(list),
-        )
+    crate::ui::scroll_fade(
+        col()
+            .key(list_key(a.pane))
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        FADE,
+    )
+    .child(
+        col()
+            .w_full()
+            .px(GUTTER)
+            .pb(END)
+            .children(empty)
+            .child(list),
+    )
 }
 
 pub(super) fn item_colour(state: ItemState, on_you: bool, tint: Srgb, p: &Palette) -> Color {
@@ -762,7 +764,7 @@ fn lane_items(lane: &Lane, finished: bool, a: &Around<'_>) -> El {
         button(
             row().gap(LANE_ICON_GAP).py(S4).center_y(),
             format!("board-{pane}-finished-{id}"),
-            spoken::about(&label, &lane.title),
+            spoken::about(&label, &lane.title, sentences::Language::English),
             finished,
         )
         .on_press(move |s: &mut App| {
@@ -776,7 +778,7 @@ fn lane_items(lane: &Lane, finished: bool, a: &Around<'_>) -> El {
         )
         .child(words(label, 12., REGULAR, p.ink_2))
     });
-    let draw = |(i, item)| item_row(item, &format!("board-{pane}-{}-{i}", lane.id), a);
+    let draw = |(i, item)| item_row(item, &format!("board-{pane}-{}-{i}", lane.id), &lane.id, a);
     col()
         .px(CARD_X)
         .pb(CARD_Y - 4.)
@@ -799,8 +801,9 @@ fn needs_badge(count: usize, p: &Palette) -> El {
         .child(words(count.to_string(), 10.5, SEMIBOLD, p.ink_2).nowrap())
 }
 
-fn item_row(item: &Item, key: &str, a: &Around<'_>) -> El {
+fn item_row(item: &Item, key: &str, lane: &str, a: &Around<'_>) -> El {
     let p = &a.s.palette;
+    let item_id = item.id.as_deref();
     let item = rules::item_row_with(
         item,
         a.s.fleet_model().now,
@@ -848,35 +851,75 @@ fn item_row(item: &Item, key: &str, a: &Around<'_>) -> El {
             .child(item_meta(end, &key, a).min_w(0.).shrink())
             .key(key)
     });
-    let follow_up = item.follow_up.map(|note| {
+    let mut title = row()
+        .w_full()
+        .items_start()
+        .gap(LANE_ICON_GAP)
+        .child(row().size(LANE_ICON, ROW_LINE).center().child(glyph))
+        .child(
+            text(item.text)
+                .font(TextStyle::new(12.5, REGULAR).lh(ROW_LINE))
+                .color(if done { p.ink_3 } else { p.ink })
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        );
+    let mut expanded = false;
+    if item.follow_up.is_some() {
+        let (pane, window, agent) = (a.pane, a.s.id(), a.agent.to_owned());
+        let note_key = match item_id {
+            Some(id) => format!("board-note-{pane}-{agent}-{lane}-{id}"),
+            None => format!("{key}-{}", item.text),
+        };
+        expanded =
+            a.s.window()
+                .panes
+                .board
+                .0
+                .get(&pane)
+                .and_then(|state| state.boards.get(a.agent))
+                .and_then(|board| board.note.as_ref())
+                == Some(&note_key);
+        // The question below has its own button. Opening it must not toggle the note.
+        title = title
+            .key(note_key.clone())
+            .role("button")
+            .label(spoken::about(
+                if expanded { "Hide note" } else { "Show note" },
+                item.text,
+                sentences::Language::English,
+            ))
+            .expanded(expanded)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut App| {
+                let board = state_for(s, window, pane, &agent);
+                board.note = (board.note.as_ref() != Some(&note_key)).then(|| note_key.clone());
+            });
+    }
+    let follow_up = item.follow_up.filter(|_| expanded).map(|note| {
         text(note)
             .key(format!("{key}-note"))
             .font(TextStyle::new(11.5, REGULAR).lh(11.5 * 1.6).italic())
             .rounded_lines()
             .color(p.ink_3)
-            .max_lines(2)
-            .help(note)
+            .wrap_anywhere()
     });
-    row()
-        .items_start()
-        .gap(LANE_ICON_GAP)
-        .py(ITEM_Y)
-        .child(row().size(LANE_ICON, ROW_LINE).center().child(glyph))
-        .child(
+    let mut body = col().min_w(0.).py(ITEM_Y).child(title);
+    if meta.is_some() || end.is_some() || follow_up.is_some() {
+        body = body.child(
             col()
-                .grow(1.)
                 .min_w(0.)
+                .ml(LANE_ICON + LANE_ICON_GAP)
+                .mt(5.)
                 .gap(5.)
-                .child(
-                    text(item.text)
-                        .font(TextStyle::new(12.5, REGULAR).lh(ROW_LINE))
-                        .color(if done { p.ink_3 } else { p.ink })
-                        .wrap(),
-                )
                 .children(meta)
                 .children(end)
                 .children(follow_up),
-        )
+        );
+    }
+    body
 }
 
 fn item_meta(meta: ItemMeta<'_>, key: &str, a: &Around<'_>) -> El {
@@ -1078,8 +1121,9 @@ mod tests {
                 kept: false,
             }),
             eta: None,
+            id: Some("first".into()),
             eta_from_wait: false,
-            follow_up: None,
+            follow_up: Some("The private follow-up".into()),
         };
         let board = |item: Item| {
             let mut rt = window_of((760., 900.));
@@ -1102,6 +1146,8 @@ mod tests {
         let ask = window_of((760., 900.)).state.model.asks[0].id.clone();
         let mut rt = board(waiting(format!("ask:{ask}")));
         assert!(rt.state.windows.first().dialog.is_none());
+        assert!(top_of(&rt, "The private follow-up").is_none());
+        assert!(top_of(&rt, "Your answer").is_some());
         let chip = labelled(&rt, CHIP).expect("the chip");
         click(&mut rt, chip);
         assert!(

@@ -13,3 +13,6 @@
 !/.cortexkit/rules/
 !/.cortexkit/WORKER.md
 !/.cortexkit/*.jsonc
+# This computer's own settings for Agent Coordination. Workers' checkouts get a
+# copy; without this line `script/gate` would refuse each of them as unclean.
+/.cortexkit/prefrontal.jsonc

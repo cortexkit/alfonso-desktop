@@ -19,11 +19,12 @@
 
 mod pick;
 mod rows;
+mod skills;
 pub(crate) mod source;
-#[cfg(all(test, tests_in = "persona"))]
-mod source_tests;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod source_tests; }
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use alfonso_core::panes::persona_authoring::OpeningToken;
 use alfonso_core::panes::persona_editor::lists::{Inputs, Kind, Picking, Served, ServedLists};
@@ -34,6 +35,8 @@ use rune::TextEdit;
 
 pub(super) use pick::draw;
 pub(crate) use rows::tab;
+pub(crate) use skills::finish_install;
+pub(super) use skills::key_pressed;
 
 use super::Dialog;
 use super::persona_editor::Opened as Editor;
@@ -49,6 +52,13 @@ pub struct Opened {
     /// The search field's words as the offer is narrowed by them, taken
     /// from the field on each change to its text.
     query: String,
+    install: Option<skills::Install>,
+}
+
+impl Opened {
+    pub(super) fn holds_changes(&self) -> bool {
+        !self.picking.chosen().is_empty()
+    }
 }
 
 impl Opened {
@@ -59,6 +69,7 @@ impl Opened {
             picking: Picking::default(),
             search: TextEdit::default(),
             query: String::new(),
+            install: None,
         }
     }
 }
@@ -120,6 +131,7 @@ fn served(id: &str, title: &str, summary: &str) -> Served {
         title: title.into(),
         summary: Some(summary.into()),
         github: None,
+        local: false,
     }
 }
 
@@ -201,6 +213,7 @@ pub(crate) fn reviewer_sample() -> (Body, Inputs) {
     (
         body,
         Inputs {
+            inherited: ServedLists::default(),
             names,
             offered,
             ..Inputs::default()
@@ -233,5 +246,67 @@ pub(crate) fn pick_scene(s: &mut App) {
     open_add(s, window, token, Kind::Tools);
     if let (Some(picker), Some(first)) = (picker_mut(s, window, token, Kind::Tools), first) {
         picker.picking.toggle(&first);
+    }
+}
+
+/// A picture of the skills picker, including a search after one skill has
+/// already been added to the draft.
+pub(crate) fn skill_scene(s: &mut App, query: &str) {
+    use alfonso_core::panes::persona_editor::served;
+    use alfonso_core::wire::agent_configuration::for_new;
+    use serde_json::json;
+
+    let window = s.windows.first_id();
+    let Some(Dialog::PersonaEditor(editor)) = s.windows.get_mut(window).dialog.as_mut() else {
+        return;
+    };
+    let token = editor.token();
+    let rows = json!({"result":{"capabilities":[], "flows":[], "skills":[], "other":{
+        "capabilities":[], "flows":[], "skills":[
+            {"id":"@cortexkit/skill-meeting-notes", "title":"Take meeting notes", "summary":"Summarize decisions and who will do what.",
+                "need":"optional", "checked":true, "locked":false, "delivery":"search", "deliveries":["off","search","pinned"]},
+            {"id":"writing-notes-on-this-computer", "title":"Writing notes", "local":true, "pin":{"skill":"writing-notes"},
+                "need":"optional", "checked":true, "locked":false, "delivery":"search", "deliveries":["off","search","pinned"]}
+        ]}
+    }});
+    let read = for_new(&serde_json::to_vec(&rows).unwrap()).unwrap();
+    let existing_names = std::mem::take(&mut editor.inputs.names.skills);
+    editor.draft.set_builds_on(None);
+    let about = served::about(editor.draft.builds_on());
+    editor.inputs_read.follow(about, &mut editor.inputs);
+    let ticket = editor
+        .inputs_read
+        .issue()
+        .expect("the sample persona has no base");
+    editor
+        .inputs_read
+        .landed(&ticket, Ok(read), &mut editor.inputs);
+    editor.inputs.names.skills.extend(existing_names);
+    if query == "notes" {
+        editor.lists.add(
+            Kind::Skills,
+            &["@cortexkit/skill-meeting-notes".into()],
+            &editor.inputs.offered,
+        );
+    }
+    let page = json!({"schema": "ck-catalog-browse/v1", "next_cursor": null, "packages": [
+        {"name": "@cortexkit/skill-review", "title": "Review changes", "kind": "skill", "latest_version": "2.0.0", "first_party": true,
+            "published_at": "2026-12-10T09:00:00Z", "summary": "Check a change against the project’s guidelines."},
+        {"name": "@cortexkit/skill-release", "title": "Prepare a release", "kind": "skill", "latest_version": "2.0.0", "first_party": true,
+            "published_at": "2026-12-10T09:00:00Z", "summary": "Check the release notes and package list."}
+    ]});
+    let packages =
+        alfonso_core::wire::cloud_catalog::browse::decode(&serde_json::to_vec(&page).unwrap())
+            .unwrap()
+            .packages;
+    let held = &mut *s.data.cloud_catalog;
+    let catalog = held.packages.get_or_insert_with(Vec::new);
+    catalog
+        .retain(|package| package.kind != alfonso_core::wire::cloud_catalog::browse::Kind::Skill);
+    catalog.extend(packages);
+    open_add(s, window, token, Kind::Skills);
+    if let Some(picker) = picker_mut(s, window, token, Kind::Skills) {
+        picker.query = query.into();
+        picker.search.text = query.into();
     }
 }

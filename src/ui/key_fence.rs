@@ -1,12 +1,15 @@
 //! The key box fence: a shortcut key is drawn only by `crate::ui::key_cap`
 //! and `key_cap_in`, so every place that names a key shows the same box.
 //! A function named like a key box (`key_cap…` or `key_chip…`) defined
-//! anywhere under `src/` other than `ui.rs` is another drawing of one, and
+//! anywhere in the window other than `src/ui.rs` is another drawing of one, and
 //! fails here; draw the key with `crate::ui::key_cap` instead.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::palette::fence::tokens;
+use crate::palette::fence::{name_in, place, tokens, window_sources};
 
 /// The one file that draws a key box.
 const HOME: &str = "ui.rs";
@@ -26,24 +29,19 @@ fn key_box_definitions(source: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
-fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
+fn walk(root: &(String, PathBuf), dir: &Path, errors: &mut Vec<String>) {
     for entry in fs::read_dir(dir).expect("source directory") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             walk(root, &path, errors);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/");
+            let name = name_in(root, &path);
             if name == HOME {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("Rust source");
             for (line, function) in key_box_definitions(&text) {
-                errors.push(format!("src/{name}:{line}: fn {function}"));
+                errors.push(format!("{}:{line}: fn {function}", place(&name)));
             }
         }
     }
@@ -51,9 +49,10 @@ fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
 
 #[test]
 fn only_the_shared_component_draws_a_key_box() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut errors = Vec::new();
-    walk(&root, &root, &mut errors);
+    for root in window_sources(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+        walk(&root, &root.1, &mut errors);
+    }
     errors.sort();
     assert!(
         errors.is_empty(),

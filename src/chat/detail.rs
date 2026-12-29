@@ -1,7 +1,7 @@
 //! The header's detail control and its anchored, nonmodal panel.
 
 use alfonso_core::panes::chat_detail::{self as rules, Control, Panel};
-use rune::{Align, Cursor, El, Key, KeyEvent, Mods, Side, Span, Tx, col, el, row};
+use rune::{Align, Cursor, El, Key, KeyEvent, Mods, Side, Span, TextStyle, Tx, col, el, row};
 use rune_kit::ScrollBar;
 
 use super::binding::ChatBinding;
@@ -66,7 +66,7 @@ fn panel(s: &App, which: impl Which, opened: &Opened) -> Option<Panel> {
     );
     // A level the person changed is described by that alone.
     if !panel.show_reset && !opened.binding.marks_drops() {
-        panel.level_description = level.says_without_drops(&name);
+        panel.level_description = level.says_without_drops(&name, sentences::Language::English);
     }
     // Reset puts a level back to its defaults in every chat.
     panel.show_reset &= opened.binding.follows_person();
@@ -280,11 +280,14 @@ pub fn trailing(s: &InWindow, pane: u64, binding: &ChatBinding) -> El {
         let binding = binding.clone();
         dots = dots.child(
             dot(s, Some(picked), at, false)
-                .key(format!("level-{}", level.name().to_lowercase()))
+                .key(format!(
+                    "level-{}",
+                    level.name(sentences::Language::English).to_lowercase()
+                ))
                 .role("radio")
                 .checked(at == picked)
-                .label(level.name())
-                .help(level.name())
+                .label(level.name(sentences::Language::English))
+                .help(level.name(sentences::Language::English))
                 .focusable(true)
                 .focus_selected(at == picked)
                 .cursor(Cursor::Pointer)
@@ -312,7 +315,15 @@ pub fn trailing(s: &InWindow, pane: u64, binding: &ChatBinding) -> El {
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut App, tx: &mut Tx| open(s, pane, binding.clone(), tx))
-                .child(label(detail.level.name(), 12., REGULAR, p.ink_2).nowrap())
+                .child(
+                    label(
+                        detail.level.name(sentences::Language::English),
+                        12.,
+                        REGULAR,
+                        p.ink_2,
+                    )
+                    .nowrap(),
+                )
         }))
 }
 
@@ -396,7 +407,7 @@ fn levels(s: &App, opened: &Opened, panel: &Panel) -> El {
         let mut knob = dot(s, picked, at, true)
             .role("radio")
             .checked(selected)
-            .label(level.name())
+            .label(level.name(sentences::Language::English))
             .cursor(Cursor::Pointer)
             .on_press(choose.clone());
         if selected {
@@ -410,7 +421,7 @@ fn levels(s: &App, opened: &Opened, panel: &Panel) -> El {
         dots = dots.child(knob);
         names = names.child(
             label(
-                level.name(),
+                level.name(sentences::Language::English),
                 11.,
                 if selected { SEMIBOLD } else { REGULAR },
                 if selected { p.ink } else { p.ink_3 },
@@ -458,7 +469,10 @@ fn widths(s: &App, opened: &Opened, panel: &Panel) -> El {
         .iter()
         .position(|width| *width == detail.width)
         .unwrap();
-    let choices = widths.map(|width| crate::ui::kit::Choice::text(width.label()));
+    let labels = widths.map(|width| width.label(sentences::Language::English));
+    let choices = labels
+        .each_ref()
+        .map(|name| crate::ui::kit::Choice::text(name));
     let view = crate::ui::kit::choice(
         s,
         control_key(Control::Width),
@@ -509,9 +523,10 @@ fn toggler(s: &App, panel: &Panel, which: Control) -> Option<El> {
     )
     .key(control_key(which));
     Some(match which {
-        Control::Collapse(kind) if value.enabled => {
-            switch.help(kind.short_form().unwrap_or_default())
-        }
+        Control::Collapse(kind) if value.enabled => switch.help(
+            kind.short_form(sentences::Language::English)
+                .unwrap_or_default(),
+        ),
         _ => switch,
     })
 }
@@ -552,7 +567,7 @@ fn kinds(s: &App, panel: &Panel) -> El {
                     .children(toggler(s, panel, Control::Show(kind)))
                     .child(
                         label(
-                            kind.label(),
+                            kind.label(sentences::Language::English),
                             12.,
                             REGULAR,
                             if panel.values.kind(kind).show {
@@ -574,8 +589,24 @@ fn kinds(s: &App, panel: &Panel) -> El {
 
 fn advanced(s: &App, opened: &Opened, panel: &Panel) -> El {
     let p = &s.palette;
+    const SIZE: f32 = 12.;
+    const CHEVRON: f32 = 14.;
+    let choice_width = Stretches::ALL
+        .iter()
+        .map(|choice| {
+            rune::text::measure(
+                &choice.label(sentences::Language::English),
+                &[],
+                TextStyle::new(SIZE, REGULAR),
+                None,
+            )
+            .0
+        })
+        .fold(0., f32::max)
+        .ceil();
     let select = row()
-        .w(190.)
+        .w(choice_width + 2. * S8 + S4 + CHEVRON)
+        .shrink_by(0.)
         .h(CONTROL_REGULAR)
         .radius(RADIUS_CONTROL)
         .px(S8)
@@ -585,13 +616,18 @@ fn advanced(s: &App, opened: &Opened, panel: &Panel) -> El {
         .expanded(opened.stretches)
         .fill(p.sheet_2)
         .child(
-            label(panel.values.stretches.label(), 12., REGULAR, p.ink)
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
+            label(
+                panel.values.stretches.label(sentences::Language::English),
+                SIZE,
+                REGULAR,
+                p.ink,
+            )
+            .grow(1.)
+            .min_w(0.)
+            .shrink()
+            .truncate(),
         )
-        .child(icon(&icons::CHEVRONS_UP_DOWN, 14., p.ink_3));
+        .child(icon(&icons::CHEVRONS_UP_DOWN, CHEVRON, p.ink_3));
     col()
         .gap(S12)
         .children(
@@ -619,7 +655,7 @@ fn advanced(s: &App, opened: &Opened, panel: &Panel) -> El {
                                 .px(S8)
                                 .center_y()
                                 .role("option")
-                                .label(choice.label())
+                                .label(choice.label(sentences::Language::English))
                                 .checked(panel.values.stretches == choice)
                                 .radius(RADIUS_CONTROL)
                                 .hover(p.sheet_2)
@@ -634,7 +670,12 @@ fn advanced(s: &App, opened: &Opened, panel: &Panel) -> El {
                                         .stretches = false;
                                     focus(s, Control::Stretches, tx);
                                 })
-                                .child(label(choice.label(), 12., REGULAR, p.ink))
+                                .child(label(
+                                    choice.label(sentences::Language::English),
+                                    SIZE,
+                                    REGULAR,
+                                    p.ink,
+                                ))
                         }))
                 }))
                 .children(rules::Switch::ALL.map(|which| {

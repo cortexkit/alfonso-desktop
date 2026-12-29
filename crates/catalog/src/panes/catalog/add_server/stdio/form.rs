@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 use super::super::local;
 use super::advanced::{self, Advanced, Defaults};
 use super::choices::{self, Offered, Sandbox};
+use super::container::Container;
 use super::entry::{self, Entry};
 use super::{Asked, Latest, Reading};
 use crate::panes::connections::tools::shared::Stamp;
@@ -227,9 +228,11 @@ pub struct Form {
     working_folder: String,
     sandbox: Sandbox,
     advanced: Advanced,
-    /// The first readable choices have come: the sandbox is the person's to
-    /// pick from now on.
-    started: bool,
+    /// What the sandbox was first picked for, once the first readable choices
+    /// have come: whether the program was Docker or Podman.
+    picked_for: Option<bool>,
+    /// The sandbox is the person's own pick, which nothing changes for them.
+    chosen: bool,
     offered: Offered,
     settings: Latest<Settings>,
     names: Names,
@@ -256,7 +259,8 @@ impl Form {
             working_folder: self.working_folder.clone(),
             sandbox: self.sandbox.clone(),
             advanced: self.advanced.clone(),
-            started: self.started,
+            picked_for: self.picked_for,
+            chosen: self.chosen,
             ..Self::default()
         }
     }
@@ -301,7 +305,31 @@ impl Form {
     }
 
     pub fn edit_program(&mut self, program: &str) -> bool {
-        edit(&mut self.program, program)
+        let changed = edit(&mut self.program, program);
+        self.pick_first();
+        changed
+    }
+
+    /// What the command comes to when its program is Docker or Podman, with
+    /// the arguments as they are typed now.
+    pub fn container(&self) -> Option<Container> {
+        Container::of(&self.program, &self.args)
+    }
+
+    /// Picks the sandbox the program starts with, unless the person has picked
+    /// one. It is picked once, and again only when the program changes between
+    /// Docker or Podman and any other, because each needs another sandbox. So a
+    /// program typed in Docker's place doesn't keep running without one.
+    fn pick_first(&mut self) {
+        let container = self.container();
+        if self.chosen
+            || self.offered.reading() != Reading::Read
+            || self.picked_for == Some(container.is_some())
+        {
+            return;
+        }
+        self.picked_for = Some(container.is_some());
+        self.sandbox.start_with(self.offered.first_pick(container));
     }
 
     pub fn edit_working_folder(&mut self, folder: &str) -> bool {
@@ -326,20 +354,24 @@ impl Form {
     }
 
     /// Done on the sandbox page: `sandbox`, a copy of the form's that the
-    /// person changed there, takes its place.
+    /// person changed there, takes its place. What is picked then is the
+    /// person's own, also where they left it as it was.
     pub fn set_sandbox(&mut self, sandbox: Sandbox) -> bool {
         let changed = self.sandbox != sandbox;
+        self.chosen |= sandbox.picked().is_some();
         self.sandbox = sandbox;
         changed
     }
 
     /// Fills the form from an imported program. Its sandbox and its limits are
-    /// never the file's to say, so they stay as they are.
+    /// never the file's to say, so they stay as they are, apart from the first
+    /// pick for a container ([`Form::pick_first`]).
     pub fn fill(&mut self, name: &str, program: &str, args: &[String], working_folder: &str) {
         name.clone_into(&mut self.name);
         program.clone_into(&mut self.program);
         args.clone_into(&mut self.args);
         working_folder.clone_into(&mut self.working_folder);
+        self.pick_first();
     }
 
     /// A read of the adapter's list is being sent for the sandboxes.
@@ -349,14 +381,11 @@ impl Form {
 
     /// The adapter's list read as `asked` answered, or failed (none). The
     /// first readable choices pick the sandbox a new program starts with;
-    /// after that no answer changes the pick. True when anything shown
-    /// changed.
+    /// after that no answer changes the pick of the same program. True when
+    /// anything shown changed.
     pub fn choices_answered(&mut self, asked: Asked, list: Option<&List>) -> bool {
         let changed = self.offered.answered(asked, list);
-        if !self.started && self.offered.reading() == Reading::Read {
-            self.started = true;
-            self.sandbox.start_with(self.offered.first_pick());
-        }
+        self.pick_first();
         changed
     }
 

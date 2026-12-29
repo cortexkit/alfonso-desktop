@@ -9,8 +9,10 @@
 //! the files made for the key and offers to copy or replace it. Otherwise the
 //! page keeps the warning and any available file actions in separate rows.
 //! When the other computers agree on a different key, the warning opens the
-//! import dialog ([`import`], [`crate::dialog::recovery_import`]). Only one
-//! window at a time can show a dialog for the recovery key.
+//! import dialog ([`import`], [`crate::dialog::recovery_import`]). A new key
+//! asked for all the same first offers theirs
+//! ([`crate::dialog::recovery_one_key`]). Only one window at a time can show a
+//! dialog for the recovery key.
 //!
 //! The vault has no watch for its recovery key, so the page reads its state
 //! when the page opens, after each of the app's own changes to the key, and
@@ -20,18 +22,18 @@ pub(crate) mod choice_scenes;
 mod driver;
 mod import;
 pub(crate) mod import_scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod import_tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod import_tests; }
 pub(crate) mod manage_scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod manage_tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod manage_tests; }
 mod passkey;
 pub(crate) mod passkey_scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod passkey_tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod passkey_tests; }
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod tests; }
 
 use alfonso_core::sign_ins::recovery::{self as rules, Action, Known, manage, words};
 use rune::{El, Tx, col, row, text};
@@ -39,6 +41,7 @@ use rune::{El, Tx, col, row, text};
 use crate::dialog::one_holder::Held;
 use crate::dialog::recovery_key;
 use crate::icons::{CIRCLE_CHECK, TRIANGLE_ALERT};
+use crate::shown::Shown;
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
 use crate::ui::icon;
@@ -61,6 +64,10 @@ pub(crate) const STRIP_ACTION: &str = "recovery-strip-action";
 pub(crate) struct Page {
     pub(crate) known: Known,
     pub(crate) driver: driver::Driver,
+    /// The other computers' key beside which the person chose to make a
+    /// second one, by its id, so that the vault's answers don't ask again.
+    /// It holds from that press until they ask for a key anew.
+    pub(crate) second: Option<String>,
     /// The system's passkey window, which makes the passkey a passkey file
     /// opens; none on a computer without one, where the Passkey file strip
     /// isn't shown.
@@ -248,6 +255,7 @@ fn open(s: &mut App, action: Action, tx: &mut Tx) {
     if tx.key_repeat() || s.forward_to_holder(&Held::RecoveryKey, tx) {
         return;
     }
+    asks_anew(s);
     let status = s.panes.sign_ins.recovery.known.status.as_ref();
     let step = match action {
         Action::Finish => rules::Step::finish(),
@@ -262,6 +270,17 @@ fn open(s: &mut App, action: Action, tx: &mut Tx) {
     };
     recovery_key::open(s, tx.window_key(), step);
     tx.instant();
+}
+
+/// The person asks for a recovery key: whatever they chose the last time
+/// about their other computers' key is asked again.
+pub(crate) fn asks_anew(s: &mut App) {
+    Shown::quiet(&mut s.panes.sign_ins).recovery.second = None;
+}
+
+/// The person makes a second key beside their other computers' key `id`.
+pub(crate) fn chose_second(s: &mut App, id: String) {
+    Shown::quiet(&mut s.panes.sign_ins).recovery.second = Some(id);
 }
 
 /// Shows Sign-ins & keys in the window `tx` runs in, on its list rather than
@@ -280,4 +299,18 @@ pub(crate) fn open_strip(s: &mut App, tx: &mut Tx) {
         tx.scroll_into_view_in(super::viewport_key(pane), STRIP);
     }
     crate::ui::focus_when_shown(tx, STRIP_ACTION);
+}
+
+/// The strip, as [`open_strip`] shows it, with the dialog that makes the key
+/// opened over it, as the strip's own button does. A window that already shows
+/// a dialog for the recovery key comes forward instead.
+pub(crate) fn open_new_key(s: &mut App, tx: &mut Tx) {
+    if s.forward_to_holder(&Held::RecoveryKey, tx) {
+        return;
+    }
+    open_strip(s, tx);
+    asks_anew(s);
+    let step = rules::opening(s.panes.sign_ins.recovery.known.status.as_ref());
+    recovery_key::open(s, tx.window_key(), step);
+    tx.instant();
 }

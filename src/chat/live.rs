@@ -4,18 +4,19 @@
 
 use alfonso_core::model::written_at;
 use alfonso_core::wire::outbox;
+use alfonso_core::wire::transcript::Waits;
 #[cfg(any(test, feature = "tooling"))]
 use serde_json::Value;
 
-pub use alfonso_chat::rows::ending::{ended_note, ending_line, run_ending, stored_failed};
+pub use alfonso_chat::rows::ending::{ended_note, ending_line, run_ending_named, stored_failed};
 use alfonso_chat::words::quoting;
 
 use super::items::{Action, Does, FilePicture, Item, MessageFile, Sending, SendingKind, User};
 
 /// A message the person sent, as the chat shows it at its end until its list has
 /// it: their words, how the message stands, and what they can do about it.
-/// `behind` is the turn the message waits for, and whether its runner has to come
-/// back first. `name` is who it goes to, and `computers` the names of the
+/// `behind` is the turn the message waits for, and what else has to happen
+/// first. `name` is who it goes to, and `computers` the names of the
 /// computers the words can give. `now` is when the person reads it, in epoch
 /// milliseconds: a time on another day (when a chat that is ending is deleted) is
 /// given with its day.
@@ -23,10 +24,10 @@ use super::items::{Action, Does, FilePicture, Item, MessageFile, Sending, Sendin
 /// The item's id is the message's own, which a press on a choice names.
 /// With `away`, the Fonso is held on another computer, read from there or
 /// waiting for that computer's link: the choices that would send to this
-/// computer (Send now, Send again) are left out.
+/// computer (Send now, Send again) are left out, and so is choosing a model.
 pub fn outgoing(
     sent: &outbox::Sent,
-    behind: (Option<&outbox::Behind>, Option<&'static str>),
+    behind: (Option<&outbox::Behind>, Option<&Waits>),
     name: &str,
     computers: outbox::Computers<'_, Option<&str>>,
     away: bool,
@@ -41,6 +42,7 @@ pub fn outgoing(
         outbox::Computers {
             moved_to: || computers.moved_to,
             serving: computers.serving,
+            naming: computers.naming,
         },
         |at| written_at(at, now, zone),
         (now, || display.now()),
@@ -66,16 +68,19 @@ fn bubble(
     let does = |choice: outbox::Choice| {
         use outbox::Choice;
         Some(match choice {
-            Choice::SendNow | Choice::TryNow | Choice::TryAgain if away => return None,
+            Choice::SendNow | Choice::TryNow | Choice::TryAgain | Choice::ChooseModel if away => {
+                return None;
+            }
             Choice::SendNow => Does::SendNow,
             Choice::TryNow | Choice::TryAgain => Does::TryAgain,
+            Choice::ChooseModel => Does::ChooseModel,
             Choice::CallDoctor => Does::CallDoctor,
             Choice::Edit => Does::Edit,
             Choice::Delete => Does::Delete,
             Choice::Discard => Does::Discard,
         })
     };
-    let actions = standing
+    let actions: Vec<Action> = standing
         .choices()
         .filter_map(|choice| {
             Some(Action {
@@ -86,6 +91,11 @@ fn bubble(
         .collect();
     let press = standing.press.and_then(does);
     let (quote, text) = quoting(&sent.text);
+    // One that can go back into the box stands under the chat until it does,
+    // and must not hide what came after it.
+    let is_kept = !matches!(kind, SendingKind::Floating)
+        && actions.iter().any(|action| action.does == Some(Does::Edit));
+    let text = if is_kept { beginning(text) } else { text };
     Item::User(User {
         id: sent.id.clone(),
         text,
@@ -122,6 +132,33 @@ fn bubble(
         }),
         time: written_at(sent.at, now, zone),
     })
+}
+
+/// How much shows of a message that couldn't be sent.
+const LINES: usize = 6;
+const LETTERS: usize = 600;
+
+/// The first lines of a long text, and how much more there is.
+fn beginning(text: String) -> String {
+    let lines = text.lines().count();
+    let of_lines = text.lines().take(LINES).map(|line| line.len() + 1).sum();
+    let of_letters = text.char_indices().nth(LETTERS).map(|(at, _)| at);
+    let end = of_letters.unwrap_or(text.len()).min(of_lines);
+    let Some((shown, rest)) = text.split_at_checked(end) else {
+        return text;
+    };
+    // A cut that hides less than its own line would say costs more than it saves.
+    if lines <= 2 * LINES && rest.len() < LETTERS {
+        return text;
+    }
+    let count =
+        |n: usize| alfonso_chat::money::group_digits(&n.to_string(), sentences::Language::English);
+    let more = match lines - shown.lines().count() {
+        0 => format!("{} more characters", count(rest.chars().count())),
+        1 => "1 more line".to_owned(),
+        n => format!("{} more lines", count(n)),
+    };
+    format!("{}\n\u{2026} and {more}", shown.trim_end())
 }
 
 /// The messages of the chat pages saved in `folder` as one page, oldest first. Each
@@ -176,6 +213,7 @@ mod tests {
             outbox::Computers {
                 moved_to: None,
                 serving: None,
+                naming: Default::default(),
             },
             false,
             0,
@@ -187,6 +225,40 @@ mod tests {
         let sending = user.sending.expect("it is not in the chat yet");
         let does = sending.actions.iter().filter_map(|action| action.does);
         (sending.kind, sending.text, sending.reason, does.collect())
+    }
+
+    /// A long message that couldn't be sent stands under every newer answer
+    /// until it is edited or deleted, so it shows only how it begins. One that is
+    /// on its way shows whole.
+    #[test]
+    fn a_long_message_that_cannot_be_sent_shows_how_it_begins() {
+        let shows = |text: &str, state| {
+            let sent = outbox::Sent::for_test(text, state);
+            let nowhere = outbox::Computers {
+                moved_to: None,
+                serving: None,
+                naming: Default::default(),
+            };
+            let clock = crate::scene_clock::Clock::new(true, || 0);
+            let item = outgoing(&sent, (None, None), "Mira", nowhere, false, 0, &clock);
+            let Item::User(user) = item else {
+                panic!("a message of the person's is theirs");
+            };
+            user.text
+        };
+        let refused = || outbox::SendState::NotSent("too long".into());
+        let log: Vec<String> = (1..=1150).map(|n| format!("line {n}")).collect();
+        let log = log.join("\n");
+        assert_eq!(
+            shows(&log, refused()),
+            "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n\u{2026} and 1,144 more lines"
+        );
+        assert_eq!(shows(&log, outbox::SendState::Sending), log);
+        let one_line = "é".repeat(70_000);
+        let begins = format!("{}\n\u{2026} and 69,400 more characters", "é".repeat(600));
+        assert_eq!(shows(&one_line, refused()), begins);
+        let short = ["one"; 12].join("\n");
+        assert_eq!(shows(&short, refused()), short);
     }
 
     /// The line of a message that may have arrived sends it again on a
@@ -207,6 +279,7 @@ mod tests {
                 outbox::Computers {
                     moved_to: None,
                     serving: None,
+                    naming: Default::default(),
                 },
                 away,
                 0,
@@ -290,6 +363,15 @@ mod tests {
             Some("Mira was restarting and didn\u{2019}t come back in time.")
         );
         assert_eq!(does, [Does::TryAgain, Does::Edit, Does::Delete]);
+
+        let (kind, _, reason, does) = stands(SendState::CheckFailed);
+        assert_eq!(kind, SendingKind::Failed);
+        assert_eq!(
+            reason.as_deref(),
+            Some("A part of CortexKit couldn’t check your message.")
+        );
+        assert_eq!(does, [Does::TryAgain, Does::Edit, Does::Delete]);
+        assert!(!alfonso_core::panes::room::posting::sending_status(&SendState::CheckFailed).retry);
 
         // One sent to a chat that is being deleted can't be tried again:
         // the chat takes no new messages. Its words can still be taken back.

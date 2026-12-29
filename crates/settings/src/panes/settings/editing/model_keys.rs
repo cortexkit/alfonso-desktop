@@ -18,11 +18,13 @@ use serde_json::Value;
 
 use super::super::forms::{self, Form, Position, Scalar};
 use super::super::validation::{named, own_rule};
+use super::complete_add::{Opener, Refused, opener};
 use super::{
-    CopyKind, DraftForms, EditAction, ListEdit, allowed_field, change_value, covers, field_allows,
-    inside_list, join, known_field, permitted, typed_value, validate, writable,
+    AddRefusal, CopyKind, Draft, DraftForms, EditAction, ListEdit, allowed_field, change_value,
+    covers, field_allows, inside_list, join, known_field, permitted, typed_value, validate,
+    writable,
 };
-use crate::wire::settings::{Field, FieldKind, Level, Schema};
+use crate::wire::settings::{DraftKey, Field, FieldKind, Level, Schema, ShowPair};
 
 /// The module and setting whose model entries are percentages. A map takes
 /// the percent unit only where all four hold: this module, this setting,
@@ -43,6 +45,10 @@ pub enum Restriction {
     /// The map already holds this exact key at the level being edited,
     /// the unsent draft included.
     AlreadySet,
+    /// This computer lacks something the value needs. The schema's own list
+    /// of values says which one needs what, so the page finds this, never
+    /// [`DraftForms::model_restriction`].
+    Unmet,
 }
 
 /// A setting that takes one model as its value.
@@ -62,6 +68,10 @@ pub enum ModelTarget<'a> {
     /// A key of the map at this pointer, which is one of a table's columns
     /// when the map is drawn as a table.
     Keys(&'a str),
+    /// A key of the map at this pointer, whose values are objects. Their
+    /// fields are filled in on the sheet for a new entry, which adds the key
+    /// ([`super::complete_add`]).
+    Entry(&'a str),
     Value(ValueTarget<'a>),
 }
 
@@ -146,7 +156,7 @@ impl ModelColumn<'_> {
 /// The columns a model chosen for the map at `map` gets a value in, in the
 /// order the page declares them, or None when this choice can't add to
 /// the map. That is when the map isn't declared as keyed by models
-/// (`x-ck-key-kind: model_ref`; nothing else decides it), or when a value
+/// ([`Models::Keys`](crate::wire::settings::Models)), or when a value
 /// the level could set isn't a number, a menu or a switch.
 pub fn model_columns<'a>(
     schema: &'a Schema,
@@ -214,6 +224,53 @@ fn percent(schema: &Schema, path: &str, column: &Field, shape: forms::Map<'_>) -
         && shape.value.maximum.is_some()
 }
 
+/// Whether the map at `map` is keyed by models and holds an object under
+/// each, so a model is chosen as the key first and the fields are filled in
+/// afterwards. False where no new entry can be added at the draft's level.
+pub fn takes_entries(schema: &Schema, key: &DraftKey, map: &str) -> bool {
+    let keyed = known_field(schema, map).is_some_and(
+        |field| matches!(forms::form(field, Position::Row), Form::Map(shape) if shape.model_keys),
+    );
+    keyed && matches!(opener(schema, key, map), Opener::Entry(_))
+}
+
+/// What the level of `key` holds itself at `path`, with the unsent `draft`
+/// applied. See [`DraftForms::level_value`].
+pub(super) fn level_value(
+    key: &DraftKey,
+    pair: &ShowPair,
+    draft: Option<&Draft>,
+    path: &str,
+) -> Option<Value> {
+    let mut value = key
+        .level
+        .document(&pair.shown)
+        .and_then(|document| document.pointer(path))
+        .cloned();
+    for change in draft.into_iter().flat_map(|draft| &draft.changes) {
+        if covers(&change.path, path) {
+            value = match &change.action {
+                EditAction::Set(set) => set.pointer(&path[change.path.len()..]).cloned(),
+                EditAction::Remove => None,
+            };
+        } else if covers(path, &change.path) {
+            let tail = &change.path[path.len()..];
+            match (&change.action, value.as_mut()) {
+                (EditAction::Set(_), _) => change_value(
+                    value.get_or_insert(Value::Null),
+                    tail,
+                    change.action.clone(),
+                ),
+                (EditAction::Remove, Some(held)) => {
+                    change_value(held, tail, EditAction::Remove);
+                }
+                (EditAction::Remove, None) => {}
+            }
+        }
+    }
+    value
+}
+
 impl<'a> DraftForms<'a> {
     /// [`model_columns`] at this draft's level.
     pub fn model_columns(&self, map: &str) -> Option<Vec<ModelColumn<'a>>> {
@@ -225,34 +282,7 @@ impl<'a> DraftForms<'a> {
     /// draft takes out holds none. What a level above sets or the module
     /// ships never counts.
     pub fn level_value(&self, path: &str) -> Option<Value> {
-        let mut value = self
-            .key
-            .level
-            .document(&self.pair.shown)
-            .and_then(|document| document.pointer(path))
-            .cloned();
-        for change in &self.draft.changes {
-            if covers(&change.path, path) {
-                value = match &change.action {
-                    EditAction::Set(set) => set.pointer(&path[change.path.len()..]).cloned(),
-                    EditAction::Remove => None,
-                };
-            } else if covers(path, &change.path) {
-                let tail = &change.path[path.len()..];
-                match (&change.action, value.as_mut()) {
-                    (EditAction::Set(_), _) => change_value(
-                        value.get_or_insert(Value::Null),
-                        tail,
-                        change.action.clone(),
-                    ),
-                    (EditAction::Remove, Some(held)) => {
-                        change_value(held, tail, EditAction::Remove);
-                    }
-                    (EditAction::Remove, None) => {}
-                }
-            }
-        }
-        value
+        level_value(self.key, self.pair, Some(&*self.draft), path)
     }
 
     /// Why the model `id` can't be chosen for `target`, or None when it
@@ -265,6 +295,7 @@ impl<'a> DraftForms<'a> {
     pub fn model_restriction(&self, target: ModelTarget<'_>, id: &str) -> Option<Restriction> {
         match target {
             ModelTarget::Keys(map) => self.key_restriction(map, id),
+            ModelTarget::Entry(map) => self.entry_restriction(map, id),
             ModelTarget::Value(target) => self.value_restriction(target, id),
         }
     }
@@ -295,6 +326,16 @@ impl<'a> DraftForms<'a> {
             return Some(Restriction::NotAllowed);
         }
         None
+    }
+
+    /// The answer the sheet's Add would give for the name, so a model that
+    /// can be picked never comes to a sheet that refuses it.
+    fn entry_restriction(&self, map: &str, name: &str) -> Option<Restriction> {
+        match self.new_name(map, name) {
+            Ok(_) => None,
+            Err(Refused::Name(AddRefusal::Duplicate)) => Some(Restriction::AlreadySet),
+            Err(_) => Some(Restriction::NotAllowed),
+        }
     }
 
     fn value_restriction(&self, target: ValueTarget<'_>, id: &str) -> Option<Restriction> {

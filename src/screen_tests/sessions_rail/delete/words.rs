@@ -24,9 +24,11 @@ fn second_window(rig: &mut Rig, owner: &'static str, id: &'static str) -> String
     there(rig, &key, |window| {
         window.update(move |s, tx| {
             let which = s.windows.id_of(tx.window_key());
-            let mut choice = WindowChoice::offered();
-            choice.sessions = true;
-            *s.windows.get_mut(which).quick_sessions = choice;
+            *s.windows.get_mut(which).quick_sessions =
+                crate::source::quick_sessions::WindowChoice {
+                    sessions: true,
+                    ..Default::default()
+                };
             assert!(open_chat(s, which, &row_key_of(owner, id)));
         });
         settle(window, 3);

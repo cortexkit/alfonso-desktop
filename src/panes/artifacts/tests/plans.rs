@@ -771,7 +771,11 @@ fn show_more_failures_and_a_stale_press_keep_to_the_lists_behind_the_union() {
     rt.pointer_up(x, y);
     settle(&mut rt, 2);
     let views = &rt.state.windows.first().panes.artifacts;
-    assert_eq!(views.held("@w||"), None, "Q1 is no row of the workspace's");
+    assert_eq!(
+        views.held("@w||"),
+        Some("art_a1"),
+        "the reader's first row: Q1 is no row of the workspace's"
+    );
     assert_ne!(views.held(&key), Some("art_q1"));
 }
 

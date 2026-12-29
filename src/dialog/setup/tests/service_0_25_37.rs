@@ -56,6 +56,61 @@ fn the_setup_page_names_what_is_unfinished_and_finishes_it_through_setup() {
 }
 
 #[test]
+fn only_the_missing_identity_check_opens_the_one_part_question() {
+    use super::super::operator_prompt_scenes as cut;
+    let mut rows = scenes::left_undone();
+    rows.push(Unfinished {
+        component: "recovery_key".into(),
+        name: "Recovery key".into(),
+        text: "Open Sign-ins & keys to make a recovery key.".into(),
+        in_setup: false,
+    });
+    let mut rt = page(rows);
+    let key = setup_button_key(Entry::OperatorPrompt);
+    assert!(rect_of(&rt, key).is_none());
+    rt.update(|s, _| scenes::service_setup_required(s));
+    wait_for(&mut rt, "Set up “Verify it’s you”…");
+    assert!(rect_of(&rt, FINISH).is_none());
+    assert!(rect_of(&rt, setup_button_key(Entry::RunAgain)).is_some());
+    assert!(shows(&rt, "Recovery key"));
+    tap(&mut rt, key);
+    assert!(!sheet_open(&rt));
+    admit(&mut rt);
+    let _ = authorized();
+    record(&mut rt, cut::done(), cut::QUESTION_LINES, None);
+    tap(&mut rt, key);
+    assert!(sheet_open(&rt));
+    assert_eq!(
+        authorized(),
+        [("setup.start", "operator_prompt".into(), String::new())]
+    );
+    assert_eq!(
+        rt.state.setup_run.invoked,
+        Some(alfonso_core::setup::inputs::Ck::Installed)
+    );
+    assert!(!shows(&rt, "Install CortexKit?"));
+    assert!(shows(&rt, "One thing that only an administrator can allow"));
+    assert!(inputs(&mut rt).is_empty());
+}
+
+#[test]
+fn the_full_plan_stays_available_for_other_unfinished_components() {
+    let mut rows = scenes::left_undone();
+    rows.push(Unfinished {
+        component: "synapse".into(),
+        name: "Search".into(),
+        text: "Missing model".into(),
+        in_setup: true,
+    });
+    let mut rt = page(rows);
+    rt.update(|s, _| scenes::service_setup_required(s));
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, FINISH).is_some());
+    assert!(rect_of(&rt, setup_button_key(Entry::OperatorPrompt)).is_none());
+    assert!(rt.state.setup_run.invocation.is_none());
+}
+
+#[test]
 fn only_what_setup_takes_up_offers_setup_and_an_empty_list_says_nothing() {
     let mut elsewhere = scenes::left_undone();
     for row in &mut elsewhere {
@@ -177,13 +232,13 @@ fn an_old_part_is_updated_on_the_plans_page() {
     for line in 3..count {
         advance(&mut rt, scenes::UPDATE_FIRST, line, line + 1, None);
         settle(&mut rt, 2);
-        for text in ["Checking that every part works.", "Updated"] {
+        for text in ["Checking that every part works", "Updated"] {
             if shows(&rt, text) && !said.contains(&text) {
                 said.push(text);
             }
         }
     }
-    assert_eq!(said, ["Checking that every part works.", "Updated"]);
+    assert_eq!(said, ["Checking that every part works", "Updated"]);
     assert!(shows(&rt, "CortexKit is set up"));
     let older = open("setup-full-install");
     assert!(

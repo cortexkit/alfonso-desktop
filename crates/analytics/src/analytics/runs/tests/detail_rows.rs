@@ -29,13 +29,23 @@ fn the_detail_distinguishes_the_full_job_from_the_calls_in_view() {
     assert_eq!(third_field(&row, normal, &names).0, "Harness");
     let rows = model_table(&row, &names, None);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].label, "sample-model");
+    assert_eq!(rows[0].label, "Sample Model");
     assert!(!rows[0].total);
     assert!(rows[1].total);
     assert_eq!(rows[1].calls, "2");
     assert_eq!(rows[1].cost.lines()[0].words, "$0.25");
     assert_eq!(rows[1].deduced.words, "≈ $6.70");
-    assert_eq!(fee_share(&row.whole), "≈ $6.45");
+    // Neither the cache nor the output was counted, so neither has a line.
+    assert_eq!(lines(&row.whole), [(FEE_SHARE, "≈ $6.45".into())]);
+    let mut counted = row.whole.clone();
+    counted.tokens.output = Some(6_120);
+    assert_eq!(
+        lines(&counted),
+        [
+            (OUTPUT, "6,120 tokens".into()),
+            (FEE_SHARE, "≈ $6.45".into())
+        ]
+    );
     assert!(
         explanation(&row, normal, PERIOD, Zone::Utc)
             .unwrap()
@@ -47,7 +57,7 @@ fn the_detail_distinguishes_the_full_job_from_the_calls_in_view() {
     row.range.as_mut().unwrap().cost.clear();
     let continued = layout(&row, PERIOD, 200);
     assert_eq!(continued, Layout::Continued);
-    assert_eq!(third_field(&row, continued, &names).1, ["sample-model"]);
+    assert_eq!(third_field(&row, continued, &names).1, ["Sample Model"]);
     assert!(full_run_by_model(&row, &names).is_none());
     let rows = period_table(&row, "Selected dates", None);
     assert_eq!(rows.len(), 2);
@@ -108,7 +118,7 @@ fn missing_calls_never_establish_complete_pricing() {
     assert_eq!(whole_pricing(&detail), None);
     let call = call_line(&detail.items[0], Zone::Utc, &Names::new());
     assert_eq!(call.provider, "Sample Provider");
-    assert_eq!(call.model, "sample-model");
+    assert_eq!(call.model, "Sample Model");
     assert_eq!(call.time, "1 Jan, 00:00:00");
     detail.items.clear();
     assert!(

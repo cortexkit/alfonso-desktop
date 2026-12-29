@@ -364,8 +364,15 @@ pub enum Refusal {
     Changed,
     /// The ability needs access on this computer that it hasn't been given.
     SetupNeeded,
-    /// What the ability reads isn't there on this computer.
-    SourceMissing,
+    /// What the ability reads isn't there on its computer.
+    SourceMissing {
+        /// The reader that looked for it, when the refusal names one this
+        /// app knows.
+        reader: Option<Reader>,
+        /// Browser and Computer Use's own sentence on what to install, which
+        /// depends on the computer's system. Older versions send none.
+        remedy: Option<String>,
+    },
     /// Browser and Computer Use couldn't verify the helper on the ability's
     /// computer that reads this kind of data for it. `None` when the
     /// refusal named no reader this app knows.
@@ -468,6 +475,16 @@ impl Reader {
     }
 }
 
+/// A module's sentence to show in a row of the page: one line of a length
+/// that such a row can hold.
+fn one_sentence(text: &str) -> Option<String> {
+    const LONGEST: usize = 240;
+    let text = text.trim();
+    let fits =
+        !text.is_empty() && text.chars().count() <= LONGEST && !text.chars().any(char::is_control);
+    fits.then(|| text.to_owned())
+}
+
 /// The refusal Browser and Computer Use answers `code` with.
 fn refused_by(code: &str, detail: Option<&Value>) -> Refusal {
     let reason = detail
@@ -488,7 +505,13 @@ fn refused_by(code: &str, detail: Option<&Value>) -> Refusal {
         // missing. A reason this app doesn't know claims neither.
         "ability_store_unavailable" => match reason {
             Some("setup_needed") => Refusal::SetupNeeded,
-            Some("source_missing") => Refusal::SourceMissing,
+            Some("source_missing") => Refusal::SourceMissing {
+                reader: reader(),
+                remedy: detail
+                    .and_then(|detail| detail.get("remedy"))
+                    .and_then(Value::as_str)
+                    .and_then(one_sentence),
+            },
             Some("helper_unverified") => Refusal::ReaderUnverified(reader()),
             Some("helper_revision_mismatch") => Refusal::ReaderMismatch(reader()),
             _ => Refusal::Other,

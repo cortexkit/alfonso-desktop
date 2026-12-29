@@ -2,9 +2,11 @@
 //! list of edits against the saved settings, never the last press alone.
 
 use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::StrDeserializer;
 use serde_json::Value;
 
-use super::{NoticeCode, Number, Range, Refused, Share, UnknownReason};
+use super::{LeftOutReason, NoticeCode, Number, Range, Refused, Share, UnknownReason};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Changes {
@@ -139,4 +141,20 @@ pub struct Warning {
     pub code: NoticeCode,
     pub task: Option<String>,
     pub from_iq: Option<Number>,
+    /// The plan it is about, where it is about a plan.
+    pub plan: Option<String>,
+    /// Why, as it came. Each kind of warning has reasons of its own.
+    pub reason: Option<String>,
+}
+
+impl Warning {
+    /// Why nothing is kept free of its plan, where it is about that.
+    pub fn left_out(&self) -> Option<LeftOutReason> {
+        let reason = self
+            .reason
+            .as_deref()
+            .filter(|_| self.code == NoticeCode::KeepFreeLeftOut)?;
+        let reason: StrDeserializer<'_, serde::de::value::Error> = reason.into_deserializer();
+        LeftOutReason::deserialize(reason).ok()
+    }
 }

@@ -49,6 +49,18 @@ pub(crate) fn edit(data: &mut Data, fingerprint: &str, change: impl FnOnce(&mut 
     });
 }
 
+/// Once this computer can ask who is there, the refusals that said it
+/// couldn't go. The choices stay, and nothing is saved by itself.
+pub(crate) fn drop_cannot_ask(data: &mut Data) {
+    Shown::apply(&mut data.device_access, |editors| {
+        let mut dropped = false;
+        for editor in editors.values_mut() {
+            dropped |= editor.drop_cannot_ask();
+        }
+        dropped
+    });
+}
+
 impl Live {
     pub(crate) fn follow_device_access(&mut self, data: &mut Data, wanted: &HashSet<String>) {
         self.device_access

@@ -33,7 +33,10 @@ impl Envelope {
             return Err(Refusal::Readiness);
         }
         if !statement.durations.contains(&duration)
-            || !matches!(duration, Duration::Once | Duration::Session)
+            || !matches!(
+                duration,
+                Duration::Once | Duration::Hour | Duration::Session
+            )
             || matches!(statement.use_, SecretUse::Local(_)) && duration != Duration::Once
         {
             return Err(Refusal::Duration);

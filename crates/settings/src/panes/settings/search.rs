@@ -7,9 +7,10 @@
 //! Only the words that describe a destination are searched: titles,
 //! descriptions, the names of its parents and public identifiers. A
 //! setting's value, a list's items, a path, raw JSON and a credential are
-//! never searched. A map's key is searched only where the map's schema
-//! marks its keys as model references (`x-ck-key-kind: model_ref`), or, in
-//! the one module verified to provide routing, where its top-level
+//! never searched. A map's key is searched only where the map's keys are
+//! known to be models (by the schema's mark or by the map's path, see
+//! [`Models::Keys`](crate::wire::settings::Models::Keys)), or, in AI
+//! Model Routing, the one module that provides routing, where its top-level
 //! `/providers` map names a provider and its top-level `/models` map names
 //! a model exactly as the model catalog lists them. No other map's keys
 //! are searched, and nothing stored under such a key is either: an account

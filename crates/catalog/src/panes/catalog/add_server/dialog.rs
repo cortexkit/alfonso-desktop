@@ -441,6 +441,11 @@ impl Dialog {
         &self.picks
     }
 
+    /// Whether the Alfonsos picked are others than when the page opened.
+    pub fn picks_changed(&self) -> bool {
+        picks::ids(&self.picks) != self.picked_at_opening
+    }
+
     /// `candidates`, in the fleet's order, as the page lists them.
     pub fn listed(&self, candidates: Vec<Candidate>) -> Vec<Candidate> {
         ticked_first(candidates, |one| self.picked_at_opening.contains(&one.id))

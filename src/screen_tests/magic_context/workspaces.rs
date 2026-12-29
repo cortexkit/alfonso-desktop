@@ -137,7 +137,7 @@ fn a_workspace_is_chosen_in_the_menu_and_its_memories_are_read_and_archived() {
         on_studio(rt) && rect_of(rt, "mc-memory-902").is_some()
     });
     assert!(shown(&rt, "Studio"));
-    assert!(shown(&rt, "Workspace  ·  3 live  ·  1 archived"));
+    assert!(shown(&rt, "Workspace · 3 live · 1 archived"));
     for tab in ["Memories", "Simulator", "Dreamer"] {
         assert!(rect_of(&rt, &format!("mc-tab-{tab}")).is_none(), "{tab}");
     }

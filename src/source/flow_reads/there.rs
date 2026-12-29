@@ -164,12 +164,8 @@ impl Data {
             .unwrap_or_else(|| ANOTHER_COMPUTER.into())
     }
 
-    /// Which computers' flows a list read for `scope` shows. `sample` says
-    /// that the window draws the sample fleet.
-    pub(crate) fn flow_homes(&self, sample: bool, scope: &Scope) -> Homes {
-        if !rules::offered(sample) {
-            return Homes::Here;
-        }
+    /// Which computers' flows a list read for `scope` shows.
+    pub(crate) fn flow_homes(&self, scope: &Scope) -> Homes {
         match scope {
             None => Homes::All,
             Some(agent) => match self.read_from(agent) {
@@ -184,15 +180,13 @@ impl Data {
     /// again for no other computer's news.
     pub(crate) fn flow_sources(
         &self,
-        sample: bool,
         scope: &Scope,
         only: Option<Option<&str>>,
     ) -> rules::Sources<'_> {
-        let homes = self.flow_homes(sample, scope);
+        let homes = self.flow_homes(scope);
         let roster = &*self.flow_computers;
         // With no other computer paired, every list is this one's alone.
-        let named = rules::offered(sample)
-            && (!roster.others.is_empty() || matches!(homes, Homes::There(_)));
+        let named = !roster.others.is_empty() || matches!(homes, Homes::There(_));
         if !named {
             return rules::Sources::here(&self.flows);
         }

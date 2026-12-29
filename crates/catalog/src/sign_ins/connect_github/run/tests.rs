@@ -27,7 +27,14 @@ fn not_connected() -> Connection {
 
 fn connected(repositories: usize) -> Connection {
     let mut connection = Connection::default();
-    at(&mut connection, Standing::Connected { repositories }, 0.);
+    at(
+        &mut connection,
+        Standing::Connected {
+            repositories,
+            by_other: false,
+        },
+        0.,
+    );
     connection
 }
 
@@ -50,7 +57,10 @@ fn refused(code: &str, sentence: &str) -> State {
 
 #[test]
 fn every_recorded_run_comes_to_its_state() {
-    let connected = |repositories| State::Connected { repositories };
+    let connected = |repositories| State::Connected {
+        repositories,
+        by_other: false,
+    };
     for (output, opens, state) in [
         (recorded!("new-connection.jsonl"), 1, connected(3)),
         (recorded!("already-connected.jsonl"), 0, connected(3)),
@@ -150,21 +160,46 @@ fn choosing_repositories_leaves_the_connection_as_it_is_until_it_is_done() {
     assert!(args.contains(&"--add-repositories".to_owned()));
     assert_eq!(connection.state(), State::Choosing);
     connection.cancel();
-    assert_eq!(connection.state(), State::Connected { repositories: 12 });
+    assert_eq!(
+        connection.state(),
+        State::Connected {
+            repositories: 12,
+            by_other: false
+        }
+    );
     connection.connect(true);
     hears(&mut connection, recorded!("added-repositories.jsonl"));
-    assert_eq!(connection.state(), State::Connected { repositories: 5 });
+    assert_eq!(
+        connection.state(),
+        State::Connected {
+            repositories: 5,
+            by_other: false
+        }
+    );
     // A refusal is shown until the person comes back, and then the
     // connection still stands.
     connection.connect(true);
     hears(&mut connection, recorded!("expired.jsonl"));
-    at(&mut connection, Standing::Connected { repositories: 5 }, 0.);
+    at(
+        &mut connection,
+        Standing::Connected {
+            repositories: 5,
+            by_other: false,
+        },
+        0.,
+    );
     assert_eq!(
         connection.state(),
         refused("expired", "The GitHub authorization expired.")
     );
     connection.visit();
-    assert_eq!(connection.state(), State::Connected { repositories: 5 });
+    assert_eq!(
+        connection.state(),
+        State::Connected {
+            repositories: 5,
+            by_other: false
+        }
+    );
 }
 
 #[test]
@@ -240,7 +275,13 @@ fn what_the_status_leaves_open_is_not_said() {
     let mut connection = connected(12);
     for answer in [None, refusal("transport")] {
         connection.status(answer, 0.);
-        assert_eq!(connection.state(), State::Connected { repositories: 12 });
+        assert_eq!(
+            connection.state(),
+            State::Connected {
+                repositories: 12,
+                by_other: false
+            }
+        );
     }
     connection.status(Some(Answer::Unreadable), 0.);
     assert_eq!(connection.state(), State::Unknown);
@@ -256,7 +297,13 @@ fn a_broken_connection_is_told_only_when_it_stays_broken() {
     };
     for (mut connection, before) in [
         (Connection::default(), State::Unknown),
-        (connected(12), State::Connected { repositories: 12 }),
+        (
+            connected(12),
+            State::Connected {
+                repositories: 12,
+                by_other: false,
+            },
+        ),
     ] {
         assert_eq!(connection.recheck_at(), None);
         assert_eq!(at(&mut connection, broken(), 100.), before);
@@ -273,13 +320,19 @@ fn a_broken_connection_is_told_only_when_it_stays_broken() {
     at(&mut connection, broken(), 100.);
     at(
         &mut connection,
-        Standing::Connected { repositories: 12 },
+        Standing::Connected {
+            repositories: 12,
+            by_other: false,
+        },
         110.,
     );
     at(&mut connection, broken(), 131.);
     assert_eq!(
         connection.state(),
-        State::Connected { repositories: 12 },
+        State::Connected {
+            repositories: 12,
+            by_other: false
+        },
         "it worked in between, so the wait begins anew"
     );
 }
@@ -289,12 +342,18 @@ fn a_disconnect_ends_the_connection_or_says_why_not() {
     let mut connection = connected(12);
     connection.disconnect();
     assert!(connection.busy() && !connection.connecting());
-    assert_eq!(connection.state(), State::Connected { repositories: 12 });
+    assert_eq!(
+        connection.state(),
+        State::Connected {
+            repositories: 12,
+            by_other: false
+        }
+    );
     // Only a run that connects can be cancelled.
     connection.cancel();
     assert!(connection.busy());
     connection.disconnected(Some(Answer::Standing(Standing::NotConnected)), 0.);
-    assert_eq!(connection.state(), State::NotConnected);
+    assert_eq!(connection.state(), State::Disconnected);
 
     let refusal = |code: &str| {
         Answer::Refused(Refusal {
@@ -302,7 +361,10 @@ fn a_disconnect_ends_the_connection_or_says_why_not() {
             message: "The service is away.\nRun it again.".into(),
         })
     };
-    let still = Answer::Standing(Standing::Connected { repositories: 12 });
+    let still = Answer::Standing(Standing::Connected {
+        repositories: 12,
+        by_other: false,
+    });
     for (answer, sentence) in [
         (Some(refusal("transport")), "The service is away."),
         (
@@ -326,6 +388,57 @@ fn a_disconnect_ends_the_connection_or_says_why_not() {
         );
         assert_eq!(connection.again(), Some(Again::Disconnect));
         connection.keep();
-        assert_eq!(connection.state(), State::Connected { repositories: 12 });
+        assert_eq!(
+            connection.state(),
+            State::Connected {
+                repositories: 12,
+                by_other: false
+            }
+        );
     }
+}
+
+/// The app may say that GitHub still has CortexKit's app installed only while
+/// it knows so itself: after its own disconnect, until there is a connection
+/// again.
+#[test]
+fn only_a_disconnect_made_here_is_remembered_until_the_next_connection() {
+    let ended = || {
+        let mut connection = connected(12);
+        connection.disconnect();
+        connection.disconnected(Some(Answer::Standing(Standing::NotConnected)), 0.);
+        connection
+    };
+    let here = || Standing::Connected {
+        repositories: 12,
+        by_other: false,
+    };
+
+    // The next look and a try that comes to nothing change nothing of it.
+    let mut connection = ended();
+    let not = Standing::NotConnected;
+    assert_eq!(at(&mut connection, not.clone(), 1.), State::Disconnected);
+    connection.connect(false);
+    connection.cancel();
+    assert_eq!(connection.state(), State::Disconnected);
+
+    // A connection ends it, whether this app or another one made it.
+    connection.connect(false);
+    hears(&mut connection, recorded!("new-connection.jsonl"));
+    assert!(matches!(connection.state(), State::Connected { .. }));
+    assert_eq!(at(&mut connection, not.clone(), 2.), State::NotConnected);
+    for standing in [
+        here(),
+        Standing::NeedsAttention {
+            sentence: "The sign-in is missing.".into(),
+        },
+    ] {
+        let mut connection = ended();
+        at(&mut connection, standing, 1.);
+        assert_eq!(at(&mut connection, not.clone(), 2.), State::NotConnected);
+    }
+
+    // One that another computer ended was never ended here.
+    let mut connection = connected(12);
+    assert_eq!(at(&mut connection, not, 1.), State::NotConnected);
 }

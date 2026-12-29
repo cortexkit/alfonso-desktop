@@ -103,7 +103,6 @@ pub(crate) fn computers(s: &mut App, here: &str, peers: &[Peer]) {
     }
     host.register_scene(bindings);
     let window = s.windows.scene_mut();
-    window.quick_sessions.offered = true;
     window.quick_sessions.sessions = true;
 }
 
@@ -203,6 +202,8 @@ pub(crate) struct Session {
     pub(crate) minutes_old: u64,
     /// The run state and how many minutes ago it last changed.
     pub(crate) run: Option<(&'static str, u64)>,
+    /// Minutes since the last failure and the number of failures in a row.
+    pub(crate) failure: Option<(u64, u64)>,
 }
 
 impl Session {
@@ -228,6 +229,14 @@ impl Session {
         if let Some((activity, minutes)) = self.run {
             row["activity"] = json!(activity);
             row["last_activity_at_ms"] = json!(now.saturating_sub(minutes * 60_000));
+        }
+        if let Some((minutes, in_a_row)) = self.failure {
+            row["last_turn_failed"] = json!({
+                "at_ms": now.saturating_sub(minutes * 60_000),
+                "in_a_row": in_a_row,
+                "code": "request_invalid",
+                "message": "The request is invalid.",
+            });
         }
         match self.folder {
             Place::Project(folder) => row["folder"] = json!(folder),
@@ -285,6 +294,7 @@ pub(crate) fn sessions(s: &mut App, sessions: &[Session], offline: Option<&str>)
             consumer,
             bound,
             status: engine.status(consumer),
+            needs_update: false,
         };
         rail.owners.insert(owner, held);
     }
@@ -297,6 +307,38 @@ pub(crate) fn sessions(s: &mut App, sessions: &[Session], offline: Option<&str>)
     rail.rows = Arc::new(rows);
     ShownBy::apply(&mut s.data.quick_session_rails, |rails| {
         rails.insert(number, rail);
+        Change::Keys(vec![number])
+    });
+}
+
+/// Shows the rail after this computer reports that it doesn't recognize
+/// the operation that reads sessions.
+/// No link is registered or contacted by the picture.
+pub(crate) fn needs_update(s: &mut App) {
+    *s.data.link = alfonso_core::wire::Link::Connected {
+        modules: 1,
+        ready: 1,
+    };
+    let number = s.windows.number(s.windows.first_id());
+    s.windows.scene_mut().quick_sessions.sessions = true;
+    let owner = OwnerKey::new("11111111111111111111111111111111");
+    let engine = &mut s.data.quick_sessions.engine;
+    let consumer = engine.acquire(&owner, None);
+    let held = Held {
+        consumer,
+        bound: true,
+        status: engine.status(consumer),
+        needs_update: true,
+    };
+    ShownBy::apply(&mut s.data.quick_session_rails, |rails| {
+        rails.insert(
+            number,
+            Rail {
+                identified: true,
+                owners: [(owner, held)].into(),
+                ..Rail::default()
+            },
+        );
         Change::Keys(vec![number])
     });
 }
@@ -327,6 +369,11 @@ pub(crate) fn read(s: &mut App, id: OpenDraftId, owner: &str) {
     read_models(s, id, owner, None);
 }
 
+/// The same with a list of models that is empty for `reason`.
+pub(crate) fn read_without_models(s: &mut App, id: OpenDraftId, owner: &str, reason: &str) {
+    read_models(s, id, owner, Some(reason));
+}
+
 fn read_models(s: &mut App, id: OpenDraftId, owner: &str, reason: Option<&str>) {
     let owner = OwnerKey::new(owner);
     let Some(route) = s.data.quick_sessions.binding(&owner).cloned() else {
@@ -353,6 +400,9 @@ fn read_models(s: &mut App, id: OpenDraftId, owner: &str, reason: Option<&str>) 
     if let Some(reason) = reason {
         models["result"]["models"] = json!([]);
         models["result"]["empty"] = json!({"reason": reason});
+        if reason == "keys_withheld" {
+            models["result"]["empty"]["categories"] = json!(["llm-gateway"]);
+        }
     }
     let models = choices_reply(Ok(bytes(&models))).expect("a sample model list");
     forms::scene(s, id, &route, &listing, models);

@@ -153,14 +153,8 @@ fn assert_whole_folder_reads(folder: &str, expected: usize) {
 /// Every recording of the current `ck` reads whole: every line a known event
 /// with its members read, in sequence, and an `end`.
 #[test]
-fn setup_reads_every_line_of_the_v1_7_samples() {
-    assert_whole_folder_reads("ck-setup-stream-v1", 48);
-}
-
-/// The recordings of CortexKit service 0.25.37 read whole too.
-#[test]
-fn setup_reads_every_line_of_the_0_25_37_samples() {
-    assert_whole_folder_reads("ck-setup-stream-v1-0.25.37-pretag", 62);
+fn setup_reads_every_line_of_the_v1_13_samples() {
+    assert_whole_folder_reads("ck-setup-stream-v1", 68);
 }
 
 /// An older `ck` stays installed on a computer until it is updated, and the app
@@ -220,7 +214,7 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
     let Event::Plan(plan) = &lines[1] else {
         panic!("the second line is the plan")
     };
-    assert_eq!(plan.total_download_bytes, 38_066_431);
+    assert_eq!(plan.total_download_bytes, 544_624_081);
     assert_eq!(
         plan.parts[1],
         PlanPart {
@@ -231,7 +225,7 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
             version: Some("0.8.0".into()),
             from_version: None,
             planned: "would install".into(),
-            download_bytes: 25_375_610,
+            download_bytes: 363_080_906,
             limit: None,
             finish: None,
         }
@@ -282,11 +276,11 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
         })
     );
     assert!(matches!(
-        &lines[42],
+        &lines[40],
         Event::Part(part) if part.text == "installed; the message hub isn't ready yet: hub approval was declined or unavailable. Try setting up the message hub again later."
     ));
     assert!(matches!(
-        &lines[44],
+        &lines[42],
         Event::Part(PartUpdate {
             state: PartState::ModelDownload,
             done_bytes: Some(600_000_000),
@@ -295,7 +289,7 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
         })
     ));
     assert_eq!(
-        lines[50],
+        lines[48],
         Event::End {
             exit_code: 0,
             installed_app: None,
@@ -631,8 +625,8 @@ fn operator_prompt_entry_runs_only_that_part_with_the_installed_ck() {
     }
 }
 
-// All five standalone `ck setup operator-prompt --stream` recordings from the
-// pinned 0.25.39-pretag set (`fixtures/ck-setup-stream-v1-0.25.39-pretag/`),
+// All five standalone `ck setup operator-prompt --stream` recordings from
+// the tagged `ck-setup-stream-v1` set (`fixtures/ck-setup-stream-v1/`),
 // read through the app's own line reader (`decode_line`) and `SetupState`.
 const ALONE_CASES: &[(&str, &str, PartState, &str, bool)] = &[
     (
@@ -675,20 +669,20 @@ const ALONE_CASES: &[(&str, &str, PartState, &str, bool)] = &[
 fn alone_lines(name: &str) -> Vec<String> {
     let text = match name {
         "operator-prompt-alone-done" => {
-            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-done.jsonl")
+            fixture!("ck-setup-stream-v1/operator-prompt-alone-done.jsonl")
         }
         "operator-prompt-alone-limited" => {
-            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-limited.jsonl")
+            fixture!("ck-setup-stream-v1/operator-prompt-alone-limited.jsonl")
         }
-        "operator-prompt-alone-needs-administrator" => fixture!(
-            "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-needs-administrator.jsonl"
-        ),
+        "operator-prompt-alone-needs-administrator" => {
+            fixture!("ck-setup-stream-v1/operator-prompt-alone-needs-administrator.jsonl")
+        }
         "operator-prompt-alone-not-now" => {
-            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-not-now.jsonl")
+            fixture!("ck-setup-stream-v1/operator-prompt-alone-not-now.jsonl")
         }
-        "operator-prompt-alone-nothing-missing" => fixture!(
-            "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-nothing-missing.jsonl"
-        ),
+        "operator-prompt-alone-nothing-missing" => {
+            fixture!("ck-setup-stream-v1/operator-prompt-alone-nothing-missing.jsonl")
+        }
         _ => unreachable!("unknown standalone sample {name}"),
     };
     text.lines().map(str::to_owned).collect()
@@ -775,9 +769,7 @@ fn all_five_standalone_0_25_39_samples_read_through_the_reader() {
 
 #[test]
 fn needs_administrator_command_keeps_its_exact_lines_and_absent_command_is_none() {
-    let raw = fixture!(
-        "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-needs-administrator.jsonl"
-    );
+    let raw = fixture!("ck-setup-stream-v1/operator-prompt-alone-needs-administrator.jsonl");
     let lines: Vec<String> = raw.lines().map(str::to_owned).collect();
     let state = replay_alone(&lines);
     let part = &state.parts[0];
@@ -1039,4 +1031,20 @@ fn setup_choose_preflight_errors_end_without_asking_or_planning() {
         assert_eq!(error.sentence, sentence);
         assert_eq!(error.retry, Some(false));
     }
+}
+
+#[test]
+fn macos_too_old_stream_reads_its_code_sentence_and_retry() {
+    let stdout = fixture!("ck-setup-stream-v1/macos-too-old.jsonl");
+    let state = replay(stdout);
+    assert_eq!(state.outcome(), Some(Outcome::Refused));
+    assert!(state.parts.is_empty());
+    assert!(state.log_path().is_none());
+    let error = state.error.as_ref().unwrap();
+    assert_eq!(error.code.as_deref(), Some(MACOS_TOO_OLD));
+    assert_eq!(error.retry, Some(false));
+    assert_eq!(
+        error.sentence,
+        "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then run setup again."
+    );
 }

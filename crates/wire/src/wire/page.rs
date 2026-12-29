@@ -36,10 +36,11 @@ use super::conn::Conn;
 /// The most files a page may hold, the most bytes one file may have and the
 /// most bytes all of them together may have: Prefrontal's own limits for a
 /// bundle, so a manifest past them didn't come from Prefrontal as this
-/// app knows it.
+/// app knows it. They are far above the reader's limit for a file's text,
+/// because a page often carries its pictures inside the HTML file itself.
 pub const MAX_FILES: usize = 64;
-pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
-pub const MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The manifest version this app reads.
 const VERSION: u64 = 1;
@@ -416,7 +417,7 @@ async fn artifact<F: Future<Output = Result<Vec<u8>, CallError>>>(
     id: &str,
     call: &mut impl FnMut(Op, Value) -> F,
 ) -> Result<Vec<u8>, String> {
-    match artifacts::read_bytes_with(&Address::Artifact(id.to_string()), &mut *call).await? {
+    match artifacts::read_page_file_with(&Address::Artifact(id.to_string()), &mut *call).await? {
         Content::Bytes { bytes, .. } => Ok(bytes.to_vec()),
         Content::TooLarge { size, .. } => Err(format!(
             "A file of the page is {}, larger than a page\u{2019}s file may be.",
@@ -789,6 +790,38 @@ mod tests {
         let (call, _) = core("bundle-with-omitted", Some("app.js"));
         let failed = run(fetch_with(&source, call)).unwrap_err();
         assert!(failed.contains("app.js changed"), "{failed}");
+    }
+
+    /// A page that carries its pictures inside its HTML file is larger than
+    /// the reader's limit for a file's text, and still reaches the web view
+    /// whole.
+    #[test]
+    fn a_page_with_its_pictures_inside_is_read_whole() {
+        let mut sample = vector("listed-alone");
+        let entry = sample["manifest"]["entry"].as_str().unwrap().to_string();
+        let bytes = vec![b'a'; artifacts::MAX_BYTES as usize + 1];
+        let file = &mut sample["manifest"]["files"][&entry];
+        file["size"] = json!(bytes.len());
+        file["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        let content = HashMap::from([
+            (
+                file["artifact"].as_str().unwrap().to_string(),
+                bytes.clone(),
+            ),
+            (
+                sample["reply"]["result"]["bundle"].as_str().unwrap().into(),
+                serde_json::to_vec(&sample["manifest"]).unwrap(),
+            ),
+        ]);
+        let source = Source::Artifact {
+            artifact: "art".into(),
+        };
+        let (call, _) = answering(&sample, content);
+        let bundle = run(fetch_with(&source, call)).unwrap();
+        assert_eq!(*bundle.serve(&entry).unwrap().bytes, bytes);
+        // The renderer's pipe takes it as well.
+        let files = vec![(entry.clone(), "text/html".into(), bytes)];
+        assert!(Bundle::from_renderer_pipe(entry, Network::No, files).is_some());
     }
 
     #[test]

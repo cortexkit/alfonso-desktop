@@ -378,5 +378,5 @@ pub(crate) fn view(data: &Data) -> &View {
     &data.stats
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

@@ -89,6 +89,7 @@ fn refused(s: &mut App, failure: Failure, computers: &[String]) {
     s.panes.projects.feedback.insert(
         Target::Form(number),
         Feedback {
+            detail_agent: None,
             words,
             retry: None,
             cannot_ask_first: None,

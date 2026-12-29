@@ -19,6 +19,11 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether the title typed isn't `now`, the page's own.
+    pub(super) fn holds_changes(&self, now: &str) -> bool {
+        self.title.text != now
+    }
+
     /// The page the dialog renames.
     pub(crate) fn page(&self) -> &str {
         &self.id

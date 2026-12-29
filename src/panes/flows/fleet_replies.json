@@ -17,7 +17,7 @@
     "persona": {
      "id": "alfonso",
      "package": "board-tidy",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -25,7 +25,7 @@
     "managed_by": {
      "kind": "persona",
      "persona_id": "alfonso",
-     "title": "Alfonso"
+     "title": "SWE head"
     },
     "name": {
      "text": "Tidy Mae’s board",
@@ -55,7 +55,7 @@
     "persona": {
      "id": "alfonso",
      "package": "board-tidy",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -63,7 +63,7 @@
     "managed_by": {
      "kind": "persona",
      "persona_id": "alfonso",
-     "title": "Alfonso"
+     "title": "SWE head"
     },
     "name": {
      "text": "Tidy Abel’s board",
@@ -93,7 +93,7 @@
     "persona": {
      "id": "alfonso-say",
      "package": "board-tidy",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -101,7 +101,7 @@
     "managed_by": {
      "kind": "persona",
      "persona_id": "alfonso-say",
-     "title": "Alfonso"
+     "title": "SWE head"
     },
     "name": {
      "text": "Tidy Clio’s board",
@@ -131,7 +131,7 @@
     "persona": {
      "id": "alfonso-say",
      "package": "board-tidy",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -139,7 +139,7 @@
     "managed_by": {
      "kind": "persona",
      "persona_id": "alfonso-say",
-     "title": "Alfonso"
+     "title": "SWE head"
     },
     "name": {
      "text": "Tidy Alma’s board",
@@ -165,7 +165,7 @@
     "persona": {
      "id": "alfonso",
      "package": "remind-at",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -201,7 +201,7 @@
     "persona": {
      "id": "alfonso",
      "package": "module-cpu-watch",
-     "title": "Alfonso",
+     "title": "SWE head",
      "source_kind": "module",
      "module": "prefrontal",
      "off": false
@@ -271,8 +271,8 @@
       "alfonso-say"
      ],
      "persona_titles": {
-      "alfonso": "Alfonso",
-      "alfonso-say": "Alfonso"
+      "alfonso": "SWE head",
+      "alfonso-say": "SWE head"
      }
     }
    },
@@ -288,8 +288,8 @@
       "alfonso-say"
      ],
      "persona_titles": {
-      "alfonso": "Alfonso",
-      "alfonso-say": "Alfonso"
+      "alfonso": "SWE head",
+      "alfonso-say": "SWE head"
      }
     }
    },
@@ -305,8 +305,8 @@
       "alfonso-say"
      ],
      "persona_titles": {
-      "alfonso": "Alfonso",
-      "alfonso-say": "Alfonso"
+      "alfonso": "SWE head",
+      "alfonso-say": "SWE head"
      }
     }
    }
@@ -340,7 +340,7 @@
    "persona": {
     "id": "alfonso",
     "package": "board-tidy",
-    "title": "Alfonso",
+    "title": "SWE head",
     "source_kind": "module",
     "module": "prefrontal",
     "off": false
@@ -348,7 +348,7 @@
    "managed_by": {
     "kind": "persona",
     "persona_id": "alfonso",
-    "title": "Alfonso"
+    "title": "SWE head"
    },
    "name": {
     "text": "Tidy Mae’s board",

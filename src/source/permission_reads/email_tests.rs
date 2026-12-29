@@ -46,7 +46,7 @@ fn wire(call: &ListCall) -> Value {
 fn every_read_asks_for_the_email_scope_from_the_first() {
     let recorded = recorded("served-list-new-reader");
     let version = recorded["reply"]["version"].as_str().unwrap().to_owned();
-    let since = json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"], "since_version": version});
+    let since = json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"], "since_version": version});
     let mut data = Data::new(Link::Connecting);
     let (first, call) = data
         .begin_permission_read(true)
@@ -61,6 +61,7 @@ fn every_read_asks_for_the_email_scope_from_the_first() {
             json!("email-scope-replies"),
             json!("last-read-permissions"),
             json!("incomplete-permissions"),
+            json!("permissions-went-back"),
         ]);
     assert_eq!(
         wire(&call),

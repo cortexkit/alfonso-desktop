@@ -109,6 +109,7 @@ fn setting_status_operations_cannot_travel_over_a_paired_link() {
     for op in [
         Op::CallosumFleetRecordStatus,
         Op::CallosumFleetRecordStatusWatch,
+        Op::CallosumFleetComputersRead,
     ] {
         let refused = paired_module(op).unwrap_err();
         assert!(matches!(&refused, CallError::NotSent(source) if source.is::<LocalOnly>()));
@@ -337,9 +338,10 @@ const FOLDER_JOBS: [Op; 4] = [
     Op::ProjectFolderCancel,
 ];
 
-const FOLDER_APPROVALS: [Op; 2] = [
+const FOLDER_APPROVALS: [Op; 3] = [
     Op::ProjectApproveRootConfirmed,
     Op::ProjectApproveWorkspaceRootConfirmed,
+    Op::ProjectRelocateRoot,
 ];
 
 #[tokio::test]
@@ -347,6 +349,11 @@ async fn folder_approvals_do_not_use_generic_paired_routes() {
     let (conn, fake) = paired(Fake::default());
     let write = crate::wire::conn::Write::new(conn.clone(), Arc::default());
     for (op, method, params) in [
+        (
+            Op::ProjectRelocateRoot,
+            "project.relocate_root",
+            json!({"projectId": "pj-x", "fromRoot": "/old", "toRoot": "/new"}),
+        ),
         (
             Op::ProjectApproveRootConfirmed,
             "approve_root_confirmed",
@@ -447,12 +454,17 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
             ProjectFilesPreview,
             ProjectFolderJob,
             CoreAgentPersonaChoices,
+            CorePersonaList,
+            CorePersonaRead,
+            CorePersonaRequestStatus,
             PluginAccessList,
             AbilityAccessList,
             AbilityAccessChoices,
             CoreAgentConfiguration,
             CoreSessionList,
             CoreSessionPersonas,
+            CoreChatHosts,
+            CoreWorkerControlState,
             AgentMove,
             AgentMoveAbort,
             AgentArchive,
@@ -464,6 +476,7 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
             ProjectSetWorkspaceRoot,
             ProjectApproveRootConfirmed,
             ProjectApproveWorkspaceRootConfirmed,
+            ProjectRelocateRoot,
             BackupProjectRun,
             ProjectFilesBring,
             ProjectFolderAdd,
@@ -472,6 +485,8 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
             CoreAgentSetPersona,
             PluginAccessGrant,
             PluginAccessRevoke,
+            CorePersonaSave,
+            CorePersonaSaveForAgent,
             AbilityAccessGrant,
             AbilityAccessRevoke,
             CoreAgentConfigure,
@@ -479,6 +494,7 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
             CoreSessionOpen,
             CoreSessionSetPersonas,
             CoreSessionDelete,
+            CoreWorkerControl,
             AgentArchiveWatch,
             ProjectFolderJobsWatch,
             CoreAgentConfigurationWatch,
@@ -486,8 +502,45 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
         ]
     );
     let offers: Vec<CatalogOp> = CatalogOp::details_offers().collect();
-    // With reading and revoking a paired computer's email permissions.
-    assert_eq!(offers.len(), DETAILS_OFFERS.len() + 2);
+    // Permission and login operations are observed with Details, but have
+    // their own dispatch paths. Dismissing a notice is not a revocation.
+    let permissions = [
+        (PermissionsList, CatalogKind::Query),
+        (PermissionsRevoke, CatalogKind::Mutate),
+        (PermissionsWentBackSeen, CatalogKind::Mutate),
+    ];
+    let logins = [
+        (ConnectorsList, CatalogKind::Query),
+        (VaultManageLogout, CatalogKind::Mutate),
+        (VaultManageRemove, CatalogKind::Mutate),
+        (VaultManageReactivate, CatalogKind::Mutate),
+        (VaultManageSetPlan, CatalogKind::Mutate),
+        (VaultManageClearCondition, CatalogKind::Mutate),
+    ];
+    assert_eq!(
+        offers.len(),
+        DETAILS_OFFERS.len() + permissions.len() + logins.len()
+    );
+    for (op, kind) in permissions {
+        assert!(
+            offers.contains(&CatalogOp {
+                module: "cingulate",
+                method: op.name(),
+                kind,
+            }),
+            "{op:?}"
+        );
+    }
+    for (op, kind) in logins {
+        let offer = CatalogOp {
+            module: "claustrum",
+            method: op.name(),
+            kind,
+        };
+        assert!(offers.contains(&offer), "{offer:?}");
+        // Details itself never sends one.
+        assert!(!expected(op).2);
+    }
     let kinds = PLACEMENT
         .into_iter()
         .chain(FOLDER_APPROVALS)
@@ -541,6 +594,9 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
         (CoreAgentConfigurationWatch, CatalogKind::Watch),
         (CoreAgentConfigure, CatalogKind::Mutate),
         (CoreAgentHire, CatalogKind::Mutate),
+        (CoreChatHosts, CatalogKind::Query),
+        (CoreWorkerControlState, CatalogKind::Query),
+        (CoreWorkerControl, CatalogKind::Mutate),
     ] {
         let offered: Vec<_> = offers
             .iter()

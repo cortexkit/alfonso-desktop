@@ -78,7 +78,15 @@ const CODE: TextStyle = TextStyle::new(CODE_SIZE, REGULAR).lh(18.);
 pub(in crate::dialog) struct Opened {
     token: OpeningToken,
     form: Rows,
+    /// The rows as the dialog opened.
+    began: Rows,
     edits: Vec<TextEdit>,
+}
+
+impl Opened {
+    pub(super) fn holds_changes(&self) -> bool {
+        self.form != self.began
+    }
 }
 
 /// The key of control `control` of opening `token`'s dialog.
@@ -123,7 +131,12 @@ fn opened(token: OpeningToken, form: Rows) -> Opened {
         .iter()
         .map(|row| TextEdit::new(&row.value))
         .collect();
-    Opened { token, form, edits }
+    Opened {
+        token,
+        began: form.clone(),
+        form,
+        edits,
+    }
 }
 
 /// Opens Insert condition on served inputs over the editor of opening
@@ -140,17 +153,35 @@ pub(in crate::dialog) fn open(
     let Some(editor) = super::editor_on_top(s, window, token) else {
         return false;
     };
-    let Some(form) = form_for(editor, None) else {
+    if !editor.instructions.rules.editable() {
+        return false;
+    }
+    let form = if super::needs_inputs(s) {
+        None
+    } else if let Some(form) = form_for(editor, None) {
+        Some(Form::Rows(Box::new(opened(token, form))))
+    } else {
         return false;
     };
     let step = Step::new(CONDITION_TITLE, WIDTH);
     super::cover(
         s,
         window,
-        Dialog::with(step, Form::Rows(Box::new(opened(token, form)))),
+        token,
+        Dialog {
+            step,
+            form,
+            condition: None,
+            read: None,
+        },
         back,
     );
     true
+}
+
+pub(super) fn loaded(editor: &Editor) -> Option<Form> {
+    let rows = form_for(editor, None)?;
+    Some(Form::Rows(Box::new(opened(editor.token(), rows))))
 }
 
 /// Turns the condition on options open over the editor of opening `token`
@@ -206,7 +237,7 @@ fn value_words(served: &Served, options: &Options, path: &str) -> Option<String>
 /// What a tool, server or module is called in its picker: "Web search
 /// · web_search".
 fn name_words(key: &str) -> String {
-    format!("{}  \u{b7}  {key}", key_words(key))
+    format!("{} \u{b7} {key}", key_words(key))
 }
 
 /// The inputs a row's first picker offers, as words and what picking each
@@ -470,7 +501,7 @@ fn row_of(s: &InWindow, opened: &Opened, at: usize, input: &Input, removable: bo
                 .center()
                 .radius(RADIUS_CONTROL)
                 .role("button")
-                .label(spoken::about(REMOVE, &about))
+                .label(spoken::about(REMOVE, &about, sentences::Language::English))
                 .focusable(true)
                 .tab_index(BODY_TAB)
                 .cursor(rune::Cursor::Pointer)
@@ -767,7 +798,7 @@ fn remove(s: &mut App, window: WindowId, token: OpeningToken, at: usize) {
 /// instructions changed since the dialog took its selection.
 fn insert(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut Tx) {
     if insert_into(s, window, token) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
     }
 }
 

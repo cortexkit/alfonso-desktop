@@ -137,9 +137,7 @@ fn a_press_drawn_before_the_target_or_the_row_changed_sends_nothing() {
             });
         }),
         ("leaving the page and coming back", |rt| {
-            update(rt, |s| {
-                s.show_view_keyed(alfonso_core::panes::backup::TITLE)
-            });
+            update(rt, |s| s.show_view_keyed(ELSEWHERE));
             update(rt, |s| {
                 s.show_view_keyed(alfonso_core::panes::catalog::TITLE)
             });
@@ -638,9 +636,7 @@ fn a_window_that_leaves_while_its_change_is_out_finds_a_fresh_list_on_return() {
     press_at(&mut rt, REMOVE, "review");
     press_draft(&mut rt, "approve");
     let shown = target(&rt).unwrap();
-    update(&mut rt, |s| {
-        s.show_view_keyed(alfonso_core::panes::backup::TITLE)
-    });
+    update(&mut rt, |s| s.show_view_keyed(ELSEWHERE));
     update(&mut rt, |s| {
         assert!(answer_held_for_test(
             s,
@@ -732,10 +728,7 @@ fn the_window_that_approved_switches_away_while_another_shows_the_tool() {
     approved_in_b_then(|rt| {
         rt.set_window_key(Some(B));
         rt.update(|s, _| {
-            s.show_view_in(
-                Some(B),
-                crate::views::place_key(alfonso_core::panes::backup::TITLE),
-            );
+            s.show_view_in(Some(B), crate::views::place_key(ELSEWHERE));
         });
         frames(rt);
         assert!(target_in(rt, Some(B)).is_none(), "B left the tool");

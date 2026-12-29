@@ -506,7 +506,7 @@ impl VaultAnswer {
                     .count();
                 if self.all_or_nothing && granted != results.len() {
                     Err(Stopped::NothingAllowed(
-                        "The vault didn\u{2019}t allow every secret, so the flow wasn\u{2019}t \
+                        "The vault didn\u{2019}t allow every secret, so the automation wasn\u{2019}t \
                          installed. You can decline the install."
                             .into(),
                     ))

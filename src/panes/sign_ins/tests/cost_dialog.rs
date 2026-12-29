@@ -259,6 +259,7 @@ fn a_screen_readers_press_picks_a_choice_and_escape_closes_without_saving() {
     assert_eq!(Shown::peek(&rt.state.panes.sign_ins).cost.editors(), (1, 0));
 
     key(&mut rt, Key::Escape);
+    crate::dialog::discard::let_go(&mut rt);
     assert!(dialog(&rt).is_none(), "Escape closes the dialog");
     assert_eq!(
         Shown::peek(&rt.state.panes.sign_ins).cost.editors(),

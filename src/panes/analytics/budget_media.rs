@@ -541,6 +541,8 @@ fn slot(s: &App, window: WindowId, pane: u64, shown: &Shown, data: &Row) -> El {
     )
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_media_tests.rs"]
-pub(crate) mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_media_tests.rs"]
+    pub(crate) mod tests;
+}

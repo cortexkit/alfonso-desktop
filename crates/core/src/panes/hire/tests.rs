@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::proposal::{self, Card, Followed, Offer, Stage};
 use super::*;
+use crate::panes::private_personas::tests as private;
 use crate::wire::asks::Refused;
 use crate::wire::hire::{Answer, Decision, Outcome, Proposed};
 
@@ -39,7 +40,7 @@ fn empty_model_reasons_in_hire_use_the_selected_program_and_computer() {
         form.resume_models();
         assert!(form.empty_models(None).is_none());
         let harness = form.harness();
-        let reason = choices.empty_reason;
+        let reason = choices.empty_reason.clone();
         form.finish_models(harness, Ok(choices));
         assert_eq!(form.empty_models(None).unwrap().open, open);
         let there = form.empty_models(Some("Birch")).unwrap();
@@ -49,6 +50,74 @@ fn empty_model_reasons_in_hire_use_the_selected_program_and_computer() {
             reason != Some(crate::wire::head_model::EmptyReason::ListPending)
         );
     }
+}
+
+/// Once the person answered the request, routing may offer models. Every list
+/// that was empty over it is read again when its program is picked, and says
+/// what it said until its new answer comes.
+#[test]
+fn lists_empty_over_withheld_keys_are_read_again_without_going_away() {
+    use crate::wire::head_model::EmptyReason;
+    let withheld = || {
+        let examples = crate::panes::empty_models::examples();
+        let mut lists = examples.into_iter().map(|(list, _)| list);
+        lists
+            .find(|list| matches!(list.empty_reason, Some(EmptyReason::KeysWithheld(_))))
+            .unwrap()
+    };
+    let mut form = filled(Placement::Head {
+        project: "reef".into(),
+    });
+    // The person came back to the form, which keeps the program they had then.
+    form.resume_models();
+    let first = form.harness();
+    let other = HARNESSES.iter().position(|one| *one != first).unwrap();
+    for harness in [first, HARNESSES[other]] {
+        form.start_models(harness);
+        form.finish_models(harness, Ok(withheld()));
+    }
+    let said = form.empty_models(None).unwrap();
+    assert!(!said.withheld.is_empty());
+    assert_eq!(form.models_due(), None);
+
+    form.reread_withheld_models();
+    assert_eq!(form.models_due(), Some(first));
+    form.start_models(first);
+    assert_eq!(form.models_due(), None, "it is read once");
+    assert_eq!(form.empty_models(None).unwrap(), said, "it still says so");
+    form.finish_models(first, models(&[("openai", "gpt-6-astra")]));
+    assert!(form.empty_models(None).is_none());
+
+    form.pick_harness(other);
+    assert_eq!(form.models_due(), Some(HARNESSES[other]));
+}
+
+/// A key that was added on another page lets programs run models that had none
+/// before, also those that weren't picked when the person left.
+#[test]
+fn a_form_opened_again_reads_the_models_of_every_program_anew() {
+    let mut form = filled(Placement::Head {
+        project: "reef".into(),
+    });
+    let opencode = form.harness();
+    let runner = HARNESSES.iter().find(|one| **one != opencode).unwrap();
+    let (none, _) = crate::panes::empty_models::examples()
+        .into_iter()
+        .next()
+        .unwrap();
+    form.start_models(runner);
+    form.finish_models(runner, Ok(none));
+
+    form.resume_models();
+    assert_eq!(form.models_due(), Some(opencode));
+    form.start_models(opencode);
+    form.finish_models(opencode, models(&[("openai", "gpt-6-astra")]));
+    form.pick_harness(HARNESSES.iter().position(|one| one == runner).unwrap());
+    assert!(
+        form.empty_models(None).is_none(),
+        "an answer from before the key"
+    );
+    assert_eq!(form.models_due(), Some(*runner));
 }
 
 fn personas() -> Result<PersonaChoices, Failure> {
@@ -67,33 +136,6 @@ fn models(list: &[(&str, &str)]) -> Result<Choices, String> {
     crate::wire::head_model::choices(&serde_json::to_vec(&body).unwrap())
 }
 
-/// A key that was added on another page lets programs run models that had none
-/// before, also those that weren't picked when the person left.
-#[test]
-fn a_form_opened_again_reads_the_models_of_every_program_anew() {
-    let mut form = filled(Placement::Head {
-        project: "reef".into(),
-    });
-    let opencode = form.harness();
-    let runner = HARNESSES.iter().find(|one| **one != opencode).unwrap();
-    let pick = |form: &mut Form| {
-        form.pick_harness(HARNESSES.iter().position(|one| one == runner).unwrap())
-    };
-    form.start_models(runner);
-    form.finish_models(runner, models(&[]));
-
-    form.resume_models();
-    assert_eq!(form.models_due(), Some(opencode));
-    form.start_models(opencode);
-    form.finish_models(opencode, models(&[("openai", "gpt-6-astra")]));
-    pick(&mut form);
-    assert_eq!(
-        form.models_due(),
-        Some(*runner),
-        "an answer from before the key"
-    );
-}
-
 fn filled(placement: Placement) -> Form {
     let mut form = Form::new(reef(placement), 0, None);
     form.finish_personas(personas());
@@ -104,6 +146,58 @@ fn filled(placement: Placement) -> Form {
         models(&[("anthropic", "claude-opus-4-7"), ("openai", "gpt-5")]),
     );
     form
+}
+
+fn glm_efforts(default: &str) -> Choices {
+    crate::wire::head_model::choices(
+        json!({"result": {"catalog_version":"1", "runner_module":"thalamus-harness", "models": [
+            {"provider":"zai", "model":"glm-5.3", "service_tiers":["standard"],
+             "variants":["low", "high"], "default_variant":default}
+        ]}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn recommended_effort_follows_the_program_and_computer_in_new_fonso() {
+    let mut form = Form::new(Place::cto("workspace", "Work", None), 0, None);
+    let effort = |form: &Form| form.model().unwrap().variant;
+    assert!(form.finish_models(OPENCODE, Ok(glm_efforts("high"))));
+    assert_eq!(effort(&form).as_deref(), Some("high"));
+    assert!(form.pick_harness(1));
+    assert_eq!(form.models_due(), Some(CLAUDE_CODE));
+    assert!(form.finish_models(CLAUDE_CODE, Ok(glm_efforts("low"))));
+    assert_eq!(effort(&form).as_deref(), Some("low"));
+    assert!(form.pick_harness(0));
+    assert_eq!(form.models_due(), Some(OPENCODE));
+    assert!(form.finish_models(OPENCODE, Ok(glm_efforts("unsupported"))));
+    assert_eq!(effort(&form), None);
+    form.go_there(Some("Studio"), 0, None);
+    assert_eq!(form.models_due(), Some(OPENCODE));
+    form.start_models(OPENCODE);
+    assert!(form.finish_models(OPENCODE, Ok(glm_efforts("high"))));
+    assert_eq!(effort(&form).as_deref(), Some("high"));
+}
+
+#[test]
+fn recommended_effort_does_not_replace_picked_inherited_or_saved_effort() {
+    let form = |model| Form::new(Place::cto("workspace", "Work", None), 0, model);
+    let low = Selection {
+        variant: Some("low".into()),
+        ..Selection::plain("zai", "glm-5.3")
+    };
+    let mut manual = form(None);
+    assert!(manual.finish_models(OPENCODE, Ok(glm_efforts("low"))));
+    assert!(manual.pick_selection(&low));
+    let saved = manual.choices_for_restart();
+    let mut restored = form(None);
+    assert!(restored.resume_choices(saved));
+    for mut form in [manual, restored, form(Some(low.clone()))] {
+        assert!(form.finish_models(OPENCODE, Ok(glm_efforts("high"))));
+        assert_eq!(form.model(), Some(low.clone()));
+    }
 }
 
 #[test]
@@ -315,10 +409,7 @@ fn the_form_starts_on_the_heads_harness_and_model_when_it_can() {
     assert_eq!(first_harness(Some(MODEL_RUNNER)), 2);
     assert_eq!(first_harness(Some("pi")), 0);
     assert_eq!(first_harness(None), 0);
-    let wanted = ModelRef {
-        provider: "openai".into(),
-        model: "gpt-5".into(),
-    };
+    let wanted = Selection::plain("openai", "gpt-5");
     let mut form = Form::new(
         reef(Placement::Head {
             project: "p".into(),
@@ -346,6 +437,11 @@ fn the_form_starts_on_the_heads_harness_and_model_when_it_can() {
     );
     assert_eq!(form.model().unwrap().model, "claude-opus-4-7");
     assert!(form.pick_harness(1));
+    assert_eq!(form.models_due(), Some(CLAUDE_CODE));
+    form.finish_models(
+        CLAUDE_CODE,
+        models(&[("anthropic", "claude-opus-4-7"), ("openai", "gpt-5")]),
+    );
     assert_eq!(form.model().unwrap().model, "claude-opus-4-7");
     assert_eq!(
         form.harness_rows(),
@@ -353,8 +449,41 @@ fn the_form_starts_on_the_heads_harness_and_model_when_it_can() {
     );
 }
 
-/// On a new computer OpenCode and Claude Code aren't installed, so nothing is
-/// offered on them. The person needn't find out that Model Runner works.
+/// A draft made before the program list arrives has no choice to restore.
+#[test]
+fn the_initial_program_survives_empty_models_and_a_restored_draft() {
+    let new = || {
+        Form::new(
+            reef(Placement::Head {
+                project: "p".into(),
+            }),
+            0,
+            None,
+        )
+    };
+    let mut form = new();
+    form.begin_program(false);
+    assert_eq!(form.models_due(), None);
+    let mut restored = new();
+    assert!(restored.resume_choices(form.choices_for_restart()));
+    assert!(restored.waiting_for_program());
+    assert!(restored.start_program(Some(MODEL_RUNNER)));
+    restored.finish_models(MODEL_RUNNER, models(&[]));
+    assert_eq!(restored.harness(), MODEL_RUNNER);
+    assert_eq!(restored.models_due(), None);
+    assert!(!restored.start_program(Some(OPENCODE)));
+    let mut saved = new();
+    assert!(saved.resume_choices(restored.choices_for_restart()));
+    assert!(!saved.start_program(Some(CLAUDE_CODE)));
+    assert_eq!(saved.harness(), MODEL_RUNNER);
+    let mut inherited = new();
+    inherited.begin_program(true);
+    inherited.finish_models(OPENCODE, models(&[]));
+    assert!(!inherited.start_program(Some(MODEL_RUNNER)));
+    assert_eq!(inherited.harness(), OPENCODE);
+}
+
+/// Without a program list, the form still checks the model lists in turn.
 #[test]
 fn a_harness_with_no_model_is_left_until_the_person_picks_one() {
     let form = || {
@@ -506,7 +635,7 @@ fn a_hire_keeps_the_exact_pick_until_effort_or_speed_is_no_longer_offered() {
         assert!(form.pick_selection(&chosen));
         let next = with_options(&["low", "high", "max"], &["standard", "fast"]);
         assert!(form.finish_models(OPENCODE, next));
-        assert_eq!(form.model(), Some(&chosen));
+        assert_eq!(form.model().as_ref(), Some(&chosen));
         assert_eq!(
             form.model_label(&Names::default()).unwrap().name,
             "Claude Opus 5.5 · High · Fast"
@@ -539,7 +668,7 @@ fn a_hire_keeps_the_exact_pick_until_effort_or_speed_is_no_longer_offered() {
         );
         assert_eq!(
             form.model(),
-            Some(&Selection::plain("anthropic", "claude-opus-5-5"))
+            Some(Selection::plain("anthropic", "claude-opus-5-5"))
         );
     }
 }
@@ -547,24 +676,27 @@ fn a_hire_keeps_the_exact_pick_until_effort_or_speed_is_no_longer_offered() {
 #[test]
 fn hire_keeps_the_recorded_key_only_route_and_distinguishes_a_subscription() {
     let names = Names::new();
-    for (sample, harness, paid_at, detail) in [
+    for (sample, harness, paid_at, detail, effort) in [
         (
             fixture_bytes!("route-head-choices-v1/api-key-alias-only.json").as_slice(),
             MODEL_RUNNER,
             0,
             "Pay per token",
+            Some("high"),
         ),
         (
             fixture_bytes!("route-head-choices-v1/api-key-alias-and-sign-in.json").as_slice(),
             OPENCODE,
             1,
             "OpenAI Platform · Pay per token",
+            Some("high"),
         ),
         (
             fixture_bytes!("route-head-choices-platform-v1/opencode2.json").as_slice(),
             OPENCODE,
             4,
             "OpenAI Platform · Pay per token",
+            None,
         ),
     ] {
         let pair: Value = serde_json::from_slice(sample).unwrap();
@@ -599,17 +731,15 @@ fn hire_keeps_the_recorded_key_only_route_and_distinguishes_a_subscription() {
         }
         let chosen = form.model_label(&names).unwrap();
         assert_eq!(chosen.detail.as_deref(), Some(detail));
-        assert_eq!(
-            form.model(),
-            Some(&Selection::plain("openai-platform", &model))
-        );
+        let expected = Selection {
+            variant: effort.map(str::to_owned),
+            ..Selection::plain("openai-platform", &model)
+        };
+        assert_eq!(form.model(), Some(expected.clone()));
         let (_, request, _) = form
             .request("Triage issues.", "head-2", || "k".into())
             .unwrap();
-        assert_eq!(
-            request.params()["model"],
-            json!({"provider":"openai-platform","model":model})
-        );
+        assert_eq!(request.params()["model"], json!(expected));
     }
 }
 
@@ -1373,4 +1503,260 @@ fn a_code_with_several_causes_takes_the_sentence_that_came_with_it() {
         );
         assert_eq!(says("start_failed", none), "Its first chat didn't start.");
     }
+}
+
+/// A form on `placement` with the choices `kept` of private personas listed.
+fn with_private(placement: Placement, kept: &[(&str, char, bool)]) -> Form {
+    let mut form = filled(placement);
+    form.finish_personas(Ok(private::choices(kept)));
+    form
+}
+
+fn sent_persona(form: &Form) -> Option<Value> {
+    let (operation, request, _) = form.request("Issues", "notes", || "key".into())?;
+    assert_eq!(operation.choice.as_bytes(), request.body());
+    Some(request.params()["persona"].clone())
+}
+
+#[test]
+fn a_saved_persona_is_preselected_for_hire_only_once_offered() {
+    let record = private::sample();
+    let reply = &record["reply"];
+    let selector = &reply["result"]["choices"][2]["selector"];
+    let slot = crate::wire::persona_authoring::SlotReference::parse(&format!(
+        "{}@{}",
+        selector["package"].as_str().unwrap(),
+        selector["version"].as_str().unwrap()
+    ))
+    .unwrap();
+    let mut form = filled(Placement::Hire {
+        project: "reef".into(),
+    });
+    form.ask_for_private_persona(&slot);
+    assert_eq!(sent_persona(&form), None);
+    form.finish_personas(crate::wire::agent_details::persona_choices_reply(Ok(
+        serde_json::to_vec(reply).unwrap(),
+    )));
+    assert_eq!(sent_persona(&form).as_ref(), Some(selector));
+}
+
+/// A private persona can be hired with wherever the form hires, by the
+/// selector the list gave, and nothing is asked or waited for first.
+#[test]
+fn a_private_persona_is_offered_and_hired_with_by_its_version() {
+    let record = private::sample();
+    let selector = &record["reply"]["result"]["choices"][2]["selector"];
+    for placement in [
+        Placement::Hire {
+            project: "reef".into(),
+        },
+        Placement::Head {
+            project: "reef".into(),
+        },
+        Placement::Cto {
+            workspace: "ocean".into(),
+            reports_to: None,
+        },
+    ] {
+        let mut form = filled(placement);
+        form.finish_personas(crate::wire::agent_details::persona_choices_reply(Ok(
+            serde_json::to_vec(&record["reply"]).unwrap(),
+        )));
+        // The default stays picked; the private persona is one of the rows.
+        assert_eq!(
+            sent_persona(&form),
+            Some(json!({"package": "@cortexkit/persona-swe-head"}))
+        );
+        assert_eq!(form.persona_rows().len(), 3);
+        assert!(form.pick_persona(PersonaAt::Choice(2)));
+        assert_eq!(form.blocked("Issues", "notes"), None);
+        assert_eq!(sent_persona(&form).as_ref(), Some(selector));
+        // What it is made of is read by that same version.
+        let slot = format!(
+            "{}@{}",
+            selector["package"].as_str().unwrap(),
+            selector["version"].as_str().unwrap()
+        );
+        assert_eq!(form.preview_due(), Some(slot.clone()));
+        assert_eq!(form.picked_version(), Some(slot));
+    }
+    // One the service calls not ready, or whose version it doesn't name, is
+    // shown with why and can't be picked.
+    type Change = fn(&mut Value);
+    let changes: [(Change, &str); 2] = [
+        (
+            |choice| choice["selectable"] = json!(false),
+            private_personas::NEEDS_MORE,
+        ),
+        (
+            |choice| drop(choice.as_object_mut().unwrap().remove("selector")),
+            private_personas::UNNAMED,
+        ),
+    ];
+    for (change, why) in changes {
+        let mut record = record.clone();
+        // Before a hire no Fonso runs any of them.
+        record["reply"]["result"]["choices"][2]["current"] = json!(false);
+        change(&mut record["reply"]["result"]["choices"][2]);
+        let mut form = filled(Placement::Head {
+            project: "reef".into(),
+        });
+        form.finish_personas(crate::wire::agent_details::persona_choices_reply(Ok(
+            serde_json::to_vec(&record["reply"]).unwrap(),
+        )));
+        assert_eq!(form.persona_rows().len(), 2);
+        assert_eq!(form.private_waiting(), [("notes", why.into())]);
+        assert!(!form.pick_persona(PersonaAt::Choice(2)));
+    }
+}
+
+/// The person saves a new version while the form is open: the pick moves to
+/// it once the list has it, and until then nothing can be hired.
+#[test]
+fn a_new_version_of_the_picked_persona_takes_its_place() {
+    let head = || Placement::Head {
+        project: "reef".into(),
+    };
+    let notes = private::NOTES;
+    let version = |mark| Some(json!({"package": notes, "version": private::digest(mark)}));
+    let mut form = with_private(head(), &[(notes, 'a', false)]);
+    assert!(form.set_versions(private::known(&[(notes, 'a', "My notes", true)])));
+    assert!(form.pick_persona(PersonaAt::Choice(2)));
+    assert_eq!(form.persona_title(form.persona().unwrap()), "My notes");
+    assert_eq!(sent_persona(&form), version('a'));
+
+    let saved = private::known(&[
+        (notes, 'a', "My notes", false),
+        (notes, 'b', "Notes 2", true),
+    ]);
+    assert!(form.set_versions(saved.clone()));
+    assert!(!form.set_versions(saved));
+    assert_eq!(
+        form.blocked("Issues", "notes"),
+        Some(private_personas::READING_VERSIONS)
+    );
+    assert_eq!(sent_persona(&form), None);
+    assert!(form.rereads_personas());
+    form.start_personas();
+    assert!(!form.rereads_personas());
+    // A read that fails leaves what was read, still without the new version.
+    form.finish_personas(Err(Failure::Unanswered));
+    assert_eq!(form.persona_rows().len(), 2);
+    assert_eq!(
+        form.private_waiting(),
+        [("Notes 2", private_personas::CANT_TELL.into())]
+    );
+    // Opening the list asks once more.
+    form.list_opened();
+    assert!(form.rereads_personas());
+    form.start_personas();
+    form.finish_personas(Ok(private::choices(&[
+        (notes, 'a', false),
+        (notes, 'b', false),
+    ])));
+    assert_eq!(form.persona_title(form.persona().unwrap()), "Notes 2");
+    assert_eq!(sent_persona(&form), version('b'));
+    assert!(form.private_waiting().is_empty());
+
+    // Once it is gone nothing stands in for it.
+    form.persona_refused(Some(private_personas::MISSING));
+    assert!(form.rereads_personas());
+    form.start_personas();
+    form.finish_personas(Ok(private::choices(&[])));
+    assert!(form.persona().is_none());
+    assert_eq!(
+        form.blocked("Issues", "notes"),
+        Some("This persona isn\u{2019}t on this computer any more. Pick another.")
+    );
+    assert!(form.pick_persona(PersonaAt::Choice(1)));
+    assert_eq!(form.blocked("Issues", "notes"), None);
+}
+
+/// A paired computer lists every version of its private personas, and only it
+/// knows the newest: one with several shows why it can't be picked, and one
+/// with a single version can be.
+#[test]
+fn a_paired_forms_private_persona_with_several_versions_is_shown_with_why() {
+    let mut form = with_private(
+        Placement::Hire {
+            project: "reef".into(),
+        },
+        &[],
+    );
+    form.go_there(Some("Workshop"), 0, None);
+    let (notes, desk) = (private::NOTES, "local:persona-desk");
+    form.finish_personas(Ok(private::choices(&[
+        (desk, 'd', false),
+        (notes, 'a', false),
+        (notes, 'b', false),
+    ])));
+    form.set_versions(Versions::There(Some("Workshop".into())));
+    let offered: Vec<_> = form
+        .persona_rows()
+        .into_iter()
+        .map(|(at, choice, _)| (at, choice.persona.id.clone()))
+        .collect();
+    assert_eq!(offered[2..], [(2, desk.to_owned())]);
+    assert_eq!(
+        form.private_waiting(),
+        [(
+            "notes",
+            "Alfonso can\u{2019}t tell which of its versions is the newest. Pick it on Workshop."
+                .into()
+        )]
+    );
+    assert!(!form.pick_persona(PersonaAt::Choice(3)));
+}
+
+/// Agent Coordination's recorded refusals of a private persona, in words.
+#[test]
+fn the_refusals_of_a_private_persona_say_what_to_do() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/hire-persona-v1.10/samples.json"
+    ))
+    .unwrap();
+    for (name, words) in [
+        (
+            "private-name-missing",
+            "This persona isn\u{2019}t on this computer any more. Pick another.",
+        ),
+        (
+            "private-digest-wrong-name",
+            "This persona isn\u{2019}t on this computer any more. Pick another.",
+        ),
+        (
+            "private-name-ambiguous",
+            "More than one persona on this computer has that name. Pick one again.",
+        ),
+        (
+            "private-name-changed",
+            "This persona changed in the meantime. Pick it again, then hire.",
+        ),
+    ] {
+        let served = &samples[name]["reply"]["result"];
+        assert_eq!(
+            refusal(
+                served["code"].as_str().unwrap(),
+                served["detail"].as_str(),
+                "notes",
+                OPENCODE,
+                "",
+                None
+            ),
+            words,
+            "{name}"
+        );
+    }
+    // Agent Coordination names this refusal, but recorded no hire with it.
+    assert_eq!(
+        refusal(
+            "persona_dependency_missing",
+            None,
+            "notes",
+            OPENCODE,
+            "",
+            None
+        ),
+        "Something this persona needs isn\u{2019}t installed on this computer. Install it, then hire."
+    );
 }

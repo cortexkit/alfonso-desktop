@@ -203,22 +203,26 @@ fn a_refused_phone_picture_never_offers_to_send_or_edit_only_its_caption() {
         let mut played = remote_message(level, refused_photo());
         let rt = &played.rt;
         assert_eq!(times(rt, WORDS), 1);
-        if rect_of(rt, &format!("sent-retry-{ID}")).is_some() {
-            presses(&mut played, "retry");
+        // The shared chat rules still offer both. Neither may send or take
+        // back anything, and each says why.
+        for action in ["retry", "edit"] {
+            if rect_of(&played.rt, &format!("sent-{action}-{ID}")).is_none() {
+                continue;
+            }
+            presses(&mut played, action);
+            let rt = &played.rt;
+            assert!(
+                rt.state.chat_sends.as_ref().unwrap().is_empty(),
+                "{action} sent a caption without its picture"
+            );
+            assert!(rt.state.chat_send_operations.is_empty(), "{action}");
+            assert_eq!(times(rt, WORDS), 1, "{action} left the message alone");
+            assert_eq!(
+                times(rt, "This computer doesn’t have the original files."),
+                1
+            );
         }
         let rt = &played.rt;
-        assert!(
-            rt.state.chat_sends.as_ref().unwrap().is_empty(),
-            "retry sent a caption without its picture"
-        );
-        assert!(rt.state.chat_send_operations.is_empty());
-        for action in ["retry", "edit"] {
-            assert!(rect_of(rt, &format!("sent-{action}-{ID}")).is_none());
-        }
-        assert_eq!(
-            times(rt, "This computer doesn’t have the original files."),
-            1
-        );
         assert!(rect_of(rt, &format!("sent-delete-{ID}")).is_some());
         presses(&mut played, "delete");
         assert_eq!(
@@ -237,7 +241,7 @@ fn a_stale_retry_cannot_withdraw_a_refused_phone_picture() {
     use rune::accesskit::Action;
     use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 
-    for action in ["retry"] {
+    for action in ["retry", "edit"] {
         for gains_file in [false, true] {
             let (mut played, opened) = with_refused(Level::Work, false);
             played.rests();
@@ -325,6 +329,25 @@ fn a_refused_message_of_another_device_is_sent_again_with_its_words_alone() {
     let expected = send_in_place_operation(send_operation(&session, WORDS, &[]), ID);
     assert_eq!(state.chat_send_operations, std::slice::from_ref(&expected));
     assert_eq!(crate::gate::take_authorized(), [expected]);
+}
+
+#[test]
+fn a_refused_message_of_another_device_says_why_and_its_words_can_be_edited() {
+    let (mut played, _) = with_refused(Level::Work, false);
+    let why = "This Fonso was restarting and didn\u{2019}t come back in time.";
+    assert_eq!(times(&played.rt, why), 1);
+    let session = played.chat.1.clone();
+    crate::gate::take_authorized();
+    presses(&mut played, "edit");
+    let state = &played.rt.state;
+    let written = state.chat_composers.get(&played.agent).unwrap();
+    assert_eq!(written.draft.draft().text, WORDS);
+    assert!(state.chat_sends.as_ref().unwrap().is_empty());
+    // The refused one goes from the chat, on every device.
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [take_back_operation(&session, ID)]
+    );
 }
 
 #[test]

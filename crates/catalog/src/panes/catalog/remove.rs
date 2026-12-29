@@ -33,6 +33,9 @@ pub const REMOVING: &str = "Removing\u{2026}";
 pub const STALE: &str = "What uses it changed since you looked. Check it again.";
 pub const UNINSTALLS: &str = "Removing it uninstalls it from all your computers.";
 pub const NOTHING: &str = "Nothing uses it.";
+pub const INCOMPLETE: &str = "The removal list is incomplete. Check that the main computer is online, then open Remove again.";
+pub const UNCONFIRMED: &str =
+    "The main computer didn’t confirm the removal. Check that it’s online, then check the Catalog.";
 
 /// How a line of the box reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,9 +65,11 @@ pub struct RemoveBox {
 pub enum Stage {
     Removing,
     Removed,
+    Unconfirmed,
     /// Refused, in Entorhinal's words; the same plan can be confirmed again
     /// under the same key.
     Failed(&'static str),
+    CannotAsk(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +112,23 @@ pub struct Removals {
 }
 
 impl Removals {
+    pub fn clear_cannot_ask(&mut self, package: &str) -> bool {
+        let Some(removing) = self.packages.get_mut(package) else {
+            return false;
+        };
+        let Some(write) = removing
+            .write
+            .as_ref()
+            .filter(|write| matches!(write.stage, Stage::CannotAsk(_)))
+        else {
+            return false;
+        };
+        // The service remembers the refusal under the old request key.
+        self.keys.remove(&(package.into(), write.digest.clone()));
+        removing.write = None;
+        true
+    }
+
     pub fn of(&self, package: &str) -> Option<&Removing> {
         self.packages.get(package)
     }
@@ -204,9 +226,22 @@ impl Removals {
                 removing.plan_out = true;
                 done.preview = Some(package);
             }
+            RemoveAnswer::Unconfirmed => {
+                // Retire the plan to disarm even a press that was queued
+                // before this reply. Keep the request key for the same plan.
+                removing.plan = None;
+                if let Some(write) = removing.write.as_mut() {
+                    write.stage = Stage::Unconfirmed;
+                }
+            }
             RemoveAnswer::Refused(words) => {
                 if let Some(write) = removing.write.as_mut() {
                     write.stage = Stage::Failed(words);
+                }
+            }
+            RemoveAnswer::CannotAsk(words) => {
+                if let Some(write) = removing.write.as_mut() {
+                    write.stage = Stage::CannotAsk(words);
                 }
             }
         }
@@ -240,6 +275,7 @@ pub fn remove_operation(package: &str, digest: &str, key: &str) -> Operation {
 pub fn removal_box(
     package: &Package,
     removing: &Removing,
+    plugin: PluginConsequences<'_>,
     name: impl Fn(&User) -> String,
     short: impl Fn(&str) -> String,
 ) -> RemoveBox {
@@ -276,7 +312,38 @@ pub fn removal_box(
             close: CLOSE,
         },
         Some(PlanAnswer::Blocked(uses)) => blocked(package, uses, &name),
-        Some(PlanAnswer::Plan(plan)) => planned(package, plan, &name, &short),
+        Some(PlanAnswer::Plan(plan)) => {
+            if let Some(count) = missing_users(package, plan, plugin.enabled_here) {
+                return RemoveBox {
+                    title,
+                    groups: Vec::new(),
+                    lines: vec![
+                        (Tone::Text, super::used_by::local_count(count)),
+                        (Tone::Notice, INCOMPLETE.into()),
+                    ],
+                    button: None,
+                    close: CLOSE,
+                };
+            }
+            let mut shown = planned(package, plan, &name, &short);
+            if package.kind == Kind::Plugin {
+                if plugin.connected {
+                    shown.lines.push((
+                        Tone::Quiet,
+                        "What you allowed or blocked for its tools is deleted, too.".into(),
+                    ));
+                }
+                if let Some(name) = plugin.signed_in {
+                    shown.lines.push((
+                        Tone::Quiet,
+                        format!(
+                            "You stay signed in to {name} until you remove it in Sign-ins & keys."
+                        ),
+                    ));
+                }
+            }
+            shown
+        }
     };
     if removing.stale {
         built.lines.insert(0, (Tone::Notice, STALE.into()));
@@ -288,10 +355,34 @@ pub fn removal_box(
                 *enabled = false;
             }
         }
+        Some(Stage::Unconfirmed) => {
+            built.title = "Removal not confirmed".into();
+            built.lines = vec![(Tone::Notice, UNCONFIRMED.into())];
+            built.close = CLOSE;
+        }
         Some(Stage::Failed(words)) => built.lines.push((Tone::Notice, (*words).into())),
-        Some(Stage::Removed) | None => {}
+        Some(Stage::Removed | Stage::CannotAsk(_)) | None => {}
     }
     built
+}
+
+/// Which effects Service Connections and the vault can establish from their
+/// lists, apart from what the catalog's own uninstall plan names.
+#[derive(Clone, Copy, Default)]
+pub struct PluginConsequences<'a> {
+    pub connected: bool,
+    pub enabled_here: Option<u64>,
+    /// The plugin's name, while it uses a known sign-in rather than a key.
+    pub signed_in: Option<&'a str>,
+}
+
+/// The press and the review both need this check: local access can change
+/// without changing the digest of the main computer’s removal plan.
+pub fn missing_users(package: &Package, plan: &Plan, enabled_here: Option<u64>) -> Option<u64> {
+    if package.kind != Kind::Plugin {
+        return None;
+    }
+    super::used_by::unreported(&package.name, &plan.uses, enabled_here)
 }
 
 /// How many packages that go along the box names before it counts the rest.

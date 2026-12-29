@@ -145,12 +145,14 @@ pub const UNREAD: &str =
 /// The menu's name, as a screen reader says it.
 pub const SETTING_MENU: &str = "Setting";
 
-/// The line under the settings' card.
+/// The line under the settings' card. Allow always asks. Taking Block away
+/// asks from the version after Service Connections' 0.1.0 on, and nothing it
+/// serves says which one runs, hence "can".
 pub fn settings_note() -> String {
     concat!(
-        "Ask first: you get a card each time. Allow: it runs without asking. Block: it is always refused. Setting Allow asks you to ",
+        "Ask first: you get a card each time. Allow: it runs without asking. Block: it is always refused. Allowing more can ask you to ",
         computer_check::verify_its_you!(mid),
-        "; the others are saved at once."
+        "; Block is saved at once."
     )
     .into()
 }
@@ -491,10 +493,22 @@ pub enum Mark {
     Unknown,
 }
 
+/// A card that ended without an answer, for a service that doesn't say so in
+/// a sentence of its own.
+const EXPIRED: &str = "The request ended without an answer.";
+/// The same for a card that was withdrawn.
+const WITHDRAWN: &str = "The request was withdrawn.";
+
 /// Why a call came to what it did, in the row's words; none for a call
 /// that simply passed. Stands on the verdict and the reason's code alone:
 /// a rule's id isn't enough, as a refusal carries the rule that refused.
-pub fn why(entry: &Entry) -> Option<&'static str> {
+/// Nobody refused a call whose card ended without an answer or was withdrawn,
+/// so there the service's own sentence stands.
+pub fn why(entry: &Entry) -> Option<&str> {
+    let said = |otherwise: &'static str| {
+        let said = entry.reason.as_deref().map(str::trim);
+        said.filter(|said| !said.is_empty()).unwrap_or(otherwise)
+    };
     match entry.verdict_code {
         Verdict::Allowed => entry.rule_id.is_some().then_some("A rule allows it"),
         Verdict::Held => Some("Waiting for your answer"),
@@ -503,8 +517,11 @@ pub fn why(entry: &Entry) -> Option<&'static str> {
             "policy_blocked" => "Blocked by the setting",
             "consent_denied" => "You declined",
             "policy_ask_first" | "consent_unavailable" => "Couldn\u{2019}t ask you",
+            "consent_expired" => said(EXPIRED),
+            "consent_withdrawn" => said(WITHDRAWN),
             "approval_expired" => "The card ran out",
             "approval_withdrawn" => "The card was withdrawn",
+            "sign_in_needed" => "Not signed in",
             "connection_disabled" | "connection_revoked" | "connection_not_found" => {
                 "The connection is off"
             }
@@ -695,6 +712,20 @@ pub struct AddForm {
     sending: Option<(u64, String)>,
     /// The last answer's line, until the form changes.
     pub line: Option<AddLine>,
+}
+
+impl AddForm {
+    /// Whether the person changed the form from what [`Self::new`] gives, with
+    /// `typed` in its To field, and it isn't on its way.
+    pub fn changed(&self, listed: Option<&Listed>, typed: &str) -> bool {
+        let new = Self::new(listed);
+        self.sending.is_none()
+            && (!typed.trim().is_empty()
+                || self.who.is_some()
+                || self.domain
+                || self.effect != new.effect
+                || self.what != new.what)
+    }
 }
 
 fn named_choices(listed: Option<&Listed>) -> impl Iterator<Item = &Policy> {
@@ -1027,18 +1058,6 @@ pub fn revoke_operation(rule: &str) -> Operation {
         target: format!("{}/{rule}", crate::wire::connection_rules::MODULE_ID),
         choice: "revoke".into(),
     }
-}
-
-/// Whether setting an action to `effect` makes Service Connections ask this
-/// computer's check: only Allow widens what Alfonsos may do.
-pub fn set_asks_check(effect: Effect) -> bool {
-    effect == Effect::Allow
-}
-
-/// Whether adding `rule` asks the check: an allowing rule does, one that
-/// only forbids doesn't.
-pub fn add_asks_check(rule: &NewRule) -> bool {
-    rule.effect == RuleEffect::Allow
 }
 
 // ---- The dialog

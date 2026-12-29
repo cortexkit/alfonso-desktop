@@ -7,7 +7,7 @@ use crate::computer_labels::Machines;
 use crate::gate::Operation;
 use crate::model::Place;
 use crate::sizes::size as bytes;
-use crate::wire::outbox::{SendState, Sent};
+use crate::wire::outbox::{SavedFile, SendState, Sent};
 use crate::wire::transcript::{Message, Part};
 
 pub use alfonso_chat::files::{is_picture, is_video};
@@ -170,6 +170,10 @@ pub type Prepared = (Result<Staged, String>, Option<PathBuf>);
 pub struct ChatFiles {
     /// Files ready to send, in tray order.
     pub staged: Vec<Staged>,
+    /// Files from before the app closed whose kept copies are gone. The
+    /// message waits until the person takes them out: its words would arrive
+    /// without them.
+    pub lost: Vec<SavedFile>,
     /// Why a file was left out, until the next file change or send.
     pub note: Option<String>,
     /// The files that aren't ready, in the order they were added.
@@ -180,6 +184,31 @@ pub struct ChatFiles {
 }
 
 impl ChatFiles {
+    /// The files as the drafts file keeps them with the message.
+    pub fn kept(&self) -> Vec<SavedFile> {
+        let staged = self.staged.iter().map(SavedFile::of);
+        staged.chain(self.lost.iter().cloned()).collect()
+    }
+
+    /// Puts files the drafts file kept back into the box, in front of what it
+    /// holds. Returns those that are there.
+    pub fn take_kept(&mut self, kept: &[SavedFile]) -> Vec<Staged> {
+        let (lost, there): (Vec<_>, Vec<_>) = kept.iter().partition(|file| file.is_missing());
+        let there: Vec<Staged> = there.into_iter().map(SavedFile::staged).collect();
+        self.staged.splice(0..0, there.iter().cloned());
+        self.lost.splice(0..0, lost.into_iter().cloned());
+        there
+    }
+
+    /// Takes out a file whose kept copy is gone.
+    pub fn remove_lost(&mut self, index: usize) -> bool {
+        let there = index < self.lost.len();
+        if there {
+            self.lost.remove(index);
+        }
+        there
+    }
+
     /// The number of placeholder tiles after the files already staged.
     pub fn preparing(&self) -> usize {
         self.waiting.len()
@@ -270,9 +299,9 @@ impl ChatFiles {
     }
 
     /// A message must wait for its files to be read and prepared before it can
-    /// go.
+    /// go, and for the person to take out those that are gone.
     pub fn can_send(&self, has_words: bool) -> bool {
-        self.waiting.is_empty() && self.has_message(has_words)
+        self.waiting.is_empty() && self.lost.is_empty() && self.has_message(has_words)
     }
 
     /// Sets aside the files the chat can take by type. Pictures can change
@@ -541,6 +570,36 @@ impl ChatFiles {
         Some(text)
     }
 
+    /// An edited message goes before the words typed while it was waiting.
+    /// Leave quotes in the draft in place and upload the files afresh.
+    pub fn restore_waiting(&mut self, draft: &mut crate::drafts::Draft, sent: &Sent) {
+        let first = draft
+            .quotes
+            .first_mut()
+            .map_or(&mut draft.text, |quote| &mut quote.before);
+        if !sent.text.is_empty() {
+            if first.is_empty() {
+                first.clone_from(&sent.text);
+            } else {
+                first.insert_str(0, "\n\n");
+                first.insert_str(0, &sent.text);
+            }
+        }
+        let mut missing = Vec::new();
+        let files = sent.files.iter().enumerate().filter_map(|(at, file)| {
+            if sent.missing(at).is_none() {
+                Some(file.clone())
+            } else {
+                missing.push(file.name.as_str());
+                None
+            }
+        });
+        self.staged.splice(0..0, files);
+        if !missing.is_empty() {
+            self.note = Some(format!("Add these files again: {}", missing.join(", ")));
+        }
+    }
+
     /// Edit puts the words and files after what the box already holds. A
     /// file whose bytes are gone can't come back, and the box says so.
     pub fn restore_editing(&mut self, current: &str, sent: &Sent) -> String {
@@ -551,11 +610,16 @@ impl ChatFiles {
         if self.staged.len() - before < sent.files.len() {
             self.note = Some(crate::wire::files::Failure::Missing.words());
         }
-        if current.is_empty() {
-            sent.text.clone()
-        } else {
-            format!("{current}\n{}", sent.text)
-        }
+        after_words(current, &sent.text)
+    }
+}
+
+/// `words` below what the message box holds.
+pub fn after_words(current: &str, words: &str) -> String {
+    if current.is_empty() {
+        words.to_owned()
+    } else {
+        format!("{current}\n{words}")
     }
 }
 
@@ -716,6 +780,7 @@ pub fn send_in_place_operation(send: Operation, old: &str) -> Operation {
 pub fn send_with_wake(mut send: Operation, agent: &str) -> Operation {
     send.kind = match send.kind {
         "session.enqueue_user_message" => "dnd.clear+session.enqueue_user_message",
+        "session.retry_unsent" => "dnd.clear+session.retry_unsent",
         "session.promote_send" => "dnd.clear+session.promote_send",
         "session.stop+session.enqueue_user_message" => {
             "dnd.clear+session.stop+session.enqueue_user_message"

@@ -15,10 +15,10 @@
 
 mod edit;
 mod list;
-#[cfg(all(test, tests_in = "persona"))]
-mod save_tests;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod save_tests; }
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use alfonso_core::panes::persona_authoring::OpeningToken;
 use alfonso_core::panes::persona_editor::Start;
@@ -51,6 +51,8 @@ pub struct Opened {
     /// button acts only while the options are still at it.
     revision: u64,
     form: Form,
+    /// The form as the dialog opened.
+    began: Form,
     title: TextEdit,
     id: TextEdit,
     /// The choices' fields, in the form's order.
@@ -78,8 +80,14 @@ impl Opened {
             id: TextEdit::new(form.id()),
             next: choices.len() as u64,
             choices,
+            began: form.clone(),
             form,
         }
+    }
+
+    /// Whether the option was changed and not yet added.
+    pub(super) fn holds_changes(&self) -> bool {
+        self.form != self.began
     }
 
     /// The place among the choices of the choice numbered `serial`.

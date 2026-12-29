@@ -37,6 +37,11 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// Whether a password is typed that opened no file yet.
+    pub(super) fn holds_changes(&self) -> bool {
+        !self.password.text.is_empty()
+    }
+
     fn new(input: Input) -> Self {
         Self {
             input,
@@ -59,6 +64,38 @@ fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
         unreachable!()
     };
     Some(opened)
+}
+
+fn is_restore(dialog: &Dialog) -> bool {
+    matches!(dialog, Dialog::Restore(_))
+}
+
+/// The dialog in the window `which`, also under another one, where it goes
+/// on following its file.
+fn held(s: &App, which: impl Which) -> Option<&Opened> {
+    match s.dialog_in(which, is_restore)? {
+        Dialog::Restore(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+fn held_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
+    match s.dialog_in_mut(which, is_restore)? {
+        Dialog::Restore(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+pub(crate) fn drop_cannot_ask_refusal(s: &mut App, window: crate::state::WindowId) -> bool {
+    let Some(Input::File(file)) = held(s, window).map(|opened| &opened.input) else {
+        return false;
+    };
+    let file = file.clone();
+    let before = crate::shown::write_stamp();
+    crate::shown::Shown::apply(&mut s.data.archive_fleet, |held| {
+        held.clear_cannot_ask(&file)
+    });
+    crate::shown::write_stamp() != before
 }
 
 fn ensure_restore(s: &mut App, file: wire::File) {
@@ -133,7 +170,7 @@ const WAKE: rune::WakeKey = rune::WakeKey::new(0x4152_4348_4956_4553);
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let before = Shown::version(&s.data.archive_fleet);
-    let id = opened(s, tx.window_key()).map(|opened| match &opened.input {
+    let id = held(s, tx.window_key()).map(|opened| match &opened.input {
         Input::File(file) => file.clone(),
         Input::Import(_) => String::new(),
     });
@@ -141,7 +178,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let due = source::poll(s, id.as_deref(), now.seconds());
     tx.wake_at_key(WAKE, now.wake(due.unwrap_or(f64::INFINITY)));
     let changed = Shown::version(&s.data.archive_fleet) != before;
-    let Some(opened) = opened(s, tx.window_key()) else {
+    let on_top = opened(s, tx.window_key()).is_some();
+    let Some(opened) = held(s, tx.window_key()) else {
         return changed;
     };
     if let Input::Import(key) = &opened.input {
@@ -163,7 +201,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let id = file.archive_id.clone();
         ensure_restore(s, file);
         s.data.archive_fleet.import = None;
-        opened_mut(s, tx.window_key()).unwrap().input = Input::File(id);
+        held_mut(s, tx.window_key()).unwrap().input = Input::File(id);
         tx.instant();
         return true;
     }
@@ -173,14 +211,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     else {
         return changed;
     };
-    if password_needed(restore) && opened.focus_password {
+    if on_top && password_needed(restore) && opened.focus_password {
         opened_mut(s, tx.window_key()).unwrap().focus_password = false;
         crate::ui::focus_when_shown(tx, PASSWORD);
         tx.instant();
         return true;
     }
     if !password_needed(restore) && !opened.focus_password {
-        let opened = opened_mut(s, tx.window_key()).unwrap();
+        let opened = held_mut(s, tx.window_key()).unwrap();
         opened.password = TextEdit::default().secure();
         opened.focus_password = true;
         tx.instant();
@@ -190,7 +228,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn password_needed(restore: &Restore) -> bool {
-    restore.file.locked
+    matches!(restore.start, RestoreStart::Ready)
+        && restore.file.locked
         && restore.file.protection == wire::Protection::Password
         && matches!(restore.file.reason, None | Some(LockReason::Password))
         && restore.label.is_none()
@@ -266,7 +305,24 @@ fn start(s: &mut App, tx: &mut Tx) {
     }
 }
 
-fn cancel(s: &mut App, tx: &mut Tx) {
+fn check_again(s: &mut App, tx: &mut Tx) {
+    let Some(Opened {
+        input: Input::File(file),
+        ..
+    }) = opened(s, tx.window_key())
+    else {
+        return;
+    };
+    let file = file.to_owned();
+    if let Some(restore) = s.data.archive_fleet.restores.get_mut(&file)
+        && let RestoreStart::Unread(retry) = &restore.start
+    {
+        restore.start = RestoreStart::Finding(retry.clone());
+        tx.instant();
+    }
+}
+
+fn cancel(s: &mut App, tx: &mut Tx, shown_file: &str, shown_cut: &str) {
     let Some(Opened {
         input: Input::File(file),
         ..
@@ -283,7 +339,7 @@ fn cancel(s: &mut App, tx: &mut Tx) {
     else {
         return;
     };
-    if !track.can_cancel() {
+    if file != shown_file || track.progress.cut_id != shown_cut || !track.can_cancel() {
         return;
     }
     let operation = wire::Kind::Restore.cancel_operation(&track.progress.cut_id);

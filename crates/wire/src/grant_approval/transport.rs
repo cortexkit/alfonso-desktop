@@ -453,8 +453,12 @@ impl Rules {
             let mut state = self.state.lock().unwrap();
             // The connection it went over can be gone. What counts is that the
             // same computer still asks for exactly the same.
-            let (now, _) = current.open_facts(id, None)?;
-            if !now.route.matches_conn(&conn) || !state.unfinished(&key)?.same_filing(&now) {
+            let previous = state.unfinished(&key)?;
+            let (now, _) = current.open_facts(id, previous.pick())?;
+            if !now.route.matches_conn(&conn)
+                || !previous.same_filing(&now)
+                || previous.allow_choice != now.allow_choice
+            {
                 return None;
             }
             state.resume(&key, Arc::new(now), cancel.clone())?

@@ -8,7 +8,7 @@
 //! the person can do (`outbox::standing`).
 
 use alfonso_core::wire::{
-    outbox::{self, Outbox, SendState, Sent},
+    outbox::{self, SendState, Sent},
     unsent,
 };
 use rune::{Tx, WakeKey};
@@ -25,11 +25,22 @@ const WAKE: WakeKey = WakeKey::new(0x4348_4154_5741_4954);
 
 /// Takes back, at the app's start, the messages the drafts file kept
 /// because Occipital hadn't taken them, after the sends a move deferred.
-pub(super) fn restore(outbox: &mut Outbox, drafts: &crate::drafts::DraftsFile) {
+pub(super) fn restore(data: &mut Data, drafts: &crate::drafts::DraftsFile) {
     let mut agents: Vec<_> = drafts.sent().iter().collect();
     agents.sort_by_key(|(agent, _)| *agent);
     for (agent, sent) in agents {
-        outbox.restore_kept(agent, sent, unsent::CLOSED_WHILE_SENDING);
+        for saved in sent {
+            let outbox = if saved.is_quick_session() {
+                &mut data.quick_sessions.chats.sent
+            } else {
+                &mut data.outbox
+            };
+            outbox.restore_kept(
+                agent,
+                std::slice::from_ref(saved),
+                unsent::CLOSED_WHILE_SENDING,
+            );
+        }
     }
 }
 
@@ -53,6 +64,33 @@ pub(crate) enum Onward {
 }
 
 impl Data {
+    /// Ask about the same chat and link at the press and at the reply. A
+    /// list for a moved chat can still contain the old refused message.
+    pub(crate) fn with_quota_chat<R>(
+        &self,
+        agent: &str,
+        check: impl FnOnce(&outbox::Home<'_>, &alfonso_chat::list::shared::Held) -> Option<R>,
+    ) -> Option<R> {
+        let at = self.chat_at(agent);
+        let chat = at.key.as_ref()?;
+        if matches!(at.place, WritePlace::Waiting(_))
+            || self.waiting_to_write(agent)
+            || self.arrival_note(agent).is_some()
+        {
+            return None;
+        }
+        let follow = self.retry_chat(chat)?;
+        let runner = self.chat_runner(agent, chat);
+        let home = outbox::Home {
+            agent,
+            chat,
+            runner: runner.as_deref(),
+            computer: at.place.fingerprint(),
+            binding: at.place.number(),
+        };
+        check(&home, follow.held())
+    }
+
     /// Where waiting message `sent` would go now. A link's number changes
     /// with every restart of the app and every new link, so for a paired
     /// computer it says nothing of where the message was meant to go: the
@@ -112,10 +150,51 @@ impl Data {
 }
 
 impl App {
+    pub(crate) fn offer_quota_retry(
+        &mut self,
+        agent: &str,
+        quota: outbox::QuotaRetry,
+        reply: &alfonso_core::wire::head_model::Changed,
+    ) {
+        let Some(confirmed) = self.data.with_quota_chat(agent, |home, list| {
+            quota.confirmed(reply, &self.data.outbox, home, list)
+        }) else {
+            return;
+        };
+        if confirmed
+            .messages()
+            .any(|sent| self.withdrawals.busy(agent, &sent.id))
+        {
+            return;
+        }
+        if !self.person_sleeping(agent)
+            && let Some(id) =
+                self.data
+                    .outbox
+                    .replace_in_order(&confirmed, &reply.model, self.clock.now())
+        {
+            self.keep_chat_sent();
+            Shown::quiet(&mut self.drafts).flush_pending(false);
+            self.data.outbox.ready(&id);
+            self.show_sent();
+            return;
+        }
+        let mut changed = false;
+        Shown::apply(&mut self.data.outbox, |outbox| {
+            changed = confirmed.offer_manual_retry(outbox);
+            changed
+        });
+        if changed {
+            self.keep_chat_sent();
+            self.show_sent();
+        }
+    }
+
     /// Makes the drafts file hold every Alfonso's messages Occipital hasn't
     /// taken yet, as they stand now; the file saves a change at once.
     pub(crate) fn keep_chat_sent(&mut self) {
-        let kept = self.data.outbox.kept();
+        let mut kept = self.data.outbox.kept();
+        self.withdrawals.keep(&mut kept);
         let drafts = Shown::quiet(&mut self.drafts);
         let gone: Vec<String> = drafts
             .sent()
@@ -149,6 +228,17 @@ impl App {
     pub(super) fn due_chat_retries(&mut self, tx: &mut Tx) -> bool {
         let clock = shared_clock::now(self, tx);
         let now = clock.seconds();
+        for agent in Shown::peek(&self.data.outbox).wait_for_accounts() {
+            // What the chat says, else the Fonso's details. Without either,
+            // which one it is isn't known yet.
+            let (hosted, reader) = self.data.chat_model_inputs(&agent);
+            let model = reader
+                .map(|next| format!("{}/{}", next.provider, next.model))
+                .or_else(|| hosted.map(|now| format!("{}/{}", now.provider, now.model)));
+            if let Some(model) = model {
+                Shown::quiet(&mut self.data.outbox).model_is(&agent, &model);
+            }
+        }
         let mut retries = None;
         Shown::apply(&mut self.data.outbox, |held| {
             let due = held.due_retries(now);
@@ -184,9 +274,14 @@ impl App {
         match self.data.onward(&sent) {
             // Without a link the dispatch puts it back to wait.
             Onward::Unknown => {}
-            Onward::Same(binding) if binding == sent.binding => {}
             Onward::Same(binding) => {
-                Shown::quiet(&mut self.data.outbox).resend_over(id, binding);
+                if let Some(over) =
+                    sent.text_too_long(self.data.fonso_chat_limit(&sent.agent, self.clock.now()))
+                {
+                    self.data.outbox.set_state(id, SendState::TooLong(over));
+                } else if binding != sent.binding {
+                    Shown::quiet(&mut self.data.outbox).resend_over(id, binding);
+                }
             }
             Onward::Changed(state) => {
                 alfonso_core::log_line!("message {id}: not sent again by itself: {state:?}");

@@ -45,7 +45,7 @@ fn chat_spinner_ticks_without_rebuilding_the_chat_or_hiding_the_retry_deadline()
     let (mut rt, _clock, _, agent) = chat(true, 0);
     assert!(
         rt.elements().iter().any(|e| {
-            e.role == "progressbar" && e.path.contains("chat-2/") && e.visible[3] > 0.
+            e.role == "progressbar" && e.path.contains("/rows-2/") && e.visible[3] > 0.
         })
     );
     let before = rt.stats.commits;
@@ -83,7 +83,7 @@ fn a_spinner_stands_still_where_the_processor_draws() {
     }
     assert!(
         rt.elements().iter().any(|e| {
-            e.role == "progressbar" && e.path.contains("chat-2/") && e.visible[3] > 0.
+            e.role == "progressbar" && e.path.contains("/rows-2/") && e.visible[3] > 0.
         })
     );
     let wake = rt.next_wake().expect("the countdown is still running");
@@ -138,10 +138,12 @@ fn chat_retry_ticks_build_only_the_retry_line() {
         );
     }
 
-    assert_eq!(
-        rt.wake_deadline(),
-        None,
-        "Retrying now must not ask for a frame"
+    // The line asks for no more frames. The time beside "Working" goes on, for as
+    // long as the turn does, and builds nothing for it.
+    let left = rt.wake_deadline().expect("the turn goes on") - rt.clock();
+    assert!(
+        (0.9..1.1).contains(&left),
+        "Retrying now must not ask for a frame, and one is due in {left} s"
     );
     let before = rt.stats.commits;
     BUILDS.set(Some((0, 0)));
@@ -172,6 +174,46 @@ fn an_unshown_chat_retry_does_not_schedule_a_frame() {
     assert_eq!(rt.stats.commits, before);
 }
 
+/// A subscription may need a new sign-in. A rejected key still needs to be
+/// checked when the chat reopens with the same paused run.
+#[test]
+fn chat_waits_for_a_key_or_a_login_before_and_after_reopening() {
+    const KEY: &str = "The provider refused the key. Check it in Sign-ins & keys.";
+    const LOGIN: &str = "Waiting for you to sign in to the model’s provider.";
+    for (name, expected, other) in [
+        ("api-key-live", KEY, LOGIN),
+        ("api-key-reopened", KEY, LOGIN),
+        ("gateway-live", KEY, LOGIN),
+        ("gateway-reopened", KEY, LOGIN),
+        ("login-live", LOGIN, KEY),
+        ("login-reopened", LOGIN, KEY),
+    ] {
+        let mut rt = window_of((1100., 900.));
+        let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+        let bytes = std::fs::read(format!(
+            "{}/fixtures/chat-list-key-refused-v1/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let sample: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        rt.update(|s, _| {
+            s.show_alone(agent.clone());
+            let key = crate::chat::scenes::running_session(s, &agent);
+            let mut page = super::recorded_page("paused", "idle");
+            page["lastRun"] = sample["lastRun"].clone();
+            s.data.hold_chat_page(&key, &page);
+            s.project_recorded_chat();
+        });
+        settle(&mut rt, 4);
+        assert!(
+            top_of(&rt, expected).is_some(),
+            "{name}: expected {expected}, saw sign-in instead: {}",
+            top_of(&rt, other).is_some()
+        );
+        assert!(top_of(&rt, other).is_none(), "{name}");
+    }
+}
+
 #[test]
 fn a_reasoning_deadline_leaves_the_partial_reply_above_the_stop_line() {
     let mut rt = window_of((1100., 900.));
@@ -195,6 +237,96 @@ fn a_reasoning_deadline_leaves_the_partial_reply_above_the_stop_line() {
     assert!(reply < stop, "the explanation belongs below the reply");
     assert!(top_of(&rt, "The reply stopped because of an error.").is_none());
     assert!(super::rect_of(&rt, "stop").is_none());
+}
+
+const CHECK_STARTED: i64 = 1_797_940_800_000;
+const WAIT: &str = "Waiting: your spending can’t be checked right now.";
+const HELP: &str = "The Spending Tracker may need attention. If it’s switched off, work goes on without spending limits.";
+
+fn spending_wait(bytes: &[u8], elapsed: i64) -> (Runtime<App>, Rc<Cell<i64>>, String) {
+    let mut rt = window_of((1280., 800.));
+    let agent = rt.state.model.agents[0].id.clone();
+    let chat = ("broca".into(), "waiting-for-spending".into());
+    let clock = Rc::new(Cell::new(CHECK_STARTED + elapsed));
+    let opening = serde_json::from_slice(bytes).unwrap();
+    super::quiet_motion(&mut rt);
+    rt.update(|s, _| {
+        s.test_clock = Some(clock.clone());
+        crate::chat::served::lives_in(s, &agent, &chat);
+        s.show_alone(agent.clone());
+        s.data.hold_chat_as(&chat, &opening, clock.get());
+    });
+    settle(&mut rt, 5);
+    (rt, clock, agent)
+}
+
+#[test]
+fn spending_check_explains_the_delay_a_minute_from_the_service_time() {
+    let recording = include_bytes!("../../fixtures/chat-list-spend-check-v1/paused.json");
+    let (mut rt, clock, agent) = spending_wait(recording, 59_000);
+    assert_eq!(rt.state.chat_countdown(&agent), WAIT);
+    assert!(top_of(&rt, WAIT).is_some());
+    assert!(rt.wake_deadline().is_some());
+    clock.set(CHECK_STARTED + 60_000);
+    rt.frame(1.);
+    let long = format!("{WAIT} {HELP}");
+    assert_eq!(rt.state.chat_countdown(&agent), long);
+    assert!(top_of(&rt, &long).is_some());
+    let (late, _, agent) = spending_wait(recording, 90_000);
+    assert_eq!(late.state.chat_countdown(&agent), long);
+    assert!(top_of(&late, &long).is_some());
+}
+
+#[test]
+fn unsettled_spending_keeps_the_reply_or_message_waiting_without_offering_a_resend() {
+    for recording in [
+        include_bytes!("../../fixtures/chat-list-spending-unsettled-v1/paused.json").as_slice(),
+        include_bytes!("../../fixtures/chat-list-spending-unsettled-v1/queued.json").as_slice(),
+    ] {
+        let (rt, _, _) = spending_wait(recording, 1_900_000_001_000 - CHECK_STARTED);
+        let words = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        assert!(words.contains("spending"), "{words}");
+        assert!(
+            !words.contains("spending limit") && !words.contains("send again"),
+            "{words}"
+        );
+    }
+}
+
+#[test]
+fn spending_check_names_a_deadline_without_claiming_a_limit_was_reached() {
+    let (rt, _, agent) = spending_wait(
+        include_bytes!("../../fixtures/chat-list-spend-check-v1/bounded.json"),
+        0,
+    );
+    let line = rt.state.chat_countdown(&agent);
+    assert!(
+        line.starts_with(WAIT) && line.contains("It gives up at "),
+        "{line}"
+    );
+    let (queued, _, _) = spending_wait(
+        include_bytes!("../../fixtures/chat-list-spend-check-v1/queued.json"),
+        0,
+    );
+    let texts = queued
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(texts.contains("Please check the logs."));
+    assert!(
+        texts.contains("spending") && texts.contains("It gives up at "),
+        "{texts}"
+    );
+    assert!(!texts.contains("spending limit"));
 }
 
 #[test]
@@ -247,8 +379,11 @@ fn chat_account_limit_ending_ticks_at_the_minute_boundary_and_reset() {
     rt.frame(2.);
     assert!(top_of(&rt, NEXT).is_some());
 
+    // The next minute ends less than 60 s after this one, and the window has
+    // to wake itself for it. The clock the line reads stands still meanwhile,
+    // so a longer frame would only look again every second.
     clock.set(RESET - 1_000);
-    rt.frame(838.);
+    rt.frame(60.);
     assert!(top_of(&rt, LAST_MINUTE).is_some());
     assert!(rt.wake_deadline().is_some());
     clock.set(RESET);

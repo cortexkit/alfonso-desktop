@@ -129,7 +129,10 @@ fn choice(s: &App, pane: u64, part: &str, control: &Control) -> El {
                 .shrink()
                 .min_w(WORDS_LEAST)
                 .child(wrapping(name, STRONG, p.ink))
-                .child(wrapping(about, SMALL, p.ink_3)),
+                .child(wrapping(about, SMALL, p.ink_3))
+                .children(
+                    (control.apart.as_ref()).map(|apart| wrapping(apart.clone(), SMALL, p.ink_2)),
+                ),
         )
         .child(segments(s, pane, part, name, control))
 }

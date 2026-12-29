@@ -447,13 +447,39 @@ impl Directory {
     }
 }
 
+/// Only the filing computer can name the projects in a Settings approval.
+/// A project id alone may also exist on this computer.
+pub(crate) fn for_settings<'a>(data: &'a Data, computer: &str) -> Option<&'a Listing> {
+    let held = &data.project_computers;
+    let known = Computers::new(held.this_computer(), data.links.paired_entries());
+    let candidate = known
+        .candidates()
+        .iter()
+        .find(|c| c.fingerprint == computer)?;
+    let binding = data.computer_bindings.get(computer)?;
+    Some(
+        held.approval_listing(candidate.machine, computer, binding)?
+            .1,
+    )
+}
+
+fn settings_computers(data: &Data) -> impl Iterator<Item = &str> {
+    let approvals = Shown::peek(&data.approvals);
+    approvals.cards.values().filter_map(|card| {
+        let computer = approvals.computer_of(&card.id)?;
+        card.plan.as_ref()?.needs_names().then_some(computer)
+    })
+}
+
 /// Follows the directory over the current connection while any window
 /// needs it: the watch opens first, then the read. Without demand, or on
 /// another connection, the watch is dropped and its later notices and
 /// answers are ignored. A terminal refusal ends the watch until demand
 /// returns or the connection changes.
 pub(crate) fn sync(s: &mut App, sight: bool) {
-    let sight = sight || crate::dialog::hire::elsewhere::wants_computers(s);
+    let sight = sight
+        || crate::dialog::hire::elsewhere::wants_computers(s)
+        || settings_computers(&s.data).next().is_some();
     let link = Link::current(s);
     let catalog = Shown::peek(&s.data.cloud_catalog);
     let restart = {
@@ -816,10 +842,15 @@ pub(crate) fn want(
     mut listings: BTreeMap<String, String>,
     mut offers: BTreeSet<String>,
 ) -> bool {
-    if crate::dialog::hire::elsewhere::wants_computers(s) {
+    let hiring = crate::dialog::hire::elsewhere::wants_computers(s);
+    let settings = settings_computers(&s.data).collect::<BTreeSet<_>>();
+    if hiring || !settings.is_empty() {
         let held = Shown::peek(&s.data.project_computers);
         let known = Computers::new(held.this_computer(), s.data.links.paired_entries());
         for candidate in known.candidates() {
+            if !hiring && !settings.contains(candidate.fingerprint) {
+                continue;
+            }
             listings.insert(candidate.machine.into(), candidate.fingerprint.into());
             offers.insert(candidate.fingerprint.into());
         }

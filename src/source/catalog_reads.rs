@@ -203,6 +203,8 @@ pub(crate) enum Event {
 /// What the place has read, shared by every window.
 #[derive(Default)]
 pub(crate) struct Held {
+    opening_index_answer: Option<bool>,
+    opening_installed_answer: Option<bool>,
     /// Last inputs shown on Updates. Directory icon arrivals, for example,
     /// must not compare all installed packages again.
     update_page: update_page::Projection,
@@ -215,7 +217,7 @@ pub(crate) struct Held {
     /// What the answer to the last change of the switch said, with the round
     /// of update discovery it was answered in; the words stop showing when
     /// that round ends.
-    switch_note: Option<(u64, std::borrow::Cow<'static, str>)>,
+    switch_note: Option<automatic::Feedback>,
     /// What stands in the switch's place after the last change's answer,
     /// until the read sent after that answer comes back.
     switch_answered: Option<automatic::Waiting>,
@@ -498,7 +500,7 @@ fn now_for_test<T>(future: impl std::future::Future<Output = T>) -> T {
 fn read_list(s: &mut App, show: bool) {
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         held.list_out = true;
-        if show {
+        if show && held.list != Reading::Failed {
             held.list = Reading::Out;
         }
         held.public_check.set_state(CheckState::Reading) || show
@@ -773,14 +775,14 @@ fn arrivals(s: &mut App, now: Instant) -> bool {
             Event::Automatic(_, alfonso_core::wire::projects::automatic::Answer::Unavailable) => {
                 true
             }
-            Event::Review(reviews::Event::Applied(key, reply))
-                if is_local_approval(&s.data.cloud_catalog, key) =>
-            {
+            Event::Remove(
+                _,
+                alfonso_core::wire::projects::catalog_remove::RemoveAnswer::CannotAsk(_),
+            ) => true,
+            Event::Review(reviews::Event::Applied(_, reply)) => {
                 matches!(reply.as_ref(), Reply::Refused(refusal) if refusal.code() == Code::OperatorPresenceUnavailable)
             }
-            Event::Review(reviews::Event::Status(key, reply))
-                if is_local_approval(&s.data.cloud_catalog, key) =>
-            {
+            Event::Review(reviews::Event::Status(_, reply)) => {
                 matches!(reply.as_ref(), Reply::Refused(refusal) if refusal.code() == Code::OperatorPresenceUnavailable)
             }
             _ => false,
@@ -789,7 +791,17 @@ fn arrivals(s: &mut App, now: Instant) -> bool {
         if cannot_ask {
             s.wake_for_poll();
         }
+        let before_installed = s.data.cloud_catalog.installed_check.completed;
+        let opening = s.data.first_reads.wants(super::first_reads::Place::Catalog);
         Shown::apply(&mut s.data.cloud_catalog, |held| {
+            if opening && let Event::List(_, result) = &event {
+                held.opening_index_answer = Some(result.is_ok());
+                if held.list == Reading::Idle {
+                    // This first look can join a read another page asked for.
+                    // Its refusal belongs to the Catalog when it opens, too.
+                    held.list = Reading::Out;
+                }
+            }
             let before = [held.public_check.completed, held.installed_check.completed];
             let differs = apply(held, event, now, prompt.as_ref());
             if let Some(at) = received {
@@ -805,6 +817,11 @@ fn arrivals(s: &mut App, now: Instant) -> bool {
             changed |= differs;
             differs
         });
+        let held = Shown::quiet(&mut s.data.cloud_catalog);
+        if opening && before_installed != held.installed_check.completed {
+            held.opening_installed_answer =
+                Some(held.installed.as_ref().and_then(Answer::read).is_some());
+        }
     }
     let held = Shown::quiet(&mut s.data.cloud_catalog);
     for event in approval_reads {
@@ -977,6 +994,14 @@ pub(crate) fn poll_at(
     picked: &[String],
     now: Instant,
 ) -> bool {
+    use super::first_reads::Place::Catalog;
+    if s.data.first_reads.needs_call(Catalog) {
+        let held = Shown::quiet(&mut s.data.cloud_catalog);
+        held.opening_index_answer = None;
+        held.opening_installed_answer = None;
+        s.data.first_reads.asked(Catalog);
+    }
+    let opening = s.data.first_reads.wants(Catalog);
     let allowed = updates_allowed(s);
     let service = Shown::peek(&s.data.updates).is_some();
     let (automatic, reconnect, mut changed) = local::sync(s, wanted, allowed);
@@ -998,14 +1023,22 @@ pub(crate) fn poll_at(
     // itself, so the Catalog isn't told to draw it as reading.
     let read_names = names_arriving && !visit_list && !held.list_out && held.list_fresh.due(now);
     let joins_list = visit_list && held.list_out;
-    if joins_list && held.list != Reading::Out {
+    if joins_list && held.list == Reading::Idle {
         s.data.cloud_catalog.list = Reading::Out;
         changed = true;
     }
     changed |= arrivals(s, now);
+    let held = Shown::peek(&s.data.cloud_catalog);
+    let read_opening = opening
+        && can_read
+        && held.packages.is_none()
+        && held.opening_index_answer.is_none()
+        && !held.list_out;
     if visit_list && !joins_list {
         read_list(s, true);
         changed = true;
+    } else if read_opening {
+        read_list(s, true);
     } else if read_names {
         read_list(s, false);
     }
@@ -1033,6 +1066,23 @@ pub(crate) fn poll_at(
     }
     changed |= local::poll_at(s, picked, now);
     let held = Shown::peek(&s.data.cloud_catalog);
+    if opening {
+        let index = held
+            .packages
+            .is_some()
+            .then_some(true)
+            .or(held.opening_index_answer);
+        let installed = held
+            .installed
+            .as_ref()
+            .and_then(Answer::read)
+            .is_some()
+            .then_some(true)
+            .or(held.opening_installed_answer);
+        if let Some((index, installed)) = index.zip(installed) {
+            s.data.first_reads.answered(Catalog, index && installed);
+        }
+    }
     let deadline = if service {
         held.discovery.schedule.wake_at(now)
     } else if automatic {

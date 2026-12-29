@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 mod check;
 mod watch;
-pub use check::{Calls, Gone, NoFile, Reading, VerifiedRow, check, list, resolve};
+pub use check::{Calls, Gone, Names, NoFile, Reading, VerifiedRow, check, list, resolve};
 pub use watch::Feed;
 
 use subc_client_rs::{
@@ -60,6 +60,12 @@ impl VerifiedFile {
     /// app's own, "CortexKit" for `CortexKit.app`.
     fn app_name(&self) -> Option<&str> {
         self.app.as_deref()?.file_stem()?.to_str()
+    }
+
+    /// What macOS's lists call `program`, whose file this is: its app's name,
+    /// or its file's.
+    pub fn listed_as(&self, program: PermissionSetupProgram) -> &str {
+        self.app_name().unwrap_or_else(|| program.as_str())
     }
 
     #[cfg(unix)]
@@ -121,9 +127,7 @@ impl Handoff {
     /// What the program is called in macOS's list: its app's name, or its
     /// file's.
     pub fn name(&self) -> &str {
-        self.file
-            .app_name()
-            .unwrap_or_else(|| self.program.as_str())
+        self.file.listed_as(self.program)
     }
 
     /// Whether macOS gets a whole app and not a single file.
@@ -244,13 +248,22 @@ mod tests {
     fn only_a_program_in_its_place_in_an_app_has_an_app() {
         for (path, app) in [
             (
-                "/bin/Code Tools.app/Contents/MacOS/ck-aft",
-                Some("/bin/Code Tools.app"),
+                "/bin/Agent Foundational Toolkit.app/Contents/MacOS/ck-aft",
+                Some("/bin/Agent Foundational Toolkit.app"),
             ),
             ("/bin/ck-aft", None),
-            ("/bin/Code Tools.app/Contents/Helpers/ck-aft", None),
-            ("/bin/Code Tools.app/Contents/MacOS/more/ck-aft", None),
-            ("/bin/Code Tools/Contents/MacOS/ck-aft", None),
+            (
+                "/bin/Agent Foundational Toolkit.app/Contents/Helpers/ck-aft",
+                None,
+            ),
+            (
+                "/bin/Agent Foundational Toolkit.app/Contents/MacOS/more/ck-aft",
+                None,
+            ),
+            (
+                "/bin/Agent Foundational Toolkit/Contents/MacOS/ck-aft",
+                None,
+            ),
             ("/Contents/MacOS/ck-aft", None),
             ("ck-aft", None),
         ] {

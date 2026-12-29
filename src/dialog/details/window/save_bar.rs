@@ -40,9 +40,9 @@ pub(super) fn draw(s: &InWindow, made: &MadeOf, name: &str, tab: i32, width: f32
             .role("status")
     };
     if persona_config::all_saved(made) {
-        return persona_config::tells_saved(made).then(|| {
+        return persona_config::saved_message(made, name).map(|saved| {
             bar.child(icon(&icons::CIRCLE_CHECK, 15., p.ok).a11y_hidden())
-                .child(words(rules::saved(name), p.ink_2))
+                .child(words(saved, p.ink_2))
         });
     }
     let (note, warning) = persona_config::waiting(s, made)?;

@@ -14,7 +14,7 @@ fn the_expanded_row_shows_the_reported_balance_and_missing_computer() {
     let (mut rt, _) = windows();
     rt.update(complete);
     wait(&mut rt, "the balance is visible", |rt| {
-        words(rt, "Pay per use  ·  Free this month: $0.59 of $1.25 left")
+        words(rt, "Pay per use · Free this month: $0.59 of $1.25 left")
     });
     assert!(words(&rt, "Cost"));
     assert!(words(
@@ -64,7 +64,7 @@ fn the_expanded_row_shows_the_reported_balance_and_missing_computer() {
             );
             el.rect
         };
-        let balance = bounds("Pay per use  ·  Free this month: $0.59 of $1.25 left");
+        let balance = bounds("Pay per use · Free this month: $0.59 of $1.25 left");
         let note = bounds(WARNING);
         assert!(balance[1] + balance[3] <= note[1]);
         assert_eq!(balance[0], note[0]);

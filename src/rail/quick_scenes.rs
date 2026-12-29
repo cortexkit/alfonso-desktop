@@ -37,8 +37,23 @@ pub(crate) const SCENES: &[Scene] = &[
     ("quick-form-switched-off", |s| {
         empty_models(s, "switched_off")
     }),
+    ("quick-form-keys-withheld", |s| {
+        crate::source::vault_access::sample(&mut s.data);
+        empty_models(s, "keys_withheld");
+    }),
+    ("quick-form-keys-withheld-elsewhere", |s| {
+        crate::source::vault_access::sample(&mut s.data);
+        if let Some(id) = form(s) {
+            forms::pick_computer(s, id, &OwnerKey::new(WORKSHOP));
+            forms::pick_runner(s, id, 2);
+            scene::read_without_models(s, id, WORKSHOP, "keys_withheld");
+        }
+    }),
     ("quick-form-computers", computers),
     ("quick-rail", rail),
+    ("quick-rail-stopped", |s| {
+        sample_sessions(s, None, true);
+    }),
     ("quick-rail-folders", rail_folders),
     ("quick-rail-activity", |s| rail_activity(s, false, false)),
     ("quick-rail-activity-folders", |s| {
@@ -48,6 +63,15 @@ pub(crate) const SCENES: &[Scene] = &[
         rail_activity(s, false, true)
     }),
     ("quick-session", session),
+    ("chat-restore-session", |s| {
+        if sample(s) {
+            scene::open(s, STUDIO, "bread");
+            if let Some(chat) = area::visit(s, s.windows.first_id()).map(|v| v.shown.chat.listed())
+            {
+                crate::chat::scenes::restore_folder::waiting(s, &chat);
+            }
+        }
+    }),
     ("quick-session-model", |s| {
         session_model(s);
     }),
@@ -106,6 +130,10 @@ fn sample(s: &mut App) -> bool {
 }
 
 fn fleet(s: &mut App, offline: Option<&str>) -> bool {
+    sample_sessions(s, offline, false)
+}
+
+fn sample_sessions(s: &mut App, offline: Option<&str>, stopped: bool) -> bool {
     if !(s.run().uses_sample_data() && s.sample() && s.live.is_none()) {
         return false;
     }
@@ -138,6 +166,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Project(r"D:\Work\bakery-orders"),
                 minutes_old: 3,
                 run: Some(("idle", 2)),
+                failure: stopped.then_some((2, 2)),
             },
             Session {
                 id: "flour",
@@ -146,6 +175,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Own,
                 minutes_old: 18,
                 run: None,
+                failure: None,
             },
             Session {
                 id: "bread",
@@ -154,6 +184,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Picked,
                 minutes_old: 31,
                 run: None,
+                failure: None,
             },
             Session {
                 id: "notes",
@@ -162,6 +193,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Project("/Users/ada/Work/trail-club"),
                 minutes_old: 47,
                 run: Some(("working", 1)),
+                failure: None,
             },
             Session {
                 id: "walk",
@@ -170,6 +202,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Own,
                 minutes_old: 160,
                 run: Some(("working", 0)),
+                failure: None,
             },
             Session {
                 id: "garden",
@@ -178,6 +211,7 @@ fn fleet(s: &mut App, offline: Option<&str>) -> bool {
                 folder: scene::Place::Project("/Users/ada/garden"),
                 minutes_old: 400,
                 run: None,
+                failure: None,
             },
         ],
         offline,

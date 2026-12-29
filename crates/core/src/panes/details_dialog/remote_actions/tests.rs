@@ -36,7 +36,6 @@ const ROWS: &[(Action, Catalog, &[Op], bool)] = &[
     (OpenMove, Holder, MOVE, true),
     (ConfirmMove, Holder, MOVE, true),
     (Stop, Origin, STOP, true),
-    (TryAgain, Origin, STOP, true),
     (OpenArchive, Holder, ARCHIVE, true),
     (ConfirmArchive, Holder, ARCHIVE, true),
     (Cancel, Origin, CANCEL, true),
@@ -105,7 +104,6 @@ fn ready_reads<'a>(target: &'a Target, work: &'a OpenWork) -> Reads<'a> {
         target: Some(target),
         no_source_move: true,
         stoppable: true,
-        abort_stuck: true,
         protection: Some(TargetProtection::AccountKeys),
         work: Some(work),
         archive_cancellable: true,
@@ -214,7 +212,6 @@ fn only_the_action_that_needs_a_missing_or_invalid_read_is_blocked() {
             &[
                 ConfirmMove,
                 Stop,
-                TryAgain,
                 ConfirmArchive,
                 Cancel,
                 ArchiveInstead,
@@ -250,13 +247,6 @@ fn only_the_action_that_needs_a_missing_or_invalid_read_is_blocked() {
                 ..ready
             },
             &[Stop],
-        ),
-        (
-            Reads {
-                abort_stuck: false,
-                ..ready
-            },
-            &[TryAgain],
         ),
         (
             Reads {
@@ -383,7 +373,7 @@ fn a_conflict_preserves_reads_and_follow_controls_of_the_operation_that_owns_it(
             let enabled = match action {
                 // Neither is held with the changes in flight.
                 CheckAgain(_) | ChangePurpose | ChangePersona => true,
-                Stop | TryAgain | Cancel => conflict != OtherAttempt,
+                Stop | Cancel => conflict != OtherAttempt,
                 ConfirmMove | ConfirmArchive | RetireHold => {
                     matches!(conflict, Clear | SameUnansweredRequest)
                 }
@@ -442,7 +432,6 @@ fn only_changes_that_need_approval_wait_for_a_presence_request() {
         OpenMove,
         ConfirmMove,
         Stop,
-        TryAgain,
         OpenArchive,
         ConfirmArchive,
         Cancel,
@@ -462,7 +451,6 @@ fn only_changes_that_need_approval_wait_for_a_presence_request() {
         [
             ConfirmMove,
             Stop,
-            TryAgain,
             ConfirmArchive,
             Cancel,
             ArchiveInstead,

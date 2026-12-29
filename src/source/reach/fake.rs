@@ -2,6 +2,8 @@
 //! every operation it is asked and answers each from a pinned reply.
 
 pub(crate) mod chats;
+#[cfg(test)]
+mod daemon;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,21 +15,17 @@ use alfonso_core::wire::conn::{
     CancelWrite, CatalogKind, CatalogOp, Conn, PairedCatalogView, PairedCatalogWatch, PairedError,
     PairedFailure, PairedFuture, PairedLink, PairedStream,
 };
-use serde_json::{Value, json};
-use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
-use subc_transport::{read_frame, write_frame};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::{JoinHandle, JoinSet};
 
-use crate::source::Live;
-use crate::source::settings_reads::shared::offline_transport;
+#[cfg(test)]
+pub(crate) use daemon::Daemon;
 
 /// One operation the computer was asked.
 #[derive(Clone, Debug)]
-pub(crate) struct Asked {
-    pub(crate) method: String,
-    pub(crate) params: Value,
+pub struct Asked {
+    pub method: String,
+    pub params: Value,
     pub(crate) watch: bool,
     pub(crate) write: bool,
 }
@@ -68,12 +66,14 @@ struct Held {
     records: Vec<Value>,
     /// The chats that were asked for as lists.
     chats: Vec<chats::Chat>,
+    /// The ids that new projects and workspaces were sent with.
+    new_ids: crate::test_support::new_ids::NewIds,
 }
 
 type Reply = (Value, Result<Vec<u8>, PairedError>);
 
 /// A paired computer that answers from pinned replies.
-pub(crate) struct Recorder {
+pub struct Recorder {
     held: Mutex<Held>,
     /// While false, every read waits before it answers.
     open: watch::Sender<bool>,
@@ -121,7 +121,7 @@ impl Default for Recorder {
 }
 
 impl Recorder {
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             ..Self::default()
@@ -129,7 +129,7 @@ impl Recorder {
     }
 
     /// The connection a read through this computer goes over.
-    pub(crate) fn conn(self: &Arc<Self>, fingerprint: &str) -> Conn {
+    pub fn conn(self: &Arc<Self>, fingerprint: &str) -> Conn {
         Conn::Paired {
             fingerprint: fingerprint.into(),
             name: None,
@@ -138,36 +138,11 @@ impl Recorder {
     }
 
     /// The same, as the link the account lookup hands out.
-    pub(crate) fn link(self: &Arc<Self>) -> Arc<dyn PairedLink> {
+    pub fn link(self: &Arc<Self>) -> Arc<dyn PairedLink> {
         self.clone()
     }
 
-    /// Stands in for this computer in `live`. The reads and watches the app
-    /// makes here come to this recorder, and so does every call it sends
-    /// over this computer's own client, as the details' Save does: the real
-    /// client takes those to a private daemon, which asks the recorder and
-    /// answers as it does. Nothing outside the test is reached. The daemon
-    /// ends when what this returns is dropped.
-    pub(crate) fn serve_here(self: &Arc<Self>, live: &Live) -> Daemon {
-        live.stand_in_here(self.conn("this-computer"));
-        self.serve_all_here(live)
-    }
-
-    /// The same, but the reads and watches made here go over that client
-    /// too, as they do in the app. Made of reads this computer's own plugins
-    /// and abilities no other way.
-    pub(crate) fn serve_all_here(self: &Arc<Self>, live: &Live) -> Daemon {
-        let (file, accept) = offline_transport::listen(&live.runtime);
-        let worker = live.runtime.spawn(serve(accept, Arc::downgrade(self)));
-        let consumer = file.connect(&live.runtime);
-        assert!(live.consumer.set(consumer).is_ok(), "one client");
-        Daemon {
-            _file: file,
-            worker,
-        }
-    }
-
-    pub(crate) fn reply(&self, method: &str, reply: impl Into<Vec<u8>>) -> &Self {
+    pub fn reply(&self, method: &str, reply: impl Into<Vec<u8>>) -> &Self {
         self.reply_when(method, Value::Object(Default::default()), reply)
     }
 
@@ -227,7 +202,7 @@ impl Recorder {
         *answer = replacement;
     }
 
-    pub(crate) fn answer_when(
+    pub fn answer_when(
         &self,
         method: &str,
         pattern: Value,
@@ -243,7 +218,7 @@ impl Recorder {
         self
     }
 
-    pub(crate) fn events(&self, method: &str, events: Vec<Vec<u8>>) -> &Self {
+    pub fn events(&self, method: &str, events: Vec<Vec<u8>>) -> &Self {
         self.held
             .lock()
             .unwrap()
@@ -262,7 +237,7 @@ impl Recorder {
     /// Delivers changes to the next watch of `method` that has none yet,
     /// after the events every watch of it sends. Dropping the sender ends
     /// that watch cleanly.
-    pub(crate) fn next_live_events(&self, method: &str) -> mpsc::UnboundedSender<Vec<u8>> {
+    pub fn next_live_events(&self, method: &str) -> mpsc::UnboundedSender<Vec<u8>> {
         let (send, receive) = mpsc::unbounded_channel();
         self.held
             .lock()
@@ -275,7 +250,7 @@ impl Recorder {
     }
 
     /// The next subscribe fails without opening a stream.
-    pub(crate) fn refuse_subscribe(&self, method: &str, error: PairedError) {
+    pub fn refuse_subscribe(&self, method: &str, error: PairedError) {
         self.held
             .lock()
             .unwrap()
@@ -349,7 +324,7 @@ impl Recorder {
             .send_modify(|held| assert!(held.remove(method), "not held"));
     }
 
-    pub(crate) fn asked(&self) -> Vec<Asked> {
+    pub fn asked(&self) -> Vec<Asked> {
         self.held.lock().unwrap().asked.clone()
     }
 
@@ -554,6 +529,9 @@ impl Recorder {
                 write,
             });
             let params = &body["params"];
+            // Also for a request whose answer is lost: the lists read after
+            // it hold what it made.
+            held.new_ids.note(params);
             let reply = held.replies.get(&method).and_then(|replies| {
                 replies
                     .iter()
@@ -562,7 +540,8 @@ impl Recorder {
             });
             let reply = match reply {
                 None if method == chats::READ => chats::read(&mut held, params),
-                pinned => pinned,
+                Some(Ok(pinned)) => Some(Ok(held.new_ids.answer(params, &pinned))),
+                refused_or_none => refused_or_none,
             };
             if method == chats::SEND
                 && let Some(Ok(reply)) = &reply
@@ -742,158 +721,6 @@ impl Drop for Events {
     }
 }
 
-/// The private daemon behind [`Recorder::serve_here`].
-pub(crate) struct Daemon {
-    _file: offline_transport::ConnectionFile,
-    worker: JoinHandle<()>,
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.worker.abort();
-    }
-}
-
-/// Answers the client's one connection from `recorder`. Each call is
-/// answered on its own, and so is each watch, so one whose reply the test
-/// holds back keeps no other waiting.
-async fn serve(mut accept: offline_transport::Accept, recorder: Weak<Recorder>) {
-    let (mut reader, writer) = tokio::io::split(accept.next().await);
-    let writer = Arc::new(tokio::sync::Mutex::new(writer));
-    let mut calls = JoinSet::new();
-    // Dropping one of these ends the watch it is kept for.
-    let mut watches = HashMap::new();
-    let mut routes = 0_u16;
-    while let Ok(Some(frame)) = read_frame(&mut reader).await {
-        let corr = frame.header.corr;
-        if frame.header.ty != FrameType::Request {
-            if frame.header.ty == FrameType::Cancel {
-                watches.remove(&(frame.header.channel, corr));
-            }
-            continue;
-        }
-        let body: Value = serde_json::from_slice(&frame.body).unwrap_or_default();
-        if body["op"] == "route.open" {
-            routes += 1;
-            let opened = json!({"op": "route.open", "route_channel": routes, "route_epoch": 1});
-            let writer = &mut *writer.lock().await;
-            offline_transport::answer(writer, &frame, FrameType::Response, corr, opened).await;
-            continue;
-        }
-        let Some(recorder) = recorder.upgrade() else {
-            return;
-        };
-        let writer = Arc::clone(&writer);
-        if frame.header.flags.is_subscription() {
-            let opened = recorder.open_watch(&method(&frame.body), body["params"].clone());
-            let (open, closed) = oneshot::channel();
-            watches.insert((frame.header.channel, corr), open);
-            calls.spawn(give_events(writer, frame, opened, closed));
-            continue;
-        }
-        calls.spawn(async move {
-            let write = is_change(&method(&frame.body));
-            let reply = recorder.request(frame.body.to_vec(), write).await;
-            let writer = &mut *writer.lock().await;
-            let (kind, body) = match reply {
-                Ok(body) => (
-                    FrameType::Response,
-                    serde_json::from_slice(&body).expect("a pinned reply is JSON"),
-                ),
-                Err(PairedError::Refused {
-                    code,
-                    message,
-                    detail,
-                }) => (FrameType::Error, error_body(code, message, detail)),
-                Err(PairedError::Failed(_)) => return end_route(writer, &frame).await,
-                Err(other) => panic!("this computer got the call, so it can't answer {other:?}"),
-            };
-            offline_transport::answer(writer, &frame, kind, corr, body).await;
-        });
-    }
-}
-
-/// Gives the client the events of the watch it asked for with `request`,
-/// until they end or `closed` says the client has stopped it. A watch the
-/// recorder doesn't open is refused.
-async fn give_events(
-    writer: Arc<tokio::sync::Mutex<impl AsyncWrite + Unpin>>,
-    request: Frame,
-    opened: Result<Events, PairedError>,
-    mut closed: oneshot::Receiver<()>,
-) {
-    let end = match opened {
-        Ok(mut events) => loop {
-            // Only the wait for an event is given up, never a frame half
-            // written.
-            let event = tokio::select! {
-                _ = &mut closed => return,
-                event = events.next() => event,
-            };
-            match event {
-                Ok(Some(event)) => {
-                    let event = serde_json::from_slice(&event).expect("an event is JSON");
-                    let writer = &mut *writer.lock().await;
-                    let (kind, corr) = (FrameType::StreamData, request.header.corr);
-                    offline_transport::answer(writer, &request, kind, corr, event).await;
-                }
-                Ok(None) => break Ok(()),
-                Err(error) => break Err(error),
-            }
-        },
-        Err(error) => Err(error),
-    };
-    let (kind, body) = match end {
-        Ok(()) => (FrameType::StreamEnd, json!({})),
-        Err(PairedError::Refused {
-            code,
-            message,
-            detail,
-        }) => (FrameType::Error, error_body(code, message, detail)),
-        Err(other) => {
-            let message = format!("the recorder keeps no such watch open: {other:?}");
-            (
-                FrameType::Error,
-                error_body("not_here".into(), message, None),
-            )
-        }
-    };
-    let writer = &mut *writer.lock().await;
-    offline_transport::answer(writer, &request, kind, request.header.corr, body).await;
-}
-
-fn error_body(code: String, message: String, detail: Option<Value>) -> Value {
-    serde_json::to_value(ErrorBody {
-        code,
-        message,
-        detail,
-    })
-    .unwrap()
-}
-
-/// Whether `method` changes something, among the operations the details and
-/// the pages over them use.
-fn is_change(method: &str) -> bool {
-    CatalogOp::details_offers().any(|op| op.method == method && op.kind == CatalogKind::Mutate)
-}
-
-/// Ends the route `request` came over, with no reply to it: the client knows
-/// only that it sent the request, not what became of it.
-async fn end_route(stream: &mut (impl AsyncWrite + Unpin), request: &Frame) {
-    let goodbye = Frame::build_with_version(
-        request.header.ver,
-        FrameType::Goodbye,
-        Flags::new(false, Priority::Interactive, false),
-        request.header.channel,
-        request.header.epoch,
-        0,
-        Vec::new(),
-    )
-    .unwrap();
-    write_frame(stream, &goodbye).await.unwrap();
-    stream.flush().await.unwrap();
-}
-
 /// What the computer's catalog shares with the details dialog.
 #[derive(Default)]
 struct Catalog {
@@ -909,7 +736,7 @@ struct Catalog {
 
 fn catalog_op(op: Op) -> CatalogOp {
     CatalogOp::details_offers()
-        .chain([CatalogOp::checked_dismiss()])
+        .chain(CatalogOp::question_writes())
         .chain(CatalogOp::answer_history())
         .chain(CatalogOp::second_key())
         .find(|offered| offered.method == op.name())

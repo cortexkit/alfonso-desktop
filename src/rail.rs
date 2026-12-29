@@ -26,6 +26,7 @@ pub(crate) mod quick_personas;
 pub(crate) mod quick_replace;
 pub(crate) mod quick_scenes;
 pub(crate) mod sessions;
+pub(crate) mod sight;
 pub(crate) mod split;
 
 pub(crate) fn places(views: &[Page]) -> impl Iterator<Item = &Page> {

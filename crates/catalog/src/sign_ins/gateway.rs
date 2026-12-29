@@ -420,6 +420,35 @@ pub fn fields_refusal_words(
     }
 }
 
+/// The hint under the Models choice when no model of `vendor`, as the vault
+/// names it, can be used through a gateway yet. The key can still be saved: it
+/// starts to work once the model list has such models.
+pub fn no_models_hint(vendor: &str) -> String {
+    format!(
+        "No model uses a gateway for {vendor} yet. You can save the key, but it has no effect until the model list supports it."
+    )
+}
+
+/// The hint with the longest of the vendors' names. The form keeps that much
+/// room for it whether or not it shows, so that the fields below stay where
+/// they are when the answer comes and when another vendor is picked.
+pub fn no_models_room(choices: &GatewayChoices) -> String {
+    let longest = choices
+        .vendors
+        .iter()
+        .map(|vendor| vendor.name.as_str())
+        .max_by_key(|name| name.chars().count());
+    no_models_hint(longest.unwrap_or_default())
+}
+
+/// The note on a gateway's row right after its key was saved, when the vault
+/// says that no model of `vendor` can use it yet.
+pub fn saved_without_models(vendor: &str) -> String {
+    format!(
+        "Saved. No model uses a gateway for {vendor} yet, so it has no effect until the model list supports it."
+    )
+}
+
 /// The line under the Address rule, saying the gateway's models are picked
 /// by hand.
 pub fn models_note(name: &str, vendor: &str) -> String {

@@ -1,7 +1,7 @@
 //! What to say when routing answers with an empty model list.
 
-use crate::wire::head_model::Choices;
-use crate::wire::head_model::EmptyReason;
+use super::keys_withheld;
+use crate::wire::head_model::{Choices, EmptyReason};
 
 pub const RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -12,7 +12,7 @@ pub enum Open {
 }
 
 impl Open {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::SignIns => "Open Sign-ins & keys",
             Self::Routing => "Open AI Model Routing",
@@ -22,8 +22,37 @@ impl Open {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Notice {
+    /// Why there is no model.
     pub words: String,
+    /// What the person can do about it. A button beside the words says the
+    /// same, so only a place without one needs it ([`Self::in_full`]).
+    pub advice: Option<&'static str>,
     pub open: Option<Open>,
+    /// The groups of keys the vault of this computer keeps from routing, for
+    /// the button that asks to allow them ([`keys_withheld`]).
+    pub withheld: Vec<String>,
+}
+
+impl Notice {
+    /// One that says `words` and leads nowhere. It also stands in for
+    /// routing's reason where the program itself isn't there, since nothing
+    /// routing names would help then.
+    pub fn said(words: String) -> Self {
+        Self {
+            words,
+            advice: None,
+            open: None,
+            withheld: Vec::new(),
+        }
+    }
+
+    /// All of it, for a place that shows no button.
+    pub fn in_full(&self) -> String {
+        match self.advice {
+            Some(advice) => format!("{} {advice}", self.words),
+            None => self.words.clone(),
+        }
+    }
 }
 
 pub fn starting(program: &str) -> String {
@@ -36,7 +65,9 @@ pub fn for_list(list: &Choices, harness: &str, computer: Option<&str>) -> Option
     list.models.is_empty().then(|| {
         notice(
             &crate::model::harness_name(harness),
-            list.empty_reason.unwrap_or(EmptyReason::NoLoginFits),
+            list.empty_reason
+                .clone()
+                .unwrap_or(EmptyReason::NoLoginFits),
             computer,
         )
     })
@@ -46,13 +77,26 @@ pub fn for_list(list: &Choices, harness: &str, computer: Option<&str>) -> Option
 /// from this computer can be fixed in this app's settings.
 pub fn notice(program: &str, reason: EmptyReason, computer: Option<&str>) -> Notice {
     use EmptyReason::*;
+    let advice = match (&reason, computer) {
+        (NoLoginFits, None) => Some("Add one, or sign in again."),
+        _ => None,
+    };
     let (words, open) = match (reason, computer) {
-        (ListPending, _) => (
+        (KeysWithheld(groups), None) => {
+            return Notice {
+                words: keys_withheld::here(&groups),
+                advice: None,
+                open: None,
+                withheld: groups,
+            };
+        }
+        (KeysWithheld(groups), Some(computer)) => (keys_withheld::there(&groups, computer), None),
+        (ListPending, computer) => (
             format!("{} Its models show in a few minutes.", starting(program)),
-            None,
+            computer.is_none().then_some(Open::SignIns),
         ),
         (NoLoginFits, None) => (
-            format!("No sign-in or key here works with {program}. Add one, or sign in again."),
+            format!("No sign-in or key here works with {program}."),
             Some(Open::SignIns),
         ),
         (NoLoginFits, Some(computer)) => (
@@ -72,16 +116,25 @@ pub fn notice(program: &str, reason: EmptyReason, computer: Option<&str>) -> Not
             None,
         ),
     };
-    Notice { words, open }
+    Notice {
+        words,
+        advice,
+        open,
+        withheld: Vec::new(),
+    }
 }
 
 #[cfg(test)]
-pub(super) fn examples() -> [(Choices, Option<Open>); 4] {
+pub(super) fn examples() -> [(Choices, Option<Open>); 5] {
     [
-        (Some(EmptyReason::ListPending), None),
+        (Some(EmptyReason::ListPending), Some(Open::SignIns)),
         (Some(EmptyReason::NoLoginFits), Some(Open::SignIns)),
         (Some(EmptyReason::SwitchedOff), Some(Open::Routing)),
         (None, Some(Open::SignIns)),
+        (
+            Some(EmptyReason::KeysWithheld(vec!["llm-gateway".into()])),
+            None,
+        ),
     ]
     .map(|(empty_reason, open)| {
         (
@@ -116,10 +169,25 @@ fn empty_model_words_distinguish_the_reason_and_the_computer() {
             "Your model settings leave no model for Pi.",
             "The model settings on Birch leave no model for Pi. Change them there.",
         ),
+        (
+            KeysWithheld(vec!["llm-gateway".into()]),
+            "AI Model Routing isn’t allowed to see your company gateway keys, so it can’t offer their models.",
+            "AI Model Routing on Birch isn’t allowed to see your company gateway keys. Allow it there.",
+        ),
     ] {
-        assert_eq!(notice("Pi", reason, None).words, local);
+        let here = notice("Pi", reason.clone(), None);
+        assert_eq!(here.in_full(), local);
+        // Only the vault of this computer can be asked from here.
+        let withheld = matches!(reason, KeysWithheld(_));
+        assert_eq!(here.withheld.is_empty(), !withheld);
         let there = notice("Pi", reason, Some("Birch"));
-        assert_eq!(there.words, paired);
+        assert_eq!(there.in_full(), paired);
         assert_eq!(there.open, None);
+        assert!(there.withheld.is_empty());
     }
+    // Beside the button that opens the sign-ins, the sentence doesn't tell
+    // the person to open them.
+    let beside = notice("Pi", NoLoginFits, None);
+    assert_eq!(beside.words, "No sign-in or key here works with Pi.");
+    assert_eq!(beside.open, Some(Open::SignIns));
 }

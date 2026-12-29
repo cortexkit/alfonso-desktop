@@ -30,7 +30,7 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
     let held = &s.data.flows;
     let p = &s.palette;
     let tabs = crate::ui::switch(p).children(
-        [(Tab::Flows, "Flows"), (Tab::Templates, "Templates")].map(|(tab, name)| {
+        [(Tab::Flows, "Automations"), (Tab::Templates, "Templates")].map(|(tab, name)| {
             segment(
                 format!("flows-{pane}-tab-{name}"),
                 name,
@@ -137,7 +137,7 @@ fn search(s: &InWindow, pane: u64, tab: Tab) -> El {
     let window = s.id();
     let state = &s.window().panes.flows;
     let (value, label) = match tab {
-        Tab::Flows => (&state.query, "Search flows"),
+        Tab::Flows => (&state.query, "Search automations"),
         Tab::Templates => (&state.template_query, "Search templates"),
     };
     let field = text_input(value, TextStyle::new(13., REGULAR).lh(13. * LINE_HEIGHT))

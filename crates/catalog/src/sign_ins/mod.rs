@@ -1,14 +1,17 @@
 //! Presentation rules for the vault's sign-ins and keys, without a window or route.
 
 pub mod add_permission;
+pub mod at_home;
 pub mod connect_github;
 pub mod cost;
 pub mod gateway;
 pub mod key_fields;
 pub mod key_import;
+pub mod last_entry;
 pub mod links;
-mod logos;
+pub mod moving;
 pub mod names;
+pub mod other_computers;
 pub mod passkey_file;
 pub mod plans;
 pub mod purposes;
@@ -23,12 +26,15 @@ pub mod uses;
 pub mod versions;
 pub mod words;
 
+/// The providers whose logo the app carries, by id, sorted. They are all the
+/// providers that it knows.
+pub use crate::provider_names::PROVIDERS as LOGOS;
 pub use links::{PageLink, sign_in_page};
-pub use logos::{LOGOS, logo};
 
 use crate::clock::Zone;
 use crate::wire::connectors::Connector;
 use crate::wire::login::Provider;
+pub use crate::wire::login::create::GOOGLE_WORKSPACE;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group<'a> {
@@ -70,8 +76,7 @@ pub fn row_tile(row: &Connector, name: &str) -> Tile {
     if row.gateway.is_some() {
         return Tile::Gateway;
     }
-    let provider = row.fusiform_provider_id.as_deref();
-    provider_tile(provider.or(row.provider.as_deref()), name)
+    provider_tile(names::service(row), name)
 }
 
 /// The vault's name for a row, for the pages that name a row by the vault
@@ -88,14 +93,25 @@ pub fn add_tile(entry: &Provider) -> Tile {
     provider_tile(Some(&entry.provider), &entry.display_name)
 }
 
+/// `id` as [`LOGOS`] holds it, when the app has that provider's logo.
+pub fn logo(id: &str) -> Option<&'static str> {
+    LOGOS.binary_search(&id).ok().map(|at| LOGOS[at])
+}
+
 /// The tile of something named `name` that is for the service `provider_id`,
 /// where it is for one: its logo wherever the app has one, else the first
 /// letter of `name`.
 pub fn provider_tile(provider_id: Option<&str>, name: &str) -> Tile {
     provider_id
-        .and_then(logo)
+        .and_then(|id| logo(id).or_else(|| SERVICES.into_iter().find(|service| *service == id)))
         .map_or_else(|| Tile::Initial(name.chars().next()), Tile::Logo)
 }
+
+/// The vault's id for GitHub, for a key as for a sign-in.
+pub const GITHUB: &str = "github";
+/// The services other than model providers whose logo the app carries. The
+/// list of the providers' logos is generated, so these stand here.
+pub const SERVICES: [&str; 2] = [GITHUB, GOOGLE_WORKSPACE];
 
 /// `catalog_name` comes from the last successful lookup for this row's provider.
 pub fn provider_name<'a>(row: &'a Connector, catalog_name: Option<&'a str>) -> &'a str {

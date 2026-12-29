@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 
 use rune::{El, Tx, col, row, text};
@@ -22,6 +22,7 @@ use rune::{El, Tx, col, row, text};
 use crate::dialog::Dialog;
 use crate::icons;
 use crate::shown::Shown;
+use crate::state::window::WindowState;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{BODY, CODE, S6, S8};
@@ -31,7 +32,7 @@ mod tests;
 
 /// Which native call asks the system to open or show the path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
     /// Open a file in its default application.
     OpenFile,
     /// Open a folder in the computer's file manager.
@@ -51,11 +52,14 @@ impl Action {
 
 /// Where an answer belongs in a window. Each target keeps a [`Slot`] inside
 /// a `Shown` cell, so writing it redraws only the place that shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Target {
+#[derive(Clone, Copy)]
+pub enum Target {
     SetupLog,
     UpdateLog,
-    BackupFolder,
+    /// The page of an area, whose state this library doesn't know: the
+    /// function makes the change to its slot, through the cell around that,
+    /// and says whether anything shown changed.
+    Area(fn(&mut WindowState, &mut SlotChange<'_>) -> bool),
     PasskeyFile,
     RecoveryChoice,
     /// The folder of its own a quick session has, from the question that
@@ -63,16 +67,19 @@ pub(crate) enum Target {
     QuickFolder,
 }
 
+/// A change to a [`Slot`], which says whether anything a reader sees changed.
+pub type SlotChange<'a> = dyn FnMut(&mut Slot) -> bool + 'a;
+
 /// The line and whole path one failed press shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Failure {
+pub struct Failure {
     head: &'static str,
     path: String,
 }
 
 impl Failure {
     /// The whole path as drawn and copied.
-    pub(crate) fn path(&self) -> &str {
+    pub fn path(&self) -> &str {
         &self.path
     }
 
@@ -99,13 +106,13 @@ impl Failure {
 /// press left, if any. Kept in the dialog's `Opened` or the pane's `State`, so
 /// closing the dialog or leaving the page drops it with everything else.
 #[derive(Default)]
-pub(crate) struct Slot {
+pub struct Slot {
     attempt: u64,
     failure: Option<Failure>,
 }
 
 impl Slot {
-    pub(crate) fn failure(&self) -> Option<&Failure> {
+    pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
     }
 
@@ -128,7 +135,7 @@ impl Slot {
     }
 
     /// The place no longer shows it: also stops waiting on any press still out.
-    pub(crate) fn clear(&mut self) -> bool {
+    pub fn clear(&mut self) -> bool {
         self.attempt += 1;
         self.failure.take().is_some()
     }
@@ -142,8 +149,8 @@ impl Slot {
     }
 }
 
-#[cfg(test)]
-pub(crate) type TestOpener =
+#[cfg(any(test, feature = "test-support"))]
+pub type TestOpener =
     Arc<dyn Fn(&Path, Action) -> Result<(), alfonso_open_with::Error> + Send + Sync>;
 
 struct Answer {
@@ -162,8 +169,15 @@ pub(crate) struct Driver {
     receiver: mpsc::Receiver<Answer>,
     /// Stands in for the system's opener in a test, called on the worker thread
     /// just like the real one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) test_opener: Option<TestOpener>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Driver {
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight
+    }
 }
 
 impl Default for Driver {
@@ -174,7 +188,7 @@ impl Default for Driver {
             in_flight: 0,
             sender,
             receiver,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_opener: None,
         }
     }
@@ -192,7 +206,7 @@ fn run_native(path: &Path, action: Action) -> Result<(), alfonso_open_with::Erro
 /// earlier failure at once, asks the system off the window's thread, and logs
 /// the system's reason there when it fails. A look-only window opens nothing.
 /// `log` is the log line's prefix naming what the person asked for.
-pub(crate) fn start(
+pub fn start(
     s: &mut App,
     window: WindowId,
     target: Target,
@@ -210,19 +224,19 @@ pub(crate) fn start(
 
     let sender = s.open_failures.sender.clone();
     let wake = s.poll_waker();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let test_opener = s.open_failures.test_opener.clone();
 
     let thread_path = path.clone();
     let spawned = thread::Builder::new()
         .name("open-with".into())
         .spawn(move || {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let result = match &test_opener {
                 Some(open) => open(&thread_path, action),
                 None => run_native(&thread_path, action),
             };
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let result = run_native(&thread_path, action);
             let failure = match &result {
                 Ok(()) => None,
@@ -277,20 +291,12 @@ pub(crate) fn poll(s: &mut App) -> bool {
 }
 
 fn dialog_slot(dialog: &mut Option<Dialog>, target: Target) -> Option<&mut Slot> {
-    match dialog {
-        Some(Dialog::Setup(opened)) if target == Target::SetupLog => Some(&mut opened.open_failure),
-        Some(Dialog::Update(opened)) if target == Target::UpdateLog => {
-            Some(&mut opened.open_failure)
-        }
-        Some(Dialog::PasskeyFile(opened)) if target == Target::PasskeyFile => {
-            Some(&mut opened.open_failure)
-        }
-        Some(Dialog::RecoveryChoice(opened)) if target == Target::RecoveryChoice => {
-            Some(&mut opened.open_failure)
-        }
-        Some(Dialog::QuickDelete(opened)) if target == Target::QuickFolder => {
-            Some(&mut opened.open_failure)
-        }
+    match (target, dialog.as_mut()?) {
+        (Target::SetupLog, Dialog::Setup(opened)) => Some(&mut opened.open_failure),
+        (Target::UpdateLog, Dialog::Update(opened)) => Some(&mut opened.open_failure),
+        (Target::PasskeyFile, Dialog::PasskeyFile(opened)) => Some(&mut opened.open_failure),
+        (Target::RecoveryChoice, Dialog::RecoveryChoice(opened)) => Some(&mut opened.open_failure),
+        (Target::QuickFolder, Dialog::QuickDelete(opened)) => Some(&mut opened.open_failure),
         _ => None,
     }
 }
@@ -306,19 +312,15 @@ fn with_slot(
     }
     let w = s.windows.get_mut(window);
     let flag = Cell::new(false);
-    if target == Target::BackupFolder {
-        Shown::apply(&mut w.panes.backup, |state| {
-            let did = apply(&mut state.open_failure);
-            flag.set(did);
-            did
-        });
-    } else {
-        Shown::apply(&mut w.dialog, |dialog| {
-            let did = dialog_slot(dialog, target).is_some_and(apply);
-            flag.set(did);
-            did
-        });
+    if let Target::Area(change) = target {
+        let mut apply = Some(apply);
+        return change(w, &mut |slot| apply.take().is_some_and(|apply| apply(slot)));
     }
+    Shown::apply(&mut w.dialog, |dialog| {
+        let did = dialog_slot(dialog, target).is_some_and(apply);
+        flag.set(did);
+        did
+    });
     flag.get()
 }
 
@@ -328,7 +330,7 @@ fn with_slot(
 /// a dialog. Copy comes after the path in tree order, and `tab_index` is the
 /// one the dialog's body controls take (`0`, or `dialog::BODY_TAB` where the
 /// foot's buttons take `BODY_TAB`), so Tab reaches Copy in reading order.
-pub(crate) fn draw(s: &InWindow, failure: &Failure, key: &str, tab_index: i32) -> El {
+pub fn draw(s: &InWindow, failure: &Failure, key: &str, tab_index: i32) -> El {
     let p = &s.palette;
     let copy_path = failure.path.clone();
     let copy = action::with_icon(

@@ -14,6 +14,10 @@ const PROBE_EVERY: Duration = Duration::from_secs(5);
 const PROVENANCE_EVERY: Duration = Duration::from_secs(60);
 const TERMINALS_EVERY: Duration = Duration::from_secs(30);
 const PROCESSES_EVERY: Duration = Duration::from_secs(2);
+/// How often figures are read where the processor draws the windows. Each new
+/// figure has the whole window drawn again there, which took more than half a
+/// processor in a virtual machine at the usual pace.
+const FIGURES_BY_PROCESSOR: Duration = Duration::from_secs(10);
 
 /// A physical read's identity. Window ids and delivery tags are not sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +125,7 @@ pub struct PageDemand<W> {
     serial: u64,
     watches: LogWatches<W>,
     log_pages: Vec<Recipient<W>>,
+    by_processor: bool,
 }
 
 impl<W> Default for PageDemand<W> {
@@ -135,11 +140,28 @@ impl<W> Default for PageDemand<W> {
             serial: 0,
             watches: LogWatches::default(),
             log_pages: Vec::new(),
+            by_processor: false,
         }
     }
 }
 
 impl<W: Clone + Eq> PageDemand<W> {
+    /// Whether the processor draws a window that shows the page. From then on
+    /// its figures are read less often.
+    pub fn drawn_by_processor(&mut self, by_processor: bool) {
+        self.by_processor = by_processor;
+    }
+
+    /// When a figure read at `now`, usually `every` so often, is due again.
+    fn figure_due(&self, now: Instant, every: Duration) -> Instant {
+        let every = if self.by_processor {
+            every.max(FIGURES_BY_PROCESSOR)
+        } else {
+            every
+        };
+        now + every
+    }
+
     fn serial(&mut self) -> u64 {
         self.serial += 1;
         self.serial
@@ -390,8 +412,10 @@ impl<W: Clone + Eq> PageDemand<W> {
     }
 
     fn started(&mut self, request: &ReadRequest, recipients: &[Recipient<W>], now: Instant) {
+        let probe_at = self.figure_due(now, PROBE_EVERY);
+        let processes_at = self.figure_due(now, PROCESSES_EVERY);
         match request {
-            ReadRequest::List => self.list_at = Some(now + LIST_EVERY),
+            ReadRequest::List => self.list_at = Some(self.figure_due(now, LIST_EVERY)),
             ReadRequest::Describe => unreachable!("the page gets daemon facts from the list"),
             ReadRequest::SpawnSnapshot => self.snapshots_due -= 1,
             ReadRequest::Provenance => self.provenance_at = Some(now + PROVENANCE_EVERY),
@@ -404,13 +428,11 @@ impl<W: Clone + Eq> PageDemand<W> {
                         continue;
                     }
                     match request {
-                        ReadRequest::HealthProbe(_) => window.probe_at = Some(now + PROBE_EVERY),
+                        ReadRequest::HealthProbe(_) => window.probe_at = Some(probe_at),
                         ReadRequest::Terminals(_) => {
                             window.terminals_at = Some(now + TERMINALS_EVERY)
                         }
-                        ReadRequest::Processes(_) => {
-                            window.processes_at = Some(now + PROCESSES_EVERY)
-                        }
+                        ReadRequest::Processes(_) => window.processes_at = Some(processes_at),
                         _ => unreachable!(),
                     }
                 }
@@ -651,6 +673,30 @@ mod tests {
         page.set_windows([window(1, None, None)], now);
         tick(&mut page, now, &[List, SpawnSnapshot, Provenance]);
         tick(&mut page, now + LIST_EVERY, &[List]);
+    }
+
+    #[test]
+    fn figures_are_read_less_often_where_the_processor_draws() {
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        let mut page = PageDemand::default();
+        page.drawn_by_processor(true);
+        page.set_windows([window(1, Some("motor"), None)], now);
+        // The first figures come as the page opens, as everywhere.
+        let probe = HealthProbe("motor".into());
+        tick(
+            &mut page,
+            now,
+            &[List, SpawnSnapshot, Provenance, probe.clone()],
+        );
+        tick(&mut page, at(9), &[]);
+        assert_eq!(page.next_deadline(at(9)), Some(at(10)));
+        tick(&mut page, at(10), &[List, probe]);
+        // The window moved to a computer screen that a graphics card draws.
+        page.drawn_by_processor(false);
+        page.set_windows([window(1, None, None)], at(20));
+        tick(&mut page, at(20), &[List]);
+        tick(&mut page, at(22), &[List]);
     }
 
     #[test]

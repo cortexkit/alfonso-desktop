@@ -729,6 +729,40 @@ fn announced(rt: &Runtime<App>, words: &str) -> bool {
 const WAIT: &str = alfonso_core::panes::ask_dialog::photos::WAIT_FOR_PHOTOS;
 
 #[test]
+fn a_forms_clarification_keeps_its_new_line_hint_only_in_the_shortcut_bar() {
+    use alfonso_core::input::{KeyChoice, RETURN};
+    let (mut rt, _) = window(AskScene::Form, true);
+    words(&mut rt, QUESTION, "Which day?");
+    for (choice, expected) in [
+        (
+            KeyChoice::Steer,
+            vec!["Shift", RETURN, "New line", RETURN, "Send question"],
+        ),
+        (
+            KeyChoice::NewLine,
+            vec![RETURN, "New line", "Shift", RETURN, "Send question"],
+        ),
+    ] {
+        rt.update(move |s, _| s.input.plain = choice);
+        settle(&mut rt, 3);
+        let all = rt.elements();
+        let live = all.iter().filter(|e| !e.exiting);
+        assert_eq!(
+            live.clone()
+                .filter(|e| e.text.as_deref() == Some("New line"))
+                .count(),
+            1
+        );
+        let hints: Vec<_> = live
+            .filter(|e| e.path.split('/').any(|part| part == "dialog-hints"))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert!(hints.starts_with(&expected), "{hints:?}");
+        assert!(hints.contains(&"Send answers"));
+    }
+}
+
+#[test]
 fn adding_ask_photos_changes_no_control_and_a_preparing_tile_keeps_the_trays_height() {
     let (mut rt, id) = window(AskScene::Form, true);
     record(&mut rt, Failure::None);
@@ -960,19 +994,81 @@ fn assert_named(calls: &[Call], expected: Op, name: &str) {
 }
 
 #[test]
-fn saving_an_ask_draft_writes_the_words_and_no_staged_photos() {
+fn saving_an_ask_draft_restores_each_tray_without_sending_or_requiring_the_original() {
     let dir = Folder::new();
     let (mut rt, id) = window(AskScene::Plain, true);
     let config = dir.0.clone();
     rt.update(move |s, _| *s.drafts = DraftsFile::open(Some(&config)));
-    words(&mut rt, OWN_WORDS, "Keep just these words.");
-    dropped(&mut rt, OWN_WORDS, vec![dir.photo("only-in-memory.png")]);
+    words(&mut rt, OWN_WORDS, "Keep these words.");
+    dropped(&mut rt, OWN_WORDS, vec![dir.photo("answer.png")]);
     take(&mut rt, &id);
-    settle(&mut rt, 90);
+    dropped(&mut rt, QUESTION, vec![dir.photo("clarification.png")]);
+    take(&mut rt, &id);
+    rt.update(|s, _| assert!(!crate::drafts::lost_by_closing(s)));
+    drop(rt);
     let saved = std::fs::read_to_string(dir.0.join("drafts.json")).unwrap();
-    assert!(saved.contains("Keep just these words."));
-    assert!(!saved.contains("only-in-memory.png"));
-    assert!(!saved.contains("image/png"));
+    assert!(saved.contains("Keep these words."));
+    assert!(saved.contains("answer.png") && saved.contains("clarification.png"));
+    assert!(saved.contains("sha256") && !saved.contains("iVBOR"));
+    for file in ["answer.png", "clarification.png"] {
+        std::fs::remove_file(dir.0.join(file)).unwrap();
+    }
+    let mut rt = window_of((1728., 1080.));
+    let config = dir.0.clone();
+    rt.update(move |s, _| *s.drafts = DraftsFile::open(Some(&config)));
+    let calls = record(&mut rt, Failure::None);
+    assert_eq!(open(&mut rt, AskScene::Plain, true), id);
+    assert_eq!(names(&rt, &id, ANSWER), ["answer.png"]);
+    assert_eq!(names(&rt, &id, ASKED), ["clarification.png"]);
+    assert!(calls.borrow().is_empty());
+    rt.update(|s, tx| {
+        photos::remove(s, tx.window_key(), &id, ANSWER, 0);
+        assert!(!crate::drafts::lost_by_closing(s));
+    });
+    let kept = DraftsFile::open(Some(&dir.0));
+    assert!(kept.files(&ask_key(&id, ANSWER)).is_empty());
+    assert_eq!(
+        kept.files(&ask_key(&id, ASKED))[0].name(),
+        "clarification.png"
+    );
+    assert!(calls.borrow().is_empty());
+}
+
+#[test]
+fn a_missing_ask_photo_blocks_send_until_removed() {
+    let dir = Folder::new();
+    let (mut rt, id) = window(AskScene::Plain, true);
+    rt.update(|s, _| *s.drafts = DraftsFile::open(Some(&dir.0)));
+    words(&mut rt, OWN_WORDS, "Wait for the picture.");
+    dropped(&mut rt, OWN_WORDS, vec![dir.photo("missing.png")]);
+    take(&mut rt, &id);
+    rt.update(|s, _| assert!(!crate::drafts::lost_by_closing(s)));
+    drop(rt);
+    let path = std::fs::read_dir(dir.0.join("drafts-files"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::remove_file(path).unwrap();
+    let mut rt = window_of((1728., 1080.));
+    rt.update(|s, _| *s.drafts = DraftsFile::open(Some(&dir.0)));
+    assert_eq!(open(&mut rt, AskScene::Plain, true), id);
+    let calls = record(&mut rt, Failure::None);
+    assert!(
+        labelled(
+            &rt,
+            &alfonso_core::panes::chat_files::remove_label("missing.png")
+        )
+        .is_some()
+    );
+    point(&mut rt, &format!("{OWN_WORDS}-send"));
+    assert!(calls.borrow().is_empty());
+    rt.update(|s, tx| photos::remove(s, tx.window_key(), &id, ANSWER, 0));
+    settle(&mut rt, 3);
+    point(&mut rt, &format!("{OWN_WORDS}-send"));
+    wait_for(&mut rt, |_| !calls.borrow().is_empty());
+    assert_eq!(calls.borrow().len(), 1);
 }
 
 #[test]

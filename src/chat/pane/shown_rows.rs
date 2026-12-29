@@ -94,8 +94,7 @@ impl PaneChat {
         chosen.retain(|key, _| !self.forgotten.contains(key));
         self.anew = Some(chosen);
         self.forgotten.clear();
-        if let Some(listed) = &mut self.listed
-            && let Some(place) = &mut listed.place
+        if let Some(place) = &mut self.stands.place
             && let Some(at) = self.list.named(&place.row)
             && let Some(held) = self.list.get(at)
         {
@@ -103,7 +102,7 @@ impl PaneChat {
             // knows nothing of that one.
             place.row = held.row.key.to_string();
         }
-        self.view = Steps::new(self.settings.clone());
+        self.view = Steps::new(self.settings.clone(), sentences::Language::English);
         self.list = List::default();
         self.sendable.clear();
         self.stops_before = None;
@@ -121,7 +120,7 @@ impl PaneChat {
         let forgotten = std::mem::take(&mut self.forgotten);
         if let Some(chosen) = self.anew.take() {
             self.hold_ring();
-            let mut view = Steps::new(self.settings.clone());
+            let mut view = Steps::new(self.settings.clone(), sentences::Language::English);
             view.set(parts, ViewChange::Working(self.live));
             for (key, open) in chosen {
                 view.set(parts, ViewChange::Opened { key, open });

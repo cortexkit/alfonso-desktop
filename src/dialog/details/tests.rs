@@ -9,27 +9,17 @@ use subc_client_rs::CallError;
 use super::*;
 use crate::screen_tests::{click, rect_of, settle, window_of};
 
-#[cfg(tests_in = "details")]
-mod browse;
-#[cfg(tests_in = "details")]
-mod computer;
-#[cfg(tests_in = "details")]
-mod flows;
-#[cfg(tests_in = "details")]
-mod folders;
-#[cfg(tests_in = "details")]
-mod harness;
-#[cfg(tests_in = "details")]
-mod harness_names;
-#[cfg(tests_in = "details")]
-mod hire;
-#[cfg(tests_in = "details")]
-mod history;
+tests_in! { details: mod browse; }
+tests_in! { details: mod computer; }
+tests_in! { details: mod flows; }
+tests_in! { details: mod folders; }
+tests_in! { details: mod harness; }
+tests_in! { details: mod harness_names; }
+tests_in! { details: mod hire; }
+tests_in! { details: mod history; }
 mod place;
-#[cfg(tests_in = "details")]
-mod rail;
-#[cfg(tests_in = "details")]
-mod remote_scenes;
+tests_in! { details: mod rail; }
+tests_in! { details: mod remote_scenes; }
 
 pub(in crate::dialog) type Calls = Rc<RefCell<Vec<(Op, Value)>>>;
 
@@ -453,9 +443,53 @@ fn details_persona_picker_opens_with_choices_in_its_first_frame() {
 }
 
 #[test]
+fn details_persona_shows_a_waiting_version_until_the_runner_takes_it() {
+    let (mut rt, id, _) = window();
+    let read = |record| {
+        let value: Value = serde_json::from_str(record).unwrap();
+        alfonso_core::wire::details::details(value["reply"].to_string().as_bytes())
+            .unwrap()
+            .0
+    };
+    let pending = read(include_str!(
+        "../../../fixtures/agent-persona-v1-0.1.1/details-pending-version.json"
+    ));
+    let agent = id.clone();
+    rt.update(move |s, _| {
+        s.data.details.by_agent.insert(agent, pending);
+    });
+    show(&mut rt, &id);
+    assert!(text(&rt, "Notes"));
+    assert!(text(&rt, "Its persona · @example/persona-notes 1.0.0"));
+    assert!(text(&rt, "Waiting to take effect: Notes 2.0.0"));
+    let applied = read(include_str!(
+        "../../../fixtures/agent-persona-v1-0.1.1/details-persona-applied.json"
+    ));
+    rt.update(move |s, _| {
+        s.data.details.by_agent.insert(id, applied);
+    });
+    settle(&mut rt, 3);
+    assert!(text(&rt, "Notes"));
+    assert!(!text(&rt, "Waiting to take effect: Notes 2.0.0"));
+}
+
+#[test]
 fn details_persona_apply_buttons_send_one_choice_and_read_it_back_once() {
     for apply in [Apply::Now, Apply::NextRefresh] {
         let (mut rt, id, calls) = window();
+        // The choices say the catalog persona is current. The ordinary
+        // sample is already running SWE head, so selecting it would not
+        // leave a change waiting for the runner.
+        let catalog: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/agent-persona-v1/details-catalog.json"
+        ))
+        .unwrap();
+        let (detail, _) =
+            alfonso_core::wire::details::details(catalog["reply"].to_string().as_bytes()).unwrap();
+        let agent = id.clone();
+        rt.update(move |s, _| {
+            s.data.details.by_agent.insert(agent, detail);
+        });
         show(&mut rt, &id);
         press(&mut rt, PERSONA);
         assert_eq!(sent(&calls, Op::CoreAgentPersonaChoices).len(), 1);
@@ -475,13 +509,102 @@ fn details_persona_apply_buttons_send_one_choice_and_read_it_back_once() {
             opened(&rt.state, crate::state::FIRST).unwrap().page,
             Page::Rows
         ));
-        assert_eq!(text(&rt, rules::NEXT_REFRESH), apply == Apply::NextRefresh);
+        assert!(text(&rt, "Waiting to take effect: SWE head"));
+        assert_eq!(
+            rt.state.data.details.by_agent[&id]
+                .persona
+                .as_ref()
+                .unwrap()
+                .id,
+            "@example/persona"
+        );
+        assert_eq!(
+            rt.state.data.details.by_agent[&id]
+                .persona_pending
+                .as_ref()
+                .unwrap()
+                .id,
+            "swe-head"
+        );
         assert!(element(&rt, |e| e.key.as_deref() == Some(PERSONA) && e.focused).is_some());
     }
 }
 
 #[test]
-fn details_persona_default_reply_clears_the_previous_persona() {
+fn details_persona_refusal_proves_storage_before_offering_the_same_change_again() {
+    for (stored, fail_first_readback, expected_reads) in
+        [(true, false, 1), (false, false, 2), (false, true, 3)]
+    {
+        let (mut rt, id, calls) = window();
+        let seen = calls.clone();
+        rt.update(move |s, _| {
+            s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                let writes = sent(&seen, Op::CoreAgentSetPersona).len();
+                if op == Op::CoreAgentSetPersona && writes == 0 {
+                    seen.borrow_mut().push((op, params));
+                    // This is a handwritten refusal, including the service's proof of storage when present.
+                    let mut reply = json!({"code": "runner_head_refresh_changed", "message": "Sending the new plan failed."});
+                    if stored {
+                        reply["detail"] = json!({"stored": true});
+                    }
+                    return Err(scenes::refusal(reply));
+                }
+                if op == Op::CoreAgentPersonaChoices && writes == 1 {
+                    let reads = sent(&seen, op).len();
+                    let reply = default_reply(&seen, op, params)?;
+                    if fail_first_readback && reads == 1 {
+                        return Ok(b"{}".to_vec());
+                    }
+                    let mut reply: Value = serde_json::from_slice(&reply).unwrap();
+                    for choice in reply["result"]["choices"].as_array_mut().unwrap() {
+                        choice["current"] = json!(choice["id"] == "swe-head");
+                    }
+                    return Ok(reply.to_string().into_bytes());
+                }
+                default_reply(&seen, op, params)
+            }));
+        });
+        show(&mut rt, &id);
+        press(&mut rt, PERSONA);
+        key(&mut rt, Key::Text("engineering".into()));
+        press(&mut rt, draw::apply_key(Apply::Now));
+        if fail_first_readback {
+            wait_for_persona_control(&mut rt, draw::PERSONA_CHECK);
+            assert!(text(&rt, rules::FAILED_SAVED_PERSONA));
+            press(&mut rt, draw::PERSONA_CHECK);
+        }
+        wait_for_persona_control(&mut rt, draw::PERSONA_RETRY);
+        let name = &rt.state.agent(&id).unwrap().name;
+        assert!(text(
+            &rt,
+            &format!("The new persona is saved, but {name} doesn’t have it yet.")
+        ));
+        assert_eq!(
+            sent(&calls, Op::CoreAgentPersonaChoices).len(),
+            expected_reads
+        );
+        let writes = sent(&calls, Op::CoreAgentSetPersona);
+        assert_eq!(writes.len(), 1, "checking storage must not resend a write");
+        press(&mut rt, draw::PERSONA_RETRY);
+        assert_eq!(
+            sent(&calls, Op::CoreAgentSetPersona),
+            [writes[0].clone(), writes[0].clone()]
+        );
+    }
+}
+
+fn wait_for_persona_control(rt: &mut Runtime<App>, control: &str) {
+    for _ in 0..120 {
+        if rect_of(rt, control).is_some() {
+            return;
+        }
+        settle(rt, 1);
+    }
+    panic!("the persona picker did not draw {control}");
+}
+
+#[test]
+fn details_persona_default_reply_does_not_replace_the_active_revision() {
     let (mut rt, id, calls) = window();
     let catalog: Value = serde_json::from_str(include_str!(
         "../../../fixtures/agent-persona-v1/details-catalog.json"
@@ -522,7 +645,9 @@ fn details_persona_default_reply_clears_the_previous_persona() {
         );
         rt.frame(0.);
     }
-    assert!(rt.state.data.details.by_agent[&id].persona.is_none());
+    let held = &rt.state.data.details.by_agent[&id];
+    assert_eq!(held.persona.as_ref().unwrap().id, "@example/persona");
+    assert!(held.persona_pending.is_none());
     let writes = sent(&calls, Op::CoreAgentSetPersona);
     assert_eq!(writes.len(), 1);
     assert!(
@@ -557,6 +682,29 @@ fn seconds(rt: &mut Runtime<App>, secs: f64) {
     for _ in 0..(secs * 20.).round() as usize {
         rt.frame(0.05);
     }
+}
+
+#[test]
+fn details_retire_automation_read_keeps_the_hold_in_place() {
+    let (mut rt, id, calls) = window_sized((1440., 900.));
+    show(&mut rt, &id);
+    press(&mut rt, RETIRE);
+    assert!(text(&rt, "Its reminders and automations are removed, too."));
+    let before = rect_of(&rt, HOLD).expect("the retire hold before the overview");
+    rt.update(|s, _| scenes::hold_retiring_flows(s, &id));
+    for _ in 0..120 {
+        if text(&rt, "2 automations") {
+            break;
+        }
+        settle(&mut rt, 1);
+    }
+    assert!(text(&rt, "2 automations"));
+    assert!(!text(
+        &rt,
+        "Its reminders and automations are removed, too."
+    ));
+    assert_eq!(rect_of(&rt, HOLD), Some(before));
+    assert!(sent(&calls, Op::AgentDispose).is_empty());
 }
 
 #[test]
@@ -824,6 +972,10 @@ fn details_retire_distinguishes_empty_work_and_asks_from_unknown() {
             s.data.residences.rows.remove(&id);
             s.model.asks.retain(|ask| ask.agent != id);
             s.data.asks.pending.read = asks_known;
+            // It has no automations; not knowing them says so on its own.
+            let now = s.fleet_model().now;
+            let none = alfonso_core::wire::flows::overview(&json!({"as_of_ms": now, "flows": []}));
+            (s.data.flows).apply_list(Some(id.clone()), Ok(none.unwrap()));
             let calls = Calls::default();
             s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
                 if op == Op::CoreAgentOpenWork && !work_known {
@@ -980,4 +1132,190 @@ fn a_rename_the_app_could_not_send_says_that_it_was_not_sent() {
     press(&mut rt, SAVE);
     assert_eq!(sent(&calls, Op::AgentRename).len(), 1);
     assert_eq!(crate::gate::take_authorized().len(), 2, "one a press");
+}
+
+/// The answer to a new name comes while a question that the person reached by
+/// its notification covers the details. The page has it once it is in front
+/// again, with the name still in its field.
+#[test]
+fn a_rename_answered_under_a_question_lands_in_the_details() {
+    let (mut rt, id, calls) = window();
+    show(&mut rt, &id);
+    rt.update(|s, _| s.data.agent_dialogs.held_details_replies = Some(Vec::new()));
+    rename_as(&mut rt, "neri");
+    assert_eq!(sent(&calls, Op::AgentRename).len(), 1);
+    let refused = "Another Fonso in this workspace already has that name.";
+    assert!(!text(&rt, refused));
+    let asks = rt.state.model.asks.iter();
+    let mut asks = asks.filter(|ask| ask.hire.is_none());
+    let question = asks.next().expect("the sample has a question").id.clone();
+    crate::screen_tests::click_notification(&mut rt, &question);
+    rt.update(|s, _| {
+        let mut replies = s.data.agent_dialogs.held_details_replies.take().unwrap();
+        s.data.agent_dialogs.replies.append(&mut replies);
+        s.wake_for_poll();
+    });
+    settle(&mut rt, 3);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::Ask(opened)) if opened.id == question
+    ));
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 3);
+    assert!(text(&rt, refused), "the answer was lost");
+    let held = opened(&rt.state, crate::state::FIRST).unwrap();
+    assert_eq!(held.edit.text, "neri");
+    assert_eq!(sent(&calls, Op::AgentRename).len(), 1, "sent again");
+}
+
+/// Prefrontal's recorded list with a private persona, with the versions
+/// `marks` of it: the Fonso runs none of them.
+fn private_choices(marks: &[&str]) -> Value {
+    let mut record = crate::dialog::agent_scenes::value(include_str!(
+        "../../../fixtures/agent-persona-v1-hire-app-v1.13/choices-local.json"
+    ));
+    let served = record["reply"]["result"]["choices"].as_array_mut().unwrap();
+    let mut private = served.pop().unwrap();
+    private["current"] = json!(false);
+    served[1]["current"] = json!(true);
+    for mark in marks {
+        let digest = mark.repeat(32);
+        let mut choice = private.clone();
+        choice["source"]["digest"] = json!(digest);
+        choice["selector"]["version"] = json!(digest);
+        served.push(choice);
+    }
+    record["reply"].clone()
+}
+
+/// This computer's list with the versions `marks` of that persona, the last
+/// one the newest.
+fn private_versions(marks: &[&str]) -> alfonso_core::wire::persona_authoring::private::PersonaList {
+    let name = "local:persona-notes";
+    let rows: Vec<Value> = marks
+        .iter()
+        .enumerate()
+        .map(|(at, mark)| {
+            let digest = mark.repeat(32);
+            json!({
+                "created_at_ms": 0, "updated_at_ms": 0, "description": "Notes.",
+                "digest": digest, "id": name, "name": name, "latest": at + 1 == marks.len(),
+                "lineage": "<lineage>", "extends": null, "forked_from": null,
+                "selectable": true, "selector": {"package": name, "version": digest},
+                "slot": format!("{name}@{digest}"),
+                "source": {"digest": digest, "kind": "local"},
+                "title": "Desk notes", "version": at + 1,
+            })
+        })
+        .collect();
+    let reply = serde_json::to_vec(&json!({"result": {"personas": rows}})).unwrap();
+    alfonso_core::wire::persona_authoring::private::list_reply(Ok(&reply)).unwrap()
+}
+
+/// The details of a Fonso whose list of personas answers `choices`, whatever
+/// it holds then.
+fn window_over(choices: &Rc<RefCell<Value>>, marks: &[&str]) -> (Runtime<App>, String, Calls) {
+    let (mut rt, id, calls) = window();
+    let (seen, choices, list) = (calls.clone(), choices.clone(), private_versions(marks));
+    rt.update(move |s, _| {
+        crate::source::persona_list::scene(s, list);
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if op == Op::CoreAgentPersonaChoices {
+                seen.borrow_mut().push((op, params));
+                return Ok(choices.borrow().to_string().into_bytes());
+            }
+            default_reply(&seen, op, params)
+        }));
+    });
+    show(&mut rt, &id);
+    (rt, id, calls)
+}
+
+/// A persona the person made is given to a Fonso, now or at its next refresh,
+/// by the selector the list gave, and its page then calls it by its title.
+#[test]
+fn a_private_persona_is_given_to_a_fonso_from_its_page() {
+    for apply in [Apply::Now, Apply::NextRefresh] {
+        let choices = Rc::new(RefCell::new(private_choices(&["a1"])));
+        let (mut rt, id, calls) = window_over(&choices, &["a1"]);
+        press(&mut rt, PERSONA);
+        assert!(text(&rt, "Desk notes"));
+        assert!(!text(&rt, "local:persona-notes"));
+        key(&mut rt, Key::Text("desk".into()));
+        press(&mut rt, draw::apply_key(apply));
+        assert_eq!(
+            sent(&calls, Op::CoreAgentSetPersona),
+            [json!({
+                "agent_id": id, "apply": apply.wire(),
+                "persona": {"package": "local:persona-notes", "version": "a1".repeat(32)},
+            })]
+        );
+        // The answer names the persona as the request did, so the change is
+        // known to be made.
+        assert!(matches!(
+            opened(&rt.state, crate::state::FIRST).unwrap().page,
+            Page::Rows
+        ));
+        assert!(
+            text(&rt, "Waiting to take effect: Desk notes"),
+            "the page calls it by its title"
+        );
+        assert!(!text(&rt, "local:persona-notes"));
+    }
+}
+
+/// The person saves the picked persona again while the list is open. The
+/// buttons are for the new version then, and a press made for the earlier
+/// one sends nothing.
+#[test]
+fn a_press_for_an_earlier_version_of_a_persona_changes_nothing() {
+    let choices = Rc::new(RefCell::new(private_choices(&["a1"])));
+    let (mut rt, _, calls) = window_over(&choices, &["a1"]);
+    press(&mut rt, PERSONA);
+    key(&mut rt, Key::Text("desk".into()));
+    rt.update(|s, _| {
+        let mut gate = Gate::default();
+        gate.set_active(
+            s.windows.number(s.windows.first_id()),
+            true,
+            crate::gate::now(s),
+        );
+        *s.windows.first_mut().gate = gate;
+    });
+    rt.frame(1.);
+    crate::gate::take_attempted();
+    let shown = |s: &App| match &opened(s, crate::state::FIRST).unwrap().page {
+        Page::Persona(browser) => draw::picked_id(browser),
+        _ => panic!("the picker is open"),
+    };
+    let before = shown(&rt.state);
+    assert!(before.ends_with(&"a1".repeat(32)), "{before}");
+    *choices.borrow_mut() = private_choices(&["a1", "b2"]);
+    rt.update(|s, _| crate::source::persona_list::scene(s, private_versions(&["a1", "b2"])));
+    for _ in 0..40 {
+        if shown(&rt.state).ends_with(&"b2".repeat(32)) {
+            break;
+        }
+        rt.frame(0.);
+    }
+    assert!(shown(&rt.state).ends_with(&"b2".repeat(32)));
+    // A press that still holds what was drawn before stops at once.
+    rt.update(move |s, tx| {
+        let drawn = drawn(s, s.windows.first_id(), &before);
+        change_persona(s, Apply::Now, &before, drawn.as_ref(), false, tx);
+        assert!(crate::gate::take_attempted().is_empty());
+    });
+    // One on the button that has just changed is too early to count.
+    press(&mut rt, draw::apply_key(Apply::Now));
+    assert_eq!(crate::gate::take_attempted().len(), 1);
+    assert!(sent(&calls, Op::CoreAgentSetPersona).is_empty());
+
+    rt.frame(1.);
+    press(&mut rt, draw::apply_key(Apply::Now));
+    let changes = sent(&calls, Op::CoreAgentSetPersona);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0]["persona"],
+        json!({"package": "local:persona-notes", "version": "b2".repeat(32)})
+    );
 }

@@ -215,7 +215,9 @@ pub fn sleep_claim_words(claim: &HoldClaim, zone: Zone) -> String {
         ("person", None) => "asleep until you wake it".into(),
         ("restart", Some(end)) => format!("paused while CortexKit restarts, until {end}"),
         ("restart", None) => "paused while CortexKit restarts".into(),
-        ("move", _) => "moving to another computer".into(),
+        // The claim is the same for a move to another computer and to another
+        // program. The rail's line under the name says where it goes.
+        ("move", _) => "moving".into(),
         _ => "asleep".into(),
     }
 }

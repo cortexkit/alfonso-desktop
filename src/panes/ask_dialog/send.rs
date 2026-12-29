@@ -37,6 +37,7 @@ use super::{
     ANSWER, ASKED, Dialog, Opened, QUESTION, SURFACE, closed_draft, field_name, sender, sight,
 };
 use crate::shared_clock::{self, Now};
+use crate::source::screen_reader::feedback;
 use crate::source::{ApprovalRecheck, ApprovalReply, AskReply, AskSend, VaultReply};
 use crate::state::{App, Which, WindowId, now_ms};
 
@@ -274,6 +275,9 @@ fn picks_record(s: &App, which: impl Which, index: usize) -> bool {
 /// sends nothing and spends nothing at the gate. The dialog says why it
 /// waits until the photos are ready, and a screen reader hears it at once.
 fn photos_ready(s: &mut App, id: &str, field: &'static str, tx: &mut Tx) -> bool {
+    if super::photos::missing(s, id, field, tx) {
+        return false;
+    }
     let preparing = super::photos::preparing(s, id, field);
     let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog else {
         return false;
@@ -300,7 +304,8 @@ pub(super) fn can_act(s: &App, which: impl Which) -> bool {
     let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return false;
     };
-    !grant_held(s, opened)
+    !super::passed_on::settling(s, which)
+        && !grant_held(s, opened)
         && !super::settings_card::busy(s, &opened.id)
         && !super::lasting::busy(s, &opened.id)
         && !with_notes::running(s, &opened.id)
@@ -629,10 +634,19 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
             approval::Pick::Unsupported => {
                 opened.exchange.failure = Some(approval::UNSUPPORTED.into())
             }
-            approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
+            approval::Pick::Ready => {
+                arm(opened, Armed::Option(index), clock, tx);
+                if press == Press::Assistive && !option.grant {
+                    crate::source::screen_reader::announce(s, tx, "Press again to answer");
+                }
+            }
             approval::Pick::Answer => {
                 opened.armed = None;
-                give_approval(s, tx.window_key(), option, &option_key(index), press);
+                if press == Press::Assistive && !option.grant && !s.sample() {
+                    check_decline(s, tx, index, option);
+                } else {
+                    give_approval(s, tx.window_key(), option, &option_key(index), press);
+                }
             }
         }
         return;
@@ -647,6 +661,93 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     }
     opened.armed = None;
     give(s, option.label, Some(index), false, press, tx);
+}
+
+/// Keeps the decision from the second activation, not a row number to be
+/// looked up again after the password prompt.
+fn check_decline(s: &mut App, tx: &mut Tx, index: usize, option: AskOption) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(opened) = waiting(s, window) else {
+        return;
+    };
+    let (id, opening) = (opened.id.clone(), opened.serial);
+    let Some(card) = s.data.approvals.cards.get(&id).cloned() else {
+        return;
+    };
+    let operation = bound(s, window, approval::operation(&id, &option.label));
+    let shown = option.clone();
+    checked_decline(
+        s,
+        tx,
+        card,
+        operation,
+        move |s, owner| {
+            matches!(&*s.windows.get(owner).dialog, Some(Dialog::Ask(opened))
+            if opened.serial == opening
+                && opened.taken.options.get(index) == Some(&shown)
+                && !opened.hides_decline(&s.panes.ask_dialog)
+                && (!shown.danger || opened.danger_open))
+                && !grant_open(s, owner)
+        },
+        move |s, tx| {
+            give_approval(
+                s,
+                tx.window_key(),
+                option,
+                &option_key(index),
+                Press::Assistive,
+            );
+        },
+    );
+}
+
+fn checked_decline(
+    s: &mut App,
+    tx: &mut Tx,
+    card: Card,
+    operation: Operation,
+    still_offered: impl Fn(&App, WindowId) -> bool + 'static,
+    send: impl FnOnce(&mut App, &mut Tx) + 'static,
+) {
+    use crate::source::screen_reader::{self, Target};
+    let computer = s.data.approvals.computer_of(&card.id).map(str::to_owned);
+    let binding = computer.as_ref().and_then(|computer| {
+        s.data
+            .computer_bindings
+            .get(computer)
+            .map(|bound| bound.number)
+    });
+    let current = card.clone();
+    screen_reader::decline(
+        s,
+        tx,
+        Target::new(
+            move |s, owner| {
+                let Some(Dialog::Ask(opened)) = &*s.windows.get(owner).dialog else {
+                    return None;
+                };
+                (opened.id == current.id
+                    && opened.approval_round == Some(current.round)
+                    && s.data.approvals.cards.get(&current.id) == Some(&current)
+                    && current.expires_at.is_none_or(|ends| {
+                        opened.card_clock(s).their_time(s.app_clock_ms()) < ends
+                    })
+                    && can_act(s, owner)
+                    && still_offered(s, owner))
+                .then(|| operation.clone())
+            },
+            move |data, _| {
+                data.approvals.cards.get(&card.id) == Some(&card)
+                    && data.approvals.computer_of(&card.id) == computer.as_deref()
+                    && computer.as_ref().and_then(|computer| {
+                        data.computer_bindings
+                            .get(computer)
+                            .map(|bound| bound.number)
+                    }) == binding
+            },
+        ),
+        send,
+    );
 }
 
 fn command_pressed(s: &mut App, which: impl Which, choice: escape::Choice, press: Press) {
@@ -873,7 +974,13 @@ fn give(
             s.panes.ask_dialog.last_answer_operation = Some(recorded);
         }
         if s.sample() {
-            return leave_sample(s, tx.window_key(), &id);
+            let left = s.panes.ask_dialog.left_by(&id, &text);
+            leave_sample(s, tx.window_key(), &id);
+            if let Some(words) = left {
+                let state = &mut s.panes.ask_dialog;
+                state.leave_behind(&mut s.drafts, &id, words);
+            }
+            return;
         }
         let Some(revision) = revision else { return };
         if replaces {
@@ -1036,6 +1143,7 @@ pub(super) fn give_approval(
         }
         (None, Ok(_)) => return,
     };
+    let settings = super::settings_card::Pending::for_answer(s, &request);
     if let Some(opened) = waiting(s, which) {
         opened.approval_sending = opened
             .taken
@@ -1044,6 +1152,7 @@ pub(super) fn give_approval(
             .position(|shown| shown.id == option.id)
             .map(|index| (index, card.round));
         opened.answer_starts();
+        opened.settings_sent = settings;
         *opened.changed.get_mut() = None;
     }
     if send_approval(s, &request) {
@@ -2234,7 +2343,8 @@ fn ask(s: &mut App, id: String, text: String, tx: &mut Tx) {
         .iter()
         .find(|ask| ask.id == id)
         .map_or(0, |ask| ask.thread.len());
-    start_question(s, &id, length, now_ms());
+    let at = s.app_clock_ms();
+    start_question(s, &id, length, at);
     let edition = s.data.asks.edition_of(&id);
     if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog
         && let Some(question) = s.panes.ask_dialog.sent_questions.get(&id)
@@ -2316,6 +2426,7 @@ pub(super) fn question_pressed_again(s: &mut App, which: impl Which, id: &str) {
 /// the wait that let it go. A question with no connection to leave by comes
 /// back at once.
 pub(super) fn question_leaves(s: &mut App, id: &str) {
+    super::unsent::keep_before_it_leaves(s, id);
     let edition = s.data.asks.edition_of(id);
     let route = super::unsent::Route::now(s, id);
     let state = crate::shown::Shown::quiet(&mut s.panes.ask_dialog);
@@ -2868,6 +2979,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    if let Some(Dialog::Ask(opened)) = &*s.windows.get(here).dialog
+        && opened.approval_sending.is_some()
+        && opened.exchange.sending
+        && !opened.spoken_wait.replace(true)
+    {
+        feedback::queue(s, here, feedback::ANSWER_WAITING);
+    }
     // After the replies: a refusal that landed now has its mark, and only
     // a delivery received after it can show its filing again.
     changed |= paired_fleet_observed(s);
@@ -2999,6 +3117,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if opened.change.waits() {
             return changed;
         }
+        // Its own answer is on its way, and the reply says how the card ended.
+        if s.data.approval_keys.answer_under_way(&opened.id) {
+            return changed;
+        }
         // It left every list: answered or ended elsewhere.
         changed |= opened.secret.take().is_some();
         // The answer to a question on its way settles whether its words
@@ -3108,7 +3230,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
     }
     // The old answer must not act on the replacement or on its computer's
     // presence request, even if the round number was reused.
-    if grant_card(s, which, id) {
+    if !super::settings_card::accepts_reply(s, which, &request) || grant_card(s, which, id) {
         return;
     }
     let for_newer_round = s.data.approvals.cards.get(id).is_some_and(|card| {
@@ -3262,6 +3384,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
         }
         AnswerDelivery::Uncertain(reason) => {
             alfonso_core::log_line!("approval answer unconfirmed: {reason}");
+            uncertain(s, which, id, request.round());
             if !for_newer_round {
                 recheck_approval(s, which, id, request.round());
             } else if sender::in_window(&s.windows, which, id)
@@ -3417,10 +3540,14 @@ fn observed_approval(s: &mut App, which: impl Which) -> bool {
     let id = opened.id.clone();
     let round = check.round;
     let stale = check.stale;
+    let observed = check.observed;
+    if super::settings_card::discard_replaced(s, which, &id) {
+        return true;
+    }
     let card = s.data.approvals.cards.get(&id);
     let outcome = if card.is_none() {
         ended_while_checking()
-    } else if s.data.approvals.observed.get(&id).copied() != check.observed {
+    } else if s.data.approvals.observed.get(&id).copied() != observed {
         if stale {
             read_again_after_stale()
         } else {
@@ -3575,6 +3702,22 @@ fn apply_approval_outcome(
     if grant_card(s, which, id) {
         return;
     }
+    let spoken = sender::in_window(&s.windows, which, id).and_then(|opened| {
+        let (index, sent_round) = opened.approval_sending?;
+        if for_newer_round || sent_round != round {
+            return None;
+        }
+        let option = opened.taken.options.get(index)?;
+        Some(match &outcome.dialog {
+            Ok(_) if option.grant => feedback::GRANTED.to_owned(),
+            Ok(_) => feedback::DECLINED.to_owned(),
+            Err(refusal) => feedback::answer_refused(&refusal.reason),
+        })
+    });
+    let which = s.windows.id_of(which);
+    if let Some(words) = spoken {
+        feedback::queue(s, which, words);
+    }
     if outcome.settled {
         approval::settle(
             &mut s.data.approvals,
@@ -3602,7 +3745,10 @@ fn apply_approval_outcome(
     let mut outcome = outcome;
     // This app makes no second approval of the same round, so a card that
     // still waits after one never says to try again here.
-    if std::mem::take(&mut opened.settings_sent)
+    if opened
+        .settings_sent
+        .take()
+        .is_some_and(|sent| sent.signed())
         && let Err(refused) = &mut outcome.dialog
         && !refused.closed
     {
@@ -3619,7 +3765,7 @@ fn apply_approval_outcome(
         return;
     }
     match opened.exchange.landed(outcome.dialog, true) {
-        Landed::Closes => sender::close(s, which, id),
+        Landed::Closes => super::answered_close(s, which, id),
         Landed::TurnedAway(refused) => {
             if refused.closed {
                 opened.secret = None;
@@ -3627,6 +3773,16 @@ fn apply_approval_outcome(
             opened.exchange.turned_away(refused);
         }
         Landed::QuestionTaken => {}
+    }
+}
+
+fn uncertain(s: &mut App, which: impl Which, id: &str, round: u64) {
+    if sender::in_window(&s.windows, which, id)
+        .and_then(|opened| opened.approval_sending)
+        .is_some_and(|(_, sent_round)| sent_round == round)
+    {
+        let window = s.windows.id_of(which);
+        feedback::queue(s, window, feedback::ANSWER_UNKNOWN);
     }
 }
 
@@ -3931,7 +4087,6 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
     if grant_card(s, which, &id) {
         return;
     }
-    with_notes::answered(s, &id, &result);
     // The watch can already have opened the next round. The receipt ends
     // the wait for the previous one; it cannot close the new round, erase
     // its drafts or mark it answered. If the question left the list, the
@@ -3941,7 +4096,22 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
         .asks
         .edition_of(&id)
         .is_some_and(|now| Some(now) != sent.edition);
-    if replaced && (result.is_ok() || result.as_ref().is_err_and(|r| r.closed)) {
+    let reopened_since_send = s
+        .data
+        .asks
+        .listed_on(send.computer.as_deref(), &id)
+        .is_some_and(|row| {
+            row.ask.reopening.previous.is_some()
+                && send.params["expectedRevision"]
+                    .as_u64()
+                    .is_some_and(|revision| row.revision > revision)
+        });
+    if !reopened_since_send {
+        with_notes::answered(s, &id, &result);
+    }
+    if reopened_since_send
+        || (replaced && (result.is_ok() || result.as_ref().is_err_and(|r| r.closed)))
+    {
         let window = s.windows.get_mut(which);
         for dialog in window
             .dialog
@@ -3972,7 +4142,16 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
     }
     let state = &mut s.panes.ask_dialog;
     match (drafts, &result) {
-        (Drafts::ForgetAsk, _) => state.answered(&mut s.drafts, &id),
+        (Drafts::ForgetAsk, _) => {
+            // Only an answer to a plain question can leave words in its box: a
+            // form's answers and a dismissal have no `answer`.
+            let answer = send.params.get("answer").and_then(|answer| answer.as_str());
+            let left = answer.and_then(|text| state.left_by(&id, text));
+            state.answered(&mut s.drafts, &id);
+            if let Some(words) = left {
+                state.leave_behind(&mut s.drafts, &id, words);
+            }
+        }
         (Drafts::KeepWriting, _) if plain => {}
         (Drafts::KeepWriting, _) => state.release(&id),
         (Drafts::Failed, Err(refused)) => {

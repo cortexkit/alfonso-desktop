@@ -140,6 +140,12 @@ pub fn runner_of(harness: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The chooser names the source chat. The setup and review describe where
+/// it will continue, which can be a different program.
+fn continues_in(source: &str) -> String {
+    harness_words(runner_of(source).map_or(source, |(_, program)| program))
+}
+
 /// Whether the module in `catalog` that `which` names by its id declares
 /// `capability`.
 fn declares(catalog: &CatalogList, which: impl Fn(&str) -> bool, capability: &str) -> bool {

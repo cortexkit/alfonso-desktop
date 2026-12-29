@@ -1,7 +1,7 @@
 //! The slider Automatic work on a plan's card. Its handle stands at the part
-//! of each sign-in that automatic work may use, on the same scale as the
-//! usage bars above it, and routing is asked for the other side of it: the
-//! part that stays free.
+//! of the week that automatic work may use, on the same scale as the usage
+//! bars above it, and routing is asked for the other side of it: the part
+//! that stays free.
 //!
 //! The pointer asks for each point it drags the handle to, so that the page
 //! follows, and what it lets go at stays. Escape, or a lost pointer, takes

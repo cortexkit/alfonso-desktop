@@ -24,6 +24,49 @@ fn row_name(rig: &Rig, id: &str) -> Option<String> {
 }
 
 #[test]
+fn an_idle_session_shows_the_first_and_second_minutes_without_a_list_change() {
+    let (mut rig, _, _) = two(
+        (1280., 800.),
+        |rig| {
+            let mut rows = pair(rig);
+            rows.truncate(1);
+            rows[0]["last_activity_at_ms"] = json!(rig.rt.state.model.now - 25_000);
+            rows
+        },
+        |_| vec![],
+    );
+    linked(&mut rig);
+    let clock = std::rc::Rc::new(std::cell::Cell::new(rig.rt.state.model.now));
+    rig.rt.update(|s, _| {
+        s.model.source = alfonso_core::model::Source::Live;
+        s.test_clock = Some(clock.clone());
+    });
+    rig.settle();
+    let age = |rig: &Rig| {
+        let [left, top, width, height] = rect_of(&rig.rt, &key_of(A, "first")).unwrap();
+        rig.rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| {
+                let [x, y, _, _] = e.rect;
+                (!e.exiting && x >= left && x < left + width && y >= top && y < top + height)
+                    .then_some(e.text)
+                    .flatten()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(age(&rig).iter().any(|text| text == "now"));
+    for wanted in ["1m", "2m"] {
+        clock.set(clock.get() + 60_000);
+        rig.rt.frame(60.01);
+        rig.settle();
+        assert_eq!(rig.rt.state.model.now, clock.get());
+        let row = age(&rig);
+        assert!(row.iter().any(|text| text == wanted), "{wanted}: {row:?}");
+    }
+}
+
+#[test]
 fn the_session_that_works_stands_first_with_its_ring() {
     let (rig, _, _) = two(
         (1280., 800.),

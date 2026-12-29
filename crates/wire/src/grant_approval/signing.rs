@@ -250,6 +250,9 @@ impl AnswerRequest {
         signature: &[u8],
     ) -> Parts {
         let mut params = Self::choice(facts, review.allow_choice());
+        if let Some(hour) = &unsigned.hour {
+            params["issuedAtMs"] = hour.at.into();
+        }
         let Unsigned {
             fingerprint,
             digests,
@@ -380,10 +383,19 @@ impl Rules {
                 .map(Started::Ready)
                 .ok_or(Refusal::Unavailable);
         }
-        let unsigned = allow
-            .review
-            .unsigned(allow.key(), envelope_issued_at_ms)
-            .ok_or(Refusal::Unavailable)?;
+        let unsigned = if allow.review.hour_id().is_some() {
+            // One timestamp for the record, the OS or vault confirmation,
+            // and the answer. Never sample it again after confirmation.
+            let at = current
+                .hour_start(&reservation.facts)
+                .ok_or(Refusal::Unavailable)?;
+            allow
+                .review
+                .issue_hour(at, hex::encode(allow.key().fingerprint()))
+        } else {
+            allow.review.unsigned(allow.key(), envelope_issued_at_ms)
+        }
+        .ok_or(Refusal::Unavailable)?;
         Ok(Started::Sign(SigningJob {
             reservation,
             unsigned,

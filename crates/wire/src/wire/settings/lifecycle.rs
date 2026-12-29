@@ -123,6 +123,10 @@ pub struct Description {
     pub operator_prompt_setup: bool,
     /// Whether the service lists [`SETTINGS_PROTECTION`].
     pub settings_protection: bool,
+    /// Whether a safety level writes its matching defaults into the person's files.
+    pub plan_level_all: bool,
+    /// Whole-computer restore is a service operation, not a file export.
+    pub restore_run: bool,
 }
 
 impl Description {
@@ -160,6 +164,8 @@ pub fn description(
         operator_prompt: None,
         operator_prompt_setup: serves(OPERATOR_PROMPT_SETUP),
         settings_protection: serves(SETTINGS_PROTECTION),
+        plan_level_all: serves(super::safety::PLAN_LEVEL_ALL),
+        restore_run: serves(crate::wire::restore_run::CAPABILITY),
     }
 }
 

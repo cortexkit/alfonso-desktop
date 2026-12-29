@@ -131,6 +131,26 @@ fn a_changed_memory_keeps_its_change_until_it_is_taken_back() {
     assert!(runs.borrow().is_empty(), "nothing was sent");
 }
 
+/// A short memory leaves most of its box empty. A press there puts the
+/// keyboard into the words, as one on them does.
+#[test]
+fn a_press_below_a_memorys_words_writes_in_them() {
+    let (mut rt, _) = window();
+    project(&mut rt);
+    open(&mut rt, 2);
+    let saved = fields(&rt)[0].clone();
+    let words = rect_of(&rt, "mc-says").unwrap();
+    let below = [words[0], words[1] + words[3] + 20., words[2], 10.];
+    let next = rect_of(&rt, "mc-importance").unwrap();
+    assert!(below[1] + below[3] < next[1], "{below:?} is in the box");
+    click(&mut rt, below);
+    rt.frame(1. / 60.);
+    key(&mut rt, Key::Text("!".into()));
+    rt.frame(1. / 60.);
+    let now = fields(&rt)[0].clone();
+    assert_eq!((now.len(), now.contains('!')), (saved.len() + 1, true));
+}
+
 /// One Save stands for the whole memory, so one press sends everything that
 /// changed in one edit, and the key does the same from the text.
 #[test]

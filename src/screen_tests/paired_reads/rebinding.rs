@@ -258,6 +258,7 @@ fn an_open_closed_ask_is_read_again_over_the_link_that_replaced_its_own() {
         outcome: "dismissed".into(),
         answer: None,
         closed_at: w.rt.state.model.now,
+        ..alfonso_core::model::ClosedAsk::default()
     };
     let owner = agent.clone();
     w.rt.update(move |s, _| {

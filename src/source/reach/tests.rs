@@ -279,10 +279,12 @@ fn a_chats_lines_name_the_computer_that_serves_it() {
     assert_eq!(data.serving_label("planner"), "This computer");
     *data.this_computer = Some("Studio".into());
     assert_eq!(data.serving_label("planner"), "Studio");
+    let within = |data: &Data| data.serving_within("planner");
     let home = key("planner");
     for read in [true, false] {
         data.scene_away("planner", "Laptop", read, &home);
         assert_eq!(data.serving_label("planner"), "Laptop", "linked: {read}");
+        assert_eq!(within(&data).as_deref(), Some("Laptop"));
         // A message that went to this computer before still names this one.
         assert_eq!(
             data.serving_name("planner", None).as_deref(),
@@ -292,5 +294,6 @@ fn a_chats_lines_name_the_computer_that_serves_it() {
     }
     data.scene_away("planner", "scene-computer", true, &home);
     assert_eq!(data.serving_label("planner"), "The other computer");
+    assert_eq!(within(&data).as_deref(), Some("the other computer"));
     assert_eq!(data.serving_label("scout"), "Studio");
 }

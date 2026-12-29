@@ -31,6 +31,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("status-page-hover", hover),
     ("status-page-turn", turn),
     ("status-page-healthy", healthy),
+    ("status-page-no-link", no_link),
     ("status-page-details", details),
     ("status-page-details-busy", details_busy),
     ("status-page-details-older", details_older),
@@ -97,7 +98,7 @@ pub(super) const MODULES: [(&str, Sample); 27] = [
     ),
     (
         "entorhinal",
-        Sample::new("Identity and Placement", 0.6, 0.03, 142),
+        Sample::new("Fonsos and Projects", 0.6, 0.03, 142),
     ),
     (
         "thalamus-harness",
@@ -605,6 +606,14 @@ pub(super) fn degraded(s: &mut App) {
 
 pub(super) fn healthy(s: &mut App) {
     show(s, None, 2);
+}
+
+/// The connection has just gone. After two seconds a page takes the window.
+pub(super) fn no_link(s: &mut App) {
+    healthy(s);
+    s.data
+        .health
+        .connection_changed(subc_client_rs::ConnectionState::Dropped);
 }
 
 /// Pointing at Credential Vault in the list: its part lights, the brain

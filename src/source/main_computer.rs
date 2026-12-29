@@ -9,6 +9,11 @@
 //! belongs to CortexKit: nothing here ends the program. Letting go of its
 //! input, as the app also does when it quits, answers a question with "Not
 //! now" and leaves a confirmed join at work.
+//!
+//! It also runs `ck hub move`, which makes another computer the main one once
+//! the old one was removed from the account (`panes::computers::hub_move`).
+//! That program takes no input and says everything at its end, up to 15
+//! minutes later, and the app never ends it either.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -16,6 +21,7 @@ use std::time::Instant;
 
 use alfonso_core::panes::computers::main_computer::{Next, Note};
 use alfonso_core::panes::update::cant_start;
+use alfonso_core::setup::hub_move::{self, End};
 use alfonso_core::setup::inputs::stdin_line;
 use alfonso_core::setup::join::Event;
 
@@ -90,6 +96,26 @@ fn heard(data: &mut Data, number: u64, said: Said<Event>) {
     });
 }
 
+/// Takes what became of the move `number`: its end, or why the program
+/// couldn't be started.
+fn moved(data: &mut Data, number: u64, came_to: Result<End, &'static str>) {
+    alfonso_core::log_line!(
+        "main computer: the move ended: {}",
+        match &came_to {
+            Ok(End::Done { .. }) => "done",
+            Ok(End::GoesOn { .. }) => "it goes on by itself",
+            Ok(End::Declined) => "declined",
+            Ok(End::Failed { .. }) => "refused",
+            Ok(End::Unknown) => "its outcome isn't known",
+            Err(_) => "ck wasn't started",
+        }
+    );
+    Shown::apply(&mut data.hub_move, |held| match came_to {
+        Ok(end) => held.ended(number, end),
+        Err(words) => held.not_started(number, words),
+    });
+}
+
 impl Driver {
     /// Whether this app runs the program: only the person's own live window
     /// does. A window a script drives, a sample, a scene and the setup
@@ -120,11 +146,44 @@ impl Driver {
         }
     }
 
-    fn start(&mut self, live: Option<&Live>, number: u64, args: Vec<String>) {
-        let out = Out {
+    fn out(&self, live: Option<&Live>) -> Out {
+        Out {
             send: self.send.clone(),
             waker: live.map_or_else(|| Arc::new(|| {}) as rune::Waker, Live::poll_waker),
-        };
+        }
+    }
+
+    /// Runs the move `number`, which makes the computer `fingerprint` the
+    /// main one, once.
+    pub(crate) fn start_move(&mut self, live: Option<&Live>, number: u64, fingerprint: &str) {
+        let args = hub_move::args(fingerprint);
+        #[cfg(test)]
+        {
+            let _ = (live, number);
+            match &mut self.script {
+                Some(script) => script.started.push(args),
+                None => self.live_attempts += 1,
+            }
+        }
+        #[cfg(not(test))]
+        if let Some(live) = live {
+            use super::ck::{self, NotRun};
+            use alfonso_core::panes::doctor::StartFailure;
+            alfonso_core::log_line!("main computer: starting ck hub move, move {number}");
+            let out = self.out(Some(live));
+            live.runtime.spawn(async move {
+                let came_to = match ck::answer_with_reason(args).await {
+                    Ok(said) => Ok(hub_move::end(said.code, &said.stdout, &said.stderr)),
+                    Err(NotRun::NotFound(paths)) => Err(cant_start(StartFailure::NotFound(&paths))),
+                    Err(NotRun::CantStart(path)) => Err(cant_start(StartFailure::CantStart(&path))),
+                };
+                out.change(move |data| moved(data, number, came_to));
+            });
+        }
+    }
+
+    fn start(&mut self, live: Option<&Live>, number: u64, args: Vec<String>) {
+        let out = self.out(live);
         #[cfg(test)]
         {
             if let Some(script) = &mut self.script {
@@ -188,6 +247,14 @@ impl Driver {
             (change.apply)(data, 0);
         }
         crate::shown::write_stamp() != before
+    }
+
+    /// Plays the end of the move `number`.
+    #[cfg(test)]
+    pub(crate) fn play_move(&mut self, number: u64, exit: i32, stdout: &str, stderr: &str) {
+        let end = hub_move::end(Some(exit), stdout.as_bytes(), stderr.as_bytes());
+        self.out(None)
+            .change(move |data| moved(data, number, Ok(end)));
     }
 
     /// Plays the lines `from` to `through` of `stdout`, then the exit if

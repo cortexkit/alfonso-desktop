@@ -41,7 +41,7 @@ impl Editor {
 fn text_and_picks_stop_counting_when_restored() {
     let mut editor = Editor::new(&Start::New);
     assert!(!editor.differs());
-    for field in [Field::Title, Field::Name, Field::Summary] {
+    for field in [Field::Title, Field::Summary] {
         assert!(editor.overview.set_text(field, " "));
         assert!(editor.differs(), "{field:?}");
         assert!(editor.overview.set_text(field, ""));
@@ -65,6 +65,7 @@ fn rows_added_then_removed_stop_counting() {
         title: id.into(),
         summary: None,
         github: None,
+        local: false,
     };
     let offered = ServedLists {
         capabilities: vec![served("editor.direct/v1")],
@@ -118,7 +119,7 @@ fn a_late_source_read_is_clean_but_does_not_absorb_a_typed_fork_title() {
         editor.opening.load_body(read.body());
         editor.opening.load_prompt(read.prompt());
         assert_eq!(editor.differs(), typed);
-        editor.overview.set_text(Field::Title, read.title());
+        editor.overview.set_text(Field::Title, "Earlier title copy");
         assert!(!editor.differs());
         assert!(editor.lists.remove(Kind::Tools, "editor.direct/v1"));
         assert!(editor.differs());
@@ -129,7 +130,7 @@ fn a_late_source_read_is_clean_but_does_not_absorb_a_typed_fork_title() {
 #[test]
 fn taking_a_newer_base_counts_as_a_change() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-authoring-v1.4/save-ops.json"
+        "../../../../../../fixtures/persona-authoring-v1.6/save-ops.json"
     ))
     .unwrap();
     let reply = &fixture["samples"]["read-renewed"]["reply"];

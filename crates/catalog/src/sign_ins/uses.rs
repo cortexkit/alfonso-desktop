@@ -7,8 +7,8 @@
 //! that id it is), so replacing or removing it under one section changes
 //! it under all of them.
 
-use super::rows::{RowAction, RowButton, row_buttons};
-use crate::wire::connectors::{Connector, Kind};
+use super::rows::{RowAction, RowButton, row_buttons, shown_condition};
+use crate::wire::connectors::{Connector, Kind, State};
 
 /// A section of the list, in the order the list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -304,6 +304,15 @@ pub fn replace_scope(row: &Connector) -> Option<String> {
     let all = sections(row);
     (all.len() > 1 && row.kind == Kind::ApiKey && row.gateway.is_none())
         .then(|| format!("The new key replaces it under {}.", joined(&all)))
+}
+
+/// The line a new key's form adds while the old key works: work that began
+/// before the change goes on with it. A key that doesn't work leaves no work
+/// running.
+pub fn replace_running(row: &Connector) -> Option<&'static str> {
+    let works = row.status.state == State::Ok && shown_condition(row).is_none();
+    (works && row.kind == Kind::ApiKey && row.gateway.is_none())
+        .then_some("Work that is running now can still use the old key until it ends.")
 }
 
 #[cfg(test)]

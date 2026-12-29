@@ -206,7 +206,7 @@ pub(crate) fn settled(s: &mut App) {
     let target = reset(s);
     let answer = include_bytes!("../fixtures/quota-wire-v2/success-reset.json");
     let outcome = saved_reset::outcome(&target, Ok(answer.to_vec()), s.model.now, s.zone());
-    s.data.saved_resets.settle(target.key(), "", outcome, None);
+    s.data.saved_resets.record_settled(target.key(), outcome);
 }
 
 pub(crate) fn reset_failed(s: &mut App) {
@@ -219,7 +219,7 @@ pub(crate) fn reset_failed(s: &mut App) {
         s.model.now,
         s.zone(),
     );
-    s.data.saved_resets.settle(target.key(), "", outcome, None);
+    s.data.saved_resets.record_settled(target.key(), outcome);
 }
 
 pub(crate) fn quota_long(s: &mut App) {

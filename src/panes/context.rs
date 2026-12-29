@@ -3,7 +3,7 @@
 use alfonso_core::model::Agent;
 use alfonso_core::panes::context::summarizer::{MODEL_ROUTING, NoModel, Tone as Phase};
 use alfonso_core::panes::context::{self as rules, Body, Figure, FigureStyle, Meter, Tone, Usage};
-use rune::{Color, El, Icon, KeyEvent, ScrollFade, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Icon, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 pub(super) mod live;
 
@@ -11,7 +11,7 @@ use super::{About, Drawn, room};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{LINE_HEIGHT, S6, S12, S16, STEP_TIME};
+use crate::ui::scale::{LINE_HEIGHT, S6, S8, S10, S12, S16, STEP_TIME};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, accent};
 
 const GUTTER: f32 = 14.;
@@ -19,11 +19,6 @@ const END: f32 = 14.;
 const STRIP_GAP: f32 = 12.;
 const ROW_GAP: f32 = 7.;
 const FADE: f32 = 18.;
-
-/// The pane keeps nothing between frames. None of the numbers it shows opens
-/// or folds, and Rune itself keeps how far the full form is scrolled.
-#[derive(Default)]
-pub struct State;
 
 fn tone_color(tone: Tone, p: &Palette) -> Color {
     match tone {
@@ -62,7 +57,8 @@ pub(crate) fn summarizer_bar(share: f32, tone: Phase, height: f32, p: &Palette) 
         .child(el().w_frac(share).h_full().radius(height / 2.).fill(fill))
 }
 
-/// The service's explanation, retry time and a link that only opens Settings.
+/// The service's explanation, and under it one line: a button that only opens
+/// Settings, and beside it when Magic Context tries again by itself.
 pub(crate) fn no_summary_model(p: &Palette, cause: NoModel, from_sheet: bool) -> El {
     use crate::ui::action::{Size, Weight, button};
     let control = button(p, MODEL_ROUTING, Weight::Plain, Size::Compact, true)
@@ -83,17 +79,26 @@ pub(crate) fn no_summary_model(p: &Palette, cause: NoModel, from_sheet: bool) ->
         .w_full()
         .min_w(0.)
         .items_start()
-        .gap(S6)
-        .children(
-            std::iter::once(cause.message)
-                .chain(cause.retry)
-                .map(|line| {
-                    words(line, STEP_TIME.size, REGULAR, p.ink_2)
-                        .min_w(0.)
-                        .wrap_anywhere()
-                }),
+        .gap(S8)
+        .child(
+            words(cause.message, STEP_TIME.size, REGULAR, p.ink_2)
+                .min_w(0.)
+                .wrap_anywhere(),
         )
-        .child(control)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .flex_wrap()
+                .gaps(S6, S10)
+                .center_y()
+                .child(control)
+                .children(
+                    cause
+                        .retry
+                        .map(|retry| words(retry, STEP_TIME.size, REGULAR, p.ink_2)),
+                ),
+        )
 }
 
 /// The pane's content for `agent`, in pane `pane`.
@@ -150,14 +155,16 @@ pub fn pane(s: &App, pane: u64, agent: &Agent) -> Option<Drawn> {
                     let content = content
                         .gap(S16)
                         .children(sections.into_iter().map(|s| section(s.title, s.figures, p)));
-                    col()
-                        .key(format!("context-scroll-{pane}"))
-                        .w_full()
-                        .grow(1.)
-                        .min_h(0.)
-                        .scroll(ScrollSpec::default())
-                        .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-                        .child(content)
+                    crate::ui::scroll_fade(
+                        col()
+                            .key(format!("context-scroll-{pane}"))
+                            .w_full()
+                            .grow(1.)
+                            .min_h(0.)
+                            .scroll(ScrollSpec::default()),
+                        FADE,
+                    )
+                    .child(content)
                 }
                 Body::Card { figures: rows } => content.child(figures(rows, p)),
                 _ => unreachable!(),
@@ -192,9 +199,8 @@ fn heading(name: &str, p: &Palette) -> El {
 }
 
 fn usage_line(Usage { used, window }: Usage, big: bool, p: &Palette) -> El {
-    // Bottom-align the boxes so the smaller limit label sits lower.
     row()
-        .items_end()
+        .items_baseline()
         .gap(3.)
         .child(words(used, if big { 24. } else { 14. }, SEMIBOLD, p.ink))
         .children(window.map(|limit| words(limit, if big { 14. } else { 12. }, REGULAR, p.ink_3)))
@@ -282,6 +288,29 @@ mod tests {
         rt.frame(0.);
         settle(&mut rt, 2);
         rt
+    }
+
+    #[test]
+    fn context_usage_and_window_share_a_baseline_in_both_forms() {
+        for height in [150., 300.] {
+            let rt = context_window((760., height));
+            let elements = rt.elements();
+            let line = |words| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some(words))
+                    .expect("the usage value")
+            };
+            let used = line("326k");
+            let total = line("/ 1m");
+            let baseline = crate::screen_tests::baseline;
+            assert!(
+                (baseline(used) - baseline(total)).abs() < 0.6,
+                "{height}: {:?} and {:?}",
+                used.rect,
+                total.rect
+            );
+        }
     }
 
     #[test]

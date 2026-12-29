@@ -17,23 +17,29 @@ use crate::ui::scale::S8;
 /// Whether this computer's service can offer that setup now: it says
 /// `setup_required` (other than `rule_outdated`), and `server.describe`
 /// listed the part-alone capability.
-pub(crate) fn can_offer(s: &App) -> bool {
+pub fn can_offer(s: &App) -> bool {
     rules::service_offers(
         s.data.operator_prompt(),
         s.data.operator_prompt_setup_capability(),
     )
 }
 
+/// For a scene: this computer can't ask yet and the service can set that up,
+/// as its recorded reply says.
+pub fn show_as_required(s: &mut App) {
+    crate::dialog::setup::scenes::service_setup_required(s);
+}
+
 /// What stands above and with the button for one refusal, decided from the
 /// refusal's own facts and the service's current state.
-pub(crate) struct OfferedLine {
+pub struct OfferedLine {
     pub words: String,
     pub button: bool,
 }
 
 impl OfferedLine {
     /// Today's plain words, with no button.
-    pub(crate) fn unchanged(words: impl Into<String>) -> Self {
+    pub fn unchanged(words: impl Into<String>) -> Self {
         Self {
             words: words.into(),
             button: false,
@@ -59,6 +65,16 @@ pub(crate) fn cannot_ask(s: &App, first: &str, today: &str) -> OfferedLine {
     }
 }
 
+/// A refusal whose existing words do not say why the computer couldn't ask.
+pub fn unavailable(s: &App, today: &str) -> OfferedLine {
+    use alfonso_core::wire::projects::{PRESENCE_UNAVAILABLE, presence_words};
+    cannot_ask(
+        s,
+        presence_words(PRESENCE_UNAVAILABLE).unwrap_or(today),
+        today,
+    )
+}
+
 /// A local Callosum `operator_confirmation` refusal whose sentence is
 /// `sentence`: `setup_required` says its `detail.reason` was `setup_required`
 /// (never read from the sentence's text). Its `sentence` is today's words.
@@ -73,7 +89,7 @@ pub(crate) fn confirmation(s: &App, sentence: &str, setup_required: bool) -> Off
 /// The one shared element: `sentence` and, when `line.button` is true, the
 /// one "Set up…" button under it. When `line.button` is false, `sentence` is
 /// returned unchanged so places without the button draw what they draw today.
-pub(crate) fn element(
+pub fn element(
     s: &App,
     button_key: &str,
     line: &OfferedLine,
@@ -133,10 +149,21 @@ pub(crate) fn poll_recheck(s: &mut App, tx: &mut rune::Tx) -> bool {
     crate::shown::Shown::apply(&mut s.data.device_approvals, |held| {
         held.clear_setup_refusals()
     });
+    crate::shown::Shown::apply(&mut s.data.harness_programs, |held| {
+        held.programs.put_away_cannot_ask()
+    });
+    crate::source::device_access::drop_cannot_ask(&mut s.data);
     changed |= crate::shown::write_stamp() != before;
+    changed |= crate::source::catalog_reads::automatic::clear_cannot_ask(s);
     for window in windows {
         changed |= crate::dialog::details::drop_cannot_ask_refusals(s, window);
+        changed |= crate::panes::projects::removal::after_operator_setup(s, window);
+        changed |= crate::dialog::restore::drop_cannot_ask_refusal(s, window);
+        changed |= crate::panes::catalog::review::drop_cannot_ask_refusals(s, window);
         let state = &mut *s.windows.get_mut(window);
+        if let Some(opened) = state.import049.as_deref_mut() {
+            changed |= crate::dialog::import049::drop_cannot_ask(opened);
+        }
         for dialog in state
             .dialog
             .iter_mut()
@@ -144,6 +171,12 @@ pub(crate) fn poll_recheck(s: &mut App, tx: &mut rune::Tx) -> bool {
         {
             if let crate::dialog::Dialog::DeviceApproval(opened) = dialog {
                 changed |= crate::panes::device_approvals::dialog::clear_setup_refusal(opened);
+            }
+            if let crate::dialog::Dialog::Import049(opened) = dialog {
+                changed |= crate::dialog::import049::drop_cannot_ask(opened);
+            }
+            if let crate::dialog::Dialog::Hire(opened) = dialog {
+                changed |= crate::dialog::hire::drop_cannot_ask(opened);
             }
         }
     }
@@ -162,5 +195,8 @@ pub(crate) fn poll_recheck(s: &mut App, tx: &mut rune::Tx) -> bool {
     {
         crate::ui::focus(tx, crate::dialog::SURFACE);
     }
-    changed
+    // After the keyboard's place above, because an area says itself where the
+    // keyboard goes from a button of its own.
+    let areas = crate::area::run(crate::area::table().can_ask_again, s, tx);
+    changed | areas.iter().any(|(_, drew)| *drew)
 }

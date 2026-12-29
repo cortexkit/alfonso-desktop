@@ -11,8 +11,10 @@
 
 use super::{Promote, Promoted, SendState, Sent, released_words};
 use crate::clock::Zone;
-use crate::phrases::capitalized;
-use crate::wire::transcript::{ModelList, computer_label};
+use crate::phrases::sentence;
+use crate::wire::transcript::{
+    ModelList, Naming, Until, Waits, Whose, computer_label, vault_locked,
+};
 use crate::wire::unsent::{
     COULDNT_BE_SENT, MAY_NOT_HAVE_ARRIVED, POSTS_TWICE, SENDING, TRY_NOW, waiting_line,
 };
@@ -47,6 +49,9 @@ pub enum Choice {
     /// Sends a message that waits for Occipital now, under its first id.
     TryNow,
     TryAgain,
+    /// Opens the list of models, for a message whose Fonso has none that can
+    /// answer.
+    ChooseModel,
     CallDoctor,
     Edit,
     Delete,
@@ -59,6 +64,7 @@ impl Choice {
             Self::SendNow => "Send now",
             Self::TryNow => TRY_NOW,
             Self::TryAgain => SEND_AGAIN,
+            Self::ChooseModel => "Choose a model…",
             Self::CallDoctor => crate::doctor::CALL_DOCTOR,
             Self::Edit => "Edit",
             Self::Delete => "Delete",
@@ -74,6 +80,7 @@ impl Standing {
             self.send_now.then_some(Choice::SendNow),
             self.try_now.then_some(Choice::TryNow),
             self.try_again.then_some(Choice::TryAgain),
+            self.choose_model.then_some(Choice::ChooseModel),
             self.call_doctor.then_some(Choice::CallDoctor),
             self.edit.then_some(Choice::Edit),
             self.delete.then_some(Choice::Delete),
@@ -97,6 +104,8 @@ pub struct Standing {
     pub try_now: bool,
     /// Send again.
     pub try_again: bool,
+    /// Choose a model…, for one that no model of the Fonso's can answer.
+    pub choose_model: bool,
     pub send_now: bool,
     pub call_doctor: bool,
     /// Edit, which brings the words and files back to the message box.
@@ -123,20 +132,23 @@ pub enum Tone {
     Danger,
 }
 
-/// The computers a message's words can name.
+/// The computers a message's words can name, and what else a name is needed for.
 pub struct Computers<'a, F> {
     /// Looks up the computer the Alfonso moved to, when it is known.
     pub moved_to: F,
     /// The name of the computer that serves the chat the message went to,
     /// when it is known.
     pub serving: Option<&'a str>,
+    /// The names for a message that its Fonso's model can't answer any more.
+    pub naming: Naming<'a>,
 }
 
 /// How a message stands in its chat. `behind` is the turn it waits for, and
-/// `waits` says what else it waits for ([`QueuedSend::wait_words`]).
+/// `waits` says what else it waits for
+/// ([`QueuedSend::waits`](crate::wire::transcript::QueuedSend::waits)).
 pub fn standing_behind<'a>(
     sent: &Sent,
-    (behind, waits): (Option<&Behind>, Option<&'static str>),
+    (behind, waits): (Option<&Behind>, Option<&Waits>),
     name: &'a str,
     computers: Computers<'a, impl FnOnce() -> Option<&'a str>>,
     clock: impl Fn(i64) -> String,
@@ -146,12 +158,19 @@ pub fn standing_behind<'a>(
     let mut shown = stands(sent, behind, || Some(name), computers, clock, read_at, zone);
     // Replace only ordinary accepted wording, never feedback for joining a
     // turn or a Send now press. The queue says nothing about either action.
-    if sent.state == SendState::Taken
-        && sent.promote == Promote::Not
-        && !sent.into_turn
-        && let Some(words) = waits
-    {
-        shown.line = words.into();
+    // One that Chat Views holds is in no turn yet, also when it is meant for one.
+    let is_ordinary = match sent.state {
+        SendState::Held => true,
+        SendState::Taken => sent.promote == Promote::Not && !sent.into_turn,
+        _ => false,
+    };
+    if let Some(waits) = waits.filter(|_| is_ordinary) {
+        shown.line.clone_from(&waits.line);
+        if waits.reason.is_some() {
+            shown.reason.clone_from(&waits.reason);
+            shown.tone = Tone::Temporary;
+            shown.floats = false;
+        }
     }
     shown
 }
@@ -180,6 +199,7 @@ pub fn standing<'a>(
     let computers = Computers {
         moved_to: computer,
         serving: None,
+        naming: Naming::default(),
     };
     stands(sent, behind, name, computers, clock, read_at, zone)
 }
@@ -193,8 +213,16 @@ fn stands<'a>(
     read_at: (i64, impl FnOnce() -> i64),
     zone: Zone,
 ) -> Standing {
-    let Computers { moved_to, serving } = computers;
-    let serving = computer_label(serving, sent.computer.is_some());
+    let Computers {
+        moved_to,
+        serving,
+        naming,
+    } = computers;
+    let serving = computer_label(
+        serving,
+        sent.computer.is_some(),
+        sentences::Language::English,
+    );
     let (now, wall) = read_at;
     let wall = std::cell::LazyCell::new(wall);
     // A wait the runner named for the model's accounts isn't over yet.
@@ -219,9 +247,10 @@ fn stands<'a>(
     let mut shown = Standing {
         line: String::new(),
         tone: Tone::Quiet,
-        reason: couldnt_reason(sent, name, moved_to, now, zone),
+        reason: couldnt_reason(sent, name, (moved_to, naming), now, zone),
         try_now: false,
         try_again: false,
+        choose_model: false,
         send_now: behind.is_some_and(|behind| offers_send_now(sent, behind)),
         call_doctor: offers_doctor(&sent.state),
         edit: false,
@@ -243,7 +272,7 @@ fn stands<'a>(
     let not_sent = |reason: &str| {
         let given_back = sent
             .model_list
-            .map(|list: ModelList| list.given_back(serving));
+            .map(|list: ModelList| list.given_back(&serving, sentences::Language::English));
         format!("Not sent: {}", given_back.as_deref().unwrap_or(reason))
     };
     let send_again_from = |reason: &str| {
@@ -274,7 +303,9 @@ fn stands<'a>(
             // The list of AI models can't be used. Try now stays away only
             // while a time the runner named holds.
             (_, Some(_))
-                if let Some(why) = sent.model_list.and_then(|list| list.waiting(serving))
+                if let Some(why) = sent
+                    .model_list
+                    .and_then(|list| list.waiting(&serving, sentences::Language::English))
                     && let Some((_, end)) = sent.keeps_trying() =>
             {
                 says(&mut shown, WAITING_FOR_MODEL_LIST.into(), Tone::Temporary);
@@ -296,7 +327,10 @@ fn stands<'a>(
                 let line = if sent.waits_for_account() {
                     WAITING_FOR_ACCOUNT.into()
                 } else {
-                    waiting_line(MESSAGES_MODULE, unreachable)
+                    match sent.waits_until() {
+                        Some(until) => until.line(sentences::Language::English),
+                        None => waiting_line(MESSAGES_MODULE, unreachable),
+                    }
                 };
                 says(&mut shown, line, Tone::Temporary);
                 // What follows a semicolon says when Send again helps, and a
@@ -305,6 +339,15 @@ fn stands<'a>(
                     let why = reason.split("; ").next().unwrap_or(reason);
                     format!("{} {}", sentence(why), keeps_trying(end))
                 });
+                match sent.waits_until() {
+                    Some(Until::VaultOpens) => {
+                        shown.reason = Some(vault_locked(sentences::Language::English))
+                    }
+                    Some(Until::ChatIsBack | Until::ReplyGoesOn) => {
+                        shown.reason = sent.refused_for().map(sentence);
+                    }
+                    None => {}
+                }
                 shown.delete = true;
                 if !held_back {
                     offer_try_now(&mut shown);
@@ -413,10 +456,18 @@ fn stands<'a>(
         // A chat that is ending takes no new message, so one sent to it
         // can't go again either.
         SendState::HostRefused(_)
+        | SendState::TooLong(_)
         | SendState::Elsewhere
         | SendState::Archived
         | SendState::Released(_) => {
             says(&mut shown, COULDNT_BE_SENT.into(), Tone::Danger);
+            shown.edit = true;
+            shown.delete = true;
+        }
+        SendState::CheckFailed => {
+            says(&mut shown, COULDNT_BE_SENT.into(), Tone::Danger);
+            shown.reason = Some("A part of CortexKit couldn’t check your message.".into());
+            shown.try_again = to_session && sent.missing.is_empty();
             shown.edit = true;
             shown.delete = true;
         }
@@ -435,6 +486,13 @@ fn stands<'a>(
             shown.edit = true;
             shown.delete = true;
         }
+        SendState::ModelGone(_) => {
+            says(&mut shown, COULDNT_BE_SENT.into(), Tone::Danger);
+            shown.try_again = to_session;
+            shown.choose_model = to_session;
+            shown.edit = true;
+            shown.delete = true;
+        }
     }
     shown
 }
@@ -444,17 +502,6 @@ fn offer_try_now(shown: &mut Standing) {
     shown.try_now = true;
     shown.press = Some(Choice::TryNow);
     shown.tip = Some(TRY_NOW.into());
-}
-
-/// A reason given as a fragment, such as "this Alfonso is paused", as a
-/// sentence of its own: with a capital and a full stop.
-fn sentence(reason: &str) -> String {
-    let reason = reason.trim();
-    let mut words = capitalized(reason);
-    if !words.is_empty() && !words.ends_with(['.', '!', '?', '\u{2026}']) {
-        words.push('.');
-    }
-    words
 }
 
 /// A final refusal can be investigated even when the reply lacks the details
@@ -468,14 +515,18 @@ pub fn offers_doctor(state: &SendState) -> bool {
         | SendState::NotSent(_)
         | SendState::TryLater(_)
         | SendState::TooManyFiles(_)
+        | SendState::TooLong(_)
         | SendState::Unknown(_)
         | SendState::Moving
         | SendState::DeferredByMove
         | SendState::Elsewhere
         | SendState::Archived
         | SendState::Released(_)
+        | SendState::CheckFailed
         | SendState::Unconfirmed => false,
-        SendState::RunnerUnavailable | SendState::NeedsProgram(_) => false,
+        SendState::RunnerUnavailable | SendState::NeedsProgram(_) | SendState::ModelGone(_) => {
+            false
+        }
     }
 }
 
@@ -483,6 +534,7 @@ pub fn offers_doctor(state: &SendState) -> bool {
 /// chat allows it and no earlier press settled it.
 pub fn offers_send_now(sent: &Sent, behind: &Behind) -> bool {
     behind.send_now
+        && sent.replacement.is_none()
         && sent.state != SendState::Held
         && match &sent.promote {
             Promote::Not => true,
@@ -494,21 +546,31 @@ pub fn offers_send_now(sent: &Sent, behind: &Behind) -> bool {
 fn couldnt_reason<'a>(
     sent: &Sent,
     name: Option<&str>,
-    computer: impl FnOnce() -> Option<&'a str>,
+    (computer, naming): (impl FnOnce() -> Option<&'a str>, Naming<'_>),
     now: i64,
     zone: Zone,
 ) -> Option<String> {
     let name = name.unwrap_or("This Fonso");
     match &sent.state {
         SendState::HostRefused(reason) => reason.clone(),
+        SendState::TooLong(over) => Some(over.not_sent()),
         SendState::NeedsProgram(needs) => Some(needs.reason.clone().unwrap_or_else(|| {
-            if needs.broken {
+            if needs.switched_off {
+                "The program for this chat is switched off in Settings → Third-Party Harnesses."
+                    .into()
+            } else if needs.broken {
                 "The program this chat runs in doesn’t work with CortexKit.".into()
             } else {
                 "The program this chat runs in isn’t installed.".into()
             }
         })),
-        SendState::Archived => Some(crate::wire::transcript::archived_words(name)),
+        SendState::ModelGone(gone) => {
+            Some(gone.sentence(Whose::Fonso, naming, sentences::Language::English))
+        }
+        SendState::Archived => Some(crate::wire::transcript::archived_words(
+            name,
+            sentences::Language::English,
+        )),
         SendState::Moving => Some(format!(
             "{name} is moving to another computer. {SEND_AGAIN} once the move finishes."
         )),
@@ -542,6 +604,7 @@ mod tests {
             reason: None,
             try_now: false,
             try_again: false,
+            choose_model: false,
             send_now: false,
             call_doctor: false,
             edit: false,
@@ -673,7 +736,7 @@ mod tests {
     /// Send again as a new message, and Discard.
     #[test]
     fn standing_choices_for_every_send_state() {
-        use Choice::{CallDoctor, Delete, Discard, Edit, TryAgain};
+        use Choice::{CallDoctor, ChooseModel, Delete, Discard, Edit, TryAgain};
 
         fn expected(state: &SendState) -> &'static [Choice] {
             match state {
@@ -681,14 +744,16 @@ mod tests {
                 | SendState::Held
                 | SendState::Taken
                 | SendState::TooManyFiles(_) => &[],
-                SendState::NotSent(_) => &[Edit, Delete],
+                SendState::NotSent(_) | SendState::TooLong(_) => &[Edit, Delete],
                 SendState::TryLater(_) => &[TryAgain, Discard],
                 SendState::Unknown(_) => &[TryAgain, Delete],
                 SendState::Unconfirmed => &[Delete],
                 SendState::HostRefused(_) => &[CallDoctor, Edit, Delete],
-                SendState::Moving | SendState::RunnerUnavailable | SendState::NeedsProgram(_) => {
-                    &[TryAgain, Edit, Delete]
-                }
+                SendState::Moving
+                | SendState::RunnerUnavailable
+                | SendState::CheckFailed
+                | SendState::NeedsProgram(_) => &[TryAgain, Edit, Delete],
+                SendState::ModelGone(_) => &[TryAgain, ChooseModel, Edit, Delete],
                 SendState::DeferredByMove
                 | SendState::Elsewhere
                 | SendState::Archived
@@ -703,15 +768,25 @@ mod tests {
             SendState::NotSent("no link".into()),
             SendState::TryLater("busy".into()),
             SendState::TooManyFiles("too many files".into()),
+            SendState::TooLong(super::super::size::TooLong {
+                bytes: 77 * 1024,
+                max: 65_536,
+            }),
             SendState::Unknown("lost reply".into()),
             SendState::Unconfirmed,
             SendState::HostRefused(None),
             SendState::Moving,
             SendState::DeferredByMove,
             SendState::RunnerUnavailable,
+            SendState::CheckFailed,
             SendState::NeedsProgram(crate::wire::outbox::NeedsProgram {
+                switched_off: false,
                 broken: false,
                 reason: None,
+            }),
+            SendState::ModelGone(crate::wire::transcript::ModelGone {
+                end: crate::wire::transcript::ModelEnd::NotSignedIn,
+                model: None,
             }),
             SendState::Elsewhere,
             SendState::Released(None),

@@ -41,7 +41,9 @@ fn record(effect: Effect) {
         }
         Effect::WatchSession(watch) => route.session = Some(watch),
         Effect::Read(_) | Effect::WatchInventory(_) => {}
-        Effect::OpenPage(_) | Effect::CopyText(_) => panic!("a window effect went to the route"),
+        Effect::AtHome { .. } | Effect::OpenPage(_) | Effect::CopyText(_) => {
+            panic!("a window effect went to the route")
+        }
     });
 }
 

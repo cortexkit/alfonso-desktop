@@ -15,15 +15,23 @@ pub enum PresenceWatchMode {
     Targeted,
     Shared,
     Reviews,
+    TargetedResults,
+    SharedResults,
+    ReviewResults,
 }
 
 impl PresenceWatchMode {
-    fn requested(ready: bool, peer_announces_reviews: bool, receive_budget: usize) -> Self {
-        if ready && peer_announces_reviews && receive_budget >= 131_072 {
-            Self::Reviews
-        } else {
-            Self::Shared
+    fn requested(ready: bool, reviews: bool, results: bool, receive_budget: usize) -> Self {
+        match (ready && reviews && receive_budget >= 131_072, results) {
+            (true, true) => Self::ReviewResults,
+            (true, false) => Self::Reviews,
+            (false, true) => Self::SharedResults,
+            (false, false) => Self::Shared,
         }
+    }
+
+    pub(super) fn reviews(self) -> bool {
+        matches!(self, Self::Reviews | Self::ReviewResults)
     }
 
     fn params(self) -> &'static [u8] {
@@ -31,16 +39,31 @@ impl PresenceWatchMode {
             Self::Targeted => b"{}",
             Self::Shared => SHARED,
             Self::Reviews => br#"{"any_device":true,"reviews":true}"#,
+            Self::TargetedResults => br#"{"marks":true,"results":true}"#,
+            Self::SharedResults => br#"{"any_device":true,"marks":true,"results":true}"#,
+            Self::ReviewResults => {
+                br#"{"any_device":true,"marks":true,"results":true,"reviews":true}"#
+            }
         }
     }
 
-    fn fallback(self) -> Option<Self> {
+    fn fallback(self, results: bool) -> Option<Self> {
         match self {
+            Self::ReviewResults => Some(Self::Reviews),
+            Self::SharedResults => Some(Self::Shared),
+            Self::TargetedResults => Some(Self::Targeted),
+            Self::Reviews if results => Some(Self::SharedResults),
+            Self::Shared if results => Some(Self::TargetedResults),
             Self::Reviews => Some(Self::Shared),
             Self::Shared => Some(Self::Targeted),
             Self::Targeted => None,
         }
     }
+}
+
+fn peer_announces_results(_session: &OriginSession) -> bool {
+    // The next client library can ask the authenticated session for this feature.
+    false
 }
 
 pub(super) struct Opened {
@@ -56,6 +79,7 @@ pub(super) type Retry = Pin<Box<dyn Future<Output = Result<Opened, LinkError>> +
 struct Refused {
     session: Arc<OriginSession>,
     fallback: PresenceWatchMode,
+    results: bool,
 }
 
 /// A route can outlast many sessions. Use the session that actually refused
@@ -100,7 +124,7 @@ impl Subscriptions {
         self,
         peer: PublicKey,
         session: Arc<OriginSession>,
-        fallback: PresenceWatchMode,
+        (fallback, results): (PresenceWatchMode, bool),
         cutoff: Instant,
         private: bool,
     ) -> Retry {
@@ -108,11 +132,12 @@ impl Subscriptions {
             *self.refused() = Some(Refused {
                 session: session.clone(),
                 fallback,
+                results,
             });
             let watch = open(&session, fallback, cutoff)
                 .await
                 .map_err(|error| end_error(peer, error, private))?;
-            Ok(self.opened(watch, peer, session, fallback, cutoff, private))
+            Ok(self.opened(watch, peer, session, (fallback, results), cutoff, private))
         })
     }
 
@@ -122,13 +147,23 @@ impl Subscriptions {
         cutoff: Instant,
         private: bool,
     ) -> Result<Option<Opened>, LinkError> {
-        let Some(Refused { session, fallback }) = self.refused().clone() else {
+        let Some(Refused {
+            session,
+            fallback,
+            results,
+        }) = self.refused().clone()
+        else {
             return Ok(None);
         };
         match open(&session, fallback, cutoff).await {
-            Ok(watch) => Ok(Some(
-                self.opened(watch, peer, session, fallback, cutoff, private),
-            )),
+            Ok(watch) => Ok(Some(self.opened(
+                watch,
+                peer,
+                session,
+                (fallback, results),
+                cutoff,
+                private,
+            ))),
             Err(WatchError::SessionClosed) => {
                 // Nothing was written. A new session gets its own hello decision.
                 let mut held = self.refused();
@@ -154,13 +189,22 @@ impl Subscriptions {
     ) -> Result<Opened, WatchError> {
         // The client advertises this fixed local receive limit in its hello.
         // The peer's one-sided announcement belongs to this exact session.
+        let results = peer_announces_results(&session);
         let mode = PresenceWatchMode::requested(
             ready,
             session.peer_announces_presence_review(),
+            results,
             DEFAULT_MAX_BODY_BYTES as usize,
         );
         let watch = open(&session, mode, cutoff).await?;
-        Ok(self.opened(watch, peer, Arc::new(session), mode, cutoff, private))
+        Ok(self.opened(
+            watch,
+            peer,
+            Arc::new(session),
+            (mode, results),
+            cutoff,
+            private,
+        ))
     }
 
     fn opened(
@@ -168,13 +212,13 @@ impl Subscriptions {
         watch: Watch,
         peer: PublicKey,
         session: Arc<OriginSession>,
-        mode: PresenceWatchMode,
+        (mode, results): (PresenceWatchMode, bool),
         cutoff: Instant,
         private: bool,
     ) -> Opened {
-        let retry = mode.fallback().map(|fallback| {
+        let retry = mode.fallback(results).map(|fallback| {
             self.clone()
-                .on_refusal(peer, session.clone(), fallback, cutoff, private)
+                .on_refusal(peer, session.clone(), (fallback, results), cutoff, private)
         });
         Opened {
             watch,
@@ -254,8 +298,62 @@ pub(super) fn end_error(peer: PublicKey, error: WatchError, private: bool) -> Li
 #[test]
 fn paired_presence_transport_requires_the_local_receive_budget_and_both_offers() {
     use PresenceWatchMode::{Reviews, Shared};
-    assert_eq!(PresenceWatchMode::requested(true, true, 131_071), Shared);
-    assert_eq!(PresenceWatchMode::requested(false, true, 131_072), Shared);
-    assert_eq!(PresenceWatchMode::requested(true, false, 131_072), Shared);
-    assert_eq!(PresenceWatchMode::requested(true, true, 131_072), Reviews);
+    assert_eq!(
+        PresenceWatchMode::requested(true, true, false, 131_071),
+        Shared
+    );
+    assert_eq!(
+        PresenceWatchMode::requested(false, true, false, 131_072),
+        Shared
+    );
+    assert_eq!(
+        PresenceWatchMode::requested(true, false, false, 131_072),
+        Shared
+    );
+    assert_eq!(
+        PresenceWatchMode::requested(true, true, false, 131_072),
+        Reviews
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn paired_presence_transport_result_modes_keep_legacy_params_and_refusals() {
+    use PresenceWatchMode::*;
+    for (mode, params, fallback) in [
+        (
+            ReviewResults,
+            br#"{"any_device":true,"marks":true,"results":true,"reviews":true}"#.as_slice(),
+            Some(Reviews),
+        ),
+        (
+            SharedResults,
+            br#"{"any_device":true,"marks":true,"results":true}"#.as_slice(),
+            Some(Shared),
+        ),
+        (
+            TargetedResults,
+            br#"{"marks":true,"results":true}"#.as_slice(),
+            Some(Targeted),
+        ),
+    ] {
+        assert_eq!(mode.params(), params);
+        assert_eq!(mode.fallback(true), fallback);
+    }
+    assert_eq!(Reviews.fallback(true), Some(SharedResults));
+    assert_eq!(Shared.fallback(true), Some(TargetedResults));
+    assert_eq!(
+        PresenceWatchMode::requested(false, true, true, 131_072),
+        SharedResults
+    );
+    assert_eq!(
+        PresenceWatchMode::requested(true, true, true, 131_072),
+        ReviewResults
+    );
+    assert_eq!(Reviews.params(), br#"{"any_device":true,"reviews":true}"#);
+    assert_eq!(Shared.params(), br#"{"any_device":true}"#);
+    assert_eq!(Targeted.params(), b"{}");
+    assert_eq!(Reviews.fallback(false), Some(Shared));
+    assert_eq!(Shared.fallback(false), Some(Targeted));
+    assert_eq!(Targeted.fallback(false), None);
 }

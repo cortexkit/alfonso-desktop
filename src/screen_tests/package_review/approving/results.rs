@@ -189,7 +189,7 @@ fn approve_from_the_result(rt: &mut Runtime<App>, here: &Here) -> String {
         shows(rt, "Approved @example/flow-board-tidy 1.0.0 for Studio.")
             && computer_rows(rt) == ["Studio \u{b7} This computer: Ready to use"]
     });
-    assert!(shows(rt, "The persona and its flow are ready."));
+    assert!(shows(rt, "The persona and its automation are ready."));
     assert_eq!(here.status_keys(), std::slice::from_ref(&key));
     key
 }
@@ -220,7 +220,7 @@ fn the_install_keeps_its_own_result_and_the_receipt_lists_this_computer_alone() 
         computer_rows(rt).first().map(String::as_str) == Some("This computer: Ready to use")
     });
     assert!(shows(&rt, "All listed versions are ready."));
-    assert!(!shows(&rt, "The persona and its flow are ready."));
+    assert!(!shows(&rt, "The persona and its automation are ready."));
     assert_eq!(here.count(Op::CatalogReviewApply), 2);
 }
 

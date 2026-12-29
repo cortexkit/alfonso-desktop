@@ -93,10 +93,10 @@ fn press_button(rt: &mut Runtime<App>, press: Press) {
 }
 
 #[test]
-fn a_private_persona_is_listed_with_where_it_is_kept_and_its_card_offers_four_buttons() {
+fn a_private_persona_is_listed_under_yours_and_its_card_offers_four_buttons() {
     let rt = scene("persona-editor-private", SIZE);
     assert!(shows(&rt, "Reviewer"));
-    assert!(shows(&rt, "Private \u{b7} Studio"));
+    assert!(shows(&rt, "Yours"));
     assert!(shows(&rt, "Private on Studio"));
     assert!(shows(&rt, "Code 2.0.0"), "copied from Code 2.0.0");
     assert!(shows(
@@ -120,6 +120,22 @@ fn a_private_persona_is_listed_with_where_it_is_kept_and_its_card_offers_four_bu
     let used_by = rect_of(&rt, USED_BY_KEY).expect("who uses it is drawn")[1];
     assert!(top_of(&rt, "Code 2.0.0") < used_by);
     assert!(used_by < top_of(&rt, "Publish only if you want to share it publicly."));
+}
+
+#[test]
+fn personas_page_groups_rows_and_opens_the_private_actions() {
+    let mut rt = scene("catalog-personas-list", SIZE);
+    assert!(top_of(&rt, "Yours") < top_of(&rt, "Morning assistant"));
+    assert!(top_of(&rt, "Morning assistant") < top_of(&rt, "Reviewer"));
+    assert!(top_of(&rt, "Reviewer") < top_of(&rt, "From CortexKit"));
+    assert!(top_of(&rt, "From CortexKit") < top_of(&rt, "Assistant"));
+    let pane = list_pane(&rt);
+    let more = format!("{}-More…", super::row_key(pane, &Pick::Private(reviewer())));
+    let more = rect_of(&rt, &more).expect("More… beside Reviewer");
+    click(&mut rt, more);
+    settle(&mut rt, 2);
+    assert!(shows(&rt, Press::Fork.words()));
+    assert!(shows(&rt, Press::Delete.words()));
 }
 
 #[test]
@@ -157,7 +173,7 @@ fn publish_opens_the_preparation_and_delete_its_own_confirmation_naming_the_comp
     press_button(&mut rt, Press::Delete);
     assert!(matches!(dialog(&rt), Some(Dialog::PersonaSave(_))));
     assert!(shows(&rt, "Delete Reviewer?"));
-    assert!(shows(&rt, "Reviewer  \u{b7}  Private on Studio"));
+    assert!(shows(&rt, "Reviewer \u{b7} Private on Studio"));
 }
 
 #[test]
@@ -175,7 +191,7 @@ fn fork_on_an_installed_persona_copies_its_installed_release() {
     // The installed version, not the newer one the Catalog lists.
     assert_eq!(release.version.as_str(), "2.0.0");
     assert_eq!(title, "Code");
-    assert!(shows(&rt, "Fork Code"));
+    assert!(shows(&rt, "Make a copy of Code"));
 }
 
 #[test]
@@ -262,12 +278,12 @@ fn the_keyboard_picks_the_private_row_and_presses_a_cards_button() {
         Some(Dialog::PersonaEditor(opened)) => opened.tab(),
         _ => panic!("the editor is open"),
     };
-    assert_eq!(tab(&rt), Tab::Overview);
-    assert!(focused(&rt).is_some_and(|key| key.ends_with("-tab-Overview")));
+    assert_eq!(tab(&rt), Tab::Persona);
+    assert!(focused(&rt).is_some_and(|key| key.ends_with("-tab-Persona")));
     for (key, then) in [
-        (Key::Right, Tab::Instructions),
         (Key::Right, Tab::Tools),
-        (Key::Left, Tab::Instructions),
+        (Key::Right, Tab::Skills),
+        (Key::Left, Tab::Tools),
     ] {
         rt.key(KeyEvent {
             key,
@@ -548,6 +564,44 @@ fn a_failed_read_after_a_save_keeps_the_personas_shown() {
     assert_eq!(asked.get(), 3, "read again by itself");
     polled(&mut rt, 1_000.);
     assert_eq!(asked.get(), 3, "a list that was read is left alone");
+}
+
+/// A package without a title is headed with its short name, and its full name
+/// stands under that, on a persona's page as on every other package's.
+#[test]
+fn a_catalog_persona_is_headed_with_its_short_name() {
+    let rt = scene("catalog-scope-persona", SIZE);
+    let name = "catalog-side-name";
+    assert_eq!(
+        text_of(&rt, name).as_deref(),
+        Some("@cortexkit/persona-cto")
+    );
+    let [x, y, _, _] = rect_of(&rt, name).unwrap();
+    let mut words = rt.elements().into_iter().filter(|e| !e.exiting);
+    assert!(
+        words.any(|e| {
+            e.text.as_deref() == Some("persona-cto")
+                && e.rect[0] >= x
+                && e.rect[1] < y
+                && y - e.rect[1] < 40.
+        }),
+        "the short name stands right over the full one"
+    );
+}
+
+/// A persona's page says what every other package's page says of it.
+#[test]
+fn a_catalog_persona_has_the_rows_of_every_package() {
+    let rt = scene("catalog-scope-persona", SIZE);
+    let says = |label: &str| {
+        let words = rt.elements().into_iter().filter(|e| !e.exiting);
+        let mut labels = words.filter_map(|e| e.label);
+        labels.any(|said| said.starts_with(label))
+    };
+    for row in ["Kind: Persona", "Publisher: CortexKit", "Version: 1.0.0"] {
+        assert!(says(row), "{row:?} is missing");
+    }
+    assert!(says("Here: "));
 }
 
 // --- Who uses a private persona ---------------------------------------------------

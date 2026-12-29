@@ -17,6 +17,9 @@ struct Known {
     first_observed: u64,
     last_observed: u64,
     display_issued: u64,
+    /// Only list pages report whether the last turn failed. A model receipt
+    /// can supersede other display fields without superseding this one.
+    failure_issued: Option<u64>,
     /// The epoch of the watch whose list page last accepted this row. Kept
     /// apart from `last_observed`, which open receipts and changed notices
     /// also move: neither shows that the service still lists the row as it is
@@ -83,6 +86,12 @@ impl Rows {
                 return Err(RowRejection::ChangedEvidence);
             }
             known.last_observed = now;
+            if matches!(source, Source::Page { .. })
+                && known.failure_issued.is_none_or(|last| issued >= last)
+            {
+                known.failure_issued = Some(issued);
+                known.row.last_turn_failed = row.last_turn_failed;
+            }
             if issued >= known.display_issued {
                 known.display_issued = issued;
                 known.row.title = row.title;
@@ -97,6 +106,7 @@ impl Rows {
                 first_observed: now,
                 last_observed: now,
                 display_issued: issued,
+                failure_issued: matches!(source, Source::Page { .. }).then_some(issued),
                 accepted: None,
                 contradicted: None,
             });

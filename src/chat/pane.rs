@@ -19,6 +19,7 @@ use alfonso_core::model::Agent;
 use alfonso_core::pane_keys::CHAT_SCROLL_STEP;
 use alfonso_core::panes::chat_files::WAITING_FOR_FILE;
 use alfonso_core::panes::chat_start;
+use alfonso_core::panes::model_gone;
 use alfonso_core::panes::newest::Conversation;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::start_status::StartStatus;
@@ -33,6 +34,7 @@ use rune_kit::{ScrollBar, TextArea};
 use super::binding::ChatBinding;
 use super::chat_ref::{ChatRef, Drawn};
 use super::draw::{Around, Tones, chat_row};
+use super::fold::Now;
 use super::items::{Does, Entry, Item, Pinned};
 use super::levels::{Level, ResolvedDetail, View, Width};
 use super::ring::{Controls, Ring, Stops};
@@ -42,8 +44,8 @@ use crate::icons;
 use crate::panes::newest;
 use crate::shown::Shown;
 use crate::state::{App, ChatLook, InWindow, Which, WindowId};
-use crate::ui::icon;
 use crate::ui::scale::{self, CONTROL_REGULAR, RADIUS_CARD, S2, S4, S6, S8, S10, S12};
+use crate::ui::{MEDIUM, icon};
 
 #[cfg(test)]
 mod checked;
@@ -53,6 +55,7 @@ mod shared;
 mod shown_rows;
 
 use listed::Listed;
+use place::Stands;
 pub(crate) use shared::PartsNow;
 use shared::{Shared, SharedParts};
 use shown_rows::{Sendable, next_look};
@@ -90,8 +93,7 @@ pub struct Chat {
     pub(crate) made_at: Level,
     /// Whether the Alfonso, or whoever else answers in the chat, works.
     live: bool,
-    /// How long the turn has run, in words; empty while none runs.
-    elapsed: String,
+    elapsed: Ran,
     /// The words of the line at the chat's end.
     doing: String,
     /// Which parts the keyboard's ring can act on besides those the rows
@@ -105,6 +107,18 @@ pub struct Chat {
 /// The query each resumed web search row names in place of its own title,
 /// by the row's id. Only rows whose stored record names a query are here.
 pub type Titles = std::collections::BTreeMap<String, String>;
+
+/// How long the turn of a chat has run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Ran {
+    /// None runs, or nobody knows since when.
+    #[default]
+    Unknown,
+    /// The words that one of the design's samples has. They stand still.
+    Words(String),
+    /// Since this moment, in Unix milliseconds. The time goes on every second.
+    Since(i64),
+}
 
 /// What one pane shows and which parts the person opened, independent of
 /// any other view of the same messages.
@@ -121,6 +135,8 @@ pub struct PaneChat {
     parts: SharedParts,
     /// What it keeps of a chat that is one list.
     listed: Option<Listed>,
+    /// Where it stands in its chat, whatever that is drawn from.
+    pub(crate) stands: Stands,
     /// Whether the chat holds anything, shown or not.
     any: bool,
     /// The number of the chat's last change that the rows are made from.
@@ -161,8 +177,11 @@ pub struct PaneChat {
     /// Whether the Alfonso works, and whether the rows are made for it.
     live: bool,
     works: bool,
+    /// The Fonso lives where the app can't read its chat, so nobody here
+    /// knows whether it works now, whatever the chat said last.
+    unseen: bool,
     /// How long the turn has run. Only the line that says so reads it.
-    elapsed: Shown<String>,
+    elapsed: Shown<Ran>,
     /// What the line at the chat's end names while the Alfonso works and the
     /// chat hides its work: the running call's words, without the line's
     /// trailing ellipsis ([`alfonso_core::wire::transcript::moving_words`]).
@@ -184,7 +203,7 @@ pub struct PaneChat {
 /// chat library's wording.
 fn thinking() -> String {
     use alfonso_core::wire::transcript::{NoFacts, moving_words};
-    moving_words(None, &NoFacts)
+    moving_words(None, &NoFacts, sentences::Language::English)
 }
 
 /// One unsent message per Alfonso, regardless of the pane or the window it
@@ -196,6 +215,7 @@ pub(crate) struct Composer {
     /// functions (`state::chat_drafts`), which bring every window's editors
     /// along.
     pub(crate) draft: alfonso_core::drafts::Shared,
+    pub(crate) measure: super::too_long::Measure,
     pub files: alfonso_core::panes::chat_files::ChatFiles,
 }
 
@@ -203,6 +223,7 @@ impl Composer {
     pub(crate) fn new(draft: alfonso_core::drafts::Draft) -> Self {
         Self {
             draft: alfonso_core::drafts::Shared::new(draft),
+            measure: Default::default(),
             files: Default::default(),
         }
     }
@@ -245,7 +266,7 @@ impl Chat {
             shared: Shared::default(),
             made_at: level,
             live,
-            elapsed,
+            elapsed: Ran::Words(elapsed),
             doing: thinking(),
             controls: Arc::default(),
             ring_inputs: None,
@@ -319,7 +340,7 @@ impl Chat {
     pub(crate) fn replace(&mut self, items: Vec<Item>, live: bool, elapsed: String) {
         self.take_items(items, live);
         self.live = live;
-        self.elapsed = elapsed;
+        self.elapsed = Ran::Words(elapsed);
     }
 
     /// The turn is over and nothing else changed, as [`Self::replace`]
@@ -345,7 +366,7 @@ impl Chat {
 
     #[cfg(test)]
     pub fn set_elapsed(&mut self, elapsed: String) {
-        self.elapsed = elapsed;
+        self.elapsed = Ran::Words(elapsed);
     }
 
     /// Says what the Alfonso does.
@@ -462,8 +483,8 @@ impl PaneChat {
             .collect()
     }
 
-    /// When the running calls in sight began, in Unix milliseconds, where that is
-    /// known.
+    /// When the running calls in sight began, and the turn if the line that says
+    /// for how long it runs is in sight, in Unix milliseconds, where that is known.
     pub(crate) fn running_in_sight(&self) -> impl Iterator<Item = i64> {
         let end = self.seen.end.min(self.list.len());
         let rows = self.list.rows().get(self.seen.start.min(end)..end);
@@ -473,8 +494,21 @@ impl PaneChat {
                 Entry::Call(call) => call.running_since(),
                 _ => None,
             },
+            What::Now(Now::Working) => match Shown::peek(&self.elapsed) {
+                Ran::Since(at) => Some(*at),
+                Ran::Unknown | Ran::Words(_) => None,
+            },
             _ => None,
         })
+    }
+
+    /// Takes how long the turn has run. Says whether that is something else.
+    fn runs_for(&mut self, ran: &Ran) -> bool {
+        let differs = Shown::peek(&self.elapsed) != ran;
+        if differs {
+            (*self.elapsed).clone_from(ran);
+        }
+        differs
     }
 
     /// Whether the pane's chat held anything when the pane last took it.
@@ -488,11 +522,12 @@ impl PaneChat {
             subject,
             level: detail.level,
             width: detail.width,
-            view: Steps::new(view.clone()),
+            view: Steps::new(view.clone(), sentences::Language::English),
             settings: view,
             settled: true,
             parts: SharedParts::default(),
             listed: None,
+            stands: Stands::default(),
             any: false,
             taken: 0,
             anew: None,
@@ -510,6 +545,7 @@ impl PaneChat {
             controls: Arc::default(),
             live: false,
             works: false,
+            unseen: false,
             elapsed: Shown::default(),
             doing: Shown::new(thinking()),
             titles: Arc::default(),
@@ -518,6 +554,12 @@ impl PaneChat {
             #[cfg(test)]
             built_rows: std::cell::Cell::new(0),
         }
+    }
+
+    /// Notes whether the chat can't be read where its Fonso lives now, for the
+    /// next change it takes.
+    pub(crate) fn note_unseen(&mut self, unseen: bool) {
+        self.unseen = unseen;
     }
 
     /// Updates only the projection or drawing settings that changed, while
@@ -530,9 +572,10 @@ impl PaneChat {
         let changed = self.set_detail_inner(detail, view);
         let different_items =
             !self.parts.same(&chat.shared.parts) || self.taken != chat.shared.number();
-        let different_live = self.live != chat.live;
+        let live = chat.live && !self.unseen;
+        let different_live = self.live != live;
         if different_items || changed.0 || different_live {
-            self.live = chat.live;
+            self.live = live;
             if !self.live {
                 self.stream.clear();
             }
@@ -542,15 +585,10 @@ impl PaneChat {
         }
         // The line at the chat's end reads these, and no other row, so a
         // pane without that line isn't drawn again for them.
-        let mut different_lines = false;
-        for (own, words) in [
-            (&mut self.elapsed, &chat.elapsed),
-            (&mut self.doing, &chat.doing),
-        ] {
-            if Shown::peek(own) != words {
-                own.clone_from(words);
-                different_lines = true;
-            }
+        let mut different_lines = self.runs_for(&chat.elapsed);
+        if *Shown::peek(&self.doing) != chat.doing {
+            self.doing.clone_from(&chat.doing);
+            different_lines = true;
         }
         let pane =
             different_items || different_controls || different_live || changed.0 || changed.1;
@@ -898,7 +936,7 @@ pub(crate) fn quick_pane(
     let subject = Subject::quick(chat);
     let shown = reader(s, pane, subject).unwrap_or_else(|| {
         beside_box(
-            super::quick::nothing_yet(s),
+            super::restore_folder::quick(s, pane).unwrap_or_else(|| super::quick::nothing_yet(s)),
             pane,
             binding,
             s,
@@ -1018,7 +1056,14 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
             .px(scale::HISTORY_INSET)
             .child(start_notice(s, pane, agent, start, false))
     } else if let Some(look) = refused {
-        let words = look.notice.as_deref().unwrap_or(NotReadable::WORDS);
+        let fallback;
+        let words = match look.notice.as_deref() {
+            Some(words) => words,
+            None => {
+                fallback = NotReadable::words(sentences::Language::English);
+                &fallback
+            }
+        };
         let notice = crate::panes::notice(s, pane, crate::views::Component::Chat, words).body;
         // A chat that no app may read shows what the person sent it, and nothing
         // else is held of it.
@@ -1051,7 +1096,7 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
     } else if let Some(chat) = reader(s, pane, subject) {
         return chat;
     } else {
-        nothing_yet(s, agent)
+        super::restore_folder::project(s, pane, agent).unwrap_or_else(|| nothing_yet(s, agent))
     };
     beside_box(notice, pane, binding, s, |side, column| {
         composer(
@@ -1063,6 +1108,32 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
             super::approval::header(s, pane, &agent.id),
         )
     })
+}
+
+/// Where a Fonso whose chat didn't start is hired again: where it was.
+enum HiresInto {
+    Project(String),
+    Workspace(String),
+}
+
+/// None where this computer doesn't list the place, as with a Fonso of a
+/// paired computer, so that no button leads nowhere.
+fn hires_again(s: &App, agent: &str) -> Option<HiresInto> {
+    // The watch can replace a failed hire with a different status between
+    // drawing the shortcut and pressing it.
+    if !s.data.chat_start(agent).is_some_and(chat_start::can_retire) {
+        return None;
+    }
+    let row = s.agent(agent)?;
+    let seat = s.data.residence(agent).and_then(|row| row.seat.as_deref());
+    if seat == Some("workspace_head") {
+        let workspace = row.workspace.as_ref()?.id.clone();
+        crate::dialog::hire::cto_place(s, &workspace)?;
+        return Some(HiresInto::Workspace(workspace));
+    }
+    let project = row.project_id.clone()?;
+    crate::dialog::hire::project_place(s, &project)?;
+    Some(HiresInto::Project(project))
 }
 
 fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, compact: bool) -> El {
@@ -1095,14 +1166,35 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
                 .wrap_anywhere(),
         )
     });
-    let retire = chat_start::can_retire(start).then(|| {
+    // A chat that stopped after its first start is no failed hire: its Fonso
+    // may go on elsewhere, so nothing here offers to retire it.
+    let failed_hire = |s: &App, id: &str| {
+        super::composer::never_starts(s, id)
+            && s.data.chat_start(id).is_some_and(chat_start::can_retire)
+    };
+    let retire = failed_hire(s, &agent.id).then(|| {
         let id = agent.id.clone();
         crate::ui::action::compact(s, chat_start::RETIRE, None, true, move |s, tx| {
-            if s.data.chat_start(&id).is_some_and(chat_start::can_retire) {
+            if failed_hire(s, &id) {
                 crate::dialog::details::open_agent_retirement(s, &id, tx);
             }
         })
         .key(format!("chat-start-retire-{pane}"))
+    });
+    let again = (failed_hire(s, &agent.id) && hires_again(s, &agent.id).is_some()).then(|| {
+        let id = agent.id.clone();
+        crate::ui::action::compact(s, chat_start::HIRE_AGAIN, None, true, move |s, tx| {
+            match hires_again(s, &id) {
+                Some(HiresInto::Project(project)) => {
+                    crate::dialog::hire::open_project(s, &project, tx);
+                }
+                Some(HiresInto::Workspace(workspace)) => {
+                    crate::dialog::hire::open_cto(s, &workspace, tx);
+                }
+                None => {}
+            }
+        })
+        .key(format!("chat-start-again-{pane}"))
     });
     // Only a card that waits in Approvals here can be opened.
     let waits = chat_start::card(start).filter(|id| s.model.asks.iter().any(|ask| ask.id == *id));
@@ -1137,6 +1229,7 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .child(words.grow(1.))
             .children(open_card)
             .children(retire)
+            .children(again)
     } else {
         col()
             .w_full()
@@ -1146,7 +1239,14 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .items_center()
             .child(words.items_center())
             .children(open_card)
-            .children(retire)
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(S8)
+                    .children(retire)
+                    .children(again),
+            )
     };
     notice.key(format!("chat-start-notice-{pane}"))
 }
@@ -1173,7 +1273,10 @@ pub(crate) fn marked_reader(
     subject: Subject,
     marked: Option<Marked>,
 ) -> Option<El> {
-    let chat = s.chat_of(s.id(), pane, &subject).filter(|chat| chat.any)?;
+    let chat = s.chat_of(s.id(), pane, &subject)?;
+    if !chat.any || chat.awaits_its_place() {
+        return None;
+    }
     // How wide the pane was last drawn. Rune runs the view again when that
     // changes; before the pane's first frame there is no figure, and the
     // chat is laid out for a pane with room.
@@ -1271,9 +1374,6 @@ pub(crate) fn marked_reader(
     )
 }
 
-/// What a Fonso's message box is measured by, with its notes over and under it.
-pub(crate) const MEASURED_BOX: &str = "chat-box-measured";
-
 fn composer(
     s: &InWindow,
     pane: u64,
@@ -1288,10 +1388,13 @@ fn composer(
         row().w_full().justify_center().pb(S12).child(column)
     };
     if let Some(away) = s.data.moved_away(&agent.id) {
-        let own = s.window().boxes.chat(&agent.id);
-        let least = own.and_then(|own| own.height.get());
-        let notice = super::moved_away::notice(s, pane, agent, away, least, &tones);
-        return Some(below(notice));
+        return Some(below(super::moved_away::notice(
+            s, pane, agent, away, &tones,
+        )));
+    }
+    // What was typed before stays kept with the chat's draft.
+    if super::composer::never_starts(s, &agent.id) {
+        return None;
     }
     let composer = s.composer(&agent.id)?;
     // The window's poll makes its editors before it draws; until then the
@@ -1310,18 +1413,7 @@ fn composer(
             &made
         }
     };
-    let (window, id) = (s.id(), agent.id.clone());
-    // How high the box is, for the notice that takes its place when the Fonso
-    // moves out of reach. No draw reads it before that.
-    let prompt = alfonso_prompt(s, pane, agent, (composer, own), &tones, approval)
-        .key(MEASURED_BOX)
-        .on_drawn_layout_tx(move |s: &mut App, [_, _, _, height], tx| {
-            let window = s.windows.find(window);
-            if let Some(own) = window.and_then(|window| window.boxes.chat(&id)) {
-                own.height.set(Some(height));
-            }
-            tx.live_only();
-        });
+    let prompt = alfonso_prompt(s, pane, agent, (composer, own), &tones, approval);
     Some(below(
         col()
             .w_full()
@@ -1336,6 +1428,7 @@ fn composer(
                     .min_w(0.)
                     .children(super::moving::line(s, agent, &tones)),
             )
+            .children(crate::dialog::model_moment::fonso_row(s, &agent.id))
             .child(prompt),
     ))
 }
@@ -1562,37 +1655,42 @@ fn reader_viewport(
             }
             false
         });
-    let viewport = col()
-        .key(subject.viewport(pane))
-        .role("list")
-        .label(match (subject.alfonso(s), subject.quick_name()) {
-            (Some(agent), _) => format!("Chat with {}", agent.name),
-            (None, Some(_)) => "Chat".to_owned(),
-            (None, None) => "Run transcript".to_owned(),
-        })
-        .w_full()
-        .grow(1.)
-        .shrink()
-        .min_h(0.)
-        // Opens at its end and stays there while rows are added, until the
-        // person scrolls away. Where the chat goes on under the last row that
-        // is no end: more of it comes in there, and the first row in sight
-        // keeps its place.
-        .scroll(match chat.goes_on_below() {
-            true => ScrollSpec::default(),
-            false => ScrollSpec::stick_bottom(),
-        })
-        // The wheel still scrolls the list; it is only heard here to know that
-        // the person moves by hand.
-        .on_wheel(move |s: &mut App, ev: WheelEvent, tx| {
-            let by_hand = ev.dy != 0. && !ev.momentum && !up_of.read_only();
-            if by_hand && s.windows.has(tx.window_key()) {
-                super::going::scrolled(s, tx.window_key(), pane);
-            }
-            false
-        })
-        .child(list);
-    // The window's root lands every change at once (`root` in `main.rs`),
+    // Chat navigation measures individual stops against the viewport, even
+    // when it first has to bring an unmounted row into view.
+    let viewport = crate::ui::scroll_fade_only(
+        col()
+            .key(subject.viewport(pane))
+            .role("list")
+            .label(match (subject.alfonso(s), subject.quick_name()) {
+                (Some(agent), _) => format!("Chat with {}", agent.name),
+                (None, Some(_)) => "Chat".to_owned(),
+                (None, None) => "Run transcript".to_owned(),
+            })
+            .w_full()
+            .grow(1.)
+            .shrink()
+            .min_h(0.)
+            // Opens at its end and stays there while rows are added, until the
+            // person scrolls away. Where the chat goes on under the last row that
+            // is no end: more of it comes in there, and the first row in sight
+            // keeps its place.
+            .scroll(match chat.goes_on_below() {
+                true => ScrollSpec::default(),
+                false => ScrollSpec::stick_bottom(),
+            }),
+        scale::CONVERSATION_FADE,
+    )
+    // The wheel still scrolls the list; it is only heard here to know that
+    // the person moves by hand.
+    .on_wheel(move |s: &mut App, ev: WheelEvent, tx| {
+        let by_hand = ev.dy != 0. && !ev.momentum && !up_of.read_only();
+        if by_hand && s.windows.has(tx.window_key()) {
+            super::going::scrolled(s, tx.window_key(), pane);
+        }
+        false
+    })
+    .child(list);
+    // The window's root lands every change at once (`root` in `lib.rs`),
     // which would also stop the glide the poll asked for.
     let glide = s.window().chat_gliding.get(&pane);
     let viewport = if glide.is_some_and(|glide| glide.turned == chat.turned) {
@@ -2067,9 +2165,12 @@ pub(crate) fn hints<'a>(
     let mut hints = alfonso_core::panes::chat_ring::hints(kind, model, offered);
     // A quick session that is gone takes no more words, and neither does a
     // Fonso that can't be reached. A quick session's messages wait nowhere to
-    // be sent sooner.
+    // be sent sooner, and nothing can send one sooner to such a Fonso.
     let writes = super::composer::takes_words(s, chat);
-    let waits = matches!(chat, ChatRef::Agent(_));
+    let waits = match chat {
+        ChatRef::Agent(agent) => !s.data.out_of_hand(agent),
+        ChatRef::Quick(_) => false,
+    };
     hints.retain(|(key, says)| {
         (waits || *key != "s") && (writes || (*key != "q" && *says != "Write"))
     });
@@ -2135,6 +2236,7 @@ pub(super) struct MessageBox<'a> {
     pub drafted: bool,
     /// Whether a file of the message isn't ready, so that Send waits for it.
     pub waits_for_file: bool,
+    pub too_long: Option<alfonso_core::wire::outbox::size::TooLong>,
     /// Whether a file is being dragged over the box.
     pub file_over: bool,
     pub look: &'a ChatLook,
@@ -2259,9 +2361,14 @@ fn alfonso_prompt(
             )
         }))
         .chain(
-            (s.data.says_no_link(&agent.id))
-                .then(|| away_line(s, agent))
-                .flatten()
+            s.data
+                .arrival_note(&agent.id)
+                .or_else(|| {
+                    s.data
+                        .says_no_link(&agent.id)
+                        .then(|| away_line(s, agent))
+                        .flatten()
+                })
                 .map(|line| ("away-line", line, c.ink_3)),
         )
         .collect();
@@ -2272,8 +2379,10 @@ fn alfonso_prompt(
             chat: ChatRef::Agent(&agent.id),
             shown: Drawn::Agent(wake_shown, s.data.chat_at(&agent.id)),
             draft: &own.editor.draft,
-            drafted: chat.has_message(),
+            // A message with a file that is gone can't go, as an empty one can't.
+            drafted: chat.has_message() && chat.files.lost.is_empty(),
             waits_for_file: chat.files.preparing() > 0,
+            too_long: super::too_long::agent(s, &agent.id, true),
             file_over: own.file_over == Some(pane),
             look,
             away: s.data.says_no_link(&agent.id),
@@ -2284,6 +2393,7 @@ fn alfonso_prompt(
                 s,
                 ChatRef::Agent(&agent.id),
                 &chat.files.staged,
+                &chat.files.lost,
                 chat.files.waiting(),
             ),
             under,
@@ -2328,7 +2438,8 @@ pub(super) fn prompt(
     let at = of.mentions(pane);
     let quotes_of = of.chat.owned();
     // The kit sets its own message field type, 13 points on a 17.5 point line.
-    let after = &of.draft.after;
+    let after = super::after_click::drawn(s, pane, &of.draft.after);
+    let after = after.as_ref();
     // The box grows upward to half its pane before its words scroll.
     let grows_to =
         alfonso_core::panes::message_box::grows_to(crate::panes::room(pane).map(|size| size[1]));
@@ -2367,6 +2478,9 @@ pub(super) fn prompt(
         .child(icon(&icons::PAPERCLIP, 16., c.ink_3));
     let tray = super::composer::tray(s, pane, of.chat, of.draft, &of.shown);
     let buttons = composer_buttons(s, at.as_ref(), &of);
+    let length_note = of
+        .too_long
+        .map(|over| super::too_long::line(s, pane, of.chat, over, c.danger));
     // A voice message records in place of the box's words, and its
     // microphone stands beside Send.
     let under = row()
@@ -2433,7 +2547,8 @@ pub(super) fn prompt(
                             .key(super::composer::chat_words_key(pane, of.chat)),
                     }
                     .child(words),
-                }),
+                })
+                .children(super::after_click::caret(s, pane)),
         )
         .child(under);
     col()
@@ -2448,6 +2563,7 @@ pub(super) fn prompt(
                 .wrap_anywhere()
         }))
         .child(card)
+        .children(length_note)
         .children(of.notes.into_iter().map(|(key, words, ink)| {
             super::files::words(words, 12., crate::ui::REGULAR, ink)
                 .key(key)
@@ -2478,9 +2594,8 @@ fn summarizer_line(s: &App, agent: &Agent, c: &Tones) -> Option<El> {
         .ok()
         .filter(|read| stands_in_chat(read))?;
     let (now, zone) = (s.fleet_model().now, s.zone());
-    let scene = *s.data.sample_context_commands;
-    let short = box_line(read, now, zone, scene)?;
-    let whole = chat_line(read, now, zone, scene)?;
+    let short = box_line(read, now, zone)?;
+    let whole = chat_line(read, now, zone)?;
     let (glyph, ink) = crate::panes::context::summarizer_mark(short.tone, &s.palette);
     let words_ink = if short.tone == Tone::Run {
         c.ink_3
@@ -2569,7 +2684,7 @@ fn composer_buttons(
     let away = of.away;
     let waits = of.waits_for_file && !look.draft_only;
     let is_off = look.draft_only || waits;
-    let drafted = of.drafted && !is_off;
+    let drafted = of.drafted && !is_off && of.too_long.is_none();
     let steers = look.steers;
     let takes_steer = look.takes_steer;
     let menu_open = at.is_some_and(|at| {
@@ -2634,6 +2749,8 @@ fn composer_buttons(
                 crate::state::chat_writes::NOT_READY.to_owned()
             } else if waits {
                 WAITING_FOR_FILE.to_owned()
+            } else if let Some(over) = of.too_long {
+                over.in_box()
             } else if steers {
                 alfonso_core::input::steer_help(mac, keys)
             } else {
@@ -2811,6 +2928,15 @@ fn model(
     if let Some(fallback) = fallback {
         return Some(super::fallback::line(pane, agent, fallback, opens, c));
     }
+    if let Some(gone) = s.data.model_gone(&agent.id) {
+        let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
+        let name =
+            rules::chat_model_name(hosted, reader.as_ref(), &agent.model, &s.data.model_names)?;
+        let id = agent.id.clone();
+        return Some(gone_model(s, &name, gone, opens, c, move |s, tx| {
+            crate::dialog::model::open(s, &id, tx)
+        }));
+    }
     let line = model_label(named, c).help(rules::chat_hint(hosted));
     // The model of an Alfonso read from another computer is chosen there.
     Some(if opens {
@@ -2835,6 +2961,64 @@ pub(super) fn model_button(line: El, c: &Tones, open: impl Fn(&mut App, &mut Tx)
         .hover(c.hover)
         .child(icon(&icons::CHEVRON_UP, 12., c.ink_4))
         .on_press(open)
+}
+
+/// The line of a chat whose model `name` can't be used, in place of the one
+/// [`model_label`] draws. Where `opens` is on, a press opens the picker by
+/// `open`.
+pub(super) fn gone_model(
+    s: &App,
+    name: &str,
+    gone: model_gone::Gone,
+    opens: bool,
+    c: &Tones,
+    open: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    let ink = s.palette.page_warning;
+    let words = |words: &str| {
+        let style = TextStyle {
+            weight: MEDIUM,
+            ..scale::TEXT
+        };
+        text(words.to_owned()).font(style).color(ink)
+    };
+    let line = row()
+        .key("model")
+        .h(CONTROL_REGULAR)
+        .min_w(0.)
+        .shrink()
+        .gap(S6)
+        .center_y()
+        .radius(RADIUS_CARD)
+        .px(S8)
+        .help(gone.sentence())
+        .child(icon(&icons::TRIANGLE_ALERT, 13., s.palette.warn).a11y_hidden())
+        .child(
+            // A long name gives way, never what is said of it.
+            row()
+                .key("model-words")
+                .min_w(0.)
+                .shrink()
+                .gap(S4)
+                .child(words(name).truncate().min_w(0.).shrink())
+                .child(words(model_gone::CANT_BE_USED).nowrap()),
+        );
+    if opens {
+        model_button(line, c, open).label(gone.sentence())
+    } else {
+        line.role("note").label(gone.sentence())
+    }
+}
+
+/// Opens the model picker for a message of `agent`'s chat that ended because
+/// its model can't answer any more. For a quick session `agent` is its chat's
+/// name, and the picker is the one over the session the window shows.
+pub(crate) fn choose_model(s: &mut App, pane: u64, agent: &str, tx: &mut Tx) {
+    if s.quick_chat_of(tx.window_key(), agent).is_some() {
+        super::quick::open_model(s, tx);
+    } else if model_picker(s, tx.window_key(), pane, agent) {
+        crate::dialog::model::open(s, agent, tx);
+    }
 }
 
 /// The model `named` in the message box's bottom row: its provider's mark
@@ -2928,7 +3112,17 @@ pub(super) fn named_model(
 ) -> Option<(alfonso_core::panes::model_dialog::ChatModel, bool)> {
     use alfonso_core::panes::model_dialog as rules;
     let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
-    let named = rules::chat_model(hosted, reader.as_ref(), &agent.model, &s.data.model_names)?;
+    let running = s
+        .data
+        .chat_of(&agent.id)
+        .as_ref()
+        .and_then(|chat| crate::dialog::model_moment::running_model(s, chat));
+    let named = rules::chat_model(
+        running.as_ref().or(hosted),
+        reader.as_ref(),
+        &agent.model,
+        &s.data.model_names,
+    )?;
     Some((named, hosted.is_some()))
 }
 

@@ -32,6 +32,8 @@ use subc_client_rs::CallError;
 use subc_control::config::{ConfigFleetPlan, ConfigFleetSubject};
 use subc_protocol::ErrorBody;
 
+#[path = "day_start.rs"]
+mod day_start;
 #[path = "spending.rs"]
 mod spending;
 
@@ -176,6 +178,7 @@ fn draft((edit, schema, reference): &(Edit, Schema, ShowPair)) -> ReviewDraft<'_
     ReviewDraft {
         revision: REVISION,
         edit,
+        also: None,
         schema,
         reference,
     }

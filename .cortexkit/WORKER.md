@@ -14,9 +14,8 @@ A Rust desktop app for macOS, Windows and Linux alike, drawn with the Rune UI
 framework from CortexKit's fork (`github.com/cortexkit/rune`, pinned by commit in
 `Cargo.toml`). One Cargo workspace:
 
-- `crates/chat` (`alfonso-chat`) is the lowest one: the rules of a chat, from what
-  a reply means to the rows of its list (`crates/chat/src/rows/`), with no
-  connection, no files and no UI, so that other Alfonso apps can use them.
+- `alfonso-chat` comes from `cortexkit/alfonso-rules`, pinned in `Cargo.toml`.
+  All Alfonso apps use the same chat rules, from replies to rows.
   `crates/wire` passes its modules on under `alfonso_wire::wire::transcript` and
   beside it, and `src/chat/` draws the rows.
 - `crates/wire` (`alfonso-wire`) is the daemon side, with no UI and no pages: the
@@ -62,17 +61,21 @@ document for its area in `docs/`, never into these two.
   into its time limit without a result. If one still does, use `3`. Each step (tests,
   clippy, a program for pictures) compiles the large crates again in its own form, so
   leave out every step your change doesn't need.
-- Before delivering, run `script/gate --fast` as a job of its own,
+- Before delivering, remove temporary files and commit the tested change on
+  your private branch. Run `script/gate --fast` from that clean commit as a job of its own,
   `runon: "linux,2c,4gb"` (formatting, the lockfile, file sizes, the `.cortexkit`
-  tracking check: about three minutes). Beside it, in one more Linux job that
+  tracking check and the privacy check: about three minutes). Staging alone
+  is not enough: the server's Git index starts at the last commit. If a fix
+  changes that commit, run the gate on the new commit before delivering.
+  Run the focused checks in one Linux job that
   starts with `set -eo pipefail`, each check on its own line and none piped through
   `tail` or `head`:
   - the pictures your brief asks for, first, so that they come back whatever follows
   - `cargo test --locked -p <each crate under crates/ you changed> -- <filter>`
-  - `cargo clippy --locked --bin alfonso-desktop -- -D warnings`
+  - `cargo clippy --locked -p alfonso-desktop --lib -- -D warnings`
 - Run the window tests you wrote or touched once, at the end, in that same Linux job,
   with only the areas they stand in:
-  `ALFONSO_TESTS="settings catalog" cargo test --locked --bin alfonso-desktop -- <names>`
+  `ALFONSO_TESTS="settings catalog" cargo test --locked -p alfonso-desktop --lib -- <names>`
   (`build.rs` lists the areas; `linux,8c,12gb` holds up to two of them). Never build
   them without `ALFONSO_TESTS`: all of them together need 13 GB and most of an hour,
   which the servers can't give to every worker. The head runs them all once for

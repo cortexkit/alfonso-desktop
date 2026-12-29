@@ -13,7 +13,8 @@ use super::sections::{block, divide};
 use super::{BODY, INSET, Opened, RADIUS, SMALL, card, send, signs, words};
 use crate::icons;
 use crate::state::App;
-use crate::ui::scale::{RADIUS_CHIP, S4, S8, S10, TITLE};
+use crate::ui::scale::{S4, S8, S10, TITLE};
+use crate::ui::tick::{round_mark, tick_box};
 use crate::ui::{avatar, icon};
 
 /// The options' place in the card's Tab order: after the services to
@@ -21,17 +22,10 @@ use crate::ui::{avatar, icon};
 const PICKS_TAB: i32 = 6;
 /// The height of one option's row in a list.
 const OPTION_HEIGHT: f32 = 34.;
-/// The band's alert sign, a check's square and a radio's circle, and the
-/// radio's dot.
+/// The band's alert sign.
 const SIGN: f32 = 16.;
-const MARK: f32 = 16.;
-const MARK_ROUND: f32 = MARK / 2.;
-const DOT: f32 = 6.;
-const DOT_ROUND: f32 = DOT / 2.;
 /// A Fonso's picture before its name.
 const FACE: f32 = 24.;
-/// The check in a picked mark.
-const TICK: f32 = 12.;
 
 pub(super) fn draw(s: &App, opened: &Opened, shown: picks::Shown<'_>) -> El {
     let p = &s.palette;
@@ -108,6 +102,7 @@ pub(in crate::panes) fn list(
                     .w_full()
                     .min_w(0.)
                     .gap(S8)
+                    .items_baseline()
                     .child(
                         words(s, section.label, TITLE, p.ink)
                             .grow(1.)
@@ -194,20 +189,12 @@ pub(in crate::panes) fn choice(
     )
 }
 
-/// The square of a check, or the circle of a radio, filled when picked.
+/// The tick box, or the round mark of a list that takes exactly `one`.
 fn mark(s: &App, on: bool, one: bool) -> El {
     let p = &s.palette;
-    let shape = row()
-        .size(MARK, MARK)
-        .radius(if one { MARK_ROUND } else { RADIUS_CHIP })
-        .center()
-        .border(1.5, if on { p.picked_mark } else { p.rule_2 })
-        .border_layout()
-        .fill(if on { p.picked_mark } else { p.sheet })
-        .a11y_hidden();
-    match (on, one) {
-        (false, _) => shape,
-        (true, true) => shape.child(row().size(DOT, DOT).radius(DOT_ROUND).fill(p.sheet)),
-        (true, false) => shape.child(icon(&icons::CHECK, TICK, p.sheet)),
+    if one {
+        round_mark(p, on, true)
+    } else {
+        tick_box(p, on, true)
     }
 }

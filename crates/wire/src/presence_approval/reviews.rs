@@ -10,7 +10,7 @@ use crate::{
 /// answer path must check it again after a press and after system verification.
 #[derive(Clone)]
 pub struct ReviewAuthority {
-    watch: Watch,
+    pub(super) watch: Watch,
     request_id: String,
     opening: Arc<()>,
     reply_route: Option<PresenceReplyRoute>,
@@ -61,6 +61,7 @@ pub enum ReviewChange {
 pub struct WatchUpdate {
     pub short_exit: Option<Exit>,
     pub review: Option<ReviewChange>,
+    pub outcome: Option<AnswerOutcome>,
 }
 
 #[derive(Default)]
@@ -275,7 +276,7 @@ impl Reviews {
         reason: &EndReason,
         full_end_shape: bool,
     ) -> Result<Option<ReviewChange>, MalformedNotice> {
-        if watch.mode != PresenceWatchMode::Reviews
+        if !watch.mode.reviews()
             || self
                 .slots
                 .get(&watch.computer)
@@ -305,6 +306,23 @@ impl Reviews {
             identities: vec![identity],
             reason: reason.clone(),
         }))
+    }
+
+    pub(super) fn answer_result(&mut self, watch: &Watch, identity: &ReviewIdentity) {
+        self.deadlines.end(identity);
+        self.answers.ended(identity);
+        let slot = self
+            .slots
+            .entry(watch.computer.clone())
+            .or_default()
+            .entry(identity.request_id().into());
+        // A replayed result may arrive before the first open on this watch.
+        // It must not close a different review that reused the same id.
+        if let std::collections::hash_map::Entry::Occupied(mut held) = slot
+            && matches!(held.get(), Slot::Full(entry) if entry.facts.identity() == identity)
+        {
+            held.insert(Slot::Closed);
+        }
     }
 }
 

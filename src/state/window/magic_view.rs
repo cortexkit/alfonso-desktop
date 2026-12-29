@@ -68,6 +68,17 @@ impl SimulatorView {
     }
 }
 
+/// One window's own part of a removed project's Notes tab.
+#[derive(Default)]
+pub(crate) struct NotesView {
+    /// The note open beside the list.
+    pub open: Option<u64>,
+    /// The row the keyboard has reached.
+    pub reached: Option<u64>,
+    /// The rows in sight, which decide when the list reads on.
+    pub sight: Range<usize>,
+}
+
 /// One window's own view of Magic Context: the project, the workspace
 /// or You it shows, the tab, the search and filters, what it picked and opened, and which rows
 /// are in its sight. Two windows on the page each show their own; Magic
@@ -83,6 +94,12 @@ pub(crate) struct MagicView {
     /// can move a project into the empty group. None closes the menu.
     pub project_cursor: Option<String>,
     pub show_empty_projects: bool,
+    /// Whether the person unfolded the removed projects.
+    pub show_removed: bool,
+    /// Whether they folded what the search now typed found among those. A
+    /// search shows its finds unfolded, whatever the list was before.
+    pub folded_in_search: bool,
+    pub notes: NotesView,
     pub tabs: ProjectTabs,
     pub simulator: SimulatorView,
     /// Each Memories pane's filter, by the page it is on and its id there.
@@ -121,6 +138,9 @@ impl Default for MagicView {
             project_search: Default::default(),
             project_cursor: None,
             show_empty_projects: false,
+            show_removed: false,
+            folded_in_search: false,
+            notes: Default::default(),
             tabs: Default::default(),
             simulator: Default::default(),
             pane_filters: Default::default(),
@@ -164,6 +184,7 @@ impl MagicView {
         self.destination = destination;
         self.tab = Tab::Memories;
         self.tabs = ProjectTabs::default();
+        self.notes = NotesView::default();
         self.simulator = SimulatorView::default();
         self.search = TextEdit::default();
         self.closed.clear();
@@ -175,6 +196,27 @@ impl MagicView {
         if self.tab != tab {
             self.tab = tab;
             self.tabs = ProjectTabs::default();
+        }
+    }
+
+    fn searches_projects(&self) -> bool {
+        !self.project_search.text.trim().is_empty()
+    }
+
+    /// Whether the menu shows the removed projects under their line.
+    pub fn shows_removed(&self) -> bool {
+        if self.searches_projects() {
+            !self.folded_in_search
+        } else {
+            self.show_removed
+        }
+    }
+
+    pub fn toggle_removed(&mut self) {
+        if self.searches_projects() {
+            self.folded_in_search = !self.folded_in_search;
+        } else {
+            self.show_removed = !self.show_removed;
         }
     }
 

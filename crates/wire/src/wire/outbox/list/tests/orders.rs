@@ -448,7 +448,7 @@ impl World {
                 self.outbox.discard(&id);
                 wrote.put_away = true;
             }
-            Choice::SendNow | Choice::CallDoctor => {}
+            Choice::SendNow | Choice::ChooseModel | Choice::CallDoctor => {}
         }
     }
 

@@ -222,6 +222,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
     match dialog {
         Dialog::Document(view) => Some(view),
         Dialog::Ask(view) => view.document.as_ref(),
+        Dialog::Of(dialog) => dialog.document(),
         Dialog::Commands(_)
         | Dialog::UsageAccount(_)
         | Dialog::CommandSheet(_)
@@ -237,8 +238,6 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::RunTranscript(_)
         | Dialog::CatalogReview(_)
         | Dialog::UpdateAll(_)
-        | Dialog::BackupRestore(_)
-        | Dialog::BackupSetup(_)
         | Dialog::ProjectFolder(_)
         | Dialog::QuickFolder(_)
         | Dialog::Setup(_)
@@ -248,6 +247,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::Presence(_)
         | Dialog::Model(_)
         | Dialog::ChooseModel(_)
+        | Dialog::ModelMoment
         | Dialog::PlanChange(_)
         | Dialog::PersonaConfig(_)
         | Dialog::StopEverything(_)
@@ -259,6 +259,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::RecoveryKey(_)
         | Dialog::RecoveryManage(_)
         | Dialog::RecoveryChoice(_)
+        | Dialog::RecoveryOneKey(_)
         | Dialog::PasskeyFile(_)
         | Dialog::RecoveryImport(_)
         | Dialog::MagicNote(_)
@@ -280,13 +281,15 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::ApproveTools(_)
         | Dialog::PermissionReview(_)
         | Dialog::PermissionConfirm(_)
+        | Dialog::SharedSettings(_)
         | Dialog::LinkQuestion(_)
         | Dialog::PermissionNote(_)
         | Dialog::DeleteHistory(_)
         | Dialog::Versions(_)
         | Dialog::AccountPick(_)
         | Dialog::PersonaEditor(_)
-        | Dialog::PersonaDiscard(_)
+        | Dialog::PersonaForFonso(_)
+        | Dialog::Discard(_)
         | Dialog::PersonaLists(_)
         | Dialog::PersonaOptions(_)
         | Dialog::PersonaInsert(_)
@@ -294,10 +297,13 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::PersonaSave(_)
         | Dialog::PersonaPublish(_)
         | Dialog::KeyCost(_)
+        | Dialog::MoveSignIn(_)
         | Dialog::QuickDelete(_)
         | Dialog::QuickPersonas(_)
         | Dialog::RestartAlfonso(_)
+        | Dialog::CloseAlfonso(_)
         | Dialog::HarnessProgram(_)
+        | Dialog::SpeechModel(_)
         | Dialog::AddPhone(_)
         | Dialog::AccountRemoval(_)
         | Dialog::PaidChoice(_)
@@ -1186,8 +1192,8 @@ pub(crate) fn probe(s: &mut App, which: impl Which) {
     );
 }
 
-#[cfg(all(test, tests_in = "document"))]
-mod reader_tests;
+#[cfg(test)]
+tests_in! { document: mod reader_tests; }
 
 #[cfg(test)]
 mod tests {
@@ -1870,7 +1876,8 @@ mod tests {
             }
         };
         check(&manifest, Path::new("Cargo.toml"));
-        let mut dirs = vec![root.join("src")];
+        let window = crate::palette::fence::window_sources(root).into_iter();
+        let mut dirs: Vec<_> = window.map(|(_, folder)| folder).collect();
         let mut measurements = 0;
         while let Some(dir) = dirs.pop() {
             for entry in fs::read_dir(dir).unwrap() {

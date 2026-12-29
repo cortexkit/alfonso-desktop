@@ -19,6 +19,8 @@ mod tests;
 
 /// Set up CortexKit.
 pub(crate) const SET_UP_BUTTON: &str = "welcome-set-up";
+/// Download Alfonso Setup, in its place.
+pub(crate) const DOWNLOAD_BUTTON: &str = "welcome-download";
 pub(crate) const WELCOME: &str = "welcome";
 
 // Sizes of the screens that stand alone in the window, larger than the rest
@@ -54,6 +56,8 @@ pub(crate) fn covers(s: &App, which: impl Which) -> bool {
 /// dialog, drawn in place of its sheet.
 pub(crate) fn window(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) -> Option<El> {
     let whole = match crate::dialog::setup::full::draw(s, cx) {
+        // A question over it takes the keyboard and the pointer.
+        Some(setup) if crate::dialog::draw_over_setup(s, cx, layer) => setup.inert().a11y_hidden(),
         Some(setup) => setup,
         None => super::draw(s, cx, super::page(s)?, layer),
     };
@@ -71,12 +75,22 @@ pub(crate) fn stand_alone(s: &InWindow, whole: El) -> El {
 }
 
 pub(super) fn draw(s: &InWindow, welcome: Welcome) -> El {
+    let download = download(s, welcome).is_some();
     let note = if s.run().is_setup() && !welcome.can_set_up() {
         // The setup program carries its own `ck`, so only a damaged
         // download is without one.
         alfonso_core::setup::program::INCOMPLETE
+    } else if download {
+        rules::UPDATE_ONLY
     } else {
         welcome.note()
+    };
+    let main = if download {
+        Some((DOWNLOAD_BUTTON, rules::DOWNLOAD))
+    } else {
+        welcome
+            .can_set_up()
+            .then_some((SET_UP_BUTTON, rules::SET_UP))
     };
     page(
         s,
@@ -87,10 +101,9 @@ pub(super) fn draw(s: &InWindow, welcome: Welcome) -> El {
             trouble: None,
             buttons: vec![button(s, welcome)],
             note: Some(note),
-            first: welcome.can_set_up().then_some(SET_UP_BUTTON),
-            hints: welcome
-                .can_set_up()
-                .then_some((&["Return"][..], rules::SET_UP))
+            first: main.map(|(key, _)| key),
+            hints: main
+                .map(|(_, words)| (&["Return"][..], words))
                 .into_iter()
                 .collect(),
         },
@@ -235,7 +248,35 @@ pub(super) fn drag_bar(key: impl Into<String>) -> El {
         .window_drag()
 }
 
+/// Where to get Alfonso Setup, when this is the regular app on a computer
+/// that has nothing to run a setup with.
+fn download(s: &App, welcome: Welcome) -> Option<String> {
+    (!welcome.can_set_up() && !s.run().is_setup())
+        .then(rules::setup_download)
+        .flatten()
+}
+
+/// Opens the download in the browser. Nothing is installed by itself.
+fn get_setup(s: &mut App, tx: &mut Tx) {
+    if let Some(url) = shows(s).and_then(|welcome| download(s, welcome))
+        && s.windows.get(tx.window_key()).dialog.is_none()
+    {
+        crate::panes::document::web(s, url, tx);
+    }
+}
+
 fn button(s: &App, welcome: Welcome) -> El {
+    if download(s, welcome).is_some() {
+        let button = action::pointer_focus(
+            &s.palette,
+            rules::DOWNLOAD,
+            Weight::Primary,
+            Size::Form,
+            None,
+            true,
+        );
+        return pressable(button.key(DOWNLOAD_BUTTON), get_setup);
+    }
     let enabled = welcome.can_set_up();
     let button = action::pointer_focus(
         &s.palette,
@@ -262,17 +303,22 @@ fn set_up(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Return where the welcome has no control focused presses Set up
-/// CortexKit, as the hint under it says.
+/// Return where the welcome has no control focused presses its button, as the
+/// hint under it says.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Enter
-        || ev.mods != Mods::default()
-        || !shows(s).is_some_and(Welcome::can_set_up)
-    {
+    let Some(welcome) = shows(s).filter(|_| ev.key == Key::Enter && ev.mods == Mods::default())
+    else {
         return false;
-    }
+    };
+    let press: fn(&mut App, &mut Tx) = if welcome.can_set_up() {
+        set_up
+    } else if download(s, welcome).is_some() {
+        get_setup
+    } else {
+        return false;
+    };
     if !tx.key_repeat() {
-        set_up(s, tx);
+        press(s, tx);
     }
     true
 }

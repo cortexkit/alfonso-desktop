@@ -152,6 +152,7 @@ fn decision(id: &str) -> Decision {
         decision_id: id.into(),
         model: "gpt-transcribe".into(),
         module: Some("colliculus".into()),
+        runs_here: None,
     }
 }
 
@@ -316,6 +317,7 @@ fn assert_desktop_local_request(request: &str) {
         audio: Audio::StaysHere,
         bias: false,
         local: Some(&local),
+        without: None,
     });
     let mut expected = sample(request);
     // The sample offers an hour and 50 MB. Desktop stops at ten minutes,
@@ -326,6 +328,13 @@ fn assert_desktop_local_request(request: &str) {
 }
 
 fn assert_desktop_remote_request(request: &str, input_bytes: usize) {
+    // These captures predate duration and format on requests without a
+    // system recognizer. Require both additions and match every other byte.
+    let expected = request.replace(
+        r#""requirements":{"input_bytes":"#,
+        r#""requirements":{"duration_ms":31000,"format":"audio/wav","input_bytes":"#,
+    );
+    assert_ne!(expected, request);
     assert_eq!(
         route_request(Wanted {
             input_bytes,
@@ -333,9 +342,41 @@ fn assert_desktop_remote_request(request: &str, input_bytes: usize) {
             audio: Audio::MayLeave,
             bias: false,
             local: None,
+            without: None,
         }),
-        request,
+        expected,
     );
+}
+
+#[test]
+fn a_recording_without_a_system_recognizer_still_names_the_format_and_duration() {
+    for (audio, privacy) in [
+        (Audio::StaysHere, "local_only"),
+        (Audio::MayLeave, "remote_allowed"),
+    ] {
+        for without in [None, Some("local/example")] {
+            let params = route_params(&Wanted {
+                input_bytes: 960_044,
+                length: Duration::from_secs(30),
+                audio,
+                bias: false,
+                local: None,
+                without,
+            });
+            assert_eq!(
+                params["requirements"],
+                json!({
+                    "format": "audio/wav", "duration_ms": 30_000, "input_bytes": 960_044
+                })
+            );
+            assert_eq!(params["privacy"], privacy);
+            assert!(params.get("caller_local").is_none());
+            assert_eq!(
+                params.get("exclude").cloned(),
+                without.map(|id| json!([id]))
+            );
+        }
+    }
 }
 
 #[test]
@@ -359,8 +400,21 @@ fn desktop_small_remote_request_matches_bytes_and_routes_to_hydrogen() {
             decision_id: "dec_000000000001".into(),
             model: "gemini-4-hydrogen".into(),
             module: Some("colliculus".into()),
+            runs_here: None,
         })
     );
+}
+
+/// A recording goes to Voice & Media alone, so a model that another module
+/// runs is no engine for it.
+#[test]
+fn an_engine_of_another_module_counts_as_none() {
+    let (_, reply) = route_exchange(fixture!(
+        "route-select-desktop-voice-v1/desktop-remote-small.json"
+    ));
+    let elsewhere = reply.replace("\"module\":\"colliculus\"", "\"module\":\"synapse\"");
+    assert_ne!(elsewhere, reply);
+    assert_eq!(route_sample_reply(&elsewhere), Routed::NoRoute);
 }
 
 #[test]
@@ -375,6 +429,7 @@ fn desktop_large_remote_request_skips_hydrogen() {
             decision_id: "dec_000000000002".into(),
             model: "gpt-transcribe".into(),
             module: Some("colliculus".into()),
+            runs_here: None,
         })
     );
 }
@@ -416,6 +471,49 @@ fn routing_distinguishes_a_missing_capability_from_an_unexpected_answer() {
     assert_eq!(routed(Ok(b"{\"result\":{}}".to_vec())), Routed::Unreachable);
 }
 
+/// Routing without a current list of the vault's keys says when to ask again, and
+/// is asked again a few times before the person hears of it.
+#[tokio::test(start_paused = true)]
+async fn routing_that_isnt_ready_is_asked_again_when_it_says() {
+    use std::cell::Cell;
+    let refusal = |code: &str, detail: Option<Value>| {
+        Err(CallError::Module(ErrorBody {
+            code: code.into(),
+            message: code.into(),
+            detail,
+        }))
+    };
+    let again = json!({"retryable": true, "retry_after_ms": 1000});
+    let ran = |ready_at: usize, code: &'static str, detail: Option<Value>| async move {
+        let tries = Cell::new(0);
+        let began = tokio::time::Instant::now();
+        let answer = super::select_with(|| {
+            tries.set(tries.get() + 1);
+            std::future::ready(if tries.get() == ready_at {
+                Ok(b"{}".to_vec())
+            } else {
+                refusal(code, detail.clone())
+            })
+        })
+        .await;
+        (answer.is_ok(), tries.get(), began.elapsed().as_millis())
+    };
+    let not_ready = "routing_not_ready";
+    assert_eq!(
+        ran(3, not_ready, Some(again.clone())).await,
+        (true, 3, 2000)
+    );
+    assert_eq!(
+        ran(9, not_ready, Some(again.clone())).await,
+        (false, 4, 3000)
+    );
+    let long = json!({"retryable": true, "retry_after_ms": 90_000});
+    assert_eq!(ran(2, not_ready, Some(long)).await, (true, 2, 5000));
+    // Without a time, or with another refusal, one answer is the answer.
+    assert_eq!(ran(2, not_ready, None).await, (false, 1, 0));
+    assert_eq!(ran(2, "no_route", Some(again)).await, (false, 1, 0));
+}
+
 #[test]
 fn a_route_request_with_a_word_list_offers_local_bias_even_when_audio_may_leave() {
     let local = LocalCandidate {
@@ -430,6 +528,7 @@ fn a_route_request_with_a_word_list_offers_local_bias_even_when_audio_may_leave(
         audio: Audio::MayLeave,
         bias: true,
         local: Some(&local),
+        without: None,
     });
     assert_eq!(
         params,
@@ -464,12 +563,94 @@ fn a_route_request_with_a_word_list_offers_local_bias_even_when_audio_may_leave(
         audio: Audio::MayLeave,
         bias: true,
         local: None,
+        without: None,
     });
     assert_eq!(
         remote_only["requirements"],
-        json!({"bias": true, "input_bytes": 1_000_000})
+        json!({"bias": true, "input_bytes": 1_000_000, "duration_ms": 31_000, "format": "audio/wav"})
     );
     assert!(remote_only.get("caller_local").is_none());
+}
+
+/// A speech model on this computer comes first. When it can't take the
+/// recording, routing is asked once more without it, within what the person
+/// allows.
+#[test]
+fn a_recording_a_model_on_this_computer_couldnt_take_goes_to_the_next_engine_allowed() {
+    let phone = LocalCandidate {
+        provider: "example-phone",
+        model: "phone-transcriber",
+        languages: vec!["en".into()],
+        bias_phrases: None,
+    };
+    let picked = |recorded: &str| {
+        let recorded = sample(recorded);
+        let reply = &recorded["reply"];
+        let answer = if reply.get("result").is_some() {
+            Ok(serde_json::to_vec(reply).unwrap())
+        } else {
+            Err(CallError::Module(
+                serde_json::from_value(reply.clone()).unwrap(),
+            ))
+        };
+        (recorded["request"]["params"].clone(), routed(answer))
+    };
+    let first = picked(fixture!(
+        "route-select-media-preferred-v1-pretag/on-this-computer-first.json"
+    ));
+    let Routed::Remote(here) = &first.1 else {
+        panic!("Voice and Media serves the model: {:?}", first.1)
+    };
+    assert_eq!(here.runs_here.as_deref(), Some("local/qwen3-asr-1.7b"));
+
+    // Only a failure asks again, and only once: the engine named the second
+    // time runs somewhere else.
+    for failed in [End::Failed, End::NoEngine] {
+        assert_eq!(
+            here.next_without(&Outcome::Ended(failed)),
+            Some("local/qwen3-asr-1.7b")
+        );
+    }
+    assert_eq!(here.next_without(&Outcome::Ended(End::NoSpeech)), None);
+    assert_eq!(here.next_without(&Outcome::Text("Hello.".into())), None);
+    let (asked, second) = picked(fixture!(
+        "route-select-media-preferred-v1-pretag/again-without-it.json"
+    ));
+    let Routed::Remote(online) = &second else {
+        panic!("the online engine: {second:?}")
+    };
+    assert_eq!(online.runs_here, None);
+    assert_eq!(online.next_without(&Outcome::Ended(End::Failed)), None);
+
+    // The second request is the first one with the engine left out.
+    let wanted = Wanted {
+        input_bytes: 960_044,
+        length: Duration::from_secs(30),
+        audio: Audio::MayLeave,
+        bias: true,
+        local: Some(&phone),
+        without: here.next_without(&Outcome::Ended(End::Failed)),
+    };
+    let sent = route_params(&wanted);
+    assert_eq!(sent["exclude"], asked["exclude"]);
+    let mut first_sent = sent.clone();
+    first_sent.as_object_mut().unwrap().remove("exclude");
+    let without_exclude = Wanted {
+        without: None,
+        ..wanted
+    };
+    assert_eq!(first_sent, route_params(&without_exclude));
+
+    // Kept on the person's own devices, nothing else is asked for.
+    let (kept, only) = picked(fixture!(
+        "route-select-media-preferred-v1-pretag/keep-on-my-devices.json"
+    ));
+    assert_eq!(kept["privacy"], Audio::StaysHere.wire());
+    assert!(matches!(only, Routed::Remote(only) if only.runs_here.is_some()));
+    let (_, nothing) = picked(fixture!(
+        "route-select-media-preferred-v1-pretag/keep-on-my-devices-nothing-left.json"
+    ));
+    assert_eq!(nothing, Routed::NoRoute);
 }
 
 fn spend_sample(name: &str) -> Vec<u8> {
@@ -520,6 +701,31 @@ fn a_voice_message_refused_at_a_spending_limit_says_so_and_keeps_the_recording()
         card.words(false),
         "Not turned into text: a spending limit was reached. Approve the card, then try again."
     );
+    // Without a limit reached, nobody may say so. The recorded refusal with
+    // the reason that the Spending Tracker's contract names for it.
+    let held = |reason: &str| {
+        let mut exchange: Value =
+            serde_json::from_slice(&spend_sample("voice-message-refused.json")).unwrap();
+        let mut body = match refusal(&exchange) {
+            CallError::Module(body) => body,
+            _ => unreachable!(),
+        };
+        exchange.take();
+        let detail = body.detail.get_or_insert_with(|| serde_json::json!({}));
+        detail["limit"]["reason"] = reason.into();
+        submit_refused(&body)
+    };
+    let unseen = held("totals_unsynced");
+    assert_eq!(
+        unseen.words(true),
+        "Not turned into text: what your other computers have spent can\u{2019}t be checked right now."
+    );
+    assert!(unseen.keeps_recording() && !unseen.is_failure());
+    assert_eq!(
+        held("something_new").words(true),
+        "Not turned into text: a spending limit holds it back for now."
+    );
+    assert_eq!(held("limit_reached"), plain);
     // A limit is a wait, not a fault, and the recording stays for Try again.
     assert!(!card.is_failure());
     assert!(card.keeps_recording());
@@ -530,8 +736,91 @@ fn dictation_ended_at_a_spending_limit_says_so() {
     let exchange: Value = serde_json::from_slice(&spend_sample("dictation-ended.json")).unwrap();
     let code = exchange["answer"]["failure"]["code"].as_str().unwrap();
     assert_eq!(
-        crate::spend_pause::dictation_ended(code),
+        crate::spend_pause::dictation_ended(code, None, sentences::Language::English).as_deref(),
+        Some("Dictation stopped: a spending limit holds it back for now."),
+        "the recorded ending carries no reason"
+    );
+    assert_eq!(
+        crate::spend_pause::dictation_ended(
+            code,
+            Some("limit_reached"),
+            sentences::Language::English
+        )
+        .as_deref(),
         Some("Dictation stopped: a spending limit was reached.")
     );
-    assert_eq!(crate::spend_pause::dictation_ended("vendor_failed"), None);
+    assert_eq!(
+        crate::spend_pause::dictation_ended("vendor_failed", None, sentences::Language::English)
+            .as_deref(),
+        None
+    );
+}
+
+#[test]
+fn a_reason_of_the_spending_tracker_is_read_from_every_recorded_ending() {
+    let sample = |name: &str| -> Value {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/spend-limit-v1.1-pretag");
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+    };
+    let refused = |name: &str| match refusal(&sample(name)) {
+        CallError::Module(body) => submit_refused(&body),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        refused("voice-message-refused.json"),
+        End::SpendLimit { card: false }
+    );
+    assert_eq!(
+        refused("voice-message-card.json"),
+        End::SpendLimit { card: true }
+    );
+    assert_eq!(
+        refused("voice-message-refused-unsynced.json").words(false),
+        "Not turned into text: what your other computers have spent can\u{2019}t be checked right now."
+    );
+
+    // Taken first, and ended before it was sent: the state of its job says so.
+    let state: JobState =
+        serde_json::from_value(sample("voice-message-key-limit.json")["answer"].clone()).unwrap();
+    assert_eq!(next(&state), Next::Failed);
+    let ended = job_failed(state.failure.as_ref());
+    assert_eq!(
+        ended.words(false),
+        "Not turned into text: the key that would pay for it has reached its spending limit."
+    );
+    assert!(ended.keeps_recording() && !ended.is_failure());
+    assert_eq!(job_failed(None), End::Failed);
+    assert_eq!(
+        job_failed(Some(&serde_json::json!({"code": "vendor_failed"}))),
+        End::Failed
+    );
+    // A Voice and Media before these recordings leaves the reason out.
+    assert_eq!(
+        job_failed(Some(&serde_json::json!({"code": "spend_limit_reached"}))).words(false),
+        "Not turned into text: a spending limit holds it back for now."
+    );
+
+    for (name, words) in [
+        (
+            "dictation-ended.json",
+            "Dictation stopped: a spending limit was reached.",
+        ),
+        (
+            "dictation-ended-unsynced.json",
+            "Dictation stopped: what your other computers have spent can\u{2019}t be checked right now.",
+        ),
+    ] {
+        let failure = &sample(name)["answer"]["failure"];
+        assert_eq!(
+            crate::spend_pause::dictation_ended(
+                failure["code"].as_str().unwrap(),
+                failure["detail"]["reason"].as_str(),
+                sentences::Language::English,
+            )
+            .as_deref(),
+            Some(words),
+            "{name}"
+        );
+    }
 }

@@ -11,7 +11,7 @@ const TEMPLATE: &str = "@example/flow-watch-folder";
 
 fn configuration_for(reply: &Value) -> Value {
     let vectors: Value =
-        serde_json::from_str(fixture!("agent-configuration-v1.13/samples.json")).unwrap();
+        serde_json::from_str(fixture!("agent-configuration-v1.15/samples.json")).unwrap();
     let mut config = vectors["private_persona_configuration"]["reply"].clone();
     let optional = config["result"]["flows"][0].clone();
     let required = &vectors["default_head_configuration"]["reply"]["result"]["flows"][0];

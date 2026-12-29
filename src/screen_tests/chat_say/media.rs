@@ -178,7 +178,7 @@ async fn say_media_in_sight_draws_the_picture_and_opens_the_same_readers() {
     let (id, reply) = calls.pop().unwrap();
     assert_eq!(id, ART);
     drop(calls);
-    reply.send(Some(thumb)).unwrap();
+    reply.send(Ok(thumb)).unwrap();
     frame_until(
         &mut rt,
         |rt| rect_of(rt, &format!("{PICTURE}-pixels")).is_some(),
@@ -267,7 +267,9 @@ async fn a_sent_picture_of_unknown_size_keeps_the_frame_it_was_first_drawn_with(
         let frames = |rt: &Runtime<App>| [PICTURE, LINK, CHIP].map(|key| rect_of(rt, key).unwrap());
         let before = frames(&rt);
         assert_eq!(&before[0][2..], &[260., 160.]);
-        let read = comes.then(|| say_media::preview(png.clone()).unwrap());
+        let read = comes
+            .then(|| say_media::preview(png.clone()).unwrap())
+            .ok_or(say_media::Missing::ForGood);
         let send = reply.borrow_mut().take().unwrap();
         send.send(read).unwrap();
         if comes {
@@ -280,4 +282,156 @@ async fn a_sent_picture_of_unknown_size_keeps_the_frame_it_was_first_drawn_with(
         settle(&mut rt, 5);
         assert_eq!(frames(&rt), before, "came: {comes}");
     }
+}
+
+/// Chat pane 2 of a window with the recorded message, and the reads that its
+/// picture asked for.
+#[allow(clippy::type_complexity)]
+fn with_reads() -> (
+    Runtime<App>,
+    String,
+    Rc<RefCell<Vec<mpsc::Sender<Result<say_media::Preview, say_media::Missing>>>>>,
+) {
+    let messages = recording();
+    let mut rt = window_of((1400., 1000.));
+    let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let calls = reads.clone();
+    rt.update(|s, tx| {
+        s.show_alone(agent.clone());
+        show(s, &agent, &messages);
+        s.chat_pick(tx.window_key(), &agent, Level::Conversation);
+        say_media::test_reads(s, move |id| {
+            assert_eq!(id, ART);
+            let (send, receive) = mpsc::channel();
+            calls.borrow_mut().push(send);
+            receive
+        });
+    });
+    asked_for(&mut rt, &reads, 1);
+    (rt, agent, reads)
+}
+
+fn asked_for<T>(rt: &mut Runtime<App>, reads: &RefCell<Vec<T>>, times: usize) {
+    frame_until(
+        rt,
+        |_| reads.borrow().len() == times,
+        &format!("the picture was asked for {times} times"),
+    );
+}
+
+const COULD_NOT: &str = alfonso_core::panes::say_media::UNREADABLE;
+
+fn pixels(rt: &Runtime<App>) -> bool {
+    rect_of(rt, &format!("{PICTURE}-pixels")).is_some()
+}
+
+#[tokio::test]
+async fn a_picture_the_service_was_away_for_is_asked_for_again_until_it_comes() {
+    use say_media::Missing;
+    let png = crate::chat::scenes::map_png(640, 360, 0);
+    let (_, png) = artifact(ART, "Gate chart.png", "image/png", png).await;
+    let (mut rt, agent, reads) = with_reads();
+    let fail = |rt: &mut Runtime<App>, at: usize| {
+        reads.borrow()[at].send(Err(Missing::ForNow)).unwrap();
+        frame_until(
+            rt,
+            |rt| top_of(rt, COULD_NOT).is_some(),
+            "the frame says that the picture couldn't be read",
+        );
+        settle(rt, 3);
+    };
+    let frame = rect_of(&rt, PICTURE).unwrap();
+    fail(&mut rt, 0);
+    assert_eq!(rect_of(&rt, PICTURE).unwrap(), frame);
+
+    rt.frame(20.);
+    settle(&mut rt, 3);
+    assert_eq!(reads.borrow().len(), 1, "it was asked for before its pause");
+    rt.frame(11.);
+    asked_for(&mut rt, &reads, 2);
+    settle(&mut rt, 3);
+    assert!(
+        top_of(&rt, COULD_NOT).is_some(),
+        "the words went while it was asked for again"
+    );
+    assert_eq!(rect_of(&rt, PICTURE).unwrap(), frame);
+
+    // Out of sight it isn't asked for, however long that lasts.
+    fail(&mut rt, 1);
+    rt.update(|s, _| s.chat_files.saw(2, &agent, 0..0));
+    rt.frame(1_000.);
+    settle(&mut rt, 3);
+    assert_eq!(reads.borrow().len(), 2, "it was asked for out of sight");
+    rt.update(|s, _| s.chat_files.saw(2, &agent, 0..1_000));
+    asked_for(&mut rt, &reads, 3);
+
+    // A new connection doesn't wait for the pause.
+    fail(&mut rt, 2);
+    rt.update(|s, _| {
+        crate::source::connection::connection_changed(
+            &mut s.data,
+            subc_client_rs::ConnectionState::Restored { epoch: 7 },
+        )
+    });
+    asked_for(&mut rt, &reads, 4);
+    let picture = say_media::preview(png).unwrap();
+    assert!(reads.borrow()[3].send(Ok(picture)).is_ok());
+    frame_until(&mut rt, pixels, "the picture is drawn");
+    assert_eq!(rect_of(&rt, PICTURE).unwrap(), frame);
+    rt.frame(1_000.);
+    settle(&mut rt, 3);
+    assert_eq!(
+        reads.borrow().len(),
+        4,
+        "it was asked for once it was there"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_that_is_gone_is_not_asked_for_again() {
+    let (mut rt, _, reads) = with_reads();
+    reads.borrow()[0]
+        .send(Err(say_media::Missing::ForGood))
+        .unwrap();
+    frame_until(
+        &mut rt,
+        |rt| top_of(rt, COULD_NOT).is_some(),
+        "the frame says that the picture couldn't be read",
+    );
+    rt.update(|s, _| {
+        crate::source::connection::connection_changed(
+            &mut s.data,
+            subc_client_rs::ConnectionState::Restored { epoch: 7 },
+        )
+    });
+    rt.frame(1_000.);
+    settle(&mut rt, 5);
+    assert_eq!(reads.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn an_original_that_a_press_opened_fills_the_frame_in_the_chat() {
+    let png = crate::chat::scenes::map_png(640, 360, 0);
+    let (photo, png) = artifact(ART, "Gate chart.png", "image/png", png).await;
+    let (mut rt, _, reads) = with_reads();
+    rt.update(|s, _| crate::panes::document::sample_artifact(s, ART, photo, png));
+    reads.borrow()[0]
+        .send(Err(say_media::Missing::ForNow))
+        .unwrap();
+    frame_until(
+        &mut rt,
+        |rt| top_of(rt, COULD_NOT).is_some(),
+        "the frame says that the picture couldn't be read",
+    );
+    let picture = labelled(&rt, "Open picture: Picture").unwrap();
+    click(&mut rt, picture);
+    frame_until(
+        &mut rt,
+        |rt| rect_of(rt, "reader-picture").is_some_and(|r| r[2] > 0.),
+        "the original opens in the picture reader",
+    );
+    press_key(&mut rt, Key::Escape);
+    frame_until(&mut rt, pixels, "the chat draws the picture too");
+    assert_eq!(reads.borrow().len(), 1, "nothing more was read");
 }

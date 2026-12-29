@@ -21,8 +21,8 @@ use alfonso_core::model::Agent;
 use alfonso_core::wire::bindings::{Binding, BindingState, Computer};
 use alfonso_core::wire::conn::{Conn, PairedLink};
 use alfonso_core::wire::plan_change::Waiting;
-use alfonso_core::wire::residence::plans::{HeldPlans, PlansChange};
-use alfonso_core::wire::residence::{self, Reopen};
+use alfonso_core::wire::residence::plans::{HeldPlans, PlansChange, TurnFailure};
+use alfonso_core::wire::residence::{self, LastTurnFailed, Reopen};
 use alfonso_core::wire::start_status::StartNews;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -52,12 +52,18 @@ struct Followed {
 #[derive(Default)]
 pub(crate) struct PairedPlans {
     by_computer: HashMap<String, Reported>,
+    turn_failures: HashMap<String, ReportedFailures>,
 }
 
 struct Reported {
     /// The link the report came over.
     link: Arc<dyn PairedLink>,
     plans: HashMap<String, Waiting>,
+}
+
+struct ReportedFailures {
+    link: Arc<dyn PairedLink>,
+    rows: HashMap<String, TurnFailure>,
 }
 
 impl PairedPlans {
@@ -80,11 +86,54 @@ impl PairedPlans {
     /// Forgets what `computer` reported. Returns the Alfonsos whose plan
     /// went with it.
     fn forget(&mut self, computer: &str) -> Change<String> {
-        match self.by_computer.remove(computer) {
-            Some(reported) if !reported.plans.is_empty() => {
-                Change::Keys(reported.plans.into_keys().collect())
-            }
-            _ => Change::None,
+        let plans = self.by_computer.remove(computer);
+        let failures = self.turn_failures.remove(computer);
+        let keys: Vec<_> = plans
+            .into_iter()
+            .flat_map(|report| report.plans.into_keys())
+            .chain(
+                failures
+                    .into_iter()
+                    .flat_map(|report| report.rows.into_keys()),
+            )
+            .collect();
+        if keys.is_empty() {
+            Change::None
+        } else {
+            Change::Keys(keys)
+        }
+    }
+
+    fn report_failures(
+        &mut self,
+        computer: &str,
+        link: Arc<dyn PairedLink>,
+        rows: HashMap<String, TurnFailure>,
+    ) -> Change<String> {
+        let previous = self.turn_failures.remove(computer);
+        let mut keys: Vec<_> = previous
+            .iter()
+            .flat_map(|report| report.rows.iter())
+            .filter(|(agent, old)| rows.get(*agent) != Some(*old))
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        keys.extend(
+            rows.iter()
+                .filter(|(agent, new)| {
+                    !previous.as_ref().is_some_and(|report| {
+                        Arc::ptr_eq(&report.link, &link) && report.rows.get(*agent) == Some(*new)
+                    })
+                })
+                .map(|(agent, _)| agent.clone()),
+        );
+        if !rows.is_empty() {
+            self.turn_failures
+                .insert(computer.to_owned(), ReportedFailures { link, rows });
+        }
+        if keys.is_empty() {
+            Change::None
+        } else {
+            Change::Keys(keys)
         }
     }
 
@@ -143,6 +192,34 @@ impl PairedPlans {
 }
 
 impl Data {
+    /// What the Fonso's current holder says of its last failed turn.
+    pub(crate) fn last_turn_failure(&self, agent: &str) -> Option<(&LastTurnFailed, bool)> {
+        let binding = ShownBy::of(&self.bindings, agent).binding(agent);
+        match binding {
+            BindingState::Waiting { .. } => None,
+            BindingState::Bound(Binding {
+                computer: Computer::Paired { fingerprint, link },
+                ..
+            }) => {
+                let report = ShownBy::of(&self.paired_plans, agent)
+                    .turn_failures
+                    .get(fingerprint)?;
+                if !Arc::ptr_eq(&report.link, link) {
+                    return None;
+                }
+                let failure = report.rows.get(agent)?;
+                Some((&failure.failure, failure.working))
+            }
+            _ => {
+                let row = self.residence(agent)?;
+                Some((
+                    row.last_turn_failed.as_ref()?,
+                    row.activity == residence::Activity::Busy,
+                ))
+            }
+        }
+    }
+
     /// The newer plan that waits for `agent`, whatever Apply now did with
     /// it: this computer's fleet row's, or, for an Alfonso a paired computer
     /// holds, the one that computer's whole report names. None while the
@@ -333,10 +410,17 @@ impl Live {
         let (out, there) = (self.out.clone(), computer.clone());
         let forward = async move {
             let mut held = HeldPlans::default();
+            let mut last_failures = HashMap::new();
             while let Some(update) = rx.recv().await {
                 let change = held.apply(update);
                 let starts = held.take_starts();
-                if change.is_none() && starts.is_empty() {
+                let failures = held
+                    .take_turn_failures()
+                    .filter(|rows| *rows != last_failures);
+                if let Some(rows) = &failures {
+                    last_failures.clone_from(rows);
+                }
+                if change.is_none() && starts.is_empty() && failures.is_none() {
                     continue;
                 }
                 let there = there.clone();
@@ -345,6 +429,18 @@ impl Live {
                     data.apply_paired_starts(&there, number, lost, starts);
                     if let Some(change) = change {
                         data.apply_paired_plans(&there, number, change);
+                    }
+                    if let Some(rows) = failures
+                        && let Some(link) = data
+                            .paired_follows
+                            .by_computer
+                            .get(&there)
+                            .filter(|followed| followed.number == number)
+                            .map(|followed| followed.link.clone())
+                    {
+                        ShownBy::apply(&mut data.paired_plans, |held| {
+                            held.report_failures(&there, link, rows)
+                        });
                     }
                 });
                 if !told {
@@ -367,5 +463,5 @@ impl Live {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

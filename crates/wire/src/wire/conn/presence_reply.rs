@@ -1,6 +1,6 @@
 use std::{any::Any, sync::Arc, time::Instant};
 
-use super::{CallError, Conn, PairedError, PairedFailure, PresenceWatchMode, Watch, Write};
+use super::{CallError, Conn, PairedError, PairedFailure, Watch, Write};
 
 /// A paired full-review watch's transport capability. Only the transport
 /// that supplied it can interpret it; there is no fallback to another route.
@@ -28,7 +28,7 @@ impl Watch {
             Self::Paired(watch)
                 if watch.delivered
                     && watch.end.is_none()
-                    && watch.stream.delivered_presence_mode() == PresenceWatchMode::Reviews =>
+                    && watch.stream.delivered_presence_mode().reviews() =>
             {
                 watch.stream.presence_reply_route()
             }

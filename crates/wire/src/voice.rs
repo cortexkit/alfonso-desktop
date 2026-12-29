@@ -79,8 +79,12 @@ pub fn recording_spoken(heard: Duration) -> String {
 
 /// How a recording ended without text in the box. The strip says so until
 /// the person discards it or tries again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
+    /// There is no recording yet. The person can check again or set up a model.
+    NoMatch,
+    /// The read-only check didn't finish. This says nothing about installed models.
+    CheckFailed,
     /// The engine couldn't turn it into text.
     Failed,
     /// No engine can take it: routing found none, or there is none here.
@@ -96,12 +100,18 @@ pub enum End {
     /// reached; `card` says an approval card for the limit is open. The
     /// recording stays for Try again.
     SpendLimit { card: bool },
+    /// The Spending Tracker held it back though no limit may be reached at
+    /// all, for the reason these words give. The recording stays.
+    SpendHeld(String),
 }
 
 impl End {
     /// What the strip says. `mac` names the system's own settings app.
-    pub fn words(self, mac: bool) -> &'static str {
+    pub fn words(&self, mac: bool) -> String {
+        use sentences::Language::English;
         match self {
+            Self::NoMatch => "No speech model is available for this chat right now.",
+            Self::CheckFailed => "Couldn’t check whether speech recognition is available.",
             Self::Failed => "Couldn\u{2019}t turn the recording into text.",
             Self::NoEngine => "No transcription engine can handle this recording.",
             Self::NoSpeech => "No speech was heard.",
@@ -114,30 +124,40 @@ impl End {
             Self::SpeechOff => {
                 "Speech recognition is off for Alfonso. You can turn it on in System Settings."
             }
-            Self::SpendLimit { card: false } => crate::spend_pause::VOICE_MESSAGE,
-            Self::SpendLimit { card: true } => crate::spend_pause::VOICE_MESSAGE_CARD,
+            Self::SpendLimit { card: false } => return crate::spend_pause::voice_message(English),
+            Self::SpendLimit { card: true } => {
+                return crate::spend_pause::voice_message_card(English);
+            }
+            Self::SpendHeld(words) => words,
         }
+        .to_owned()
     }
 
     /// Whether the words read as a failure, in the palette's danger colour.
     /// A setting the person can change, and a spending limit, which is a
     /// wait rather than a fault, read in the strip's ordinary text colour.
-    pub fn is_failure(self) -> bool {
+    pub fn is_failure(&self) -> bool {
         matches!(self, Self::Failed | Self::NoEngine | Self::NoSpeech)
     }
 
     /// Whether a recording remains that Try again sends again.
-    pub fn keeps_recording(self) -> bool {
+    pub fn keeps_recording(&self) -> bool {
         matches!(
             self,
-            Self::Failed | Self::NoEngine | Self::NoSpeech | Self::SpendLimit { .. }
+            Self::Failed
+                | Self::NoEngine
+                | Self::NoSpeech
+                | Self::SpendLimit { .. }
+                | Self::SpendHeld(_)
         )
     }
 }
 
 /// Where a box's recording is. A box with none rests, its field showing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// No microphone access or recording until a transcription method is known.
+    Checking,
     /// The microphone is on.
     Recording,
     /// The recording reached [`LONGEST`] and waits for Done or Cancel.
@@ -151,6 +171,8 @@ pub enum Phase {
 /// One of the strip's buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    CheckAgain,
+    SpeechSetup,
     Cancel,
     Done,
     Discard,
@@ -163,6 +185,8 @@ pub enum Control {
 impl Control {
     pub fn label(self) -> &'static str {
         match self {
+            Self::CheckAgain => "Try again",
+            Self::SpeechSetup => "Set up speech…",
             Self::Cancel => "Cancel",
             Self::Done => "Done",
             Self::Discard => "Discard",
@@ -174,6 +198,8 @@ impl Control {
     /// The button's key in the window, after its box's own.
     pub fn key(self) -> &'static str {
         match self {
+            Self::CheckAgain => "voice-check-again",
+            Self::SpeechSetup => "voice-setup",
             Self::Cancel => "voice-cancel",
             Self::Done => "voice-done",
             Self::Discard => "voice-discard",
@@ -207,7 +233,7 @@ impl System {
     /// Whether the system has a settings page for `end` that the app can
     /// open: the microphone's privacy page on macOS and Windows, and on
     /// macOS the speech recognizer's.
-    pub fn opens_settings_for(self, end: End) -> bool {
+    pub fn opens_settings_for(self, end: &End) -> bool {
         match end {
             End::MicrophoneOff => matches!(self, System::Mac | System::Windows),
             End::SpeechOff => self == System::Mac,
@@ -218,10 +244,14 @@ impl System {
 
 /// The strip's buttons in `phase`, left to right; the last one gets the
 /// keyboard when the strip appears.
-pub fn controls(phase: Phase, system: System) -> Vec<Control> {
+pub fn controls(phase: &Phase, system: System) -> Vec<Control> {
     match phase {
         Phase::Recording | Phase::Stopped => vec![Control::Cancel, Control::Done],
-        Phase::Transcribing => vec![Control::Cancel],
+        Phase::Checking | Phase::Transcribing => vec![Control::Cancel],
+        Phase::Ended(End::NoMatch) => {
+            vec![Control::Cancel, Control::SpeechSetup, Control::CheckAgain]
+        }
+        Phase::Ended(End::CheckFailed) => vec![Control::Cancel, Control::CheckAgain],
         Phase::Ended(end) if end.keeps_recording() => vec![Control::Discard, Control::TryAgain],
         Phase::Ended(end) if system.opens_settings_for(end) => {
             vec![Control::Discard, Control::OpenSettings]
@@ -240,8 +270,11 @@ pub enum StripKey {
 /// What `key` does in `phase`: Return is Done while recording, and Esc
 /// cancels or discards. Other keys, and Return once the recording has
 /// ended, are the focused button's.
-pub fn key(phase: Phase, key: StripKey) -> Option<Control> {
+pub fn key(phase: &Phase, key: StripKey) -> Option<Control> {
     match (phase, key) {
+        (Phase::Checking | Phase::Ended(End::NoMatch | End::CheckFailed), StripKey::Escape) => {
+            Some(Control::Cancel)
+        }
         (Phase::Recording | Phase::Stopped, StripKey::Return) => Some(Control::Done),
         (Phase::Recording | Phase::Stopped | Phase::Transcribing, StripKey::Escape) => {
             Some(Control::Cancel)
@@ -281,6 +314,14 @@ pub enum Outcome {
 }
 
 impl Session {
+    pub fn checking() -> Self {
+        Self {
+            phase: Phase::Checking,
+            heard: Duration::ZERO,
+            levels: Vec::new(),
+        }
+    }
+
     pub fn recording() -> Self {
         Self {
             phase: Phase::Recording,
@@ -331,7 +372,7 @@ impl Session {
     /// Try again, on a recording that ended without text: the same
     /// recording is turned into text again.
     pub fn try_again(&mut self) -> bool {
-        match self.phase {
+        match &self.phase {
             Phase::Ended(end) if end.keeps_recording() => {
                 self.phase = Phase::Transcribing;
                 true
@@ -456,10 +497,18 @@ pub fn length(samples: usize) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
 }
 
+pub(crate) const WAV_HEADER: usize = 44;
+
+/// Duration of our own finished recording. The last microphone samples can
+/// arrive after the recording timer was drawn, just before the person stops it.
+pub fn recorded_length(wav: &[u8]) -> Duration {
+    length(wav.len().saturating_sub(WAV_HEADER) / size_of::<i16>())
+}
+
 /// `samples` as a WAV file: 16-bit PCM, mono, at `rate`.
 pub fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
-    let mut bytes = Vec::with_capacity(44 + data as usize);
+    let mut bytes = Vec::with_capacity(WAV_HEADER + data as usize);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + data).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");

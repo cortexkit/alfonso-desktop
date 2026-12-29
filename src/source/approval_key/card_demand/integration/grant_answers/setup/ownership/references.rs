@@ -723,9 +723,20 @@ fn check(
     rt.frame(0.);
     let mut w = Window::over(rt);
     let kept = (drawing.drive)(&mut w, &runtime);
-    // Every reply the state brought lands before the page is the sample's
-    // again, so none of them builds the model anew afterwards.
-    idle(&mut w);
+    // Wait for the real driver's footer, then freeze this frame for the
+    // picture. A late fleet reply could otherwise replace the Fonsos in
+    // the permission scene while the renderer uploads its glyphs.
+    let until = Instant::now() + Duration::from_secs(8);
+    while footer_words(&w) != drawing.words {
+        assert!(
+            Instant::now() < until,
+            "{name}: driver drew {:?}",
+            footer_words(&w)
+        );
+        w.rt.frame(0.);
+        thread::sleep(Duration::from_millis(2));
+    }
+    w.rt.poll = None;
     w.rt.update(|s, _| permission_scenes::sample_with(s, ID));
     for _ in 0..3 {
         w.rt.frame(0.);

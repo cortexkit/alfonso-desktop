@@ -280,6 +280,13 @@ impl Review {
         self.said
     }
 
+    /// Whether the person ticked other tools than the dialog did, and no
+    /// approval of them is out.
+    pub fn picked(&self) -> bool {
+        let changed = |row: &Row| row.ticked != starts_ticked(row.tool.label);
+        !self.waiting() && self.rows.iter().any(changed)
+    }
+
     pub fn ticked(&self) -> usize {
         self.rows.iter().filter(|row| row.ticked).count()
     }

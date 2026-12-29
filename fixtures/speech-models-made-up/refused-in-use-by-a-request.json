@@ -1,0 +1,20 @@
+{
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "model_in_use",
+      "details": {
+        "catalog_id": "parakeet-tdt-0.6b-v3",
+        "holders": [
+          {
+            "kind": "request",
+            "lease_id": "lease_1"
+          }
+        ]
+      },
+      "message": "made up",
+      "safe_to_retry_same_request": false
+    },
+    "module_generation": 1
+  }
+}

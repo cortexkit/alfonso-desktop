@@ -1166,16 +1166,18 @@ pub const DETAIL_FIELDS: [&str; 3] = ["Says", "Category", "Importance"];
 pub const DETAIL_FACTS: [&str; 4] = ["Status", "From", "Seen · used", "First · last seen"];
 pub const HISTORY: &str = "History";
 /// Said while the opened memory holds no change that isn't saved: beside one
-/// it would read as if that change were on its way already.
-pub const WORDS_NOTE: &str = "A change reaches each Fonso at its next turn.";
+/// it would read as if that change were on its way already. Magic Context
+/// never rebuilds a context for a changed memory alone, since the provider
+/// would read the whole chat again at full price.
+pub const WORDS_NOTE: &str =
+    "Fonsos read a change when their context is next rebuilt, or after Flush context.";
 /// The buttons under the opened memory's fields while one of them differs from
 /// what is saved.
 pub const SAVE: &str = "Save";
 pub const UNDO_CHANGES: &str = "Undo changes";
 /// What a memory's place in the list says aloud while it has such changes.
 pub const NOT_SAVED: &str = "not saved";
-pub const ACTIONS_NOTE: &str =
-    "Archive takes it out of what Fonsos read, and can be undone. Delete is permanent.";
+pub const ACTIONS_NOTE: &str = "Archive takes it out of what Fonsos read from their next rebuild on, and can be undone. Delete is permanent.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListLayout {
@@ -2194,10 +2196,13 @@ mod tests {
             ["Status", "From", "Seen · used", "First · last seen"]
         );
         assert_eq!(HISTORY, "History");
-        assert_eq!(WORDS_NOTE, "A change reaches each Fonso at its next turn.");
+        assert_eq!(
+            WORDS_NOTE,
+            "Fonsos read a change when their context is next rebuilt, or after Flush context."
+        );
         assert_eq!(
             ACTIONS_NOTE,
-            "Archive takes it out of what Fonsos read, and can be undone. Delete is permanent."
+            "Archive takes it out of what Fonsos read from their next rebuild on, and can be undone. Delete is permanent."
         );
     }
 

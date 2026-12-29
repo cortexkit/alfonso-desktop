@@ -4,6 +4,7 @@
 
 use serde_json::json;
 
+use super::super::form;
 use super::*;
 use crate::source::quick_sessions::chats::send::{SEND, operation};
 use crate::source::quick_sessions::chats::{self, Step};
@@ -91,6 +92,66 @@ fn a_refused_later_message_keeps_its_words_and_says_why() {
     }
 }
 
+/// No Fonso has a quick session's model. The box names what the runner says is gone,
+/// and the session's own computer.
+#[test]
+fn a_message_refused_for_the_sessions_model_says_what_is_gone_and_where() {
+    let named = json!({"provider": "anthropic", "model": "claude-opus-5-6"});
+    for (studio_is_named, code, detail, words) in [
+        (
+            true,
+            "provider_not_signed_in",
+            named.clone(),
+            "Not sent: No key or sign-in for Anthropic is left on Studio.",
+        ),
+        (
+            true,
+            "model_unknown",
+            named.clone(),
+            "Not sent: Claude Opus 5.6 isn\u{2019}t available on Studio any more.",
+        ),
+        (
+            false,
+            "model_unknown",
+            named,
+            "Not sent: Claude Opus 5.6 isn\u{2019}t available on the other computer any more.",
+        ),
+        (
+            true,
+            "provider_not_signed_in",
+            json!({}),
+            "Not sent: No key or sign-in is left for this session\u{2019}s model.",
+        ),
+        (
+            true,
+            "model_unknown",
+            json!({}),
+            "Not sent: This session\u{2019}s model isn\u{2019}t available any more.",
+        ),
+    ] {
+        let Chat {
+            mut rig, a, chat, ..
+        } = opened(Runner::ModelRunner, Archive::ChatV1);
+        if studio_is_named {
+            rig.rt.update(|s, _| form::name_computers(s));
+        }
+        let mut detail = detail;
+        detail["class"] = json!("permanent");
+        detail["runnerCode"] = json!(code);
+        a.script.queue_refused(
+            "session.enqueue_user_message",
+            json!({"code": "runner_refused", "message": "for the log", "detail": detail}),
+        );
+        type_words(&mut rig.rt, &chat, "Is anyone there?");
+        settle_gate(&mut rig.rt);
+        click_key(&mut rig.rt, SEND);
+        rig.until("the refusal said", |rig| {
+            element(&rig.rt, crate::chat::quick::NOTE).is_some()
+        });
+        assert!(drawn_text(&rig.rt, words), "{words}");
+    }
+}
+
 /// Return in the box sends, as the person's Input setting says, through the
 /// same gate and the same one write.
 #[test]
@@ -155,8 +216,10 @@ fn a_send_mode_the_chat_does_not_offer_sends_nothing() {
             chats::details::Details {
                 sender: Some(alfonso_core::wire::transcript::Sender {
                     interrupt: true,
+                    stop_all: None,
                     modes: vec!["steer".into()],
                     promote: false,
+                    take_back: false,
                 }),
                 attachments: None,
             },

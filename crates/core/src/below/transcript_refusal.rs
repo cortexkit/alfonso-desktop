@@ -128,7 +128,8 @@ async fn chat_unlocking_details_words_replace_only_the_typed_refusal() {
             panic!("expected an ordinary session details refusal");
         };
         held.apply(&key, Err(reason));
-        let [_, tokens, ..] = details(&worker, held.of(&key), None, 0, Zone::Local);
+        let names = Default::default();
+        let [_, tokens, ..] = details(&worker, held.of(&key), None, &names, 0, Zone::Local);
         let SectionBody::Note(note) = tokens.body else {
             panic!("expected the session details refusal note");
         };

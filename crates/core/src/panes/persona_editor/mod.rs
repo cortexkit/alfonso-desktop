@@ -24,10 +24,12 @@
 pub mod discard;
 pub mod draft;
 pub mod lists;
+pub mod names;
 mod offers;
 pub mod renewals;
 pub mod save;
 pub mod served;
+pub mod skill_picker;
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +46,7 @@ use crate::wire::persona_authoring::{Base, Failure, Refusal, SlotReference};
 /// The button over the Catalog's persona list that starts a new persona.
 pub const NEW_PERSONA: &str = "New persona\u{2026}";
 pub const EDIT: &str = "Edit\u{2026}";
-pub const FORK: &str = "Fork\u{2026}";
+pub const FORK: &str = "Make a copy\u{2026}";
 pub const PUBLISH: &str = "Publish\u{2026}";
 pub const DELETE: &str = "Delete\u{2026}";
 /// The caption over a persona card's facts.
@@ -71,9 +73,9 @@ pub const FONSO_BASE: &str = "Fonso base";
 pub const NEW_TITLE: &str = "New persona";
 /// The editor's main button for each way in: a new persona is created, a
 /// copy is saved, and an edit is reviewed before it is saved.
-pub const CREATE: &str = "Create";
+pub const CREATE: &str = "Save persona";
 pub const SAVE_COPY: &str = "Save copy";
-pub const REVIEW_CHANGES: &str = "Review changes\u{2026}";
+pub const REVIEW_CHANGES: &str = "Save";
 
 /// A computer's name as a sentence uses it, for one whose name isn't known.
 const THIS_COMPUTER: &str = "this computer";
@@ -106,7 +108,7 @@ pub fn follows_no_updates(original: &str) -> String {
 /// The persona a step acts on and where it is kept: "Reviewer · Private on
 /// Studio".
 pub fn kept_on(title: &str, computer: Option<&str>) -> String {
-    format!("{title}  \u{b7}  {}", private_on(computer))
+    format!("{title} \u{b7} {}", private_on(computer))
 }
 
 /// The question over the confirmation that deletes a private persona.
@@ -303,12 +305,12 @@ pub enum Start {
 }
 
 impl Start {
-    /// The editor's title: "New persona", "Fork Code" or "Edit Reviewer".
+    /// The editor’s title, naming what it edits or copies.
     pub fn title(&self) -> String {
         match self {
             Self::New => NEW_TITLE.into(),
             Self::ForkCatalog { title, .. } | Self::ForkPrivate { title, .. } => {
-                format!("Fork {title}")
+                format!("Make a copy of {title}")
             }
             Self::Edit { title, .. } => format!("Edit {title}"),
         }
@@ -348,32 +350,29 @@ pub struct Entry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
-    Overview,
-    Instructions,
+    Persona,
     Tools,
     Skills,
     Flows,
-    Options,
+    Advanced,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
-        Tab::Overview,
-        Tab::Instructions,
+    pub const ALL: [Tab; 5] = [
+        Tab::Persona,
         Tab::Tools,
         Tab::Skills,
         Tab::Flows,
-        Tab::Options,
+        Tab::Advanced,
     ];
 
     pub fn words(self) -> &'static str {
         match self {
-            Tab::Overview => "Overview",
-            Tab::Instructions => "Instructions",
+            Tab::Persona => "Persona",
             Tab::Tools => "Tools",
             Tab::Skills => "Skills",
-            Tab::Flows => "Flows",
-            Tab::Options => "Options",
+            Tab::Flows => "Automations",
+            Tab::Advanced => "Advanced",
         }
     }
 

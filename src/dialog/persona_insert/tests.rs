@@ -224,7 +224,7 @@ fn a_tool_condition_checks_the_tool_and_does_not_add_it() {
     let mut rt = scene("persona-editor-tool-condition", SIZE);
     for words in [
         "Tool",
-        "Web search  \u{b7}  web_search",
+        "Web search \u{b7} web_search",
         IS_AVAILABLE,
         TOOL_NOTE,
         "{% if tools.web_search %}",
@@ -292,7 +292,7 @@ fn insert_condition_without_an_option_tests_a_served_input() {
     });
     settle(&mut rt, 2);
     assert!(shows(&rt, INCLUDE_SELECTED_WHEN));
-    assert_eq!(editor(&rt).tab(), Tab::Instructions);
+    assert_eq!(editor(&rt).tab(), Tab::Advanced);
 }
 
 /// Picking an option of the author's in a row's first picker moves to the

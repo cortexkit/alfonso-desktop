@@ -90,7 +90,8 @@ fn the_list_asks_whether_permissions_were_left_out() {
             "email-scope",
             "email-scope-replies",
             "last-read-permissions",
-            "incomplete-permissions"
+            "incomplete-permissions",
+            "permissions-went-back"
         ])
     );
 }
@@ -147,4 +148,38 @@ fn a_finished_removals_words_stay_until_the_page_is_left() {
     let (mut held, grant) = removed();
     held.revoked(&grant, Revoke::Sending, None);
     assert!(held.saved.is_empty());
+}
+
+/// Once a row goes, the ones below it move up, and for a second a press on one
+/// of them counts for nothing. The rows above it stand where they stood, and one
+/// that took another's place has moved nowhere.
+#[test]
+fn rows_that_just_moved_up_take_no_press() {
+    let row = |id: &str| {
+        let mut row = recorded("a standing rule")["grants"][0].clone();
+        row["id"] = json!(id);
+        row
+    };
+    let mut held = Permissions::default();
+    let mut moved = |ids: &[&str]| -> String {
+        let grants: Vec<Value> = ids.iter().map(|id| row(id)).collect();
+        let reply = json!({
+            "modules": [{"module": "cerebellum", "status": "ok", "grants": grants}],
+            "version": ids.join(" "),
+        });
+        held.apply_read(Ok(inventory(&reply).unwrap()));
+        let now = Instant::now();
+        let rows: Vec<Grant> = held.inventory.as_ref().unwrap().shown().cloned().collect();
+        assert!(
+            rows.iter()
+                .all(|row| !held.just_moved_up(row, now + MOVED_UP))
+        );
+        rows.iter()
+            .filter(|row| held.just_moved_up(row, now))
+            .map(|row| row.id.as_str())
+            .collect()
+    };
+    assert_eq!(moved(&["a", "b"]), "", "the first list");
+    assert_eq!(moved(&["a", "b", "c", "d"]), "", "two rows more");
+    assert_eq!(moved(&["a", "c", "d"]), "cd", "b went");
 }

@@ -22,7 +22,10 @@ use crate::ui::{REGULAR, SEMIBOLD, key_cap};
 
 const GIVEN: &str = "Only access you gave by hand is listed. Taking it away works at once; giving it back needs your approving device.";
 const ARM_SIGN_OUT: &str = "Press again to sign out";
-const SIGN_OUT_NOTE: &str = "Nothing can use it until you turn it back on.";
+pub(super) const SIGN_OUT_NOTE: &str = "Nothing can use it until you turn it back on.";
+
+/// The button of a plan that is shown beside it.
+pub(super) const CHANGE_PLAN: &str = "Change plan…";
 
 pub(super) struct Detail<'a> {
     pub connector: &'a Connector,
@@ -31,12 +34,13 @@ pub(super) struct Detail<'a> {
     /// The plan's name, on the listing that shows the plan.
     pub plan: Option<&'a str>,
     pub provider_name: Option<&'a str>,
-    pub status: RowStatus,
+    pub status: &'a RowStatus,
     pub copy: Option<CopyFacts>,
     pub narrow: bool,
 }
 
-pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
+/// The open part and whether it names a service or purpose that isn't working.
+pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> (El, bool) {
     let view = &s.panes.sign_ins;
     let vault = &view.vault;
     let r = d.connector;
@@ -45,36 +49,47 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
     let key = vault
         .row_key(id)
         .expect("an open row belongs to the inventory");
-    let content = col().min_w(0.).gap(S8).pl(54.).pr(S12).pb(S12);
+    let content = col().min_w(0.).gap(S8).pl(TITLE_INSET).pr(S12).pb(S12);
     if let Some(face) = session::row_face(s, id) {
         // A new key takes the old one's place under every section.
-        return content
-            .children(uses::replace_scope(r).map(|scope| note(s, &scope)))
-            .child(session::draw(s, pane, face));
+        return (
+            content
+                .children(uses::replace_scope(r).map(|scope| note(s, &scope)))
+                .children(uses::replace_running(r).map(|running| note(s, running)))
+                .child(session::draw(s, pane, face)),
+            false,
+        );
     }
     if vault.plan_picker_row() == Some(id)
         && uses::shows_plan(r, at.section)
         && let Some(provider) = r.fusiform_provider_id.as_deref()
         && let Some(picker) = plans::plan_picker(r, vault.price_read(provider))
     {
-        return content.child(plan_panel(s, pane, key, r, d.plan, picker, d.narrow));
+        return (
+            content.child(plan_panel(s, pane, key, r, d.plan, picker, d.narrow)),
+            false,
+        );
     }
     if !vault.unrecognised() && view.remove.as_ref() == Some(&key) {
-        return content.child(remove_panel(s, pane, at, key, r, d.narrow));
+        return (
+            content.child(remove_panel(
+                s,
+                pane,
+                at,
+                key,
+                r,
+                RemoveQuestion::here(s, r),
+                d.narrow,
+            )),
+            false,
+        );
     }
     let shared = uses::shared(r, at.section).map(|shared| shared_note(s, pane, at, &key, &shared));
-    if let Some(copy) = d.copy {
-        return content
-            .children(shared)
-            .child(fact(s, "Kept on", &copy.kept_on, None))
-            .child(fact(s, "Last checked", copy.home_step, None))
-            .child(note(s, &copy.opened_note))
-            .children(
-                d.status
-                    .opened_note
-                    .as_deref()
-                    .map(|message| note(s, message)),
-            );
+    if let Some(copy) = &d.copy {
+        return (
+            super::at_home::draw::draw(s, pane, &d, copy, content, shared),
+            false,
+        );
     }
     let buttons = if vault.unrecognised() {
         Vec::new()
@@ -85,9 +100,12 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
         .iter()
         .find(|b| b.action == RowAction::SetPlan)
         .cloned();
-    let linked = super::services::linked(s, pane, at, r, d.narrow);
+    let (linked, not_working) = super::services::linked(s, pane, at, r, d.narrow)
+        .map_or((None, false), |(lines, not_working)| {
+            (Some(lines), not_working)
+        });
     let content = if linked.is_some() {
-        content.pl(TITLE_INSET).pr(S12 + S8)
+        content.pr(S12 + S8)
     } else {
         content
     };
@@ -109,13 +127,19 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
         )
         .children(gateway::facts(r, vault.gateway_choices()).map(|facts| gateway_facts(s, &facts)))
         .children((d.plan.is_some() || set_plan.is_some()).then(|| {
-            let control = set_plan.map(|button| row_button(s, pane, at, button, false));
+            let control = set_plan.map(|mut button| {
+                if d.plan.is_some() {
+                    button.label = CHANGE_PLAN.into();
+                }
+                row_button(s, pane, at, button, false)
+            });
             match d.plan {
                 Some(plan) => fact(s, "Plan", &plan_fact(r, plan), control),
                 None => row().min_w(0.).justify_end().children(control),
             }
         }))
         .children(view.cost.row(s, r).map(|cost| cost_fact(s, pane, at, cost)))
+        .children(super::moving::fact(s, pane, at, r, &key))
         .children(super::outside::search_section(s, pane, at, r, provider))
         .children(condition_since(s, r).map(|time| fact(s, "Since", &time, None)))
         .children(
@@ -150,7 +174,7 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
         choices
     };
     let content = content.children(linked);
-    content
+    let drawn = content
         .children((!grants.is_empty()).then(|| {
             col()
                 .min_w(0.)
@@ -190,9 +214,7 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
                 .into_iter()
                 .filter(|b| b.action != RowAction::SetPlan)
                 .partition(|b| b.action == RowAction::Remove);
-            choices
-                .gap(7.)
-                .min_w(0.)
+            button_row(choices)
                 .children(
                     rest.into_iter()
                         .map(|button| row_button(s, pane, at, button, true)),
@@ -204,7 +226,14 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
                         .map(|button| row_button(s, pane, at, button, true)),
                 )
         })
-        .children(armed_out(s, id).then(|| note(s, SIGN_OUT_NOTE)))
+        .children(armed_out(s, id).then(|| note(s, SIGN_OUT_NOTE)));
+    (drawn, not_working)
+}
+
+/// `row` with the room between the buttons of an open listing: the same
+/// whether they change a login here or on the computer that keeps it.
+pub(super) fn button_row(row: El) -> El {
+    row.gap(7.).min_w(0.)
 }
 
 /// The sentence on an open listing of an entry other sections list too,
@@ -286,7 +315,7 @@ fn shared_note(s: &App, pane: u64, at: &Listing, target: &RowKey, shared: &Share
         )
 }
 
-fn condition_since(s: &App, row: &Connector) -> Option<String> {
+pub(super) fn condition_since(s: &App, row: &Connector) -> Option<String> {
     let ms = i64::try_from(rows::shown_condition(row)?.since_ms).ok()?;
     let zone = s.zone();
     let now = s.fleet_model().now;
@@ -311,11 +340,14 @@ fn gateway_facts(s: &App, facts: &gateway::Facts) -> El {
         .child(fact(s, gateway::MODELS_FACT, &facts.models, None))
 }
 
-fn fact(s: &App, label: &str, value: &str, action: Option<El>) -> El {
+pub(super) fn fact(s: &App, label: &str, value: &str, action: Option<El>) -> El {
     fact_row(
         s,
         label,
-        line(value, 12.5, REGULAR, s.palette.ink_2).wrap_anywhere(),
+        text(value.to_owned())
+            .font(TEXT)
+            .color(s.palette.ink_2)
+            .wrap_anywhere(),
         action,
     )
 }
@@ -331,7 +363,7 @@ fn cost_fact(
     let view: &super::State = &s.panes.sign_ins;
     let said = match cost.detail.as_str() {
         "" => cost.basis.to_owned(),
-        detail => format!("{}  ·  {detail}", cost.basis),
+        detail => format!("{} · {detail}", cost.basis),
     };
     let value = text(said)
         .font(TEXT)
@@ -339,16 +371,19 @@ fn cost_fact(
         .spans(vec![rune::Span::new(0, cost.basis.len()).weight(SEMIBOLD)])
         .min_w(0.)
         .wrap_anywhere();
-    let details = col()
-        .gap(S4)
-        .child(value)
-        .children(cost.warning.map(|message| {
-            text(message)
-                .font(TEXT)
-                .color(s.palette.page_warning)
-                .min_w(0.)
-                .wrap_anywhere()
-        }));
+    let warning = |message: String| {
+        text(message)
+            .font(TEXT)
+            .color(s.palette.page_warning)
+            .min_w(0.)
+            .wrap_anywhere()
+    };
+    let key = format!("{}-cost-warning", row_key(pane, at));
+    let under = if cost.unsaid {
+        Some(super::cost::unsaid_line(cost.warning, key, warning))
+    } else {
+        cost.warning.map(|message| warning(message).key(key))
+    };
     let change =
         (!view.vault.unrecognised() && super::cost_edit::can_open(view, &at.id)).then(|| {
             let control = format!("{}-change-cost", row_key(pane, at));
@@ -365,20 +400,40 @@ fn cost_fact(
             )
             .key(control)
         });
-    fact_row(s, "Cost", details, change).key(format!("{}-cost", row_key(pane, at)))
+    // The warning, and the room kept for one, stand under the line and not in
+    // it: beside the value they would lift it above its label and its button.
+    col()
+        .key(format!("{}-cost", row_key(pane, at)))
+        .min_w(0.)
+        .gap(S4)
+        .child(fact_row(s, "Cost", value, change))
+        .children(under.map(|under| col().w_full().min_w(0.).pl(FACT_VALUE).child(under)))
 }
 
-fn fact_row(s: &App, label: &str, value: El, action: Option<El>) -> El {
+/// How wide the labels of the facts are, and the room to their values.
+const FACT_LABEL: f32 = 98.;
+const FACT_GAP: f32 = S10;
+/// Where the values start, for a line under one.
+pub(super) const FACT_VALUE: f32 = FACT_LABEL + FACT_GAP;
+
+pub(super) fn fact_row(s: &App, label: &str, value: El, action: Option<El>) -> El {
+    // The label has the value's font, so that both stand on one line, with a
+    // button in the middle of it.
     row()
         .min_w(0.)
         .center_y()
-        .gap(S10)
-        .child(line(label, 12.5, REGULAR, s.palette.ink_3).w(98.))
+        .gap(FACT_GAP)
+        .child(
+            text(label.to_owned())
+                .font(TEXT)
+                .color(s.palette.ink_3)
+                .w(FACT_LABEL),
+        )
         .child(value.grow(1.).shrink().min_w(0.))
         .children(action)
 }
 
-fn plan_fact(r: &Connector, plan: &str) -> String {
+pub(super) fn plan_fact(r: &Connector, plan: &str) -> String {
     match r.plan.as_ref().map(|plan| plan.source.as_str()) {
         Some("operator") => format!("{plan}, set by you"),
         Some("detected") => format!("{plan}, found by the vault"),
@@ -386,13 +441,12 @@ fn plan_fact(r: &Connector, plan: &str) -> String {
     }
 }
 
-fn armed_out(s: &App, id: &str) -> bool {
+pub(super) fn armed_out(s: &App, id: &str) -> bool {
     let view = &s.panes.sign_ins;
     view.preview == Some(super::scenes::Preview::SignOut) && id == "claude"
-        || view
-            .vault
-            .armed()
-            .is_some_and(|(row, op)| row == id && op.kind == "admin.logout")
+        || view.vault.armed().is_some_and(|(row, op)| {
+            row == id && matches!(op.kind, "admin.logout" | "manage.logout")
+        })
 }
 
 /// The button that keeps the open row on this computer alone, or shares it
@@ -407,6 +461,8 @@ fn keep_here(s: &App, pane: u64, at: &Listing, r: &Connector) -> Option<El> {
         || r.kind == Kind::Unknown
         || r.home_computer.is_some()
         || r.sync_conflict.is_some()
+        // It is about to be kept on another computer.
+        || r.moving.is_some()
     {
         return None;
     }
@@ -443,18 +499,31 @@ pub(super) fn action_key(pane: u64, at: &Listing, action: &RowAction) -> String 
 /// The button `face` on the listing `at`. Its key names the listing, so a
 /// press on one listing's button is never taken for another's.
 pub(super) fn row_button(s: &App, pane: u64, at: &Listing, face: RowButton, hint: bool) -> El {
+    let target = s
+        .panes
+        .sign_ins
+        .vault
+        .row_key(&at.id)
+        .expect("a row action has an inventory row");
+    row_button_on(s, pane, at, face, hint, Some(target))
+}
+
+/// The same, acting on `target`: the listing's own row, or its login as the
+/// computer that keeps it lists it. Without one it stands grey.
+pub(super) fn row_button_on(
+    s: &App,
+    pane: u64,
+    at: &Listing,
+    face: RowButton,
+    hint: bool,
+    target: Option<RowKey>,
+) -> El {
     let id = at.id.as_str();
     let key = action_key(pane, at, &face.action);
     let action = face.action;
     let shortcut = actions::shortcut(&action).0;
     let armed = action == RowAction::SignOut && armed_out(s, id);
     let label = if armed { ARM_SIGN_OUT } else { &face.label };
-    let target = s
-        .panes
-        .sign_ins
-        .vault
-        .row_key(id)
-        .expect("a row action has an inventory row");
     let listing = at.clone();
     let control_key = key.clone();
     let weight = if armed || hint && matches!(action, RowAction::OpenPage(_)) {
@@ -467,9 +536,11 @@ pub(super) fn row_button(s: &App, pane: u64, at: &Listing, face: RowButton, hint
         label,
         weight,
         Size::Compact,
-        true,
+        target.is_some(),
         move |s: &mut App, tx: &mut rune::Tx| {
-            actions::action(s, pane, &listing, &target, &action, &control_key, tx)
+            if let Some(target) = &target {
+                actions::action(s, pane, &listing, target, &action, &control_key, tx);
+            }
         },
     )
     .key(key);
@@ -478,9 +549,11 @@ pub(super) fn row_button(s: &App, pane: u64, at: &Listing, face: RowButton, hint
         .rows()
         .and_then(|rows| rows.iter().find(|row| row.id == at.id));
     let control = match connector {
-        Some(connector) => {
-            control.label(spoken::about(label, &super::list::called(s, connector, at)))
-        }
+        Some(connector) => control.label(spoken::about(
+            label,
+            &super::list::called(s, connector, at),
+            sentences::Language::English,
+        )),
         None => control,
     };
     row()
@@ -500,6 +573,10 @@ pub(super) fn panel_surface(s: &App) -> El {
         .radius(8.)
         .fill(s.palette.sheet_2)
 }
+
+/// What the open listing asks in place of its details: whether to remove the
+/// row, or which plan it is on.
+pub(super) const QUESTION_KEY: &str = "sign-ins-question";
 
 fn panel(s: &App, title: &str) -> El {
     panel_surface(s).child(
@@ -527,7 +604,7 @@ fn cancel(s: &App, pane: u64, label: &str) -> El {
         .child(key_cap("Esc", &s.palette).a11y_hidden())
 }
 
-fn plan_panel(
+pub(super) fn plan_panel(
     s: &App,
     pane: u64,
     key: RowKey,
@@ -560,6 +637,7 @@ fn plan_panel(
         None
     };
     let mut surface = panel(s, &format!("{}’s plan", view.vault.names().name(row_data)))
+        .key(QUESTION_KEY)
         .children(words.as_deref().map(|message| note(s, message)))
         .children(picker.withdrawn.map(|message| note(s, message)))
         .children(picker.failure.map(|message| note(s, message)))
@@ -689,32 +767,61 @@ fn plan_panel(
     surface
 }
 
-fn remove_panel(s: &App, pane: u64, at: &Listing, key: RowKey, r: &Connector, narrow: bool) -> El {
+/// What tells `r` from another sign-in to the same service: two may differ by
+/// their labels alone.
+pub(super) fn told_apart<'a>(s: &'a App, r: &'a Connector) -> Option<&'a str> {
     let names = s.panes.sign_ins.vault.names();
-    let shown = names.name(r);
-    // Two sign-ins to one service may differ by their labels alone.
-    let who = names
+    names
         .account(r)
-        .or_else(|| names.label(r).filter(|_| r.kind == Kind::Account));
-    let label = if let Some(who) = who {
-        format!("Remove {shown}, {who}?")
-    } else {
-        format!("Remove {shown}?")
-    };
-    let explanation = if r.kind == Kind::ApiKey {
-        "This deletes the key from the vault on this computer. It can’t be brought back: to use it again, you add the key again."
-    } else {
-        "This deletes the sign-in from the vault on this computer. It can’t be brought back: to use it again, you sign in again."
-    };
-    panel(s, &label)
-        .child(note(s, explanation))
+        .or_else(|| names.label(r).filter(|_| r.kind == Kind::Account))
+}
+
+/// What the question before a removal asks, and what it says the removal does.
+pub(super) struct RemoveQuestion {
+    pub title: String,
+    pub explanation: std::borrow::Cow<'static, str>,
+}
+
+impl RemoveQuestion {
+    /// For the row `r` of this computer's own vault.
+    fn here(s: &App, r: &Connector) -> Self {
+        let shown = s.panes.sign_ins.vault.names().name(r);
+        Self {
+            title: match told_apart(s, r) {
+                Some(who) => format!("Remove {shown}, {who}?"),
+                None => format!("Remove {shown}?"),
+            },
+            explanation: if r.kind == Kind::ApiKey {
+                "This deletes the key from the vault on this computer. It can’t be brought back: to use it again, you add the key again."
+            } else {
+                "This deletes the sign-in from the vault on this computer. It can’t be brought back: to use it again, you sign in again."
+            }
+            .into(),
+        }
+    }
+}
+
+pub(super) fn remove_panel(
+    s: &App,
+    pane: u64,
+    at: &Listing,
+    key: RowKey,
+    r: &Connector,
+    question: RemoveQuestion,
+    narrow: bool,
+) -> El {
+    panel(s, &question.title)
+        .key(QUESTION_KEY)
+        .child(note(s, &question.explanation))
         // An entry listed under several sections goes from all of them.
         .children(uses::remove_scope(r).map(|scope| note(s, &scope)))
-        .child(note(s, "Everything that uses it loses it at once."))
-        .child(note(
-            s,
-            "After the hold, this computer asks you to verify it\u{2019}s you.",
-        ))
+        .child(super::losers::sentence(s, r))
+        .children(r.home_computer.is_none().then(|| {
+            note(
+                s,
+                "After the hold, this computer asks you to verify it\u{2019}s you.",
+            )
+        }))
         .child(
             (if narrow {
                 col().items_start()
@@ -768,7 +875,7 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option
         id == row_id
             && match &target.grant {
                 Some(grant) => op.kind == "admin.grant_revoke_v2" && &op.target == grant,
-                None => op.kind == "admin.remove",
+                None => matches!(op.kind, "admin.remove" | "manage.remove"),
             }
     });
     let label = match (progress.is_some(), armed, target.grant.is_some()) {
@@ -784,7 +891,7 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option
     let focus_key = key.clone();
     // Every grant of the row has the same words, so each says which it is.
     let spoken = match of {
-        Some(of) => spoken::about(label, of),
+        Some(of) => spoken::about(label, of, sentences::Language::English),
         None => label.to_owned(),
     };
     row().key(key).role("button").label(spoken).focusable(true).cursor(Cursor::Pointer)

@@ -33,6 +33,7 @@ fn connection(plugin: Option<&str>, credential: Option<&str>, state: Health) -> 
         missing_access: Vec::new(),
         ask_for_access: None,
         needs_access: None,
+        change: None,
         problem: None,
         state,
     }
@@ -64,7 +65,7 @@ fn every_state_shows_its_words_and_pending_or_unknown_show_nothing() {
     let shown = |health| Shown::of(health).and_then(Shown::row_words);
     assert_eq!(Shown::of(Active), Some(Shown::Working));
     assert_eq!(shown(Active), None, "a working row carries no mark");
-    assert_eq!(shown(AuthRequired), Some("Needs sign-in again"));
+    assert_eq!(shown(AuthRequired), Some("Needs a sign-in"));
     assert_eq!(shown(Degraded), Some("Not working right now"));
     assert_eq!(shown(Revoked), Some("Switched off"));
     assert_eq!(shown(Disabled), Some("Switched off"));
@@ -120,7 +121,7 @@ fn a_service_behind_a_proxy_that_fails_says_what_to_do() {
     let shown = |package| {
         let matched = plugin(&overview, package).unwrap();
         assert_eq!(matched.shown, Shown::NotWorking);
-        section(matched.shown, KeyFacts::default(), matched.problem)
+        section(matched.shown, package, KeyFacts::default(), matched.problem)
     };
     let linear = shown("@cortexkit/plugin-linear");
     assert_eq!(
@@ -247,6 +248,7 @@ fn a_connection_naming_its_own_credential_is_matched_by_it_alone() {
         missing_access: Vec::new(),
         ask_for_access: None,
         needs_access: None,
+        change: None,
         problem: None,
         state: Health::AuthRequired,
     }]);
@@ -268,7 +270,7 @@ fn the_sections_have_their_titles_and_order() {
         opens_browser: true,
     };
     assert_eq!(
-        section(Shown::Working, linear, None),
+        section(Shown::Working, "Linear", linear, None),
         Section {
             headline: "Working".into(),
             tone: Tone::Ok,
@@ -278,10 +280,9 @@ fn the_sections_have_their_titles_and_order() {
         }
     );
     assert_eq!(
-        section(Shown::NeedsSignIn, linear, None),
+        section(Shown::NeedsSignIn, "Linear", linear, None),
         Section {
-            headline: "Linear refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
-                .into(),
+            headline: "Linear needs a sign-in. Until then, Fonsos can’t use it.".into(),
             tone: Tone::Warn,
             before: None,
             button: Some(true),
@@ -291,18 +292,7 @@ fn the_sections_have_their_titles_and_order() {
             ),
         }
     );
-    assert_eq!(
-        section(Shown::NotWorking, linear, None),
-        Section {
-            headline: "Linear answers, but its last checks failed. Fonsos may get errors from it."
-                .into(),
-            tone: Tone::Warn,
-            before: Some("It is checked again by itself. Sign in again only if this stays.".into()),
-            button: Some(false),
-            after: None,
-        }
-    );
-    let off = section(Shown::SwitchedOff, linear, None);
+    let off = section(Shown::SwitchedOff, "Linear", linear, None);
     assert_eq!(
         (off.headline.as_str(), off.tone, off.button),
         ("Switched off", Tone::Quiet, None)
@@ -310,22 +300,39 @@ fn the_sections_have_their_titles_and_order() {
 }
 
 #[test]
-fn with_no_key_the_section_names_no_service_account_or_browser() {
+fn a_failed_check_without_a_reason_neither_claims_contact_nor_offers_sign_in() {
+    assert_eq!(
+        section(Shown::NotWorking, "Notion", KeyFacts::default(), None),
+        Section {
+            headline:
+                "Notion can’t be reached, or its last check failed. It’s checked again by itself."
+                    .into(),
+            tone: Tone::Warn,
+            before: None,
+            button: None,
+            after: None,
+        }
+    );
+}
+
+#[test]
+fn a_connection_that_never_had_a_sign_in_names_the_service_and_offers_sign_in() {
     let none = KeyFacts::default();
-    let signin = section(Shown::NeedsSignIn, none, None);
+    let signin = section(Shown::NeedsSignIn, "Linear", none, None);
     assert_eq!(
         signin.headline,
-        "Its service refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
+        "Linear needs a sign-in. Until then, Fonsos can’t use it."
     );
+    assert_eq!(signin.button, Some(true));
     assert_eq!(signin.after, None);
-    assert_eq!(section(Shown::Working, none, None).after, None);
+    assert_eq!(section(Shown::Working, "Linear", none, None).after, None);
     // A key, not an account, opens Sign-ins & keys: no browser sentence.
     let key = KeyFacts {
         name: Some("Linear"),
         account: None,
         opens_browser: false,
     };
-    assert_eq!(section(Shown::NeedsSignIn, key, None).after, None);
+    assert_eq!(section(Shown::NeedsSignIn, "Linear", key, None).after, None);
 }
 
 fn bot(enabled: bool, proved: Option<i64>, repositories: &[&str]) -> Bot {
@@ -417,6 +424,16 @@ fn an_opened_bot_says_whether_it_works_and_when_that_was_checked() {
     assert!(bot_note(None).starts_with("Its Fonso opens"));
 }
 
+/// The count that a limit is held against is this computer's own, so the
+/// limit doesn't stop the same key on another computer.
+#[test]
+fn a_monthly_limit_is_said_to_count_on_this_computer() {
+    assert!(
+        SEARCH_NOTE
+            .ends_with("A limit stops this one on this computer at that count until the 1st.")
+    );
+}
+
 #[test]
 fn a_search_key_shows_its_searches_this_month() {
     assert_eq!(
@@ -464,12 +481,29 @@ fn a_search_key_shows_its_searches_this_month() {
 fn a_limit_is_a_whole_number_of_searches() {
     assert_eq!(parse_limit("1000"), Some(1000));
     assert_eq!(parse_limit(" 1,000 "), Some(1000));
+    assert_eq!(parse_limit("2,500"), Some(2500));
+    assert_eq!(parse_limit("2\u{202f}500"), Some(2500));
+    assert_eq!(parse_limit("2_500"), Some(2500));
     assert_eq!(parse_limit("1"), Some(1));
     assert_eq!(parse_limit("10,000,000"), Some(10_000_000));
     for outside in ["0", "000", "10,000,001", "9007199254740991"] {
         assert_eq!(parse_limit(outside), None, "{outside}");
     }
-    for text in ["", " ", "ten", "-5", "1.5", "1e3", "9007199254740992"] {
+    for text in [
+        "",
+        " ",
+        "ten",
+        "-5",
+        "1.5",
+        "1e3",
+        "9007199254740992",
+        "2,5",
+        "0,350",
+        "2,",
+        "1,2,3",
+        "1,23,456",
+        "1.234,5",
+    ] {
         assert_eq!(parse_limit(text), None, "{text:?}");
     }
 }
@@ -667,7 +701,7 @@ fn a_providers_count_shared_by_two_keys_shows_once_and_is_never_added_up() {
 #[test]
 fn a_not_added_local_server_is_no_connection_on_any_page() {
     use crate::wire::connections::overview_and_targets;
-    let bytes = fixture_bytes!("connections-local-mcp-v1.4/overview.json");
+    let bytes = fixture_bytes!("connections-local-mcp-v1.6/overview.json");
     let (overview, targets) = overview_and_targets(Ok(bytes.to_vec())).unwrap();
     let mut body: Value = serde_json::from_slice(bytes).unwrap();
     let rows = body["connections"].as_array_mut().unwrap();
@@ -736,6 +770,7 @@ fn a_working_plugin_whose_sign_in_lacks_permissions_says_so() {
         assert_eq!(
             section(
                 matched.shown,
+                "Gmail",
                 KeyFacts {
                     name: Some("Google Workspace"),
                     account: Some("ada@example.com"),

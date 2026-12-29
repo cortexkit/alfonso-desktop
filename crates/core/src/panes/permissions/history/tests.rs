@@ -269,6 +269,59 @@ fn rarer_members_removed_permissions_and_a_deleted_history_show() {
     );
 }
 
+#[test]
+fn history_shows_revoked_permissions_and_removed_denials_together() {
+    let rows = Bench::one(recorded(
+        fixture!("answer-history-v1.4-pretag/removed.json"),
+        "the removals",
+    ))
+    .rows();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.answer.as_str())
+            .collect::<Vec<_>>(),
+        ["Removed", "Revoked", "Revoked"]
+    );
+}
+
+#[test]
+fn one_removal_can_cover_several_fonsos_without_a_single_requester() {
+    let file: Value = serde_json::from_str(fixture!(
+        "approvals-history-removals-v1/server-removed.json"
+    ))
+    .unwrap();
+    let mut bench = Bench::one(page(&file["history"]["reply"]));
+    let rows = bench.rows();
+    let [row] = rows.as_slice() else {
+        panic!("expected one removal")
+    };
+    assert!(row.subject.is_empty());
+    assert_eq!(row.answer, "Revoked");
+    assert_eq!(
+        row.summary,
+        "Revoked · Cedar may use Map tool 1 · and 69 more"
+    );
+    assert_eq!(
+        row.face,
+        Face::Fonsos {
+            ids: vec!["agent-cedar".into(), "agent-birch".into()],
+            more: 1,
+        }
+    );
+    assert_eq!(row.about.len(), 3);
+    let opened = bench.opened(&row.key.entry);
+    assert!(opened.permissions.is_none());
+    let sent = file["history"]["reply"]["result"]["entries"][0]["details"]
+        .as_array()
+        .unwrap();
+    assert_eq!(opened.details.len(), 68);
+    assert_eq!(opened.details.len(), sent.len());
+    for (fact, recorded) in opened.details.iter().zip(sent) {
+        assert_eq!(recorded["label"], fact.label);
+        assert_eq!(recorded["value"], fact.value);
+    }
+}
+
 fn cedar() -> Whose {
     Whose {
         id: "agent-cedar".into(),
@@ -519,7 +572,7 @@ fn the_device_that_answered_is_named_by_what_it_is() {
             "A device that's no longer paired",
             "Another device",
             "This computer",
-            "—",
+            "",
         ]
     );
     assert!(bench.opened("e0").when.ends_with(" · in Alfonso on studio"));
@@ -528,6 +581,132 @@ fn the_device_that_answered_is_named_by_what_it_is() {
             .opened("e3")
             .when
             .ends_with(" · on Zoe's phone, no longer paired")
+    );
+}
+
+#[test]
+fn a_reported_press_names_its_place_without_guessing_an_app() {
+    let press = |by: Value| {
+        json!({
+            "kind": "denial_given", "summary": "Set a Don't allow · Mail to example.test",
+            "choice": {"answer": "Not allowed", "standing":true}, "answeredBy": by
+        })
+    };
+    let page = made_up(
+        vec![
+            press(json!({"kind":"person", "place":"this_computer"})),
+            press(json!({"kind":"person", "place":"paired_computer"})),
+            press(json!({"kind":"person", "place":"phone"})),
+            press(json!({"kind":"person", "place":"future"})),
+            press(json!({"kind":"person", "place":"phone", "surface":"operator_app"})),
+            press(json!({"kind":"person", "place":"phone", "device":"abc", "deviceName":"Desk"})),
+            press(json!({"kind":"person", "place":"phone", "surface":"other"})),
+            json!({"kind":"future", "summary":"A new event", "choice":{"answer":"Recorded"},"answeredBy":{}}),
+        ],
+        json!({}),
+    );
+    let mut here = Bench::one(page.clone());
+    let rows = here.rows();
+    assert_eq!(
+        rows.iter().map(|r| r.who.as_str()).collect::<Vec<_>>(),
+        [
+            "This computer",
+            "A paired computer",
+            "A phone",
+            "",
+            "This computer",
+            "Desk",
+            "",
+            ""
+        ]
+    );
+    assert_eq!(rows[0].summary, "Set a Don't allow · Mail to example.test");
+    assert_eq!(rows[0].answer, "Not allowed");
+    assert_eq!(rows[7].summary, "A new event");
+    assert_eq!(rows[7].answer, "Recorded");
+    assert!(here.opened("e1").when.ends_with(" · on a paired computer"));
+    assert!(here.opened("e2").when.ends_with(" · on a phone"));
+    assert!(!here.opened("e3").when.contains('·'));
+    let mut away = Bench::new(vec![
+        (HERE, "Desk", vec![Page::default()]),
+        (studio(), "Studio", vec![page]),
+    ]);
+    let rows = away.rows();
+    assert_eq!(rows[0].who, "Studio");
+    assert_eq!(rows[0].computer, None);
+    assert_eq!(rows[1].computer.as_deref(), Some("on Studio"));
+    assert_eq!(rows[4].who, "Alfonso on Studio");
+    assert!(away.opened("e0").when.ends_with(" · on Studio"));
+}
+
+/// Who ran a command was never checked, so the entry names no person and
+/// doesn't call it the reader's choice. A checked one stays theirs.
+#[test]
+fn a_command_that_nobody_verified_names_nobody() {
+    let file: Value =
+        serde_json::from_str(fixture!("approvals-history-given-v1.2/commands.json")).unwrap();
+    let page = page(&file["history"]["reply"]);
+
+    let mut here = Bench::one(page.clone());
+    let who: Vec<String> = here.rows().into_iter().map(|row| row.who).collect();
+    assert_eq!(
+        who,
+        [
+            "This computer",
+            "A command on this computer",
+            "A command on this computer"
+        ]
+    );
+    let checked = here.opened("gv_report_plexus:command-3");
+    assert_eq!(checked.caption, "Your choice");
+    assert!(checked.verified);
+    for id in ["gv_report_plexus:command-2", "rm_report_plexus:command-1"] {
+        let opened = here.opened(id);
+        assert_eq!(opened.caption, "Choice");
+        assert!(!opened.verified);
+        assert!(opened.when.ends_with(" · with a command on this computer"));
+        assert!(
+            opened
+                .details
+                .iter()
+                .any(|fact| fact.value == "A command (who ran it isn't known)")
+        );
+    }
+
+    let mut away = Bench::new(vec![
+        (HERE, "Desk", vec![Page::default()]),
+        (studio(), "Studio", vec![page]),
+    ]);
+    let row = &away.rows()[1];
+    assert_eq!(row.who, "A command on Studio");
+    assert_eq!(row.computer, None);
+    let opened = away.opened("gv_report_plexus:command-2");
+    assert!(opened.when.ends_with(" · with a command on Studio"));
+}
+
+#[test]
+fn tagged_denial_removed_by_command_names_the_command_not_a_person() {
+    let file: Value = serde_json::from_str(fixture!(
+        "approvals-history-removals-v1.1/denial-removed.json"
+    ))
+    .unwrap();
+    let mut bench = Bench::one(page(&file["history"]["reply"]));
+    let rows = bench.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].summary,
+        "Removed a \"Don't allow\" · Mail to example.test"
+    );
+    assert_eq!(rows[0].answer, "Removed");
+    assert_eq!(rows[0].who, "A command");
+    let opened = bench.opened("rm_report_plexus:denial-removed");
+    assert_eq!(opened.caption, "Choice");
+    assert!(!opened.verified);
+    assert!(
+        opened
+            .details
+            .iter()
+            .any(|fact| fact.value == "A command (who ran it isn't known)")
     );
 }
 

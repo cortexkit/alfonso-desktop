@@ -15,7 +15,9 @@ use alfonso_core::wire::pairing::Step as PairingStep;
 use rules::{Action, App as Stands, Button, Part, Step, Strip};
 use rune::{El, Tx, col, row, text};
 
-use super::pairing::{button_group, command_with_copy, strip_sheet, strip_title, strip_words};
+use super::pairing::{
+    button_group, command_with_copy, quoting, strip_sheet, strip_title, strip_words,
+};
 use super::sight::{self, Drawn};
 use super::{
     Control, actions, approvals, control_if, desktop, local_name, main_computer, visible_open,
@@ -233,12 +235,12 @@ pub(super) fn strip(
     let step = format!("onward/{}", strip.step_name());
     let parts = strip.parts.into_iter().map(|part| match part {
         Part::Title(words) => strip_title(words, p),
-        Part::Line(words) => strip_words(words, p.ink_2),
+        Part::Line(words) => quoting(s, &words, |words| strip_words(words.to_owned(), p.ink_2)),
         Part::Quiet(words) => strip_words(words, p.ink_3),
         Part::Warning(words) => strip_words(words, p.page_warning),
         Part::Refusal(words) => {
             let ink = p.write_failure(&words);
-            strip_words(words, ink)
+            quoting(s, &words, |words| strip_words(words.to_owned(), ink))
         }
         Part::Command(command) => {
             command_with_copy(s, pane, command, place.clone(), Some(COPY_COMMAND_KEY))
@@ -250,7 +252,7 @@ pub(super) fn strip(
             .w_full()
             .min_w(0.)
             .child(text(words).font(TEXT).color(p.ink_2).min_w(0.).wrap()),
-        Part::Pairing(part) => desktop::pair_part(part, p),
+        Part::Pairing(part) => desktop::pair_part(s, part),
         Part::Main(card) => main_computer::body(s, pane, &card, main_computer::Place::Row(id)).0,
         Part::Fold { words, button } => {
             let key = button.key;

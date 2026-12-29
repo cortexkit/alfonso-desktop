@@ -20,21 +20,17 @@ use alfonso_core::panes::settings::updates::{
     self as rules, Action, PackageUpdate, Row, Section, Shown, Updates,
 };
 use alfonso_core::spoken;
-use rune::{Cursor, El, Tx, col, row};
+use rune::{El, Tx, col, row};
 
-use super::Edge;
 use super::toolbar::styled;
+use super::{Edge, fields};
 use crate::panes::catalog::review;
 use crate::source::catalog_reads::{discovered_updates, drawn_updates};
 use crate::state::{App, InWindow};
+use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
-    RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, S24, SETTINGS_ROW_TITLE, TITLE, UPDATES_CATALOG_ROW,
-    UPDATES_DETAIL, UPDATES_REFRESH, UPDATES_REFRESH_ICON, UPDATES_ROW, UPDATES_ROW_ALONE,
-    UPDATES_ROW_END, UPDATES_ROW_START, UPDATES_SECTION,
-};
-use crate::ui::{
-    action::{self, Size, Weight},
-    icon,
+    CONTROL_SMALL, S4, S8, S10, S12, S16, S24, SETTINGS_ROW_TITLE, TITLE, UPDATES_DETAIL,
+    UPDATES_ROW, UPDATES_ROW_END, UPDATES_ROW_START, UPDATES_SECTION,
 };
 
 /// What carries out one press on the Updates page, in the window `Tx`
@@ -93,13 +89,34 @@ impl Source {
         } else {
             part.shown(&self.facts)
         };
-        if part == Part::Computer
-            && let Some(ended) = &s.data.update_outside.ended
+        if part != Part::Computer {
+            return shown;
+        }
+        let outside = &*s.data.update_outside;
+        // The check knows only that the last update isn't finished. Where this
+        // app knows what it left, that is said in the same place, and stays
+        // after the person has looked at it.
+        if let Some(left) = &outside.left {
+            let seen = outside.ended.as_ref() != Some(left);
+            shown.rows = vec![Row {
+                action: left.action.clone().filter(|_| !seen),
+                ..left.clone()
+            }];
+        }
+        if let Some(ended) = &outside.ended
+            && outside.left.as_ref() != Some(ended)
         {
             shown.rows.insert(0, ended.clone());
         }
         shown
     }
+}
+
+/// Whether the last check says that the last update isn't finished.
+pub(crate) fn says_unfinished(s: &App) -> bool {
+    crate::shown::Shown::peek(&s.data.updates)
+        .as_ref()
+        .is_some_and(|source| matches!(source.facts.computer, Section::CutOff(_)))
 }
 
 /// Whether the app has somewhere to read updates from, so Settings lists
@@ -200,54 +217,10 @@ impl Part {
                 all: None,
                 caption: None,
                 rows: Vec::new(),
-                foot: None,
             }),
             Self::Catalog => facts.catalog(),
         }
     }
-
-    /// The least height of each of `count` rows on the section's card,
-    /// its edges and the lines between rows included.
-    pub(super) fn least(self, count: usize) -> f32 {
-        match self {
-            Self::Computer if count == 1 => UPDATES_ROW_ALONE,
-            Self::Computer => UPDATES_ROW,
-            Self::Skipped => UPDATES_ROW_ALONE,
-            Self::Catalog => UPDATES_CATALOG_ROW,
-        }
-    }
-
-    /// Keep adjacent rows aligned when some have a button and others only
-    /// explain why a program needs a restart or cannot update.
-    pub(super) fn row_least(self, facts: &Updates) -> f32 {
-        match self {
-            Self::Computer if report_layout(facts) => UPDATES_ROW_ALONE,
-            Self::Computer => self.least(self.shown(facts).rows.len()),
-            Self::Catalog => UPDATES_CATALOG_ROW,
-            Self::Skipped => UPDATES_ROW_ALONE,
-        }
-    }
-
-    /// Top inset, including the card's edge, for each row's text.
-    fn text_top(self, facts: &Updates) -> f32 {
-        match self {
-            Self::Computer | Self::Skipped if report_layout(facts) => S12 + S2,
-            Self::Computer | Self::Skipped => S12 + 1.,
-            Self::Catalog => S16 + 1.,
-        }
-    }
-}
-
-/// A mixed report puts several outcomes side by side. Keep a plain list
-/// of updates or a restart on its own in the compact layout.
-fn report_layout(facts: &Updates) -> bool {
-    matches!(
-        &facts.computer,
-        Section::Known(found)
-            if ((found.restart.is_some() || found.failed.is_some())
-                && !found.pending.is_empty())
-                || !found.skipped.is_empty()
-    )
 }
 
 /// A number that stands for everything `value` holds, so a key made from
@@ -282,14 +255,14 @@ fn shows_run(line: &Row) -> bool {
     matches!(line.action, Some((_, Action::ShowUpdate)))
 }
 
-/// The key of the button under This computer's updates, made from every
-/// row it was drawn beside, the update waiting for a restart and the
+/// The key of the button at the end of This computer's heading, made from
+/// every row it was drawn over, the update waiting for a restart and the
 /// updates it would install (`rows`) and the software it would leave as it
 /// is (`skipped`), as [`row_key`] is. A change to either list gives it
 /// another key.
-pub(super) fn foot_key(pane: u64, rows: &[Row], skipped: &[Row]) -> String {
+pub(super) fn update_key(pane: u64, rows: &[Row], skipped: &[Row]) -> String {
     format!(
-        "settings-updates-foot-{:016x}-{pane}",
+        "settings-updates-computer-{:016x}-{pane}",
         identity(&(rows, skipped))
     )
 }
@@ -311,14 +284,14 @@ pub(super) fn divider_key(pane: u64, part: Part, i: usize) -> String {
 
 /// What a button was drawn for: one row of a section, or, under This
 /// computer, the rows on its card and the list of skipped software under
-/// it, which together say what Update this computer… would do.
+/// that, which together say what Update this computer… would do.
 #[derive(Clone)]
 enum Drawn {
     Row(Part, Row),
     /// Update all…, by the action it was drawn with, which names every
     /// package.
     All(Action),
-    Foot {
+    Computer {
         rows: Vec<Row>,
         skipped: Vec<Row>,
     },
@@ -340,40 +313,26 @@ fn still_offered(s: &App, drawn: &Drawn) -> bool {
             .shown(s, Part::Catalog)
             .all
             .is_some_and(|(_, now)| now == *action),
-        Drawn::Foot { rows, skipped } => {
+        Drawn::Computer { rows, skipped } => {
             let shown = source.shown(s, Part::Computer);
-            shown.foot.is_some()
+            shown.all.is_some()
                 && shown.rows == *rows
                 && Part::Skipped.shown(&source.facts).rows == *skipped
         }
     }
 }
 
-/// The square button at the end of the page's title: a press, or Return
-/// or Space while it holds the keyboard, checks for updates again. Its
-/// icon says what it does to the eye; its tooltip and spoken label say it
-/// in words.
-pub(super) fn refresh(s: &App, pane: u64) -> El {
-    let p = &s.palette;
-    let words = alfonso_core::panes::settings::updates::CHECK_AGAIN;
-    crate::ui::pressable(
-        row()
-            .key(refresh_key(pane))
-            .role("button")
-            .label(words)
-            .help(words)
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .size(UPDATES_REFRESH, UPDATES_REFRESH)
-            .center()
-            .radius(RADIUS_CONTROL)
-            .fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-            .hover_fill(p.sheet_2)
-            .child(icon(&crate::icons::REFRESH_CCW, UPDATES_REFRESH_ICON, p.ink_2).a11y_hidden()),
-        |s: &mut App, tx: &mut Tx| act(s, Action::Check, tx),
+/// Check again, at the end of the page's title.
+pub(super) fn check_again(s: &App, pane: u64) -> El {
+    let face = fields::command(
+        &s.palette,
+        rules::CHECK_AGAIN,
+        Weight::Plain,
+        Size::Compact,
+        true,
     )
+    .key(refresh_key(pane));
+    crate::ui::pressable(face, |s: &mut App, tx: &mut Tx| act(s, Action::Check, tx))
 }
 
 /// The line under the page's title: when updates were last checked. None
@@ -394,77 +353,41 @@ pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
     let Some(source) = s.data.updates.as_ref() else {
         return col();
     };
-    let facts = &source.facts;
-    let computer = source.shown(s, Part::Computer);
-    let footed = computer.foot.is_some();
+    let bare = source.shown(s, Part::Computer).rows.is_empty();
     let listed = !source.shown(s, Part::Skipped).rows.is_empty();
-    // Keep the heading clear of the last control or card above it. A check
-    // can find skipped software without finding anything to install.
-    let skipped_room = if computer.rows.is_empty() {
-        // This computer's heading, with no card under it.
-        S12 + S2
-    } else if footed {
-        // Update this computer…, in the report layout.
-        S16
-    } else {
-        // This computer's card.
-        S16 + S2
-    };
-    let catalog_room = if listed {
-        // The card of skipped software.
-        S24 + S2
-    } else if footed && report_layout(facts) {
-        // Update this computer… under a card that also holds an update
-        // waiting for a restart.
-        S24 + S12 + 1.
-    } else if footed {
-        // Update this computer… under a card of updates alone.
-        S24 + S10
-    } else {
-        // This computer's card.
-        S24 + S12
-    };
     col()
         .w_full()
         .min_w(0.)
         // The first heading keeps clear of the line under the page's
         // title.
         .child(section(s, pane, width, Part::Computer, source).pt(S8))
-        .children(listed.then(|| section(s, pane, width, Part::Skipped, source).pt(skipped_room)))
-        .child(section(s, pane, width, Part::Catalog, source).pt(catalog_room))
+        // A check can find software to leave as it is and nothing to install:
+        // then this heading follows the other with no card between them.
+        .children(listed.then(|| {
+            section(s, pane, width, Part::Skipped, source).pt(if bare { S12 } else { S16 })
+        }))
+        .child(section(s, pane, width, Part::Catalog, source).pt(S24 + S12))
 }
 
-/// A report leaves two extra points around the updates card, one on
-/// either side. The button below the card stays centred in the same gap.
-const FOOT_ROOM: f32 = S16;
-const FOOT_ROOM_REPORT: f32 = S16 + 1.;
-
-/// One section: its heading, the line under it while it has one, its card
-/// of rows while it has any, and the button under the card while it has
-/// one. The list of skipped software takes a row title's heading, smaller
+/// One section: its heading, with the button for the whole section at its
+/// end, the line under it while it has one, and its card of rows while it
+/// has any. The list of skipped software takes a row title's heading, smaller
 /// than a section's, as it stands under This computer.
 fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> El {
     let p = &s.palette;
-    let facts = &source.facts;
     let shown = source.shown(s, part);
     let count = shown.rows.len();
-    let foot = shown.foot.clone().map(|(words, action)| {
-        let skipped = Part::Skipped.shown(facts).rows;
-        let key = foot_key(pane, &shown.rows, &skipped);
-        let drawn = Drawn::Foot {
+    let all = shown.all.map(|(words, action)| {
+        if part == Part::Catalog {
+            return all_button(s, pane, words, action);
+        }
+        let skipped = Part::Skipped.shown(&source.facts).rows;
+        let key = update_key(pane, &shown.rows, &skipped);
+        let drawn = Drawn::Computer {
             rows: shown.rows.clone(),
             skipped,
         };
-        row()
-            .w_full()
-            .min_w(0.)
-            .justify_end()
-            .pt(if report_layout(facts) {
-                FOOT_ROOM_REPORT
-            } else {
-                FOOT_ROOM
-            })
-            .child(button(s, words, action, key, drawn))
+        button(s, words, action, key, drawn)
     });
     let mut reasons = (part == Part::Catalog).then(|| automatic::reasons(s));
     let rows: Vec<_> = shown
@@ -481,7 +404,7 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                     .map(|(_, words)| words),
                 _ => None,
             };
-            let content = card_row(s, width, part, edge, facts, (line, reason), pane);
+            let content = card_row(s, width, part, edge, (line, reason), pane);
             super::frame_with_divider(content, edge, p, || {
                 row().w_full().px(UPDATES_ROW_START).child(
                     rune::el()
@@ -511,8 +434,6 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                 S16
             } else if captioned {
                 S12
-            } else if part == Part::Computer && report_layout(facts) && foot.is_some() {
-                S8 + 1.
             } else {
                 S8
             })
@@ -523,20 +444,21 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
         .label(shown.heading)
         .min_w(0.)
         .wrap_anywhere();
-    let title = match shown.all {
-        Some((words, action)) => row()
-            .w_full()
-            .min_w(0.)
-            .center_y()
-            .gap(S16)
-            .child(title.grow(1.).shrink())
-            .child(all_button(s, pane, words, action)),
-        None => title,
-    };
     col()
         .w_full()
         .min_w(0.)
-        .child(title)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                // The line is as high as its button also while it has none, so
+                // the rows under it stay where they are when the button comes.
+                .min_h(CONTROL_SMALL)
+                .center_y()
+                .gap(S16)
+                .child(title.grow(1.).shrink())
+                .children(all),
+        )
         .children(switch)
         .children(caption.map(|caption| {
             styled(caption, UPDATES_DETAIL, p.ink_3)
@@ -545,21 +467,16 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                 .wrap()
         }))
         .children(card)
-        .children(foot)
 }
 
-/// One row on a section's card: its title over its line, and its button
-/// at the end, held at least as tall as the page gives the section's rows
-/// ([`Part::row_least`]), the card's edges and the lines between rows
-/// included. The words keep to the row's top and the button to its
-/// middle; words that wrap make the row taller. A narrow page puts the
-/// button under the words.
+/// One row on a section's card: its title over its line, and its button at the
+/// end, both in the middle of the row, which is as tall as every other row of
+/// the page while its words fit. A narrow page puts the button under the words.
 fn card_row(
     s: &App,
     width: f32,
     part: Part,
     edge: Edge,
-    facts: &Updates,
     (line, reason): (Row, Option<String>),
     pane: u64,
 ) -> El {
@@ -567,26 +484,20 @@ fn card_row(
     // The row's own room: its least height less the card's top edge on the
     // first row, and the card's bottom edge or the line between rows,
     // which are each one point, under every row.
-    let top_edge = if edge.first { 1. } else { 0. };
-    let least = if shows_run(&line) {
-        UPDATES_ROW_ALONE
-    } else {
-        part.row_least(facts)
-    } - top_edge
-        - 1.;
+    let least = UPDATES_ROW - if edge.first { 1. } else { 0. } - 1.;
     let key = row_key(pane, part, &line);
     let drawn = Drawn::Row(part, line.clone());
     // The rows of a part have the same button, so each says what it is for.
     let about = line.title.clone().unwrap_or_else(|| line.detail.clone());
     let mut detail = line.detail;
     if let Some(reason) = reason {
-        detail.push_str("  ·  ");
+        detail.push_str(" · ");
         detail.push_str(&reason);
     }
     let words = col()
         .min_w(0.)
         .shrink()
-        .grow(1.)
+        .grow(if width < NARROW { 0. } else { 1. })
         .children(line.title.map(|title| {
             styled(title, SETTINGS_ROW_TITLE, p.ink)
                 .min_w(0.)
@@ -608,13 +519,21 @@ fn card_row(
             let Some(stamp) = drawn_updates(s).map(|offers| offers.stamp().clone()) else {
                 return action::button(p, label, Weight::Plain, Size::Compact, false)
                     .key(key)
-                    .label(spoken::about_text(label, &about));
+                    .label(spoken::about_text(
+                        label,
+                        &about,
+                        sentences::Language::English,
+                    ));
             };
             let container = review::offer_row(&stamp, package);
             let (package, from, to) = (package.clone(), from.clone(), to.clone());
             let control = action::button(p, label, Weight::Plain, Size::Compact, true)
                 .key(key.clone())
-                .label(spoken::about_text(label, &about));
+                .label(spoken::about_text(
+                    label,
+                    &about,
+                    sentences::Language::English,
+                ));
             return container.child(crate::ui::pressable(
                 control,
                 move |s: &mut App, tx: &mut Tx| {
@@ -635,29 +554,24 @@ fn card_row(
                 },
             ));
         }
-        button(s, label, action, key, drawn).label(spoken::about_text(label, &about))
+        button(s, label, action, key, drawn).label(spoken::about_text(
+            label,
+            &about,
+            sentences::Language::English,
+        ))
     });
-    let top = part.text_top(facts) - top_edge;
     let content = if width < NARROW {
-        col()
-            .gap(S10)
-            .pt(top)
-            .pb(S16)
-            .min_h(least)
-            .child(words)
-            .children(control)
+        col().justify_center().gap(S10)
     } else {
-        // The words' column is as tall as the row, so the row centres the
-        // button and the words stay at its top.
-        row()
-            .center_y()
-            .gap(S16)
-            .child(words.pt(top).pb(S16).min_h(least))
-            .children(control)
+        row().center_y().gap(S16)
     };
     content
+        .child(words)
+        .children(control)
         .w_full()
         .min_w(0.)
+        .min_h(least)
+        .py(S12)
         .pl(UPDATES_ROW_START)
         .pr(UPDATES_ROW_END)
 }

@@ -249,7 +249,9 @@ fn a_request_without_an_answer_goes_again_as_it_was() {
     let again = press(&setup, &groups, "b", Some(&first));
     assert_eq!(parts(&again), sent);
     // The projects' list may show meanwhile that it went through.
-    assert_eq!(found(&again), (Some("pj-garden".to_owned()), true));
+    let (garden_id, home) = found(&again);
+    assert!(garden_id.unwrap().starts_with("pj-garden-"));
+    assert!(home);
 
     // A check that was declined asks again under the same key, and other
     // entries never go under it.

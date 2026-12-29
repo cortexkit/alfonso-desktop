@@ -11,6 +11,7 @@
 //! on is the one the words make, or the words were not kept.
 
 pub mod manage;
+pub mod one_key;
 pub mod words;
 
 #[cfg(test)]

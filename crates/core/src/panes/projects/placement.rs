@@ -318,7 +318,8 @@ pub fn directory_name<'d>(directory: &'d Locations, machine: &str) -> Option<&'d
     names.all(|name| name == first).then_some(first)
 }
 
-/// A new project's id for the computer whose current listing is `chosen`.
+/// A new project's id for the computer whose current listing is `chosen`,
+/// with `own` as its random part.
 /// It is none of the ids `chosen`, this computer's listing (`here`) or the
 /// last directory read name, so a project this computer or the directory
 /// knows is never registered again under its id on another computer. Only
@@ -328,7 +329,7 @@ pub fn new_project_id_on(
     here: Option<&Listing>,
     directory: Option<&Locations>,
     name: &str,
-    fallback: &str,
+    own: &str,
 ) -> Option<String> {
     chosen.projects.as_ref()?;
     let projects = chosen
@@ -340,12 +341,7 @@ pub fn new_project_id_on(
     let listed = directory
         .into_iter()
         .flat_map(|directory| directory.projects.keys().map(String::as_str));
-    Some(super::fresh_id(
-        "pj",
-        name,
-        fallback,
-        projects.chain(listed),
-    ))
+    Some(super::fresh_id("pj", name, own, projects.chain(listed)))
 }
 
 /// A new workspace's id for the computer whose current listing is
@@ -355,7 +351,7 @@ pub fn new_workspace_id_on(
     here: Option<&Listing>,
     directory: Option<&Locations>,
     name: &str,
-    fallback: &str,
+    own: &str,
 ) -> Option<String> {
     chosen.workspaces.as_ref()?;
     let workspaces = chosen
@@ -367,12 +363,7 @@ pub fn new_workspace_id_on(
     let listed = directory
         .into_iter()
         .flat_map(|directory| directory.workspaces.keys().map(String::as_str));
-    Some(super::fresh_id(
-        "wk",
-        name,
-        fallback,
-        workspaces.chain(listed),
-    ))
+    Some(super::fresh_id("wk", name, own, workspaces.chain(listed)))
 }
 
 #[cfg(test)]

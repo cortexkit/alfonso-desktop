@@ -736,6 +736,8 @@ impl Shared {
     }
 }
 
+pub const CHECKING_TOOLS: &str = "Checking for tools…";
+
 /// What one target's tool area shows.
 #[derive(Clone, Copy, Debug)]
 pub struct View<'a> {
@@ -744,6 +746,14 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
+    /// The first list may be waiting for a fresh overview after a restart.
+    /// No list by itself isn't enough: some connections don't supply one.
+    pub fn awaiting_first_list(&self) -> bool {
+        self.entry.list.is_none()
+            && !self.entry.failed
+            && (self.entry.wanted || self.entry.out.is_some())
+    }
+
     /// Only a complete, current list can give a count. An empty list
     /// already has a sentence of its own in the tool area.
     pub fn count(&self) -> Option<usize> {

@@ -240,13 +240,64 @@ fn a_plans_programs_say_where_they_come_from_and_none_is_left_out() {
 /// came.
 #[test]
 fn a_change_only_a_person_may_make_is_refused_in_the_services_words() {
-    let sample = read(
-        "config-settings-v1-0.25.37-pretag",
-        "unstamp-person-only.json",
-    );
+    let sample = read("config-settings-v1", "unstamp-person-only.json");
     let message = sample["reply"]["message"].as_str().unwrap();
     assert_eq!(sample["reply"]["code"], "person_only");
     let refused =
         subc_client_rs::CallError::Module(subc_protocol::ErrorBody::new("person_only", message));
     assert_eq!(crate::wire::settings::said(&refused), message);
+}
+
+#[test]
+fn left_out_and_program_plan_samples_read_through_their_decoders() {
+    use crate::wire::settings::file_change::decode_status;
+
+    let shown = read("config-settings-v1", "project-show-left-out.json");
+    let show = decode_show(&bytes(&shown["reply"])).unwrap();
+    assert_eq!(show.notes.len(), 2);
+    assert_eq!(
+        show.notes[0].message,
+        "This version doesn't know this setting, so it isn't used. A newer version may know it."
+    );
+    assert_eq!(
+        show.notes[1].message,
+        "The value doesn't fit this version (it has to be a whole number), so it isn't used. Careful: the project expects a limit here that doesn't count on this computer."
+    );
+
+    let status = read("config-settings-v1", "project-status-left-out.json");
+    let card = decode_status(&bytes(&status["reply"])).unwrap();
+    assert_eq!(card.card, None);
+    assert_eq!(card.no_card, None);
+    let approval = decode_approval(&bytes(&status["reply"])).unwrap();
+    assert_eq!(approval.on, Some(false));
+    assert!(approval.unreadable.is_empty());
+    let notes = &approval.notes["a"];
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|note| note.kind() == NoteKind::Other));
+    assert_eq!(notes[1].message, show.notes[1].message);
+
+    for name in ["plan-waiting-module.json", "plan-nothing-to-approve.json"] {
+        let sample = read("config-settings-v1", name);
+        let plan = decode_plan(&bytes(&sample["reply"])).unwrap();
+        assert_eq!(plan.waiting_modules.len(), 1, "{name}");
+    }
+
+    for name in ["plan-program.changed.json", "plan-program.new-file.json"] {
+        let sample = read("config-settings-v1", name);
+        let plan = decode_plan(&bytes(&sample["reply"])).unwrap();
+        assert!(
+            plan.fields.is_empty(),
+            "{name}: program change has no field rows"
+        );
+        assert_eq!(
+            plan.raw["program_changes"], sample["reply"]["view"]["program_changes"],
+            "{name}"
+        );
+    }
+    let refused = read(
+        "config-settings-v1",
+        "plan-program.nothing-to-approve.error.json",
+    );
+    assert_eq!(refused["reply"]["code"], "nothing_to_approve");
+    assert!(decode_plan(&bytes(&refused["reply"])).is_err());
 }

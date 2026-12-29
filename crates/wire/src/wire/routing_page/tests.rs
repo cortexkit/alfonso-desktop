@@ -14,6 +14,25 @@ mod recorded;
 mod sent;
 mod simulation;
 
+#[test]
+fn fixed_order_keeps_an_account_only_when_routing_says_so() {
+    let before = page_reply(fixture_bytes!(
+        "route-ordered-account-v1/ordered-before.json"
+    ))
+    .unwrap();
+    let mut after = page_reply(fixture_bytes!(
+        "route-ordered-account-v1/ordered-after.json"
+    ))
+    .unwrap();
+    assert!(!before.ordered_keeps_account);
+    assert!(after.ordered_keeps_account);
+    after.ordered_keeps_account = false;
+    assert_eq!(before, after);
+    let mut malformed = sample(PAGE);
+    malformed["ordered_keeps_account"] = json!("true");
+    assert_eq!(page(&malformed), unreadable());
+}
+
 const PAGE: &str = fixture!("route-settings-draft-3/page.reply.json");
 const PAGE_CHANGE: &str = fixture!("route-settings-draft-3/page-change.reply.json");
 const PAGE_WITHDRAWN: &str = fixture!("route-settings-draft-3/page-withdrawn.reply.json");

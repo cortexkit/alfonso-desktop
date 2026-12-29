@@ -467,6 +467,9 @@ fn doctor_talk_formats_sizes_and_keeps_streaming_label_stable() {
         progress(Some(2_300_000), Some(48_000_000)).words,
         "Downloading… 2.3 of 48 MB"
     );
+    assert_eq!(provider_name("anthropic"), "Anthropic");
+    assert_eq!(provider_name("openai"), "OpenAI");
+    assert_eq!(provider_name("openai-codex"), "OpenAI");
     assert_eq!(provider_name("github-copilot"), "GitHub Copilot");
     assert_eq!(provider_name("another-provider"), "another-provider");
     let sample = SAMPLES

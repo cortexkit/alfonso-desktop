@@ -42,10 +42,12 @@ impl Demand {
             Self::All
         } else if super::permission_reads::wants_computer_names(s)
             || crate::panes::settings::computer_permissions::wants_local_network(s)
+            || s.panes.computers.account.needs_name()
             // A move waits for a computer that isn't connected, and its page
             // says so before the press.
             || (s.model.source == Source::Live && crate::dialog::details::wants_connections(s))
             || (s.model.source == Source::Live && super::moved_away::wants_computers(s))
+            || (s.model.source == Source::Live && crate::panes::sign_ins::wants_computers(s))
             // This computer's own approval key is read by the id its
             // inventory gives. A shared limit is signed with that key, and a
             // card of this computer can only be answered once Alfonso has

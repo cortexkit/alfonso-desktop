@@ -5,6 +5,7 @@
 
 use crate::doctor::{Completion, ErrorEvent};
 use crate::gate::Operation;
+use crate::module_names;
 use crate::phrases::capitalized;
 use crate::setup::inputs::Entry;
 use crate::setup::state::{Open, Outcome, Part, SetupState};
@@ -33,7 +34,8 @@ pub const KEEP_USING: &str = "You can keep using this computer. Setup asks when 
 pub const PROMPT_TITLE: &str = "Verify it\u{2019}s you";
 pub const PROMPT_NOTE: &str =
     "The prompt comes from the computer, not from Alfonso. Setup waits until you answer it.";
-pub use crate::setup::program::ALREADY as DONE;
+/// A completed run, not the file check when the installer opens again.
+pub const DONE: &str = "CortexKit is set up";
 pub const NEXT: &str = "NEXT";
 /// Over the parts that are installed but can't do all of their work yet.
 pub const NOT_READY: &str = "NOT READY YET";
@@ -51,7 +53,10 @@ pub const DIDNT_FINISH: &str = "Setup didn't finish";
 pub const NO_RESULT: &str = "Setup ended without a result";
 pub const NO_RESULT_NOTE: &str = "Open the setup log to see how far it got.";
 pub const TOO_OLD: &str = "This computer's CortexKit is too old to set up from Alfonso";
-pub const TOO_OLD_NOTE: &str = "Run ck setup in a terminal.";
+/// Between them stands the command, drawn as code. The update dialog says
+/// the same of its own command.
+pub const TOO_OLD_NOTE: [&str; 2] = ["Run ", " in a terminal."];
+pub const TOO_OLD_COMMAND: &str = "ck setup";
 pub const CONTINUE: &str = "Continue";
 pub const SKIP_WORDS: &str = "Skip for now";
 pub const STOP: &str = "Hold to stop setup";
@@ -72,6 +77,11 @@ pub const WAITING_TO_INSTALL: &str = "Waiting to install";
 pub const WAITING_TO_UPDATE: &str = "Waiting to update";
 pub const WAITING_TO_SET_UP: &str = "Waiting to set up";
 pub const WAITING_TO_REMOVE: &str = "Waiting to remove";
+/// What a part says that setup was still working on when it ended.
+pub const NOT_INSTALLED: &str = "Not installed";
+pub const NOT_UPDATED: &str = "Not updated";
+pub const NOT_SET_UP: &str = "Not set up";
+pub const NOT_REMOVED: &str = "Not removed";
 /// Stop setup takes the same hold as Stop on a reply: it interrupts work
 /// under way.
 pub const STOP_HOLD: std::time::Duration = crate::wire::stop::STOP_HOLD;
@@ -135,17 +145,86 @@ pub fn subtitle(state: &SetupState) -> Option<String> {
     Some(format!("CortexKit {version} · {ON_THIS_COMPUTER}"))
 }
 
+/// How the run that a part belongs to stands, which decides what the part's
+/// row can say of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The person hasn't agreed to the plan, or never did.
+    Planned,
+    /// Setup is carrying the plan out, and may be stopping.
+    UnderWay,
+    /// Setup began, and said how it ended.
+    Ended,
+    /// Setup began, and its program was gone before it said how it ended.
+    Lost,
+}
+
+pub fn standing(state: &SetupState) -> Standing {
+    match &state.run.completion {
+        _ if !state.confirmed() => Standing::Planned,
+        Completion::Running => Standing::UnderWay,
+        Completion::Ended { .. } => Standing::Ended,
+        Completion::TooOld | Completion::Unknown { .. } => Standing::Lost,
+    }
+}
+
+/// The mark in front of a part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartMark {
+    Waiting,
+    Working,
+    Done,
+    /// Left out, or left for later.
+    Left,
+    Limited,
+    Failed,
+}
+
+impl PartMark {
+    /// Whether setup is through with the part, which [`done_line`] counts.
+    fn through(self) -> bool {
+        matches!(self, Self::Done | Self::Left | Self::Limited)
+    }
+}
+
+/// What setup's last report on a part still says: nothing for a part it was
+/// working on when the run ended, since nothing is at work any more.
+fn stands(part: &Part, run: Standing) -> Option<&PartState> {
+    part.state.as_ref().filter(|state| {
+        run == Standing::UnderWay || !matches!(state, PartState::Working | PartState::ModelDownload)
+    })
+}
+
+/// The mark of a part. One that setup keeps as it is has nothing to wait
+/// for: it is done from the moment setup begins.
+pub fn part_mark(part: &Part, run: Standing) -> PartMark {
+    match stands(part, run) {
+        None if part.plan.action == Action::Keep && run != Standing::Planned => PartMark::Done,
+        None | Some(PartState::Waiting | PartState::Other(_)) => PartMark::Waiting,
+        Some(PartState::Working | PartState::ModelDownload) => PartMark::Working,
+        Some(PartState::Done) => PartMark::Done,
+        Some(PartState::Skipped | PartState::NotNow) => PartMark::Left,
+        Some(PartState::Limited) => PartMark::Limited,
+        Some(PartState::Failed) => PartMark::Failed,
+    }
+}
+
 /// What a part's row says under its name: the plan's phrase until setup
 /// reports on it, then setup's own words, with the bytes moved so far. Once
 /// all of them are here it is downloaded, until setup names its next step.
-/// While setup is carrying the plan out ([`under_way`]), a part it hasn't
-/// reached yet says it waits its turn instead of what the plan would do.
-pub fn part_line(part: &Part, under_way: bool) -> String {
-    let Some(text) = &part.text else {
-        return under_way
-            .then(|| waiting(&part.plan.action))
-            .flatten()
-            .map_or_else(|| capitalized(&part.plan.planned), str::to_owned);
+/// While setup is carrying the plan out, a part it hasn't reached yet says it
+/// waits its turn instead of what the plan would do. A part cut off at work
+/// says that it didn't come about, or, where nobody said how setup ended,
+/// only what the plan was.
+pub fn part_line(part: &Part, run: Standing) -> String {
+    let cut = part.state.is_some() && stands(part, run).is_none();
+    let Some(text) = part.text.as_ref().filter(|_| !cut) else {
+        let words = match run {
+            Standing::UnderWay => waiting(&part.plan.action),
+            Standing::Ended if cut => not_done(&part.plan.action),
+            _ => None,
+        };
+        return words.map_or_else(|| capitalized(&part.plan.planned), str::to_owned);
     };
     let text = capitalized(text);
     match (&part.state, part.done_bytes, part.total_bytes) {
@@ -182,8 +261,8 @@ pub fn first_download(state: &SetupState) -> Option<(String, f32)> {
 
 /// How far a part's bytes have come, from 0 to 1, while they move and both
 /// counts are known.
-pub fn part_progress(part: &Part) -> Option<f32> {
-    match (&part.state, part.done_bytes, part.total_bytes) {
+pub fn part_progress(part: &Part, run: Standing) -> Option<f32> {
+    match (stands(part, run), part.done_bytes, part.total_bytes) {
         (Some(PartState::Working | PartState::ModelDownload), Some(done), Some(total))
             if total > 0 =>
         {
@@ -213,6 +292,17 @@ fn waiting(action: &Action) -> Option<&'static str> {
     }
 }
 
+/// What a part says that setup was working on when it ended.
+fn not_done(action: &Action) -> Option<&'static str> {
+    match action {
+        Action::Install => Some(NOT_INSTALLED),
+        Action::Update => Some(NOT_UPDATED),
+        Action::Configure => Some(NOT_SET_UP),
+        Action::Remove => Some(NOT_REMOVED),
+        Action::Keep | Action::Other(_) => None,
+    }
+}
+
 /// The row of the part setup is on now, which the parts list keeps in
 /// sight while setup is under way: the part setup reported on last, until
 /// it is through; else a part at work; else the next part setup hasn't
@@ -227,11 +317,7 @@ pub fn part_in_progress(state: &SetupState) -> Option<usize> {
         return None;
     }
     let parts = &state.parts;
-    let through = |at: usize| match &parts[at].state {
-        Some(PartState::Done | PartState::Limited | PartState::Skipped | PartState::NotNow) => true,
-        None => parts[at].plan.action == Action::Keep,
-        _ => false,
-    };
+    let through = |at: usize| part_mark(&parts[at], Standing::UnderWay).through();
     let latest = state.latest_part().filter(|&at| at < parts.len());
     if let Some(at) = latest.filter(|&at| !through(at)) {
         return Some(at);
@@ -320,21 +406,16 @@ pub fn plan_note(go: &str) -> String {
     )
 }
 
-/// How many parts are through, out of all the plan lists: a part setup
-/// keeps as it is counts once setup has finished it or never reports on it.
+/// How many parts setup is through with, by the marks the rows have.
+pub fn done(state: &SetupState) -> usize {
+    let run = standing(state);
+    let parts = state.parts.iter();
+    parts.filter(|part| part_mark(part, run).through()).count()
+}
+
+/// How many parts are through, out of all the plan lists.
 pub fn done_line(state: &SetupState) -> String {
-    let done = state
-        .parts
-        .iter()
-        .filter(|part| match &part.state {
-            Some(PartState::Done | PartState::Limited | PartState::Skipped | PartState::NotNow) => {
-                true
-            }
-            None => part.plan.action == Action::Keep,
-            _ => false,
-        })
-        .count();
-    format!("{done} of {} parts done.", state.parts.len())
+    format!("{} of {} parts done.", done(state), state.parts.len())
 }
 
 /// How far a setup came that stopped part-way, and that nothing of it is lost.
@@ -439,16 +520,25 @@ pub fn missing<'a>(state: &'a SetupState, unfinished: &'a [Unfinished]) -> Vec<(
     rows
 }
 
+/// The sentence for how settings protection stands. Setup's last page and
+/// an update's end page share one wording for one fact.
+pub fn protection_words(protection: &Protection) -> String {
+    match protection {
+        Protection::On => PROTECTION_ON.into(),
+        Protection::Off(None) => PROTECTION_OFF.into(),
+        Protection::Off(Some(reason)) => format!("{PROTECTION_OFF} {reason}"),
+    }
+}
+
 /// The last page's words about settings protection. None when setup said
 /// nothing of it.
 pub fn protection_line(state: &SetupState) -> Option<String> {
-    Some(
-        match state.summary.as_ref()?.settings_protection.as_ref()? {
-            Protection::On => PROTECTION_ON.into(),
-            Protection::Off(None) => PROTECTION_OFF.into(),
-            Protection::Off(Some(reason)) => format!("{PROTECTION_OFF} {reason}"),
-        },
-    )
+    state
+        .summary
+        .as_ref()?
+        .settings_protection
+        .as_ref()
+        .map(protection_words)
 }
 
 /// Why the part that stopped setup isn't there: the error setup ended with,
@@ -1059,7 +1149,7 @@ impl Checklist {
     }
 
     /// Why an unlocked row is ticked when another ticked row needs it:
-    /// "needed by Model Runner". None for any other row.
+    /// "Needed by Model Runner". None for any other row.
     pub fn needed_by(&self, question: &Question, row: usize) -> Option<String> {
         let this = question.choices.get(row)?;
         if !self.is_ticked(row) || this.locked {
@@ -1068,6 +1158,18 @@ impl Checklist {
         let (_, by) = question.choices.iter().enumerate().find(|(i, choice)| {
             *i != row && self.is_ticked(*i) && choice.requires.contains(&row)
         })?;
-        Some(format!("needed by {}", by.label))
+        Some(format!("Needed by {}", part_name(&by.label)))
     }
+}
+
+/// The name of the part `label` stands for in the checklist. Setup writes a
+/// module's id after its name, "Usage Limits (insula)", for a person who works
+/// in a terminal and types it there. Here the id is left out, as on every
+/// other page. A module this app doesn't know keeps what setup wrote.
+pub fn part_name(label: &str) -> &str {
+    label
+        .strip_suffix(')')
+        .and_then(|label| label.rsplit_once(" ("))
+        .filter(|(_, id)| *id == "subconscious" || module_names::plain(id).is_some())
+        .map_or(label, |(name, _)| name)
 }

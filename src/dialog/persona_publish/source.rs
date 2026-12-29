@@ -278,15 +278,15 @@ pub(super) const SCENE_PUBLISHER: &str = r#"{"result": {"state": "ok", "other": 
     "scopes": [{"scope": "@example", "registry": "https://catalog.example.org"}]}}"#;
 
 /// The written folder standing in for the service's answer to the preparation
-/// of Reviewer under `@example` at 1.0.0, shaped as the pinned
-/// persona-authoring-v1.1 `publish.json` releases, with the scene's names: a
-/// fork of Code 2.0.0.
+/// of Reviewer under `@example` at 1.0.0, a fork of Code 2.0.0.
 pub(super) const SCENE_PREPARED: &str = r#"{"result": {
     "path": "/data/persona-releases/example/persona-reviewer/1.0.0",
+    "changelog": [{"version":"1.0.0", "changes":["Checks project guidelines before reviewing a change.", "Points to the affected lines in each comment."]}],
     "preview": {
         "body": {"capabilities": [], "flows": [], "options": [], "prompt": "PROMPT.md",
                  "skills": []},
-        "files": [{"bytes": 20, "path": "PROMPT.md",
+        "files": [{"bytes":112,"path":"CHANGELOG.md","sha256":"0bafd6b4d585b38b2acf794b603974c7d13c45dcb2f2204048a4ea9db4406cf2"},
+                  {"bytes": 20, "path": "PROMPT.md",
                    "sha256": "4422dfef8fb61e7c5b419e329cec039820764d8e2c2ce6bce81dbe785119d68a"}],
         "forked_from": {"name": "@cortexkit/persona-code", "version": "2.0.0"},
         "kind": "persona", "license": "MIT", "name": "@example/persona-reviewer",

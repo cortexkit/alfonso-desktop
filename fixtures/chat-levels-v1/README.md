@@ -15,8 +15,8 @@ copy. Nothing here is edited by hand.
   names none). The Shell kind has the id `commands`, from its label;
   every other kind id lowercases its variant.
 - `tool-kinds.json` is the table that sorts tool calls into those kinds,
-  generated from the `KIND_RULES` table in `src/chat/tools.rs` by the app
-  test `exported_tool_kinds_match_the_pinned_json`. Its rules are in
+  generated from the `KIND_RULES` table in `crates/chat/src/rows/tools.rs` by
+  the test `exported_tool_kinds_match_the_pinned_json`. Its rules are in
   matching order: the first rule whose tool matches and whose condition
   holds wins, then a rule for the same tool with no condition, then the
   `fallback` kind `other` for a tool no rule names. A rule's `when` names
@@ -26,14 +26,13 @@ copy. Nothing here is edited by hand.
 To regenerate after changing either table:
 
 ```sh
-REGENERATE_CHAT_LEVELS=1 cargo test --locked --bin alfonso-desktop -- chat::tools::tests::exported_tool_kinds_match_the_pinned_json --exact
-REGENERATE_CHAT_LEVELS=1 cargo test --locked -p alfonso-core chat_levels
+REGENERATE_CHAT_LEVELS=1 cargo test --locked -p alfonso-chat exported_
 ```
 
-The second command also refreshes `SHA256SUMS`, which hashes every file
-here in the format of the other `fixtures/*/SHA256SUMS` files. When the
-tool table changed, run both commands; the core one always runs last, so
-the manifest covers both JSON files.
+It writes both JSON files, and then `SHA256SUMS`, which hashes every file
+here in the format of the other `fixtures/*/SHA256SUMS` files. If the two
+tests end in the other order, run it once more: the levels' test writes the
+hashes of the files it finds.
 
 Kinds the tables don't name stay in code and are not pinned here: a
 chat's reasoning takes Thinking, its commentary takes Commentary, a sent

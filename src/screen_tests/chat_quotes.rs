@@ -19,7 +19,7 @@ pub(super) fn chat_window(size: (f32, f32)) -> (Runtime<App>, String) {
     rt.update(|s, tx| {
         s.show_alone(agent.clone());
         put_page(s, &agent);
-        tx.focus(pane_key(PANE), false);
+        tx.focus(pane_key(PANE), true);
     });
     settle(&mut rt, 3);
     (rt, agent)
@@ -52,7 +52,7 @@ fn focused_inside(rt: &Runtime<App>, key: &str) -> bool {
 }
 
 fn quote(rt: &mut Runtime<App>) {
-    rt.update(|_, tx| tx.focus(pane_key(PANE), false));
+    rt.update(|_, tx| tx.focus(pane_key(PANE), true));
     rt.frame(0.);
     press_text(rt, "q");
 }
@@ -100,7 +100,7 @@ fn task_boxes_in_a_chat_reply_are_not_controls() {
         "- [ ] Bring the seeds.\n- [~] Water the north bed.\n- [x] Mark the rows.".into();
     rt.update(|s, tx| {
         give_page(s, &agent, &page, Level::Conversation);
-        tx.scroll_to_bottom_instant("chat-2");
+        tx.scroll_to_bottom_instant(chat_area(s, 2));
     });
     settle(&mut rt, 4);
     drop(crate::gate::take_attempted());
@@ -330,7 +330,7 @@ fn sending_chat() -> (Runtime<App>, String) {
     rt.update(|s, tx| {
         put_page(s, &agent);
         s.chat_sends = Some(Vec::new());
-        tx.focus(pane_key(PANE), false);
+        tx.focus(pane_key(PANE), true);
     });
     settle(&mut rt, 3);
     (rt, agent)
@@ -492,7 +492,7 @@ fn a_quote_leaves_the_chat_in_place_and_the_comment_takes_mention_keys_first() {
         page["messages"] = many.collect();
         give_page(s, &agent, &page, Level::Conversation);
         s.draw_chat_lists();
-        tx.scroll_to_y("chat-2", 150.);
+        tx.scroll_to_y(chat_area(s, 2), 150.);
     });
     settle(&mut rt, 4);
     // How far the chat is scrolled: how far Rune says its viewport's offset
@@ -510,11 +510,11 @@ fn a_quote_leaves_the_chat_in_place_and_the_comment_takes_mention_keys_first() {
         .chat_reader(crate::state::FIRST, PANE, &agent)
         .unwrap()
         .in_sight();
-    let list = rect_of(&rt, "chat-2").unwrap();
+    let list = rect_of(&rt, &chat_area(&rt.state, 2)).unwrap();
     quote(&mut rt);
     settle(&mut rt, 2);
-    assert_eq!(rect_of(&rt, "chat-2").unwrap()[1], list[1]);
-    assert!(rect_of(&rt, "chat-2").unwrap()[3] < list[3]);
+    assert_eq!(rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[1], list[1]);
+    assert!(rect_of(&rt, &chat_area(&rt.state, 2)).unwrap()[3] < list[3]);
     assert!((scrolled(&rt) - position).abs() <= 1.);
     assert_eq!(
         rt.state

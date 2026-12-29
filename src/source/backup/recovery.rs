@@ -6,17 +6,18 @@
 //! changed. Nothing is sent again by itself.
 
 use alfonso_core::panes::backup::recovery::{self as rules, After};
+use alfonso_core::panes::backup::setup;
 use alfonso_core::wire::backup::{self, Failure, Moved, Overview, checked_options};
 use alfonso_core::wire::outbox;
 
-use super::{Event, Held, call, call_with, replace};
+use super::{Event, Held, Prompt, call, call_with, jobs, replace};
 use crate::shown::Shown;
 use crate::state::App;
 
 /// The person's move of the recovery copy: under way, or what its answer
 /// came to until the overview read after it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Moving {
+pub struct Moving {
     /// Matches an answer to the press that sent it. engram's move takes no
     /// request key, so this one never leaves the app: a move pressed again
     /// after a lost answer is safe, because engram answers an account
@@ -26,22 +27,25 @@ pub(crate) struct Moving {
     pub out: bool,
     /// What the last answer came to, when it moved nothing.
     pub after: Option<After>,
+    /// As for [`super::Writing::cannot_ask`].
+    pub cannot_ask: bool,
 }
 
 impl Moving {
     /// The move as a scene shows it: out, or answered with `after`.
-    pub(crate) fn seeded(out: bool, after: Option<After>) -> Self {
+    pub fn seeded(out: bool, after: Option<After>) -> Self {
         Self {
             key: String::new(),
             out,
             after,
+            cannot_ask: false,
         }
     }
 }
 
 /// Sends the move. The caller has let the person's press through the input
 /// gate.
-pub(crate) fn recovery_move(s: &mut App) {
+pub fn recovery_move(s: &mut App) {
     if Shown::peek(&s.data.backup)
         .recovery
         .as_ref()
@@ -54,6 +58,7 @@ pub(crate) fn recovery_move(s: &mut App) {
         key: key.clone(),
         out: true,
         after: None,
+        cannot_ask: false,
     });
     call_with(
         s,
@@ -81,7 +86,7 @@ pub(super) fn moved(
     held: &mut Held,
     key: String,
     result: Result<Moved, Failure>,
-    prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    prompt: Prompt,
 ) -> bool {
     let Some(moving) = held.recovery.as_mut().filter(|moving| moving.key == key) else {
         return false;
@@ -90,7 +95,10 @@ pub(super) fn moved(
     moving.after = match result {
         Ok(_) => None,
         Err(failure) => Some(match rules::after(&failure) {
-            After::Said(words) => After::Said(super::jobs::with_prompt(words, &failure, prompt)),
+            After::Said(first) => {
+                moving.cannot_ask = jobs::cannot_ask(&failure);
+                After::Said(jobs::with_prompt(first, &failure, prompt))
+            }
             after => after,
         }),
     };
@@ -106,7 +114,7 @@ pub(super) fn reread(held: &mut Held, result: Result<Overview, Failure>) -> bool
     let Ok(overview) = result else {
         return false;
     };
-    let mut changed = held.setup.notice(overview.setup.clone());
+    let mut changed = held.setup.notice(setup::shown(overview.setup.clone()));
     changed |= replace(&mut held.overview, overview);
     changed |= held.overview_failure.take().is_some();
     if let Some(moving) = held.recovery.as_mut().filter(|moving| {

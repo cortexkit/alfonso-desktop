@@ -8,8 +8,8 @@ use alfonso_core::panes::breakdown::{self as rules, CursorKey, Form, Kind, Shown
 use alfonso_core::panes::context::{self, Figure, Tone};
 use alfonso_core::wire::context::SessionRef;
 use rune::{
-    Anim, Color, Cursor, El, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Spring, TextStyle, Tx,
-    col, el, row, text,
+    Anim, Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, Spring, TextStyle, Tx, col, el, row,
+    text,
 };
 
 use super::context::live::{live_session, quick_answer};
@@ -320,14 +320,16 @@ fn draw(
     Drawn {
         recessed: false,
         column: None,
-        body: col()
-            .key(scroll_key(pane))
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .scroll_fade(ScrollFade::strength(FADE).linear().full_at(0.5))
-            .child(body),
+        body: crate::ui::scroll_fade(
+            col()
+                .key(scroll_key(pane))
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+            FADE,
+        )
+        .child(body),
         count: None,
         bare: false,
         trailing: None,
@@ -634,6 +636,49 @@ mod tests {
     }
 
     #[test]
+    fn a_change_in_estimate_status_keeps_the_count_and_row_in_place() {
+        let mut rt = context_window();
+        let agent = (*rt.state.windows.first().focus).clone();
+        let session = live_session(&rt.state.data, &agent).unwrap();
+        let initial = part(&rt, "tool_definitions").unwrap();
+        let count = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&initial.path)
+                        && e.text.as_deref() == Some("45k")
+                })
+                .expect("the tool definitions count is visible without a prefix")
+                .rect
+        };
+        let position = count(&rt);
+        for estimate in [false, true] {
+            let mut reply = rt
+                .state
+                .data
+                .breakdowns
+                .of(&session)
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone();
+            reply
+                .parts
+                .iter_mut()
+                .find(|p| p.part == "tool_definitions")
+                .unwrap()
+                .estimate = estimate;
+            rt.update(|s, _| crate::stage_context_breakdown(s, &agent, &session, reply));
+            settle(&mut rt, 3);
+            let current = part(&rt, "tool_definitions").unwrap();
+            assert_eq!(current.label, initial.label);
+            assert_eq!(current.rect, initial.rect);
+            assert_eq!(count(&rt), position);
+        }
+    }
+
+    #[test]
     fn pressing_tool_definitions_reads_the_pane_alfonsos_home_session() {
         let mut rt = context_window();
         let agent = (*rt.state.windows.first().focus).clone();
@@ -643,7 +688,7 @@ mod tests {
         assert!(
             row.label
                 .unwrap()
-                .starts_with("Tool definitions, ~45k tokens, ")
+                .starts_with("Tool definitions, 45k tokens, ")
         );
         click_part(&mut rt, "tool_definitions");
         assert!(

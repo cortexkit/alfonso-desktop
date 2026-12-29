@@ -311,7 +311,7 @@ fn a_name_worded_for_a_new_day_while_the_check_waits_does_not_end_it() {
     open_check(&mut rt);
     let (summary, _) = summaries(&mut rt).remove(0);
     let title = summary
-        .strip_prefix("Uninstall the flow ")
+        .strip_prefix("Uninstall the automation ")
         .unwrap()
         .to_owned();
     assert!(title.starts_with("Remind Alma at "), "{summary}");

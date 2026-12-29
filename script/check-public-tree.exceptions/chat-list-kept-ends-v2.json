@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/chat-list-kept-ends-v2/folder-gone.json",
+    "category": "home-path",
+    "sha256": "87564ac0e16fb77424d2315f09e113bd888530373fe0664a5be018ca9f45cf5a",
+    "reason": "Chat Views' published chat-list-kept-ends-v2 recording uses the invented home folder of Mara for a missing-folder refusal."
+  }
+]

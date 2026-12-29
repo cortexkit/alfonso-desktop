@@ -492,7 +492,7 @@ fn fleet_cards_offer_allow_on_both_checked_routes_with_the_switch_on() {
 fn a_fleet_card_without_one_usable_decline_says_only_that_it_takes_no_answer() {
     let allow = json!({"id": "allow", "label": "Allow", "effect": "grant"});
     let shell = record("v4-get.json");
-    let mut unreadable = changed(&shell, |s| s["durations"] = json!(["hour"]));
+    let mut unreadable = changed(&shell, |s| s["durations"] = json!(["permanent"]));
     let mut controls = Vec::new();
     for options in [
         json!([allow]),
@@ -812,6 +812,46 @@ fn a_card_that_offers_records_picks_the_record_its_duration_stands_for() {
     );
     choices.choose_duration(Permanent);
     assert_eq!(choices.workers_at(vault, at), Some(false), "unticked again");
+}
+
+#[test]
+fn an_hour_from_the_yes_has_no_prepared_record_or_permission_end_to_show() {
+    use crate::fleet_secret_card::samples::{HOUR, recording};
+    use crate::wire::vault_approval::Duration::{Hour, Once, Session};
+
+    let _on = crate::fleet_secret_card::allow_for_tests();
+    for file in ["main-agent-card.json", "worker-card.json"] {
+        let recording = recording(HOUR, file);
+        for route in ["local-desktop", "paired-desktop", "paired-phone"] {
+            let card = card(&recording[route]["get"]["reply"]["result"]);
+            let ask = crate::live::tests_approval(&card);
+            let at = card.created_at + 60_000;
+            let mut choices = grants::VaultChoices::at(&ask, at);
+            choices.choose_duration(Hour);
+            let vault = ask.vault.as_ref();
+            assert!(choices.record_at(vault, at).is_none(), "{file} {route}");
+            assert_eq!(
+                vault.unwrap().deadline_ms,
+                card.expires_at,
+                "the deadline is for the answer"
+            );
+            let shown = sheet_of(&card, &ask, &choices, Some("Cedar"), None);
+            let chips: Vec<_> = shown
+                .foot
+                .durations
+                .iter()
+                .map(|one| (one.duration, one.label, one.picked))
+                .collect();
+            assert_eq!(
+                &chips[..3],
+                &[
+                    (Once, "Once", false),
+                    (Hour, "For an hour", true),
+                    (Session, "For a day", false)
+                ]
+            );
+        }
+    }
 }
 
 /// Where a record holds is said when it is more than the computer whose list

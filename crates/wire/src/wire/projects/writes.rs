@@ -73,6 +73,10 @@ impl Write {
         Self::new(Op::ProjectApproveRoot, folder, json!({"root": folder}))
     }
 
+    pub fn rebind(project: &str, folder: &str) -> Self {
+        Self::new(Op::ProjectRebindRoot, project, json!({"root": folder}))
+    }
+
     /// Approves one existing project folder on a paired computer, as named
     /// by its canonical path and exact registration in the reviewed listing.
     pub fn approve_paired_root(folder: &str, registration_epoch: &str) -> Self {
@@ -229,6 +233,12 @@ impl Write {
                     && params["expected_registration_epoch"] == value.registration_epoch
             }
             Written::Approved(value) => !value.canonical_root.is_empty(),
+            Written::Rebound(value) => {
+                value.project_id == self.target
+                    && params["root"] == value.canonical_root
+                    && value.identity == super::RootIdentity::Bound
+                    && !value.registration_epoch.is_empty()
+            }
             Written::Assigned(value) => {
                 value.project_id == self.target
                     && params["workspaceId"] == json!(value.workspace_id)
@@ -660,6 +670,15 @@ pub struct Approved {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Rebound {
+    pub project_id: String,
+    pub canonical_root: String,
+    pub registration_epoch: String,
+    pub identity: super::RootIdentity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Assigned {
     pub project_id: String,
     /// Null where the project was taken out of every workspace, which the
@@ -719,6 +738,7 @@ pub struct PackChanged {
 pub enum Written {
     Registered(Registered),
     Approved(Approved),
+    Rebound(Rebound),
     Assigned(Assigned),
     WorkspaceRoot(WorkspaceRoot),
     Domain(DomainChanged),
@@ -738,6 +758,8 @@ pub enum Failure {
     /// An Alfonso of the project has a name another Alfonso already holds
     /// in the workspace it was to move to.
     NameConflict(NameClash),
+    /// Ordered ids of the project heads whose reporting links block its move.
+    SupervisorLinks(Vec<String>),
     /// Another computer runs an Entorhinal too old for the change
     /// (`peer_build_too_old`), by the computers' ids the refusal lists.
     PeerTooOld(Vec<String>),
@@ -822,6 +844,7 @@ impl Failure {
             Self::FolderNotApproved(problem) => return problem.words(),
             Self::RootConflict(_) => return "This folder already belongs to another project.",
             Self::NameConflict(_) => return NAME_TAKEN,
+            Self::SupervisorLinks(_) => return INVALID_SUPERVISOR,
             Self::PeerTooOld(_) => return PEER_TOO_OLD,
             Self::NotVerified => {
                 return "Not changed. Verifying it\u{2019}s you didn\u{2019}t complete.";
@@ -841,7 +864,12 @@ impl Failure {
             "root_not_found" => "This folder couldn't be found.",
             "write_not_permitted" => "This change isn't allowed from here.",
             "root_not_bound" => "This folder isn't linked to the project and wasn't approved.",
-            "root_replaced" => "This folder was replaced and wasn't approved.",
+            "root_replaced" => {
+                "This folder was replaced or turned into a Git repository. It has to be approved again."
+            }
+            "root_identity_unverifiable" => {
+                "The folder couldn’t be identified. Check that you can open it and that its Git files are intact."
+            }
             "name_conflict" => NAME_TAKEN,
             "not_found" => "The project or workspace couldn't be found.",
             "invalid_params" => "The details of this change weren't accepted.",
@@ -862,6 +890,8 @@ impl Failure {
             "workspace_required" => {
                 "Move or retire the project's Fonsos first, so nothing was changed."
             }
+            // Whom a head reports to works in the same workspace.
+            "invalid_supervisor" => INVALID_SUPERVISOR,
             "workspace_exists" => "This workspace already exists.",
             "workspace_not_created" => {
                 "Its new workspace couldn't be made, so the project wasn't added."
@@ -878,6 +908,26 @@ impl Failure {
             ),
         }
     }
+}
+
+const INVALID_SUPERVISOR: &str = "The project's head reports to a workspace head here, so nothing was changed. \
+    Change that first, at Place in the head's details.";
+
+fn supervisor_links(op: Op, code: &str, detail: Option<&Value>) -> Option<Failure> {
+    if op != Op::ProjectAssignWorkspace || code != "invalid_supervisor" {
+        return None;
+    }
+    let detail = detail?;
+    if detail.get("reason")?.as_str()? != "supervisor_link_crosses_workspace" {
+        return None;
+    }
+    let heads = detail
+        .get("links")?
+        .as_array()?
+        .iter()
+        .map(|id| id.as_str().filter(|id| !id.is_empty()).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    (!heads.is_empty()).then_some(Failure::SupervisorLinks(heads))
 }
 
 /// The words for a name clash when there are no names to put in them.
@@ -956,6 +1006,7 @@ fn reply<E: StepError>(
         Op::ProjectApproveRoot | Op::ProjectApproveRootConfirmed => {
             decode(&bytes).map(Written::Approved)
         }
+        Op::ProjectRebindRoot => decode(&bytes).map(Written::Rebound),
         Op::ProjectAssignWorkspace => decode(&bytes).map(Written::Assigned),
         Op::ProjectSetWorkspaceRoot | Op::ProjectApproveWorkspaceRootConfirmed => {
             decode(&bytes).map(Written::WorkspaceRoot)
@@ -1034,6 +1085,10 @@ impl StepError for CallError {
                         })
                         .unwrap_or_default();
                     return Failure::NameConflict(clash);
+                }
+                if let Some(failure) = supervisor_links(op, &refusal.code, refusal.detail.as_ref())
+                {
+                    return failure;
                 }
                 if refusal.code == "peer_build_too_old" {
                     let computers = refusal
@@ -1159,7 +1214,8 @@ impl StepError for PairedError {
                 PairedStop::Refused(PairedRefusal {
                     missing_key: code == "operator_presence_unavailable"
                         && reason.and_then(Value::as_str) == Some("no_key"),
-                    failure: Failure::Refusal(code),
+                    failure: supervisor_links(op, &code, detail.as_ref())
+                        .unwrap_or(Failure::Refusal(code)),
                 })
             }
             Self::Failed(reason) => {

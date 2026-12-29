@@ -14,23 +14,13 @@ use alfonso_chat::list::shown::Edge;
 
 use super::super::ring::Controls;
 use super::super::rows::Parts;
-use super::place::{Coming, Place};
+use super::place::Coming;
 use super::shown_rows::next_look;
-use super::{PaneChat, Synced, Titles};
+use super::{PaneChat, Ran, Synced, Titles};
 use crate::shown::Shown;
 
 /// How many folds of a pane are remembered. The oldest goes first.
 const FOLDS: usize = 500;
-
-/// Where a pane's list goes, by no press.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Moves {
-    /// To the row with this name, which shows what the row at the top showed and is
-    /// put where that one stood.
-    Row(String),
-    /// What was read isn't in the chat any more.
-    End,
-}
 
 /// What a pane keeps of a chat that it draws from the list.
 pub(crate) struct Listed {
@@ -40,13 +30,7 @@ pub(crate) struct Listed {
     pub(crate) draws: Draws,
     /// The keys of the first and the last row in sight, as they were last drawn.
     pub(super) sight: Option<(Arc<str>, Arc<str>)>,
-    /// It stands where its rows end, and goes along when more come.
-    pub(crate) at_end: bool,
-    /// The row at its top, while it doesn't stand at the end.
-    pub(crate) place: Option<Place>,
     pub(crate) coming: Coming,
-    /// Where the list has to be taken, because the rows are others now.
-    pub(crate) moves: Option<Moves>,
     /// The chat goes on under the last row.
     goes_on: bool,
     /// The log that the entries of its rows were counted in. A chat gets another
@@ -61,22 +45,11 @@ impl Listed {
         Self {
             draws,
             sight: None,
-            at_end: true,
-            place: None,
             coming: Coming::No,
-            moves: None,
             goes_on: false,
             log: None,
             folded: VecDeque::new(),
         }
-    }
-
-    /// It stands in this part from now on, for a reason of its own, and what it
-    /// kept of its last place says nothing any more.
-    pub(crate) fn turns_to(&mut self, part: Part) {
-        self.at_end |= part == Part::End;
-        (self.place, self.moves, self.coming) = (None, None, Coming::No);
-        self.draws.part = part;
     }
 
     /// Notes the log that `held` is counted in. Says whether the rows came from
@@ -98,7 +71,8 @@ impl Listed {
 
 /// What a pane draws beside its chat's rows.
 pub(crate) struct Lines<'a> {
-    pub elapsed: &'a str,
+    /// Since when the turn runs.
+    pub since: Option<i64>,
     pub doing: &'a str,
     pub controls: &'a Arc<Controls>,
     pub titles: &'a Arc<Titles>,
@@ -112,6 +86,16 @@ impl PaneChat {
 
     pub(crate) fn listed_mut(&mut self) -> Option<&mut Listed> {
         self.listed.as_mut()
+    }
+
+    /// It stands in this part of its chat from now on, for a reason of its own, and
+    /// what it kept of its last place says nothing any more.
+    pub(crate) fn turns_to(&mut self, part: Part) {
+        if let Some(listed) = &mut self.listed {
+            self.stands.at_end |= part == Part::End;
+            (self.stands.place, self.stands.moves) = (None, None);
+            (listed.coming, listed.draws.part) = (Coming::No, part);
+        }
     }
 
     /// Whether more of the chat follows under the last row, so that standing
@@ -141,7 +125,7 @@ impl PaneChat {
                 self.list.place(first).is_some() && self.list.place(last).is_some()
             });
             let sight = sight.map(|(first, last)| (&**first, &**last));
-            return drawn.sees(&self.view, sight, listed.at_end);
+            return drawn.sees(&self.view, sight, self.stands.at_end);
         }
         // Until it has the rows of the place it goes to, it names that place.
         Sees {
@@ -209,13 +193,14 @@ impl PaneChat {
         // A Fonso that something else has woken has said nothing to the person
         // yet. At a level that hides its work, the line that it works is all
         // there is to see.
-        let any = drawn.works() || drawn.shown().making().things().next().is_some();
-        pane |= self.any != any || self.live != drawn.works() || !self.settled;
+        let works = drawn.works() && !self.unseen;
+        let any = works || drawn.shown().making().things().next().is_some();
+        pane |= self.any != any || self.live != works || !self.settled;
         self.any = any;
-        if self.live && !drawn.works() {
+        if self.live && !works {
             self.stream.clear();
         }
-        self.live = drawn.works();
+        self.live = works;
         if pane {
             self.make_rows(parts);
         }
@@ -229,15 +214,10 @@ impl PaneChat {
         if news || pane {
             self.follow_place(drawn, held, is_another);
         }
-        let mut any = pane;
-        for (own, words) in [
-            (&mut self.elapsed, lines.elapsed),
-            (&mut self.doing, lines.doing),
-        ] {
-            if Shown::peek(own) != words {
-                words.clone_into(own);
-                any = true;
-            }
+        let mut any = pane | self.runs_for(&lines.since.map_or(Ran::Unknown, Ran::Since));
+        if *Shown::peek(&self.doing) != lines.doing {
+            lines.doing.clone_into(&mut self.doing);
+            any = true;
         }
         #[cfg(test)]
         self.check_drawn(parts);

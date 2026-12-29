@@ -354,5 +354,5 @@ fn watch_error(error: &CallError) -> &'static str {
     }
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

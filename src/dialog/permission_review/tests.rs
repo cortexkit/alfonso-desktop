@@ -369,6 +369,36 @@ fn a_held_click_cannot_revoke_after_changing_scope_and_returning_to_all() {
     );
 }
 
+/// Whether a person can read the warning. Its room stays where it doesn't apply.
+fn warns(rt: &Runtime<App>) -> bool {
+    let warning = element(rt, |e| e.text.as_deref() == Some(WARNING));
+    warning.is_some_and(|warning| warning.layer_opacity > 0. && warning.opacity > 0.)
+}
+
+/// The red button's words change with the computers chosen, its line doesn't: a
+/// press meant for it lands on it.
+#[test]
+fn choosing_other_computers_leaves_the_red_button_in_its_line() {
+    let mut rt = pane(&applied());
+    open_by_pointer(&mut rt);
+    let (serial, ..) = shown(&rt, None).unwrap();
+    assert!(warns(&rt));
+    let line = |rt: &Runtime<App>| red(rt).unwrap().rect[1];
+    let first = line(&rt);
+    for (scope, warned) in [
+        (RemovalScope::ThisComputer, false),
+        (RemovalScope::AllComputers, true),
+    ] {
+        rt.update(move |s, tx| choose(s, serial, scope, tx));
+        settle(&mut rt, 2);
+        assert_eq!(warns(&rt), warned, "{scope:?}");
+        assert!(
+            (line(&rt) - first).abs() < 0.5,
+            "{scope:?} moved the button"
+        );
+    }
+}
+
 fn machines(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
 }
@@ -392,7 +422,7 @@ fn revoke_request(identity: &Identity, scope: &str) -> (Op, Value) {
 fn whole_read() -> (Op, Value) {
     (
         Op::PermissionsList,
-        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]}}),
+        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}}),
     )
 }
 
@@ -508,10 +538,7 @@ fn the_keyboard_chooses_this_computer_and_its_return_sends_once() {
         Some(RemovalScope::ThisComputer)
     );
     assert!(top_of(&rt, "Revoke on My Computer").is_some());
-    assert!(
-        top_of(&rt, WARNING).is_none(),
-        "the warning is for every computer"
-    );
+    assert!(!warns(&rt), "the warning is for every computer");
     let button = red(&rt).unwrap().key.unwrap();
     rt.update(move |_, tx| tx.focus(button, false));
     rt.frame(0.);
@@ -960,7 +987,10 @@ fn a_changed_review_lets_another_window_review_the_replacement() {
         shown(&rt, Some(b.as_str())).map(|(_, scope, _)| scope),
         Some(RemovalScope::ThisComputer)
     );
+    // The choice made there is asked about before it closes.
     in_window(&mut rt, &b, crate::dialog::close);
+    assert!(shown(&rt, Some(b.as_str())).is_some());
+    in_window(&mut rt, &b, crate::dialog::close_now);
     let opening = replacement.clone();
     in_window(&mut rt, &b, move |s, tx| open(s, 2, None, &opening, tx));
     assert_eq!(

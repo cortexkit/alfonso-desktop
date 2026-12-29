@@ -322,6 +322,23 @@ fn a_complete_roster_that_rejects_the_pair_says_which_way() {
     assert!(!RosterCheck::NoAccount.retry_read());
 }
 
+/// No folder is brought from a computer that was removed from the backup. Once
+/// that computer has joined again, the row it had before doesn't count as a
+/// second one for it.
+#[test]
+fn a_roster_takes_no_removed_computer_for_the_source() {
+    let mut removed = row(SOURCE_ID, json!(SOURCE), false);
+    removed["removed"] = json!(true);
+    let own = row(DEST_ID, json!(DEST), true);
+    let read = roster(vec![own.clone(), removed.clone()]);
+    assert_eq!(check(read), RosterCheck::NotInAccount);
+    removed["computer"] = json!("00000000000000000000000000000003");
+    let joined_again = row(SOURCE_ID, json!(SOURCE), false);
+    let read = roster(vec![own, joined_again, removed]);
+    let source = SOURCE_ID.into();
+    assert_eq!(check(read), RosterCheck::Matched { source });
+}
+
 #[test]
 fn a_refused_or_unreadable_roster_read_offers_only_a_retry() {
     // The recorded `project-run-not-enrolled` code, as the roster's own

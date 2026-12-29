@@ -36,8 +36,7 @@ pub enum CardRep {
     /// The Alfonso's creature (the small drawn figure that is its picture),
     /// its name and how many asks wait on the person.
     Tile,
-    /// Adds the board, the running work and the cache, under one line of
-    /// status.
+    /// Adds the board, the running work and the cache under the status.
     Compact,
     /// The status in full.
     Card,
@@ -128,9 +127,6 @@ pub struct Card<'a> {
     pub badge: Option<usize>,
     pub state: Option<StateChip>,
     pub status: &'a str,
-    /// How many lines of the status fit, and how tall each is, in points.
-    pub status_lines: usize,
-    pub status_line_height: f32,
     /// The rows under the status, in order. A tile has none.
     pub parts: Vec<CardPart<'a>>,
 }
@@ -147,10 +143,113 @@ pub enum CardPart<'a> {
     Running(&'static str, Vec<Running>),
     /// Why the figures above may be out of date.
     Unreadable(String),
-    /// The row's caption, the Alfonso's last reply as plain text, and how
-    /// many lines of it to show.
-    LastReply(&'static str, String, usize),
+    /// The row's caption and the Alfonso's last reply as plain text.
+    LastReply(&'static str, String),
     Cache(Cache<'a>),
+}
+
+/// A band that stands at the same height on all cards in a grid row.
+#[derive(Clone, Copy)]
+pub enum Band {
+    Needs,
+    Board,
+    Running,
+    Unreadable,
+}
+
+impl Band {
+    pub const ORDER: [Self; 4] = [Self::Needs, Self::Board, Self::Running, Self::Unreadable];
+}
+
+impl CardPart<'_> {
+    pub fn band(&self) -> Option<Band> {
+        Some(match self {
+            Self::Needs(_) => Band::Needs,
+            Self::Board(..) => Band::Board,
+            Self::Running(..) => Band::Running,
+            Self::Unreadable(_) => Band::Unreadable,
+            Self::LastReply(..) | Self::Cache(_) => return None,
+        })
+    }
+}
+
+/// Available height below the identity and the sizes of the elements there,
+/// in points. The caller supplies sizes from the typography it draws with.
+pub struct CardSpace {
+    pub below_head: f32,
+    pub gap: f32,
+    pub foot_gap: f32,
+    pub status_line: f32,
+    pub reply_line: f32,
+    pub reply_head: f32,
+    pub bands: [f32; Band::ORDER.len()],
+}
+
+/// Heights shared by the cards of one visible row, even where an individual
+/// card has no content for a band.
+pub struct CardRow {
+    pub status_lines: usize,
+    pub reply_lines: usize,
+    bands: [f32; Band::ORDER.len()],
+}
+
+impl CardRow {
+    pub fn band(&self, band: Band) -> f32 {
+        self.bands[band as usize]
+    }
+}
+
+/// Fit a grid row from its measured status text and the union of its bands.
+/// Reply prose only gets the lines left after reserving the status and the
+/// figures. Changing the figures without adding a band cannot move a neighbor.
+pub fn fit_row(
+    cards: &[Card<'_>],
+    rep: CardRep,
+    space: CardSpace,
+    status_lines: impl Fn(&str) -> usize,
+) -> CardRow {
+    let mut bands = [0.; Band::ORDER.len()];
+    let (mut reply, mut cache) = (false, false);
+    let mut status = 0;
+    for card in cards {
+        status = status.max(status_lines(card.status));
+        for part in &card.parts {
+            match part {
+                CardPart::LastReply(..) => reply = true,
+                CardPart::Cache(_) => cache = true,
+                part => {
+                    if let Some(band) = part.band() {
+                        bands[band as usize] = space.bands[band as usize];
+                    }
+                }
+            }
+        }
+    }
+    let mut room = space.below_head;
+    if cache {
+        room -= FOOT + space.foot_gap;
+    }
+    for height in bands.into_iter().filter(|h| *h > 0.) {
+        room -= height + space.gap;
+    }
+    let cap = if rep == CardRep::Tile { 1 } else { 3 };
+    let lines = |room: f32, leading: f32| (room / leading).floor().max(0.) as usize;
+    let status_lines = status
+        .min(cap)
+        .min(lines(room - space.gap, space.status_line));
+    if status_lines > 0 {
+        room -= space.gap + status_lines as f32 * space.status_line;
+    }
+    let reply_lines = if reply {
+        lines(room - space.gap - space.reply_head, space.reply_line)
+    } else {
+        0
+    };
+    CardRow {
+        status_lines,
+        reply_lines,
+        bands,
+    }
 }
 
 /// The delegated work of one kind that is running, with its words:
@@ -234,58 +333,43 @@ pub struct Context {
 }
 
 /// The head, status and ordered parts of a card at its measured size.
-pub fn card<'a>(model: &'a Model, agent: &'a Agent, rep: CardRep, w: f32, h: f32) -> Card<'a> {
+pub fn card<'a>(model: &'a Model, agent: &'a Agent, rep: CardRep, w: f32) -> Card<'a> {
     let asks = model.open_asks(Some(&agent.id));
     let approvals = asks.iter().filter(|q| q.kind == AskKind::Approval).count();
     let tile = rep == CardRep::Tile;
-    let big = matches!(rep, CardRep::Card | CardRep::Rich);
-    let status_line_height = if big { 20. } else { 18. };
     let parts = if tile {
         Vec::new()
     } else {
         card_parts(model, agent, rep, w, asks.len() - approvals, approvals)
     };
-    let status_lines = if tile {
-        1
-    } else {
-        let rows: Vec<_> = parts
-            .iter()
-            .map(|part| {
-                Some(match part {
-                    CardPart::Needs(_) => NEEDS_ROW,
-                    CardPart::Board(..) | CardPart::Running(..) | CardPart::Unreadable(_) => {
-                        INFO_ROW
-                    }
-                    CardPart::LastReply(..) => LAST_REPLY,
-                    CardPart::Cache(_) => FOOT,
-                })
-            })
-            .collect();
-        status_lines(
-            h,
-            status_line_height,
-            if rep == CardRep::Rich { 2 } else { 4 },
-            &rows,
-        )
-    };
     Card {
         id: &agent.id,
         name: &agent.name,
         spoken: &agent.name,
-        place: if rep == CardRep::Rich {
-            alfonso::place_words(agent)
-        } else {
-            agent.project.clone()
-        },
+        place: alfonso::place_words(agent),
         badge: (tile && !asks.is_empty()).then_some(asks.len()),
         // Below this width the chip's age would squeeze the name.
         state: (!tile)
             .then(|| alfonso::state_chip(agent, model.now, w < 280.))
             .flatten(),
         status: &agent.status,
-        status_lines,
-        status_line_height,
         parts,
+    }
+}
+
+/// The card of an Alfonso whose chat didn't start, with `reason` in the place
+/// of its status. It has done no work, so a board, a cache or a context on it
+/// would only look as if it had.
+pub fn card_not_started<'a>(agent: &'a Agent, reason: &'a str) -> Card<'a> {
+    Card {
+        id: &agent.id,
+        name: &agent.name,
+        spoken: &agent.name,
+        place: alfonso::place_words(agent),
+        badge: None,
+        state: None,
+        status: reason,
+        parts: Vec::new(),
     }
 }
 
@@ -348,7 +432,7 @@ fn card_parts<'a>(
                 _ => None,
             });
         if let Some(last) = last {
-            parts.push(CardPart::LastReply("Last reply", last, 3));
+            parts.push(CardPart::LastReply("Last reply", last));
         }
     }
     if let Some(cache) = cache_part(model, agent, w) {
@@ -428,21 +512,8 @@ fn count_segments(lanes: &[LaneCount]) -> Vec<Vec<(Segment, u32)>> {
     lanes.iter().take(4).map(lane_states).collect()
 }
 
-/// The heights of the parts below a card's status, which its lines fit around.
-const NEEDS_ROW: f32 = 24.;
-pub const INFO_ROW: f32 = 16.;
-const LAST_REPLY: f32 = 72.;
+/// Height of the card's cache chart, in points.
 pub const FOOT: f32 = 26.;
-
-/// How many whole lines of status, at most `most`, fit in a full card `ch`
-/// tall with the head and the parts of `rows` that it shows, never fewer
-/// than one.
-fn status_lines(ch: f32, line: f32, most: usize, rows: &[Option<f32>]) -> usize {
-    let parts: Vec<f32> = rows.iter().flatten().copied().collect();
-    let gaps = (parts.len() + 1) as f32 * 10.;
-    let room = ch - 2. * GRID_PAD - 46. - gaps - parts.iter().sum::<f32>();
-    ((room / line).floor().max(1.) as usize).min(most)
-}
 
 /// A reply's text without Markdown, on one line.
 fn plain_text(parts: &[Piece]) -> String {
@@ -812,11 +883,11 @@ mod tests {
     /// The words of the last reply on `agent`'s largest card, if it has the
     /// row for them.
     fn last_reply(model: &Model, agent: &Agent) -> Option<String> {
-        super::card(model, agent, CardRep::Rich, 400., 500.)
+        super::card(model, agent, CardRep::Rich, 400.)
             .parts
             .into_iter()
             .find_map(|part| match part {
-                super::CardPart::LastReply(_, words, _) => Some(words),
+                super::CardPart::LastReply(_, words) => Some(words),
                 _ => None,
             })
     }
@@ -850,29 +921,51 @@ mod tests {
     }
 
     #[test]
-    fn a_cards_status_takes_the_lines_its_other_parts_leave() {
-        // The asks and the cache only: four lines of status.
-        assert_eq!(
-            super::status_lines(
-                236.,
-                18.,
-                4,
-                &[Some(super::NEEDS_ROW), None, None, None, Some(super::FOOT)]
-            ),
-            4
-        );
-        // With the board and the work too: one.
-        let all = [
-            Some(super::NEEDS_ROW),
-            Some(super::INFO_ROW),
-            Some(super::INFO_ROW),
-            None,
-            Some(super::FOOT),
+    fn a_grid_row_gives_up_reply_lines_before_shortening_the_shared_status() {
+        use super::{Band, CardPart, CardSpace, fit_row};
+
+        let model = fleet();
+        let mut long = agent("long", None, None, 0);
+        let mut short = agent("short", None, None, 0);
+        long.status = "First\nSecond\nThird\nFourth".into();
+        short.status = "First".into();
+        let rep = CardRep::Rich;
+        let mut cards = [
+            super::card(&model, &long, rep, 300.),
+            super::card(&model, &short, rep, 300.),
         ];
-        assert_eq!(super::status_lines(236., 18., 4, &all), 1);
-        // Never more than asked for, never fewer than one.
-        assert_eq!(super::status_lines(600., 20., 2, &[]), 2);
-        assert_eq!(super::status_lines(120., 18., 4, &all), 1);
+        cards[0].parts = vec![CardPart::Needs(vec!["2 asks".into()])];
+        cards[1].parts = vec![
+            CardPart::Board("Board", Vec::new()),
+            CardPart::LastReply("Last reply", "A reply.".into()),
+        ];
+        let fit = |below_head| {
+            fit_row(
+                &cards,
+                rep,
+                CardSpace {
+                    below_head,
+                    gap: 10.,
+                    foot_gap: 8.,
+                    status_line: 20.,
+                    reply_line: 20.,
+                    reply_head: 20.,
+                    bands: [24., 17., 20., 16.],
+                },
+                |words| words.lines().count(),
+            )
+        };
+
+        let full = fit(201.);
+        assert_eq!((full.status_lines, full.reply_lines), (3, 2));
+        assert_eq!(full.band(Band::Needs), 24.);
+        assert_eq!(full.band(Band::Board), 17.);
+        assert_eq!(full.band(Band::Running), 0.);
+        assert_eq!(full.band(Band::Unreadable), 0.);
+        let shallower = fit(141.);
+        assert_eq!((shallower.status_lines, shallower.reply_lines), (3, 0));
+        let short = fit(111.);
+        assert_eq!((short.status_lines, short.reply_lines), (2, 0));
     }
 
     #[test]

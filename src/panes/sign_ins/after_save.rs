@@ -188,12 +188,12 @@ fn moved_on(s: &App, saved: &Saved) -> Option<&'static str> {
 }
 
 /// Whether the vault doesn't know how the key is paid and the person can
-/// say it here: a synced key, or another computer's, can't be changed.
+/// say it here: not of another computer's key, nor of one with two values
+/// before one of them is chosen.
 fn unknown_cost(row: &Connector) -> bool {
     row.cost == Metadata::Unknown
         && row.kind == Kind::ApiKey
         && row.home_computer.is_none()
-        && row.sync.is_none()
         && row.sync_conflict.is_none()
 }
 

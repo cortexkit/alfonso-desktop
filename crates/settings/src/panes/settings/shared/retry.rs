@@ -221,6 +221,7 @@ impl<Owner: Copy + Eq> Review<Owner> {
             return None;
         }
         gate.consume(&press.operation, reply.now).ok()?;
-        Some(dispatched.retry_handoff(&self.identity, epoch))
+        let handoff = dispatched.retry_handoff(&self.identity, epoch);
+        Some(self.accompanied(handoff))
     }
 }

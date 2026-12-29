@@ -15,6 +15,32 @@ macro_rules! recording {
     };
 }
 
+/// A key with a free amount every month: Spending Tracker takes it off every
+/// figure, and gives the free part beside the totals. A run costs here what it
+/// costs in a report, on one computer and on all.
+#[test]
+fn a_run_with_a_free_amount_costs_what_is_billed() {
+    macro_rules! free {
+        ($name:literal) => {
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/usage-runs-v2.5/",
+                $name,
+                ".json"
+            ))
+            .as_slice()
+        };
+    }
+    let list = ListPage::decode(free!("list-allowance"), &two_days()).unwrap();
+    let refresh = RowsReply::decode(free!("rows-allowance")).unwrap();
+    assert_eq!((list.skipped, refresh.skipped), (0, 0));
+    assert_eq!(list.totals.cost, [amount("USD", 2_000_001)]);
+    assert_eq!(list.totals, refresh.totals);
+    assert_eq!(list.rows, refresh.rows);
+    // The one run; the rest of the total is a call that belongs to no run.
+    assert_eq!(list.rows[0].whole.cost, [amount("USD", 1_250_001)]);
+}
+
 fn two_days() -> Query {
     Query {
         range: Range {

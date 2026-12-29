@@ -332,6 +332,28 @@ fn ubuntu() -> At {
 }
 
 #[test]
+fn a_new_hire_uses_the_paired_computers_first_ready_program() {
+    let remote = server(&["/srv/reef"]);
+    let mut ops = NEEDED.to_vec();
+    ops.push(Op::CoreChatHosts);
+    remote.offer(&ops);
+    let hosts: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+    ))
+    .unwrap();
+    remote.reply(Op::CoreChatHosts.name(), bytes(&json!({"result":hosts})));
+    let mut w = window(&[], &[(UBUNTU, "ubuntu", Some(&remote))]);
+    w.open();
+    w.can_hire();
+    assert_eq!(w.at(), ubuntu());
+    assert_eq!(w.form().form.harness(), "claude-code");
+    let choices = asked(&remote, "route.head_choices");
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["harness"], "claude-code");
+    assert!(asked(&remote, "agent.hire").is_empty());
+}
+
+#[test]
 fn a_project_only_on_the_server_is_read_and_hired_into_there() {
     let server = server(&["/srv/reef", "/srv/site"]);
     let mut w = window(&[], &[(UBUNTU, "ubuntu", Some(&server))]);

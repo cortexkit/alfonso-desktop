@@ -46,17 +46,18 @@ impl SeenReviews {
 
     /// Whether `review` has a reply from the agent this computer has not shown.
     pub fn new_replies(&self, review: &Review) -> bool {
-        review.last_agent_reply_at.is_some_and(|reply| {
-            self.opened
-                .get(&review.id)
-                .is_none_or(|&opened| reply > opened)
-        })
+        (review.last_agent_reply_at).is_some_and(|reply| self.is_new(&review.id, reply))
     }
 
-    /// Records that this computer showed `review` at `now`. The app writes
-    /// what [`Self::to_save`] gives.
-    pub fn open(&mut self, review: &Review, now: i64) {
-        self.opened.insert(review.id.clone(), now);
+    /// Whether this computer hasn't shown the replies on review `id` since `at`.
+    pub fn is_new(&self, id: &str, at: i64) -> bool {
+        self.opened.get(id).is_none_or(|&opened| at > opened)
+    }
+
+    /// Records that this computer showed the review `id` at `now`. The app
+    /// writes what [`Self::to_save`] gives.
+    pub fn open(&mut self, id: &str, now: i64) {
+        self.opened.insert(id.to_owned(), now);
     }
 
     /// The file of the record and what it holds now; none without a
@@ -731,7 +732,7 @@ mod tests {
             ["replied", "plain", "quiet"],
             "a reply never shown is new"
         );
-        seen.open(read[2].review.as_ref().unwrap(), 600);
+        seen.open(&read[2].review.as_ref().unwrap().id, 600);
         assert_eq!(
             order("alf", &read, &seen),
             ["plain", "quiet", "replied"],
@@ -755,7 +756,7 @@ mod tests {
         let mut seen = SeenReviews::load(Some(&dir));
         let review = reviewed("replied", Some(600)).review.unwrap();
         let same_time_is_new = seen.new_replies(&review);
-        seen.open(&review, 700);
+        seen.open(&review.id, 700);
         let (to, written) = seen.to_save().unwrap();
         assert_eq!(to, file);
         std::fs::remove_dir_all(&dir).unwrap();

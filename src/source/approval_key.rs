@@ -33,6 +33,7 @@ pub(crate) mod owner;
 pub(crate) mod permission_page;
 pub(crate) mod presence_ui;
 pub(crate) mod presses;
+pub(crate) mod renewal;
 pub(crate) mod second_key;
 pub(crate) mod settings;
 pub(crate) mod store;
@@ -242,6 +243,8 @@ pub(crate) struct ApprovalKeys {
     /// The first Allow on this computer, which sets approvals up here, and
     /// whether the person turned approvals off here themselves.
     pub(crate) first: first_allow::FirstAllows,
+    /// The shared settings to confirm with this computer's new key.
+    renewal: renewal::Renewals,
     /// The key made for a pairing that takes the app along, until that
     /// pairing takes it: none inside when it couldn't be made.
     made_for_pairing: Option<Option<alfonso_core::approval_registration::ApprovalKey>>,
@@ -319,9 +322,9 @@ struct PresenceRun {
 
 impl PresenceRun {
     fn may_carry_reviews(&self) -> bool {
-        self.watch.as_ref().map_or(self.ready, |watch| {
-            watch.mode() == presence::PresenceWatchMode::Reviews
-        })
+        self.watch
+            .as_ref()
+            .map_or(self.ready, |watch| watch.mode().reviews())
     }
 }
 
@@ -570,6 +573,7 @@ impl Default for ApprovalKeys {
             here_scene: None,
             fleet: fleet_allow::FleetAllows::default(),
             first: first_allow::FirstAllows::default(),
+            renewal: renewal::Renewals::default(),
             made_for_pairing: None,
             #[cfg(test)]
             vault_in_test: false,
@@ -578,6 +582,16 @@ impl Default for ApprovalKeys {
 }
 
 impl ApprovalKeys {
+    /// Whether an answer this app signed for the request `id` is still on its way.
+    pub(crate) fn answer_under_way(&self, id: &str) -> bool {
+        self.grant.answer_under_way(id)
+    }
+
+    /// Whether the reply to such an answer can still come ([`grant::Driver::reply_is_due`]).
+    pub(crate) fn reply_is_due(&self, id: &str) -> bool {
+        self.grant.reply_is_due(id)
+    }
+
     pub(crate) fn load_dismissals(&mut self, dir: &std::path::Path, now: i64) {
         self.dismissal_dir = Some(dir.to_owned());
         if let Err(error) = self.presence.load_dismissed(dir, now.max(0) as u64) {
@@ -1016,7 +1030,7 @@ impl ApprovalKeys {
         let Some(run) = self.presence_run(computer, visit) else {
             return;
         };
-        if mode == presence::PresenceWatchMode::Reviews && !run.ready {
+        if mode.reviews() && !run.ready {
             self.retire_presence(computer);
             return;
         }
@@ -1035,7 +1049,7 @@ impl ApprovalKeys {
                 watch
             }
         };
-        if mode == presence::PresenceWatchMode::Reviews {
+        if mode.reviews() || mode.results() {
             self.computers.get_mut(computer).unwrap().reopen = None;
             let result = self.presence.watch_event_at(
                 &watch,
@@ -1065,6 +1079,9 @@ impl ApprovalKeys {
                     presence_ui::review_answers::stop_ended(self, Some(monotonic));
                     if let Some(exit) = update.short_exit {
                         self.exited(exit, now);
+                    }
+                    if let Some(outcome) = update.outcome {
+                        presence_ui::answer_outcome(self, outcome);
                     }
                 }
                 Err(_) => {
@@ -1237,7 +1254,11 @@ impl ApprovalKeys {
     /// kept unseen until their hard end so they aren't taken again.
     fn drop_requests(&mut self, computer: &str) {
         for held in self.requests.values_mut() {
-            if held.computer == computer && !matches!(held.phase, presence_ui::Phase::Ended { .. })
+            if held.computer == computer
+                && !matches!(
+                    held.phase,
+                    presence_ui::Phase::Ended { .. } | presence_ui::Phase::NotCounted(_)
+                )
             {
                 held.phase = presence_ui::Phase::Dropped;
             }
@@ -2156,6 +2177,11 @@ impl Live {
                     });
                     return;
                 };
+                data.approval_keys.presence.short_answer_dispatched(
+                    &receipt,
+                    &params,
+                    Instant::now(),
+                );
                 self.runtime.spawn(async move {
                     let reply = send_change(&write, op, &params).await;
                     out.change_at(move |data, now| {
@@ -2505,12 +2531,12 @@ fn there_over(
     request(plan, conn).map(|(op, params)| (op, params, conn.clone()))
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod owner_tests;
-#[cfg(all(test, tests_in = "source"))]
-mod route_tests;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod owner_tests; }
+#[cfg(test)]
+tests_in! { source: mod route_tests; }
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 #[cfg(test)]
 mod paired_presence_transport_tests {
@@ -2891,7 +2917,27 @@ impl ApprovalKeys {
         now: i64,
         clock: Clock,
     ) {
-        self.presence_event(watch, &serde_json::to_vec(notice).unwrap(), now, clock);
+        let bytes = serde_json::to_vec(notice).unwrap();
+        if watch.mode().results() {
+            let computer = watch.plan().target_fingerprint().to_owned();
+            let visit = self.computers[&computer]
+                .watch
+                .as_ref()
+                .unwrap()
+                .visit
+                .clone();
+            let monotonic = Instant::now();
+            self.presence_received(
+                &computer,
+                &visit,
+                watch.mode(),
+                &bytes,
+                (ReceiptClock::new(now, monotonic), None),
+                (now, monotonic, clock),
+            );
+        } else {
+            self.presence_event(watch, &bytes, now, clock);
+        }
     }
 
     /// What is waiting for the connection, in order, by kind.
@@ -3001,6 +3047,23 @@ impl ApprovalKeys {
             unreachable!()
         };
         self.answered(key, &receipt, reply, now, Clock::default());
+    }
+
+    /// Simulate a reply to the planned signed answer without running a write.
+    pub(crate) fn test_answer_dispatched(&mut self, computer: &str, now: i64) -> serde_json::Value {
+        let at = self
+            .planned
+            .iter()
+            .position(|work| matches!(work, Planned::Answer(..)))
+            .unwrap();
+        let Planned::Answer(plan, receipt, key, _) = self.planned.remove(at) else {
+            unreachable!()
+        };
+        let params = plan.for_test_connection(Some(computer)).unwrap().1.clone();
+        self.presence
+            .short_answer_dispatched(&receipt, &params, Instant::now());
+        self.answered(key, &receipt, Ok(b"{}".to_vec()), now, Clock::default());
+        params
     }
 
     /// What Connected Devices said in a status read sent after `writes`.

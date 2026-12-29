@@ -6,10 +6,10 @@ use alfonso_core::panes::document::{self, find as rules};
 use rune::{El, Key, KeyEvent, LiveRegion, TextEdit, TextHighlight, Tx, row};
 use rune_kit::{
     TextInput,
-    markdown::{Case, Highlight, Rendered},
+    markdown::{Case, Highlight},
 };
 
-use super::{Body, Opened, active, active_mut};
+use super::{Body, MarkdownCache, Opened, active, active_mut};
 use crate::state::{InWindow, Which};
 use crate::ui::scale::S2;
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     icons,
     shown::Shown,
     state::App,
-    ui::{MARKDOWN_DIALECT, REGULAR},
+    ui::REGULAR,
 };
 
 pub(super) const MARKDOWN_SCROLL: &str = "reader-markdown";
@@ -47,15 +47,13 @@ impl LinkedLines {
         source: &str,
         first: u32,
         last: Option<u32>,
-        cache: &mut Option<Rendered>,
+        cache: &MarkdownCache,
     ) -> Option<Self> {
-        #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
-        super::markdown_link_tests::timing::checkpoint(
-            super::markdown_link_tests::timing::Stage::Parsing,
-        );
+        #[cfg(all(test, not(debug_assertions)))]
+        super::markdown_link_timing::checkpoint(super::markdown_link_timing::Stage::Parsing);
         let target = document::markdown_line::target(source, first, last)?;
         let markdown = document::markdown_line::formatted_source(source);
-        let rendered = cache.get_or_insert_with(|| Rendered::new_with(&markdown, MARKDOWN_DIALECT));
+        let rendered = cache.get(&markdown);
         let visible = rendered
             .texts()
             .enumerate()
@@ -64,10 +62,8 @@ impl LinkedLines {
             block_start: target.block_start,
             marks: target.marks(source, visible)?,
         };
-        #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
-        super::markdown_link_tests::timing::checkpoint(
-            super::markdown_link_tests::timing::Stage::Parsed,
-        );
+        #[cfg(all(test, not(debug_assertions)))]
+        super::markdown_link_timing::checkpoint(super::markdown_link_timing::Stage::Parsed);
         Some(link)
     }
 }
@@ -132,9 +128,7 @@ impl Opened {
         match &self.body {
             Body::Markdown(source) => {
                 let markdown = document::markdown_line::formatted_source(source);
-                let rendered = self
-                    .rendered
-                    .get_or_insert_with(|| Rendered::new_with(&markdown, MARKDOWN_DIALECT));
+                let rendered = self.rendered.get(&markdown);
                 find.markdown = rendered.find(&markdown, &find.query, Case::Insensitive);
                 find.matches
                     .replace(find.markdown.iter().map(|ranges| ranges[0].start));

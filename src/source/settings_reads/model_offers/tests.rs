@@ -35,7 +35,7 @@ fn window(number: u64, looks_only: bool, attempt: Option<u64>, names: &[String])
         opened_from: None,
         key_row: None,
         level_menu: false,
-        model_offers: attempt,
+        model_offers: attempt.map(|id| (id, Source::Runners)),
         model_names: names.to_vec(),
         unnamed_projects: false,
         searched: Vec::new(),

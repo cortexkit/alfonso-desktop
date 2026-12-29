@@ -18,31 +18,38 @@ fn workspace(id: &str) -> Value {
 
 #[test]
 fn a_name_taken_here_or_in_the_directory_gets_another_id_on_the_chosen_computer() {
-    let fleet = read(fixture!("project-computers-v1/fleet-v1.1.json"));
+    let mut fleet = read(fixture!("project-computers-v1/fleet-v1.1.json"));
+    // The directory's own ids, as this app would have made them.
+    let field = fleet.projects["pj-field"].clone();
+    fleet.projects.insert("pj-field-1f".into(), field);
+    let studio = fleet.workspaces["wk-studio"].clone();
+    fleet.workspaces.insert("wk-studio-1f".into(), studio);
     let on_b = listing(
-        json!([project("pj-garden")]),
-        json!([workspace("wk-garden")]),
+        json!([project("pj-garden-1f")]),
+        json!([workspace("wk-garden-1f")]),
     );
-    let here = listing(json!([project("pj-notes")]), json!([workspace("wk-notes")]));
-    let new_project =
-        |name, here, directory| new_project_id_on(&on_b, here, directory, name, "project");
+    let here = listing(
+        json!([project("pj-notes-1f")]),
+        json!([workspace("wk-notes-1f")]),
+    );
+    let new_project = |name, here, directory| new_project_id_on(&on_b, here, directory, name, "1f");
     let new_workspace =
-        |name, here, directory| new_workspace_id_on(&on_b, here, directory, name, "workspace");
+        |name, here, directory| new_workspace_id_on(&on_b, here, directory, name, "1f");
 
     // Free everywhere.
     assert_eq!(
         new_project("Orchard", Some(&here), Some(&fleet)).as_deref(),
-        Some("pj-orchard")
+        Some("pj-orchard-1f")
     );
     assert_eq!(
         new_workspace("Orchard", Some(&here), Some(&fleet)).as_deref(),
-        Some("wk-orchard")
+        Some("wk-orchard-1f")
     );
     // Taken on the chosen computer, here, or in the directory alone.
     for (name, taken) in [
-        ("Garden", "pj-garden"),
-        ("Notes", "pj-notes"),
-        ("Field", "pj-field"),
+        ("Garden", "pj-garden-1f"),
+        ("Notes", "pj-notes-1f"),
+        ("Field", "pj-field-1f"),
     ] {
         let id = new_project(name, Some(&here), Some(&fleet)).unwrap();
         assert_eq!(id, format!("{taken}-2"));
@@ -53,9 +60,9 @@ fn a_name_taken_here_or_in_the_directory_gets_another_id_on_the_chosen_computer(
         assert_eq!(body["params"]["projectId"], json!(id));
     }
     for (name, taken) in [
-        ("Garden", "wk-garden"),
-        ("Notes", "wk-notes"),
-        ("Studio", "wk-studio"),
+        ("Garden", "wk-garden-1f"),
+        ("Notes", "wk-notes-1f"),
+        ("Studio", "wk-studio-1f"),
     ] {
         assert_eq!(
             new_workspace(name, Some(&here), Some(&fleet)),
@@ -65,11 +72,11 @@ fn a_name_taken_here_or_in_the_directory_gets_another_id_on_the_chosen_computer(
     // Neither this computer's listing nor the directory is needed.
     assert_eq!(
         new_project("Notes", None, None).as_deref(),
-        Some("pj-notes")
+        Some("pj-notes-1f")
     );
     assert_eq!(
         new_workspace("Studio", None, None).as_deref(),
-        Some("wk-studio")
+        Some("wk-studio-1f")
     );
 }
 

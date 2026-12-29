@@ -1,15 +1,13 @@
 //! The Fonso rail as it was: what it draws, its New and Filter and sort
 //! menus, and its keys, the same while another window shows the Sessions
 //! list, and the same in a window back from its own Sessions list as
-//! before it went, and as in a window never offered Sessions but for the
-//! list switch's two choices.
+//! before it went and as in a window that stayed on Fonsos.
 
 use super::*;
 use crate::rail::panel::{FILTER_BUTTON, NEW_BUTTON, PANEL};
 
 /// Every element of the rail, one line each: its key, role, spoken name
-/// and help, words, place and state. The lines of the list switch's two
-/// choices and what they hold start "switch".
+/// and help, words, place and state.
 fn drawn_rail(rt: &Runtime<App>) -> Vec<String> {
     let elements = rt.elements();
     let within = |e: &rune::ElementInfo, outer: &rune::ElementInfo| {
@@ -19,22 +17,13 @@ fn drawn_rail(rt: &Runtime<App>) -> Vec<String> {
         .iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some("rail"))
         .expect("the rail");
-    let choices: Vec<_> = elements
-        .iter()
-        .filter(|e| !e.exiting && [Some(SESSIONS), Some(FONSOS)].contains(&e.key.as_deref()))
-        .collect();
     elements
         .iter()
         .filter(|e| !e.exiting && within(e, rail))
         .map(|e| {
             let [x, y, w, h] = e.rect;
-            let part = if choices.iter().any(|choice| within(e, choice)) {
-                "switch"
-            } else {
-                "rail"
-            };
             format!(
-                "{part} {:?} {} {:?} {:?} {:?} {x:.1},{y:.1} {w:.1}x{h:.1} focusable {} \
+                "{:?} {} {:?} {:?} {:?} {x:.1},{y:.1} {w:.1}x{h:.1} focusable {} \
                  disabled {} selected {} focused {}",
                 e.key,
                 e.role,
@@ -77,12 +66,6 @@ fn first_fonso(rt: &Runtime<App>) -> String {
         })
         .and_then(|e| e.key)
         .expect("a Fonso row")
-}
-
-/// Whether a line of [`look`] is of the list switch's two choices, which a
-/// window offering Sessions makes controls.
-fn switch(line: &&String) -> bool {
-    line.starts_with("switch ")
 }
 
 /// What window 1's rail draws, what its two menus hold and where the
@@ -156,14 +139,13 @@ fn frames_until(rt: &mut Runtime<App>, what: &str, ready: impl Fn(&Runtime<App>)
 
 #[test]
 fn the_fonso_rail_is_the_same_while_another_window_shows_sessions() {
-    let mut plain = Connected::new(false, false);
-    let mut busy = Connected::new(false, false);
+    let mut plain = Connected::new(false);
+    let mut busy = Connected::new(false);
     busy.window.rt.update(|s, _| {
         s.open_test_window("w2");
         let id = s.windows.id(Some("w2")).unwrap();
         let window = s.windows.get_mut(id);
         window.on_screen = true;
-        *window.quick_sessions = WindowChoice::offered();
         window.quick_sessions.sessions = true;
     });
     frames_until(&mut busy.window.rt, "the second window's Sessions", |rt| {
@@ -181,9 +163,9 @@ fn the_fonso_rail_is_the_same_while_another_window_shows_sessions() {
 
 #[test]
 fn a_window_back_from_its_sessions_has_its_fonso_rail_as_before() {
-    let mut plain = Connected::new(false, false);
-    let mut offered = Connected::new(true, false);
-    let rt: &mut Runtime<App> = &mut offered.window.rt;
+    let mut plain = Connected::new(false);
+    let mut visited = Connected::new(false);
+    let rt: &mut Runtime<App> = &mut visited.window.rt;
     let before = look(rt);
     click_key(rt, SESSIONS);
     frames_until(rt, "both computers' sessions", |rt| {
@@ -193,15 +175,9 @@ fn a_window_back_from_its_sessions_has_its_fonso_rail_as_before() {
     frames_until(rt, "the list let go", |rt| rail_of(rt, 1).is_none());
     assert!(element(rt, LIST).is_none());
     assert_eq!(look(rt), before, "back from Sessions");
-    // Against a window never offered Sessions, only the switch's two
-    // choices differ, and only in being controls.
-    let never = look(&mut plain.window.rt);
-    let not_switch = |lines: &[String]| -> Vec<String> {
-        lines.iter().filter(|line| !switch(line)).cloned().collect()
-    };
-    assert_eq!(not_switch(&before), not_switch(&never));
+    assert_eq!(before, look(&mut plain.window.rt));
     assert_eq!(
-        not_switch(&pick_second(&mut offered.window.rt)),
-        not_switch(&pick_second(&mut plain.window.rt))
+        pick_second(&mut visited.window.rt),
+        pick_second(&mut plain.window.rt)
     );
 }

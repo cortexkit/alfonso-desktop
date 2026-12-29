@@ -6,7 +6,7 @@
 //! `samples.json`, kept outside the repository's ignored folders, is named
 //! by `AGENT_CONFIGURATION_RECORDING`:
 //!
-//! `AGENT_CONFIGURATION_RECORDING=<copy> cargo test --bin alfonso-desktop -- \
+//! `AGENT_CONFIGURATION_RECORDING=<copy> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored questions_replay`
 //!
 //! None of the recorded reads says the service supports the level, so as

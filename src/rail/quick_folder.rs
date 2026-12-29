@@ -162,15 +162,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// Hands `answer` to the browser numbered `number`, if it is still open and
 /// waits for the read numbered `request`.
 fn browsed(s: &mut App, number: u64, request: u64, answer: Browsed, tx: &mut Tx) -> bool {
-    let which = s
-        .windows
-        .ids()
-        .into_iter()
-        .find(|&which| opened(s, which).is_some_and(|opened| opened.number == number));
-    let Some(which) = which.filter(|&which| InForm::current(s, which)) else {
+    let is =
+        |dialog: &Dialog| matches!(dialog, Dialog::QuickFolder(opened) if opened.number == number);
+    let Some(which) = s.window_holding_dialog(is) else {
         return false;
     };
-    let Some(opened) = opened_mut(s, which) else {
+    // Another dialog can stand over the browser, which then keeps the
+    // keyboard.
+    let on_top = opened(s, which).is_some();
+    if !matches!(s.dialog_in(which, is), Some(Dialog::QuickFolder(held)) if stands(s, which, held))
+    {
+        return false;
+    }
+    let Some(Dialog::QuickFolder(opened)) = s.dialog_in_mut(which, is) else {
         return false;
     };
     let moved = match answer {
@@ -180,7 +184,7 @@ fn browsed(s: &mut App, number: u64, request: u64, answer: Browsed, tx: &mut Tx)
         }
         Browsed::Page(result) => opened.browser.finish_page(request, result) == Some(true),
     };
-    if moved && s.windows.id(tx.window_key()) == Some(which) {
+    if moved && on_top && s.windows.id(tx.window_key()) == Some(which) {
         shared::show_highlight::<InForm>(s, which, tx);
     }
     true

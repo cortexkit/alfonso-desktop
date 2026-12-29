@@ -28,7 +28,7 @@ use rune::{Align, Cursor, El, TextEdit, TextStyle, Tx, col, row, text, text_inpu
 use serde_json::Value;
 
 use super::add_form::{self, AddBinding, AddFailure};
-use super::fields;
+use super::{fields, models};
 use crate::dialog::add_server;
 use crate::dialog::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::palette::Palette;
@@ -36,7 +36,8 @@ use crate::source::settings_reads::Driver;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action;
 use crate::ui::scale::{
-    BODY, CONTROL_FIELD, LABEL, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24, TEXT,
+    BODY, CODE, CODE_SMALL, CONTROL_FIELD, LABEL, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16,
+    S24, TEXT,
 };
 
 mod website;
@@ -65,6 +66,9 @@ const EFFECT_ABOVE: f32 = S24;
 /// keyed by the opening and the input's revision ([`Opened::press_key`]).
 const ADD_KEY: &str = "settings-add-confirm";
 const CANCEL_KEY: &str = "settings-add-cancel";
+/// The button beside a chosen model that goes back to choose another.
+const CHANGE: &str = "Change\u{2026}";
+const CHANGE_SPOKEN: &str = "Change the model";
 
 /// What a sheet adds, and where.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +97,8 @@ struct Slot {
     field: Field,
     control: forms::Scalar,
     input: Input,
+    /// What the input showed when the sheet opened.
+    began: Value,
 }
 
 enum Input {
@@ -102,6 +108,16 @@ enum Input {
     Typed { edit: Box<TextEdit>, touched: bool },
     /// A pick from a menu, none until one is picked.
     Picked(Option<Value>),
+}
+
+impl Input {
+    /// What it shows now, to compare with what it showed before.
+    fn shown(&self) -> Value {
+        match self {
+            Self::Picked(value) => value.clone().unwrap_or(Value::Null),
+            Self::Typed { edit, .. } => Value::String(edit.text.clone()),
+        }
+    }
 }
 
 /// What a refused Add left the sheet saying, until the input changes.
@@ -139,7 +155,6 @@ struct Words {
 
 /// A sheet form a setting is given of its own, matched by its module and
 /// pointer ([`Own::of`]) ahead of the generic one.
-#[derive(Clone, Debug, PartialEq)]
 enum Own {
     /// The generic sheet.
     Generic,
@@ -154,6 +169,10 @@ enum Own {
         /// it stops being offered ([`follow`]).
         picked: Option<String>,
     },
+    /// A map keyed by models: the new key is a model chosen in the model
+    /// dialog ([`models`]), shown by its name with a way back to that
+    /// dialog.
+    Model(Box<models::Chosen>),
 }
 
 impl Own {
@@ -174,6 +193,7 @@ impl Own {
             Self::Generic => copy::OPEN,
             Self::Website(words) => words.open,
             Self::Limits { .. } => media_limits::words::OPEN,
+            Self::Model(_) => rules_words::ADD_A_MODEL,
         }
     }
 }
@@ -206,12 +226,16 @@ impl Opened {
         control: &str,
         place: Place<'_>,
         opener: String,
+        chosen: Option<models::Chosen>,
     ) -> Option<Self> {
         let key = binding.opening().key().clone();
         let schema = s.data.settings.schemas.get(&key.module_id)?.as_ref().ok()?;
         let level = &key.level;
         let setting = editing::allowed_field(schema, level, control)?;
-        let own = Own::of(schema, &key, place);
+        let own = match chosen {
+            Some(chosen) => Own::Model(Box::new(chosen)),
+            None => Own::of(schema, &key, place),
+        };
         let words = grammar(setting, &own);
         let (shape, slots, helper, named) = match place {
             Place::List(list) => {
@@ -269,7 +293,8 @@ impl Opened {
                             map: map.into(),
                             start,
                         };
-                        (shape, slots, helper, true)
+                        let named = !matches!(own, Own::Model(_));
+                        (shape, slots, helper, named)
                     }
                     _ => return None,
                 }
@@ -348,6 +373,11 @@ impl Opened {
         format!("settings-add-provider-{}", self.tag())
     }
 
+    /// The key of the button that goes back to choose another model.
+    fn change_key(&self) -> String {
+        format!("settings-add-change-model-{}", self.tag())
+    }
+
     fn slot_key(&self, slot: usize) -> String {
         format!("settings-add-value-{}-{slot}", self.tag())
     }
@@ -360,10 +390,12 @@ impl Opened {
         }
     }
 
-    /// The new key's name: as typed, or the id of the provider picked.
+    /// The new key's name: as typed, or the id of the provider or the model
+    /// picked.
     fn name_text(&self) -> &str {
         match &self.own {
             Own::Limits { picked } => picked.as_deref().unwrap_or_default(),
+            Own::Model(chosen) => &chosen.key,
             Own::Generic | Own::Website(_) => {
                 self.name.as_ref().map_or("", |name| name.text.as_str())
             }
@@ -372,7 +404,14 @@ impl Opened {
 
     /// Whether the Add needs a name for its new key, typed or picked.
     fn takes_name(&self) -> bool {
-        self.name.is_some() || matches!(self.own, Own::Limits { .. })
+        self.name.is_some() || matches!(self.own, Own::Limits { .. } | Own::Model(_))
+    }
+
+    /// Whether the sheet holds something the person gave the new entry.
+    pub(crate) fn holds_changes(&self) -> bool {
+        let named = (self.name.as_ref()).is_some_and(|name| !name.text.is_empty());
+        let picked = matches!(self.own, Own::Limits { picked: Some(_) } | Own::Model(_));
+        named || picked || self.slots.iter().any(Slot::changed)
     }
 
     /// Something typed changed: a press made before it acts on nothing, and
@@ -413,9 +452,12 @@ fn grammar(setting: &Field, own: &Own) -> Words {
             helper: None,
             effect: Some(media_limits::words::NOTE),
         },
-        Own::Generic => Words {
+        Own::Generic | Own::Model(_) => Words {
             open: own.opens(),
-            heading: copy::HEADING.into(),
+            heading: match own {
+                Own::Model(_) => alfonso_core::panes::model_dialog::ADD_TITLE.into(),
+                _ => copy::HEADING.into(),
+            },
             subtitle: Some(label_of(setting)),
             primary: copy::ADD,
             label: None,
@@ -465,8 +507,14 @@ impl Slot {
             }
             _ => {
                 let typed = start.map(|value| rows::field_text(field, value));
+                let text = typed.as_deref().unwrap_or_default();
+                let edit = if control == forms::Scalar::Number {
+                    crate::ui::number_edit::from_app(text)
+                } else {
+                    TextEdit::new(text)
+                };
                 Input::Typed {
-                    edit: Box::new(TextEdit::new(typed.as_deref().unwrap_or_default())),
+                    edit: Box::new(edit),
                     touched: typed.is_some(),
                 }
             }
@@ -476,8 +524,14 @@ impl Slot {
             label,
             field: field.clone(),
             control,
+            began: input.shown(),
             input,
         }
+    }
+
+    /// Whether it holds anything other than what it opened with.
+    fn changed(&self) -> bool {
+        self.input.shown() != self.began
     }
 
     /// The value the slot gives now: None while nothing is picked or typed,
@@ -806,6 +860,70 @@ fn start_with(
     if s.windows.get(window).dialog.is_some() {
         return false;
     }
+    place_with(s, window, control, place, opener, press, None)
+}
+
+/// Puts the sheet for a new entry at `place` in the place of window
+/// `window`'s model dialog, which was opened from the control of the setting
+/// at `control`: with the model `chosen` there as the new key, or with a
+/// text field for the person to type it. The control has the keyboard back
+/// once the sheet closes. False, with the dialog still there, where the
+/// place takes no Add now.
+pub(super) fn take_over(
+    s: &mut App,
+    window: WindowId,
+    control: &str,
+    place: Place<'_>,
+    chosen: Option<models::Chosen>,
+) -> bool {
+    let Some(pane) = super::settings_pane(s, window) else {
+        return false;
+    };
+    let opener = fields::control_key(pane, control);
+    place_with(s, window, control, place, opener, None, chosen)
+}
+
+/// Gives the sheet in window `window` another model as its new key, chosen
+/// in the dialog that stood over it. The fields keep what was filled in.
+pub(super) fn choose(s: &mut App, window: WindowId, chosen: models::Chosen) -> bool {
+    let Some(Dialog::SettingsAdd(opened)) = &mut *s.windows.get_mut(window).dialog else {
+        return false;
+    };
+    let Own::Model(held) = &mut opened.own else {
+        return false;
+    };
+    let another = held.key != chosen.key;
+    **held = chosen;
+    if another {
+        opened.edited();
+    }
+    true
+}
+
+/// Turns the sheet in window `window` from its chosen model to a text field
+/// for the key, which takes the keyboard. The other fields keep what was
+/// filled in.
+pub(super) fn type_name(s: &mut App, window: WindowId, tx: &mut Tx) {
+    if let Some(Dialog::SettingsAdd(opened)) = &mut *s.windows.get_mut(window).dialog
+        && matches!(opened.own, Own::Model(_))
+    {
+        opened.own = Own::Generic;
+        opened.name = Some(TextEdit::default());
+        opened.edited();
+        crate::ui::focus_when_shown(tx, opened.name_key());
+    }
+}
+
+/// Opens the sheet in place of what is over window `window` now.
+fn place_with(
+    s: &mut App,
+    window: WindowId,
+    control: &str,
+    place: Place<'_>,
+    opener: String,
+    press: Option<Option<alfonso_core::panes::settings::review::PagePress>>,
+    chosen: Option<models::Chosen>,
+) -> bool {
     let binding = match press {
         Some(Some(press)) => add_form::open_personal(s, window, control, place, press),
         Some(None) => None,
@@ -814,7 +932,7 @@ fn start_with(
     let Some(binding) = binding else {
         return false;
     };
-    let Some(opened) = Opened::new(s, binding.clone(), control, place, opener) else {
+    let Some(opened) = Opened::new(s, binding.clone(), control, place, opener, chosen) else {
         add_form::close(s, &binding);
         return false;
     };
@@ -930,10 +1048,27 @@ pub(super) fn typed(s: &mut App, window: WindowId, id: latch::SheetId, typing: T
     };
     opened.edited();
     if let Typing::Slot(at) = typing
-        && let Some(Input::Typed { touched, .. }) =
-            opened.slots.get_mut(at).map(|slot| &mut slot.input)
+        && let Some(slot) = opened.slots.get_mut(at)
+        && let Input::Typed { edit, touched } = &mut slot.input
     {
         *touched = true;
+        if slot.control == forms::Scalar::Number {
+            crate::ui::number_edit::group_digits(edit);
+        }
+    }
+}
+
+fn settle_number(s: &mut App, window: WindowId, id: latch::SheetId, typing: Typing) {
+    let Typing::Slot(at) = typing else { return };
+    let Some(slot) = sheet_mut(s, window, id).and_then(|opened| opened.slots.get_mut(at)) else {
+        return;
+    };
+    if slot.control == forms::Scalar::Number
+        && let Ok(Some(value)) = slot.value()
+        && editing::validate(&slot.field, &value, &slot.at).is_none()
+        && let Input::Typed { edit, .. } = &mut slot.input
+    {
+        crate::ui::number_edit::settle(edit, &rows::field_text(&slot.field, &value));
     }
 }
 
@@ -1441,6 +1576,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         any_above = true;
         body = body.child(provider);
     }
+    if let Own::Model(chosen) = &opened.own {
+        // With no field on the sheet to take the keyboard, this button does.
+        let focus = opened.slots.is_empty();
+        let model = model_row(s, opened, chosen, focus, !state.stale);
+        body = body.child(stacked(p, rules_words::MODEL, model, state.name.as_deref()));
+        any_above = true;
+    }
     if let Some(name) = &opened.name {
         let field = text_box(
             s,
@@ -1468,12 +1610,12 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         any_above = true;
     }
     if let Some(helper) = &opened.helper {
-        body = body.child(
-            words(helper, BODY, p.ink_3)
+        body = body.child(crate::ui::refusal_text(helper, false, |plain| {
+            words(plain, BODY, p.ink_3)
                 .min_w(0.)
                 .wrap()
-                .mt(HELPER_ABOVE),
-        );
+                .mt(HELPER_ABOVE)
+        }));
     }
     if let Some(effect) = opened.words.effect {
         body = body.child(
@@ -1619,7 +1761,17 @@ fn text_box(s: &InWindow, opened: &Opened, typing: Typing, edit: &TextEdit, how:
         .tab_index(BODY_TAB)
         .on_edit(move |s: &mut App| s.editor_or_spare(move |s| edit_of(s, window, id, typing)))
         .on_input_change(move |s: &mut App, _tx: &mut Tx| typed(s, window, id, typing))
-        .on_submit(move |s: &mut App, tx: &mut Tx| press(s, window, id, None, tx));
+        .on_focus_change(move |s: &mut App, focused, _| {
+            if how.number && !focused {
+                settle_number(s, window, id, typing);
+            }
+        })
+        .on_submit(move |s: &mut App, tx: &mut Tx| {
+            if how.number {
+                settle_number(s, window, id, typing);
+            }
+            press(s, window, id, None, tx);
+        });
     let field = if how.number {
         let hint = rune::text::measure(copy::ENTER_NUMBER, &[], BODY, None).0;
         field.w(NUMBER_WIDTH.max(hint.ceil() + 2. * S10 + 2.))
@@ -1729,6 +1881,97 @@ fn menu(
         };
         menu.show(s, tx);
     })
+}
+
+/// The model chosen as a new entry's key: its provider's mark, its name and
+/// its exact id, with the button that goes back to choose another. A model
+/// the catalog doesn't name shows its id alone.
+fn model_row(
+    s: &InWindow,
+    opened: &Opened,
+    chosen: &models::Chosen,
+    focus: bool,
+    enabled: bool,
+) -> El {
+    let p = &s.palette;
+    let (window, id) = (s.id(), opened.opening());
+    let (provider, model) = chosen.key.split_once('/').unwrap_or_default();
+    let named = chosen.name != model;
+    let change = opened.change_key();
+    let button = fields::command(
+        p,
+        CHANGE,
+        action::Weight::Plain,
+        action::Size::Compact,
+        enabled,
+    )
+    .label(CHANGE_SPOKEN);
+    let button = if enabled {
+        let button = button.focusable(true).tab_index(BODY_TAB);
+        let button = if focus { button.autofocus() } else { button };
+        fields::activate(button, change, move |s, tx| {
+            change_model(s, window, id, tx);
+        })
+    } else {
+        button
+            .key(change)
+            .disabled(true)
+            .focusable(false)
+            .cursor(Cursor::Default)
+    };
+    let id_style = if named { CODE_SMALL } else { CODE };
+    let id_ink = if named { p.ink_3 } else { p.ink };
+    row()
+        .w_full()
+        .min_w(0.)
+        .gap(S10)
+        .center_y()
+        .child(
+            row()
+                .key(format!("settings-add-model-{}", opened.tag()))
+                .label(if named {
+                    format!("{}, {}", chosen.name, chosen.key)
+                } else {
+                    chosen.key.clone()
+                })
+                .role("group")
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .gap(S8)
+                .center_y()
+                .help(chosen.key.clone())
+                .child(crate::dialog::model::mark(provider, p.ink_2).shrink_by(0.))
+                .children(named.then(|| {
+                    words(&chosen.name, BODY, p.ink)
+                        .a11y_hidden()
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                }))
+                .child(
+                    words(&chosen.key, id_style, id_ink)
+                        .a11y_hidden()
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                ),
+        )
+        .child(button.shrink_by(0.))
+}
+
+/// Change…, pressed on the sheet `id`: the model dialog comes back over it
+/// as it was left.
+fn change_model(s: &mut App, window: WindowId, id: latch::SheetId, tx: &mut Tx) {
+    let Some(opened) = sheet(s, window, id) else {
+        return;
+    };
+    let (Own::Model(chosen), Shape::Entry { map, .. }) = (&opened.own, &opened.shape) else {
+        return;
+    };
+    let (chosen, map) = (chosen.clone(), map.clone());
+    let (key, change) = (opened.key().clone(), opened.change_key());
+    models::change_chosen(s, tx, (&key, &map), &chosen, change);
 }
 
 /// The provider of a new request limit, with what the sheet says of it: a
@@ -1856,10 +2099,14 @@ fn words(value: &str, style: TextStyle, ink: rune::Color) -> El {
 #[path = "scenes/media_limits.rs"]
 pub(crate) mod scenes;
 
-#[cfg(all(test, tests_in = "settings"))]
-#[path = "sheet_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { settings:
+    #[path = "sheet_tests.rs"]
+    mod tests;
+}
 
-#[cfg(all(test, tests_in = "settings"))]
-#[path = "media_limit_tests.rs"]
-mod media_limit_tests;
+#[cfg(test)]
+tests_in! { settings:
+    #[path = "media_limit_tests.rs"]
+    mod media_limit_tests;
+}

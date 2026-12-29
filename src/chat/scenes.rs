@@ -17,7 +17,10 @@ use crate::views::{self, Component};
 pub(crate) mod call_card;
 pub(crate) mod cards;
 mod context_recording;
+pub(crate) mod held_waits;
+pub(crate) mod model_gone;
 pub(crate) mod model_list;
+pub(crate) mod restore_folder;
 mod ring;
 pub(crate) mod running_call;
 pub(crate) mod say_video;
@@ -87,6 +90,48 @@ pub fn mixed(s: &mut App) {
     s.composer_mut(&agent).unwrap().files.staged = files;
     s.chat_draft(s.windows.first_id(), &agent)
         .insert("Can you compare the map with the field notes?");
+}
+
+fn length_note(s: &mut App) {
+    let Some(agent) = show(s) else { return };
+    let key = ("broca", "sample-build-log");
+    let residence = serde_json::from_value(json!({
+        "agentId": agent, "activity": "idle",
+        "residence": {"harness": key.0, "session": key.1, "state": "active"}
+    }))
+    .expect("sample residence");
+    s.data.residences.rows.insert(agent.clone(), residence);
+    s.data.scene_chat_limit(65_536, s.clock.now());
+    let report = "Checking the workspace\nCompiling the build tools\nWriting the new index\n";
+    let words = format!("Here is the build log:\n\n{}", report.repeat(1_060));
+    s.chat_draft(s.windows.first_id(), &agent).insert(&words);
+}
+
+pub fn too_long(s: &mut App) {
+    length_note(s);
+}
+
+pub fn too_long_attach(s: &mut App) {
+    length_note(s);
+}
+
+pub fn too_long_refused(s: &mut App) {
+    let Some(agent) = show(s) else { return };
+    let key = ("broca".into(), "sample-build-log".into());
+    let mut sent = outbox::new_sent(
+        &agent,
+        &key,
+        "Here is the build log I pasted into the chat.".into(),
+        Vec::new(),
+        s.model.now,
+        false,
+        None,
+    );
+    sent.state = SendState::TooLong(outbox::size::TooLong {
+        bytes: 77 * 1024,
+        max: 65_536,
+    });
+    s.data.outbox.sent.push(sent);
 }
 
 pub fn staged_picture_open(s: &mut App) {
@@ -305,10 +350,15 @@ pub fn focus_paired(s: &mut App) {
     s.data.scene_away(&agent, "Workshop", true, &key);
 }
 
-/// The Focus page of a Fonso that moved to Birch, whose chat can't be reached
-/// there: the app isn't connected to Birch, or Birch is off. The panes about
-/// its session have nothing, as after a real move.
-pub fn moved_away(s: &mut App, off: bool) {
+pub enum Destination {
+    Unconfirmed,
+    NotLinked,
+    Offline,
+}
+
+/// A Fonso lives elsewhere. The panes about its session have nothing, as
+/// after a real move. Only a confirmed location can name Birch.
+pub fn moved_away(s: &mut App, destination: Destination) {
     if !s.sample() {
         return;
     }
@@ -316,10 +366,17 @@ pub fn moved_away(s: &mut App, off: bool) {
     let agent = s.windows.scene().focus.to_string();
     s.data
         .scene_birch(Some(crate::source::moved_away::BIRCH[2]));
-    let place = s.data.scene_on_birch(&agent);
-    if off {
-        let heard = s.model.now - 3 * 3_600_000;
-        s.data.scene_birch_off(&agent, heard);
+    let mut place = s.data.scene_on_birch(&agent);
+    match destination {
+        Destination::Unconfirmed => {
+            place.holder_box = None;
+            s.data.places.by_agent.insert(agent.clone(), place.clone());
+        }
+        Destination::NotLinked => (),
+        Destination::Offline => {
+            let heard = s.model.now - 3 * 3_600_000;
+            s.data.scene_birch_off(&agent, heard);
+        }
     }
     let place = place.named(&s.data.machines());
     let model = &mut s.model;
@@ -333,6 +390,31 @@ pub fn moved_away(s: &mut App, off: bool) {
     if let Some(row) = model.agents.iter_mut().find(|row| row.id == agent) {
         row.place = Some(place);
     }
+    message_waits_for_birch(s, &agent);
+}
+
+/// Has the last message of `agent`'s sample chat be one the person sent to
+/// Birch while the app reached it, and that never left. The app then says of
+/// it what it says of every such message.
+fn message_waits_for_birch(s: &mut App, agent: &str) {
+    let mut sample = super::sample::named("whole").expect("the sample chat");
+    let Some(super::items::Item::User(last)) = sample.items.pop() else {
+        panic!("the sample ends with a message of the person's");
+    };
+    let key = ("opencode2".into(), "moved-to-birch".into());
+    let now = s.model.now;
+    let mut sent = outbox::new_sent(agent, &key, last.text, Vec::new(), now, false, None)
+        .to_computer(Some(crate::source::moved_away::BIRCH[1]), None);
+    sent.id = last.id;
+    let id = sent.id.clone();
+    s.data.outbox.sent.push(sent);
+    s.data.outbox.unreached(&id, "no link".into());
+    let marked = alfonso_core::wire::unsent::MARK_AFTER.as_secs_f64();
+    for at in [0., marked] {
+        s.data.outbox.due_retries_at(at, now);
+    }
+    let chat = super::pane::Chat::from_sample(sample, Level::Everything);
+    s.put_chat(agent, chat);
 }
 
 /// An Alfonso held on Workshop that asks the person nothing, in a group
@@ -592,6 +674,22 @@ pub(crate) fn pane_at(s: &mut App, wide: f32) {
     });
 }
 
+/// Two files from before a restart, one of which is gone.
+pub fn file_gone(s: &mut App) {
+    use alfonso_core::wire::outbox::SavedFile;
+
+    let Some(agent) = show(s) else { return };
+    let files = pair(s);
+    let sha256 = "0".repeat(64);
+    let gone = serde_json::json!({
+        "name": "Harbour survey.pdf", "mime": "application/pdf", "sha256": sha256
+    });
+    let gone: SavedFile = serde_json::from_value(gone).expect("a kept file");
+    let files_held = &mut s.composer_mut(&agent).unwrap().files;
+    files_held.staged = files;
+    files_held.lost = vec![gone];
+}
+
 pub fn left_out(s: &mut App) {
     let Some(agent) = show(s) else { return };
     let files = pair(s);
@@ -785,6 +883,7 @@ pub(crate) fn unsent(s: &mut App, scene: Unsent) {
             unreachable,
             for_now: matches!(scene, Unsent::Busy | Unsent::Account).then_some(outbox::ForNow {
                 account: matches!(scene, Unsent::Account),
+                until: None,
                 model_list: None,
                 named: wait,
             }),

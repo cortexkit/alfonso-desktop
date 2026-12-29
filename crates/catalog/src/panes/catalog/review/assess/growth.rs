@@ -6,7 +6,7 @@ use super::AccessLine;
 use crate::wire::projects::review::{FlowUpdate, Growth};
 use std::collections::HashSet;
 
-const UNKNOWN: &str = "This flow requests additional access that Alfonso can’t describe.";
+const UNKNOWN: &str = "This automation requests additional access that Alfonso can’t describe.";
 
 /// A line for each change, and whether every one could be said.
 pub(super) fn describe(update: &FlowUpdate) -> (Vec<AccessLine>, bool) {
@@ -71,7 +71,7 @@ fn operation(item: &str) -> String {
 
 fn recipient(item: &str) -> &str {
     match item {
-        "$self" => "the Fonso running this flow",
+        "$self" => "the Fonso running this automation",
         "$audience" => "the Fonsos in its audience",
         _ => item,
     }
@@ -114,7 +114,7 @@ fn line(kind: &str, item: &str) -> Option<String> {
         ("digest_louder", "silent") => "Can store a summary silently.".into(),
         ("notice_sink_added", "notice") => "Can send notices to the owner.".into(),
         ("notice_louder", "attention") => "Can mark notices as needing attention.".into(),
-        ("break_through", _) => format!("Can wake {} during Do not disturb.", recipient(item)),
+        ("break_through", _) => format!("Can wake {} during quiet hours.", recipient(item)),
         ("room_mentions_added", _) => format!("Can mention additional Fonsos in {item}."),
         ("facts_added", "facts") => "Can read facts about Fonsos.".into(),
         ("facts_target_added", _) => format!("Can read facts about {}.", recipient(item)),
@@ -164,7 +164,7 @@ fn line(kind: &str, item: &str) -> Option<String> {
         ("spend_cap_higher", "window") => "Can spend the allowed amount again sooner.".into(),
         ("event_trigger_added", _) => format!("Can start when {item} reports an event."),
         ("template_changed", "params") => "The template settings changed.".into(),
-        ("template_changed", "template") => "The flow template changed.".into(),
+        ("template_changed", "template") => "The automation template changed.".into(),
         _ => return None,
     })
 }

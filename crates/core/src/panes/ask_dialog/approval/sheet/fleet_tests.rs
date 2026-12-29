@@ -9,7 +9,7 @@
 use super::*;
 use crate::fleet_secret_card::samples::{card as served, changed, record};
 use crate::fleet_secret_card::switched_for_tests;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The sheet as the window builds it when the app knows no name for the
 /// card's Alfonso, so the asker comes from the card alone.
@@ -123,7 +123,7 @@ fn offered(on: bool) -> &'static [&'static str] {
 /// statement can't be read.
 fn unsupported(name: &str) -> Card {
     served(&changed(&record(name), |statement| {
-        statement["durations"] = json!(["hour"]);
+        statement["durations"] = json!(["permanent"]);
     }))
 }
 
@@ -140,9 +140,11 @@ fn flat_destinations(on: bool) {
         ("Computer".to_string(), "This computer".to_string()),
         ("Issued by".to_string(), "Study computer".to_string()),
     ];
-    for (name, lines) in [
+    const SECRET: &str = "A Fonso wants to use a secret";
+    for (name, headline, lines) in [
         (
             "v4-get.json",
+            SECRET,
             &[
                 "*.example.test/repos/a",
                 "Covers any one name directly under example.test.",
@@ -151,6 +153,7 @@ fn flat_destinations(on: bool) {
         ),
         (
             "v4-flat-host-get.json",
+            SECRET,
             &[
                 "Used on api.example.test, every path",
                 "Key goes in the Authorization header, as a bearer token",
@@ -158,6 +161,7 @@ fn flat_destinations(on: bool) {
         ),
         (
             "v4-flat-prefix-get.json",
+            SECRET,
             &[
                 "Used on api.example.test, under /repos/a",
                 "Key goes in the X-Api-Key header",
@@ -165,12 +169,14 @@ fn flat_destinations(on: bool) {
         ),
         (
             "v4-flat-login-get.json",
+            // Of a saved login the card says what the yes does.
+            "Sign in to login.example.test with the saved login \u{201c}key\u{201d}?",
             &["Signs in at https://login.example.test."],
         ),
     ] {
         let read = shown(&served(&record(name)));
         assert_eq!(read.asker, "Cedar asks", "{name}");
-        assert_eq!(read.headline, "A Fonso wants to use a secret", "{name}");
+        assert_eq!(read.headline, headline, "{name}");
         assert!(read.problems.is_empty(), "{name}");
         assert_eq!(read.rows, issued, "{name}");
         assert_eq!(read.lines, lines, "{name}");
@@ -251,5 +257,37 @@ fn worker_cards(on: bool) {
             assert!(rows.is_empty() && lines.is_empty());
             assert_eq!(headline, "Review the vault's requested access.");
         }
+    }
+}
+
+/// Of a saved login the card says that the button is pressed, too, exactly
+/// when what is signed covers it.
+#[test]
+fn a_saved_logins_card_says_that_the_button_is_pressed_when_the_yes_covers_it() {
+    let _fleet = switched_for_tests(true);
+    let suite: Value =
+        serde_json::from_str(fixture!("secret-sign-in-v1/worker-card.json")).unwrap();
+    let signs_in = suite["local-desktop"]["get"]["reply"]["result"].clone();
+    let fills_in = changed(&signs_in, |statement| {
+        statement.as_object_mut().unwrap().remove("sign_in");
+    });
+    for (record, line, use_line) in [
+        (
+            signs_in,
+            "The Fonso never sees the password. The computer types it into the sign-in form and \
+             presses the sign-in button.",
+            "A worker of a Fonso this computer doesn\u{2019}t know may sign in to \
+             https://login.example.test with the secret example-login.",
+        ),
+        (
+            fills_in,
+            "The Fonso never sees the password. The computer types it into the sign-in form.",
+            "Signs in at https://login.example.test.",
+        ),
+    ] {
+        let card = served(&record);
+        assert_eq!(vault_explanation(&card), Some(line));
+        assert_eq!(shown(&card).lines, [use_line]);
+        assert_eq!(shown(&card).answers, offered(true));
     }
 }

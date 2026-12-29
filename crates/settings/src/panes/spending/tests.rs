@@ -202,19 +202,40 @@ fn each_limit_has_one_settings_pointer() {
 }
 
 #[test]
-fn reached_is_shown_as_sent_even_with_room_left() {
+fn an_earlier_refusal_is_not_a_full_budget() {
     let read = read_of(status("status-crossed.reply.json"), Vec::new());
     let shown = shown(&read, &[], &[]);
     let overall = &shown.overall[0];
     // $9.00 of $11.00 is counted, yet the Spending Tracker turned a job away.
     assert_eq!(overall.day.spent, Spent::Cents(900));
     assert_eq!(overall.day.limit, Some(1100));
-    assert!(overall.day.reached);
-    assert_eq!(overall.day.bar.unwrap().tone, Tone::Reached);
-    // The person chose to be asked first.
-    assert_eq!(overall.mark, Some(Mark::AsksFirst));
+    assert!(!overall.day.reached);
+    assert_eq!(overall.day.bar.unwrap().tone, Tone::Near);
+    assert_eq!(overall.mark, None);
     assert!(!overall.month.reached);
     assert_eq!(overall.month.bar.unwrap().tone, Tone::Room);
+}
+
+#[test]
+fn current_charges_estimates_and_holds_count_before_rounding() {
+    let mut p = wire::Period {
+        limit_nanos: Some(5_000_000_000),
+        priced_nanos: 160_000_000,
+        estimated_nanos: 40_000_000,
+        held_nanos: 4_800_000_000,
+        ..Default::default()
+    };
+    let full = cell(Some(&p), Some(500));
+    assert_eq!(full.bar.unwrap().tone, Tone::Reached);
+    assert_eq!(mark(&full, &full, true), Some(Mark::AsksFirst));
+    assert!(!cell(Some(&p), Some(600)).reached);
+    p.reached = true;
+    p.held_nanos -= 1;
+    assert!(!cell(Some(&p), Some(500)).reached);
+    p.held_nanos = 0;
+    let free = cell(Some(&p), Some(500));
+    assert_eq!(free.words(), "$0.20 of $5.00");
+    assert_eq!(mark(&free, &free, false), None);
 }
 
 #[test]
@@ -281,6 +302,17 @@ fn bars_turn_amber_from_four_fifths() {
 }
 
 #[test]
+fn unpriced_calls_refer_to_this_computer_and_month_not_the_whole_budget() {
+    let mut read = status("status-day-one.reply.json");
+    read.unpriced_calls = 1;
+    let text = unpriced_line(&read).unwrap();
+    assert!(text.contains("On this computer this month, 1 call has"));
+    assert!(text.contains("no reserved amount and no full cost in USD"));
+    read.unpriced_calls = 2;
+    assert!(unpriced_line(&read).unwrap().contains("2 calls have"));
+}
+
+#[test]
 fn rows_not_listed_show_at_nothing_spent_and_rows_not_named_still_show() {
     let read = read_of(status("status-day-one.reply.json"), Vec::new());
     let agents = [named("example-alfonso", "Clio"), named("quiet", "Celia")];
@@ -311,7 +343,7 @@ fn rows_not_listed_show_at_nothing_spent_and_rows_not_named_still_show() {
     assert_eq!(
         shown.held.as_deref(),
         Some(
-            "$7.00 of today\u{2019}s amount is held for jobs that are running now. It is counted until their real cost is known."
+            "$7.00 of today\u{2019}s amount is held back for work that is running or just ended. It is counted until the real cost is known."
         )
     );
     assert_eq!(shown.unpriced, None);
@@ -380,6 +412,7 @@ fn a_partial_report_keeps_the_other_period_and_does_not_invent_zeroes() {
         let result = &mut reply["result"];
         result["overall"][missing]["held_nanos"] = json!(false);
         result["overall"][other]["reached"] = json!(true);
+        result["overall"][other]["limit_nanos"] = json!(7_000_000_000u64);
         result["alfonso"] = json!([]);
         result["sign_in"] = json!(false);
         let (status, errors) = wire::status_reply(&serde_json::to_vec(&reply).unwrap()).unwrap();
@@ -484,7 +517,7 @@ fn a_fonso_that_can_have_no_budget_here_is_still_named() {
         shown
             .reached
             .iter()
-            .any(|crossing| crossing.what.starts_with("Nova reached its "))
+            .any(|crossing| crossing.what.starts_with("Nova would have exceeded its "))
     );
 }
 
@@ -634,7 +667,9 @@ fn crossings_say_who_reached_which_limit_newest_first() {
             period: "month".into(),
             limit_nanos: 5_000_000_000,
             spent_nanos: 5_000_000_000,
+            held_nanos: None,
             resets_at_ms: 0,
+            reason: None,
         },
         cursor: "c3".into(),
         ..events[0].clone()
@@ -646,8 +681,8 @@ fn crossings_say_who_reached_which_limit_newest_first() {
         what,
         [
             "Celia reached its monthly limit of $5.00.",
-            "All paid usage reached the daily limit of $11.00.",
-            "All paid usage reached the daily limit of $10.00.",
+            "A request would have exceeded the daily limit of $11.00 for all paid usage.",
+            "A request would have exceeded the daily limit of $10.00 for all paid usage.",
         ]
     );
     assert_eq!(shown.reached[1].card.as_deref(), Some("example-card"));
@@ -688,13 +723,60 @@ fn limit(scope: &str, period: &str, limit: u64, spent: u64) -> SpendLimit {
         period: period.into(),
         limit_nanos: limit,
         spent_nanos: spent,
+        held_nanos: None,
         resets_at_ms: RESET,
+        reason: None,
     }
+}
+
+/// Paid work also stops while the other computers' spending can't be read, if
+/// the person chose that. Nobody may call it a reached limit then.
+#[test]
+fn a_stop_without_the_other_computers_totals_never_says_that_the_limit_is_reached() {
+    let reply: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/budget-fleet-v1.3/verdict-stop-unsynced.reply.json"
+    ))
+    .unwrap();
+    let mut stopped: SpendLimit = serde_json::from_value(reply["result"]["limit"].clone()).unwrap();
+    let now = RESET - 60_000;
+    let says = |limit: &SpendLimit, card| pause::paused(limit, card, now, Zone::Utc);
+    assert_eq!(
+        says(&stopped, false),
+        "Paused: CortexKit can’t see what your other computers have spent. You chose to stop paid \
+         work until they’re connected again. It goes on by itself then."
+    );
+    assert!(says(&stopped, true).ends_with("then, or when you approve the card."));
+    assert_eq!(pause::next_change(&stopped, now, Zone::Utc), None);
+    // A reason this app doesn't know claims nothing about the limit either.
+    stopped.reason = Some("a_later_one".into());
+    assert_eq!(
+        says(&stopped, false),
+        "Paused: a spending limit holds this work for now. It goes on by itself."
+    );
+    stopped.reason = Some("limit_reached".into());
+    let named = says(&stopped, false);
+    stopped.reason = None;
+    assert_eq!(named, says(&stopped, false));
 }
 
 /// Midnight, UTC, at the start of Sat 16 Jan 2027.
 const RESET: i64 = 1_800_057_600_000;
 const MINUTE: i64 = 60_000;
+
+#[test]
+fn a_hold_can_fill_the_whole_limit_on_a_worker_too() {
+    let limit: SpendLimit = serde_json::from_value(json!({
+        "scope":"project", "period":"day", "limit_nanos":5_000_000_000u64,
+        "spent_nanos":5_000_000_000u64, "held_nanos":5_000_000_000u64,
+        "resets_at_ms":RESET, "later_member":1
+    }))
+    .unwrap();
+    let words = pause::paused(&limit, false, RESET - 2 * MINUTE, Zone::Utc);
+    assert!(words.contains("$5.00 counted today, including $5.00 set aside."));
+    assert!(
+        words.ends_with("It resumes when there’s room under the limit. The limit resets in 2 min.")
+    );
+}
 
 #[test]
 fn a_paused_run_says_who_reached_which_limit_and_when_it_goes_on() {
@@ -703,32 +785,43 @@ fn a_paused_run_says_who_reached_which_limit_and_when_it_goes_on() {
         (
             limit("alfonso", "day", 5_000_000_000, 5_000_000_000),
             false,
-            "Paused: the Fonso reached its $5.00 daily spending limit. It goes on when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: the Fonso reached its $5.00 daily spending limit. $5.00 is spent or held back today. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
         (
             limit("project", "day", 20_000_000_000, 19_900_000_000),
             true,
-            "Paused: the project reached its $20.00 daily spending limit. $19.90 spent today. It goes on when you approve the card, or when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: the next step could cost more than the project\u{2019}s $20.00 daily spending limit has left. $19.90 is spent or held back today. It resumes when you approve the card or there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
         (
             limit("sign_in", "day", 15_000_000_000, 14_200_000_000),
             false,
-            "Paused: the Fonso\u{2019}s sign-in reached its $15.00 daily spending limit. $14.20 spent today. It goes on when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: the next step could cost more than the $15.00 daily spending limit of the Fonso\u{2019}s sign-in has left. $14.20 is spent or held back today. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
+        ),
+        // The longest answer didn't fit, though half of the limit is left.
+        (
+            limit("overall", "day", 5_000_000_000, 2_800_000_000),
+            false,
+            "Paused: the next step could cost more than your $5.00 daily spending limit has left. $2.80 is spent or held back today. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
+        ),
+        (
+            limit("alfonso", "month", 5_000_000_000, 6_100_000_000),
+            false,
+            "Paused: the Fonso reached its $5.00 monthly spending limit. $6.10 is spent or held back this month. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
         (
             limit("overall", "month", 400_000_000_000, 400_000_000_009),
             false,
-            "Paused: your $400.00 monthly spending limit is reached. It goes on when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: your $400.00 monthly spending limit is reached. $400.00 is spent or held back this month. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
         (
             limit("team", "day", 1, 1),
             false,
-            "Paused: a spending limit was reached. It goes on when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: a spending limit was reached. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
         (
             limit("overall", "week", 1, 1),
             false,
-            "Paused: a spending limit was reached. It goes on when the limit resets in 2 h 14 min, at 00:00.",
+            "Paused: a spending limit was reached. It resumes when there’s room under the limit. The limit resets in 2 h 14 min, at 00:00.",
         ),
     ] {
         assert_eq!(pause::paused(&limit, card, now, Zone::Utc), expected);
@@ -741,11 +834,11 @@ fn a_paused_run_says_who_reached_which_limit_and_when_it_goes_on() {
             RESET - 3 * 24 * 60 * MINUTE - MINUTE,
             Zone::Utc
         ),
-        "Paused: your $400.00 monthly spending limit is reached. It goes on when the limit resets in 3 days, on Sat at 00:00."
+        "Paused: your $400.00 monthly spending limit is reached. $400.00 is spent or held back this month. It resumes when there’s room under the limit. The limit resets in 3 days, on Sat at 00:00."
     );
     assert_eq!(
         pause::paused(&overall, false, RESET + MINUTE, Zone::Utc),
-        "Paused: your $400.00 monthly spending limit is reached. The limit reset at 00:00."
+        "Paused: your $400.00 monthly spending limit is reached. $400.00 is spent or held back this month. The limit reset at 00:00."
     );
     assert_eq!(
         pause::next_change(&overall, RESET - 2 * MINUTE - 17_000, Zone::Utc),

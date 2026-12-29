@@ -24,6 +24,7 @@ use alfonso_core::panes::settings::review::{
     self as rules, Change, CompareId, CompareState, Owner, PlanId, Revision, Side,
 };
 use alfonso_core::panes::settings::words;
+use alfonso_core::phrases::Sentences as _;
 use alfonso_core::wire::settings::{DraftKey, Level};
 use rune::{Color, Cursor, El, TextStyle, Tx, col, row};
 
@@ -435,7 +436,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             Shows::Compare(id) => comparison.id == *id,
             Shows::Review(plan) => review.unsent() != Some(plan),
         });
-    let view = match (comparison, shows) {
+    let mut view = match (comparison, shows) {
         (Some(comparison), _) => compare_view(s, key, &comparison.state, count),
         (None, Shows::Review(plan)) => review_view(s, plan, count),
         (None, Shows::Compare(_)) => View {
@@ -450,6 +451,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             primary: Primary::Revise(None),
         },
     };
+    for change in &mut view.changes {
+        change.name_models(&s.data.model_names);
+    }
     let target = foot::target(s, window, key);
     let place = |reader: Option<&str>| match reader {
         Some(project) => foot::scope_name(s, window, &Level::Project(project.into())),
@@ -480,9 +484,18 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .wrap(),
         );
     }
+    let mut inherited = std::collections::BTreeSet::new();
     for (at, change) in view.changes.iter().enumerate() {
+        let projects: Vec<_> = change
+            .inherited_by
+            .iter()
+            .map(|id| {
+                inherited.insert(id);
+                place(Some(id))
+            })
+            .collect();
         let place = place(change.reader.as_deref());
-        let block = change_block(s, change, view.saved, &place, opened.exact);
+        let block = change_block(s, change, view.saved, &place, &projects, opened.exact);
         body = body.child(if at == 0 {
             block
         } else {
@@ -492,12 +505,13 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .border_layout()
         });
     }
-    if !view.readers.is_empty() {
-        let names: Vec<String> = view
-            .readers
-            .iter()
-            .map(|project| foot::scope_name(s, window, &Level::Project(project.clone())))
-            .collect();
+    let names: Vec<_> = view
+        .readers
+        .iter()
+        .filter(|id| !inherited.contains(*id))
+        .map(|id| place(Some(id)))
+        .collect();
+    if !names.is_empty() {
         body = body.child(note_line(
             s,
             &icons::FOLDER,
@@ -670,9 +684,17 @@ fn text_in(value: &str, style: TextStyle, ink: Color) -> El {
 /// those show. A screen reader hears all of it as one group, which the
 /// keyboard reaches with Tab, so a long list of changes scrolls into sight
 /// one change at a time.
-fn change_block(s: &App, change: &Change, saved: &str, place: &str, exact: bool) -> El {
+fn change_block(
+    s: &App,
+    change: &Change,
+    saved: &str,
+    place: &str,
+    projects: &[String],
+    exact: bool,
+) -> El {
     let p = &s.palette;
     let trail = change.trail.join(" / ");
+    let projects = (!projects.is_empty()).then(|| words::affects_projects(projects));
     let when = change
         .takes_effect
         .as_deref()
@@ -686,10 +708,11 @@ fn change_block(s: &App, change: &Change, saved: &str, place: &str, exact: bool)
         said.push(spoken_side(saved, &change.saved));
         said.push(spoken_side(words::YOUR_DRAFT, &change.draft));
         said.extend(when.clone());
+        said.extend(projects.clone());
         if exact {
             said.push(change.path.clone());
         }
-        said.join(". ")
+        said.sentences()
     };
     col()
         .w_full()
@@ -721,6 +744,7 @@ fn change_block(s: &App, change: &Change, saved: &str, place: &str, exact: bool)
                 .child(side(s, words::YOUR_DRAFT, &change.draft)),
         )
         .children(when.map(|when| note_line(s, &icons::CLOCK, &when)))
+        .children(projects.map(|names| note_line(s, &icons::FOLDER, &names).a11y_hidden()))
         .children(
             change
                 .reasons

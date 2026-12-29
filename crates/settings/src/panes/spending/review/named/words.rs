@@ -289,7 +289,7 @@ fn period_word(span: Span) -> &'static str {
     }
 }
 
-fn period_noun(span: Span) -> &'static str {
+pub fn period_noun(span: Span) -> &'static str {
     match span {
         Span::Day => "day",
         Span::Month => "month",

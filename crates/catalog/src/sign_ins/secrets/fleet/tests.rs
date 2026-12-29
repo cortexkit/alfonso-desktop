@@ -57,11 +57,62 @@ fn a_forwarded_list_has_no_fleet_members_and_keeps_todays_words() {
     assert!(!state.catching_up());
     let entry = state.entry("deploy-key").unwrap();
     assert_eq!(
-        state.summary(entry, NOW, false).as_deref(),
+        state.summary(entry, NOW).as_deref(),
         Some("A Fonso may use it")
     );
     assert_eq!(state.own_grants(entry), None);
     assert!(state.copies("deploy-key").is_empty());
+}
+
+#[test]
+fn saved_login_permissions_name_submission_only_when_the_vault_reports_it() {
+    let cases: Vec<Value> =
+        serde_json::from_str(fixture!("secret-sign-in-release-v1/samples.json")).unwrap();
+    assert_eq!(cases.len(), 4);
+    let mut with_submit = 0;
+    for example in cases {
+        let rows = example["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|step| step.get("rows_of_the_login"))
+            .unwrap();
+        let submits = example["case"] != "older_permission_for_the_use_alone";
+        with_submit += usize::from(submits);
+        let mut reply = case("fleet_own_grants");
+        let entry = &mut reply["result"]["secrets"][0];
+        entry["kind"] = Value::from("site_login");
+        entry["fleet_grants"] = rows.clone();
+        reply["result"]["other_computers"] = serde_json::json!([{
+            "computer": TRAVEL,
+            "secrets": [{"name":"review-login", "fleet_grants": rows}]
+        }]);
+        let list = secrets::decode_list(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        let own = &list.secrets[0].fleet_grants.as_ref().unwrap()[0];
+        let other = &list
+            .fleet
+            .as_ref()
+            .unwrap()
+            .other_computers
+            .as_ref()
+            .unwrap()[0];
+        let copy = &other.secrets[0].fleet_grants[0];
+        for (grant, place) in [
+            (own, Place::Own),
+            (
+                copy,
+                Place::Copy {
+                    computer: TRAVEL.into(),
+                },
+            ),
+        ] {
+            assert_eq!(grant.sign_in, submits);
+            let line = permission_line(grant, &place, NOW);
+            assert_eq!(line.starts_with("Fill in and sign in · "), submits);
+            assert!(line.ends_with(&timing(grant, &place, NOW)));
+        }
+    }
+    assert_eq!(with_submit, 3);
 }
 
 #[test]
@@ -113,20 +164,20 @@ fn this_computers_fleet_grants_read_with_their_holders_and_times() {
         })
     );
     assert_eq!(
-        timing(sudo_grant, NOW),
+        timing(sudo_grant, &Place::Own, NOW),
         "Once · Ends in 5 min · Not used yet",
         "no local-use words of its own: the secret's use line says it"
     );
     let state = state(list.clone());
     assert_eq!(
-        state.summary(sudo, NOW, false).as_deref(),
+        state.summary(sudo, NOW).as_deref(),
         Some("A Fonso may use it")
     );
     let grants = state.own_grants(&list.secrets[0]).unwrap();
     assert_eq!(grants.len(), 6);
     let words: Vec<(String, String)> = grants
         .iter()
-        .map(|grant| (holder(grant, None), timing(grant, NOW)))
+        .map(|grant| (holder(grant, None), timing(grant, &Place::Own, NOW)))
         .collect();
     assert_eq!(
         words,
@@ -140,7 +191,7 @@ fn this_computers_fleet_grants_read_with_their_holders_and_times() {
             ),
             ("A Fonso", "For an hour · Ends in 30 min · Not used yet"),
             (
-                "The flow nightly-deploy may use it",
+                "The automation nightly-deploy may use it",
                 "Version 3 · GET, POST only · Last used 2 min ago"
             ),
         ]
@@ -148,11 +199,10 @@ fn this_computers_fleet_grants_read_with_their_holders_and_times() {
     );
     assert!(grants.iter().all(|grant| own_state(grant.state).is_none()));
     assert_eq!(
-        state.summary(&list.secrets[0], NOW, false).as_deref(),
+        state.summary(&list.secrets[0], NOW).as_deref(),
         Some("5 may use it")
     );
-    assert!(grants[..5].iter().all(|grant| revocable(grant, NOW)));
-    assert!(!revocable(&grants[5], NOW), "a flow keeps its use");
+    assert!(grants.iter().all(|grant| revocable(grant, NOW)));
 }
 
 #[test]
@@ -169,13 +219,9 @@ fn held_and_removed_grants_say_so_and_count_as_not_serving() {
     assert_eq!(own_state(grants[1].state), Some("Removing…"));
     assert!(revocable(&grants[0], NOW) && !revocable(&grants[1], NOW));
     assert_eq!(
-        state.summary(entry, NOW, false).as_deref(),
-        Some(crate::sign_ins::secrets::NO_ACCESS)
-    );
-    assert_eq!(
-        state.summary(entry, NOW, true).as_deref(),
-        Some(crate::sign_ins::secrets::NO_ACCESS_HERE),
-        "a paired computer may know of one that this one doesn't"
+        state.summary(entry, NOW).as_deref(),
+        Some("No active Fonso permissions listed for this computer."),
+        "pending and removed permissions must not be counted as active"
     );
 }
 
@@ -219,6 +265,17 @@ fn copies_say_what_their_computer_reported() {
             "{name}"
         );
         assert!(state.elsewhere("").is_empty());
+        // The vault sends no last use of a key on another computer.
+        assert_eq!(copy.fleet_grants[0].last_use_ms, None);
+        let there = Place::Copy {
+            computer: TRAVEL.into(),
+        };
+        let words = timing(&copy.fleet_grants[0], &there, NOW);
+        assert!(!words.is_empty() && !words.contains("sed"), "{words}");
+        assert_eq!(
+            timing(&copy.fleet_grants[0], &Place::Own, NOW),
+            format!("{words} · Not used yet")
+        );
     }
     assert_eq!(
         copy_state(GrantState::Held, false, None),
@@ -262,7 +319,7 @@ fn while_catching_up_no_permission_is_listed_or_summed_up() {
     assert!(state.catching_up());
     let entry = state.entry("deploy-key").unwrap();
     assert_eq!(state.own_grants(entry), None);
-    assert_eq!(state.summary(entry, NOW, false), None);
+    assert_eq!(state.summary(entry, NOW), None);
     // Copies a vault listed anyway stay hidden until it has caught up.
     let mut reply = case("copy_live");
     reply["result"]["catch_up"]["complete"] = Value::Bool(false);
@@ -481,6 +538,21 @@ fn a_revoke_this_app_sent_is_removing_until_the_computer_reports_it_gone() {
     assert_eq!(
         copy_state(gone.state, state.is_removing(TRAVEL, &gone), Some("Travel")),
         "Removed on Travel"
+    );
+    // A vault that marks it and then doesn't any more had the removal
+    // refused: it may be started again.
+    state.took_revoke(&revoke);
+    state.set_list(Ok(listing("copy_removal_pending")));
+    assert!(state.is_removing(TRAVEL, &grant));
+    pending_without_mark(&mut state);
+    assert!(!state.is_removing(TRAVEL, &grant));
+    assert!(
+        press(
+            &state,
+            &revoke,
+            &mut Gate::settled(std::time::Instant::now())
+        )
+        .is_some()
     );
     // Allowed anew under the same id, it is a grant like any other.
     pending_without_mark(&mut state);

@@ -75,6 +75,10 @@ pub(in crate::screen_tests) fn live_page(page: &'static str) -> (Runtime<App>, L
             at: None,
         });
         s.data.apply_residences(residence_update("resync", homes));
+        // The sample's Settings list wasn't read from the service, whose
+        // every list also updates the entries kept for a module's restart.
+        let names = crate::shown::Shown::peek(&s.data.module_names);
+        alfonso_core::panes::settings::remember_modules(&mut s.data.settings, names, |_| true);
         s.data.boards.by_agent.clone_from(&s.model.boards);
         for agent in s.data.residences.rows.keys() {
             let key = chat_key(agent);
@@ -128,6 +132,10 @@ pub(in crate::screen_tests) fn live_page(page: &'static str) -> (Runtime<App>, L
     // A page made for the test has a new page's id and the test's name as its title.
     let shown = rt.state.view_of(crate::state::FIRST);
     assert!(shown.id == crate::views::place_key(page) || shown.title() == page);
+    settle(&mut rt, 4);
+    // The first wake on a new connection remembers what Settings lists, so that a
+    // module keeps its place while it restarts. An open window has done that.
+    queue(&mut rt, |_| {});
     settle(&mut rt, 4);
     (rt, link)
 }
@@ -842,74 +850,72 @@ pub(in crate::screen_tests) fn case_about(rt: &Runtime<App>, case: &str, agent: 
     make(rt, agent)
 }
 
-pub(super) fn matrix(probe: &mut impl Frames) {
-    for &page in super::PAGES {
-        let (mut rt, _link) = live_page(page);
-        probe.one_frame(&mut rt, "forced quiet commit", page, |rt| {
-            rt.invalidate();
-            rt.frame(0.);
-        });
-        run_cases(probe, &mut rt, page, LINK);
-        run_cases(probe, &mut rt, page, GLOBAL);
-        let agent = agent_case(&rt);
-        let same = residence_update(
-            "changes",
-            vec![json!({"agentId": agent, "pendingAskCount": 3})],
-        );
-        probe.one_frame(&mut rt, "same fleet row", page, |rt| {
-            queue(rt, move |data| data.apply_residences(same));
-        });
-        if page == "Focus" {
-            for label in ["placement read", "same placement read"] {
-                let change = placement(&agent);
-                probe.one_frame(&mut rt, label, page, |rt| queue(rt, change));
-            }
-        }
-        if matches!(
-            page,
-            "Focus"
-                | "Transcripts"
-                | "Fleet"
-                | busy_fleet::EIGHT_CHATS
-                | busy_fleet::FOUR_BOARDS
-                | busy_fleet::REARRANGED_FOCUS
-        ) {
-            run_cases(probe, &mut rt, page, HOME);
-            for (label, read) in [
-                ("same context breakdown", "Magic Context breakdown"),
-                ("same context meta", "Magic Context meta"),
-            ] {
-                probe.one_frame(&mut rt, label, page, |rt| one_case(rt, read, false));
-            }
-        }
-        run_place(probe, &mut rt, page);
-        run_cases(probe, &mut rt, page, ROOM_LIST);
-        run_cases(probe, &mut rt, page, CONTEXT_WATCH);
-        run_cases(probe, &mut rt, page, ARTIFACT_READS);
-        run_cases(probe, &mut rt, page, COMPUTER_READS);
-        run_cases(probe, &mut rt, page, IDENTITIES);
-        settle(&mut rt, 4);
-        let at = rt.state.model.now + 60_000;
-        rt.update(|s, _| s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(at))));
+pub(super) fn matrix(probe: &mut impl Frames, page: &'static str) {
+    let (mut rt, _link) = live_page(page);
+    probe.one_frame(&mut rt, "forced quiet commit", page, |rt| {
+        rt.invalidate();
         rt.frame(0.);
-        probe.one_frame(&mut rt, "minute clock", page, |rt| {
-            rt.frame(60.);
-        });
-        assert_eq!(rt.state.model.now, at);
-        if rt
-            .state
-            .shown_panes(crate::state::FIRST)
-            .iter()
-            .any(|(_, kind)| kind.is_chat())
-        {
-            stream(probe, &mut rt, page);
+    });
+    run_cases(probe, &mut rt, page, LINK);
+    run_cases(probe, &mut rt, page, GLOBAL);
+    let agent = agent_case(&rt);
+    let same = residence_update(
+        "changes",
+        vec![json!({"agentId": agent, "pendingAskCount": 3})],
+    );
+    probe.one_frame(&mut rt, "same fleet row", page, |rt| {
+        queue(rt, move |data| data.apply_residences(same));
+    });
+    if page == "Focus" {
+        for label in ["placement read", "same placement read"] {
+            let change = placement(&agent);
+            probe.one_frame(&mut rt, label, page, |rt| queue(rt, change));
         }
-        // Last: what was kept of the Alfonso is gone after it.
-        let agent = agent_case(&rt);
-        probe.one_frame(&mut rt, "Fonso forgotten", page, |rt| {
-            queue(rt, forget(agent))
-        });
     }
+    if matches!(
+        page,
+        "Focus"
+            | "Transcripts"
+            | "Fleet"
+            | busy_fleet::EIGHT_CHATS
+            | busy_fleet::FOUR_BOARDS
+            | busy_fleet::REARRANGED_FOCUS
+    ) {
+        run_cases(probe, &mut rt, page, HOME);
+        for (label, read) in [
+            ("same context breakdown", "Magic Context breakdown"),
+            ("same context meta", "Magic Context meta"),
+        ] {
+            probe.one_frame(&mut rt, label, page, |rt| one_case(rt, read, false));
+        }
+    }
+    run_place(probe, &mut rt, page);
+    run_cases(probe, &mut rt, page, ROOM_LIST);
+    run_cases(probe, &mut rt, page, CONTEXT_WATCH);
+    run_cases(probe, &mut rt, page, ARTIFACT_READS);
+    run_cases(probe, &mut rt, page, COMPUTER_READS);
+    run_cases(probe, &mut rt, page, IDENTITIES);
+    settle(&mut rt, 4);
+    let at = rt.state.model.now + 60_000;
+    rt.update(|s, _| s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(at))));
+    rt.frame(0.);
+    probe.one_frame(&mut rt, "minute clock", page, |rt| {
+        rt.frame(60.);
+    });
+    assert_eq!(rt.state.model.now, at);
+    if rt
+        .state
+        .shown_panes(crate::state::FIRST)
+        .iter()
+        .any(|(_, kind)| kind.is_chat())
+    {
+        stream(probe, &mut rt, page);
+    }
+    // Last: what was kept of the Alfonso is gone after it.
+    let agent = agent_case(&rt);
+    probe.one_frame(&mut rt, "Fonso forgotten", page, |rt| {
+        queue(rt, forget(agent))
+    });
 }
 
 /// What a replaced binding does to the Alfonso's stores.
@@ -919,62 +925,60 @@ fn forget(agent: String) -> Change {
     })
 }
 
-pub(super) fn other_matrix(probe: &mut impl Frames) {
-    for &page in super::PAGES {
-        let (mut rt, _link) = live_page(page);
-        let other = other_agent(&rt);
-        // These replies name an Alfonso or a session; module health, quotas,
-        // connection and page-wide replies have no other Alfonso to name.
-        for &(label, make) in GLOBAL.iter().chain(HOME).filter(|(label, _)| {
-            matches!(
-                *label,
-                "fleet activity"
-                    | "fleet need count"
-                    | "ask opens"
-                    | "notice"
-                    | "approval card"
-                    | "board read"
-                    | "delegated work and timeline"
-                    | "model step"
-                    | "Magic Context breakdown"
-                    | "Magic Context meta"
-                    | "stored transcript message"
-            )
-        }) {
-            let change = make(&rt, &other);
-            probe.another_frame(&mut rt, label, page, |rt| queue(rt, change));
-        }
-        probe.another_frame(&mut rt, "placement read", page, |rt| {
-            queue(rt, placement(&other))
-        });
-        probe.off_page_frame(&mut rt, "same placement read", page, |rt| {
-            queue(rt, placement(&other))
-        });
-        let key = chat_key(&other);
-        probe.another_frame(&mut rt, "streamed word", page, |rt| {
-            queue(rt, move |data| {
-                let baseline = written("off-page-stream", "Another session's live words");
-                data.chat_works(&key, true);
-                data.chat_writes(&key, &baseline);
-            });
-        });
-        let session = rt.state.data.runners.context_ref(chat_key(&other)).unwrap();
-        probe.another_frame(&mut rt, "map states read", page, |rt| {
-            queue(rt, move |data| {
-                use crate::shown::ShownBy;
-                let now = std::time::Instant::now();
-                ShownBy::quiet(&mut data.map_states).acquire(&session);
-                let request = data
-                    .mark_request_at(&session, (1, &["m1".to_owned()]), now)
-                    .expect("the off-page session has a message to read");
-                ShownBy::quiet(&mut data.map_states).begin(&request, now);
-                data.apply_map_states(&session, &request, Err("Recorded map read refusal".into()));
-            });
-        });
-        probe.another_frame(&mut rt, "Fonso forgotten", page, |rt| {
-            queue(rt, forget(other))
-        });
+pub(super) fn other_matrix(probe: &mut impl Frames, page: &'static str) {
+    let (mut rt, _link) = live_page(page);
+    let other = other_agent(&rt);
+    // These replies name an Alfonso or a session; module health, quotas,
+    // connection and page-wide replies have no other Alfonso to name.
+    for &(label, make) in GLOBAL.iter().chain(HOME).filter(|(label, _)| {
+        matches!(
+            *label,
+            "fleet activity"
+                | "fleet need count"
+                | "ask opens"
+                | "notice"
+                | "approval card"
+                | "board read"
+                | "delegated work and timeline"
+                | "model step"
+                | "Magic Context breakdown"
+                | "Magic Context meta"
+                | "stored transcript message"
+        )
+    }) {
+        let change = make(&rt, &other);
+        probe.another_frame(&mut rt, label, page, |rt| queue(rt, change));
     }
+    probe.another_frame(&mut rt, "placement read", page, |rt| {
+        queue(rt, placement(&other))
+    });
+    probe.off_page_frame(&mut rt, "same placement read", page, |rt| {
+        queue(rt, placement(&other))
+    });
+    let key = chat_key(&other);
+    probe.another_frame(&mut rt, "streamed word", page, |rt| {
+        queue(rt, move |data| {
+            let baseline = written("off-page-stream", "Another session's live words");
+            data.chat_works(&key, true);
+            data.chat_writes(&key, &baseline);
+        });
+    });
+    let session = rt.state.data.runners.context_ref(chat_key(&other)).unwrap();
+    probe.another_frame(&mut rt, "map states read", page, |rt| {
+        queue(rt, move |data| {
+            use crate::shown::ShownBy;
+            let now = std::time::Instant::now();
+            ShownBy::quiet(&mut data.map_states).acquire(&session);
+            let request = data
+                .mark_request_at(&session, (1, &["m1".to_owned()]), now)
+                .expect("the off-page session has a message to read");
+            ShownBy::quiet(&mut data.map_states).begin(&request, now);
+            data.apply_map_states(&session, &request, Err("Recorded map read refusal".into()));
+        });
+    });
+    probe.another_frame(&mut rt, "Fonso forgotten", page, |rt| {
+        queue(rt, forget(other))
+    });
 }
 
 #[test]
@@ -1214,9 +1218,9 @@ fn run_place(probe: &mut impl Frames, rt: &mut Runtime<App>, page: &str) {
         let mut read = device_approvals::cards(&sample["reply"]).unwrap();
         // Computers can already show the same recorded page. Add a waiting
         // request so this arrival always changes the title-bar count.
-        let mut another = read.0[0].clone();
+        let mut another = read.0.cards[0].clone();
         another.id = "another-device-approval".into();
-        read.0.push(another);
+        read.0.cards.push(another);
         let run =
             |rt: &mut Runtime<App>| queue(rt, move |data| data.device_approvals.landed(Ok(read)));
         if matches!(page, "Computers" | "Asks" | "Fleet") {

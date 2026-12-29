@@ -97,24 +97,24 @@ fn the_summary_skips_unmetered_pools() {
     };
     assert_eq!(provider, "antigravity");
     assert_eq!(accounts.len(), 2);
-    // Counted as 0% the pool would make a shared "1.6 of 2 left"; as 100%
-    // a "0.6 of 2 left".
+    // Counted as 0% the pool would make a shared "0.4 of 2 used"; as 100%
+    // a "1.4 of 2 used".
     assert_eq!(pooled(accounts), []);
     let cards = cards(&quotas);
     assert_eq!(
         cards.tiles,
         [Tile {
             name: "Antigravity".into(),
-            figure: Some("58% left".into()),
-            line: "Gemini Models weekly \u{b7} 58% left".into(),
+            figure: Some("42% used".into()),
+            line: "Gemini Models weekly \u{b7} resets in 4d 16h".into(),
             bar: Some(Bar {
-                fraction: 1. - 0.42,
+                fraction: 0.42,
                 tone: Tone::Plenty,
             }),
         }]
     );
     assert_eq!(cards.columns[0][0].shared, []);
-    assert_eq!(strip(&quotas), ["Antigravity 58% left"]);
+    assert_eq!(strip(&quotas), ["Antigravity 42% used"]);
 }
 
 #[test]
@@ -178,6 +178,6 @@ fn a_row_with_a_window_and_an_unmetered_pool_shows_both() {
     assert_eq!(both.limits[0].line, "30% used");
     // Without a title the pool is named by its id.
     assert_eq!(both.unmetered, [pool("3p", PAY_AS_YOU_GO)]);
-    assert_eq!(cards.tiles[0].figure.as_deref(), Some("70% left"));
+    assert_eq!(cards.tiles[0].figure.as_deref(), Some("30% used"));
     assert_eq!(card_lines(&groups(&quotas.entries)[0].1), 4);
 }

@@ -1,4 +1,5 @@
-//! The scale fence: sizes under `src/` come from `src/ui/scale.rs`, as
+//! The scale fence: sizes in the window, under `src/` and `crates/ui-*/src/`,
+//! come from `src/ui/scale.rs`, as
 //! colours come from the palette. A numeric literal written as a font size
 //! (`TextStyle::new`'s size, or a size handed to a text helper such as
 //! `label`, `words` or `line`), as a gap or padding (`.gap`, `.padding`,
@@ -17,7 +18,7 @@
 //! never raise a count or add a file.
 //!
 //! A text helper is any function that passes one of its parameters as
-//! `TextStyle::new`'s size, found by name across `src/`; the names in
+//! `TextStyle::new`'s size, found by name across all of them; the names in
 //! [`TEXT_HELPERS`] always count, whatever their files hold.
 //!
 //! Tests, scenes, the scale itself and generated files are not scanned.
@@ -25,19 +26,24 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use crate::palette::fence::{Token, end_of_group, end_of_test_item, test_only, tokens};
+use crate::palette::fence::{
+    Token, end_of_group, end_of_test_item, name_in, place, test_only, tokens, window_sources,
+};
 
-/// Literal sites per file, path under `src/`, from before the fence. Lower
-/// a count when its file loses sites; never raise one.
+/// Literal sites per file, path under `src/` or, for an area's crate, from the
+/// repository's root, from before the fence. Lower a count when its file loses sites; never raise one.
 const BASELINE: &[(&str, usize)] = &[
+    ("crates/ui-backup/src/boxes/draw.rs", 24),
+    ("crates/ui-backup/src/dialog.rs", 7),
+    ("crates/ui-backup/src/draw.rs", 80),
     ("approvals_panel.rs", 14),
     ("changes.rs", 15),
-    ("chat/detail.rs", 24),
-    ("chat/draw.rs", 44),
-    ("chat/files.rs", 17),
+    ("chat/detail.rs", 22),
+    ("chat/draw.rs", 43),
+    ("chat/files.rs", 15),
     ("chat/pane.rs", 17),
     ("chat/slash.rs", 11),
     ("composer_mentions.rs", 10),
@@ -62,17 +68,17 @@ const BASELINE: &[(&str, usize)] = &[
     ("dialog/doctor/talk.rs", 11),
     ("dialog/doctor/talk/cards.rs", 16),
     ("dialog/doctor/talk/fields.rs", 4),
-    ("dialog/hire/draw.rs", 33),
+    ("dialog/hire/draw.rs", 28),
     ("dialog/import049/art.rs", 1),
-    ("dialog/import049/draw.rs", 72),
-    ("dialog/new_room.rs", 13),
+    ("dialog/import049/draw.rs", 65),
+    ("dialog/new_room.rs", 8),
     ("dialog/note.rs", 5),
-    ("dialog/persona_config/draw.rs", 46),
+    ("dialog/persona_config/draw.rs", 36),
     ("dialog/plan_change/draw.rs", 22),
     ("dialog/rename_page.rs", 2),
     ("dialog/restore/draw.rs", 24),
     ("dialog/room.rs", 5),
-    ("dialog/setup/draw.rs", 35),
+    ("dialog/setup/draw.rs", 34),
     ("dialog/step.rs", 7),
     ("dialog/stop_everything.rs", 5),
     ("dialog/usage_account.rs", 16),
@@ -101,27 +107,24 @@ const BASELINE: &[(&str, usize)] = &[
     ("panes/ask_dialog/approval_view/sandbox.rs", 3),
     ("panes/ask_dialog/approval_view/sections.rs", 7),
     ("panes/ask_dialog/keep.rs", 2),
-    ("panes/ask_dialog/parts.rs", 57),
+    ("panes/ask_dialog/parts.rs", 54),
     ("panes/ask_dialog/photos.rs", 1),
-    ("panes/ask_dialog/proposal.rs", 35),
+    ("panes/ask_dialog/proposal.rs", 32),
     ("panes/ask_dialog/thread_photos.rs", 1),
     ("panes/asks.rs", 17),
-    ("panes/backup/boxes/draw.rs", 24),
-    ("panes/backup/dialog.rs", 7),
-    ("panes/backup/draw.rs", 80),
     ("panes/board.rs", 28),
     ("panes/breakdown.rs", 11),
     ("panes/cache.rs", 3),
     ("panes/cache/chart.rs", 10),
     ("panes/cache/table.rs", 7),
-    ("panes/catalog.rs", 27),
+    ("panes/catalog.rs", 23),
     ("panes/catalog/install.rs", 1),
     ("panes/catalog/manage.rs", 11),
     ("panes/catalog/side.rs", 10),
     ("panes/commands.rs", 7),
     ("panes/computers.rs", 13),
     ("panes/computers/desktop.rs", 15),
-    ("panes/computers/device_access.rs", 30),
+    ("panes/computers/device_access.rs", 29),
     ("panes/computers/hub.rs", 6),
     ("panes/computers/list.rs", 7),
     ("panes/computers/one_step.rs", 18),
@@ -136,29 +139,29 @@ const BASELINE: &[(&str, usize)] = &[
     ("panes/device_approvals/dialog.rs", 2),
     ("panes/document/changes_view.rs", 7),
     ("panes/document/comparison.rs", 15),
-    ("panes/document/draw.rs", 28),
+    ("panes/document/draw.rs", 27),
     ("panes/document/find.rs", 2),
     ("panes/document/folder/draw.rs", 28),
     ("panes/document/front_matter.rs", 3),
     ("panes/document/listed.rs", 4),
     ("panes/document/native_page.rs", 7),
     ("panes/document/notes/draw.rs", 47),
-    ("panes/fleet.rs", 23),
+    ("panes/fleet.rs", 19),
     ("panes/fleet/archived.rs", 6),
     ("panes/flow_details.rs", 25),
     ("panes/flows.rs", 2),
     ("panes/flows/controls.rs", 3),
-    ("panes/flows/rows.rs", 20),
-    ("panes/flows/templates.rs", 15),
+    ("panes/flows/rows.rs", 16),
+    ("panes/flows/templates.rs", 13),
     ("panes/mod.rs", 5),
     ("panes/needs.rs", 8),
     ("panes/permissions.rs", 11),
     ("panes/projects/cards.rs", 22),
     ("panes/projects/changes.rs", 5),
-    ("panes/projects/draw.rs", 33),
+    ("panes/projects/draw.rs", 31),
     ("panes/projects/forms.rs", 8),
     ("panes/projects/heads.rs", 3),
-    ("panes/projects/packs.rs", 12),
+    ("panes/projects/packs.rs", 10),
     ("panes/quotas.rs", 24),
     ("panes/reader.rs", 29),
     ("panes/reader/drafts.rs", 33),
@@ -178,20 +181,20 @@ const BASELINE: &[(&str, usize)] = &[
     ("panes/settings/file_change.rs", 20),
     ("panes/settings/input.rs", 6),
     ("panes/settings/nav.rs", 3),
-    ("panes/settings/pages.rs", 14),
+    ("panes/settings/pages.rs", 13),
     ("panes/settings/review.rs", 5),
     ("panes/settings/setup_page.rs", 3),
     ("panes/shells.rs", 3),
     ("panes/sign_ins/add.rs", 4),
     ("panes/sign_ins/connect/draw.rs", 4),
-    ("panes/sign_ins/detail.rs", 18),
-    ("panes/sign_ins/list.rs", 13),
+    ("panes/sign_ins/detail.rs", 15),
+    ("panes/sign_ins/list.rs", 10),
     ("panes/sign_ins/mod.rs", 2),
     ("panes/sign_ins/secrets/detail.rs", 7),
     ("panes/sign_ins/secrets/draw.rs", 11),
     ("panes/sign_ins/secrets/form.rs", 5),
     ("panes/sign_ins/session.rs", 12),
-    ("panes/status_page.rs", 34),
+    ("panes/status_page.rs", 31),
     ("panes/status_page/details.rs", 24),
     ("panes/status_page/list.rs", 8),
     ("panes/status_page/log.rs", 16),
@@ -201,13 +204,13 @@ const BASELINE: &[(&str, usize)] = &[
     ("panes/step_log/preview.rs", 13),
     ("panes/timeline.rs", 7),
     ("panes/work.rs", 12),
-    ("panes/work_side.rs", 17),
+    ("panes/work_side.rs", 16),
     ("quote_box.rs", 5),
     ("rail/split.rs", 6),
-    ("shell.rs", 54),
+    ("shell.rs", 51),
     ("ui.rs", 9),
-    ("ui/choice_card.rs", 7),
-    ("ui/kit.rs", 4),
+    ("ui/choice_card.rs", 5),
+    ("ui/kit.rs", 3),
     ("ui/picker.rs", 6),
     ("ui/secret_words.rs", 4),
     ("ui/zoom.rs", 4),
@@ -445,8 +448,8 @@ fn scan(source: &str, helpers: &BTreeSet<String>) -> Vec<(usize, &'static str)> 
         .collect()
 }
 
-/// Files under `src/` that hold the app's drawing, path relative to `src/`.
-fn sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+/// Files in the folder `root` that hold the app's drawing, each by its name.
+fn sources(root: &(String, PathBuf), dir: &Path, out: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir).expect("source directory") {
         let entry = entry.expect("source entry");
         let path = entry.path();
@@ -459,12 +462,7 @@ fn sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         if path.is_dir() {
             sources(root, &path, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let file = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/");
+            let file = name_in(root, &path);
             if file == "ui/scale.rs"
                 || file.starts_with("ui/scale/")
                 || GENERATED.contains(&file.as_str())
@@ -478,9 +476,10 @@ fn sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 
 #[test]
 fn app_sizes_come_from_the_scale() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    sources(&root, &root, &mut files);
+    for root in window_sources(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+        sources(&root, &root.1, &mut files);
+    }
     let mut helpers = BTreeSet::new();
     for (_, source) in &files {
         text_helpers(source, &mut helpers);
@@ -499,19 +498,21 @@ fn app_sizes_come_from_the_scale() {
         counted.insert(file.as_str());
         if sites.len() > allowed {
             errors.push(format!(
-                "src/{file}: {} literal sizes where {allowed} are listed; use a named value from \
+                "{}: {} literal sizes where {allowed} are listed; use a named value from \
                  src/ui/scale.rs:",
+                place(file),
                 sites.len()
             ));
             errors.extend(
                 sites
                     .iter()
-                    .map(|(line, what)| format!("    src/{file}:{line}: {what}")),
+                    .map(|(line, what)| format!("    {}:{line}: {what}", place(file))),
             );
         } else if sites.len() < allowed {
             errors.push(format!(
-                "src/{file}: {} literal sizes where {allowed} are listed; lower its count in \
+                "{}: {} literal sizes where {allowed} are listed; lower its count in \
                  BASELINE to {}",
+                place(file),
                 sites.len(),
                 sites.len()
             ));
@@ -519,7 +520,10 @@ fn app_sizes_come_from_the_scale() {
     }
     for (file, allowed) in BASELINE {
         if !counted.contains(file) {
-            errors.push(format!("src/{file}: listed with {allowed} literal sizes but not scanned; remove it from BASELINE"));
+            errors.push(format!(
+                "{}: listed with {allowed} literal sizes but not scanned; remove it from BASELINE",
+                place(file)
+            ));
         }
     }
     assert!(errors.is_empty(), "the scale fence:\n{}", errors.join("\n"));

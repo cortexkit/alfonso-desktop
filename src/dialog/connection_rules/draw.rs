@@ -516,6 +516,7 @@ fn rule_row(s: &InWindow, opened: &Opened, shown: &RuleRow) -> El {
             .label(spoken::on(
                 words,
                 &format!("{}, {}", shown.title, shown.under),
+                sentences::Language::English,
             ))
         }))
 }

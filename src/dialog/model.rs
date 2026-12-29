@@ -14,6 +14,7 @@ use alfonso_core::model::Model;
 use alfonso_core::panes::model_dialog::{
     self as rules, Empty, Group, Line, ListKey, Notice, Options, Picker, Provider, Row,
 };
+use alfonso_core::panes::model_gone;
 use alfonso_core::wire::head_model::{self, Selection};
 use alfonso_core::wire::outbox;
 use rune::{
@@ -103,11 +104,12 @@ pub(crate) const SHOW_PAID: &str = "model-show-paid";
 /// A model's name inside its row, which its tooltip stands against, and a
 /// group's heading inside its line, which the line's key names.
 const NAME: &str = "name";
+/// The line that says why the model in use can't be used.
+pub(crate) const GONE: &str = "model-gone";
 pub(crate) const HEADING: &str = "heading";
 pub(crate) const CHANGE: &str = "change-model";
 pub(crate) const CANCEL: &str = "model-cancel";
-/// The system confirmation prompt names the action, not the Fonso or model.
-const SUMMARY: &str = "Change the selected Fonso’s model";
+const CHANGE_AND_RETRY: &str = "Change model and retry";
 
 /// What the shared parts of the two-column picker act through. The Fonso's
 /// model dialog, a form's and Settings' model choice draw the same search,
@@ -134,6 +136,8 @@ pub(crate) struct Acts {
     pub providers_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     /// A press on a provider's line, or on All providers for none.
     pub show_provider: fn(&mut App, WindowId, Option<&str>, &mut Tx),
+    pub pick_option: fn(&mut App, WindowId, Options, &str),
+    pub option_key: fn(&mut App, Options, &KeyEvent, &mut Tx) -> bool,
 }
 
 /// What the shared parts do in the dialogs that hold a [`Panel`].
@@ -147,6 +151,12 @@ const PANEL: Acts = Acts {
     show_paid,
     providers_key,
     show_provider,
+    pick_option: |s, window, group, option| {
+        if let Some(panel) = panel_mut(s, window) {
+            panel.edit_picks(|picker, _| picker.pick_option(group, option));
+        }
+    },
+    option_key,
 };
 
 /// The model dialog's picks, tied to one opening.
@@ -179,12 +189,16 @@ pub struct Panel {
     /// pointer moving over the columns, typing, a press or the keyboard
     /// leaving the list ends it.
     keyed: bool,
+    /// The list held was read since this opening, rather than kept from an
+    /// earlier one.
+    fresh: bool,
 }
 
 #[derive(Default)]
 struct ChangeButton {
     last: Weak<Painted<head_model::Selection>>,
     revision: u64,
+    quota: Option<Box<outbox::QuotaRetry>>,
 }
 
 pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
@@ -252,6 +266,15 @@ impl Opened {
         self.at == s.data.chat_at(&self.agent)
     }
 
+    /// The person answered a request to let this computer's routing see
+    /// withheld keys. A list that is empty because it couldn't see them is
+    /// read again.
+    pub(crate) fn keys_answered(&mut self, now: std::time::Instant) {
+        if self.at.place.computer().is_none() && self.panel.picker.keys_withheld() {
+            self.retry_at = Some(now);
+        }
+    }
+
     /// Lets a test send a second model list to the same open dialog.
     #[cfg(test)]
     pub(super) fn opening(&self) -> &str {
@@ -271,7 +294,7 @@ pub(super) fn follow_link(s: &mut App, which: WindowId, tx: &mut Tx) {
         && now.place.fingerprint().is_some();
     let refreshing = opened.at == now
         && opened.retry_at.is_some_and(|at| at <= crate::gate::now(s))
-        && opened.panel.picker.pending_models()
+        && (opened.panel.picker.pending_models() || opened.panel.picker.keys_withheld())
         && !opened.panel.picker.unsettled();
     if opened.left(s) || !(following || refreshing) {
         return;
@@ -303,7 +326,13 @@ impl Panel {
             change: RefCell::default(),
             revision: 0,
             keyed: false,
+            fresh: false,
         }
+    }
+
+    /// Notes that the list held came for this opening.
+    pub(super) fn listed(&mut self) {
+        self.fresh = true;
     }
 
     /// Changes the picks through `edit`, which is given the search typed.
@@ -331,8 +360,8 @@ impl Panel {
     }
 }
 
-fn panel_in(dialog: &mut Option<Dialog>) -> Option<&mut Panel> {
-    match dialog.as_mut()? {
+fn panel_in(dialog: &mut Dialog) -> Option<&mut Panel> {
+    match dialog {
         Dialog::Model(opened) => Some(&mut opened.panel),
         Dialog::ChooseModel(opened) => Some(&mut opened.panel),
         _ => None,
@@ -340,7 +369,7 @@ fn panel_in(dialog: &mut Option<Dialog>) -> Option<&mut Panel> {
 }
 
 pub(super) fn panel_mut(s: &mut App, which: impl Which) -> Option<&mut Panel> {
-    panel_in(&mut s.windows.get_mut(which).dialog)
+    panel_in(s.windows.get_mut(which).dialog.as_mut()?)
 }
 
 fn panel_of(s: &App, which: impl Which) -> Option<&Panel> {
@@ -351,8 +380,22 @@ fn panel_of(s: &App, which: impl Which) -> Option<&Panel> {
     }
 }
 
+pub(super) fn picker_stamp(s: &App, which: WindowId) -> Option<(u64, u64)> {
+    let panel = panel_of(s, which)?;
+    Some((panel.opening, panel.revision))
+}
+
 fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     match s.windows.get_mut(which).dialog.as_mut()? {
+        Dialog::Model(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+/// The model dialog in the window `which` that opened as `opening`, also
+/// under another dialog, to take what it asked for.
+fn waiting_mut<'a>(s: &'a mut App, which: impl Which, opening: &str) -> Option<&'a mut Opened> {
+    match s.dialog_in_mut(which, |dialog| sent(dialog, opening))? {
         Dialog::Model(opened) => Some(opened),
         _ => None,
     }
@@ -373,15 +416,13 @@ pub(super) fn listed(
     result: Result<head_model::Choices, String>,
     tx: &mut Tx,
 ) -> bool {
-    if !s
-        .windows
-        .get(which)
-        .dialog
-        .as_ref()
-        .is_some_and(|dialog| matches!(dialog, Dialog::Model(opened) if opened.opening == read.opening && !opened.left(s)))
-    {
+    if !matches!(
+        s.dialog_in(which, |dialog| sent(dialog, &read.opening)),
+        Some(Dialog::Model(opened)) if !opened.left(s)
+    ) {
         return false;
     }
+    let on_top = panel_of(s, which).is_some();
     if !s.data.elsewhere(&read.agent)
         && let Ok(choices) = &result
     {
@@ -389,13 +430,19 @@ pub(super) fn listed(
             .agent_dialogs
             .known
             .remember(&read.runner, read.harness.as_deref(), choices.clone());
+        crate::source::model_lists::learned(
+            &mut s.data,
+            &read.runner,
+            read.harness.as_deref(),
+            choices,
+        );
     }
     let names = Shown::peek(&s.data.model_names).clone();
     let clock = crate::gate::now(s);
     let now = s.data.chat_at(&read.agent);
     let same_runner = rules::hosted(&s.data.details, &read.agent)
         .is_some_and(|(runner, _)| *runner == read.runner);
-    let opened = opened_mut(s, which).expect("the opening taking the reply");
+    let opened = waiting_mut(s, which, &read.opening).expect("the opening taking the reply");
     // A change on its way when the link went keeps its Change where it was:
     // nobody knows whether it arrived.
     let follows = opened.at != now
@@ -405,10 +452,12 @@ pub(super) fn listed(
         && !opened.panel.picker.unsettled();
     match result {
         Ok(choices) => {
+            opened.panel.listed();
             let had_search = opened.panel.picker.notice().is_none();
             if opened
                 .panel
                 .edit_picks(|picker, _| picker.refresh_choices(choices, &names))
+                && on_top
             {
                 tx.scroll_to_instant(PROVIDERS, 0., 0.);
                 // No search field could take focus until routing answered.
@@ -452,11 +501,68 @@ pub(crate) fn named_ids(s: &App, which: impl Which) -> Vec<String> {
 pub(crate) fn names_changed(s: &mut App) {
     let names = Shown::peek(&s.data.model_names).clone();
     for which in s.windows.ids() {
-        Shown::apply(&mut s.windows.get_mut(which).dialog, |dialog| {
+        let is = |dialog: &Dialog| matches!(dialog, Dialog::Model(_) | Dialog::ChooseModel(_));
+        s.windows.get_mut(which).change_dialog(is, |dialog| {
             panel_in(dialog)
                 .is_some_and(|panel| panel.edit_picks(|picker, _| picker.rename(&names)))
         });
     }
+}
+
+/// Has the picker open in the window `which` say in its first line why the
+/// model in use can't be used, or stop saying so. A form's picker has no model
+/// in use. Returns whether that changed.
+pub(crate) fn say_gone(s: &mut App, which: WindowId) -> bool {
+    let is = |dialog: &Dialog| {
+        matches!(dialog, Dialog::Model(_))
+            || matches!(dialog, Dialog::ChooseModel(opened) if opened.session().is_some())
+    };
+    let Some(dialog) = s.dialog_in(which, is) else {
+        return false;
+    };
+    let (known, here, panel) = match dialog {
+        Dialog::Model(opened) => (
+            s.data.model_gone(&opened.agent),
+            !s.data.elsewhere(&opened.agent),
+            &opened.panel,
+        ),
+        Dialog::ChooseModel(opened) => {
+            let Some(chat) = opened.session() else {
+                return false;
+            };
+            let here = crate::source::stats_reads::quick_place(&s.data, chat)
+                == Some(alfonso_core::panes::stats::reads::Place::Here);
+            (s.data.session_model_gone(chat), here, &opened.panel)
+        }
+        _ => return false,
+    };
+    // A paired computer is asked by the picker alone, and only for a chat in
+    // sight is anything known without it.
+    let own = panel
+        .picker
+        .in_question()
+        .filter(|_| panel.fresh)
+        .and_then(|(model, choices)| {
+            let vault = here
+                .then(|| crate::panes::sign_ins::held_rows(s))
+                .flatten()
+                .map(|rows| alfonso_core::sign_ins::last_entry::left(rows, &model.provider));
+            model_gone::gone(
+                model,
+                model_gone::Seen {
+                    listed: Some(model_gone::Listed {
+                        choices,
+                        since_end: true,
+                    }),
+                    vault,
+                    end: None,
+                },
+            )
+        });
+    let gone = known.or(own);
+    s.windows.get_mut(which).change_dialog(is, |dialog| {
+        panel_in(dialog).is_some_and(|panel| panel.edit_picks(|picker, _| picker.say_gone(gone)))
+    })
 }
 
 /// The answer to a change the dialog in the window `which` sent.
@@ -466,16 +572,45 @@ pub(super) fn finished(
     sent: ModelChange,
     result: Result<head_model::Changed, head_model::Refused>,
 ) -> bool {
-    if !matches!(s.windows.get(which).dialog.as_ref(), Some(Dialog::Model(opened)) if !opened.left(s))
+    let checking = matches!(&result, Err(head_model::Refused::Unknown(_))) && sent.quota.is_none();
+    if checking
+        || result
+            .as_ref()
+            .is_ok_and(|changed| changed.model_from.is_some())
     {
-        return false;
+        agent_dialogs::read_back_model(s, &sent);
     }
-    let Some(opened) = opened_mut(s, which).filter(|opened| opened.opening == sent.opening) else {
+    let is = |dialog: &Dialog| self::sent(dialog, &sent.opening);
+    let Some(Dialog::Model(opened)) = s.dialog_in(which, is) else {
         return false;
     };
-    if let Some(model) = opened.panel.edit_picks(|picker, _| picker.finish(result)) {
+    if opened.left(s) {
+        return false;
+    }
+    let linked = opened.linked(s);
+    let quota = sent
+        .quota
+        .zip(result.as_ref().ok().cloned())
+        .filter(|_| linked);
+    let Some(opened) = waiting_mut(s, which, &sent.opening) else {
+        return false;
+    };
+    if let Some(model) = opened.panel.edit_picks(|picker, _| {
+        let model = picker.finish(result);
+        if checking {
+            picker.stands(
+                false,
+                Some("The answer didn’t come back. Checking which model the Fonso has now.".into()),
+            );
+        }
+        model
+    }) {
+        crate::source::model_lists::given(&mut s.data, &sent.agent, &model);
         rules::apply(&mut s.data.details, &sent.agent, sent.runner, model);
-        s.close_dialog(which);
+        s.close_dialog_that(which, |dialog| self::sent(dialog, &sent.opening));
+        if let Some((quota, reply)) = quota {
+            s.offer_quota_retry(&sent.agent, *quota, &reply);
+        }
     }
     true
 }
@@ -485,7 +620,8 @@ pub(super) fn finished(
 /// through, the model its runner held, the pick and the revision it was
 /// pressed at, and what the dialog named the Fonso by. Each name and
 /// number is the one this Fonso had then, absent if it had none.
-struct Reviewed {
+pub(super) struct Reviewed {
+    quota: Option<Box<outbox::QuotaRetry>>,
     opening: String,
     agent: String,
     at: ChatAt,
@@ -509,6 +645,24 @@ fn runner_harness<'a>(data: &'a Data, agent: &str) -> Option<&'a str> {
 }
 
 impl Reviewed {
+    pub(super) fn summary(&self, s: &App) -> String {
+        match self
+            .quota
+            .as_ref()
+            .filter(|q| q.automatic())
+            .map(|q| q.messages().len())
+        {
+            Some(1) => {
+                "Change the selected Fonso’s model and retry the unsent message with its attachments"
+                    .into()
+            }
+            Some(n) => format!(
+                "Change the selected Fonso’s model and retry {n} unsent messages in order, with their attachments"
+            ),
+            None => screen_reader::fonso_model_summary(s, &self.agent, &self.change.1),
+        }
+    }
+
     /// Whether this Fonso's facts in `data` are still those of the press:
     /// the runner and the model it holds, the fleet's name for it, the
     /// binding it is read through and its runner's harness. Each is read in
@@ -523,15 +677,17 @@ impl Reviewed {
     /// After one change from the connection reached `data`: whether the
     /// Fonso is still reached through the same computer and chat, and its
     /// facts still hold.
-    fn arrived(&self, data: &Data) -> bool {
-        data.chat_at(&self.agent) == self.at && self.facts_hold(data)
+    pub(super) fn arrived(&self, data: &Data) -> bool {
+        data.chat_at(&self.agent) == self.at
+            && self.facts_hold(data)
+            && self.quota == quota_for(data, &self.agent, &self.change.1)
     }
 
     /// The operation the Change button in the window `window` would still
     /// pass the gate with: only while the same opening is the window's
     /// dialog, its Fonso is where it was, its facts and title hold, and
     /// the same change is picked at the same revision.
-    fn current(&self, s: &App, window: WindowId) -> Option<Operation> {
+    pub(super) fn current(&self, s: &App, window: WindowId) -> Option<Operation> {
         let Some(Dialog::Model(opened)) = s.windows.get(window).dialog.as_ref() else {
             return None;
         };
@@ -539,14 +695,60 @@ impl Reviewed {
             || !opened.linked(s)
             || opened.at != self.at
             || opened.panel.revision != self.revision
-            || !self.facts_hold(&s.data)
+            || !self.arrived(&s.data)
             || s.agent(&self.agent).map(|agent| agent.name.as_str()) != self.shown_name.as_deref()
         {
             return None;
         }
         let (operation, to) = opened.panel.picker.change(&opened.agent)?;
-        (operation == self.change.0 && to == self.change.1).then(|| opened.at.operation(operation))
+        if operation != self.change.0 || to != self.change.1 {
+            return None;
+        }
+        let mut operation = operation;
+        if let Some(review) = self.quota.as_ref().filter(|review| review.automatic()) {
+            if s.person_sleeping(&self.agent) {
+                return None;
+            }
+            operation.kind = "runner_head.set_model+session.retry_unsent";
+            let messages: Vec<_> = review
+                .messages()
+                .map(|sent| {
+                    (
+                        &sent.session,
+                        &sent.id,
+                        &sent.text,
+                        sent.files.iter().map(|f| &f.name).collect::<Vec<_>>(),
+                    )
+                })
+                .collect();
+            operation.choice = serde_json::json!([operation.choice, messages]).to_string();
+        }
+        Some(opened.at.operation(operation))
     }
+}
+
+fn quota_for(data: &Data, agent: &str, to: &Selection) -> Option<Box<outbox::QuotaRetry>> {
+    // Changing a model does not authorise waking a sleeping Fonso. Keep
+    // the ordinary Change button available without bundling a message.
+    if data
+        .residences
+        .rows
+        .get(agent)
+        .is_some_and(|row| alfonso_core::dnd::HoldKind::Sleep.personal(&row.dnd_layers))
+    {
+        return None;
+    }
+    if !data
+        .outbox
+        .for_agent(agent)
+        .any(|s| matches!(s.state, outbox::SendState::TryLater(_)))
+    {
+        return None;
+    }
+    let (_, from) = rules::hosted(&data.details, agent)?;
+    data.with_quota_chat(agent, |home, list| {
+        outbox::QuotaRetry::reviewed(&data.outbox, home, list, from, to).map(Box::new)
+    })
 }
 
 /// A press on Change. The person's own pointer or keyboard sends the change
@@ -566,7 +768,6 @@ fn change(s: &mut App, tx: &mut Tx, shown: &Painted<head_model::Selection>) {
     {
         return;
     }
-    let press = s.press_kind(CHANGE, tx);
     let window = s.windows.id_of(tx.window_key());
     let Some(Dialog::Model(opened)) = s.windows.get(window).dialog.as_ref() else {
         return;
@@ -578,13 +779,21 @@ fn change(s: &mut App, tx: &mut Tx, shown: &Painted<head_model::Selection>) {
         return;
     };
     let agent = opened.agent.as_str();
+    let quota = opened.panel.change.borrow().quota.clone();
+    if quota != quota_for(&s.data, agent, &change.1) {
+        return;
+    }
     let sent = ModelChange {
         opening: opened.opening.clone(),
         agent: agent.to_owned(),
         runner: opened.runner.clone(),
         to: change.1.clone(),
+        moment: Default::default(),
+        destination: crate::source::reach::ChatDestination::of(&s.data, agent),
+        quota: quota.clone(),
     };
     let reviewed = Rc::new(Reviewed {
+        quota: quota.clone(),
         opening: opened.opening.clone(),
         agent: agent.to_owned(),
         at: opened.at.clone(),
@@ -596,16 +805,39 @@ fn change(s: &mut App, tx: &mut Tx, shown: &Painted<head_model::Selection>) {
         binding: s.data.binding_number(agent),
         harness: runner_harness(&s.data, agent).map(str::to_owned),
     });
+    if quota.is_none() {
+        use super::model_moment::{self, For};
+        let target = For::Fonso {
+            agent: agent.into(),
+            destination: sent.destination.clone(),
+            runner: opened.runner.clone(),
+            picker: opened.opening.clone(),
+        };
+        let pays = model_moment::pays(opened.panel.picker.picked_row().map(|row| row.billing));
+        if model_moment::pick(
+            s,
+            target,
+            sent.to.clone(),
+            pays,
+            CHANGE,
+            Some(reviewed.clone()),
+            tx,
+        ) {
+            return;
+        }
+    }
     let current = {
         let reviewed = reviewed.clone();
         move |s: &App, window: WindowId| reviewed.current(s, window)
     };
+    let summary = reviewed.summary(s);
     let arrival = move |data: &Data, _: &Model| reviewed.arrived(data);
+    let press = s.press_kind(CHANGE, tx);
     screen_reader::perform(
         s,
         tx,
         CHANGE,
-        SUMMARY.to_owned(),
+        summary,
         press,
         Target::new(current, arrival),
         move |s, tx| send(s, window, sent, tx),
@@ -615,7 +847,7 @@ fn change(s: &mut App, tx: &mut Tx, shown: &Painted<head_model::Selection>) {
 /// Sends the change a press on Change reviewed, once the gate has let it
 /// through, and shows it under way in the dialog that asked it, if that
 /// dialog is still open in the window `window`.
-fn send(s: &mut App, window: WindowId, sent: ModelChange, tx: &mut Tx) {
+pub(super) fn send(s: &mut App, window: WindowId, sent: ModelChange, tx: &mut Tx) {
     let opening = sent.opening.clone();
     let sending = agent_dialogs::change(s, sent);
     if let Some(opened) = opened_mut(s, window).filter(|opened| opened.opening == opening) {
@@ -637,7 +869,8 @@ fn send(s: &mut App, window: WindowId, sent: ModelChange, tx: &mut Tx) {
 /// nothing when none is open.
 fn unkey(s: &mut App, which: impl Which) {
     Shown::apply(&mut s.windows.get_mut(which).dialog, |dialog| {
-        panel_in(dialog).is_some_and(|panel| std::mem::take(&mut panel.keyed))
+        let panel = dialog.as_mut().and_then(panel_in);
+        panel.is_some_and(|panel| std::mem::take(&mut panel.keyed))
     });
 }
 
@@ -752,7 +985,7 @@ pub(crate) fn group_key(group: &Group<'_>) -> String {
     format!(
         "model-group-{}+{}",
         exact(group.provider_id),
-        exact(group.billing_words())
+        exact(group.billing_words().unwrap_or_default())
     )
 }
 
@@ -860,8 +1093,7 @@ pub(crate) fn say(value: impl Into<String>, style: TextStyle, ink: Color) -> El 
 }
 
 fn cancel(s: &mut App, tx: &mut Tx) {
-    s.close_dialog(tx.window_key());
-    tx.instant();
+    super::close(s, tx);
 }
 
 /// Words that wrap, in `style`.
@@ -871,6 +1103,12 @@ fn paragraph(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let agent = s.agent(&opened.agent);
+    if let Some(frame) = super::model_moment::draw(
+        s,
+        agent.map(|agent| crate::ui::avatar(s, agent, 32.).a11y_hidden()),
+    ) {
+        return frame;
+    }
     let name = agent.map_or(opened.agent.as_str(), |a| &a.name);
     let harness = runner_harness(&s.data, &opened.agent)
         .or_else(|| {
@@ -886,15 +1124,60 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     });
     let computer = computer.as_deref();
     let picker = &opened.panel.picker;
-    let empty_models = picker.empty_models(harness, computer).map(|mut notice| {
+    let quota = picker
+        .offered_change()
+        .and_then(|to| quota_for(&s.data, &opened.agent, &to));
+    let automatic = quota.as_ref().filter(|review| review.automatic());
+    let explanation = automatic.and_then(|review| {
+        let count = review.messages().len();
+        let attachments: usize = review.messages().map(|s| s.files.len()).sum();
+        let files = match attachments {
+            0 => String::new(),
+            1 => "1 attachment".into(),
+            n => format!("{n} attachments"),
+        };
+        if count > 1 {
+            let mut line = format!("Retry {count} unsent messages in order on this model");
+            if !files.is_empty() {
+                let _ = write!(line, " · {files}");
+            }
+            return Some(line);
+        }
+        let sent = review.messages().next()?;
+        let mut words = sent.text.trim().chars();
+        let mut start = words
+            .by_ref()
+            .take(56)
+            .collect::<String>()
+            .replace(['\r', '\n'], " ");
+        if words.next().is_some() {
+            start.push('…');
+        }
+        Some(if start.is_empty() {
+            format!("Retry on this model: {files}")
+        } else if files.is_empty() {
+            format!("Retry on this model: “{start}”")
+        } else {
+            format!("Retry on this model: “{start}” · {files}")
+        })
+    });
+    // Releasing a held click after the message or its eligibility changed
+    // must not activate a different offer at the same button position.
+    {
+        let mut button = opened.panel.change.borrow_mut();
+        if button.quota != quota {
+            button.last = Weak::new();
+            button.quota = quota;
+        }
+    }
+    let empty_models = picker.empty_models(harness, computer).map(|notice| {
         if computer.is_none()
             && let Some(program) = alfonso_core::panes::harness_install::hire_line(
                 &s.data.harness_programs.programs,
                 harness,
             )
         {
-            notice.words = program.line.words;
-            notice.open = None;
+            return alfonso_core::panes::empty_models::Notice::said(program.line.words);
         }
         notice
     });
@@ -908,14 +1191,14 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             main: CHANGE,
             cancel,
             ready: opened.linked(s),
-            above_foot: None,
+            above_foot: explanation.as_deref(),
             empty_models,
         },
     )
 }
 
 /// What one of the dialogs with a [`Panel`] puts around it.
-pub(super) struct Around {
+pub(super) struct Around<'a> {
     /// What stands before the title, such as the Fonso's avatar.
     pub tile: Option<El>,
     pub title: String,
@@ -927,13 +1210,13 @@ pub(super) struct Around {
     /// Whether what the dialog is for can take a pick now.
     pub ready: bool,
     /// A line over the buttons, under everything there is to pick.
-    pub above_foot: Option<&'static str>,
+    pub above_foot: Option<&'a str>,
     pub empty_models: Option<alfonso_core::panes::empty_models::Notice>,
 }
 
 /// The whole dialog around `panel`: its head, the search, the columns and
 /// the options, and the foot.
-pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
+pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around<'_>) -> Frame {
     let Around {
         tile,
         title,
@@ -953,7 +1236,7 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
             .w_full()
             .min_w(0.)
             .padding(S16)
-            .child(super::empty_models::words(s, empty))
+            .child(super::empty_models::words(s, empty, "model-keys-withheld"))
     } else {
         match notice {
             Some(Notice::Quiet(words)) => col()
@@ -968,6 +1251,14 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
                 .child(paragraph(words, TEXT, p.danger)),
             None => picker_body(s, panel, above_foot),
         }
+    };
+    let body = match picker.gone() {
+        Some(gone) => col()
+            .w_full()
+            .min_w(0.)
+            .child(gone_line(s, gone))
+            .child(body),
+        None => body,
     };
     let mut head = Head::new(s, title.clone());
     head.tile = tile;
@@ -997,7 +1288,16 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
         let selection = picker.offered_change().filter(|_| ready);
         let enabled = selection.is_some();
         let mut button_state = panel.change.borrow_mut();
-        let ChangeButton { last, revision } = &mut *button_state;
+        let ChangeButton {
+            last,
+            revision,
+            quota,
+        } = &mut *button_state;
+        let label = if enabled && quota.as_ref().is_some_and(|review| review.automatic()) {
+            CHANGE_AND_RETRY
+        } else {
+            label
+        };
         let drawn = selection.map(|to| Painted::bind(last, revision, to, main));
         if !enabled {
             *last = Weak::new();
@@ -1045,10 +1345,32 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
     }
 }
 
+/// The first line of the picker while the model in use can't be used.
+fn gone_line(s: &InWindow, gone: model_gone::Gone) -> El {
+    let ink = s.palette.page_warning;
+    row()
+        .key(GONE)
+        .role("status")
+        .label(gone.sentence())
+        .w_full()
+        .min_w(0.)
+        .px(INSET)
+        .pt(TOOLS_ROOM)
+        .gap(S8)
+        .items_start()
+        .child(icon(&icons::TRIANGLE_ALERT, ICON, s.palette.warn).a11y_hidden())
+        .child(
+            paragraph(gone.sentence(), TEXT, ink)
+                .grow(1.)
+                .shrink()
+                .a11y_hidden(),
+        )
+}
+
 /// The search and the switch, the two columns, and the effort and speed
 /// under them, where the pick can take any. The columns and the effort and speed keep their heights
 /// whatever shows, so nothing under the search moves while it narrows.
-fn picker_body(s: &InWindow, panel: &Panel, above_foot: Option<&'static str>) -> El {
+fn picker_body(s: &InWindow, panel: &Panel, above_foot: Option<&str>) -> El {
     let p = &s.palette;
     let window = s.id();
     let has_options = panel.picker.has_options();
@@ -1062,7 +1384,13 @@ fn picker_body(s: &InWindow, panel: &Panel, above_foot: Option<&'static str>) ->
     col()
         .w_full()
         .min_w(0.)
-        .child(tools(s, &panel.edit, panel.picker.paid_shown(), PANEL))
+        .child(tools(
+            s,
+            &panel.edit,
+            rules::SEARCH,
+            Some(panel.picker.paid_shown()),
+            PANEL,
+        ))
         .child(
             columns
                 .min_h(COLUMNS_HEIGHT)
@@ -1084,7 +1412,7 @@ fn picker_body(s: &InWindow, panel: &Panel, above_foot: Option<&'static str>) ->
                 .min_w(0.)
                 .px(INSET)
                 .pb(S12)
-                .child(paragraph(words, TEXT, p.ink_3))
+                .child(paragraph(words.to_owned(), TEXT, p.ink_3).wrap_anywhere())
         }))
 }
 
@@ -1102,8 +1430,15 @@ pub(crate) fn columns(s: &InWindow, window: WindowId, acts: Acts, height: f32) -
 }
 
 /// The search field, with the button that empties it once it holds words,
-/// and the pay-per-token switch beside it.
-pub(crate) fn tools(s: &InWindow, edit: &TextEdit, paid: bool, acts: Acts) -> El {
+/// and beside it the pay-per-token switch, turned as `paid` says. A list that
+/// doesn't say how its models are paid for has no switch.
+pub(crate) fn tools(
+    s: &InWindow,
+    edit: &TextEdit,
+    search: &'static str,
+    paid: Option<bool>,
+    acts: Acts,
+) -> El {
     let window = s.id();
     let p = &s.palette;
     let typed = !edit.text.is_empty();
@@ -1123,9 +1458,9 @@ pub(crate) fn tools(s: &InWindow, edit: &TextEdit, paid: bool, acts: Acts) -> El
         .child(
             text_input(edit, BODY)
                 .key(SEARCH)
-                .label(rules::SEARCH)
+                .label(search)
                 .single_line()
-                .placeholder(rules::SEARCH, p.ink_3)
+                .placeholder(search, p.ink_3)
                 .color(p.ink)
                 .caret(p.ink, p.text_selection)
                 .min_w(0.)
@@ -1156,10 +1491,22 @@ pub(crate) fn tools(s: &InWindow, edit: &TextEdit, paid: bool, acts: Acts) -> El
                 .on_press(acts.clear)
                 .child(icon(&icons::CIRCLE_X, ICON, p.ink_3).a11y_hidden())
         }));
-    let shown = paid;
-    // The label and track are one switch. Both clicks and the screen
-    // reader use its full bounds, including the space between them.
-    let switch = row()
+    row()
+        .w_full()
+        .min_w(0.)
+        .px(INSET)
+        .py(TOOLS_ROOM)
+        .gap(TOOLS_GAP)
+        .center_y()
+        .child(field)
+        .children(paid.map(|shown| paid_switch(s, shown, acts)))
+}
+
+/// The pay-per-token switch. The label and track are one switch: both clicks
+/// and the screen reader use its full bounds, including the space between
+/// them.
+fn paid_switch(s: &InWindow, shown: bool, acts: Acts) -> El {
+    row()
         .key(PAID)
         .role("switch")
         .label(rules::SHOW_PAID)
@@ -1170,7 +1517,7 @@ pub(crate) fn tools(s: &InWindow, edit: &TextEdit, paid: bool, acts: Acts) -> El
         .on_press(acts.toggle_paid)
         .gap(SWITCH_GAP)
         .center_y()
-        .child(say(rules::SHOW_PAID, PICKER_VALUE, p.ink).a11y_hidden())
+        .child(say(rules::SHOW_PAID, PICKER_VALUE, s.palette.ink).a11y_hidden())
         .child(
             rune_kit::Switch::new(shown)
                 .control_size(rune_kit::ControlSize::Small)
@@ -1178,16 +1525,7 @@ pub(crate) fn tools(s: &InWindow, edit: &TextEdit, paid: bool, acts: Acts) -> El
                 .build(&s.kit)
                 .focusable(false)
                 .a11y_hidden(),
-        );
-    row()
-        .w_full()
-        .min_w(0.)
-        .px(INSET)
-        .py(TOOLS_ROOM)
-        .gap(TOOLS_GAP)
-        .center_y()
-        .child(field)
-        .child(switch)
+        )
 }
 
 /// A provider's mark from the models.dev logos, or the first letter of its
@@ -1383,7 +1721,8 @@ fn models(s: &InWindow, panel: &Panel) -> El {
 /// provider and the billing of any model picked stay in sight.
 pub(crate) fn group_line(s: &InWindow, group: &Group<'_>) -> El {
     let p = &s.palette;
-    let billing_ink = if group.billing == alfonso_core::wire::head_model::Billing::PayPerToken {
+    let paid = alfonso_core::wire::head_model::Billing::PayPerToken;
+    let billing_ink = if group.billing == Some(paid) {
         p.page_warning
     } else {
         p.ink_3
@@ -1419,7 +1758,11 @@ pub(crate) fn group_line(s: &InWindow, group: &Group<'_>) -> El {
                         .truncate(),
                 )
                 .child(el().grow(1.))
-                .child(say(group.billing_words(), TEXT, billing_ink).a11y_hidden()),
+                .children(
+                    group
+                        .billing_words()
+                        .map(|words| say(words, TEXT, billing_ink).a11y_hidden()),
+                ),
         )
 }
 
@@ -1587,7 +1930,16 @@ fn options(s: &InWindow, panel: &Panel) -> El {
             .into_iter()
             .filter_map(|(group, id)| {
                 let (options, picked) = panel.picker.options(group)?;
-                let control = option_row(s, group, id, options, picked);
+                let control = option_row(
+                    s,
+                    group,
+                    id,
+                    options
+                        .iter()
+                        .map(|value| (value.as_str(), Some(value.as_str()))),
+                    picked,
+                    PANEL,
+                );
                 let Some(words) = group.explanation(picked) else {
                     return Some(control);
                 };
@@ -1604,20 +1956,23 @@ fn options(s: &InWindow, panel: &Panel) -> El {
         )
 }
 
-fn option_row(
+/// A task can offer the default effort separately. Deliver the value that
+/// Routing supplied, never a value reconstructed from the visible label.
+pub(crate) fn option_row<'a>(
     s: &InWindow,
     group: Options,
     id: &'static str,
-    options: &[String],
+    options: impl Iterator<Item = (&'a str, Option<&'a str>)>,
     picked: &str,
+    acts: Acts,
 ) -> El {
     let window = s.id();
     let p = &s.palette;
-    let segments = options.iter().enumerate().map(|(at, option)| {
+    let segments = options.enumerate().map(|(at, (option, name))| {
         let selected = picked == option;
-        let label = group.words(option);
-        let explanation = group.explanation(option);
-        let option = option.clone();
+        let label = name.map_or_else(|| "Default".to_owned(), |name| group.words(name));
+        let explanation = name.and_then(|name| group.explanation(name));
+        let option = option.to_owned();
         let segment = crate::ui::switch_segment(
             say(
                 label.clone(),
@@ -1637,9 +1992,7 @@ fn option_row(
         .checked(selected)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut App| {
-            if let Some(panel) = panel_mut(s, window) {
-                panel.edit_picks(|picker, _| picker.pick_option(group, &option));
-            }
+            (acts.pick_option)(s, window, group, &option);
         });
         // The line under the control already says what the picked one means,
         // and a hint with the same words would cover it.
@@ -1659,7 +2012,7 @@ fn option_row(
                 .label(group.label())
                 .focusable(true)
                 .tab_index(BODY_TAB)
-                .on_key(move |s, ev, tx| option_key(s, group, ev, tx))
+                .on_key(move |s, ev, tx| (acts.option_key)(s, group, ev, tx))
                 .children(segments),
         )
 }

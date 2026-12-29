@@ -403,14 +403,14 @@ fn a_queued_status_from_a_closed_details_watch_cannot_clear_the_next_move() {
         assert!(previous.current(&s.data), "same computer and link");
         let watch = s.data.moves.watch_id(&agent).unwrap().clone();
         assert!(!std::sync::Arc::ptr_eq(&watch, &old_watch));
-        switch::apply_notice(&mut s.data, &current, &watch, Some(running));
+        switch::apply_notice(&mut s.data, &current, &watch, Some(running), 0);
         assert!(s.data.moves.record(&agent).is_some());
-        switch::apply_notice(&mut s.data, &previous, &old_watch, None);
+        switch::apply_notice(&mut s.data, &previous, &old_watch, None, 0);
         assert!(
             s.data.moves.record(&agent).is_some(),
             "closed watch erased new move"
         );
-        switch::apply_notice(&mut s.data, &current, &watch, None);
+        switch::apply_notice(&mut s.data, &current, &watch, None, 0);
         assert!(s.data.moves.record(&agent).is_none());
     });
 }
@@ -444,15 +444,15 @@ fn a_queued_harness_notice_from_the_previous_computer_is_ignored() {
     w.rt.update(|s, _| {
         let current = s.live.as_ref().unwrap().reach(&mut s.data, &agent).unwrap();
         let watch = s.data.moves.watch_id(&agent).unwrap().clone();
-        switch::apply_notice(&mut s.data, &current, &watch, Some(running));
+        switch::apply_notice(&mut s.data, &current, &watch, Some(running), 0);
         assert!(s.data.moves.record(&agent).is_some());
         // A resync saying no move is open was queued just before the handover.
-        switch::apply_notice(&mut s.data, &previous, &watch, None);
+        switch::apply_notice(&mut s.data, &previous, &watch, None, 0);
         assert!(
             s.data.moves.record(&agent).is_some(),
             "the previous computer cleared the move"
         );
-        switch::apply_notice(&mut s.data, &current, &watch, None);
+        switch::apply_notice(&mut s.data, &current, &watch, None, 0);
         assert!(s.data.moves.record(&agent).is_none());
     });
 }

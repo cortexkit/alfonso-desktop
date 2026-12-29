@@ -179,7 +179,7 @@ fn return_opens_the_selected_runs_detail_and_escape_gives_the_keyboard_back_to_i
     assert_eq!(request.range, Some(RECORDED));
     assert_eq!(request.after, None);
     // The summary draws from the list's row before the read answers.
-    assert!(shows(&rt, rules::DURATION));
+    assert!(shows(&rt, rules::FULL_RUN));
     assert!(shows(&rt, rules::READING));
 
     press(&mut rt, Key::Escape);
@@ -536,6 +536,29 @@ fn a_run_inside_the_dates_shows_its_duration_and_models_and_a_continued_one_its_
     open(&mut rt, PAID_FIRST);
     let first = one_read(&mut rt);
     answer(&mut rt, first, PAID_FIRST);
+    // The recorded run doesn't say when it ended, nor what it read from the
+    // cache or wrote, and a field or line of its own would only show a dash.
+    let recorded = texts(&rt);
+    for words in [rules::DURATION, rules::READ_FROM_CACHE, rules::OUTPUT] {
+        assert!(!recorded.iter().any(|text| text == words), "{words}");
+    }
+    press(&mut rt, Key::Escape);
+    let counted = |body: &[u8]| {
+        changed(body, |result| {
+            result["row"]["ended_at_ms"] = json!(5_100);
+            let tokens = &mut result["row"]["whole"]["tokens"];
+            for (part, count) in [("cache_read", 5), ("cache_write", 7), ("output", 11)] {
+                tokens[part] = json!(count);
+            }
+            // Its writes to the cache are no longer split by how long they last.
+            for part in ["cache_write_5m", "cache_write_1h"] {
+                tokens.as_object_mut().unwrap().remove(part);
+            }
+        })
+    };
+    open(&mut rt, PAID_FIRST);
+    let first = one_read(&mut rt);
+    answer(&mut rt, first, &counted(PAID_FIRST));
     let normal = texts(&rt);
     for words in [
         rules::DURATION,
@@ -556,7 +579,7 @@ fn a_run_inside_the_dates_shows_its_duration_and_models_and_a_continued_one_its_
     // whole run. With one model, no table by model follows.
     open(&mut rt, MASON_RANGE);
     let first = one_read(&mut rt);
-    answer(&mut rt, first, MASON_RANGE);
+    answer(&mut rt, first, &counted(MASON_RANGE));
     let continued = texts(&rt);
     for words in [
         "Started \u{b7} UTC",
@@ -565,11 +588,12 @@ fn a_run_inside_the_dates_shows_its_duration_and_models_and_a_continued_one_its_
         rules::FULL_RUN,
         rules::READ_FROM_CACHE,
         rules::OUTPUT,
-        rules::FEE_SHARE,
     ] {
         assert!(continued.iter().any(|text| text == words), "{words}");
     }
-    assert!(!continued.iter().any(|text| text == rules::DURATION));
+    for words in [rules::DURATION, rules::FEE_SHARE] {
+        assert!(!continued.iter().any(|text| text == words), "{words}");
+    }
     assert!(
         !continued
             .iter()
@@ -615,8 +639,9 @@ fn a_missing_range_shows_dashes_for_the_dates_and_never_the_whole_runs_figures()
     let (mut rt, _) = listed(&[PAID_FIRST, MASON_RANGE]);
     open(&mut rt, PAID_FIRST);
     // The detail was asked for the list's range, and the service left the
-    // range's figures out; nor does it give a fee share. The start is
-    // only the first call's.
+    // range's figures out; nor does it give a fee share, which stands on a
+    // line of its own that is left out then. The start is only the first
+    // call's.
     let missing = changed(PAID_FIRST, |result| {
         let row = &mut result["row"];
         row.as_object_mut().unwrap().remove("range");
@@ -652,7 +677,7 @@ fn a_missing_range_shows_dashes_for_the_dates_and_never_the_whole_runs_figures()
         .into_iter()
         .filter_map(|e| e.label)
         .find(|label| label.starts_with(rules::FEE_SHARE));
-    assert_eq!(fee, Some(format!("{}: \u{2014}", rules::FEE_SHARE)));
+    assert_eq!(fee, None);
 }
 
 #[test]
@@ -671,16 +696,17 @@ fn a_running_executions_duration_follows_the_models_clock_and_never_goes_below_z
             .find(|label| label.starts_with(rules::DURATION))
     };
     // The recorded run started 100 ms into the clock.
+    // Before its start no duration is known, and the field is left out.
     for (now, shown) in [
-        (90_100, "1 min 30 s"),
-        (150_100, "2 min 30 s"),
-        (50, "\u{2014}"),
+        (90_100, Some("1 min 30 s")),
+        (150_100, Some("2 min 30 s")),
+        (50, None),
     ] {
         rt.update(move |s, _| s.model.now = now);
         settle(&mut rt, 2);
         assert_eq!(
             duration(&rt),
-            Some(format!("{}: {shown}", rules::DURATION)),
+            shown.map(|shown| format!("{}: {shown}", rules::DURATION)),
             "at {now}"
         );
     }
@@ -789,9 +815,9 @@ fn a_first_page_read_again_with_as_many_calls_shows_their_new_words() {
     let again = one_read(&mut rt);
     answer(&mut rt, again, &newer);
     assert!(shows(&rt, "Revised sample"));
-    assert!(!before.contains("other-reviewed-model"));
+    assert!(!before.contains("Other Reviewed Model"));
     assert!(
-        spoken(&rt).contains("other-reviewed-model"),
+        spoken(&rt).contains("Other Reviewed Model"),
         "the call line shows its new model"
     );
 }

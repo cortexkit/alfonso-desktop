@@ -18,50 +18,49 @@ use crate::ui::scale::{S6, S10, S12, S16};
 use crate::ui::{REGULAR, SEMIBOLD, label};
 use crate::views::Component;
 
-pub mod alfonso;
-pub mod analytics;
-pub mod artifacts;
-pub mod ask_dialog;
-pub mod asks;
-pub(crate) mod backup;
-pub mod board;
-pub mod breakdown;
-pub mod cache;
+pub(crate) mod alfonso;
+pub(crate) mod analytics;
+pub(crate) mod artifacts;
+pub(crate) mod ask_dialog;
+pub(crate) mod asks;
+pub(crate) mod board;
+pub(crate) mod breakdown;
+pub(crate) mod cache;
 pub(crate) mod catalog;
-pub mod commands;
-pub mod computers;
-pub mod context;
-pub mod context_map;
+pub(crate) mod commands;
+pub(crate) mod computers;
+pub(crate) mod context;
+pub(crate) mod context_map;
 pub(crate) mod detail_end;
-pub mod device_approvals;
+pub(crate) mod device_approvals;
 pub(crate) mod empty_scenes;
 #[cfg(test)]
 mod empty_tests;
-pub mod fleet;
-pub mod flow_details;
-pub mod flows;
+pub(crate) mod fleet;
+pub(crate) mod flow_details;
+pub(crate) mod flows;
 mod moved_away;
-pub mod needs;
+pub(crate) mod needs;
 pub(crate) mod newest;
 pub(crate) mod pdf;
-pub mod permissions;
+pub(crate) mod permissions;
 pub(crate) mod projects;
-pub mod quotas;
-pub mod reader;
-pub mod room_list;
-pub mod room_members;
-pub mod room_posts;
+pub(crate) mod quotas;
+pub(crate) mod reader;
+pub(crate) mod room_list;
+pub(crate) mod room_members;
+pub(crate) mod room_posts;
 pub(crate) mod run_chart;
-pub mod settings;
+pub(crate) mod settings;
 pub(crate) mod shells;
 pub(crate) mod sign_ins;
 pub(crate) mod start;
 pub(crate) mod stats;
 pub(crate) mod status_page;
-pub mod step_log;
-pub(crate) mod stops;
-pub mod timeline;
-pub mod work;
+pub(crate) mod step_log;
+pub mod stops;
+pub(crate) mod timeline;
+pub(crate) mod work;
 pub(crate) mod work_side;
 
 /// What these panes keep between frames that every window shares: what
@@ -71,12 +70,10 @@ pub(crate) mod work_side;
 /// Each pane's file says what it keeps.
 #[derive(Default)]
 pub struct States {
-    pub alfonso: Shown<alfonso::State>,
     pub analytics: Shown<analytics::State>,
     pub artifacts: Shown<artifacts::State>,
     pub ask_dialog: Shown<ask_dialog::State>,
     pub computers: Shown<computers::State>,
-    pub context: Shown<context::State>,
     pub flow_details: Shown<flow_details::State>,
     pub needs: Shown<needs::State>,
     pub(crate) notes: Shown<crate::magic_context::notes::State>,
@@ -87,7 +84,6 @@ pub struct States {
     pub settings: Shown<settings::State>,
     pub(crate) sign_ins: Shown<sign_ins::State>,
     pub step_log: Shown<step_log::State>,
-    pub timeline: Shown<timeline::State>,
 }
 
 #[cfg(test)]
@@ -100,12 +96,10 @@ impl States {
             States,
             self,
             touch,
-            alfonso,
             analytics,
             artifacts,
             ask_dialog,
             computers,
-            context,
             flow_details,
             needs,
             notes,
@@ -116,7 +110,6 @@ impl States {
             settings,
             sign_ins,
             step_log,
-            timeline,
         )
     }
 }
@@ -546,7 +539,6 @@ pub fn draw(s: &InWindow, pane: u64, component: Component, agent: Option<&Agent>
         Component::StatusPage => return status_page::pane(s, pane),
         Component::Projects => return projects::pane(s, pane),
         Component::MagicContext => return Some(crate::magic_context::pane(s)),
-        Component::Backup => return backup::pane(s, pane),
         Component::Memories | Component::Dreamer => {
             return Some(crate::magic_context::group_pane(s, pane, component, agent));
         }
@@ -560,9 +552,16 @@ pub fn draw(s: &InWindow, pane: u64, component: Component, agent: Option<&Agent>
         Component::Reader => {
             return reader::pane(s, pane, agent.map(|agent| agent.id.as_str()));
         }
-        _ => {}
+        _ => {
+            if let Some(given) = crate::area::pane(component) {
+                return (given.draw)(s, pane);
+            }
+        }
     }
     let agent = agent?;
+    if let Some(notice) = moved_away::ended(s, pane, component, agent) {
+        return Some(notice);
+    }
     if let Some(words) = moved_away::words(s, component, agent) {
         return Some(notice(s, pane, component, &words));
     }
@@ -625,11 +624,10 @@ pub fn key(
             Component::Asks => tx.focus_within(&format!("asks-switch-{pane}")),
             Component::Shells => tx.focus_within(&format!("shells-switch-{pane}")),
             Component::Stats => tx.focus_within(&stats::choice_key(pane)),
-            Component::Backup => tx.focus_within(&backup::boxes::spans_key(pane)),
             Component::Needs => ["layout", "order"]
                 .iter()
                 .any(|key| tx.focus_within(&format!("needs-{key}-{pane}"))),
-            _ => false,
+            _ => crate::area::pane(component).is_some_and(|given| (given.own_arrows)(pane, tx)),
         }
     {
         return false;
@@ -655,14 +653,17 @@ pub fn key(
         Component::StatusPage => return status_page::key(s, pane, ev, tx),
         Component::Projects => return projects::key(s, pane, ev, tx),
         Component::MagicContext => return crate::magic_context::key(s, ev, tx),
-        Component::Backup => return backup::key(s, pane, ev, tx),
         Component::Memories => return crate::magic_context::group_key(s, pane, agent, ev, tx),
         Component::Artifacts => {
             let key = artifacts::list_key(s, tx.window_key(), agent);
             return artifacts::key(s, pane, &key, ev, tx);
         }
         Component::Reader => return reader::key(s, pane, agent, ev, tx),
-        _ => {}
+        _ => {
+            if let Some(given) = crate::area::pane(component) {
+                return (given.key)(s, pane, ev, tx);
+            }
+        }
     }
     let Some(agent) = agent else {
         return false;
@@ -810,4 +811,4 @@ mod tests {
         assert!(words[3] > 21., "the notice did not wrap: {words:?}");
     }
 }
-pub(crate) mod document;
+pub mod document;

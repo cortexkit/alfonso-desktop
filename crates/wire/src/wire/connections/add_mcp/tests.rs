@@ -439,6 +439,11 @@ fn a_key_name_and_a_sign_in_id_share_one_rule_for_the_host_and_the_address_digit
         ("https://192.168.10.8/mcp", "192.168.10.8-477e0add"),
         // Brackets and colons aren't kept, so the host `[::1]` is `---1-`.
         ("http://[::1]:8080/mcp", "---1--3d1c1798"),
+        // The host as an address parser gives it, in ASCII and lower case.
+        (
+            "https://gärten.example.test/mcp",
+            "xn--grten-gra.example.test-7de717ac",
+        ),
         // The host is 66 bytes; its first 55 are kept.
         (
             long,

@@ -179,6 +179,7 @@ fn rule(cell: &Cell, target: Target, task: &Task) -> Control {
     Control {
         locked: held(cell),
         value: now,
+        apart: None,
         choices: offered
             .iter()
             .filter_map(|(state, sent)| {

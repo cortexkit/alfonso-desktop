@@ -128,6 +128,41 @@ fn an_empty_list_says_none_is_installed() {
     assert_eq!(shown.count, None);
 }
 
+/// The name in Service Connections' own list (its next version's) stands where
+/// the app would show the package's short name: with nothing in the Catalog,
+/// and for a plugin on a paired computer. A name from the Catalog stays first.
+#[test]
+fn a_plugin_the_catalog_does_not_name_has_the_name_of_its_list() {
+    let set: Value = serde_json::from_str(fixture!("plugin-access-v1.14/list.json")).unwrap();
+    let list = wire::listed(set["granted"].to_string().as_bytes()).unwrap();
+    let mut titled = package(DRIVE, "", None);
+    titled.title = Some("Drive".into());
+    let (none, notion) = (Directory::default(), directory());
+    let studio = Place::Paired {
+        name: Some("Studio"),
+        switchable: true,
+    };
+    let titles = |packages: &[Package], directory: &Directory, place| -> Vec<String> {
+        let catalog = Catalog {
+            packages: Some(packages),
+            directory,
+            connected: &[],
+        };
+        let read = Read {
+            place,
+            ..read(&list)
+        };
+        let shown = section(&read, &catalog, &Switches::default());
+        rows(&shown).iter().map(|row| row.title.clone()).collect()
+    };
+    let own = ["Drive files", "Notion workspace"];
+    assert_eq!(titles(&[], &none, Place::Here), own);
+    let untitled = package(DRIVE, "Reads files.", None);
+    assert_eq!(titles(&[untitled], &none, Place::Here), own);
+    assert_eq!(titles(std::slice::from_ref(&titled), &notion, studio), own);
+    assert_eq!(titles(&[titled], &notion, Place::Here), ["Drive", "Notion"]);
+}
+
 /// A title is the one the catalog's row gives, then the directory's name for
 /// the service whose plugin it is, otherwise the package's short name; the line is the catalog's
 /// description and counts, with dashes for counts the catalog doesn't give.
@@ -410,6 +445,8 @@ fn an_unknown_state_cant_be_switched() {
         package: NOTION.into(),
         state: State::Other,
         shared: false,
+        title: None,
+        record: None,
     }];
     let directory = Directory::default();
     let catalog = Catalog {
@@ -435,14 +472,14 @@ fn every_refusal_has_its_own_words() {
             "Verifying it\u{2019}s you didn\u{2019}t complete, so Google Drive stays off.",
         ),
         (
-            Refusal::CheckUnavailable,
+            Refusal::CheckIncomplete,
             true,
-            "This computer can\u{2019}t ask you to verify it\u{2019}s you, so Google Drive stays off.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so Google Drive stays off.",
         ),
         (
-            Refusal::CheckCutOff,
-            true,
-            "Verifying it\u{2019}s you was cut off, so Google Drive stays off. Save again to try once more.",
+            Refusal::CheckIncomplete,
+            false,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so Google Drive stays on.",
         ),
         (
             Refusal::NotInstalled,
@@ -723,7 +760,7 @@ const FILES: &str = "@local/plugin-acme-files";
 /// whose plugin is `FILES`.
 fn local_overview() -> Overview {
     crate::wire::connections::decode_overview(fixture_bytes!(
-        "connections-local-mcp-v1.4/overview.json"
+        "connections-local-mcp-v1.6/overview.json"
     ))
     .expect("the pinned overview")
 }
@@ -733,6 +770,8 @@ fn off(package: &str) -> Access {
         package: package.into(),
         state: State::None,
         shared: false,
+        title: None,
+        record: None,
     }
 }
 
@@ -743,7 +782,7 @@ fn off(package: &str) -> Access {
 #[test]
 fn a_local_servers_grant_names_the_digest_seen_and_a_remote_one_none() {
     let recorded: Value =
-        serde_json::from_str(fixture!("connections-local-mcp-v1.4/grant.json")).unwrap();
+        serde_json::from_str(fixture!("connections-local-mcp-v1.6/grant.json")).unwrap();
     let agent = "local-picks-ada";
     let overview = local_overview();
     let list = vec![
@@ -753,6 +792,8 @@ fn a_local_servers_grant_names_the_digest_seen_and_a_remote_one_none() {
             package: NOTION.into(),
             state: State::Granted,
             shared: false,
+            title: None,
+            record: None,
         },
     ];
     let mut switches = Switches::default();
@@ -883,6 +924,8 @@ fn a_local_server_without_a_digest_seen_is_held_back() {
         package: FILES.into(),
         state: State::Granted,
         shared: false,
+        title: None,
+        record: None,
     }];
     let mut switches = Switches::default();
     switches.toggle(&granted, FILES);

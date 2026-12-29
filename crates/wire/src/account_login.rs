@@ -20,13 +20,14 @@ use crate::doctor::inputs::{InputError, StdinLine, encode_line};
 /// The one host whose pages the sign-in may open.
 const ACCOUNT_HOST: &str = "account.cortexkit.io";
 
-/// The ways to sign in that a computer accepts. An emailed code is none.
+/// The ways to sign in that a computer can accept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     GitHub,
     Google,
     Apple,
     Passkey,
+    Email,
 }
 
 impl Method {
@@ -37,6 +38,7 @@ impl Method {
             Self::Google => "google",
             Self::Apple => "apple",
             Self::Passkey => "passkey",
+            Self::Email => "email",
         }
     }
 }
@@ -78,7 +80,7 @@ pub fn resume_args(account: &str) -> Vec<String> {
 ///
 /// `method` is the way of that sign-in. An account that has had a computer
 /// before asks for a page in the browser, which then signs in the same way.
-/// With an emailed code there is none, because no such page takes one.
+/// An older `ck` does not accept a fallback method for an emailed code.
 pub fn signed_in_args(method: Option<Method>) -> Vec<String> {
     let method = method.map(|method| ["--method", method.argument()]);
     ["account", "login", "--pair", "--json", "--signed-in"]
@@ -112,6 +114,32 @@ pub fn signed_in_line(
 /// The arguments that read which account this computer is in.
 pub fn status_args() -> Vec<String> {
     ["account", "status", "--json"].map(str::to_owned).into()
+}
+
+/// Asks the installed program offline which ways it offers for sign-in.
+pub fn methods_args() -> Vec<String> {
+    ["account", "login", "--methods"].map(str::to_owned).into()
+}
+
+/// Whether a successful methods probe lists email for a computer. `None`
+/// means the program did not give an answer this reader understands.
+pub fn email_offered(exit: Option<i32>, stdout: &[u8]) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Methods {
+        v: u32,
+        computer: Vec<String>,
+    }
+
+    if exit != Some(0) {
+        return None;
+    }
+    let methods: Methods = serde_json::from_slice(stdout).ok()?;
+    (methods.v == 1).then(|| {
+        methods
+            .computer
+            .iter()
+            .any(|name| name == Method::Email.argument())
+    })
 }
 
 /// The exit code of a `ck` that doesn't know the arguments it was given.
@@ -182,6 +210,35 @@ pub enum Event {
 pub struct Refusal {
     pub code: String,
     pub message: String,
+    /// The program set a retry time. The app does not keep a sign-in for it.
+    pub retry_after: bool,
+    /// Seconds left before this computer can request to join with the same keys.
+    pub cooldown_s: Option<u64>,
+}
+
+/// A refusal for which the same sign-in may be sent again after `ck` exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    Devices,
+    Vault,
+    Connection,
+}
+
+impl Refusal {
+    pub fn retry(&self) -> Option<Retry> {
+        if self.retry_after {
+            return None;
+        }
+        match self.code.as_str() {
+            "connected_devices_unavailable" => Some(Retry::Devices),
+            "vault_error" => Some(Retry::Vault),
+            "enrollment_busy"
+            | "transport_error"
+            | "pair_reply_lost"
+            | "pair_reply_unconfirmed" => Some(Retry::Connection),
+            _ => None,
+        }
+    }
 }
 
 impl Event {
@@ -222,6 +279,16 @@ struct Raw {
     waits_for: Option<String>,
     account: Option<String>,
     message: Option<String>,
+    /// Present also when its value is null or of a kind the app doesn't know.
+    #[serde(default, deserialize_with = "present")]
+    retry_after_s: Option<serde_json::Value>,
+    causes: Option<serde_json::Value>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(
+    field: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(field).map(Some)
 }
 
 /// Reads one line of `ck account login --pair --json`.
@@ -243,9 +310,25 @@ pub fn line(bytes: &[u8]) -> Line {
         "resumed" => Some(Event::Resumed),
         "done" => raw.account.map(|account| Event::Done { account }),
         "refused" => raw.code.zip(raw.message).map(|(code, message)| {
+            let retry_after = raw.retry_after_s.is_some();
+            // Older versions can report a delay without saying why. Only
+            // treat it as a cooldown if the refusal names that cause.
+            let cooldown_s = raw
+                .causes
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .filter(|causes| {
+                    causes.iter().any(|cause| {
+                        cause.get("code").and_then(serde_json::Value::as_str)
+                            == Some("enrollment_cooldown")
+                    })
+                })
+                .and_then(|_| raw.retry_after_s.and_then(|retry| retry.as_u64()));
             Event::Refused(Refusal {
                 code: code.expose().to_owned(),
                 message,
+                retry_after,
+                cooldown_s,
             })
         }),
         other => {
@@ -261,6 +344,18 @@ pub fn name_for_log(name: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         .take(48)
         .collect()
+}
+
+/// A refusal's code for the log. The program's own codes are small letters,
+/// digits and underscores; anything else could be a person's words, such as an
+/// address, so none of it is written.
+pub fn refusal_for_log(code: &str) -> &str {
+    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    if !code.is_empty() && code.len() <= 48 && code.bytes().all(plain) {
+        code
+    } else {
+        "with an unusual code"
+    }
 }
 
 /// The address to open for a `link` event: an `https` page of the account
@@ -285,6 +380,12 @@ pub enum Standing {
     Joining(JoinRequest),
     /// It is in the account with this id.
     In(String),
+    /// The service confirmed that this computer's saved key was revoked.
+    Removed(String),
+    /// The machine key still works, but Connected Devices is not enrolled.
+    NeedsPairing(String),
+    /// The machine key and Connected Devices name different accounts.
+    DifferentAccounts,
     /// The account it was in was deleted, and it still holds that account's
     /// key.
     AccountDeleted,
@@ -326,7 +427,8 @@ struct RawStatus<'a> {
     signed_in: bool,
     account_id: Option<String>,
     computer: Option<RawComputer>,
-    error: Option<serde::de::IgnoredAny>,
+    reachable: Option<bool>,
+    error: Option<serde_json::Value>,
     // Keep an unreadable request from making the outer status unreadable.
     #[serde(borrow, default, deserialize_with = "joining_field")]
     joining: Option<&'a serde_json::value::RawValue>,
@@ -356,12 +458,30 @@ struct RawComputer {
 /// Reads what `ck account status --json` printed and how it ended. None
 /// means that it isn't known, which must never read as "in no account".
 ///
-/// A computer that was removed from its account counts as unknown: `ck`
-/// answers with an error, and the app has nothing to offer there.
+/// A failed read is not proof of removal. Only the explicit revocation
+/// response allows a person to replace the saved key from the app.
 pub fn status(exit: Option<i32>, stdout: &[u8]) -> Option<Standing> {
     let status: RawStatus<'_> = serde_json::from_slice(stdout).ok()?;
     if exit == Some(ACCOUNT_DELETED) {
         return (!status.signed_in).then_some(Standing::AccountDeleted);
+    }
+    if exit == Some(1)
+        && status.signed_in
+        && status.reachable == Some(true)
+        && status
+            .computer
+            .as_ref()
+            .is_some_and(|computer| computer.revoked)
+        && status
+            .error
+            .as_ref()
+            .is_some_and(|error| error["code"] == "machine_revoked")
+        && status.joining.is_none()
+    {
+        return status
+            .account_id
+            .filter(|id| !id.trim().is_empty())
+            .map(Standing::Removed);
     }
     if exit != Some(0)
         || status.error.is_some()
@@ -379,6 +499,49 @@ pub fn status(exit: Option<i32>, stdout: &[u8]) -> Option<Standing> {
         .account_id
         .filter(|account| !account.is_empty())
         .map(Standing::In)
+}
+
+/// A machine can have a working account key without being reachable through
+/// Connected Devices. An empty list of other computers cannot tell us this.
+pub fn connected(
+    account: String,
+    reply: Result<Vec<u8>, subc_client_rs::CallError>,
+) -> Option<Standing> {
+    use subc_client_rs::CallError;
+    match reply {
+        Ok(body) => {
+            #[derive(Deserialize)]
+            struct Membership {
+                account_id: String,
+            }
+            let member: Membership = serde_json::from_slice(&body).ok()?;
+            if member.account_id.trim().is_empty() {
+                return None;
+            }
+            Some(if member.account_id == account {
+                Standing::In(account)
+            } else {
+                Standing::DifferentAccounts
+            })
+        }
+        Err(CallError::Module(error)) if error.code == "not_enrolled" => {
+            Some(Standing::NeedsPairing(account))
+        }
+        Err(CallError::Module(error)) if error.code == "account_deleted" => {
+            // Connected Devices can still name an older account. Its deletion
+            // is not a reason to forget the current sign-in.
+            let deleted = error.detail.as_ref()?.get("account_id")?.as_str()?;
+            if deleted.trim().is_empty() {
+                return None;
+            }
+            Some(if deleted == account {
+                Standing::AccountDeleted
+            } else {
+                Standing::DifferentAccounts
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -96,12 +96,12 @@ impl Moves {
 }
 
 /// Takes the move as Prefrontal now gives it, for an Alfonso still followed.
-pub(crate) fn apply(data: &mut Data, agent: &str, record: Option<Switch>) {
+pub(crate) fn apply(data: &mut Data, agent: &str, record: Option<Switch>, at_ms: i64) {
     Shown::apply(&mut data.moves, |moves| {
         moves
             .followed
             .get_mut(agent)
-            .is_some_and(|held| held.apply(record))
+            .is_some_and(|held| held.apply(record, at_ms))
     });
 }
 
@@ -190,7 +190,8 @@ fn start(s: &mut App, agent: String) -> bool {
             true
         });
         if let Some(Notice::Resync(record) | Notice::Changes(record)) = first {
-            apply(&mut s.data, &agent, record);
+            let at_ms = s.app_clock_ms();
+            apply(&mut s.data, &agent, record, at_ms);
         }
         return true;
     }
@@ -223,6 +224,7 @@ pub(crate) fn apply_notice(
     reached: &Reached,
     watch: &Arc<()>,
     record: Option<Switch>,
+    at_ms: i64,
 ) {
     if reached.current(data)
         && let Some(agent) = reached.agent()
@@ -230,7 +232,7 @@ pub(crate) fn apply_notice(
             .watch_id(agent)
             .is_some_and(|active| Arc::ptr_eq(active, watch))
     {
-        apply(data, agent, record);
+        apply(data, agent, record, at_ms);
     }
 }
 
@@ -246,7 +248,10 @@ fn follow(live: &Live, reached: Reached, agent: String, identity: Arc<()>) -> Jo
                             failures = 0;
                             let held = reached.clone();
                             let id = identity.clone();
-                            if !out.change(move |data| apply_notice(data, &held, &id, record)) {
+                            let at_ms = crate::state::now_ms();
+                            if !out
+                                .change(move |data| apply_notice(data, &held, &id, record, at_ms))
+                            {
                                 return;
                             }
                         }

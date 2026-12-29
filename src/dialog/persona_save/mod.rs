@@ -18,9 +18,10 @@
 
 mod delete;
 mod review;
+mod saved;
 pub(crate) mod source;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -45,6 +46,7 @@ pub(crate) use delete::{delete_scene, open_delete, used_scene};
 #[cfg(test)]
 pub(crate) use review::save_as_drawn;
 pub(crate) use review::{changes_scene, open_review};
+pub(in crate::dialog) use saved::scene as saved_scene;
 
 /// The widths of the steps. A save's steps stand over the editor, and a dialog
 /// over another gives up 24 points on each side (`dialog::stack`), so they are
@@ -87,6 +89,7 @@ pub struct Opened {
     /// review was opened or Create or Save copy was pressed. None for a
     /// deletion, or when a part of it wasn't known.
     carried: Option<Carried>,
+    saved_slot: Option<SlotReference>,
     view: View,
 }
 
@@ -124,6 +127,7 @@ pub(super) enum View {
         said: String,
         check: Option<WriteTicket>,
     },
+    Saved(saved::Page),
 }
 
 impl Opened {
@@ -137,6 +141,7 @@ impl Opened {
             computer,
             return_focus: None,
             carried: None,
+            saved_slot: None,
             view,
         }
     }
@@ -168,6 +173,7 @@ impl Opened {
                 |review| review.title(&self.title),
             ),
             View::InUse(_) => rules::in_use_title(&self.title),
+            View::Saved(page) => page.heading(&self.title),
             View::Write { asked, .. } | View::Blocked { asked, .. } => {
                 if self.deletes() {
                     delete_title(&self.title)
@@ -182,6 +188,7 @@ impl Opened {
         match &self.view {
             View::Confirm { .. } => DELETE_WIDTH,
             View::InUse(_) => IN_USE_WIDTH,
+            View::Saved(_) => editor::WIDTH,
             _ if self.deletes() => DELETE_WIDTH,
             _ => REVIEW_WIDTH,
         }
@@ -237,13 +244,9 @@ enum Carried {
         flat: Box<FlatDraft>,
         taken_base: Option<ExactVersion>,
     },
-    /// A copy: the name and the title typed, and the revisions of all its
+    /// A copy: the name typed, and the revisions of all its
     /// parts, which move with every change to one of them.
-    Copy {
-        name: String,
-        title: String,
-        revisions: [u64; 4],
-    },
+    Copy { title: String, revisions: [u64; 4] },
 }
 
 /// What a write from `editor` would carry now. None when a part of it isn't
@@ -254,7 +257,6 @@ fn carried_by(editor: &editor::Opened) -> Option<Carried> {
         Start::ForkCatalog { .. } | Start::ForkPrivate { .. } => {
             let draft = editor.draft();
             Some(Carried::Copy {
-                name: draft.text(Field::Name)?.to_owned(),
                 title: draft.text(Field::Title)?.to_owned(),
                 revisions: [
                     draft.revision(),
@@ -528,6 +530,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let confirmation = delete::review(s, opened);
     let title = opened.title_words(confirmation.as_ref().map(|(_, review)| review));
     let (body, actions) = match &opened.view {
+        View::Saved(page) => saved::draw(s, opened, page),
         View::Review { .. } => review::draw(s, opened),
         View::Confirm { .. } | View::InUse(_) => delete::draw(s, opened, confirmation),
         View::Write { .. } | View::Blocked { .. } => {

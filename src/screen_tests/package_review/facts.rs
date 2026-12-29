@@ -65,7 +65,7 @@ fn every_package_a_change_brings_is_shown_and_counted_truly() {
         assert!(
             words
                 .iter()
-                .any(|line| line.eq_ignore_ascii_case("2 flows from this persona")),
+                .any(|line| line.eq_ignore_ascii_case("2 automations from this persona")),
             "{size:?}: {words:?}"
         );
         for flow in ["Flow board-tidy", "Flow remind-at"] {
@@ -234,9 +234,9 @@ fn flow_updates_require_a_complete_permission_and_saved_data_check() {
                 "missing" => ACCESS_UNCHECKED,
                 "verified" => "No additional access.",
                 "wider" => {
-                    "Update is unavailable because a flow needs access that Alfonso can\u{2019}t describe."
+                    "Update is unavailable because an automation needs access that Alfonso can\u{2019}t describe."
                 }
-                "reset" => "Update is unavailable because a flow would erase saved data.",
+                "reset" => "Update is unavailable because an automation would erase saved data.",
                 _ => unreachable!(),
             };
             assert!(

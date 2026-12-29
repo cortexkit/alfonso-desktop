@@ -105,22 +105,22 @@ fn flow_toggle_recorded_policy_refusals_do_not_become_success_or_order_another_r
         (
             Toggle::Pause,
             "refusal-pause-operator-carrier-required.json",
-            "This computer refused to pause the flow.",
+            "This computer refused to pause the automation.",
         ),
         (
             Toggle::Resume,
             "refusal-resume-operator-carrier-required.json",
-            "This computer refused to resume the flow.",
+            "This computer refused to resume the automation.",
         ),
         (
             Toggle::Resume,
             "refusal-resume-persona-off.json",
-            "This computer refused to resume the flow.",
+            "This computer refused to resume the automation.",
         ),
         (
             Toggle::Resume,
             "refusal-resume-agent-retired.json",
-            "This computer refused to resume the flow.",
+            "This computer refused to resume the automation.",
         ),
     ] {
         let refusal = serde_json::from_value(sample(file)["error"].clone()).unwrap();
@@ -130,4 +130,95 @@ fn flow_toggle_recorded_policy_refusals_do_not_become_success_or_order_another_r
             "{file}"
         );
     }
+}
+
+/// After a restore, Resume answers with what the automation waits for. The
+/// recorded answers never read as a resumed automation.
+#[test]
+fn flow_toggle_recorded_resume_after_a_restore() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/restore-resume-v1-pretag"
+    );
+    let sample = |name: &str| -> Value {
+        let bytes = std::fs::read(Path::new(folder).join(format!("{name}.json"))).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let answer = |answer: &Value| {
+        let sent = match answer.get("error") {
+            Some(error) => Err(CallError::Module(
+                serde_json::from_value(error.clone()).unwrap(),
+            )),
+            None => Ok(wrapped(&answer["reply"])),
+        };
+        Toggle::Resume.outcome(sent)
+    };
+    let refused = |words: &str| ToggleReply::Refused(words.into());
+    let approvals = || refused("It\u{2019}s still paused. Open Approvals to review it.");
+    for (name, resume, enabled) in [
+        ("no-request", None, None),
+        (
+            "delivery-unconfirmed",
+            None,
+            Some(refused(
+                "It\u{2019}s still paused. Check Approvals before you try again.",
+            )),
+        ),
+        (
+            "card-confirmed",
+            Some(ResumeWait::ForApproval),
+            Some(approvals()),
+        ),
+        (
+            "waiting-for-key",
+            Some(ResumeWait::ForKey),
+            Some(refused(
+                "It\u{2019}s still paused, because it needs a saved key.",
+            )),
+        ),
+        ("declined", Some(ResumeWait::Declined), None),
+        ("key-not-granted", Some(ResumeWait::KeyNotGranted), None),
+        ("expired", Some(ResumeWait::Expired), None),
+        ("cancelled", None, None),
+        (
+            "temporarily-unsent",
+            None,
+            Some(refused("It\u{2019}s still paused. Try Resume again.")),
+        ),
+        (
+            "provider-refused",
+            None,
+            Some(refused("This computer refused to resume the automation.")),
+        ),
+    ] {
+        let file = sample(name);
+        assert_overview(name, &json!({"flows": [file["overview"]]}));
+        let row = overview_reply(&wrapped(&json!({"flows": [file["overview"]]})))
+            .unwrap()
+            .0
+            .flows
+            .remove(0);
+        let full = details(&body(&wrapped(&file["details"])).unwrap())
+            .unwrap()
+            .0;
+        assert_actions(name, &file["details"], &full.flow);
+        for flow in [&row, &full.flow] {
+            assert_eq!(flow.resume, resume, "{name}");
+            assert_eq!(
+                flow.update(),
+                None,
+                "{name}: Resume asks for no new version"
+            );
+            assert_eq!(flow.first_attempt(), None, "{name}");
+        }
+        assert_eq!(file.get("enable").map(answer), enabled, "{name}");
+    }
+    assert_eq!(
+        answer(&sample("card-confirmed")["enable_repeat"]),
+        approvals()
+    );
+    assert_eq!(
+        answer(&sample("ordinary-resume")["enable"]),
+        ToggleReply::Accepted { changed: true }
+    );
 }

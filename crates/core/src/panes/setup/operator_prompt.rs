@@ -30,7 +30,7 @@ pub const DONE_TITLE: &str = "This computer can ask you now.";
 /// The button that closes the sheet on that `done` page.
 pub const DONE_BUTTON: &str = "Done";
 /// What the `TooOld` page tells the person to run in a terminal for this part.
-pub const TOO_OLD_NOTE: &str = "Run ck setup operator-prompt in a terminal.";
+pub const TOO_OLD_COMMAND: &str = "ck setup operator-prompt";
 
 /// `part.reason` when this account is no administrator and an administrator
 /// has to allow this part.
@@ -120,12 +120,20 @@ pub fn step_for<'a>(
     }
 }
 
-/// The foot for `entry`'s step. A one-part run's failure pages always offer
-/// Try again, which starts that same entry again, even when setup's error
-/// says `retry` is false. Setup's `Unfinished` foot is already the log
-/// button (when known) beside a primary Try again, with Escape closing.
+/// The foot for `entry`'s step. A one-part run's failure pages offer Try
+/// again, which starts that same entry again, even when setup's error says
+/// `retry` is false — except `macos_too_old`, where this Mac's macOS is older
+/// than CortexKit supports and starting setup again can't help: there only
+/// Close stands, as on every other setup. Setup's `Unfinished` foot is
+/// already the log button (when known) beside a primary Try again, with
+/// Escape closing.
 pub fn foot_for(entry: Entry, step: &Step<'_>, words_ready: bool, log: bool) -> Foot {
-    if entry == Entry::OperatorPrompt && matches!(step, Step::Refused(_) | Step::NoResult) {
+    let offers_retry = match step {
+        Step::Refused(error) => error.code.as_deref() != Some(crate::setup::MACOS_TOO_OLD),
+        Step::NoResult => true,
+        _ => false,
+    };
+    if entry == Entry::OperatorPrompt && offers_retry {
         return super::foot(&Step::Unfinished, words_ready, log);
     }
     let mut foot = super::foot(step, words_ready, log);
@@ -139,12 +147,12 @@ pub fn foot_for(entry: Entry, step: &Step<'_>, words_ready: bool, log: bool) -> 
     foot
 }
 
-/// The note on the `TooOld` page for `entry`: names the one command this
-/// entry needs rather than plain `ck setup`.
-pub fn too_old_note(entry: Entry) -> &'static str {
+/// The command the `TooOld` page names for `entry`: the one this entry needs
+/// rather than plain `ck setup`.
+pub fn too_old_command(entry: Entry) -> &'static str {
     if entry == Entry::OperatorPrompt {
-        TOO_OLD_NOTE
+        TOO_OLD_COMMAND
     } else {
-        super::TOO_OLD_NOTE
+        super::TOO_OLD_COMMAND
     }
 }

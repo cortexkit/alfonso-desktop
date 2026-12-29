@@ -8,7 +8,7 @@ use alfonso_core::panes::computer_check::VERIFY_MID;
 use alfonso_core::panes::computers::one_step::Offered;
 use alfonso_core::wire::{
     Op,
-    computers::{Candidate, Candidates, Device, Inventory},
+    computers::{Candidate, Candidates, Device, DeviceEvent, Inventory},
 };
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
@@ -499,4 +499,37 @@ fn a_linux_computer_and_a_phone_on_every_computer_offer_no_card() {
     assert!(!shows(&rt, "Ada’s iPhone works only with mac-garden."));
     letter(&mut rt, "p");
     assert!(seen.ops().is_empty());
+}
+
+#[test]
+fn a_computer_that_is_left_out_stands_greyed_and_takes_no_part() {
+    let seen = Seen::default();
+    let mut rt = window(&seen, answer, vec![]);
+    let words = "office-linux needs a newer CortexKit first";
+    assert!(!shows(&rt, words), "an older service says nothing of it");
+    let leave_out = |rt: &mut Runtime<App>, ids: &[&str]| {
+        rt.update(|s, _| {
+            let mut inventory = s.data.computers.inventory.clone().unwrap();
+            for device in &mut inventory.devices {
+                let out = ids.contains(&device.fingerprint.as_str());
+                device.batch_left_out = out.then(|| "older_version".into());
+            }
+            s.data
+                .computers
+                .apply_devices(DeviceEvent::Snapshot(inventory));
+        });
+        settle(rt, 3);
+    };
+    leave_out(&mut rt, &[LINUX]);
+    assert!(shows(&rt, words));
+    assert!(labelled(&rt, "Pair with your other computers").is_some());
+    leave_out(&mut rt, &[LINUX, VM]);
+    assert!(shows(&rt, words));
+    assert!(shows(&rt, "Test VM needs a newer CortexKit first"));
+    assert!(labelled(&rt, "Pair with your other computers").is_none());
+    letter(&mut rt, "p");
+    assert!(
+        seen.ops().is_empty(),
+        "the key presses no button that isn't there"
+    );
 }

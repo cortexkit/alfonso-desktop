@@ -69,17 +69,19 @@ fn digit(rt: &mut Runtime<App>, digit: &str) {
     press(rt, Key::Text(digit.into()));
 }
 
+/// Where and how long a lasting answer counts, under its sentences.
+const ON: &str = "On studio and laptop \u{b7} Until you revoke it";
+
 #[test]
 fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
     let rt = scene("approval-lasting-email", (1440., 900.));
-    let line = "Cedar may send email with Gmail to zoe@example.com \u{b7} on studio and laptop \u{b7} \
-                Until you revoke it";
-    says(&rt, &[line, "Always allow emails to zoe@example.com"]);
+    let line = "Cedar may send email with Gmail to zoe@example.com";
+    says(&rt, &[line, ON, "Always allow emails to zoe@example.com"]);
     let always = answer(&rt, 2);
     assert_eq!(
         always.label,
         Some(format!(
-            "Always allow emails to zoe@example.com, {}, 2, {line}",
+            "Always allow emails to zoe@example.com, {}, 2, {line}, {ON}",
             computer_check::badge_spoken(computer_check::badge())
         ))
     );
@@ -90,7 +92,7 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
         "Cedar may open example.com and everything below it",
         "Cedar may open www.example.org only",
         "Cedar may open example.net and everything below it",
-        "On studio and laptop \u{b7} Until you revoke it",
+        ON,
     ];
     says(&rt, &lines);
     let tops: Vec<f32> = lines.iter().filter_map(|line| top_of(&rt, line)).collect();
@@ -104,18 +106,17 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
     says(
         &rt,
         &[
-            "Cedar may open example.com and everything below it \u{b7} on studio and laptop \u{b7} \
-             Until you revoke it. From then on, a press is enough for everyday permissions.",
+            "Cedar may open example.com and everything below it",
+            "On studio and laptop \u{b7} Until you revoke it. From then on, a press is enough for \
+             everyday permissions.",
             computer_check::badge(),
         ],
     );
     let rt = scene("approval-lasting-email-long", (980., 640.));
     let long = rt.elements().into_iter().any(|e| {
         e.text.as_deref().is_some_and(|text| {
-            text.ends_with(
-                "\u{b7} on studio, laptop and 1 computer that studio doesn\u{2019}t know \u{b7} \
-                 Until you revoke it",
-            )
+            text == "On studio, laptop and 1 computer that studio doesn\u{2019}t know \u{b7} \
+                     Until you revoke it"
         })
     });
     assert!(long, "the computer without a name is counted");
@@ -198,8 +199,8 @@ fn allow_waits_until_the_words_for_these_ticks_stand_there() {
         lasting_scenes::prepared(s, Some(1), Some(said(&["Cedar may use Gmail"], &[])))
     });
     settle(&mut rt, 2);
-    let line = "Cedar may use Gmail \u{b7} on studio and laptop \u{b7} Until you revoke it";
-    says(&rt, &[line]);
+    let line = "Cedar may use Gmail";
+    says(&rt, &[line, ON]);
     assert!(answer(&rt, 1).focusable);
     // The block stands between the ticks and the answers.
     let block = element(&rt, signs::SIGNS).unwrap().rect[1];

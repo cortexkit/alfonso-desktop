@@ -33,6 +33,8 @@ fn access(package: &str, state: State) -> Access {
         package: package.into(),
         state,
         shared: false,
+        title: None,
+        record: None,
     }
 }
 
@@ -53,7 +55,11 @@ fn both_alfonsos_have_access_while_the_added_server_still_needs_sign_in() {
         );
         let reply = &listed_for["reply"]["body"];
         let rows = list_reply(Ok(serde_json::to_vec(reply).unwrap())).unwrap();
-        assert_eq!(rows, [access("@local/plugin-teamdocs", State::Granted)]);
+        let team_docs = Access {
+            title: Some("Team docs".into()),
+            ..access("@local/plugin-teamdocs", State::Granted)
+        };
+        assert_eq!(rows, [team_docs]);
         let id = reply["result"]["plugins"][0]["permission_id"]
             .as_str()
             .unwrap();
@@ -112,8 +118,8 @@ fn both_plugin_switches_allow_time_for_the_computer_check_but_listing_does_not()
 fn a_plugin_removal_that_was_not_confirmed_does_not_report_off() {
     for (case, expected) in [
         ("operator_declined", Refusal::Declined),
-        ("operator_presence_unavailable", Refusal::CheckUnavailable),
-        ("route_closed", Refusal::CheckCutOff),
+        ("operator_presence_unavailable", Refusal::CheckIncomplete),
+        ("route_closed", Refusal::CheckIncomplete),
     ] {
         let frame: ErrorBody =
             serde_json::from_value(set("confirmation")[case]["error"].clone()).unwrap();
@@ -197,8 +203,8 @@ fn removing_plugin_access_reads_the_same_confirmation_refusals_as_granting_it() 
     );
     for (case, expected) in [
         ("operator_declined", Refusal::Declined),
-        ("operator_presence_unavailable", Refusal::CheckUnavailable),
-        ("route_closed", Refusal::CheckCutOff),
+        ("operator_presence_unavailable", Refusal::CheckIncomplete),
+        ("route_closed", Refusal::CheckIncomplete),
     ] {
         assert_eq!(
             switch_reply(Op::PluginAccessRevoke, Ok(body("removal", case))),
@@ -251,9 +257,9 @@ fn each_pinned_refusal_reads_as_its_own_reason() {
         (
             "confirmation",
             "operator_presence_unavailable",
-            Refusal::CheckUnavailable,
+            Refusal::CheckIncomplete,
         ),
-        ("confirmation", "route_closed", Refusal::CheckCutOff),
+        ("confirmation", "route_closed", Refusal::CheckIncomplete),
         ("install", "plugin_not_installed", Refusal::NotInstalled),
         ("install", "plugin_install_changed", Refusal::InstallChanged),
         ("admission", "unknown_agent", Refusal::UnknownAgent),
@@ -289,7 +295,7 @@ fn each_pinned_refusal_reads_as_its_own_reason() {
 }
 
 /// Service Connections' recorded grants of a local server's plugin
-/// (`fixtures/connections-local-mcp-v1.4/grant.json`): each request names
+/// (`fixtures/connections-local-mcp-v1.6/grant.json`): each request names
 /// the server's digest, or leaves it out, exactly as recorded, and each
 /// recorded answer reads as its own outcome. A missing digest is refused as
 /// a malformed request naming the `server_digest` member; a wrong or
@@ -297,7 +303,7 @@ fn each_pinned_refusal_reads_as_its_own_reason() {
 #[test]
 fn a_local_servers_grant_is_sent_and_answered_as_recorded() {
     let set: Value =
-        serde_json::from_str(fixture!("connections-local-mcp-v1.4/grant.json")).unwrap();
+        serde_json::from_str(fixture!("connections-local-mcp-v1.6/grant.json")).unwrap();
     for (case, expected) in [
         ("accepted", Ok(State::Granted)),
         ("server_changed", Err(Refusal::ServerChanged)),
@@ -391,4 +397,80 @@ fn the_list_says_which_access_is_shared() {
         ..access("@example/plugin-notes", State::Granted)
     };
     assert_eq!(rows, [shared]);
+}
+
+/// The next version names the plugin of every row, granted or not, and also
+/// where its permission is one that grants nothing any more.
+#[test]
+fn the_next_versions_rows_name_their_plugins() {
+    let named = |package: &str, state: State, title: &str| Access {
+        title: Some(title.into()),
+        ..access(package, state)
+    };
+    let (drive, notion) = ("@cortexkit/plugin-drive", "@cortexkit/plugin-notion");
+    let list = fixture!("plugin-access-v1.14/list.json");
+    let two = fixture!("plugin-access-v1.14/list-two-grants.json");
+    let partial = fixture!("plugin-access-v1.14/list-partial-grant.json");
+    let read = |sample: &str, case: Option<&str>| {
+        let sample: Value = serde_json::from_str(sample).unwrap();
+        let reply = case.map_or(&sample, |case| &sample[case]);
+        listed(reply.to_string().as_bytes()).unwrap()
+    };
+    assert_eq!(read(list, Some("empty")), []);
+    assert_eq!(
+        read(list, Some("granted")),
+        [
+            named(drive, State::None, "Drive files"),
+            named(notion, State::Granted, "Notion workspace"),
+        ]
+    );
+    for (sample, case, state) in [
+        (two, Some("list_before"), State::Granted),
+        (two, Some("list_after"), State::None),
+        (partial, None, State::None),
+    ] {
+        assert_eq!(
+            read(sample, case),
+            [named(notion, state, "Notion workspace")]
+        );
+    }
+}
+
+/// A shared permission's row names its signed record, the same that the row
+/// of the Permissions list names.
+#[test]
+fn a_shared_row_names_the_record_its_permission_comes_from() {
+    let exchange: Value =
+        serde_json::from_str(fixture!("shared-permissions-writing-v1.2/access-list.json")).unwrap();
+    let agent = "agent_0000000000000001";
+    let asked: Value = serde_json::from_slice(&list(agent).body()).unwrap();
+    assert_eq!(asked, exchange["request"]);
+    let read = |reply: &Value| listed(reply.to_string().as_bytes()).unwrap();
+    let whole = Access {
+        shared: true,
+        title: Some("Notes".into()),
+        record: Some(Record {
+            grant_id: "00000000000000000000000000000001".into(),
+            row_key: "agent:agent_0000000000000001|package:@example/plugin-notes|*".into(),
+            computers: vec![
+                "0000000000000000000000000000000a".into(),
+                "0000000000000000000000000000000b".into(),
+            ],
+        }),
+        ..access("@example/plugin-notes", State::Granted)
+    };
+    assert_eq!(read(&exchange["reply"]), std::slice::from_ref(&whole));
+    // A name or a record this app can't read is left out, and the row stays.
+    for damaged in [json!(null), json!(7), json!("  "), json!({"grant_id": "a"})] {
+        let mut reply = exchange["reply"].clone();
+        let row = &mut reply["result"]["plugins"][0];
+        row["title"] = damaged.clone();
+        row["fleet"] = damaged;
+        let bare = Access {
+            title: None,
+            record: None,
+            ..whole.clone()
+        };
+        assert_eq!(read(&reply), [bare]);
+    }
 }

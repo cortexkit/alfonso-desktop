@@ -165,6 +165,7 @@ fn held_post(seq: u64, who: &str) -> Row {
         },
         first: true,
         last: true,
+        written_on: None,
         at: None,
         text: format!("post {seq}"),
         quote: None,
@@ -196,6 +197,14 @@ fn the_agree_key_takes_the_post_pointed_at_then_opened_then_reached_then_the_new
     // A number the rows don't hold, or a post on its way, is passed over.
     assert_eq!(target(Some(99), None, Some("sending-send-1")), Some(4));
     assert_eq!(agree_target(&rows[2..], None, None, None), None);
+}
+
+#[test]
+fn the_second_press_of_the_agree_key_keeps_to_the_post_the_first_one_named() {
+    assert_eq!(agree_again(4), "Press A again to agree with #4");
+    assert!(agrees_with_named(4, None), "the pointer is on no post");
+    assert!(agrees_with_named(4, Some(4)));
+    assert!(!agrees_with_named(4, Some(5)), "the pointer went on");
 }
 
 #[test]
@@ -336,6 +345,42 @@ fn a_waiting_post_goes_again_every_five_seconds_and_shows_its_mark_after_six() {
     assert_eq!(writes.due_retries(112.).due.len(), 1);
 }
 
+/// While a room's first post waits, a later one waits behind it, also a new one,
+/// whose press tries the first at once. A post in another room goes.
+#[test]
+fn the_posts_of_a_room_go_in_the_order_they_were_written() {
+    let (mut feed, mut writes, first) = one_post("Do a");
+    let later = |writes: &mut crate::wire::rooms::RoomWrites, feed: &mut RoomFeed, room, id| {
+        let params = crate::wire::rooms::post_params(room, "No, b", id, 1_001, false);
+        writes.begin_send(feed, Op::CoreRoomPost, params)
+    };
+    let refused = || crate::wire::rooms::post_outcome(Op::CoreRoomPost, Err(busy(None)));
+    let ids = |due: crate::wire::rooms::Retries| -> Vec<String> {
+        due.due.into_iter().map(|(id, ..)| id).collect()
+    };
+    let second = later(&mut writes, &mut feed, "rm_one", "send-2");
+    assert!(!writes.stand_behind("rm_one", &second), "nothing waits yet");
+    writes.apply_post_reply(&mut feed, "rm_one", &second, refused());
+    writes.due_retries(0.);
+    writes.apply_post_reply(&mut feed, "rm_one", &first, refused());
+    writes.due_retries(3.);
+    // The second one's own wait ends first; the first one still goes first.
+    assert!(ids(writes.due_retries(6.)).is_empty());
+    assert_eq!(ids(writes.due_retries(8.)), [first.as_str()]);
+    writes.apply_post_reply(&mut feed, "rm_one", &first, refused());
+    writes.due_retries(9.);
+
+    let third = later(&mut writes, &mut feed, "rm_one", "send-3");
+    assert!(writes.stand_behind("rm_one", &third));
+    let elsewhere = later(&mut writes, &mut feed, "rm_two", "send-4");
+    assert!(!writes.stand_behind("rm_two", &elsewhere));
+    for (id, next) in [(&first, 10.), (&second, 11.), (&third, 12.)] {
+        assert_eq!(ids(writes.due_retries(next)), [id.as_str()]);
+        assert!(ids(writes.due_retries(next + 0.5)).is_empty());
+        writes.discard("rm_one", id);
+    }
+}
+
 /// A busy module that says how long to wait is left that long, and at
 /// least thirty seconds; its post waits for it rather than for a link.
 #[test]
@@ -446,11 +491,11 @@ fn kept_posts_come_back_after_a_restart_and_one_cut_off_on_its_way_goes_again() 
     assert!(matches!(posts[2].state, SendState::TryLater(_)));
     let retries = restarted.due_retries(0.);
     assert_eq!(retries.next, Some(5.));
-    let retries = restarted.due_retries(5.);
-    let ids: Vec<_> = retries.due.iter().map(|(id, _, _)| id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [id.as_str(), waiting.as_str(), "send-4"],
-        "a kept post didn't go again"
-    );
+    // Each goes again, once the one before it has gone.
+    for (kept, at) in [(id.as_str(), 5.), (waiting.as_str(), 6.), ("send-4", 7.)] {
+        let retries = restarted.due_retries(at);
+        let ids: Vec<_> = retries.due.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, [kept], "a kept post didn't go again in its turn");
+        restarted.discard("rm_one", kept);
+    }
 }

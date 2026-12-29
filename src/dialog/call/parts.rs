@@ -53,7 +53,7 @@ pub(super) fn draw(
         several_diffs: page::several_named_diffs(tree),
         page: lowered.map(|lowered| PageDraw::new(lowered, width)),
     };
-    let gap = if lowered.is_some() {
+    let gap = if page::has_new_parts(tree) {
         super::view::PART_GAP
     } else {
         S10
@@ -73,7 +73,7 @@ pub(super) fn draw(
                 .iter()
                 .take_while(|item| fact_row(item).is_some())
                 .count();
-        if facts_end >= facts_at + 2 {
+        if facts_end >= facts_at + 2 && !painter.attachments_in(at..facts_end) {
             content = content.child(painter.facts(&tree.blocks, at..facts_end));
             at = facts_end;
             continue;
@@ -87,7 +87,7 @@ pub(super) fn draw(
                     component(&pair[0], "ToolText") && component(&pair[1], "CodeBlock")
                 })
                 .count();
-            if pieces != 0 {
+            if pieces != 0 && !painter.attachments_in(at..at + 1 + pieces * 2) {
                 let end = at + 1 + pieces * 2;
                 content = content.child(painter.refused_change(&tree.blocks, at, end));
                 at = end;
@@ -101,7 +101,9 @@ pub(super) fn draw(
         .page
         .as_ref()
         .and_then(|page| lowered::pictures_not_shown(s, page));
-    content.children(not_shown)
+    content
+        .children(painter.attachments_at(None))
+        .children(not_shown)
 }
 
 struct Painter<'a> {
@@ -114,6 +116,24 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    fn attachments_at(&self, before: Option<&[usize]>) -> impl Iterator<Item = El> {
+        self.page
+            .iter()
+            .filter(move |page| page.lowered.attachments_before.as_deref() == before)
+            .flat_map(move |page| page.attachments(self.s, self.opened))
+    }
+
+    fn attachments_in(&self, group: std::ops::Range<usize>) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            !page.pictures.attached.is_empty()
+                && page
+                    .lowered
+                    .attachments_before
+                    .as_ref()
+                    .is_some_and(|path| group.contains(&path[0]))
+        })
+    }
+
     /// Whether `node` shows nothing on a lowered page: a newer block whose
     /// every part was left out, or a Card holding only such blocks. It takes
     /// no room, so it leaves no empty card or gap.
@@ -123,7 +143,7 @@ impl Painter<'_> {
         };
         match node {
             TreeNode::Component { name, .. } if NEW_PARTS.contains(&name.as_str()) => {
-                page.lowered.block(path).is_none_or(<[_]>::is_empty)
+                page.hides_block(path)
             }
             TreeNode::Component { name, children, .. }
                 if name.as_str() == "Card" && !children.is_empty() =>
@@ -207,6 +227,21 @@ impl Painter<'_> {
     }
 
     fn node(&self, node: &TreeNode, path: &[usize]) -> El {
+        let draw = self.draw_node(node, path);
+        let mut pictures = self.attachments_at(Some(path)).peekable();
+        if pictures.peek().is_none() {
+            draw
+        } else {
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(super::view::PART_GAP)
+                .children(pictures)
+                .child(draw)
+        }
+    }
+
+    fn draw_node(&self, node: &TreeNode, path: &[usize]) -> El {
         if let TreeNode::Component { name, props, .. } = node
             && name.as_str() == "ShellOutput"
             && let Some(shell) = self

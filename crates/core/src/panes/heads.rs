@@ -182,16 +182,15 @@ fn walk<'a>(
 
 /// What a workspace's page says under a workspace head's name: its persona's
 /// title and where the persona comes from, in the words its details use,
-/// then "reports to you" when no head is above it. A dash stands for the
-/// persona until its details have said which it is.
+/// then "reports to you" when no head is above it. Until its details have said
+/// which persona it is, only whom it reports to, or a dash where nothing is
+/// known.
 pub fn head_words(persona: Option<&Persona>, top: bool) -> String {
-    let title = persona_title(persona).filter(|title| !title.is_empty());
-    std::iter::once(title.unwrap_or("—").to_owned())
-        .chain(
-            title
-                .and(persona_subtitle(persona))
-                .map(|source| source.into_owned()),
-        )
+    let Some(title) = persona_title(persona).filter(|title| !title.is_empty()) else {
+        return if top { "Reports to you" } else { "—" }.to_owned();
+    };
+    std::iter::once(title.to_owned())
+        .chain(persona_subtitle(persona).map(|source| source.into_owned()))
         .chain(top.then(|| "reports to you".to_owned()))
         .collect::<Vec<_>>()
         .join(" · ")

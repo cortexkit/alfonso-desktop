@@ -1,4 +1,4 @@
-//! Approving a change of this computer's settings here: the one state every
+//! Approving a change of settings from this computer: the one state every
 //! window shares for it, the check of the person that signs an approval,
 //! and the one call that sends it. Core's rules
 //! (`alfonso_core::settings_card_approval`) decide each step; the ask
@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use alfonso_core::approval_registration::first_allow::SetupRun;
 use alfonso_core::approval_registration::{LiveRoute, LiveRoutes, LocalAction};
-use alfonso_core::settings_card_approval::{Current, Rules, SigningJob, SigningResult};
+use alfonso_core::settings_card_approval::{
+    Current, Origin, Paired, Rules, SigningJob, SigningResult,
+};
 use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::consent::{
     AnswerDelivery, AnswerRequest, answer_delivery, read_card_again,
@@ -67,11 +69,16 @@ impl Settings {
     }
 }
 
-/// A project's name from the registry this computer last read.
-pub(crate) fn project_name(data: &Data, project: &str) -> Option<String> {
-    data.projects
-        .registry
-        .as_ref()
+fn registry<'a>(data: &'a Data, id: &str) -> Option<&'a alfonso_core::wire::projects::Listing> {
+    match data.approvals.computer_of(id) {
+        None => data.projects.registry.as_ref(),
+        Some(computer) => crate::source::project_computers::for_settings(data, computer),
+    }
+}
+
+/// A project's name from the filing computer's registry.
+pub(crate) fn project_name(data: &Data, card: &str, project: &str) -> Option<String> {
+    registry(data, card)
         .and_then(|list| list.project(project))
         .map(|row| row.name.trim())
         .filter(|name| !name.is_empty())
@@ -79,10 +86,8 @@ pub(crate) fn project_name(data: &Data, project: &str) -> Option<String> {
 }
 
 /// A workspace's name from the same registry.
-pub(crate) fn workspace_name(data: &Data, workspace: &str) -> Option<String> {
-    data.projects
-        .registry
-        .as_ref()
+pub(crate) fn workspace_name(data: &Data, card: &str, workspace: &str) -> Option<String> {
+    registry(data, card)
         .and_then(|list| list.workspace(workspace))
         .map(|row| row.name.trim())
         .filter(|name| !name.is_empty())
@@ -94,6 +99,13 @@ impl Data {
     pub(in crate::source) fn settings_cards_follow(&mut self, asks: watch::Sender<bool>) {
         self.approval_keys.settings.asks = Some(asks);
         self.settings_cards_declared();
+    }
+
+    /// Closing the channel ends `consent::watch_here` even during a retry
+    /// pause. The watch owns a connection that outlives the app's right to
+    /// use it. Other computers have their own watches.
+    pub(in crate::source) fn stop_local_approval_watch(&mut self) {
+        self.approval_keys.settings.asks = None;
     }
 
     /// The modules' declarations were read again.
@@ -111,18 +123,49 @@ impl Data {
         read: impl FnOnce(&Current<'_>, &Rules) -> T,
     ) -> T {
         let _ = self.approval_keys.seen();
+        self.with_settings(id, true, now_ms, |current| {
+            read(current, &self.approval_keys.settings.rules)
+        })
+    }
+
+    /// Drawing, pressing and returning from the system prompt must agree on
+    /// the computer, registration and project names, not just the card id.
+    fn with_settings<T>(
+        &self,
+        id: &str,
+        held: bool,
+        now_ms: i64,
+        run: impl FnOnce(&Current<'_>) -> T,
+    ) -> T {
+        let approvals = &self.approvals;
+        let computer = approvals.computer_of(id);
+        let registration = &self.approval_keys.registration;
+        let paired = computer.and_then(|computer| {
+            let route = super::fleet_allow::live_route(self, computer)?;
+            Paired::from_watch(
+                approvals,
+                id,
+                &route,
+                registration,
+                self.known_computer_name(computer)?,
+            )
+        });
+        let origin = match computer {
+            Some(_) => Origin::There(paired.as_ref()),
+            None => Origin::Here,
+        };
         let current = Current {
-            card: self.approvals.cards.get(id),
-            paired: self.approvals.computer_of(id).is_some(),
+            card: approvals.cards.get(id).filter(|_| held),
+            origin,
             epoch: self.sign_ins_transport_epoch,
             advertised: self.module_names.settings_approval(),
-            registration: &self.approval_keys.registration,
-            project_name: &|project| project_name(self, project),
-            workspace_name: &|workspace| workspace_name(self, workspace),
-            naming: self.projects.registry.is_none() && !self.projects.failed,
-            now_ms,
+            registration,
+            project_name: &|project| project_name(self, id, project),
+            workspace_name: &|workspace| workspace_name(self, id, workspace),
+            naming: computer.is_none() && self.projects.registry.is_none() && !self.projects.failed,
+            now_ms: approvals.clock_of(id).their_time(now_ms),
         };
-        read(&current, &self.approval_keys.settings.rules)
+        run(&current)
     }
 
     /// [`Self::settings_card`] for a step that changes the rules, outside a
@@ -135,22 +178,7 @@ impl Data {
         step: impl FnOnce(&Current<'_>, &mut Rules) -> T,
     ) -> T {
         let mut rules = std::mem::take(&mut self.approval_keys.settings.rules);
-        let done = {
-            let approvals = Shown::peek(&self.approvals);
-            let projects = Shown::peek(&self.projects);
-            let current = Current {
-                card: approvals.cards.get(id).filter(|_| held),
-                paired: approvals.computer_of(id).is_some(),
-                epoch: self.sign_ins_transport_epoch,
-                advertised: Shown::peek(&self.module_names).settings_approval(),
-                registration: &self.approval_keys.registration,
-                project_name: &|project| project_name(self, project),
-                workspace_name: &|workspace| workspace_name(self, workspace),
-                naming: projects.registry.is_none() && !projects.failed,
-                now_ms,
-            };
-            step(&current, &mut rules)
-        };
+        let done = self.with_settings(id, held, now_ms, |current| step(current, &mut rules));
         self.approval_keys.settings.rules = rules;
         self.approval_keys.changed();
         done
@@ -158,6 +186,14 @@ impl Data {
 }
 
 impl ApprovalKeys {
+    /// Only a registration read over this link can support a signed answer.
+    /// The ordinary device list need not have made such a read yet.
+    pub(crate) fn paired_settings_opened(&mut self, computer: &str) {
+        if !self.look_only && !self.rules_read_waiting(computer) {
+            self.planned.push(Planned::ReadStatus(computer.to_owned()));
+        }
+    }
+
     /// A settings card of this computer opened: ask it once more, at the
     /// next poll, what it has registered. Connected Devices may have been
     /// updated since the last read and name this computer now. What was read
@@ -178,13 +214,18 @@ impl ApprovalKeys {
     }
 
     /// The signer for one approval of a card titled `title`.
-    pub(crate) fn settings_signer(&self, title: &str) -> Option<store::Signer> {
-        store::Signer::for_this_computer(
+    pub(crate) fn settings_signer(
+        &self,
+        title: &str,
+        computer: Option<&str>,
+    ) -> Option<store::Signer> {
+        store::Signer::for_settings(
             self.store.clone(),
             self.opener.clone(),
             self.system,
             self.daemon.clone(),
             title,
+            computer,
         )
     }
 
@@ -256,10 +297,31 @@ impl Live {
         true
     }
 
+    /// Reuse the paired answer transport, including its cancellation on a
+    /// change of link. Never send a paired signature on the local connection.
+    pub(crate) fn send_paired_settings(
+        &self,
+        data: &mut Data,
+        request: Arc<AnswerRequest>,
+        there: &Paired,
+    ) -> bool {
+        let computer = there.computer();
+        if !data.approvals.held_on(request.id(), Some(computer))
+            || !super::fleet_allow::live_route(data, computer)
+                .is_some_and(|route| there.matches(&route))
+        {
+            return false;
+        }
+        self.send_approval(data, request)
+    }
+
     /// Sends a signed approval once, over the very connection to this
     /// computer its registration was read on. False when that connection is
     /// already another one, and nothing left.
     pub(crate) fn send_settings_approval(&self, data: &Data, request: Arc<AnswerRequest>) -> bool {
+        if !data.approvals.held_on(request.id(), None) {
+            return false;
+        }
         let Some((epoch, consumer)) = self.shared_consumer(data) else {
             return false;
         };

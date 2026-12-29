@@ -11,6 +11,7 @@ mod changes;
 mod choices;
 pub mod folders;
 pub mod kind_review;
+pub mod locate;
 pub mod no_folder;
 mod pack;
 pub mod paired;
@@ -121,7 +122,7 @@ impl ProjectRow<'_> {
     pub fn unapproved(self) -> usize {
         folders(self.project)
             .into_iter()
-            .filter(|folder| folder.state() == Some(ApprovalState::Unapproved))
+            .filter(Folder::can_approve)
             .count()
     }
 }
@@ -222,6 +223,44 @@ impl Folder<'_> {
     pub fn state(&self) -> Option<ApprovalState> {
         Some(self.record?.approval.as_ref()?.state)
     }
+
+    pub fn missing(&self) -> bool {
+        self.record.is_some_and(RootRecord::missing)
+    }
+
+    pub fn can_approve(&self) -> bool {
+        !self.missing()
+            && self.identity_notice().is_none()
+            && self.state() == Some(ApprovalState::Unapproved)
+    }
+
+    pub fn identity_notice(&self) -> Option<&'static str> {
+        use crate::wire::projects::RootIdentity;
+        match self.record?.identity? {
+            // `git init` alone changes what the service knows a folder by.
+            RootIdentity::Replaced => {
+                Some("This folder was replaced or turned into a Git repository.")
+            }
+            RootIdentity::Unbound => Some("This folder hasn’t been linked to the project."),
+            _ => None,
+        }
+    }
+}
+
+pub const FOLDER_MISSING: &str = "Alfonso can’t find or open this folder.";
+pub const ONE_FOLDER_MISSING: &str = "One of its folders can’t be found or opened.";
+pub const FIND_FOLDER: &str = "Check that it’s still there and that its disk is connected.";
+
+pub fn missing_folder_summary(project: &Project) -> Option<&'static str> {
+    let folders = folders(project);
+    folders
+        .iter()
+        .any(Folder::missing)
+        .then_some(if folders.len() == 1 {
+            FOLDER_MISSING
+        } else {
+            ONE_FOLDER_MISSING
+        })
 }
 
 pub fn folders(project: &Project) -> Vec<Folder<'_>> {
@@ -343,10 +382,15 @@ pub fn key(key: &str) -> Option<Key> {
     })
 }
 
+/// An id that nothing had before: `name` as far as an id can hold it, and
+/// `own`, which is random. What modules keep of a removed project, such as its
+/// memories, stays under the project's id. An id made of the name alone would
+/// hand that to the next project of the same name, and nothing in `held`, which
+/// lists what there is now, would show it.
 fn fresh_id<'a>(
     prefix: &str,
     name: &str,
-    fallback: &str,
+    own: &str,
     held: impl Iterator<Item = &'a str>,
 ) -> String {
     let mut slug = String::new();
@@ -366,7 +410,18 @@ fn fresh_id<'a>(
         separates = false;
     }
     let slug = slug.trim_end_matches('-');
-    let base = format!("{prefix}-{}", if slug.is_empty() { fallback } else { slug });
+    // Entorhinal keeps "implicit" and a number for ids of its own.
+    let number = slug
+        .split('-')
+        .next()
+        .and_then(|word| word.strip_prefix("implicit"));
+    let kept = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let slug = if number.is_some_and(kept) { "" } else { slug };
+    let base = if slug.is_empty() {
+        format!("{prefix}-{own}")
+    } else {
+        format!("{prefix}-{slug}-{own}")
+    };
     let held: HashSet<_> = held.collect();
     if !held.contains(base.as_str()) {
         return base;
@@ -377,22 +432,30 @@ fn fresh_id<'a>(
         .expect("a finite list cannot use every id")
 }
 
-pub fn new_project_id(list: &Listing, name: &str, fallback: &str) -> Option<String> {
+/// The random part of new ids, from a request key that nothing else has.
+pub fn id_part(key: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:08x}", hasher.finish() as u32)
+}
+
+pub fn new_project_id(list: &Listing, name: &str, own: &str) -> Option<String> {
     let projects = list.projects.as_ref()?;
     Some(fresh_id(
         "pj",
         name,
-        fallback,
+        own,
         projects.iter().filter_map(Project::id),
     ))
 }
 
-pub fn new_workspace_id(list: &Listing, name: &str, fallback: &str) -> Option<String> {
+pub fn new_workspace_id(list: &Listing, name: &str, own: &str) -> Option<String> {
     let workspaces = list.workspaces.as_ref()?;
     Some(fresh_id(
         "wk",
         name,
-        fallback,
+        own,
         workspaces
             .iter()
             .filter_map(|workspace| workspace.workspace_id.as_deref()),

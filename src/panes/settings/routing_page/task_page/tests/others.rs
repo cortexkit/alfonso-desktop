@@ -54,6 +54,30 @@ fn a_panel_shows_its_seats_and_takes_a_number_within_its_limits() {
 }
 
 #[test]
+fn a_panel_says_its_repeated_vacancy_reason_once_below_the_empty_seats() {
+    let page = page_with(|page| {
+        row(page, "tasks", RESEARCH)["panels"][0]["wanted"]["value"] = json!(4);
+    });
+    let rt = opened(RESEARCH, &page);
+    let elements = rt.elements();
+    let said = |words| {
+        elements
+            .iter()
+            .filter(move |e| !e.exiting && e.text.as_deref() == Some(words))
+    };
+    let empty: Vec<_> = said("Empty").collect();
+    assert_eq!(empty.len(), 2);
+    let reasons: Vec<_> =
+        said("No other maker has an allowed model that is good enough and has quota.").collect();
+    let [reason] = reasons.as_slice() else {
+        panic!("the panel should show the reason once")
+    };
+    for seat in empty {
+        assert!(reason.rect[1] >= seat.rect[1] + seat.rect[3]);
+    }
+}
+
+#[test]
 fn chats_keep_their_models_and_lead_to_the_models_tab() {
     let mut rt = opened(CHATS, &sample(PAGE));
     assert!(says(&rt, words::CHAT) && says(&rt, words::CHAT_ABOUT));

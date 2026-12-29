@@ -50,6 +50,14 @@ Automations (Basal) handoff for `flows-phone-v1.13`, manifest SHA-256
 `b61f800323460440c0f893dce6705ea7b5444d468ec6b41f8fadedb23782ab36`.
 It preserves the producer's README, manifest, and all 60 JSON samples.
 
+## Adding a computer with an emailed code
+
+[`login-email-json-v1`](login-email-json-v1/) holds the recordings of
+`ck account login` from `cortexkit-account` at its tag `v0.1.5`, commit
+`2b774a006c20`, `crates/account-cli/tests/fixtures/login-email-json-v1`. It
+keeps the synthetic recordings, the producer’s README, and `SHA256SUMS` byte
+for byte.
+
 ## History of answers
 
 [`answer-history-v1.1`](answer-history-v1.1/) is Approvals'

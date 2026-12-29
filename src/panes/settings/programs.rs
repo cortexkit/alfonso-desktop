@@ -51,9 +51,10 @@ pub(super) fn part(s: &InWindow, pane: u64, module: &str, width: f32) -> Option<
         return None;
     }
     let count = rows.len();
+    let listed = super::rules::module_row(&s.data.settings, module).is_some();
     let rows = rows.into_iter().enumerate().map(|(i, program)| {
         let edge = Edge::at(i, count);
-        super::frame_with_divider(card_row(s, pane, width, program), edge, p, || {
+        super::frame_with_divider(card_row(s, pane, width, program, listed), edge, p, || {
             row()
                 .w_full()
                 .px(UPDATES_ROW_START)
@@ -71,7 +72,6 @@ pub(super) fn part(s: &InWindow, pane: u64, module: &str, width: f32) -> Option<
                 styled(rules::PROGRAMS, UPDATES_SECTION, p.ink)
                     .role("heading")
                     .label(rules::PROGRAMS)
-                    .px(S4)
                     .min_w(0.),
             )
             .child(
@@ -85,7 +85,7 @@ pub(super) fn part(s: &InWindow, pane: u64, module: &str, width: f32) -> Option<
     )
 }
 
-fn card_row(s: &InWindow, pane: u64, width: f32, program: Row) -> El {
+fn card_row(s: &InWindow, pane: u64, width: f32, program: Row, listed: bool) -> El {
     let p = &s.palette;
     let spoken = format!("{}, {}", program.name, program.facts);
     let words = col()
@@ -119,18 +119,19 @@ fn card_row(s: &InWindow, pane: u64, width: f32, program: Row) -> El {
             let key = button_key(pane, &program.harness, opens);
             let harness = program.harness.clone();
             let from = key.clone();
-            crate::ui::pressable(
-                action::button(p, &label, Weight::Plain, Size::Compact, true)
-                    .key(key)
-                    .label(format!("{label} {}", program.name)),
-                move |s: &mut App, tx: &mut Tx| {
-                    let write = match opens {
-                        Opens::Remove => Write::Remove,
-                        Opens::Install | Opens::Settings => Write::Install,
-                    };
-                    crate::dialog::harness_program::open(s, &harness, write, false, &from, tx);
-                },
-            )
+            let button = action::button(p, &label, Weight::Plain, Size::Compact, listed)
+                .key(key)
+                .label(format!("{label} {}", program.name));
+            if !listed {
+                return button.disabled(true).focusable(false);
+            }
+            crate::ui::pressable(button, move |s: &mut App, tx: &mut Tx| {
+                let write = match opens {
+                    Opens::Remove => Write::Remove,
+                    Opens::Install | Opens::Settings => Write::Install,
+                };
+                crate::dialog::harness_program::open(s, &harness, write, false, &from, tx);
+            })
         })
         .collect();
     let controls = (!buttons.is_empty()).then(|| row().center_y().gap(S6).children(buttons));

@@ -4,6 +4,7 @@
 //! fields and Settings' dropdown, and Backup & Restore's list rows with an
 //! icon. Nothing here acts on a press: the pages are pictures.
 
+use alfonso_core::phrases::Sentences as _;
 use rune::{El, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
 
 use super::pages::{End, Field, Glyph, Opt, Part, Row};
@@ -219,8 +220,9 @@ fn list_row(s: &App, one: &Row) -> El {
     let end = match one.end {
         End::Nothing => None,
         End::Button(words) => Some(
-            action::button(p, words, Weight::Plain, Size::Compact, true)
-                .label(alfonso_core::spoken::about(words, one.name)),
+            action::button(p, words, Weight::Plain, Size::Compact, true).label(
+                alfonso_core::spoken::about(words, one.name, sentences::Language::English),
+            ),
         ),
         End::Done(words) => Some(tag(
             s,
@@ -236,7 +238,7 @@ fn list_row(s: &App, one: &Row) -> El {
         .into_iter()
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join(". ");
+        .sentences();
     row()
         .role("listitem")
         .label(spoken)

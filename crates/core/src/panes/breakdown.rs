@@ -17,18 +17,13 @@ pub struct Kind {
     pub colour: String,
     /// Absent when its size is not known, which is not the same as none.
     tokens: Option<f64>,
-    /// The size is an estimate rather than counted.
-    estimate: bool,
 }
 
 impl Kind {
-    /// A size, "~" before an estimate, or a dash when it is not known.
+    /// A new step can alternate between estimated and counted tokens. Use
+    /// the same compact label so the legend doesn't change width each time.
     pub fn size(&self) -> String {
-        match self.tokens {
-            Some(t) if self.estimate => format!("~{}", tokens(t)),
-            Some(t) => tokens(t),
-            None => DASH.into(),
-        }
+        self.tokens.map_or_else(|| DASH.into(), tokens)
     }
 
     pub fn open_label(&self) -> String {
@@ -171,7 +166,6 @@ pub fn sample_shown(context: &Context) -> Shown {
                     name: part.name.clone(),
                     colour: part.kind.clone(),
                     tokens: Some(part.tokens),
-                    estimate: false,
                 })
                 .collect(),
         ),
@@ -222,7 +216,7 @@ pub fn live_shown(breakdown: &Breakdown) -> Shown {
         .iter()
         .partition(|part| part.tokens.is_some());
     // A kind sized at nothing, such as the last message of an idle session,
-    // is left out: its row would read "~0" beside a bar with no segment.
+    // is left out: its row would read "0" beside a bar with no segment.
     let mut kinds: Vec<_> = sized
         .into_iter()
         .filter(|part| part.tokens != Some(0))
@@ -230,7 +224,6 @@ pub fn live_shown(breakdown: &Breakdown) -> Shown {
             name: kind_name(&part.part),
             colour: part.part.clone(),
             tokens: part.tokens.map(|t| t as f64),
-            estimate: part.estimate,
         })
         .collect();
     if let Some(rest) = breakdown.unattributed.filter(|&rest| rest > 0) {
@@ -238,7 +231,6 @@ pub fn live_shown(breakdown: &Breakdown) -> Shown {
             name: "Other".into(),
             colour: "unattributed".into(),
             tokens: Some(rest as f64),
-            estimate: false,
         });
     }
     Shown {
@@ -406,12 +398,36 @@ mod tests {
             None,
         ));
         let kind = &shown.kinds[0];
-        assert_eq!(kind.legend_label(None), "Tool definitions, ~12k tokens");
+        assert_eq!(kind.legend_label(None), "Tool definitions, 12k tokens");
         assert_eq!(kind.legend_label(Some("")), kind.legend_label(None));
         assert_eq!(
             kind.legend_label(Some("25%")),
-            "Tool definitions, ~12k tokens, 25%"
+            "Tool definitions, 12k tokens, 25%"
         );
+    }
+
+    #[test]
+    fn estimates_and_counts_have_the_same_size_and_spoken_label_across_steps() {
+        for estimate in [true, false, true] {
+            let read = breakdown(
+                vec![
+                    part("tool_definitions", Some(25_000), estimate),
+                    part("system_prompt", Some(7_000), !estimate),
+                    part("user_messages", Some(63), estimate),
+                ],
+                None,
+            );
+            let shown = live_shown(&read);
+            assert_eq!(
+                shown.kinds.iter().map(Kind::size).collect::<Vec<_>>(),
+                ["25k", "7k", "63"]
+            );
+            assert_eq!(
+                shown.kinds[0].legend_label(Some("23%")),
+                "Tool definitions, 25k tokens, 23%"
+            );
+            assert_eq!(read.parts[0].estimate, estimate);
+        }
     }
 
     #[test]
@@ -442,7 +458,7 @@ mod tests {
         );
         assert_eq!(
             shown.kinds.iter().map(Kind::size).collect::<Vec<_>>(),
-            ["~136k", "~132k", "~12k", "~11k", "200k"]
+            ["136k", "132k", "12k", "11k", "200k"]
         );
         assert_eq!(
             shown.segments().collect::<Vec<_>>(),
@@ -475,7 +491,7 @@ mod tests {
             );
             assert_eq!(
                 shown.kinds.iter().map(Kind::size).collect::<Vec<_>>(),
-                ["~3k", "62"]
+                ["3k", "62"]
             );
             assert_eq!(
                 shown.segments().collect::<Vec<_>>(),
@@ -597,7 +613,7 @@ mod tests {
                 .kinds
                 .into_iter()
                 .map(|kind| {
-                    assert!(!kind.estimate);
+                    assert!(!kind.size().starts_with('~'));
                     (kind.colour, kind.name)
                 })
                 .collect::<Vec<_>>()
@@ -669,7 +685,7 @@ mod tests {
             part_gap: 8.,
             share_width: 42.,
         };
-        // "Tool definitions" (about 90 points) and "~21k" (about 28), in the
+        // "Tool definitions" (about 90 points) and "121k" (about 28), in the
         // Focus view's default breakdown pane, about 359 points wide.
         assert!(two_columns_fit(359., 90., 28., false, &spacing));
         assert!(!two_columns_fit(318., 90., 28., false, &spacing));

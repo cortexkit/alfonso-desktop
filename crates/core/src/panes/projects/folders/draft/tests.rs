@@ -169,7 +169,7 @@ fn project_folders_url_not_public_holds_add_until_the_address_or_choice_changes(
     let mut draft = Draft::default();
     draft.set_start(StartWith::PublicAddress);
     draft.edit_address("https://example.org/studio/garden.git");
-    draft.failed(FailReason::UrlNotPublic);
+    draft.failed(&FailReason::UrlNotPublic);
     assert_eq!(draft.source(), Err(Hold::Blocked(Block::Private)));
     assert_eq!(
         draft.note().unwrap().title,
@@ -184,7 +184,7 @@ fn project_folders_url_not_public_holds_add_until_the_address_or_choice_changes(
     );
     draft.edit_address("https://example.org/studio/garden.git");
     assert_eq!(draft.block(), None);
-    draft.failed(FailReason::UrlNotPublic);
+    draft.failed(&FailReason::UrlNotPublic);
     draft.set_start(StartWith::NewEmptyFolder);
     assert_eq!(draft.block(), None);
 }
@@ -193,7 +193,7 @@ fn project_folders_url_not_public_holds_add_until_the_address_or_choice_changes(
 fn project_folders_installation_not_bound_needs_a_new_read_and_choice() {
     let mut cooldowns = Cooldowns::default();
     let mut draft = github(&mut cooldowns);
-    draft.failed(FailReason::InstallationNotBound);
+    draft.failed(&FailReason::InstallationNotBound);
     assert_eq!(draft.source(), Err(Hold::Blocked(Block::Unbound)));
     assert!(
         !draft.choose_account(1),
@@ -248,7 +248,7 @@ fn project_folders_resolved_failures_leave_the_form_ready_for_a_new_add() {
         let mut draft = Draft::default();
         draft.set_start(StartWith::PublicAddress);
         draft.edit_address("https://example.org/studio/garden.git");
-        draft.failed(reason);
+        draft.failed(&reason);
         assert!(draft.source().is_ok(), "{reason:?}");
     }
     let mut draft = Draft::default();

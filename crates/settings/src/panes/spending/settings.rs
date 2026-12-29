@@ -24,6 +24,10 @@ pub const AT_LIMIT: &str = "/spend_limits/at_limit";
 /// the others: `"keep_going"` or `"stop"`.
 pub const WHEN_UNREACHABLE: &str = "/spend_limits/when_unreachable";
 
+/// The time zone whose midnight starts the day and the month, by its IANA
+/// name. Without one, each computer counts in its own.
+pub const TIME_ZONE: &str = "/spend_limits/time_zone";
+
 /// A day's limit and a month's, in each limit's object.
 pub const DAY: &str = "day_usd";
 pub const MONTH: &str = "month_usd";

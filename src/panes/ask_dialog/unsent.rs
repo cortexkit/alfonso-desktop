@@ -7,8 +7,10 @@
 //!
 //! What waits belongs to the app, not to a dialog
 //! ([`super::State::sent_questions`]), so an ask opened again, in any window,
-//! shows its question as it stands.
+//! shows its question as it stands. The drafts file holds each one from
+//! before its first request leaves, so a restart changes nothing for it.
 
+use alfonso_core::drafts::Shared;
 use alfonso_core::gate::Press;
 use alfonso_core::panes::ask_dialog::unsent::{self as rules, Due};
 use alfonso_core::panes::ask_dialog::{answer, composer};
@@ -42,6 +44,15 @@ pub(super) struct Route {
 }
 
 impl Route {
+    /// The route of a question kept from before the app's start: none, so it
+    /// goes at once when the app first has a link to send it by.
+    fn none() -> Self {
+        Self {
+            connection: None,
+            place: WritePlace::Here,
+        }
+    }
+
     pub(super) fn now(s: &App, ask: &str) -> Self {
         Self {
             // 0 stands for a connection that dropped.
@@ -56,6 +67,71 @@ impl Route {
             WritePlace::Waiting(_) => false,
             WritePlace::Paired { .. } => true,
         }
+    }
+}
+
+/// Takes back, at the app's start, the questions the drafts file kept. One
+/// whose photo is gone from the disk can't go as the person sent it: its
+/// words are the draft in the box then.
+pub(super) fn restore(s: &mut App) {
+    let state = Shown::quiet(&mut s.panes.ask_dialog);
+    for (ask, saved) in Shown::peek(&s.drafts).questions() {
+        let Some(rules::Restored {
+            draft,
+            later,
+            length,
+            send,
+            state: stands,
+        }) = saved.restored()
+        else {
+            alfonso_core::log_line!("asks: a photo of the question about {ask} is gone");
+            continue;
+        };
+        state
+            .drafts
+            .insert(draft_at(ask, ASKED), Shared::new(later));
+        state.sent_questions.insert(
+            ask.clone(),
+            OutgoingQuestion {
+                draft,
+                length,
+                send,
+                state: stands,
+                route: Route::none(),
+            },
+        );
+    }
+}
+
+/// Makes the drafts file hold every question that wasn't taken yet as it
+/// stands now; the file saves a change at once.
+fn keep(s: &mut App) {
+    let state = Shown::peek(&s.panes.ask_dialog);
+    let drafts = Shown::quiet(&mut s.drafts);
+    let gone: Vec<String> = drafts
+        .questions()
+        .keys()
+        .filter(|ask| !state.sent_questions.contains_key(*ask))
+        .cloned()
+        .collect();
+    for ask in &gone {
+        drafts.set_question(ask, None);
+    }
+    for ask in state.sent_questions.keys() {
+        state.keep_question(drafts, ask);
+    }
+}
+
+/// Before a request of the question about ask `ask` leaves: writes the file
+/// with the question on its way, so that the app ending before the answer
+/// leaves it as one that may have arrived. With nothing to leave by, no
+/// request goes, and the file stays as it is.
+pub(super) fn keep_before_it_leaves(s: &mut App, ask: &str) {
+    if Route::now(s, ask).can_leave() {
+        keep(s);
+        // The press passed the input gate, or no script drives the window
+        // whose poll let it go.
+        Shown::quiet(&mut s.drafts).flush_pending(false);
     }
 }
 
@@ -134,8 +210,8 @@ pub(super) fn recorded(s: &App, ask: &str, question: &OutgoingQuestion) -> bool 
 
 /// At each frame: lets go of every question the thread holds by now or
 /// whose ask ended, sends each that waited long enough, and wakes the window
-/// for the next. A window a script drives sends nothing. Returns whether
-/// anything drawn changed.
+/// for the next. A window a script drives sends and saves nothing. Returns
+/// whether anything drawn changed.
 pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
     let mut changed = settle(s);
     if s.windows.get(here).gate.looks_only() || s.sample() {
@@ -160,6 +236,7 @@ pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
         }
         changed |= send::land_replies(s, here);
     };
+    keep(s);
     tx.wake_at_key(WAKE, now.wake(next.unwrap_or(f64::INFINITY)));
     changed
 }
@@ -175,7 +252,9 @@ fn settle(s: &mut App) -> bool {
         }
         if recorded(s, ask, question) {
             done.push((ask.clone(), true));
-        } else if !s.model.asks.iter().any(|held| held.id == *ask) && s.data.asks.over(ask) {
+        } else if !s.model.asks.iter().any(|held| held.id == *ask)
+            && over(s, ask, question.send.computer.as_deref())
+        {
             done.push((ask.clone(), false));
         }
     }
@@ -190,6 +269,19 @@ fn settle(s: &mut App) -> bool {
         }
     }
     !done.is_empty()
+}
+
+/// Whether ask `ask`, whose question is for `computer`, is known to have
+/// ended. After a start this computer's list can be read before a paired
+/// one's, so the ask is over only once its own computer's list is here, or
+/// that computer is known not to be paired any more.
+fn over(s: &App, ask: &str, computer: Option<&str>) -> bool {
+    s.data.asks.over(ask)
+        && computer.is_none_or(|computer| {
+            s.data.asks.read_on(Some(computer))
+                || (s.data.links.pairings_known()
+                    && !s.data.links.paired_computers().contains(computer))
+        })
 }
 
 /// The questions that go again by themselves at `now`, by ask, and when the
@@ -299,6 +391,7 @@ fn take_back(s: &mut App, ask: &str, at: i64, tx: &mut Tx) {
         composer::restore_question(question.draft, written),
     );
     s.panes.ask_dialog.save_field(&mut s.drafts, ask, ASKED);
+    super::photos::draw_again(s, ask, ASKED);
     each_dialog(s, ask, Opened::take_bubble_away);
     crate::ui::focus(tx, QUESTION);
 }

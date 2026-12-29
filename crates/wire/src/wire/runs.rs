@@ -62,6 +62,9 @@ pub struct Measurement {
 /// One step of a session, or one segment of a Broca run.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Item {
+    /// The payer and price may each be estimated. Older replies mark neither.
+    #[serde(default, deserialize_with = "crate::wire::paid_extras::item")]
+    pub paid_extra: Option<crate::wire::paid_extras::PaidExtra>,
     /// A harness step's producer reference.
     pub step_ref: Option<String>,
     /// A Broca run segment's fact id, which is not a feed step.

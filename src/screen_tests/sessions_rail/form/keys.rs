@@ -95,9 +95,8 @@ fn from_a_page_the_command_list_reaches_both_lists_and_a_new_session() {
     assert!(opens(&a).is_empty());
 }
 
-/// The rows are there only where the rail offers what they do: neither in a
-/// window that doesn't offer Sessions, as every window of an ordinary build,
-/// and no new session where no computer is ready for one.
+/// The commands show the other rail list and offer a new session only when
+/// a computer is ready for one.
 #[test]
 fn the_command_list_offers_of_sessions_only_what_the_rail_does() {
     let mut rig = connected((1280., 800.));
@@ -120,10 +119,6 @@ fn the_command_list_offers_of_sessions_only_what_the_rail_does() {
     assert_eq!(named(&mut rig), [SHOW_SESSIONS]);
     rig.ready_here();
     assert_eq!(named(&mut rig), [NEW_SESSION, SHOW_SESSIONS]);
-    rig.rt
-        .update(|s, _| s.windows.first_mut().quick_sessions.offered = false);
-    settle(&mut rig.rt, 2);
-    assert_eq!(named(&mut rig), Vec::<&str>::new());
 }
 
 /// Asked for before anything was read, the Sessions list takes the keyboard to

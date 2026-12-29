@@ -5,24 +5,31 @@
 //! this computer's AI Model Routing lists for its runners, read afresh
 //! each time the dialog opens and at each Try again; the model catalog
 //! never adds a model or stands in for one, and nothing typed is taken as
-//! a model. Each window has its own dialog, bound to the setting, the page
+//! a model. A setting can take fewer than those: only the models its own
+//! schema lists, or only one provider's, whose id is then stored alone
+//! ([`Kind`]). Where a map holds an object under each model, the model
+//! chosen goes to the sheet for the new entry ([`super::sheet`]), and
+//! nothing changes before that sheet's own Add. Each window has its own dialog, bound to the setting, the page
 //! and the connection it was opened on: once any of them changes, the
 //! dialog closes and nothing it showed can change the draft.
 
 use alfonso_core::panes::settings::Page;
+use alfonso_core::panes::settings::editing::complete_add::Place;
 use alfonso_core::panes::settings::editing::model_keys::{ModelTarget, Restriction, ValueTarget};
 use alfonso_core::panes::settings::editing::{self, DraftForms};
 use alfonso_core::panes::settings::models::Offer;
-use alfonso_core::panes::settings::words;
+use alfonso_core::panes::settings::models::kinds::{self, Kind};
+use alfonso_core::panes::settings::{review, words};
 use alfonso_core::wire::model_names::Names;
 use alfonso_core::wire::settings::DraftKey;
 use rune::{El, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
 
-use super::{act, fields, key_for, settings_pane, views};
+use super::{act, fields, key_for, settings_pane, sheet, views, views_mut};
 use crate::dialog::Dialog;
 use crate::shown::Shown;
-use crate::source::settings_reads::{Connection, Driver, ModelAnswer};
+use crate::source::settings_reads::{Connection, Driver, ModelAnswer, ModelList, ModelSource};
+use crate::state::window::WindowState;
 use crate::state::{App, WindowId};
 
 mod choice;
@@ -41,6 +48,8 @@ const NOT_ALLOWED: &str = "Not allowed here";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Keys,
+    /// A key of a map whose values are objects.
+    Entry,
     Field,
     Item(usize),
     Append,
@@ -50,7 +59,7 @@ impl Target {
     /// Whether the model chosen is added, rather than put in place of a
     /// value: the dialog's title and its button say which.
     fn adds(self) -> bool {
-        matches!(self, Self::Keys | Self::Append)
+        matches!(self, Self::Keys | Self::Entry | Self::Append)
     }
 }
 
@@ -89,9 +98,38 @@ impl Opener {
         }
     }
 
+    /// Which models the control's setting takes. None once the schema no
+    /// longer has it as a setting for a model.
+    fn kind(&self, s: &App) -> Option<Kind> {
+        let schema = s.data.settings.schemas.get(&self.key.module_id)?;
+        let schema = schema.as_ref().ok()?;
+        match self.target {
+            Target::Keys | Target::Entry => Some(Kind::Any),
+            Target::Field | Target::Item(_) => Kind::at(schema, &self.anchor),
+            Target::Append => Kind::of_items(schema, &self.path),
+        }
+    }
+
+    /// Whether the setting also takes one thinking level of a model.
+    fn takes_level(&self, s: &App) -> bool {
+        let Some(Ok(schema)) = s.data.settings.schemas.get(&self.key.module_id) else {
+            return false;
+        };
+        let at = |path: &str| editing::known_field(schema, path);
+        let field = match self.target {
+            // No text field takes a key of a map of single values.
+            Target::Keys => None,
+            Target::Entry => at(&self.path),
+            Target::Field | Target::Item(_) => at(&self.anchor),
+            Target::Append => at(&self.path).and_then(|list| list.items.as_deref()),
+        };
+        field.is_some_and(kinds::takes_level)
+    }
+
     fn model_target(&self) -> ModelTarget<'_> {
         match self.target {
             Target::Keys => ModelTarget::Keys(&self.path),
+            Target::Entry => ModelTarget::Entry(&self.path),
             Target::Field => ModelTarget::Value(ValueTarget::Field(&self.path)),
             Target::Item(at) => ModelTarget::Value(ValueTarget::Item(&self.path, at)),
             Target::Append => ModelTarget::Value(ValueTarget::Append(&self.path)),
@@ -117,7 +155,7 @@ fn held(forms: &DraftForms<'_>, opener: &Opener) -> Held {
                 })
                 .collect()
         }),
-        Target::Field => Some(vec![(
+        Target::Entry | Target::Field => Some(vec![(
             opener.path.clone(),
             true,
             forms.level_value(&opener.path),
@@ -176,6 +214,49 @@ pub struct Opened {
     /// Whether the arrow keys last moved the pick, so the picked row shows
     /// its exact provider and model as the pointer resting on it would.
     keyed: bool,
+    /// Whether the choice stands over the sheet for a new entry, to change
+    /// the model the sheet has: what is chosen goes back to that sheet.
+    over_sheet: bool,
+    /// Whether the setting also takes one thinking level of a model, which
+    /// is typed.
+    levels: bool,
+    /// The model picked as the dialog opened, which a sheet had chosen.
+    began: Option<String>,
+    /// The values of a setting's own list that this computer can't use for
+    /// want of something, each with what it needs.
+    unmet: Vec<(String, String)>,
+    /// Read once for this opening. A new module catalog invalidates the
+    /// old reasons, even if the setting still offers the same model ids.
+    speech: Option<alfonso_core::wire::voice::engines::Engines>,
+    catalog: u64,
+}
+
+impl Opened {
+    /// Whether a model was picked, or a value given to go in with it.
+    pub(crate) fn holds_changes(&self) -> bool {
+        let given = |column: &Column| column.given != values::Given::Start;
+        self.choice.picked_value() != self.began || self.columns.iter().any(given)
+    }
+}
+
+/// What a choice listed, found and picked, kept by the sheet for a new
+/// entry while the sheet has the model chosen. Going back to the choice
+/// finds all of it again, without asking Routing twice.
+#[derive(Clone)]
+struct Kept {
+    choice: Choice,
+    connection: Connection,
+}
+
+/// A model chosen for a new entry of a map, on its way to the entry's sheet
+/// and back.
+#[derive(Clone)]
+pub(super) struct Chosen {
+    /// The map's new key, byte for byte.
+    pub(super) key: String,
+    /// The model as a person reads it.
+    pub(super) name: String,
+    kept: Kept,
 }
 
 impl Opened {
@@ -186,9 +267,14 @@ impl Opened {
     }
 }
 
+fn is_choice(dialog: &Dialog) -> bool {
+    matches!(dialog, Dialog::SettingsModel(_))
+}
+
 /// The window's own choice, read without marking anything that draws it.
+/// Another dialog can stand over it: what it asked for still lands in it.
 fn own(s: &App, window: WindowId) -> Option<&Opened> {
-    match Shown::peek(&s.windows.get(window).dialog).as_ref()? {
+    match s.windows.get(window).peek_dialog(is_choice)? {
         Dialog::SettingsModel(opened) => Some(opened),
         _ => None,
     }
@@ -197,21 +283,21 @@ fn own(s: &App, window: WindowId) -> Option<&Opened> {
 /// Changes window `window`'s choice through `change`, which says whether
 /// anything a draw shows changed.
 fn change(s: &mut App, window: WindowId, change: impl FnOnce(&mut Opened) -> bool) -> bool {
-    let mut changed = false;
-    Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-        if let Some(Dialog::SettingsModel(opened)) = dialog {
-            changed = change(opened);
-        }
-        changed
-    });
-    changed
+    change_in(s.windows.get_mut(window), change)
+}
+
+/// [`change`], for a caller that reads the rest of the app meanwhile.
+fn change_in(held: &mut WindowState, change: impl FnOnce(&mut Opened) -> bool) -> bool {
+    held.change_dialog(is_choice, |dialog| match dialog {
+        Dialog::SettingsModel(opened) => change(opened),
+        _ => false,
+    })
 }
 
 /// Window `window`'s choice, to change something any draw of it shows.
 /// A window holding no choice is looked at without marking it changed.
 fn opened_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
-    own(s, window)?;
-    match s.windows.get_mut(window).dialog.as_mut()? {
+    match s.dialog_in_mut(window, is_choice)? {
         Dialog::SettingsModel(opened) => Some(opened),
         _ => None,
     }
@@ -287,11 +373,17 @@ fn allows(
 /// For scenes: opens a choice on the map at `path` in the first window,
 /// with `query` typed in its search.
 pub(super) fn scene_picker(s: &mut App, key: DraftKey, path: &str, query: &str) {
+    scene_open(s, &key, path, Target::Keys, query);
+}
+
+/// For scenes: opens a choice for `target` at `path` in the first window,
+/// with `query` typed in its search.
+pub(super) fn scene_open(s: &mut App, key: &DraftKey, path: &str, target: Target, query: &str) {
     let window = s.windows.first_id();
     let Some(pane) = settings_pane(s, window) else {
         return;
     };
-    let opener = Opener::new(s, &key, (path, path), Target::Keys, None);
+    let opener = Opener::new(s, key, (path, path), target, None);
     if start(s, window, pane, opener) {
         if let Some(opened) = opened_mut(s, window) {
             opened.edit = TextEdit::new(query);
@@ -324,6 +416,19 @@ pub(super) fn scene_answers(
     }
 }
 
+pub(super) fn scene_task(
+    s: &mut App,
+    list: alfonso_core::wire::ladder_choices::Choices,
+    pick: (&str, &str),
+) {
+    let window = s.windows.first_id();
+    change(s, window, |opened| {
+        opened.choice.take_task(opened.choice.attempt(), Some(list))
+    });
+    derive(s, window);
+    update(s, window, |choice, _| choice.pick(pick.0, pick.1));
+}
+
 /// For a sample scene, which presses nothing: turns the first window's
 /// pay-per-token switch to `paid` and shows only `provider`'s models, or
 /// every provider's, then picks `pick` when the list in sight offers it,
@@ -342,6 +447,15 @@ pub(super) fn scene_filters(
     });
     if let Some((provider, model)) = pick {
         update(s, window, |choice, _| choice.pick(provider, model));
+    }
+}
+
+/// For a sample scene: puts the model picked on the sheet for its new
+/// entry, as Continue does.
+pub(super) fn scene_continue(s: &mut App) {
+    let window = s.windows.first_id();
+    if let Some((opener, chosen)) = chosen_entry(s, window) {
+        to_sheet(s, window, &opener, chosen);
     }
 }
 
@@ -370,23 +484,44 @@ fn open(s: &mut App, tx: &mut Tx, pane: u64, opener: Opener) {
 /// each of a map's columns at its declared start. Says whether it opened;
 /// a map whose values this choice can't edit opens none.
 fn start(s: &mut App, window: WindowId, pane: u64, opener: Opener) -> bool {
+    let Some(opened) = prepare(s, window, pane, opener) else {
+        return false;
+    };
+    s.open_dialog(window, Dialog::SettingsModel(Box::new(opened)));
+    at_first(s, window);
+    true
+}
+
+/// What a choice just opened needs before it is first drawn: one whose
+/// models are known already lists them at once.
+fn at_first(s: &mut App, window: WindowId) {
+    if own(s, window).is_some_and(|opened| opened.choice.settled()) {
+        derive(s, window);
+    }
+    s.wake_for_poll();
+}
+
+fn prepare(s: &mut App, window: WindowId, pane: u64, opener: Opener) -> Option<Opened> {
+    let kind = opener.kind(s)?;
     let page_title = page_title(s, window, &opener);
     let table = values::is_table(s, &opener.key.module_id, &opener.path);
     let read = with_forms(s, &opener.key, |forms| {
         let columns = match opener.target {
             Target::Keys => values::columns(forms, &opener.path, table, &page_title)?,
-            Target::Field | Target::Item(_) | Target::Append => Vec::new(),
+            Target::Entry | Target::Field | Target::Item(_) | Target::Append => Vec::new(),
         };
         Some((held(forms, &opener), columns))
     });
-    let Some((held, columns)) = read.flatten() else {
-        return false;
-    };
-    let opened = Opened {
+    let (held, columns) = read.flatten()?;
+    let levels = opener.takes_level(s);
+    let task = levels
+        .then(|| kinds::task(&opener.key.module_id, &opener.path))
+        .flatten();
+    Some(Opened {
         pane,
         page: views(s, window).page.clone(),
         connection: Driver::connection(&s.data),
-        choice: Choice::new(),
+        choice: task.map_or_else(|| Choice::new(kind), Choice::for_task),
         page_title,
         columns,
         held,
@@ -394,11 +529,53 @@ fn start(s: &mut App, window: WindowId, pane: u64, opener: Opener) -> bool {
         ready: false,
         edit: TextEdit::new(""),
         keyed: false,
+        over_sheet: false,
+        levels,
+        began: None,
+        unmet: Vec::new(),
+        speech: None,
+        catalog: Shown::version(&s.data.module_names),
         opener,
+    })
+}
+
+/// Opens the choice again over the sheet that has `chosen`, for another
+/// model: as it was left, with its search and its pick, while the
+/// connection it listed the models over still stands, else a new one with
+/// the same search. `change` is the key of the sheet's control, which has
+/// the keyboard back.
+pub(super) fn change_chosen(
+    s: &mut App,
+    tx: &mut Tx,
+    (key, map): (&DraftKey, &str),
+    chosen: &Chosen,
+    change: String,
+) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(pane) = settings_pane(s, window) else {
+        return;
     };
-    s.open_dialog(window, Dialog::SettingsModel(Box::new(opened)));
-    s.wake_for_poll();
-    true
+    let opener = Opener::new(s, key, (map, map), Target::Entry, None);
+    let Some(mut opened) = prepare(s, window, pane, opener) else {
+        return;
+    };
+    let query = chosen.kept.choice.query();
+    opened.edit = TextEdit::new(query);
+    if chosen.kept.connection == opened.connection {
+        opened.choice = chosen.kept.choice.clone();
+    } else {
+        opened.choice.find(query);
+    }
+    opened.over_sheet = true;
+    opened.began = opened.choice.picked_value();
+    s.cover_with_reader(
+        window,
+        Dialog::SettingsModel(Box::new(opened)),
+        Some(change),
+    );
+    at_first(s, window);
+    crate::ui::focus_when_shown(tx, crate::dialog::model::SEARCH);
+    tx.instant();
 }
 
 /// The title of the page the choice opens from, as the page's heading
@@ -423,7 +600,7 @@ fn page_title(s: &App, window: WindowId, opener: &Opener) -> String {
 /// draft.
 pub(super) fn close(s: &mut App, window: WindowId) {
     if own(s, window).is_some() {
-        s.close_dialog(window);
+        s.close_dialog_that(window, is_choice);
         s.wake_for_poll();
     }
 }
@@ -456,15 +633,19 @@ fn settle_window(s: &mut App, window: WindowId, answers: &[ModelAnswer]) {
         .collect();
     if !arrived.is_empty() {
         let names = Shown::peek(&s.data.model_names);
-        Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-            let Some(Dialog::SettingsModel(opened)) = dialog else {
-                return false;
-            };
+        change_in(s.windows.get_mut(window), |opened| {
             let mut taken = false;
             for answer in arrived {
-                taken |= opened
-                    .choice
-                    .take(answer.attempt, answer.runner, answer.settled.clone());
+                taken |= match &answer.list {
+                    ModelList::Runner(runner, list) => {
+                        opened.choice.take(answer.attempt, runner, list.clone())
+                    }
+                    ModelList::Task(list) => opened.choice.take_task(answer.attempt, list.clone()),
+                    ModelList::Speech(list) => {
+                        opened.speech.clone_from(list);
+                        true
+                    }
+                };
             }
             if taken {
                 opened.choice.refilter(names);
@@ -483,10 +664,7 @@ fn settle_window(s: &mut App, window: WindowId, answers: &[ModelAnswer]) {
         derive(s, window);
     } else if seen.names != opened.seen.names {
         let names = Shown::peek(&s.data.model_names);
-        Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-            let Some(Dialog::SettingsModel(opened)) = dialog else {
-                return false;
-            };
+        change_in(s.windows.get_mut(window), |opened| {
             opened.seen = seen;
             opened.choice.refilter(names)
         });
@@ -501,14 +679,23 @@ fn derive(s: &mut App, window: WindowId) {
         return;
     };
     let opener = opened.opener.clone();
-    let offered: Vec<String> = opened.choice.offers().iter().map(Offer::value).collect();
+    let offered = opened.choice.values();
+    let unmet = match opened.choice.kind() {
+        Kind::Closed(_) => fields::unmet_values(s, &opener.key, &opener.anchor),
+        Kind::Any | Kind::Of(_) | Kind::Id => Vec::new(),
+    };
     let was = opened.held.clone();
     let seen = Seen::of(s);
     let derived = with_forms(s, &opener.key, |forms| {
         let target = opener.model_target();
         let rules: Vec<Option<Restriction>> = offered
             .iter()
-            .map(|value| forms.model_restriction(target, value))
+            .map(|value| {
+                let lacks = unmet.iter().any(|(at, _)| at == value);
+                forms
+                    .model_restriction(target, value)
+                    .or(lacks.then_some(Restriction::Unmet))
+            })
             .collect();
         (held(forms, &opener), rules)
     });
@@ -517,12 +704,11 @@ fn derive(s: &mut App, window: WindowId) {
         return;
     };
     let names = Shown::peek(&s.data.model_names);
-    Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-        let Some(Dialog::SettingsModel(opened)) = dialog else {
-            return false;
-        };
+    change_in(s.windows.get_mut(window), |opened| {
         opened.seen = seen;
-        let mut changed = opened.choice.apply_rules(rules);
+        let mut changed = opened.unmet != unmet;
+        opened.unmet = unmet;
+        changed |= opened.choice.apply_rules(rules);
         changed |= opened.choice.refilter(names);
         changed
     });
@@ -537,7 +723,7 @@ fn refresh_ready(s: &mut App, window: WindowId) {
     };
     let opener = opened.opener.clone();
     let chosen = chosen(&opened.columns);
-    let ready = match opened.choice.picked().map(Offer::value) {
+    let ready = match opened.choice.picked_value() {
         Some(value) => with_forms(s, &opener.key, |forms| {
             allows(forms, &opener, &value, chosen.as_deref())
         })
@@ -555,13 +741,10 @@ fn refresh_ready(s: &mut App, window: WindowId) {
 /// anything changed, then works out again whether the pick can go in.
 fn update(s: &mut App, window: WindowId, change: impl FnOnce(&mut Choice, &Names) -> bool) -> bool {
     let names = Shown::peek(&s.data.model_names);
-    let mut changed = false;
-    Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
-        if let Some(Dialog::SettingsModel(opened)) = dialog {
-            changed = change(&mut opened.choice, names);
-            if changed {
-                opened.keyed = false;
-            }
+    let changed = change_in(s.windows.get_mut(window), |opened| {
+        let changed = change(&mut opened.choice, names);
+        if changed {
+            opened.keyed = false;
         }
         changed
     });
@@ -609,7 +792,15 @@ fn confirm(s: &mut App, tx: &mut Tx, window: WindowId, shown: Option<u64>) {
     {
         return;
     }
-    let Some(value) = opened.choice.picked().map(Offer::value) else {
+    if opened.opener.target == Target::Entry {
+        if let Some((opener, chosen)) = chosen_entry(s, window)
+            && to_sheet(s, window, &opener, chosen)
+        {
+            tx.instant();
+        }
+        return;
+    }
+    let Some(value) = opened.choice.picked_value() else {
         return;
     };
     let Some(chosen) = chosen(&opened.columns) else {
@@ -622,6 +813,8 @@ fn confirm(s: &mut App, tx: &mut Tx, window: WindowId, shown: Option<u64>) {
             .add_model_key(&opener.path, &value, &chosen)
             .ok()
             .and_then(|written| written.into_iter().next()),
+        // Its sheet's own Add writes it.
+        Target::Entry => None,
         Target::Field => {
             pick(forms, ValueTarget::Field(&opener.path)).then(|| opener.anchor.clone())
         }
@@ -647,6 +840,73 @@ fn confirm(s: &mut App, tx: &mut Tx, window: WindowId, shown: Option<u64>) {
     }
 }
 
+/// The model picked in window `window`'s choice for a new entry of a map,
+/// with what the entry's sheet needs to go back to the choice.
+fn chosen_entry(s: &App, window: WindowId) -> Option<(Opener, Chosen)> {
+    let opened = own(s, window)?;
+    let at = opened.choice.picked_at()?;
+    let (_, name) = opened.choice.label(at)?;
+    let chosen = Chosen {
+        key: opened.choice.picked_value()?,
+        name: name.to_owned(),
+        kept: Kept {
+            choice: opened.choice.clone(),
+            connection: opened.connection,
+        },
+    };
+    Some((opened.opener.clone(), chosen))
+}
+
+/// Continue: the model chosen becomes the key on the sheet for a new entry,
+/// which opens in the choice's place, or is the one the choice stands over.
+/// Nothing is written. Says whether the sheet took it.
+fn to_sheet(s: &mut App, window: WindowId, opener: &Opener, chosen: Chosen) -> bool {
+    if own(s, window).is_some_and(|opened| opened.over_sheet) {
+        s.close_dialog(window);
+        return sheet::choose(s, window, chosen);
+    }
+    sheet::take_over(
+        s,
+        window,
+        &opener.path,
+        Place::Map(&opener.path),
+        Some(chosen),
+    )
+}
+
+/// The dialog's way out to typing: a map's key or a list's new id on the
+/// sheet with a text field, any other setting in its own text box on the
+/// page. The choice goes, and nothing is written.
+fn type_instead(s: &mut App, tx: &mut Tx, window: WindowId) {
+    if s.windows.id_of(tx.window_key()) != window {
+        return;
+    }
+    let Some(opened) = own(s, window).filter(|opened| bound(s, window, opened)) else {
+        return;
+    };
+    let (pane, opener, over_sheet) = (opened.pane, opened.opener.clone(), opened.over_sheet);
+    let place = match opener.target {
+        Target::Keys | Target::Entry => Place::Map(&opener.path),
+        Target::Append => Place::List(&opener.path),
+        Target::Field | Target::Item(_) => {
+            s.close_dialog(window);
+            let typed = (opener.key.clone(), opener.anchor.clone());
+            views_mut(s, window).typed_model = Some(typed);
+            crate::ui::focus_when_shown(tx, fields::control_key(pane, &opener.anchor));
+            tx.instant();
+            return;
+        }
+    };
+    if over_sheet {
+        s.close_dialog(window);
+        sheet::type_name(s, window, tx);
+    } else {
+        sheet::take_over(s, window, &opener.path, place, None);
+    }
+    s.wake_for_poll();
+    tx.instant();
+}
+
 /// The button on a map's page that opens the choice to add a model.
 pub(super) fn add(s: &App, key: &DraftKey, pane: u64, anchor: &str, target: Target) -> El {
     button(
@@ -658,19 +918,20 @@ pub(super) fn add(s: &App, key: &DraftKey, pane: u64, anchor: &str, target: Targ
     )
 }
 
+/// The control of a setting that holds a model, which says `label` and
+/// opens the choice.
 pub(super) fn control(
     s: &App,
     key: &DraftKey,
     pane: u64,
     path: &str,
-    value: Option<&Value>,
+    (value, label): (Option<&Value>, &str),
     list: Option<(&str, usize, usize, bool)>,
     other: impl Fn(&mut App, &KeyEvent, &mut Tx) -> bool + 'static,
 ) -> El {
     let (parent, target) = list.map_or((path, Target::Field), |(path, index, _, _)| {
         (path, Target::Item(index))
     });
-    let label = value.and_then(Value::as_str).unwrap_or(words::CHOOSE);
     let item = list.map(|_| value.cloned());
     button(
         s,
@@ -702,30 +963,63 @@ fn button(
     )
 }
 
-/// The attempt window `window`'s choice waits for, while the window still
-/// shows what the choice was opened on and a runner is unanswered.
-pub(super) fn waiting(s: &App, window: WindowId) -> Option<u64> {
+/// The attempt belongs to one opening, so a late reply cannot supply the
+/// next opening's status or authorize a different action.
+pub(super) fn waiting(s: &App, window: WindowId) -> Option<(u64, ModelSource)> {
     let opened = own(s, window)?;
-    (bound(s, window, opened) && opened.choice.waiting()).then(|| opened.choice.attempt())
+    if !bound(s, window, opened) {
+        return None;
+    }
+    let source = if opened.choice.waiting() {
+        opened
+            .choice
+            .consumer()
+            .map_or(ModelSource::Runners, |task| {
+                ModelSource::Task(task.to_owned())
+            })
+    } else if (
+        opened.opener.key.module_id.as_str(),
+        opened.opener.path.as_str(),
+    ) == kinds::SPEECH_MODEL
+        && opened.speech.is_none()
+        && opened.catalog == Shown::version(&s.data.module_names)
+        && s.data.module_names.reads_engines()
+    {
+        ModelSource::Speech
+    } else {
+        return None;
+    };
+    Some((opened.choice.attempt(), source))
 }
 
 /// The catalog ids of the models window `window`'s choice offers, whose
 /// names it shows and searches, while the window shows what the choice was
 /// opened on, then those of the models a map keyed by models holds on the
-/// page the window shows, whose names its rows show. A choice that closed
-/// or started again asks for none.
+/// page the window shows, whose names its rows show, and those its open
+/// review names. A choice that closed or started again asks for none.
 pub(super) fn named_ids(s: &App, window: WindowId) -> Vec<String> {
     let mut ids = own(s, window)
         .filter(|opened| bound(s, window, opened))
         .map_or_else(Vec::new, |opened| {
-            opened.choice.offers().iter().map(Offer::name_id).collect()
+            opened
+                .choice
+                .offers()
+                .iter()
+                .filter(|offer| offer.title.is_none())
+                .map(Offer::name_id)
+                .collect()
         });
     ids.extend(page::named_ids(s, window));
+    if let Some(key) = key_for(s, window)
+        && crate::dialog::settings_review::held(s, window, &key)
+    {
+        ids.extend(review::models::draft_name_ids(&s.data.settings, &key));
+    }
     ids
 }
 
 #[cfg(test)]
-pub(super) use dialog::{CANCEL, PARTIAL, RETRY, SUBMIT};
+pub(super) use dialog::{CANCEL, PARTIAL, RETRY, SUBMIT, TYPE};
 #[cfg(test)]
 pub(super) use probes::{
     choose_value, confirm_as_drawn, generation, names_shown, offered, open_in, picked,
@@ -754,7 +1048,7 @@ mod probes {
 
     /// The exact ids of the models window `window`'s choice offers now.
     pub(in crate::panes::settings) fn offered(s: &App, window: WindowId) -> Option<Vec<String>> {
-        own(s, window).map(|opened| opened.choice.offers().iter().map(Offer::value).collect())
+        own(s, window).map(|opened| opened.choice.values())
     }
 
     /// How window `window`'s choice names each model it offers, in order.
@@ -768,7 +1062,7 @@ mod probes {
 
     /// The exact id of the model window `window`'s choice has picked.
     pub(in crate::panes::settings) fn picked(s: &App, window: WindowId) -> Option<String> {
-        own(s, window).and_then(|opened| opened.choice.picked().map(Offer::value))
+        own(s, window).and_then(|opened| opened.choice.picked_value())
     }
 
     /// The count of window `window`'s choice, which a press of its

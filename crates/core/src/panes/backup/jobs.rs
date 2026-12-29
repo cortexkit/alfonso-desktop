@@ -374,6 +374,10 @@ pub fn refusal(action: Action, refusal: &Refusal) -> String {
             format!("This restore point can\u{2019}t be read right now, so {undone}.")
         }
         "target_in_use" => "That folder is in use. Choose another folder.".into(),
+        "restore_point_changed" => {
+            format!("This backup was made anew since the list was read, so {undone}.")
+        }
+        "restore_point_conflict" if !refusal.message.is_empty() => refusal.message.clone(),
         "restore_point_deleted" => format!("This restore point was deleted, so {undone}."),
         "export_failed" => export_failure(refusal.detail_message()),
         "invalid_request" => format!("{WHO} couldn\u{2019}t take this request, so {undone}."),
@@ -468,6 +472,7 @@ pub fn read_failure(what: &str, failure: &Failure) -> String {
             "invalid_cursor" => {
                 "The list changed while it was being read. Open it again to read it afresh.".into()
             }
+            "restore_point_conflict" if !refusal.message.is_empty() => refusal.message.clone(),
             code => crate::wire::read_refusal("engram", what, code, &refusal.message, false, None),
         },
         Failure::Unanswered { words, .. } => words.clone(),

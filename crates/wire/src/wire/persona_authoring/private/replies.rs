@@ -23,7 +23,7 @@ use super::super::{
     SlotReference, Slug, nullable, present, success,
 };
 use super::used_by::line_of;
-use super::{Content, LoadedBase, UsedBy, Write};
+use super::{Content, LoadedBase, SaveForAgent, UsedBy, Write};
 
 // --- Requests that change nothing -----------------------------------------
 
@@ -833,12 +833,105 @@ pub fn request_status_reply(
 ) -> Result<Recorded, Failure> {
     let op = Op::CorePersonaRequestStatus;
     let bytes = answered(op, reply)?;
-    let absent = serde_json::from_slice::<Object<AbsentEnvelope>>(bytes)
-        .is_ok_and(|Object(envelope)| envelope.result.0.state == "not_recorded");
-    if absent {
+    if not_recorded(bytes) {
         return Ok(Recorded::Nothing);
     }
     confirm(write, op, WriteResult::Status(bytes)).map(Recorded::Made)
+}
+
+fn not_recorded(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Object<AbsentEnvelope>>(bytes)
+        .is_ok_and(|Object(envelope)| envelope.result.0.state == "not_recorded")
+}
+
+/// The persona was saved and assigned even if the chat could not take the
+/// update immediately. The service applies it later in that case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignedSave {
+    pub receipt: Receipt,
+    pub plan_sent: bool,
+    pub chat_notice: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignedFields {
+    digest: Digest,
+    name: String,
+    version: u64,
+    agent: Object<AssignedAgent>,
+    // Omitted when there was no delay updating the chat.
+    #[serde(default)]
+    chat: Option<Object<ChatNotice>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignedAgent {
+    agent_id: String,
+    persona: Selector,
+    plan_sent: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatNotice {
+    code: String,
+}
+
+pub fn save_for_agent_reply(
+    write: &SaveForAgent,
+    reply: Result<&[u8], &CallError>,
+) -> Result<AssignedSave, Failure> {
+    let op = Op::CorePersonaSaveForAgent;
+    confirm_assignment(write, op, WriteResult::Direct(answered(op, reply)?))
+}
+
+/// None means no receipt was visible yet, not that the save failed.
+pub fn save_for_agent_status_reply(
+    write: &SaveForAgent,
+    reply: Result<&[u8], &CallError>,
+) -> Result<Option<AssignedSave>, Failure> {
+    let op = Op::CorePersonaRequestStatus;
+    let bytes = answered(op, reply)?;
+    if not_recorded(bytes) {
+        return Ok(None);
+    }
+    confirm_assignment(write, op, WriteResult::Status(bytes)).map(Some)
+}
+
+fn confirm_assignment(
+    write: &SaveForAgent,
+    op: Op,
+    result: WriteResult<'_>,
+) -> Result<AssignedSave, Failure> {
+    let AssignedFields {
+        digest,
+        name,
+        version,
+        agent: Object(agent),
+        chat,
+    } = result.read(op)?;
+    if agent.agent_id != write.agent()
+        || agent.persona.package != name
+        || agent.persona.version != digest.as_str()
+    {
+        return Err(mismatch(op, "assignment disagrees with the save"));
+    }
+    let receipt = checked_receipt(
+        write.save(),
+        op,
+        ReceiptFields {
+            digest,
+            name,
+            version,
+        },
+    )?;
+    Ok(AssignedSave {
+        receipt,
+        plan_sent: agent.plan_sent,
+        chat_notice: chat.map(|Object(chat)| chat.code),
+    })
 }
 
 enum WriteResult<'a> {
@@ -900,7 +993,10 @@ fn confirm(write: &Write, op: Op, result: WriteResult<'_>) -> Result<Confirmed, 
         }
         return Ok(Confirmed::Deleted(digest));
     }
-    let fields: ReceiptFields = result.read(op)?;
+    checked_receipt(write, op, result.read(op)?).map(Confirmed::Saved)
+}
+
+fn checked_receipt(write: &Write, op: Op, fields: ReceiptFields) -> Result<Receipt, Failure> {
     let Some(slug) = Slug::of_local_name(&fields.name).filter(|_| fields.version > 0) else {
         return Err(mismatch(op, "no private persona's identity"));
     };
@@ -914,7 +1010,7 @@ fn confirm(write: &Write, op: Op, result: WriteResult<'_>) -> Result<Confirmed, 
     if !receipt.confirms(write) {
         return Err(mismatch(op, "a receipt for another identity"));
     }
-    Ok(Confirmed::Saved(receipt))
+    Ok(receipt)
 }
 
 // --- Shared -------------------------------------------------------------------

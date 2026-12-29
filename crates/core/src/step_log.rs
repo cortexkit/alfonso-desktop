@@ -333,7 +333,7 @@ pub fn line(
         reasoning,
         from,
     } = summary(message);
-    let reply = step_reply(messages, at, in_turn);
+    let reply = step_reply(messages, at, in_turn, sentences::Language::English);
     let (tone, opens) = match &reply {
         // A reply that never came has no calls or counts to open into.
         Some(StepReply::Failed(words)) => {
@@ -341,7 +341,7 @@ pub fn line(
             (Tone::Failed, false)
         }
         Some(StepReply::RunnerWritten { summary, .. }) => {
-            text = (*summary).into();
+            text.clone_from(summary);
             (Tone::Quiet, true)
         }
         None => (Tone::Normal, true),
@@ -576,15 +576,17 @@ fn count(n: Option<u64>) -> String {
 }
 
 fn finish(reason: Option<&str>) -> String {
+    use crate::panes::work::Phase;
     match reason {
         Some("tool_use" | "tool_calls" | "tool-calls") => "Finished with tool calls".into(),
-        Some("stop" | "end_turn" | "completed") => "Finished".into(),
+        Some("stop" | "end_turn") => "Finished".into(),
         Some("length" | "max_tokens") => "Stopped at the output limit".into(),
-        // A stopped step: the person stopped the reply, or the run ended
-        // before it was done.
-        Some("cancelled") => "Stopped".into(),
-        Some("interrupted") => "Interrupted".into(),
-        Some(other) => other.into(),
+        Some(other) => match Phase::of(other) {
+            Phase::Done => "Finished".into(),
+            Phase::Failed => "Failed".into(),
+            Phase::Stopped => "Stopped".into(),
+            _ => other.into(),
+        },
         None => "Finish reason not reported".into(),
     }
 }
@@ -822,7 +824,10 @@ fn took_words(ms: u64) -> String {
     if ms < 60_000 {
         return format!("{:.2} s", ms as f64 / 1000.);
     }
-    alfonso_chat::rows::fold::lasted(i64::try_from(ms).unwrap_or(i64::MAX))
+    alfonso_chat::rows::fold::lasted(
+        i64::try_from(ms).unwrap_or(i64::MAX),
+        sentences::Language::English,
+    )
 }
 
 impl Call {
@@ -940,9 +945,9 @@ pub fn details(
         } = part
         {
             files.push(ShownFile {
-                name: name
-                    .clone()
-                    .unwrap_or_else(|| chat_file_name(mime.as_deref()).into()),
+                name: name.clone().unwrap_or_else(|| {
+                    chat_file_name(mime.as_deref(), sentences::Language::English)
+                }),
                 mime: mime.clone(),
                 bytes: *bytes,
                 sha256: sha256.clone(),
@@ -1075,7 +1080,7 @@ fn shown_part(part: &Part, expanded: bool) -> Option<PartCard> {
                 files: media
                     .iter()
                     .map(|file| ShownFile {
-                        name: chat_file_name(file.mime.as_deref()).into(),
+                        name: chat_file_name(file.mime.as_deref(), sentences::Language::English),
                         mime: file.mime.clone(),
                         bytes: file.bytes,
                         sha256: file.sha256.clone(),
@@ -1093,7 +1098,7 @@ fn shown_part(part: &Part, expanded: bool) -> Option<PartCard> {
         Part::Text(raw) | Part::Injected { text: raw, .. } => text("Text", raw, None),
         Part::ClosingOnly => return None,
         // The host kept only which note it was, not its words.
-        Part::HostNote(note) => quiet("Host note", note.words().into()),
+        Part::HostNote(note) => quiet("Host note", note.words(sentences::Language::English)),
         // What the agent said with `say`: its text as written, then what it
         // answers and carries, each on a line of its own.
         Part::Message(said) => {
@@ -1403,20 +1408,28 @@ mod tests {
         let chat = [call, result, empty.clone(), notice];
         let failed = Some(StepReply::Failed("Failed, no reply".into()));
         assert_eq!(
-            step_reply(&chat, 2, true),
+            step_reply(&chat, 2, true, sentences::Language::English),
             failed,
             "a later message shows it ended"
         );
-        assert_eq!(step_reply(&chat, 0, false), None, "a reply with a call");
         assert_eq!(
-            step_reply(&chat, 1, false),
+            step_reply(&chat, 0, false, sentences::Language::English),
+            None,
+            "a reply with a call"
+        );
+        assert_eq!(
+            step_reply(&chat, 1, false, sentences::Language::English),
             None,
             "a tool result is not a reply"
         );
         let newest = [chat[0].clone(), empty];
-        assert_eq!(step_reply(&newest, 1, true), None, "still being written");
         assert_eq!(
-            step_reply(&newest, 1, false),
+            step_reply(&newest, 1, true, sentences::Language::English),
+            None,
+            "still being written"
+        );
+        assert_eq!(
+            step_reply(&newest, 1, false, sentences::Language::English),
             failed,
             "the turn ended with it"
         );
@@ -1439,7 +1452,7 @@ mod tests {
             .unwrap();
         let newest = [page[at].clone()];
         assert_eq!(
-            step_reply(&newest, 0, true),
+            step_reply(&newest, 0, true, sentences::Language::English),
             Some(StepReply::Failed(
                 "Failed: The model\u{2019}s provider needs signing in again.".into(),
             ))
@@ -1705,9 +1718,12 @@ mod tests {
 
     #[test]
     fn step_log_unavailable_status_has_a_quiet_sentence_and_reason() {
-        let read =
-            crate::wire::transcript::exact_message(exact_sample!("07-broca-no-output-yet"), "m5")
-                .unwrap();
+        let read = crate::wire::transcript::exact_message(
+            exact_sample!("07-broca-no-output-yet"),
+            "m5",
+            sentences::Language::English,
+        )
+        .unwrap();
         let state = ExactRead::Answer(Ok(Arc::new(read)));
         assert_eq!(
             exact_status(Some(&state)),
@@ -1834,7 +1850,7 @@ mod tests {
         );
         assert_eq!(
             said(2),
-            ("Interrupted", "Cannot be judged", vec![INPUT_ESTIMATED])
+            ("Stopped", "Cannot be judged", vec![INPUT_ESTIMATED])
         );
         assert_eq!(
             OUTPUT_ESTIMATED,

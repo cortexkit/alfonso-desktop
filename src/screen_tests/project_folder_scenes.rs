@@ -80,6 +80,13 @@ const STATES: &[(&str, &[&str])] = &[
         &["A folder named notes already exists."],
     ),
     (
+        "projects-folder-duplicate",
+        &[
+            "This repository already belongs to a project on your computers.",
+            "Open that project and add the folder there.",
+        ],
+    ),
+    (
         "projects-folder-declined",
         &["Verifying it’s you didn’t complete, so nothing was changed."],
     ),
@@ -239,12 +246,84 @@ fn connect_github_project_notice_is_between_folders_and_kind_and_goes_when_watch
         s.data
             .github_connection
             .coverage
-            .insert("ada-example/bakery-orders".into(), Coverage::Covered);
+            .insert("ada-example/bakery-orders".into(), Coverage::Covered.into());
     });
     settle(&mut rt, 8);
     assert!(!shows(&rt, line));
     assert!(!shows(&rt, server));
     assert!(rect_of(&rt, connect).is_none());
+}
+
+/// What the button writes stands below what the person has in the box, once
+/// however often it is pressed, and the person sends it themselves.
+#[test]
+fn connect_github_what_to_ask_for_goes_into_the_heads_message_box_and_is_never_sent() {
+    use alfonso_core::wire::connections::coverage::{Coverage, Reason};
+
+    let line = "A Fonso reads new issues and pull requests once you ask it to, for example: “Watch our GitHub repository.”";
+    let button = "projects-button-github-watch-in-chat";
+    let mut rt = drawn("projects-github-watch", (1440., 900.));
+    let head = rt
+        .state
+        .model
+        .agents
+        .iter()
+        .find(|agent| agent.name == "Clio")
+        .expect("the project's head")
+        .id
+        .clone();
+    let folders = top_of(&rt, "~/Work/Projects/slip-printer").unwrap();
+    let kind = top_of(&rt, "Kind").unwrap();
+    let said = top_of(&rt, line).unwrap();
+    assert!(folders < said && said < kind);
+
+    // It says so only where asking is all that is left to do.
+    for coverage in [Coverage::Unknown, Coverage::NotCovered(Reason::NotChosen)] {
+        rt.update(|s, _| {
+            let held = &mut s.data.github_connection.coverage;
+            held.insert("ada-example/bakery-orders".into(), coverage.clone().into());
+        });
+        settle(&mut rt, 8);
+        assert!(!shows(&rt, line), "{coverage:?}");
+        assert!(rect_of(&rt, button).is_none(), "{coverage:?}");
+    }
+    rt.update(|s, _| {
+        let held = &mut s.data.github_connection.coverage;
+        held.insert("ada-example/bakery-orders".into(), Coverage::Covered.into());
+    });
+    settle(&mut rt, 8);
+
+    let draft = |rt: &Runtime<App>| {
+        rt.state
+            .composer(&head)
+            .map(|chat| chat.draft.text.clone())
+            .unwrap_or_default()
+    };
+    let _ = crate::gate::take_authorized();
+    let press = |rt: &mut Runtime<App>| {
+        let at = rect_of(rt, button).expect("the button");
+        click(rt, at);
+        settle(rt, 8);
+    };
+    press(&mut rt);
+    assert_eq!(draft(&rt), "Watch our GitHub repository.");
+    let field = labelled(&rt, "Message Clio").expect("the head's message box is in sight");
+
+    // Words of the person's own stay above it.
+    click(&mut rt, field);
+    rt.update(|s, tx| {
+        let window = tx.window_key();
+        *s.chat_draft_field(window, &head, None) = rune::TextEdit::new("Good morning");
+        s.keep_chat_draft(window, &head);
+    });
+    for _ in 0..2 {
+        rt.update(|s, _| s.show_view_keyed("Projects & Workspaces"));
+        settle(&mut rt, 8);
+        press(&mut rt);
+        assert_eq!(draft(&rt), "Good morning\nWatch our GitHub repository.");
+    }
+    // Whatever is sent passes the gate, and nothing asked it.
+    assert!(crate::gate::take_authorized().is_empty());
 }
 
 #[test]
@@ -260,7 +339,7 @@ fn connect_github_a_new_project_says_when_a_project_has_its_repository_already()
     let line = warns(&rt).expect("the warning under the repository");
     assert_eq!(
         line,
-        "This repository is already in the project bakery-kitchen. With two projects, no Fonso hears about its issues and pull requests."
+        "This repository is already in the project bakery-kitchen."
     );
     // Where the list isn't there yet, nothing is said.
     rt.update(|s, _| s.data.projects.registry = None);

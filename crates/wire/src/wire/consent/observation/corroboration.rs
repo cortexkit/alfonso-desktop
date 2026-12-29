@@ -140,7 +140,7 @@ impl Approvals {
             {
                 let told = rows[id.as_str()].served_takes_list();
                 self.learn_takes_list(computer, vec![(id.clone(), told)]);
-                self.observe_displayed_grant(&route, event, &id, false);
+                self.observe_displayed_grant(&route, event, &id, false, list.issue_time(&id));
                 observed.insert(id);
             } else {
                 self.grant_observations

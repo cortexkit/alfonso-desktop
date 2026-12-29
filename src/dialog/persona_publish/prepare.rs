@@ -1,5 +1,5 @@
 //! The preparation's form: the publisher, the package the release is
-//! named as, and the version, license and source the person types; the
+//! named as, and the version, license, source and changes the person types; the
 //! words under it that say where a pressed preparation stands; and, once
 //! the folder is written, its manifest.
 //!
@@ -27,7 +27,7 @@ use crate::panes::catalog::personas::HERE;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::SEMIBOLD;
 use crate::ui::action::Weight;
-use crate::ui::scale::{BODY, RADIUS_CONTROL, S10, TITLE};
+use crate::ui::scale::{BODY, RADIUS_CONTROL, S6, S8, S10, TITLE};
 
 /// The room each row's label takes before its control, a field's height and the
 /// room between rows.
@@ -116,7 +116,6 @@ fn text_field(s: &InWindow, opened: &Opened, field: Field) -> El {
     let input = text_input(opened.fields.get(field), VALUE)
         .key(key(serial, field.part()))
         .label(field.words())
-        .single_line()
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)
@@ -133,6 +132,28 @@ fn text_field(s: &InWindow, opened: &Opened, field: Field) -> El {
                 opened.problem = None;
             }
         });
+    if field == Field::Changes {
+        let input = input.return_inserts_newline(true).w_full();
+        return col()
+            .w_full()
+            .min_w(0.)
+            .gap(S6)
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .px(S10)
+                    .py(S8)
+                    .radius(RADIUS_CONTROL)
+                    .fill(p.raised)
+                    .border(1., p.control_rule)
+                    .border_layout()
+                    .focus_within_ring(2., 0., p.control_ring)
+                    .child(rune::auto_grow(input, 3, 6)),
+            )
+            .child(text(rules::CHANGES_HINT).font(LINE).color(p.ink_3).wrap());
+    }
+    let input = input.single_line();
     let input = if field == Field::Version {
         input.placeholder(rules::NEXT_VERSION, p.ink_3)
     } else {
@@ -341,7 +362,7 @@ fn prepare(s: &mut App, window: WindowId, serial: u64, tx: &mut Tx) {
     {
         Ok(request) => request,
         Err(problem) => {
-            say(s, problem.words().to_owned());
+            say(s, problem.message());
             return;
         }
     };
@@ -399,11 +420,12 @@ pub(super) fn scene(s: &mut App, publishers: &str, fill: impl FnOnce(Opened) -> 
 }
 
 /// The form filled in with sample values.
-fn filled(opened: Opened) -> Opened {
+pub(super) fn filled(opened: Opened) -> Opened {
     opened
         .typed(Field::Version, "1.0.0")
         .typed(Field::License, "MIT")
         .typed(Field::Source, "https://example.org/reviewer")
+        .typed(Field::Changes, "Checks project guidelines before reviewing a change.\nPoints to the affected lines in each comment.")
 }
 
 /// The form with Studio's one verified publisher.

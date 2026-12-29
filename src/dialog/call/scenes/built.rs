@@ -483,6 +483,7 @@ pub(super) fn file_lines(long: bool) -> Part {
             .take(if long { 4 } else { 127 })
             .map(|line| (*line).into())
             .collect(),
+        some_of_file: true,
         more: long.then(|| format!("More lines from {}", long_word())),
     }
 }

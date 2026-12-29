@@ -84,6 +84,9 @@ pub struct RecordView {
     /// Whether it covers the Fonso's workers, too, and the line saying so.
     pub workers: bool,
     pub coverage: &'static str,
+    /// What it lets them do, in place of [`ItemView::use_lines`], when it also
+    /// covers signing in with a saved login: it names whom it covers, too.
+    pub signs_in: Option<String>,
     computers: Vec<ListedComputer>,
 }
 
@@ -292,7 +295,8 @@ pub fn view_on(
             let header = if let Some(local) = local {
                 local_header(local, names)
             } else if let [item] = items.as_slice() {
-                wants(&item_view(&item.decoded, head, names))
+                signs_in(&item.decoded)
+                    .unwrap_or_else(|| wants(&item_view(&item.decoded, head, names)))
             } else {
                 format!("A Fonso wants to use {} secrets", items.len())
             };
@@ -350,8 +354,8 @@ pub fn view_on(
 /// rows name the computer whose list holds it, then the computer whose
 /// vault filed it, before a program's own rows. A statement that names no
 /// Fonso is the vault's own request: it shows no Fonso row, no line about
-/// which Fonso or workers it covers, and, for an API key or a login, no
-/// question saying a Fonso wants it, so the card's own prompt asks.
+/// which Fonso or workers it covers, and, for an API key, no question saying
+/// a Fonso wants it, so the card's own prompt asks.
 fn fleet_view(
     fleet: &FleetUse,
     card_expires: Option<i64>,
@@ -365,7 +369,9 @@ fn fleet_view(
             LocalTarget::Sudo { .. } => sudo_question(&route.in_sentence()),
             LocalTarget::Ssh { .. } => local_header(local, names),
         }),
-        _ => named.then(|| wants(&item_view(statement, None, names))),
+        _ => {
+            signs_in(statement).or_else(|| named.then(|| wants(&item_view(statement, None, names))))
+        }
     };
     let mut item = item_view(statement, None, names);
     if matches!(&statement.use_, SecretUse::Local(_)) {
@@ -404,6 +410,14 @@ fn fleet_view(
                 true => coverage_line(Coverage::AgentAndWorkers, None),
                 false => coverage_line(Coverage::Scope, Some("head")),
             },
+            signs_in: item.agent.as_ref().and_then(|agent| {
+                let workers = if record.workers {
+                    " and its workers"
+                } else {
+                    ""
+                };
+                may_sign_in(statement, &format!("{}{workers}", agent.text))
+            }),
             computers: record.computers.clone(),
         })
         .collect();
@@ -441,6 +455,44 @@ pub fn issued_by(computer: &ServedComputer) -> String {
         format!("{} \u{b7} {}", computer.name, computer.short_id)
     } else {
         computer.name.clone()
+    }
+}
+
+/// The question of a request to use the saved login `name`, which says where
+/// it signs in when that is one address. Of an `https` address only the host
+/// shows, with a port that isn't the usual one; any other address shows
+/// whole, since what is typed there can be read on the way.
+pub(crate) fn sign_in_question<S: AsRef<str>>(name: &str, origins: &[S]) -> String {
+    let site = match origins {
+        [origin] => {
+            let origin = origin.as_ref();
+            let host = origin.strip_prefix("https://");
+            let host = host.map(|host| host.strip_suffix(":443").unwrap_or(host));
+            format!(" to {}", host.unwrap_or(origin))
+        }
+        _ => String::new(),
+    };
+    format!("Sign in{site} with the saved login \u{201c}{name}\u{201d}?")
+}
+
+/// [`sign_in_question`] for a statement about a saved login.
+fn signs_in(statement: &SecretStatement) -> Option<String> {
+    match (&statement.use_, &statement.secret) {
+        (SecretUse::Login { origins }, Some(secret)) if !origins.is_empty() => {
+            Some(sign_in_question(&secret.name, origins))
+        }
+        _ => None,
+    }
+}
+
+/// What `statement` lets `who` do when its yes also covers signing in with a
+/// saved login; none for any other statement, whose words stay as they were.
+fn may_sign_in(statement: &SecretStatement, who: &str) -> Option<String> {
+    match (&statement.use_, &statement.secret) {
+        (SecretUse::Login { origins }, Some(secret)) if statement.sign_in => Some(
+            crate::saved_login_sign_in::sentence(who, origins, &secret.name),
+        ),
+        _ => None,
     }
 }
 
@@ -503,6 +555,9 @@ fn item_view(statement: &SecretStatement, head: Option<&str>, names: &impl Names
             |name| format!("Asked from {name}"),
         )
     });
+    // A statement that names nobody has nobody to say it of.
+    let who = agent.as_ref().filter(|_| statement.agent_id.is_some());
+    let signs_in = who.and_then(|who| may_sign_in(statement, &who.text));
     ItemView {
         request_id: statement.request_id.clone(),
         expires_at: statement.request_expires_at_ms,
@@ -523,7 +578,10 @@ fn item_view(statement: &SecretStatement, head: Option<&str>, names: &impl Names
             (secret.name.clone(), under)
         }),
         place: place(&statement.use_, || computer_name(names)),
-        use_lines: use_lines(&statement.use_, statement.version),
+        use_lines: match signs_in {
+            Some(sentence) => vec![sentence],
+            None => use_lines(&statement.use_, statement.version),
+        },
         rows: match &statement.use_ {
             SecretUse::Local(local) => local_rows(local, names),
             _ => Vec::new(),
@@ -945,6 +1003,48 @@ mod tests {
             ]
         );
         assert_eq!(view.deadline_ms, Some(1_700_000_600_000));
+    }
+
+    /// A saved login's card asks what the yes does; every other secret keeps
+    /// its question.
+    #[test]
+    fn a_saved_logins_card_asks_to_sign_in_where_it_does() {
+        let card = listed(fixture_bytes!("desktop-dev-cards-v1/secret-use-list.json"));
+        let asks = |origins: &[&str]| {
+            let mut vault = card.vault.clone().unwrap();
+            let Ok(VaultCard::SecretUse { items }) = &mut vault else {
+                panic!("a secret-use card")
+            };
+            items[0].decoded.use_ = SecretUse::Login {
+                origins: origins.iter().map(|&origin| origin.into()).collect(),
+            };
+            view(&vault, None, None, &Known).header.unwrap()
+        };
+        for (origins, question) in [
+            (
+                &["https://example.com"][..],
+                "Sign in to example.com with the saved login \u{201c}key\u{201d}?",
+            ),
+            (
+                &["https://example.com:443"],
+                "Sign in to example.com with the saved login \u{201c}key\u{201d}?",
+            ),
+            (
+                &["https://example.com:8443"],
+                "Sign in to example.com:8443 with the saved login \u{201c}key\u{201d}?",
+            ),
+            (
+                &["http://nas.example:5000"],
+                "Sign in to http://nas.example:5000 with the saved login \u{201c}key\u{201d}?",
+            ),
+            (
+                &["https://a.test", "https://b.test"],
+                "Sign in with the saved login \u{201c}key\u{201d}?",
+            ),
+            (&[], "Alma wants to use a secret"),
+        ] {
+            assert_eq!(asks(origins), question);
+        }
     }
 
     #[test]

@@ -164,3 +164,29 @@ fn two_windows_on_one_session_read_it_once() {
         assert_eq!(count, 1, "{method} in {asked:?}");
     }
 }
+
+/// A read of the details that failed goes again by itself: one refusal while
+/// a service starts must not leave the box without files and Stop until the
+/// link changes.
+#[test]
+fn details_that_could_not_be_read_are_asked_for_again() {
+    let mut rig = Rig::new();
+    let a = rig.pair("fa", A);
+    a.script.set_rows(vec![row(A, "Studio", "qs_a")]);
+    rig.show_sessions(1, true);
+    rig.until("Studio's row", |rig| rig.rows(1, A) == ["qs_a"]);
+    rig.ready_paired(A, &a);
+    a.script
+        .queue_refusal("session.details", "module_unavailable");
+    a.script
+        .queue_reply(Archive::ChatV1, "model-runner-02-details");
+    let mut chat = None;
+    rig.rt
+        .update(|s, _| chat = chats::show(s, FIRST, &row_key(A, "qs_a")));
+    let chat = chat.expect("the chat shows");
+    rig.settle();
+    assert_eq!(rig.host().chats.details(&chat), None, "the refusal");
+    rig.until("the details of the second read", |rig| {
+        rig.host().chats.details(&chat).is_some()
+    });
+}

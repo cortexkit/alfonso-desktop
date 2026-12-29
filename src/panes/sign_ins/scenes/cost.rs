@@ -8,12 +8,14 @@
 use alfonso_core::sign_ins::state::{Effect, State as Vault};
 use alfonso_core::sign_ins::uses::{Listing, Section};
 use alfonso_core::wire::connectors::cost::Unit;
+use alfonso_core::wire::spend_limits::{Read, status_reply};
 use serde_json::{Value, json};
 
 use super::shared::{self, DEEPSEEK};
 use super::withdrawn::withdraw;
 use super::{Preview, State, inventory_and_watch, providers};
 use crate::panes::sign_ins::cost_edit::{self, Pick};
+use crate::shown::Shown;
 use crate::state::App;
 
 /// The cost a row has, by its name here.
@@ -29,6 +31,8 @@ enum Cost {
     Covered,
     /// The vault says nothing of the key's cost.
     Unknown,
+    /// Nor of this one's, which is shared with the person's other computers.
+    Shared,
 }
 
 /// What the dialog shows over the row, if it is open.
@@ -81,6 +85,23 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("key-cost-changed", |s| {
         show(s, Cost::Dollars, Look::Changed, false)
     }),
+    // A key shared with the person's other computers, whose cost nobody has
+    // said.
+    ("key-cost-shared", |s| {
+        show(s, Cost::Shared, Look::Row, false)
+    }),
+    ("key-cost-shared-edit", |s| {
+        let look = Look::Edit(Pick::PayPerUse, true, "5.00", Unit::Usd);
+        show(s, Cost::Shared, look, false);
+    }),
+    ("key-cost-shared-counted", |s| {
+        show(s, Cost::Shared, Look::Row, false);
+        hold_limits(s, Limits::Counted(DEEPSEEK));
+    }),
+    ("key-cost-shared-uncounted", |s| {
+        show(s, Cost::Shared, Look::Row, false);
+        hold_limits(s, Limits::Uncounted(DEEPSEEK));
+    }),
     // While Model Catalog has withdrawn its list of models and prices.
     ("key-cost-withdrawn", |s| {
         withdrawn(s, Cost::Default, Pick::PayPerUse)
@@ -120,7 +141,7 @@ fn rows(s: &App, cost: Cost, long: bool, incarnation: &str) -> Vec<Value> {
                 Some(json!({"amount": "1000", "unit": "request"})),
             ),
             Cost::Covered => (Some("subscription_included"), Some("override"), None),
-            Cost::Unknown => (None, None, None),
+            Cost::Unknown | Cost::Shared => (None, None, None),
         };
         if let Some(basis) = basis {
             row["charge_basis"] = json!(basis);
@@ -131,12 +152,63 @@ fn rows(s: &App, cost: Cost, long: bool, incarnation: &str) -> Vec<Value> {
         if let Some(allowance) = allowance {
             row["charge_allowance"] = allowance;
         }
+        if cost == Cost::Shared {
+            row["sync"] = synced();
+        }
         if long {
             row["name"] = json!(format!("DeepSeek{LONG}"));
             row["label"] = json!(format!("work{LONG}"));
         }
     }
     rows
+}
+
+/// The one version of a key the vault keeps in step across computers.
+pub(super) fn synced() -> Value {
+    json!({"items": [{
+        "item_id": "11111111111111111111111111111111", "version": 1,
+        "owner": "00000000000000000000000000000009", "created_at_ms": 1, "in_use": true,
+    }]})
+}
+
+/// What Spending Tracker counted this month for the key of a picture.
+#[derive(Clone, Copy)]
+pub(super) enum Limits {
+    /// It had no paid call.
+    NotUsed,
+    /// Calls that a limit counts.
+    Counted(&'static str),
+    /// Calls that none does.
+    Uncounted(&'static str),
+}
+
+/// Gives the page Spending Tracker's recorded status, with the key in the
+/// place of the one it was recorded for.
+pub(super) fn hold_limits(s: &mut App, limits: Limits) {
+    let mut exchange: Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/budget-unknown-payer-v1/one-key.json"
+    ))
+    .expect("the recording is JSON");
+    let reply = &mut exchange["reply"]["result"];
+    match limits {
+        Limits::NotUsed => {}
+        Limits::Counted(key) => {
+            let mut spent = reply["overall"].clone();
+            spent["month"]["priced_nanos"] = json!(1_250_000_000);
+            reply["sign_in"][key] = spent;
+        }
+        Limits::Uncounted(key) => reply["unknown_payer"][0]["credential_id"] = json!(key),
+    }
+    let body = serde_json::to_vec(&exchange["reply"]).expect("a value is JSON");
+    let (status, _) = status_reply(&body).expect("the recorded status reads");
+    Shown::apply(&mut s.data.spending, |held| {
+        held.take(Ok(Read {
+            status,
+            events: Vec::new(),
+            cursor: None,
+            unreadable: Vec::new(),
+        }))
+    });
 }
 
 /// The saving of the key the scene lists first, and the one a later list
@@ -156,6 +228,9 @@ fn show(s: &mut App, cost: Cost, look: Look, long: bool) {
     };
     let state = &mut *s.panes.sign_ins;
     state.cost.accept_scene_list(&state.vault);
+    if cost == Cost::Shared {
+        hold_limits(s, Limits::NotUsed);
+    }
     match look {
         Look::Row => {}
         Look::Edit(pick, ticked, amount, unit) => {

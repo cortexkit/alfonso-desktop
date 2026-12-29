@@ -25,6 +25,13 @@ fn at(size: (f32, f32), scene: impl FnOnce(&mut App) + 'static) -> Runtime<App> 
     rt
 }
 
+fn contents(size: (f32, f32), scene: impl FnOnce(&mut App) + 'static) -> Runtime<App> {
+    let mut rt = at(size, scene);
+    press(&mut rt, "catalog-update-details");
+    settle(&mut rt, 3);
+    rt
+}
+
 fn with_test_id(rt: &Runtime<App>, id: &str) -> Vec<ElementInfo> {
     rt.elements()
         .into_iter()
@@ -55,7 +62,7 @@ fn holds_its_words(rt: &Runtime<App>, id: &str, count: usize, case: &str) {
 fn a_long_start_stands_under_an_automations_title_as_a_short_one_does() {
     use crate::panes::catalog::review::{FLOW_RUNS_TEST, FLOW_TITLE_TEST};
     for size in SIZES {
-        let rt = at(size, |s| {
+        let rt = contents(size, |s| {
             scenes::many::persona_with(s, |review| {
                 review["result"]["sections"][0]["facts"][2]["flow"]["runs"] = json!(LONG);
             })
@@ -76,7 +83,7 @@ fn a_long_start_stands_under_an_automations_title_as_a_short_one_does() {
 fn a_parts_name_keeps_its_room_beside_long_versions() {
     use crate::panes::catalog::review::PART_NAME_TEST;
     for size in SIZES {
-        let rt = at(size, |s| {
+        let rt = contents(size, |s| {
             scenes::many::persona_with(s, |review| {
                 for row in review["result"]["packages"].as_array_mut().unwrap() {
                     if row["kind"] == "skill" && row["status"] == "updated" {
@@ -208,7 +215,7 @@ fn google_workspace_shows_its_logo_and_the_note_goes_once_it_is_connected() {
 /// only where there is no title, but a screen reader hears it either way.
 #[test]
 fn a_part_shows_its_title_and_says_its_exact_name() {
-    let rt = at((1440., 900.), scenes::many::persona);
+    let rt = contents((1440., 900.), scenes::many::persona);
     let says = |text: &str| {
         rt.elements()
             .iter()
@@ -235,7 +242,7 @@ fn a_part_shows_its_title_and_says_its_exact_name() {
 #[test]
 fn a_version_stands_on_its_names_baseline() {
     use crate::panes::catalog::review::{PART_NAME_TEST, PART_VERSION_TEST};
-    let rt = at((1440., 900.), scenes::many::persona);
+    let rt = contents((1440., 900.), scenes::many::persona);
     let names = with_test_id(&rt, PART_NAME_TEST);
     let versions = with_test_id(&rt, PART_VERSION_TEST);
     assert_eq!(names.len(), versions.len());

@@ -1,5 +1,7 @@
-//! Schedules the local service's update check. A receipt says what the
-//! service did, but only a subsequent installed inventory can verify it.
+//! Agents and Projects checks for updates on its own schedule. Follow its
+//! installed inventory, and request a check only when the person asks.
+//! After the service acknowledges a manual check, read the inventory
+//! again to verify that the check finished.
 
 use std::time::Instant;
 
@@ -138,8 +140,8 @@ impl Discovery {
         }
     }
 
-    fn wants_check(&self, now: Instant) -> bool {
-        self.walk.is_none() && (self.manual || (!self.denied && check_due(self.deadline, now)))
+    fn wants_check(&self) -> bool {
+        self.walk.is_none() && self.manual
     }
 
     fn baseline(&self) -> Option<Status> {
@@ -153,10 +155,10 @@ impl Discovery {
         }
     }
 
-    fn wait_after_failure(&mut self, now: Instant) {
+    fn end_check(&mut self) {
         self.walk = None;
         self.manual = false;
-        self.deadline = Some(next_check(now));
+        self.deadline = None;
     }
 
     fn accept(&mut self, status: Status) {
@@ -272,9 +274,11 @@ impl Schedule {
 
     fn expire(&mut self, now: Instant) {
         let work = &mut self.discovery;
-        if work.walk.is_some() && check_due(work.deadline, now) {
-            work.walk = None;
-            work.lose_verification();
+        if work.deadline.is_some() && check_due(work.deadline, now) {
+            work.deadline = None;
+            if work.walk.take().is_some() {
+                work.lose_verification();
+            }
             work.invalidate();
         }
     }
@@ -292,7 +296,7 @@ impl Schedule {
         self.discovery.read = Some(Read {
             ticket,
             invalidated: false,
-            baseline: self.discovery.wants_check(now),
+            baseline: self.discovery.wants_check(),
         });
         Some(ticket)
     }
@@ -305,7 +309,7 @@ impl Schedule {
         if work.watch != Watch::Live || work.read.is_some() || transport.inventory_busy {
             return None;
         }
-        let due = work.wants_check(now);
+        let due = work.wants_check();
         let baseline = work.baseline();
         if work.read_pending || (due && baseline.is_none()) {
             return self.tag_inventory_read(now).map(Action::Read);
@@ -357,7 +361,7 @@ impl Schedule {
                 work.denied = true;
                 work.deadline = None;
             } else {
-                work.wait_after_failure(now);
+                work.end_check();
             }
         }
         true
@@ -388,25 +392,40 @@ impl Schedule {
                 .is_some_and(|walk| walk.receipt.is_some())
             {
                 work.lose_verification();
-                work.wait_after_failure(now);
-            } else if work.wants_check(now) {
-                work.wait_after_failure(now);
+                work.end_check();
+            } else if work.wants_check() {
+                work.end_check();
+            }
+            // Retry the local read only. A failed read is not permission to
+            // start another registry check.
+            if work.walk.is_none() {
+                work.deadline = Some(next_check(now));
             }
             return ReadDisposition::Failed;
         };
+        let previous = work.observation.and_then(timestamp);
         work.accept(status);
         if work
             .walk
             .as_ref()
             .is_some_and(|walk| walk.verified_by(status))
         {
-            work.walk = None;
+            work.end_check();
             work.verification = Verification::Verified;
-            work.deadline = Some(next_check(now));
-        } else if status == Status::Invalid && work.wants_check(now) {
-            // A decoded inventory still replaces the rows, but without a
-            // usable baseline, rereading every poll cannot start a check.
-            work.wait_after_failure(now);
+        } else if work.walk.is_none() {
+            work.deadline = None;
+            if status == Status::Invalid {
+                work.manual = false;
+                work.deadline = Some(next_check(now));
+            } else if let Some(checked) = timestamp(status)
+                && work.continuity
+                && (work.verification == Verification::Never
+                    || previous.is_none_or(|old| checked > old))
+            {
+                // A service report stands on its own at startup. After a
+                // failed refresh, the old report cannot prove a new check.
+                work.verification = Verification::Verified;
+            }
         }
         ReadDisposition::Accepted {
             choices_current: self.choices_current(),
@@ -419,7 +438,7 @@ impl Schedule {
         work.watch == Watch::Live && work.fresh && work.continuity
     }
 
-    pub fn section(&self, now: Instant) -> Section {
+    pub fn section(&self) -> Section {
         let work = &self.discovery;
         if work.denied {
             Section::Unavailable
@@ -427,10 +446,7 @@ impl Schedule {
             Section::Checking
         } else if work.watch != Watch::Live {
             Section::Unavailable
-        } else if work.read_pending
-            || (!work.fresh && work.read.is_some())
-            || (work.verification == Verification::Never && work.wants_check(now))
-        {
+        } else if work.read_pending || (!work.fresh && work.read.is_some()) || work.wants_check() {
             Section::Checking
         } else if work.verification == Verification::Verified && self.choices_current() {
             match work.observation {
@@ -452,9 +468,7 @@ impl Schedule {
     /// Poll first. An elapsed deadline blocked on transport or a watch
     /// cursor needs their next event, not another immediate wake.
     pub fn wake_at(&self, now: Instant) -> Option<Instant> {
-        self.discovery.deadline.filter(|deadline| {
-            *deadline > now && (self.discovery.walk.is_some() || !self.discovery.denied)
-        })
+        self.discovery.deadline.filter(|deadline| *deadline > now)
     }
 }
 

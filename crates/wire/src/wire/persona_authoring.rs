@@ -15,7 +15,7 @@
 //! members, such as when an installed persona applies, are kept as they came
 //! and go back with it ([`Unshown`]).
 
-use std::{collections::BTreeMap, fmt, marker::PhantomData};
+use std::{borrow::Cow, collections::BTreeMap, fmt, marker::PhantomData};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
@@ -452,9 +452,8 @@ impl From<Capability> for CapabilityFields {
     }
 }
 
-/// A skill the persona declares: a Catalog package, or a skill taken
-/// straight from a GitHub repository at one commit. Declaring one grants no
-/// access and installs nothing.
+/// A skill the persona declares: a Catalog package, a GitHub skill at one
+/// commit, or a folder on this computer. Declaring one installs nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "Object<SkillFields>", into = "SkillFields")]
 pub struct Skill {
@@ -466,6 +465,22 @@ pub struct Skill {
 pub enum SkillSource {
     Package(PackageName),
     Github(GithubSkill),
+    Folder(FolderSkill),
+}
+
+/// The bare name of a skill folder, not a package, repository or path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderSkill(String);
+
+impl FolderSkill {
+    pub fn parse(name: &str) -> Option<Self> {
+        (!name.is_empty()
+            && !matches!(name, "." | "..")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte)))
+        .then(|| Self(name.to_owned()))
+    }
 }
 
 /// A skill named `github:<owner>/<repo>#<skill>`, held with the commit it was
@@ -601,6 +616,7 @@ impl Skill {
         match &self.source {
             SkillSource::Package(package) => package.as_str(),
             SkillSource::Github(github) => github.reference(),
+            SkillSource::Folder(folder) => &folder.0,
         }
     }
 
@@ -628,9 +644,10 @@ impl TryFrom<Object<SkillFields>> for Skill {
             (true, _, _) => {
                 return Err("a GitHub skill names both its commit and its content digest".into());
             }
-            (false, None, None) => SkillSource::Package(
-                PackageName::parse(&fields.skill).ok_or("not a Catalog skill package name")?,
-            ),
+            (false, None, None) => PackageName::parse(&fields.skill)
+                .map(SkillSource::Package)
+                .or_else(|| FolderSkill::parse(&fields.skill).map(SkillSource::Folder))
+                .ok_or("not a Catalog package or skill folder name")?,
             (false, _, _) => {
                 return Err("only a GitHub skill names a commit or a content digest".into());
             }
@@ -657,6 +674,13 @@ impl From<Skill> for SkillFields {
                 delivery,
                 need,
                 skill: github.reference,
+            },
+            SkillSource::Folder(folder) => Self {
+                commit: None,
+                content_sha256: None,
+                delivery,
+                need,
+                skill: folder.0,
             },
         }
     }
@@ -1216,9 +1240,32 @@ pub enum Refusal {
     Other { code: String, detail: Option<Value> },
 }
 
+/// A list of causes explains a refusal; it is not part of the operation’s
+/// result. Keep checking every other field, including the distinction between
+/// an absent detail and an explicitly empty object.
+fn operation_detail(refusal: &ErrorBody) -> Option<Cow<'_, Value>> {
+    let value = refusal.detail.as_ref()?;
+    let Some(fields) = value
+        .as_object()
+        .filter(|fields| fields.contains_key("causes"))
+    else {
+        return Some(Cow::Borrowed(value));
+    };
+    if fields.len() == 1 {
+        return None;
+    }
+    let kept = fields
+        .iter()
+        .filter(|(key, _)| *key != "causes")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Some(Cow::Owned(Value::Object(kept)))
+}
+
 impl Refusal {
     pub fn from_module(refusal: &ErrorBody) -> Self {
-        let detail = refusal.detail.as_ref();
+        let fields = operation_detail(refusal);
+        let detail = fields.as_deref();
         let code = refusal.code.as_str();
         let typed = match code {
             "invalid_params" => invalid_params(detail),
@@ -1274,7 +1321,7 @@ impl Refusal {
             _ => {
                 return Self::Other {
                     code: code.to_owned(),
-                    detail: detail.cloned(),
+                    detail: refusal.detail.clone(),
                 };
             }
         };

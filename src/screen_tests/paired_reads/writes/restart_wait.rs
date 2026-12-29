@@ -34,7 +34,7 @@ fn queued_restart_line_follows_the_waiting_message_in_the_same_bubble() {
     let request = assert_only_paired(&w, &workshop, SEND);
     let client = request["clientMessageId"].as_str().unwrap();
     let bubble = format!("user-{client}:person");
-    w.rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-2"));
+    w.rt.update(|s, tx| tx.scroll_to_bottom_instant(chat_area(s, 2)));
     w.until("the ordinary accepted bubble before queue evidence", |rt| {
         rect_of(rt, &bubble).is_some() && drawn(rt, "Sent ·")
     });

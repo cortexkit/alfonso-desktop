@@ -48,8 +48,10 @@ fn nothing_changes_until_done() {
             assert_eq!(picked(&rt), Some(now), "{by:?} {leave}");
         }
         assert_eq!(program(&rt).form.name(), "Notes index");
-        // On the form itself Escape closes the dialog.
+        // On the form itself Escape closes the dialog, once the person says
+        // that what they filled in may go.
         escape(&mut rt);
+        crate::dialog::discard::let_go(&mut rt);
         assert!(opened(&rt).is_none());
         only_read(&rt);
     }
@@ -181,4 +183,82 @@ fn the_page_names_the_program_and_this_computer_as_far_as_known() {
     assert_eq!(heading("Notes index", None).as_deref(), Some("Notes index"));
     assert_eq!(heading("", studio()).as_deref(), Some("Studio"));
     assert_eq!(heading("", None), None);
+}
+
+const ISOLATED: &str = "Isolated (Docker)";
+const APART: &str = "Docker keeps this server apart from your computer.";
+const OPENED: &str = "This Docker command gives the server access to parts of your computer.";
+
+/// Types `argument` into a new argument field, and gives the field's key.
+fn add_argument(rt: &mut Runtime<App>, argument: &str) -> String {
+    press(rt, keys::ADD_ARGUMENT);
+    let field = focused(rt).expect("the new field takes the keyboard");
+    type_into(rt, &field, argument);
+    field
+}
+
+/// The name and the line under it follow the arguments as they are typed, on
+/// the form and on the page that picks the sandbox.
+#[test]
+fn a_docker_command_that_opens_the_computer_is_never_called_isolated() {
+    let mut rt = filled();
+    retype(&mut rt, keys::PROGRAM, "docker");
+    let title = choices::title(Access::Full);
+    assert!(shows(&rt, title) && shows(&rt, choices::NO_SANDBOX));
+    add_argument(&mut rt, "run");
+    let option = add_argument(&mut rt, "--rm");
+    add_argument(&mut rt, "notes");
+    assert!(shows(&rt, ISOLATED) && shows(&rt, APART));
+    assert!(!shows(&rt, title) && !shows(&rt, choices::NO_SANDBOX));
+
+    retype(&mut rt, &option, "-v=/:/host");
+    assert_eq!(picked(&rt), Some(Access::Full), "it starts in no other");
+    assert!(shows(&rt, title) && shows(&rt, OPENED));
+    assert!(!shows(&rt, ISOLATED) && !shows(&rt, APART));
+    assert!(!shows(&rt, choices::NO_SANDBOX), "one line, not two");
+    press(&mut rt, keys::CHANGE_SANDBOX);
+    wait(&mut rt, "the page that picks the sandbox", |rt| {
+        focused(rt) == Some(keys::sandbox(Access::Full))
+    });
+    assert!(shows(&rt, title) && shows(&rt, OPENED));
+    assert!(!shows(&rt, ISOLATED) && !shows(&rt, APART));
+    press(&mut rt, keys::SANDBOX_CANCEL);
+    settle(&mut rt);
+
+    retype(&mut rt, &option, "--init");
+    assert!(shows(&rt, ISOLATED) && shows(&rt, APART) && !shows(&rt, OPENED));
+    only_read(&rt);
+}
+
+/// The form calls running without a sandbox isolated for a server that Docker
+/// starts, and leaves the sandbox alone once the person has picked one.
+#[test]
+fn a_docker_command_begins_isolated_until_the_person_picks_another() {
+    for by in [By::Pointer, By::Keyboard] {
+        let mut rt = filled();
+        assert!(!shows(&rt, ISOLATED));
+        retype(&mut rt, keys::PROGRAM, "/usr/local/bin/docker");
+        add_argument(&mut rt, "run");
+        add_argument(&mut rt, "notes");
+        assert_eq!(picked(&rt), Some(Access::Full), "{by:?}");
+        assert!(shows(&rt, ISOLATED) && shows(&rt, APART), "{by:?}");
+        assert!(!shows(&rt, choices::NO_SANDBOX), "{by:?}");
+        assert!(!shows(&rt, choices::title(Access::Full)), "{by:?}");
+
+        by.press(&mut rt, keys::CHANGE_SANDBOX);
+        wait(&mut rt, "the picked sandbox takes the keyboard", |rt| {
+            focused(rt) == Some(keys::sandbox(Access::Full))
+        });
+        assert!(shows(&rt, ISOLATED) && shows(&rt, APART), "{by:?}");
+        by.press(&mut rt, &keys::sandbox(Access::FoldersOffline));
+        assert!(shows(&rt, ISOLATED) && shows(&rt, APART), "{by:?}");
+        by.press(&mut rt, keys::SANDBOX_DONE);
+        settle(&mut rt);
+        assert!(!shows(&rt, ISOLATED) && !shows(&rt, APART), "{by:?}");
+        for program in ["podman", "docker", "npx"] {
+            retype(&mut rt, keys::PROGRAM, program);
+            assert_eq!(picked(&rt), Some(Access::FoldersOffline), "{program}");
+        }
+        only_read(&rt);
+    }
 }

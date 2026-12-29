@@ -84,7 +84,13 @@ fn stands_over(page: &Page<'_>, dialog: &Dialog) -> bool {
         // A copy that isn't recognised can neither run an update nor be asked
         // to restart into one, and its page hides a setup drawn as a sheet.
         (Page::Unrecognised(_), _) => false,
-        (_, Dialog::Setup(_) | Dialog::Update(_) | Dialog::RestartAlfonso(_)) => true,
+        (
+            _,
+            Dialog::Setup(_)
+            | Dialog::Update(_)
+            | Dialog::RestartAlfonso(_)
+            | Dialog::CloseAlfonso(_),
+        ) => true,
         _ => false,
     }
 }
@@ -214,12 +220,20 @@ pub(crate) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     // the service is reason enough, and `ck` is asked once that is over.
     if broke && stage != Stage::Kept && !Shown::peek(&s.data.update_outside).restarting {
         read_status(s, tx);
+        // The connection comes back without a word of ours, so nothing else
+        // wakes the window to ask again.
+        if let Some(next) = read_status_again(s, tx) {
+            tx.wake_after(next);
+        }
     }
     // In every window at once, before anything takes an answer that a press in
     // the workspace waits for. A window the system doesn't draw now would hear
     // of the page only later. Setup may stand in front of the page, and what
     // was pressed in it stays: where it doesn't, the page says so itself as it
     // mounts.
+    let first = [no_link::TRY_NOW, START_BUTTON, CANCEL_START];
+    let on_first = tx.focused().is_some_and(|key| first.contains(&key));
+    Shown::quiet(&mut s.outage).on_first = on_first;
     let hides = takes_window(s);
     if hides && !Shown::peek(&s.outage).hid {
         for window in s.windows.ids() {
@@ -249,12 +263,29 @@ pub(crate) fn follow(s: &mut App, tx: &mut Tx) -> bool {
 /// connection is lost. A window a script drives starts no program of its own.
 fn read_status(s: &mut App, tx: &Tx) {
     if !s.windows.get(tx.window_key()).gate.looks_only() {
+        let now = crate::gate::now(s);
         s.service.read_status(
             &mut s.data,
             s.live.as_ref(),
             crate::instance::Run::current(),
+            now,
         );
     }
+}
+
+/// Asks it again after a while, for as long as the page for no connection is in
+/// sight: a service that `ck` still saw running can be stopped by now, and the
+/// page then offers to start it. Returns how long until the next question.
+fn read_status_again(s: &mut App, tx: &Tx) -> Option<std::time::Duration> {
+    if s.windows.get(tx.window_key()).gate.looks_only()
+        || !tx.window_visible()
+        || !matches!(page(s), Some(Page::NoLink(_)))
+    {
+        return None;
+    }
+    let now = crate::gate::now(s);
+    let run = crate::instance::Run::current();
+    Some(s.service.read_status_again(s.live.as_ref(), run, now))
 }
 
 /// Reads whether the service runs after a failed try, and tries to connect as
@@ -266,7 +297,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         recovery::reopen::forget_start(s);
     }
     match no_link::lost(s) {
-        Some(Lost::Failed(_)) => read_status(s, tx),
+        Some(Lost::Failed(_)) => {
+            read_status(s, tx);
+            // Each try to connect wakes the window, and they come more often.
+            read_status_again(s, tx);
+        }
         // [`follow`] asks, once the connection stays away.
         Some(Lost::Broke) => {}
         // Subconscious answered, so its service runs, even where it doesn't

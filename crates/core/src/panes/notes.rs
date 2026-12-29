@@ -15,7 +15,7 @@ use crate::{
     wire::{
         commands::{AppPreviewRequest, Commands},
         context::SessionRef,
-        memories::{self, Failure, Note, NotePage, Paging, Read},
+        memories::{self, Failure, Note, NoteFilter, NotePage, Paging, Read},
     },
 };
 
@@ -88,6 +88,32 @@ impl Home {
     }
 }
 
+/// Every note of a project, of each kind and status. This is for a removed
+/// project, which has no Fonso whose own notes a pane could show.
+pub fn project_read(project: &str, cursor: Option<String>) -> Read<NotePage> {
+    let paging = Paging {
+        limit: None,
+        cursor,
+    };
+    memories::notes(project, NoteFilter::default(), paging)
+}
+
+/// What can be done with one of those. A dismissed note is listed, too, and
+/// can only be deleted.
+pub fn project_actions(project: &str, note: &Note) -> Option<(Target, Vec<AppPreviewRequest>)> {
+    let dismiss = (note.status != "dismissed").then(|| Commands::note_dismiss(project, note.id));
+    let previews = dismiss
+        .into_iter()
+        .chain([Commands::note_delete(project, note.id)])
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let target = Target::Note {
+        project: project.to_owned(),
+        id: note.id,
+    };
+    Some((target, previews))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct List {
     rows: Option<Arc<Vec<Note>>>,
@@ -145,6 +171,11 @@ impl List {
                 EMPTY,
             )
         })
+    }
+
+    /// Whether the last read failed. What was read before still stands.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 
     pub fn cursor_near(&self, visible_end: usize) -> Option<&str> {

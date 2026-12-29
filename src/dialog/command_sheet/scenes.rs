@@ -110,9 +110,6 @@ pub(super) fn preview(
 
 pub(crate) fn draw(s: &mut App, scene: Scene) {
     s.windows.scene_mut().gate.look_only();
-    if matches!(scene, Scene::SlashArgument | Scene::Prefilled) {
-        *s.data.sample_context_commands = true;
-    }
     let (agent, chat, pane) = self::chat(s);
     let mut list = commands::decode_list(LIST).unwrap();
     let mut module = "magic-context".to_string();
@@ -168,7 +165,16 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
             if let Some(params) = rules::params(&subject, &item.module, &item.command)
                 && let Some(body) = recorded_preview(&item.module, &item.command.id)
             {
-                insert_preview(s, &params, body);
+                if matches!(scene, Scene::SlashArgument) && item.command.id == "wrapup" {
+                    // The first half of what the command says it does, which
+                    // the list shows without cutting it.
+                    let mut preview = keeping_two(body);
+                    preview["result"]["effect"] =
+                        json!("Older messages become summaries over one or more model runs");
+                    insert_preview(s, &params, &serde_json::to_vec(&preview).unwrap());
+                } else {
+                    insert_preview(s, &params, body);
+                }
             }
         }
         return;
@@ -193,11 +199,7 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
             recorded_preview(&module, id).unwrap()
         };
         if matches!(scene, Scene::Prefilled) {
-            // Show a preview that keeps two messages, not the recording's default of twenty.
-            let mut preview: serde_json::Value = serde_json::from_slice(body).unwrap();
-            preview["result"]["facts"][0]["value"] = json!(1217);
-            preview["result"]["facts"][2]["value"] = json!(2);
-            insert_preview(s, params, &serde_json::to_vec(&preview).unwrap());
+            insert_preview(s, params, &serde_json::to_vec(&keeping_two(body)).unwrap());
         } else {
             insert_preview(s, params, body);
         }
@@ -223,6 +225,15 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
             opened.attempt = Some(request.request_id);
         }
     }
+}
+
+/// The recorded preview `body` for a chat that keeps two messages, not the
+/// recording's default of twenty.
+fn keeping_two(body: &[u8]) -> serde_json::Value {
+    let mut preview: serde_json::Value = serde_json::from_slice(body).unwrap();
+    preview["result"]["facts"][0]["value"] = json!(1217);
+    preview["result"]["facts"][2]["value"] = json!(2);
+    preview
 }
 
 fn insert_preview(s: &mut App, params: &commands::AppPreviewRequest, body: &[u8]) {
@@ -368,9 +379,6 @@ fn summarizer_of(s: &App, story: Story) -> Summarizer {
 /// runner first, as a live window learns it, so the chat has a Magic
 /// Context reference.
 pub(super) fn hold_story(s: &mut App, chat: &Key, story: Story) {
-    if story == Story::NoModel {
-        *s.data.sample_context_commands = true;
-    }
     if s.data.runners.context_ref(chat.clone()).is_none() {
         s.data
             .runners
@@ -439,8 +447,46 @@ fn pane_story(s: &mut App, story: Story) {
         return;
     };
     let chat = s.data.chat_of(&agent).expect("the pinned home");
+    if story == Story::NoModel {
+        // A quarter of an hour before the time it tries again.
+        s.model.now = today_at(s, 10, 53);
+        used_context(s, &chat);
+    }
     hold_story(s, &chat, story);
     s.show_pane_alone(agent, crate::views::Component::Context);
+}
+
+/// Fills `chat`'s context as weeks of work leave it. The pinned replies have a
+/// chat of a few words, whose times are a moment after 1970.
+fn used_context(s: &mut App, chat: &Key) {
+    const HOUR: i64 = 3_600_000;
+    let session = s
+        .data
+        .runners
+        .context_ref(chat.clone())
+        .expect("a named chat");
+    let now = s.model.now;
+    let held = s
+        .data
+        .breakdown(&session)
+        .and_then(|read| read.as_ref().ok());
+    let mut breakdown = held.expect("the pinned breakdown").clone();
+    for (count, tokens) in [
+        (&mut breakdown.total, 142_300),
+        (&mut breakdown.window, 200_000),
+    ] {
+        count.as_mut().expect("the pinned count").tokens = Some(tokens);
+    }
+    s.data.breakdowns.apply(&session, Ok(breakdown));
+    let held = s.data.meta(&session).and_then(|read| read.as_ref().ok());
+    let mut meta = held.expect("the pinned meta").clone();
+    meta.compartment_count = 38;
+    meta.newest_compartment_at_ms = Some(now - 5 * HOUR);
+    meta.queued_stamp_count = 12;
+    meta.memory_block_count = 64;
+    meta.cache_ttl = Some("1h".into());
+    meta.last_response_time_ms = Some(now - HOUR / 5);
+    s.data.metas.apply(&session, Ok(meta));
 }
 
 /// The design sample's chat with the summarizer's words in its message box.

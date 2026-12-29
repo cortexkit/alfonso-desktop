@@ -42,12 +42,14 @@ use crate::shown::{Change, Shown, ShownBy};
 use crate::source::{self, Data, Live};
 use crate::views::{self, NodeView as _};
 
+mod approval_clock;
 pub(crate) mod chat_beside;
 mod chat_moves;
 mod chat_readers;
 pub(crate) mod chat_screens;
 pub(crate) mod chat_unsent;
 mod chat_wake;
+mod chat_withdrawals;
 pub(crate) mod chat_writes;
 pub(crate) mod magic_context;
 mod shown_view;
@@ -123,6 +125,8 @@ pub struct GapDrag {
 // | App::panes | Each pane component has its own cell inside States. |
 // | App::picture_decodes | Pending pictures have one tracked cell per image, read by builds that draw that image. |
 // | App::pdf | The shared renderer and wake signal carry no display state. Each window's dialog or reader cell tracks its own preview and changes when the poll takes an answer. |
+// | Data::links_opened | Only the poll that reads stored pictures again compares it with the count it saw last; no draw reads it. |
+// | Data::first_reads | The poll's record of the places it read before their first visit and when a failed one goes again; no draw reads it. |
 // | Data::map_revisions | Only the poll reads these to compare chat projections; no draw reads them. |
 // | Data::map_revision | The poll's serial number for changed context replies. |
 // | Data::rendered_avatars | The poll drains completed sets into the creatures cell; draws never read the inbox. |
@@ -172,7 +176,9 @@ pub struct GapDrag {
 // | App::chat_wakes | A pending clear delays an authorized message; only the poll reads its reply and deadline. |
 // | App::screen_reader | Only the initiating handler and the poll use the outstanding computer check. |
 // | App::built_model | What the last model was built from and the parts it shares with the next; only the poll reads it. |
+// | App::last_turn_seen | Its record of seen failures is a cell of its own, read for each Fonso; the file beside it is only for saving. |
 // | App::chat_moves | Only the poll and close handler use the retry deadline and pending save; panes draw the messages from the outbox. |
+// | App::withdrawals | The poll joins the answers and drafts. The chat draws a status in SentHere. |
 // | App::window_starts | When each window's clock started, for the times the poll and the press handlers compare across windows; no draw reads it. |
 // | App::saves | The queues of the files the app writes; no draw reads them. |
 // | App::clock | Its source and calendar are set when the window opens and never replaced. |
@@ -187,12 +193,14 @@ pub struct GapDrag {
 // | App::setup_run | The setup run's inbox and its child's input; the poll drains it into Data::setup, which the setup sheet draws. |
 // | App::setup_recording | The recording a scene or test hands to the next setup start; taken when setup starts and never drawn. |
 // | App::update_run | The update's inbox and the poll's own records of it; the poll drains it into Data::update and Data::update_outside, which the dialog and the bars draw. |
-// | App::main_computer_run | The inbox of the program that joins this computer to another, its input, and the note as last kept; the Computers place's poll drains it into Data::main_computer, which the place draws. |
+// | App::main_computer_run | The inbox of the program that joins this computer to another, its input, and the note as last kept; the Computers place's poll drains it into Data::main_computer and Data::hub_move, which the place draws. |
 // | App::service | The service status read's and start's inbox; the poll drains it into Data::stack, which the no-link notice draws. |
 // | App::unfinished | The inbox of the read of what a setup left undone; the poll drains it into Data::unfinished, which Settings' Setup page and Setup's last page draw. |
 // | App::spare_editor | The throwaway editor an edit handler hands Rune once its field has gone; nothing reads it. |
 // | App::cache_reads | The Cache panes' reason-read plan, kept between polls so an unchanged poll does no work; only the poll reads it, and the panes draw Data::cache_why. |
 // | App::approvals_under_way | The file of approvals whose second write isn't over, and which lists of cards were looked through for them; the poll gives them back to the dialog and the card drivers, whose own cells are drawn. |
+// | App::approval_wake | Only the poll reads this timer for the next approval deadline. The panes read the model clock and the approvals, not the timer. |
+// | App::notice_delivery | Setup takes the native event loop handle once to route notification clicks. No view reads it. |
 // | App::open_failures | The background open requests' press counter and inbox; the window's poll drains it into the Shown state of each dialog or pane that shows the result. |
 pub struct App {
     run: crate::instance::Run,
@@ -233,9 +241,13 @@ pub struct App {
     pub(crate) views_file: Shown<views::ViewsFile>,
     pub(crate) window_place: Shown<crate::placement::WindowFile>,
     pub(crate) drafts: Shown<crate::drafts::DraftsFile>,
+    /// Whether the disk has them.
+    pub(crate) unsaved: Shown<crate::drafts::Unsaved>,
     chat_moves: chat_moves::Moves,
+    withdrawals: chat_withdrawals::Withdrawals,
     /// Writes the app's own files away from the window's thread.
     pub(crate) saves: crate::snapshot_writer::Saves,
+    last_turn_seen: last_turn_seen::Seen,
     pub(crate) approvals_under_way: crate::approvals_under_way::State,
     pub(crate) reset_files: Shown<Option<alfonso_core::wire::saved_reset::ResetFiles>>,
     #[cfg(test)]
@@ -315,6 +327,7 @@ pub struct App {
     /// worker dialog reads the cell when drawing. A future region that uses it will
     /// rebuild when the sample changes.
     pub(crate) arrival_clock: Shown<i64>,
+    approval_wake: Option<approval_clock::Wake>,
     #[cfg(test)]
     pub(crate) test_clock: Option<std::rc::Rc<std::cell::Cell<i64>>>,
     /// Compare two layouts of the same state without taking another arrival
@@ -333,15 +346,17 @@ pub struct App {
     chat_wakes: Vec<chat_wake::Waiting>,
     /// Each test app starts its own frame clock at zero. Reusing the first
     /// app's origin makes a later app's transport deadlines start in the past.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) gate_epoch: Instant,
     /// The window's elapsed frame time, not the time it took to draw them.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) gate_clock: f64,
     /// When each window's clock started, on the clock they share.
     pub(crate) window_starts: std::cell::RefCell<crate::shared_clock::Starts>,
     pub(crate) presence: Shown<Option<crate::presence::Look>>,
     pub(crate) notifications: Shown<Option<crate::notifications::Driver>>,
+    /// Only a native app has an event loop to receive notification clicks.
+    pub(crate) notice_delivery: Option<rune::AppHandle<App>>,
     /// The last permission reported by the desktop notification driver.
     pub(crate) notifications_off: Shown<bool>,
     /// In the room's tests, what stands in for the connection: the requests
@@ -417,6 +432,7 @@ impl App {
             views_file,
             window_place,
             drafts,
+            unsaved,
             reset_files,
             settings_reads,
             settings_waiting,
@@ -526,6 +542,7 @@ mod in_sight;
 mod in_window;
 mod input_settings;
 mod interrupt;
+mod last_turn_seen;
 mod main_computer;
 pub(crate) mod pdf;
 mod permissions;
@@ -535,11 +552,11 @@ mod running_calls;
 pub(crate) mod saved_files;
 mod spare_editor;
 mod subjects;
-pub(crate) mod window;
+pub mod window;
 pub(crate) use in_sight::add_new;
 pub use in_window::InWindow;
-#[cfg(test)]
-pub(crate) use window::FIRST;
+#[cfg(any(test, feature = "test-support"))]
+pub use window::FIRST;
 pub(crate) use window::SCENE;
 pub use window::{Which, WindowId};
 
@@ -605,11 +622,11 @@ pub(crate) fn opened() -> Instant {
 }
 
 impl App {
-    pub(crate) fn zone(&self) -> alfonso_core::clock::Zone {
+    pub fn zone(&self) -> alfonso_core::clock::Zone {
         self.clock.zone()
     }
 
-    pub(crate) fn pin_sample_time(&mut self, at: i64) {
+    pub fn pin_sample_time(&mut self, at: i64) {
         assert_eq!(self.model.source, Source::Sample);
         self.clock.pin_sample_at(at);
         *self.model = Model::sample(at);
@@ -645,7 +662,12 @@ impl App {
         looks_only: bool,
     ) -> App {
         let run = crate::instance::Run::classify(options.sample, looks_only, false, true, false);
-        Self::with_clock(options, config, run, run.clock(cfg!(test)))
+        Self::with_clock(
+            options,
+            config,
+            run,
+            run.clock(cfg!(any(test, feature = "test-support"))),
+        )
     }
 
     pub(crate) fn with_windows(
@@ -703,13 +725,15 @@ impl App {
             data.approval_keys.load_dismissals(dir, now);
             data.approval_keys.load_choice(dir);
             data.approval_keys.load_second_key(dir);
+            data.vault_access.open(dir, &saves);
             approvals_under_way = crate::approvals_under_way::State::open(dir, &saves, now);
         }
         let chat_moves = chat_moves::Moves::open(config, &mut data.outbox);
         let mut drafts = crate::drafts::DraftsFile::open(config);
         drafts.saves = saves.clone();
         crate::panes::room_posts::waiting::restore(&mut data, &drafts);
-        chat_unsent::restore(&mut data.outbox, &drafts);
+        chat_unsent::restore(&mut data, &drafts);
+        let withdrawals = chat_withdrawals::Withdrawals::restore(&drafts);
         let analytics_file = crate::panes::analytics::load(config, &mut data.analytics);
         *data.seen_reviews = alfonso_core::artifacts_list::SeenReviews::load(config);
         *data.seen_rooms = config
@@ -745,12 +769,15 @@ impl App {
                 looks_only,
             ),
             model: model.into(),
+            last_turn_seen: last_turn_seen::Seen::load(config.filter(|_| !run.draws_pictures())),
             built_model: Default::default(),
             pages: pages.into(),
             views_file: views_file.into(),
             window_place: window_file.into(),
             drafts: drafts.into(),
+            unsaved: Default::default(),
             chat_moves,
+            withdrawals,
             saves,
             approvals_under_way: Default::default(),
             reset_files: config.map(source::place_writes::reset_files).into(),
@@ -800,6 +827,7 @@ impl App {
             // for each stretch of work.
             opens_at: options.level.unwrap_or(Level::Activity).into(),
             arrival_clock: now.into(),
+            approval_wake: None,
             #[cfg(test)]
             test_clock: None,
             #[cfg(test)]
@@ -813,13 +841,14 @@ impl App {
             #[cfg(test)]
             work_row_reads: None,
             chat_wakes: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             gate_epoch: Instant::now(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             gate_clock: 0.,
             window_starts: Default::default(),
             presence: None.into(),
             notifications: None.into(),
+            notice_delivery: None,
             notifications_off: false.into(),
             #[cfg(test)]
             room_calls: None,
@@ -858,6 +887,7 @@ impl App {
         }
         app.panes.needs.load(config);
         app.panes.ask_dialog.load(config);
+        crate::panes::ask_dialog::restore_questions(&mut app);
         approvals_under_way.hand_to(&mut app);
         if crate::panes::analytics::opens_on_runs(&app) {
             crate::panes::analytics::open_on_runs(&mut app);
@@ -1030,8 +1060,11 @@ impl App {
     fn keep_composer(&mut self, key: &str) {
         if !self.chat_composers.contains_key(key) && self.model.agent(key).is_some() {
             let draft = self.drafts.get(key).cloned().unwrap_or_default();
+            let mut composer = Composer::new(draft);
+            let there = composer.files.take_kept(self.drafts.files(key));
+            self.chat_files.show_kept(key, there);
             ShownBy::apply_key(&mut self.chat_composers, key, |store| {
-                store.insert(key.to_owned(), Composer::new(draft));
+                store.insert(key.to_owned(), composer);
                 true
             });
         }
@@ -1117,18 +1150,20 @@ impl App {
         let own = Reading::own(key);
         let has_rows = self.data.chat_drawn.things(&own).next().is_some();
         let now = self.data.chat_now(key);
-        let said = refused.and_then(|_| self.data.chat_list_words(key));
+        let said = refused.and_then(|_| self.data.fonso_chat_words(key));
         let still = || self.data.chat_still_words(key);
         let readable = self.data.fonso_readable(agent, key);
         // Why nothing of the chat itself is there.
         let edge = self.data.chat_drawn.edge_above(&own).unwrap_or_default();
         let nothing = || {
             let waits = match readable {
-                Readable::Unrecorded => Some("This chat hasn\u{2019}t started yet."),
-                other => other.waiting(),
+                // Until the list of sessions answered, nobody knows whether
+                // it has started.
+                Readable::Unrecorded if self.data.may_be_on_a_runner(agent) => None,
+                Readable::Unrecorded => Some("This chat hasn\u{2019}t started yet.".to_owned()),
+                other => other.waiting(sentences::Language::English),
             };
-            let words = waits.map(str::to_owned);
-            let words = words.or_else(|| self.data.chat_list_words(key));
+            let words = waits.or_else(|| self.data.fonso_chat_words(key));
             words.unwrap_or_else(|| match edge {
                 Edge::Whole => "No messages yet.".to_owned(),
                 _ => "Reading the chat…".to_owned(),
@@ -1323,7 +1358,7 @@ impl App {
     /// that needs a read (rows that want a name, a pane grown tall enough
     /// to list more) when no other frame is due, and reads start from the
     /// poll, never from a draw.
-    pub(crate) fn wake_for_poll(&self) {
+    pub fn wake_for_poll(&self) {
         if let Some(wake) = self.poll_waker() {
             wake();
         }
@@ -1347,9 +1382,11 @@ impl App {
         sent: source::AskSend,
         send: alfonso_core::wire::asks::PhotoSend,
     ) -> bool {
+        // The drafts file keeps a question to the Fonso, not an answer.
+        let kept = sent.question.then(|| self.drafts.queued()).flatten();
         self.live
             .as_ref()
-            .is_some_and(|live| live.send_ask(&mut self.data, id, sent, send))
+            .is_some_and(|live| live.send_ask(&mut self.data, id, sent, send, kept))
     }
 
     /// Keeps question `ask` for later, or stops keeping it, through the
@@ -1360,10 +1397,11 @@ impl App {
         &mut self,
         ask: String,
         keep: alfonso_core::wire::ask_keep::Keep,
+        revision: Option<u64>,
     ) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|live| live.keep_for_later(&mut self.data, ask, keep))
+            .is_some_and(|live| live.keep_for_later(&mut self.data, ask, keep, revision))
     }
 
     /// Sends the core round over the connection to the computer `place`.
@@ -1501,6 +1539,33 @@ impl App {
     /// while the message, its chat and Occipital's hold on its uploads are
     /// still as the press found them; otherwise it is taken back.
     fn dispatch_chat(&mut self, id: &str) {
+        if let Some(sent) = self
+            .data
+            .outbox
+            .sent_as(id)
+            .filter(|sent| sent.replacing().is_some())
+        {
+            // A preceding picture upload may have taken long enough for a
+            // permission or the serving computer to change. Recheck before
+            // uploading the next message. Save that it no longer has to wait
+            // so that a crash cannot leave it waiting for a receipt we saw.
+            let current = self.data.with_quota_chat(&sent.agent, |home, list| {
+                (home.computer == sent.computer.as_deref()
+                    && home.binding == sent.binding
+                    && home.runner == sent.runner()
+                    && (&home.chat.0, &home.chat.1) == (&sent.harness, &sent.session)
+                    && outbox::QuotaRetry::supported(list))
+                .then_some(())
+            });
+            if current.is_none() {
+                self.data
+                    .outbox
+                    .unreached(id, "the chat or its permissions changed".into());
+                return;
+            }
+            self.keep_chat_sent();
+            crate::shown::Shown::quiet(&mut self.drafts).flush_pending(false);
+        }
         if let Some(sent) = self.data.outbox.sent.iter().find(|sent| sent.id == id)
             && sent.resuming_placement()
             && !(sent.resume_holds(self.clock.now()) && self.data.placement_destination(sent))
@@ -1515,7 +1580,7 @@ impl App {
             return;
         }
         if let Some(live) = &*self.live {
-            live.dispatch(&mut self.data, id, self.drafts.queued());
+            live.dispatch(&mut self.data, id, self.drafts.queued(), self.clock.clone());
         }
     }
 
@@ -1562,8 +1627,27 @@ impl App {
         control: &str,
         tx: &mut Tx,
     ) {
+        // The choice only opens the picker, for whoever sent the message.
+        if does == Does::ChooseModel {
+            crate::chat::pane::choose_model(self, pane, agent, tx);
+            return;
+        }
         // The row of a list is named after the message's entry.
         let id = alfonso_chat::list::thing::entry_of(id);
+        if matches!(does, Does::EditWaiting | Does::DeleteWaiting) {
+            self.withdraw_waiting(
+                pane,
+                agent,
+                id,
+                (does == Does::EditWaiting, shown),
+                control,
+                tx,
+            );
+            return;
+        }
+        if self.withdrawals.busy(agent, id) {
+            return;
+        }
         if let Some(chat) = self.quick_chat_of(tx.window_key(), agent) {
             if does == Does::SendNow {
                 source::quick_sessions::chats::sent::send_now(self, pane, &chat, id, control, tx);
@@ -1571,8 +1655,19 @@ impl App {
             return;
         }
         let Some(sent) = self.data.outbox.get(id) else {
+            if self
+                .data
+                .outbox
+                .for_agent(agent)
+                .any(|s| s.replacing() == Some(id))
+            {
+                // This old row can remain on screen while the one replacement
+                // is going out. A stale press must not also take it back.
+                return;
+            }
             match does {
                 Does::Delete | Does::Discard => self.take_back(agent, id, false, control, tx),
+                Does::Edit => self.take_back(agent, id, true, control, tx),
                 Does::TryAgain => {
                     self.send_words_again(pane, agent, id, (wake_shown, shown), control, tx);
                 }
@@ -1615,6 +1710,7 @@ impl App {
                 crate::dialog::harness_program::open_settings(self, tx);
                 return;
             }
+            Does::ChooseModel | Does::EditWaiting | Does::DeleteWaiting => return,
             // Each sends once its press has passed the input gate, and
             // shows what it did in the chat then.
             Does::TryAgain => {
@@ -2205,6 +2301,12 @@ impl App {
         } = &mut holding.action
         {
             use crate::dialog::stop_everything::{BUTTON, Input};
+            if retire.is_none()
+                && !crate::dialog::stop_everything::still_offered(self, tx.window_key())
+            {
+                self.windows.get_mut(tx.window_key()).holds.let_go();
+                return true;
+            }
             let button = if retire.is_some() {
                 crate::dialog::details::HOLD
             } else {
@@ -2298,7 +2400,13 @@ impl App {
                                 reset_hold::Action::Computer { write, .. } => {
                                     source::computer_actions::send(self, write)
                                 }
+                                reset_hold::Action::LeaveAccount(
+                                    crate::panes::computers::desktop::Leaving::Ended(reason),
+                                ) => {
+                                    self.panes.computers.account.forget_ended_account(reason);
+                                }
                                 reset_hold::Action::LeaveAccount(_) => {
+                                    source::account_login::cancel(self);
                                     self.panes.computers.account.change_account(true);
                                 }
                                 reset_hold::Action::DeleteAccount => {
@@ -2361,7 +2469,8 @@ impl App {
             // minute is exact enough and the line is not made again each frame.
             let now = self.model.now;
             let place = self.data.write_place(&agent);
-            let waiting = self.data.waiting_to_write(&agent);
+            let gone = self.data.moved_away(&agent);
+            let waiting = self.data.waiting_to_write(&agent) || gone.is_some();
             let sent: Vec<Item> = self
                 .data
                 .outbox
@@ -2371,16 +2480,21 @@ impl App {
                     // the message went to, while it is still where it goes.
                     let moved = sent.placement_refusal().is_some()
                         && !self.data.placement_destination(sent);
+                    let serving = self.data.serving_name(&agent, sent.computer.as_deref());
+                    let serving = serving.as_deref();
+                    let within = alfonso_core::wire::transcript::computer_within(
+                        serving,
+                        sent.computer.is_some(),
+                        sentences::Language::English,
+                    );
                     let item = chat::live::outgoing(
                         sent,
                         (None, None),
                         name,
                         outbox::Computers {
                             moved_to: chat::files::target(&self.data, &agent).elsewhere.as_deref(),
-                            serving: self
-                                .data
-                                .serving_name(&agent, sent.computer.as_deref())
-                                .as_deref(),
+                            serving,
+                            naming: self.data.naming(&within),
                         },
                         waiting
                             || moved
@@ -2393,15 +2507,12 @@ impl App {
                         now,
                         &self.clock,
                     );
+                    let item = match gone {
+                        Some(gone) => chat_beside::as_last_known(gone, sent, false, item),
+                        None => item,
+                    };
                     let item = self.data.with_changed_runner(sent, item);
-                    chat::needs_program::shown(
-                        sent,
-                        &self.data.harness_programs,
-                        self.data
-                            .serving_name(&agent, sent.computer.as_deref())
-                            .as_deref(),
-                        item,
-                    )
+                    chat::needs_program::shown(sent, &self.data.harness_programs, serving, item)
                 })
                 .collect();
             ShownBy::apply_key(&mut self.chats, &agent, |store| {
@@ -2505,6 +2616,7 @@ impl App {
         for window in self.windows.iter_mut() {
             window.native_pages.set_waker(waker.clone());
         }
+        self.saves.wake_with(waker.clone());
         self.chat_files.start(waker.clone());
         self.pdf.start(waker.clone());
         // A run with no window takes its picture on the first frame, before
@@ -2530,7 +2642,10 @@ impl App {
             .pictures
             .clock()
             .waker(waker.clone());
-        self.creatures.start(decoded, headless || cfg!(test));
+        self.creatures.start(
+            decoded,
+            headless || cfg!(any(test, feature = "test-support")),
+        );
         crate::panes::catalog::sample_logos::make(self);
         // Two file checks say, before the first frame, whether CortexKit is
         // set up here at all, so a computer without it opens on the welcome
@@ -2543,7 +2658,7 @@ impl App {
         );
         // Whether the window is live is what it was started as, not what
         // its model says. A scene (a named starting state for pictures,
-        // `SCENES` in `main.rs`) may mark the sample's model as live, to
+        // `SCENES` in `lib.rs`) may mark the sample's model as live, to
         // draw what a live window shows before anything is read, and that
         // must not make a sample window connect.
         let setup = self.run.is_setup();
@@ -2565,11 +2680,13 @@ impl App {
                     .set_state(source::links::account::Joined::NotYet, Vec::new());
                 self.panes.computers.account = account;
             }
-            *self.notifications = self.run.desktop(|| {
-                let pictures = OPTIONS
-                    .get()
-                    .and_then(|options| options.notification_cache.clone());
-                crate::notifications::Driver::start(&live, pictures)
+            *self.notifications = self.notice_delivery.take().and_then(|app| {
+                self.run.desktop(|| {
+                    let pictures = OPTIONS
+                        .get()
+                        .and_then(|options| options.notification_cache.clone());
+                    crate::notifications::Driver::start(&live, pictures, app)
+                })
             });
             *self.live = Some(live);
             source::app_update::connect(self);
@@ -2613,6 +2730,7 @@ impl App {
         }
         let on_screen = tx.window_visible();
         self.windows.get_mut(tx.window_key()).on_screen = on_screen;
+        crate::rail::sight::poll(self, tx);
         let doctor = taken | crate::dialog::doctor::poll(self, tx);
         let doctor = crate::dialog::doctor::poll_talk(self, tx, taken) || doctor;
         let setup = crate::dialog::setup::poll(self, tx)
@@ -2622,25 +2740,36 @@ impl App {
         let minute = self
             .model_clock_tick(tx)
             .or_else(|| crate::panes::analytics::budgets::clock_due(self, tx));
+        source::first_reads::poll(self, Instant::now());
         let (changed, account) = self.poll_window(tx, minute);
+        let changed = self.poll_last_turn_seen() | changed;
         // After it, so a message refused in this poll counts as in sight.
         let programs_due = source::harness_programs::poll(self)
             .into_iter()
             .chain(crate::panes::sign_ins::program_wait_due(self))
             .min();
         self.wake_for(tx.window_key(), programs_due);
+        let speech_models_due = source::speech_models::poll(self);
+        self.wake_for(tx.window_key(), speech_models_due);
+        // After it too, so that a message that ended over its model counts.
+        let changed = source::programs::poll(self) | source::model_lists::poll(self) | changed;
+        // After the window's own poll, which takes the cards that arrived.
+        let changed = source::vault_access::poll(self, tx) | changed;
         let changed = crate::panes::settings::places::retire_replaced(self)
             | changed
             | self.poll_media_approvals();
         source::profile_reads::poll(self);
         let stored_pictures = crate::stored_pictures::poll(self);
+        // After it, so a read that failed in this poll counts.
+        let pictures_due = chat::files::say_again_in(self, crate::gate::now(self));
+        self.wake_for(tx.window_key(), pictures_due);
         let restore = crate::dialog::restore::poll(self, tx);
         // A status frame already queued by the archive reader must be applied
         // before a hold can stop the run that frame may have superseded.
         let changed = (self.holds_archive_stop(tx.window_key()) && self.step_hold(tx)) || changed;
         let chat_wakes = self.poll_chat_wakes();
         let interrupts = self.poll_interrupts();
-        let chat_moves = self.poll_chat_moves(tx);
+        let chat_moves = self.poll_withdrawals(tx) | self.poll_chat_moves(tx);
         crate::panes::analytics::keep_changed(self, tx.window_key());
         let refused = crate::dialog::call::forget_refused_contents(self, tx.window_key());
         let step_counts = self.poll_step_log_counts();
@@ -2676,8 +2805,9 @@ impl App {
         // After the Catalog's poll, which counts this computer's connections.
         let (stats, stats_due) = source::stats_reads::poll(self);
         self.wake_for(tx.window_key(), stats_due);
-        let backup =
-            crate::panes::backup::poll(self, tx) | crate::panes::backup::dialog::poll(self, tx);
+        // After Computers' steps above, which link the paired computers that
+        // Backup & Restore asks.
+        let after_stats = crate::area::run(crate::area::table().after_stats, self, tx);
         // The answers first, so a page opens its rows by the states it is
         // about to draw.
         let computer_permissions = source::permission_setup::poll(self, tx)
@@ -2685,8 +2815,8 @@ impl App {
         // After the projects and the vault, whose lists it shows.
         let start = source::start::poll(self, tx);
         let import049 = crate::dialog::import049::poll(self, tx);
-        let models_due = crate::dialog::import049::models_due(self);
-        self.wake_for(tx.window_key(), models_due);
+        let import_due = crate::dialog::import049::reads_due(self);
+        self.wake_for(tx.window_key(), import_due);
         let context_place = source::magic_context::poll(self, tx);
         // After Projects has read this computer's directory and the account
         // has handed over its links: the Sessions list binds its computers
@@ -2694,6 +2824,7 @@ impl App {
         let quick_sessions = source::quick_sessions::poll(self, tx)
             // After everything that can change a form with a Model field.
             | crate::dialog::choose_model::poll(self, tx);
+        let quick_sessions = self.poll_session_turn_seen() | quick_sessions;
         let desktop = crate::panes::computers::desktop::poll(self, tx);
         let computers = computer_actions | account | desktop;
         let commands = self.poll_commands(tx);
@@ -2712,8 +2843,12 @@ impl App {
         // Last, after everything above that can change a shared draft, and
         // before this window draws.
         let boxes = self.sync_boxes(tx.window_key());
+        // After the boxes: what is typed goes to a pane that has one.
+        let window = self.windows.id_of(tx.window_key());
+        let typed_here = crate::chat::after_click::keep_typed_here(self, window);
         // Check the original operation only after applying replies and edits.
         let screen_reader = source::screen_reader::poll(self, tx);
+        source::screen_reader::feedback::poll(self, tx);
         let room_posts = crate::panes::room_posts::waiting::poll(self, tx);
         // A New room form's wait for the room hub ending turns its Create on.
         let new_room = crate::dialog::new_room::poll(self, tx);
@@ -2726,20 +2861,30 @@ impl App {
             self.rebuild_model(self.model.now, false);
         }
         // Last of all: whether anything is unfinished is only known now.
-        let restarted = recovery::restarted::poll(self, tx);
+        let restarted = crate::typing::follow(self, tx) | recovery::restarted::poll(self, tx);
         let shared_now = crate::shared_clock::now(self, tx);
+        // Before the next save, which the disk hasn't had time to take yet.
+        let unsaved = crate::drafts::follow_disk(self, shared_now, tx);
         let looks_only = self.windows.get(tx.window_key()).gate.looks_only();
+        self.keep_chat_files();
         if self.drafts.has_work(looks_only, shared_now.seconds()) {
             self.drafts.poll(looks_only, shared_now, tx);
         }
         self.say_goes_again_kept();
+        // After the polls above have taken Settings' answers, and before each
+        // window's record is saved: a restored Settings page settles on itself
+        // once known to be there, or on Appearance & input when it is gone.
+        let restored_settings_page = crate::panes::settings::poll_restored_pages(self);
         self.save_window_place(if minute.is_some() {
             crate::placement::Save::Minute
         } else {
             crate::placement::Save::View
         });
         self.count_running_calls(tx);
+        let first_reads_due = self.data.first_reads.delay(Instant::now());
+        self.wake_for(tx.window_key(), first_reads_due);
         let any = changed
+            || unsaved
             || screen_reader
             || stored_pictures
             || restore
@@ -2760,7 +2905,7 @@ impl App {
             || quick_sessions
             || catalog
             || stats
-            || backup
+            || after_stats.iter().any(|(_, changed)| *changed)
             || start
             || import049
             || computer_permissions
@@ -2770,10 +2915,12 @@ impl App {
             || page
             || chat_looks
             || boxes
+            || typed_here
             || room_posts
             || new_room
             || computer_names
             || restarted
+            || restored_settings_page
             || conversation
             || work_lookup
             || voice;
@@ -2814,7 +2961,20 @@ impl App {
                     ("computer_permissions", computer_permissions),
                     ("sync_chat_looks", chat_looks),
                     ("sync_boxes", boxes),
-                ],
+                    ("chat::after_click::keep_typed_here", typed_here),
+                    ("settings_restored_page", restored_settings_page),
+                    ("drafts::follow_disk", unsaved),
+                    ("dialog::restore::poll", restore),
+                    ("poll_chat_moves", chat_moves),
+                    ("panes::projects::poll", projects),
+                    ("source::magic_context::poll", context_place),
+                    ("room_posts::waiting::poll", room_posts),
+                    ("dialog::new_room::poll", new_room),
+                    ("follow_computer_names", computer_names),
+                    ("typing_and_restarted", restarted),
+                ]
+                .into_iter()
+                .chain(after_stats),
             );
         });
         any
@@ -2922,6 +3082,7 @@ impl App {
         // A window's Artifacts refinement that its rail filter no longer
         // takes in goes back to every artifact before its lists are read.
         crate::panes::artifacts::settle_filters(self);
+        crate::panes::reader::keep_shown(self);
         let shown_places = source::artifact_reads::places_in_sight(self);
         crate::panes::settings::refresh_menus(self, tx);
         // What Settings settles here (a model choice taking Routing's
@@ -2987,6 +3148,11 @@ impl App {
         } else {
             false
         };
+        // An approval in these arrivals may end before the next minute tick.
+        source::screen_reader::feedback::observe_messages(self);
+        let approval_tick = self.approval_clock_tick();
+        let minute = approval_tick.or(minute);
+        let window_changed = window_changed || approval_tick.is_some();
         let window_changed = crate::module_health::follow(self, tx) || window_changed;
         recovery::reopen::follow_start(self);
         // After the arrivals: an overview just taken may ask for a key whose
@@ -2995,7 +3161,7 @@ impl App {
         // The account needs the daemon's current check availability. Its
         // current links and device key in turn decide which approval reads
         // can settle or go out in this frame.
-        let account = source::desktop_account::poll(self, tx);
+        let (account, paired_machine_ids) = source::desktop_account::poll(self, tx);
         // The Remote Builds answer is judged on both clocks read after the
         // arrivals and account changes above were taken: a reply checked
         // while they were being taken doesn't look checked in the future,
@@ -3069,7 +3235,7 @@ impl App {
             }
             let sent = self.show_sent_in_samples();
             let waiting: HashSet<String> = self.data.asks.held_ids().map(str::to_owned).collect();
-            self.chats_beside.waits_for(&waiting);
+            self.asks_wait_for_person(&waiting);
             self.poll_chat_screens();
             let (drawn, drawn_due) = self.draw_chat_lists();
             if let Some(wait) = drawn_due {
@@ -3216,6 +3382,9 @@ impl App {
                 *self.arrival_clock = at;
             }
             self.rebuild_model(at, false);
+        } else if paired_machine_ids {
+            // A paired computer can report its machine ID without changing where chats are read.
+            self.rebuild_model(self.model.now, false);
         }
         let creatures = self.poll_creatures();
         if changed || minute.is_some() {
@@ -3266,7 +3435,8 @@ impl App {
         let ahead = crate::panes::reader::ahead(self);
         let flows = source::flow_reads::Demand::in_sight(self);
         let runs_tab = source::runs_tab::sights(self);
-        let spending = crate::panes::analytics::budgets::in_sight(self);
+        let spending = crate::panes::analytics::budgets::in_sight(self)
+            || crate::panes::sign_ins::wants_limits(self);
         let wall = self.app_clock_ms();
         let computers = source::computer_reads::Demand::in_sight(self);
         let analytics = source::analytics_reads::Demand::in_sight(self);
@@ -3279,17 +3449,20 @@ impl App {
         let named_agents: HashSet<String> = self
             .on_pages_in_sight(|window| crate::panes::projects::heads_in_sight(self, window))
             .into_iter()
+            // The question before a removal names those that lose their model.
+            .chain(crate::panes::sign_ins::removal_needs(self))
             .collect();
         let context_agents = self.context_agents_in_sight();
         let plan_agents = crate::dialog::plan_change::agents_open(self);
         let page_agents = self.agents_on_pages();
+        let fleet_agents = self.fleet_agents_to_mark();
         let covered_chats = self.covered_map_chats();
         self.settle_covered();
         // The asks that wait on the person now, as each computer's
         // Prefrontal lists them. An ask card says that it waits from these
         // lists, and not from the chat.
         let waiting: HashSet<String> = self.data.asks.held_ids().map(str::to_owned).collect();
-        self.chats_beside.waits_for(&waiting);
+        self.asks_wait_for_person(&waiting);
         let permissions_shown = source::permission_reads::in_sight(self);
         source::permission_reads::elsewhere::follow_pages(self);
         let (showing, older, room_changed) = self.poll_rooms(tx);
@@ -3323,7 +3496,7 @@ impl App {
                 &named_agents,
             );
             live.read_context(&mut self.data, &context_agents);
-            let plans = page_agents.iter().chain(&plan_agents);
+            let plans = page_agents.iter().chain(&plan_agents).chain(&fleet_agents);
             live.follow_paired_plans(&mut self.data, plans.map(String::as_str));
             live.read_artifacts(&mut self.data, &artifacts);
             let more = Shown::quiet(&mut self.panes.artifacts).take_more();
@@ -3600,6 +3773,15 @@ impl App {
         }
     }
 
+    /// Takes in which asks wait on the person now. One of them that another Fonso had
+    /// when it was last read was passed on to the person since.
+    fn asks_wait_for_person(&mut self, waiting: &HashSet<String>) {
+        self.chats_beside.waits_for(waiting);
+        if Shown::peek(&self.data.ask_calls).was_with_fonso(waiting) {
+            self.data.ask_calls.passed_on(waiting);
+        }
+    }
+
     /// Reads the whole of the closed ask open in each window's dialog,
     /// once, while that dialog is open.
     fn read_closed_asks(&mut self) {
@@ -3857,7 +4039,7 @@ mod tests {
             let mut cards = held.pending();
             cards[1].due_at = Some(clock.get() + 30_000);
             held.begin_read();
-            held.landed(Ok((cards, Vec::new())));
+            held.landed(Ok((cards.into(), Vec::new())));
             s.computer_calls = Some(Default::default());
             crate::pane_alone(s, Component::Quotas);
             s.edit_shown(|page| {
@@ -3955,10 +4137,15 @@ mod tests {
         // A page with nothing on it, so no pane has a reason to draw.
         rt.update(|s, _| crate::pages::scene_add(s, "Blank"));
         assert_eq!(rt.state.view().title(), "Blank");
-        crate::screen_tests::settle(&mut rt, 5);
+        // What moves as the page opens ends first.
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
         let start = rt.state.model.now;
         assert_eq!(rt.wake_deadline(), None);
-        assert!(!rt.frame(61.));
+        let mut drew = true;
+        let polled = crate::poll_log::capture(|| drew = rt.frame(61.));
+        assert!(!drew, "drawn again after\n{}", polled.render());
         assert_eq!(rt.state.model.now, start);
     }
 

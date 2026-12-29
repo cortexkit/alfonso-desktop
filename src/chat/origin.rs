@@ -28,6 +28,6 @@ pub(crate) fn of_chat(s: &App, chat: &str, tx: &Tx) -> LinkOrigin {
             Subject::Alfonso(agent) | Subject::Work { agent, .. } => Some(agent),
             _ => None,
         },
-        computer: None,
+        ..LinkOrigin::default()
     }
 }

@@ -120,7 +120,11 @@ fn show_full(prompt: &Prompt, a: &Around) -> El {
     let control = row()
         .key(show_full_key(&prompt.id))
         .role("button")
-        .label(spoken::about_text(SHOW_FULL, &prompt.excerpt))
+        .label(spoken::about_text(
+            SHOW_FULL,
+            &prompt.excerpt,
+            sentences::Language::English,
+        ))
         .focusable(true)
         .keyboard_focus_only()
         .cursor(Cursor::Pointer)

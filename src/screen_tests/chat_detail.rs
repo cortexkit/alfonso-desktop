@@ -31,7 +31,7 @@ fn one_or_two(rt: &mut Runtime<App>, first: Level, second: Option<Level>) -> Str
             },
         );
         s.edit_shown(|page| page.edit_root(|root| *root.group_mut(1).unwrap().1 = chats));
-        tx.focus(pane_key(PANE), false);
+        tx.focus(pane_key(PANE), true);
     });
     settle(rt, 8);
     agent
@@ -78,7 +78,8 @@ fn chat_detail_follows_the_profile_until_picked_and_can_follow_again() {
                 .is_some_and(|chat| chat.level == expected)
                 && rt.elements().iter().any(|e| {
                     e.path.contains("/chat-detail-open/")
-                        && e.text.as_deref() == Some(expected.name())
+                        && e.text.as_deref()
+                            == Some(expected.name(sentences::Language::English).as_str())
                 })
             {
                 return;
@@ -502,12 +503,10 @@ fn a_level_stop_changes_this_pane_and_not_another_reading_the_same_alfonso() {
             .row_keys(),
         other_rows
     );
-    if !cfg!(debug_assertions) {
-        assert!(
-            built.contains(&2) && !built.contains(&3),
-            "panes built: {built:?}"
-        );
-    }
+    assert!(
+        built.contains(&2) && !built.contains(&3),
+        "panes built: {built:?}"
+    );
 }
 
 /// Two panes on one chat, neither with a level the person chose, so both
@@ -536,7 +535,7 @@ fn two_panes_without_a_chosen_level_keep_their_own_folds_ring_and_place() {
         let items = sample::named("whole").unwrap().items;
         let chat = Chat::new(items, false, String::new(), Level::Activity);
         s.put_chat(&agent, chat);
-        tx.focus(pane_key(PANE), false);
+        tx.focus(pane_key(PANE), true);
     });
     settle(&mut rt, 8);
     for pane in [PANE, OTHER] {
@@ -571,7 +570,7 @@ fn two_panes_without_a_chosen_level_keep_their_own_folds_ring_and_place() {
     assert_eq!(shown(&rt, OTHER, &agent).ringed(), None);
 
     // One pane goes to the chat's start, and the other stays at its end.
-    rt.update(|_, tx| tx.scroll_to_y(format!("chat-{PANE}"), 0.));
+    rt.update(|s, tx| tx.scroll_to_y(chat_area(s, PANE), 0.));
     settle(&mut rt, 4);
     assert_eq!(shown(&rt, PANE, &agent).in_sight().start, 0);
     assert_eq!(shown(&rt, OTHER, &agent).in_sight(), place);
@@ -712,7 +711,7 @@ fn keyboard_reaches_and_changes_every_chat_detail_control_and_escape_returns_to_
         if kind.can_stand_apart() {
             controls.push(Control::Group(kind));
         }
-        if kind.short_form().is_some() {
+        if kind.short_form(sentences::Language::English).is_some() {
             controls.push(Control::Collapse(kind));
         }
     }

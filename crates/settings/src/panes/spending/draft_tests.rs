@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::day_start::Zones;
 use super::draft::{self, Changes, NOT_ADDED};
 use super::editors::{Editors, FINISH_ELSEWHERE, OPEN_ELSEWHERE, Refusal, Unresolved};
 use super::money::NotAmount;
@@ -1432,4 +1433,84 @@ fn review_says_no_limit_and_a_default_with_none() {
         news.contains(&"Use the default \u{b7} No limit".to_owned()),
         "{news:?}"
     );
+}
+
+/// The settings of a computer that all computers' `shared` zone reaches, with
+/// `own` in its own settings.
+fn zoned(shared: Option<&str>, own: Option<&str>) -> SettingsState {
+    let mut schema = at_limit_only();
+    schema["schema_digest"] = json!("sha256:zone");
+    spend_limits(&mut schema)["time_zone"] = json!({
+        "type": "string", "x-ck-apply": "live", "x-ck-layers": ["user"],
+        "x-ck-required": false, "x-ck-fleet": true
+    });
+    let document = |zone: Option<&str>| match zone {
+        Some(zone) => json!({"spend_limits": {"time_zone": zone}}),
+        None => json!({}),
+    };
+    let show = |counts: Option<&str>, source: &str, through: Value, user: Value| {
+        let mut layers = vec![
+            json!({"layer": "default", "document": {}}),
+            json!({"layer": "fleet", "document": document(shared)}),
+        ];
+        layers.extend((!user.is_null()).then(|| json!({"layer": "user", "document": user})));
+        let sources = match counts {
+            Some(_) => json!({settings::TIME_ZONE: source}),
+            None => json!({}),
+        };
+        let mut show = json!({
+            "module_id": settings::MODULE, "base_generation": 1, "effective": document(counts),
+            "sources": sources, "layers": layers, "stamped": true
+        });
+        if !through.is_null() {
+            show["through"] = through;
+        }
+        decode_show(&serde_json::to_vec(&show).unwrap()).unwrap()
+    };
+    let here = if own.is_some() { "user" } else { "fleet" };
+    let mut state = SettingsState::default();
+    crate::panes::settings::state::take_schema(
+        &mut state,
+        settings::MODULE.into(),
+        Ok(decoded(schema)),
+    );
+    let pair = ShowPair {
+        shown: show(own.or(shared), here, Value::Null, document(own)),
+        above: show(shared, "fleet", json!("fleet"), Value::Null),
+    };
+    assert!(state.accept_shows(settings::key(), pair));
+    state
+}
+
+#[test]
+fn a_zone_of_this_computers_own_is_only_taken_out_and_only_for_the_shared_one() {
+    let (madrid, london) = (Some("Europe/Madrid"), Some("Europe/London"));
+    let shown = Zones {
+        shared: madrid.map(str::to_owned),
+        local: london.map(str::to_owned),
+    };
+    let mut state = zoned(madrid, london);
+    assert_eq!(draft::use_shared_zone(&mut state, &shown), Ok(true));
+    assert_eq!(held(&state), [(settings::TIME_ZONE.to_owned(), None)]);
+
+    // Another zone than the person saw, no zone of its own, and none shared.
+    for (shared, own) in [(Some("Asia/Tokyo"), london), (madrid, None), (None, london)] {
+        let mut state = zoned(shared, own);
+        let now = Zones {
+            shared: shared.map(str::to_owned),
+            local: own.map(str::to_owned),
+        };
+        assert!(draft::use_shared_zone(&mut state, &shown).is_err());
+        if now.own().is_none() {
+            assert!(draft::use_shared_zone(&mut state, &now).is_err());
+        }
+        assert!(held(&state).is_empty());
+    }
+
+    // Budgets sets no zone for one computer alone.
+    let mut state = zoned(madrid, None);
+    let key = settings::key();
+    let mut forms = state.draft_forms(&key).unwrap();
+    assert!(!forms.stage(settings::TIME_ZONE, EditAction::Set(json!("Asia/Tokyo"))));
+    assert!(held(&state).is_empty());
 }

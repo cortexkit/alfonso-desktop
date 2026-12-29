@@ -81,7 +81,7 @@ fn a_filtered_report_supplies_the_picker_floor_without_an_undated_read() {
 }
 
 #[test]
-fn without_a_readable_member_the_picker_still_asks_and_prefers_the_undated_member() {
+fn without_a_readable_member_the_picker_asks_for_only_the_first_date() {
     let clock = Instant::now();
     for report in [
         scoped_case(LOCAL, Computers::This),
@@ -98,15 +98,11 @@ fn without_a_readable_member_the_picker_still_asks_and_prefers_the_undated_membe
         assert_eq!(held.first_recorded_day(&Utc), None);
         let undated = pick(&mut held, clock, EPOCH)
             .first_recorded
-            .expect("old Trackers still need the undated read");
-        assert!(undated.request.params().get("range").is_none());
-        take_first_recorded(
-            &mut held,
-            &undated,
-            Ok(with_member(LOCAL, Computers::This, json!(EARLIEST))),
-            EPOCH,
-            ZONE,
-        );
+            .expect("without a floor the date picker must ask");
+        assert_eq!(undated.request.params(), json!({}));
+        let mut date = super::picker_tests::complete(Computers::This);
+        date.at_ms = Some(EARLIEST);
+        take_first_recorded(&mut held, &undated, Ok(date), EPOCH, ZONE);
         assert_eq!(held.first_recorded_day(&Utc), first_day());
         assert!(pick(&mut held, clock, EPOCH).first_recorded.is_none());
     }
@@ -138,14 +134,10 @@ fn partial_dated_coverage_holds_the_picker_only_until_complete_coverage() {
     );
     let undated = pick(&mut held, retry, EPOCH)
         .first_recorded
-        .expect("complete coverage allows a legacy lookup");
-    take_first_recorded(
-        &mut held,
-        &undated,
-        Ok(with_member(FLEET, Computers::All, json!(EARLIEST))),
-        EPOCH,
-        ZONE,
-    );
+        .expect("complete coverage allows a date lookup");
+    let mut date = super::picker_tests::complete(Computers::All);
+    date.at_ms = Some(EARLIEST);
+    take_first_recorded(&mut held, &undated, Ok(date), EPOCH, ZONE);
 
     let later = retry + analytics::REREAD;
     let third = start(&mut held, later, EPOCH);

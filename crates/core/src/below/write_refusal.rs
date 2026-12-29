@@ -225,9 +225,11 @@ fn every_write_refusal_uses_words_chosen_by_the_app() {
             "This computer refused it. Nothing was sent.",
             BUSY_WRITE,
             |_, b| {
-                let device_approvals::Answer::Refused(reason) =
-                    device_approvals::answer_failure(&CallError::Module(b))
-                else {
+                let device_approvals::Answer::Refused(reason) = device_approvals::answer_failure(
+                    &CallError::Module(b),
+                    device_approvals::Kind::Join,
+                    device_approvals::Decision::Approve,
+                ) else {
                     panic!("expected a refused answer")
                 };
                 reason
@@ -355,19 +357,19 @@ fn every_write_refusal_uses_words_chosen_by_the_app() {
         (CallosumVaultHoldClear, REFUSED, BUSY_WRITE, remote),
         (
             BasalFlowUninstall,
-            "This computer refused to uninstall the flow.",
+            "This computer refused to uninstall the automation.",
             BUSY_WRITE,
             |_, b| only_error(flows::uninstall_outcome(Err(CallError::Module(b)))),
         ),
         (
             BasalFlowDisable,
-            "This computer refused to pause the flow.",
+            "This computer refused to pause the automation.",
             BUSY_WRITE,
             |_, b| toggle_refusal(flows::Toggle::Pause, b),
         ),
         (
             BasalFlowEnable,
-            "This computer refused to resume the flow.",
+            "This computer refused to resume the automation.",
             BUSY_WRITE,
             |_, b| toggle_refusal(flows::Toggle::Resume, b),
         ),

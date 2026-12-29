@@ -255,7 +255,9 @@ pub(super) async fn reply_active(
     enrolled.access_ready = true;
     status_reply(pending_poll, &enrolled);
     let collect = possession(rdv, &enrolled, "collect", "collect").await;
-    collect.reply(200, 0, active_answer(&enrolled.device_id));
+    let mut answer = active_answer(&enrolled.device_id);
+    answer["account_key_certificate"] = signing_keys::test_service_proof();
+    collect.reply(200, 0, answer);
 }
 
 /// The answer that lets the device with this key into the account.

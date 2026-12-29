@@ -5,7 +5,7 @@
 //! `crates/design-check/stage_quick_personas.py` stages them. Written by hand, on a
 //! computer with a graphics device:
 //!
-//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test --bin alfonso-desktop -- \
+//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_personas`
 //!
 //! writes `<folder>/quick-personas/<state>-<width>.png` and `.json` for the states
@@ -32,7 +32,6 @@ use crate::shown::Shown;
 use crate::source::quick_sessions::area::Area;
 use crate::source::quick_sessions::readiness::entry_ready;
 use crate::source::quick_sessions::tests::key;
-use crate::state::FIRST;
 use alfonso_core::panes::quick_sessions::ScopeStatus;
 
 /// The board the states are filed under.
@@ -52,7 +51,6 @@ pub(super) const SIZES: [(u32, u32); 3] = [(980, 640), (1280, 800), (1728, 1080)
 /// computer's connection.
 fn on_the_sample(size: (u32, u32), draw: impl FnOnce(&mut Rig)) {
     let mut rig = Rig::with_service_sized((size.0 as f32, size.1 as f32));
-    offer(&mut rig);
     press_switch(&mut rig, SESSIONS);
     let a = rig.pair("fa", A);
     rig.until("this computer and A read, with no session", |rig| {
@@ -79,7 +77,7 @@ fn on_the_sample(size: (u32, u32), draw: impl FnOnce(&mut Rig)) {
     settle(&mut rig.rt, 4);
     let s = &rig.rt.state;
     assert!(
-        entry_ready(s, FIRST),
+        entry_ready(s),
         "A is still ready: bound {}, this computer {:?}, link ready {}, paired {}",
         rig.host().binding(&key(A)).is_some(),
         Shown::peek(&s.data.project_computers).this_computer(),

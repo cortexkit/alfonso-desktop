@@ -14,11 +14,11 @@ use alfonso_core::panes::persona_template::options::{
     ADD_OPTION, BaseGroup, EDIT, GO_TO_INSTRUCTIONS, HEADING, NO_OPTIONS, NO_OPTIONS_HELP,
     NOT_USED, NOT_USED_HELP, OptionRow, Use, choices_words, default_words,
 };
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use super::{add_key, edit_key, instructions_key, key, open};
 use crate::dialog::BODY_TAB;
-use crate::dialog::persona_editor::{Opened as Editor, pick_tab, tab_key};
+use crate::dialog::persona_editor::{Opened as Editor, pick_tab};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::CONTROL_REGULAR;
@@ -125,8 +125,6 @@ pub(crate) fn tab(s: &InWindow, opened: &Editor) -> El {
         .key(key(token, "list"))
         .w_full()
         .min_w(0.)
-        .grow(1.)
-        .scroll(ScrollSpec::default())
         .child(head(s, token, editable))
         .children(body)
 }
@@ -345,8 +343,8 @@ fn go_to_instructions(s: &mut App, window: WindowId, token: OpeningToken, tx: &m
     if super::editor_on_top(s, window, token).is_none() {
         return;
     }
-    pick_tab(s, window, token, Tab::Instructions);
-    crate::ui::focus(tx, tab_key(token, Tab::Instructions));
+    pick_tab(s, window, token, Tab::Advanced);
+    crate::ui::focus(tx, crate::dialog::persona_instructions::field_key(token));
 }
 
 #[cfg(test)]

@@ -48,6 +48,33 @@ fn found() -> Keys {
     }
 }
 
+#[test]
+fn computers_vault_retry_sends_only_registration_and_rejects_a_stale_press() {
+    let now = Instant::now();
+    let mut rules = rules(found());
+    rules.observe_status(A, &StatusReply::Registered(facts(A, APPROVAL_SHA)));
+    rules.records.get_mut(A).unwrap().vault = Vault::OutcomeUnknown;
+    let pressed = rules.prepare_vault_retry(A).unwrap();
+    let mut gate = Gate::settled(now);
+    gate.authorize(pressed.operation(), Press::Direct, now)
+        .unwrap();
+    let Some(Action::RegisterWithVault(ticket, plan)) =
+        rules.start_setup(pressed.clone(), &mut gate, now).unwrap()
+    else {
+        panic!("the press must only ask the vault to register the existing keys");
+    };
+    assert_vault_params(&plan, A, &approval(), DEPOSIT);
+    let _ = rules.vault_finished(&ticket, Err(Failure::Refused(PhoneKeysRefusal::VaultHeld)));
+    assert!(rules.prepare_vault_retry(A).is_none());
+    let mut gate = Gate::settled(now);
+    gate.authorize(pressed.operation(), Press::Direct, now)
+        .unwrap();
+    assert!(matches!(
+        rules.start_setup(pressed, &mut gate, now),
+        Err(SetupError::Stale)
+    ));
+}
+
 fn pairing(computer: &str) -> Pairing {
     Pairing {
         computer: computer.into(),

@@ -16,6 +16,17 @@ pub const WRITE_HINTS: &[(&[&str], &str)] = &[
     (&["r", "Return"], "Write"),
 ];
 
+/// The keys of [`READ_HINTS`] and [`WRITE_HINTS`] that still act while the
+/// letters go into the message box, as they do after a click in the dialog.
+pub const CLICKED_HINTS: &[(&[&str], &str)] = &[
+    (&["Page Up", "Page Down"], "Scroll a page"),
+    (&["Home", "End"], "First or latest post"),
+    (&["↑", "↓"], "Earlier and later posts"),
+    (&["Return"], "Write"),
+];
+/// What `q` still does then, while words are selected.
+pub const QUOTE_HINT: (&[&str], &str) = (&["q"], "Quote");
+
 /// The line that says whom the post woke and when, as the chat's own card
 /// for that post words it. The dialog repeats that line and does not make
 /// its own from a name and a time, so the two can never disagree.

@@ -1,0 +1,9 @@
+{
+  "result": {
+    "catalog_id": "gte-modernbert-base",
+    "freed_bytes": 0,
+    "removed_manifests": [
+      "fcfcb22cb62a099048c6c99daac7bd745c56f8ece1260043df854f161d6a967f"
+    ]
+  }
+}

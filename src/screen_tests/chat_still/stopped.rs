@@ -11,7 +11,7 @@ use crate::screen_tests::menus::{labels, secondary};
 use crate::state::FIRST;
 
 const WORDS: &str = "The second part is";
-const LINE: &str = "Stopped. The model doesn\u{2019}t have this part.";
+const LINE: &str = "Stopped. The model didn’t get this part of the reply.";
 
 fn told() -> HashMap<String, Vec<Answer>> {
     let path = "/fixtures/chat-list-stopped-v2/stopped.json";
@@ -70,7 +70,7 @@ fn they_stand_faint_until_the_chat_goes_on_and_can_only_be_copied() {
         settle(rt, 3);
 
         // The key that quotes the newest reply takes the one before them.
-        rt.update(|_, tx| tx.focus(pane_key(2), false));
+        rt.update(|_, tx| tx.focus(pane_key(2), true));
         settle(rt, 2);
         press_text(rt, "q");
         let quotes = &rt.state.chat_editor(FIRST, &played.agent).unwrap().editor;

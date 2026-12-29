@@ -148,7 +148,9 @@ fn computers_two_hubs_card_has_its_words() {
     assert_eq!(
         CLOSING,
         "The command lists the Fonsos and projects that come along and asks you to confirm. \
-         Nothing is deleted. Rooms made on a computer before it joins stay on that computer."
+         Rooms made on a computer before it joins stay on that computer. Plugins, personas and \
+         other packages that only the computer that joins has are removed, so install those you \
+         want to keep on the main computer first."
     );
 }
 
@@ -359,6 +361,7 @@ fn computers_unpaired_hub_card_offers_pairing_with_the_hub() {
         card,
         Unpaired {
             hub: WORKSHOP.into(),
+            title: "This computer isn't paired with your main computer",
             words: "Your other computers use Workshop as their main computer. Until this computer \
                     is paired with Workshop, it shares no rooms, Fonso moves or memories with \
                     them."
@@ -375,6 +378,35 @@ fn computers_unpaired_hub_card_offers_pairing_with_the_hub() {
         pairable(&held, WORKSHOP).map(|c| c.name.as_str()),
         Some("Workshop")
     );
+}
+
+/// Callosum says why this computer isn't paired with the hub. Only a pairing
+/// that was ended here changes the card's title, and a hub that left the
+/// account has no pairing card at all.
+#[test]
+fn computers_unpaired_hub_card_goes_by_the_reason() {
+    let cases: Value =
+        serde_json::from_str(fixture!("hub-conflicts-v1.3-pretag/cases-v1.3.json")).unwrap();
+    let card = |reason: Option<&str>| {
+        let bytes = serde_json::to_vec(&cases["never_paired"]).unwrap();
+        let mut held = inventory(&bytes).unwrap().0;
+        held.unpaired_hub.as_mut().unwrap().reason = reason.map(str::to_owned);
+        let list = vec![computer(WORKSHOP, "Workshop", "available")];
+        unpaired(&holding(list, held), &Pairing::default())
+    };
+    let today = card(None).expect("the card of an older Callosum");
+    assert_eq!(today.title, UNPAIRED_TITLE);
+    for reason in ["never_paired", "sold"] {
+        assert_eq!(card(Some(reason)).as_ref(), Some(&today), "{reason}");
+    }
+    assert_eq!(
+        card(Some("unpaired")),
+        Some(Unpaired {
+            title: "This computer is no longer paired with your main computer",
+            ..today
+        })
+    );
+    assert_eq!(card(Some("removed")), None);
 }
 
 /// With no row to pair with, the card has no button and says what pairing
@@ -452,6 +484,7 @@ fn computers_unpaired_hub_card_leaves_when_the_reply_has_a_hub() {
             unpaired_hub: Some(UnpairedHub {
                 fingerprint: WORKSHOP.into(),
                 name: "Workshop".into(),
+                reason: None,
             }),
             ..recorded("no_conflict")
         },
@@ -475,6 +508,7 @@ fn computers_cursor_reaches_the_pairing_card_first() {
             unpaired_hub: Some(UnpairedHub {
                 fingerprint: WORKSHOP.into(),
                 name: "Workshop".into(),
+                reason: None,
             }),
             local_network_refused: false,
             devices: vec![device(TEST_VM, "Test VM", None)],

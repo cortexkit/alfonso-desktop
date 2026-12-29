@@ -56,7 +56,7 @@ pub const AUTOMATIC: &str = "Automatic";
 /// The heading over the flows Prefrontal doesn't mark as automatic or as
 /// started when needed: an older Prefrontal's, which marks none, or a mark
 /// this app doesn't know.
-pub const FLOWS: &str = "Flows";
+pub const FLOWS: &str = "Automations";
 /// The heading over what this computer has, in the Plugins and Abilities
 /// tabs.
 pub const ON_THIS_COMPUTER: &str = "On this computer";
@@ -109,6 +109,21 @@ pub fn persona_line(persona: &str) -> String {
     format!("{persona} persona \u{b7} nothing is made until you hire")
 }
 
+/// These lists describe the saved choice, not necessarily what runs now.
+pub fn waiting_persona(read: &Configuration) -> Option<String> {
+    let active = read.persona_in_effect.as_ref()?;
+    let title = if !active.id.starts_with("local:")
+        && let Some(version) = &active.version
+    {
+        format!("{} {version}", active.title)
+    } else {
+        active.title.clone()
+    };
+    Some(format!(
+        "This list is for the selected persona. {title} is still in use."
+    ))
+}
+
 /// One tab of the page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -134,7 +149,7 @@ impl Tab {
     pub fn words(self) -> &'static str {
         match self {
             Self::Tools => "Tools",
-            Self::Flows => "Flows",
+            Self::Flows => "Automations",
             Self::Skills => "Skills",
             Self::Workers => "Workers",
             Self::Abilities => "Abilities",
@@ -256,7 +271,7 @@ pub fn on_demand_about(name: &str) -> String {
 /// `None`, for the persona. Other tabs say nothing of the kind.
 pub fn nothing_in(tab: Tab, name: Option<&str>) -> Option<String> {
     let what = match tab {
-        Tab::Flows => "flows",
+        Tab::Flows => "automations",
         Tab::Skills => "skills",
         _ => return None,
     };
@@ -649,6 +664,7 @@ impl Draft {
 fn same_but_skills(was: &Configuration, now: &Configuration) -> bool {
     let Configuration {
         persona,
+        persona_in_effect,
         revision,
         autonomy,
         listed,
@@ -657,6 +673,7 @@ fn same_but_skills(was: &Configuration, now: &Configuration) -> bool {
         skill_inventory: _,
     } = was;
     *persona == now.persona
+        && *persona_in_effect == now.persona_in_effect
         && *revision == now.revision
         && *autonomy == now.autonomy
         && *listed == now.listed
@@ -1019,13 +1036,13 @@ pub fn refusal_words(refused: &Refused) -> Cow<'static, str> {
             "Only you can change this, from this app or a paired phone. Nothing was saved.".into()
         }
         Refused::FlowUnconfirmed => {
-            "Turning this flow on is still waiting for setup. Press Save again to check.".into()
+            "Turning this automation on is still waiting for setup. Press Save again to check.".into()
         }
-        Refused::FlowPending => "This flow is already waiting for setup.".into(),
-        Refused::FlowAlone => "Save this flow separately from other changes.".into(),
-        Refused::FlowNotInstalled => "Install this flow in the Catalog first.".into(),
-        Refused::FlowUnavailable => "This flow isn’t available right now.".into(),
-        Refused::FlowRefused => "Automations refused to turn on this flow.".into(),
+        Refused::FlowPending => "This automation is already waiting for setup.".into(),
+        Refused::FlowAlone => "Save this automation separately from other changes.".into(),
+        Refused::FlowNotInstalled => "Install this automation in the Catalog first.".into(),
+        Refused::FlowUnavailable => "This automation isn’t available right now.".into(),
+        Refused::FlowRefused => "Automations refused to turn on this automation.".into(),
         Refused::Busy => crate::wire::BUSY_WRITE.into(),
         Refused::Other => "This computer refused the change. Nothing was saved.".into(),
         Refused::Unreached(words) => format!("{words} Nothing was saved.").into(),
@@ -1611,7 +1628,7 @@ fn skill_row(skill: &Skill, listed: bool, draft: &Draft) -> Row {
     Row {
         title: skill.title.clone(),
         tag: listed.then(|| Tag::of(&skill.need, true)).flatten(),
-        summary: None,
+        summary: skill.summary.clone(),
         tools: None,
         check: check(skill.locked, &skill.need, skill.checked, false),
         checkable: checkable(&skill.need, skill.locked, false),
@@ -1788,9 +1805,9 @@ pub fn made_of(config: &Configuration) -> String {
     let mut parts = vec![self::capabilities(capabilities)];
     if flows > 0 {
         parts.push(if flows == 1 {
-            "1 flow".into()
+            "1 automation".into()
         } else {
-            format!("{flows} flows")
+            format!("{flows} automations")
         });
     }
     if skills > 0 {

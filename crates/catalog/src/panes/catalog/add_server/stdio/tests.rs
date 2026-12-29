@@ -103,6 +103,13 @@ fn filled() -> Form {
     filled_on(&all())
 }
 
+fn type_args(form: &mut Form, args: &[String]) {
+    for (index, arg) in args.iter().enumerate() {
+        form.add_arg();
+        form.edit_arg(index, arg);
+    }
+}
+
 fn pick(form: &mut Form, access: Access) -> bool {
     let mut sandbox = form.sandbox().clone();
     let chosen = sandbox.choose(access, form.offered());
@@ -224,6 +231,23 @@ fn a_taken_slug_is_refused_wherever_it_is_held() {
     // A connection's display name takes nothing.
     form.edit_name("Another name");
     assert_eq!(reviewed(&form).slug, "another-name");
+}
+
+/// Removing an installed server frees its name as soon as the overview no
+/// longer has it, as long as the settings don't hold it either.
+#[test]
+fn a_removed_servers_name_is_free_once_the_overview_no_longer_has_it() {
+    let mut form = filled();
+    form.edit_name("Acme files");
+    assert_eq!(blocked(&form), Blocked::NameInUse);
+    let mut left = recorded_overview();
+    assert_eq!(left["connections"][0]["server"], "acme-files");
+    left["connections"].as_array_mut().unwrap().remove(0);
+    let left = decode_overview(&serde_json::to_vec(&left).unwrap()).unwrap();
+    let mut clock = Shared::default();
+    clock.overview_sent();
+    assert!(form.overview_answered(clock.overview_sent(), Some(&left)));
+    assert_eq!(reviewed(&form).slug, "acme-files");
 }
 
 #[test]
@@ -832,6 +856,201 @@ fn a_new_program_starts_with_the_internet_on_or_with_nothing_picked() {
     }
 }
 
+/// A limited sandbox keeps Docker from starting anything, so the usual first
+/// pick would leave the person with a server that never starts.
+#[test]
+fn a_containers_program_starts_without_a_sandbox_and_is_called_isolated() {
+    let missing = Some(Some("bubblewrap_missing"));
+    let run = ["run".to_owned(), "-i".to_owned(), "notes".to_owned()];
+    for (program, title, line) in [
+        (
+            "docker",
+            "Isolated (Docker)",
+            "Docker keeps this server apart from your computer.",
+        ),
+        (
+            "/usr/bin/podman",
+            "Isolated (Podman)",
+            "Podman keeps this server apart from your computer.",
+        ),
+    ] {
+        for offered in [all(), offering(missing, missing), no_sandbox()] {
+            // Typed before the sandboxes are read, typed after, and imported.
+            let mut before = Form::default();
+            before.edit_program(program);
+            type_args(&mut before, &run);
+            read_choices(&mut before, &offered);
+            let mut after = form_on(&offered);
+            after.edit_program(program);
+            type_args(&mut after, &run);
+            let mut imported = form_on(&offered);
+            imported.fill("Notes", program, &run, "");
+            for form in [before, after, imported] {
+                assert_eq!(form.sandbox().picked(), Some(Full), "{program} {offered:?}");
+                let container = form.container();
+                assert_eq!(choices::title_for(Full, container), title);
+                assert_eq!(choices::kept_apart(Full, container), Some(line));
+                assert_eq!(form.offered().notice(Full, container), None);
+                for limited in [FoldersInternet, FoldersOffline] {
+                    assert_eq!(
+                        choices::title_for(limited, container),
+                        choices::title(limited)
+                    );
+                    assert_eq!(choices::kept_apart(limited, container), None);
+                }
+            }
+        }
+    }
+    assert_eq!(choices::title_for(Full, None), choices::title(Full));
+    assert_eq!(choices::kept_apart(Full, None), None);
+}
+
+/// The name and the line under it follow the arguments as they are typed. The
+/// sandbox doesn't: Docker can start in no limited one, whatever it is asked.
+#[test]
+fn a_docker_command_is_called_isolated_only_while_it_opens_nothing() {
+    let apart = Some("Docker keeps this server apart from your computer.");
+    let opened = Some("This Docker command gives the server access to parts of your computer.");
+    let as_you =
+        Some("The program can read and change files and use the internet with your permissions.");
+    let mut form = filled();
+    form.edit_program("docker");
+    let said = |form: &Form| {
+        assert_eq!(form.sandbox().picked(), Some(Full));
+        let container = form.container();
+        (
+            choices::title_for(Full, container),
+            choices::kept_apart(Full, container),
+            form.offered().notice(Full, container),
+        )
+    };
+    let none = choices::title(Full);
+    assert_eq!(
+        said(&form),
+        (none, None, as_you),
+        "nothing is asked of it yet"
+    );
+    for _ in 0..4 {
+        form.add_arg();
+    }
+    form.edit_arg(0, "run");
+    form.edit_arg(1, "--rm");
+    form.edit_arg(3, "notes");
+    form.edit_arg(2, "-i");
+    assert_eq!(said(&form), ("Isolated (Docker)", apart, None));
+    form.edit_arg(2, "-v=/:/host");
+    assert_eq!(said(&form), (none, None, opened));
+    form.edit_arg(2, "--network=none");
+    assert_eq!(said(&form), ("Isolated (Docker)", apart, None));
+    form.edit_arg(1, "--privileged");
+    assert_eq!(said(&form), (none, None, opened));
+    form.remove_arg(1);
+    assert_eq!(said(&form), ("Isolated (Docker)", apart, None));
+    form.fill(
+        "Notes",
+        "docker",
+        &["mcp", "gateway", "run"].map(String::from),
+        "",
+    );
+    assert_eq!(said(&form), (none, None, as_you));
+    form.fill(
+        "Notes",
+        "podman",
+        &["run", "--privileged", "notes"].map(String::from),
+        "",
+    );
+    assert_eq!(
+        said(&form),
+        (
+            none,
+            None,
+            Some("This Podman command gives the server access to parts of your computer.")
+        )
+    );
+
+    // A limited sandbox is called what it always is, and warns of nothing.
+    for limited in [FoldersInternet, FoldersOffline] {
+        let container = form.container();
+        assert_eq!(
+            choices::title_for(limited, container),
+            choices::title(limited)
+        );
+        assert_eq!(form.offered().notice(limited, container), None);
+    }
+
+    // The arguments change the name of the person's own pick, never the pick.
+    form.fill("Notes", "docker", &["run", "notes"].map(String::from), "");
+    pick(&mut form, Full);
+    form.edit_arg(1, "-v");
+    assert_eq!(said(&form), (none, None, opened));
+    pick(&mut form, FoldersOffline);
+    form.edit_arg(1, "notes");
+    assert_eq!(form.sandbox().picked(), Some(FoldersOffline));
+}
+
+/// Running without a sandbox was picked for the container alone, so no other
+/// program gets it by taking the container's place.
+#[test]
+fn a_program_in_a_containers_place_gets_its_own_first_sandbox() {
+    let mut form = filled();
+    assert_eq!(form.sandbox().picked(), Some(FoldersInternet));
+    form.edit_program("docker");
+    assert_eq!(form.sandbox().picked(), Some(Full));
+    // Another container and another argument change nothing of it, nor do the
+    // choices read again.
+    form.edit_program("podman");
+    form.add_arg();
+    form.edit_arg(0, "run");
+    read_choices(&mut form, &all());
+    assert_eq!(form.sandbox().picked(), Some(Full));
+    let mut moved = form.moved();
+    for form in [&mut form, &mut moved] {
+        form.edit_program("podman-mcp");
+        // While the moved form has yet to read the sandboxes nothing is picked.
+        read_choices(form, &all());
+        assert_eq!(form.sandbox().picked(), Some(FoldersInternet));
+    }
+    // Where the usual one isn't offered, the person picks one again.
+    let missing = Some(Some("bubblewrap_missing"));
+    let mut form = filled_on(&offering(missing, None));
+    form.edit_program("docker");
+    assert_eq!(form.sandbox().picked(), Some(Full));
+    form.edit_program("npx");
+    assert_eq!(blocked(&form), Blocked::NoSandbox);
+}
+
+/// Done makes what stands on the sandbox page the person's own, whichever
+/// program it was picked for.
+#[test]
+fn an_edited_command_never_changes_the_sandbox_the_person_picked() {
+    for (from, picked, to) in [
+        ("docker", FoldersInternet, "podman"),
+        ("docker", FoldersOffline, "npx"),
+        ("docker", Full, "npx"),
+        ("npx", FoldersInternet, "docker"),
+        ("npx", FoldersOffline, "docker"),
+        ("npx", Full, "docker"),
+    ] {
+        let mut form = form_on(&all());
+        form.edit_program(from);
+        pick(&mut form, picked);
+        let mut moved = form.moved();
+        read_choices(&mut moved, &all());
+        for form in [&mut form, &mut moved] {
+            form.edit_program(to);
+            assert_eq!(form.sandbox().picked(), Some(picked), "{from} to {to}");
+            form.fill("Notes", from, &[], "");
+            assert_eq!(form.sandbox().picked(), Some(picked), "{to} to {from}");
+        }
+    }
+    // Folders added on that page are for the sandbox picked there.
+    let mut form = filled();
+    add_folder(&mut form, NOTES);
+    form.edit_program("docker");
+    assert_eq!(form.sandbox().picked(), Some(FoldersInternet));
+    assert_eq!(form.sandbox().folders(), [NOTES]);
+}
+
 #[test]
 fn a_computer_with_no_sandbox_offers_nothing_to_change() {
     let mut form = filled_on(&no_sandbox());
@@ -839,7 +1058,7 @@ fn a_computer_with_no_sandbox_offers_nothing_to_change() {
     assert!(offered.only_without());
     assert!(!offered.changeable(Some(Full)));
     let words = "This computer doesn\u{2019}t limit the program. It can read and change files and use the internet with your permissions.";
-    assert_eq!(offered.notice(Full), Some(words));
+    assert_eq!(offered.notice(Full, None), Some(words));
     for access in [FoldersInternet, FoldersOffline] {
         assert_eq!(offered.why_not(access), Some(words));
     }
@@ -856,10 +1075,10 @@ fn a_computer_with_no_sandbox_offers_nothing_to_change() {
     assert!(!offered.only_without());
     assert!(offered.changeable(Some(Full)));
     assert_eq!(
-        offered.notice(Full),
+        offered.notice(Full, None),
         Some("The program can read and change files and use the internet with your permissions.")
     );
-    assert_eq!(offered.notice(FoldersInternet), None);
+    assert_eq!(offered.notice(FoldersInternet, None), None);
 }
 
 /// Choices that are missing, as before the adapter's first check, malformed,

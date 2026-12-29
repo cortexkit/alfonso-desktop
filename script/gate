@@ -7,6 +7,9 @@
 #   script/gate            # the fast checks here, then Linux, Windows and macOS
 #   script/gate --fast     # only the fast checks
 #
+# On a CortexKit build server, run the gate on a clean commit. The server
+# copies uncommitted files but does not copy the staging area.
+#
 # The fast checks run on this computer in seconds: formatting, the lockfile,
 # source file sizes (script/file-sizes), where colours, sizes and clock reads
 # come from (script/source-checks), that nothing private under .cortexkit/ is
@@ -47,11 +50,22 @@ logs=$(mktemp -d)
 # What the jobs test is this checkout as it is now, so the commit and the
 # state of tracked files are read before any job starts: a commit made while
 # the gate runs is not what it tested.
-tested=$(git rev-parse HEAD)
-changes=$([ -n "$(git status --porcelain --untracked-files=no)" ] && echo " + changes")
 fail() { echo "FAILED: $1 after $((SECONDS - started)) s"; [ -f "${2:-}" ] && tail -40 "$2"; exit 1; }
+tested=$(git rev-parse --verify HEAD) || fail 'cannot identify the commit'
+# The privacy and layout checks read the index. On a build server it starts
+# at HEAD, even when the working files came from a locally staged change.
+if [[ -n ${CK_REMOTE_SOURCE_COMMIT+x}${CK_REMOTE_SOURCE_CLEAN+x} ]]; then
+    [[ ${CK_REMOTE_SOURCE_CLEAN:-} == 1 && ${CK_REMOTE_SOURCE_COMMIT:-} == "$tested" ]] ||
+        fail 'The remote source differs from its commit. Commit the files on a private branch and run the gate from a clean checkout.'
+    status=$(git status --porcelain --untracked-files=normal) || fail 'cannot check the remote source'
+    [[ -z $status ]] || fail 'The remote index and working files must match the commit.'
+else
+    status=$(git status --porcelain --untracked-files=no) || fail 'cannot check the source'
+fi
+changes=''
+[[ -z $status ]] || changes=' + changes'
 
-cargo fmt --all --check >"$logs/fmt" 2>&1 || fail "formatting (run cargo fmt)" "$logs/fmt"
+script/format-check >"$logs/fmt" 2>&1 || fail "formatting (run cargo fmt)" "$logs/fmt"
 (set -o pipefail; cargo metadata --locked --offline --format-version 1 | python3 script/windows-graphics.py) >"$logs/lock" 2>&1 \
     || fail "dependency resolution (check Cargo.lock)" "$logs/lock"
 script/file-sizes >"$logs/sizes" 2>&1 || fail "source file sizes" "$logs/sizes"
@@ -116,7 +130,7 @@ tests='bash script/gate-tests.sh'
 # lane runs it; the Mac and Windows lanes lint the default build.
 # The app first and alone: checked together with its tests, the two
 # compilers take twice the memory.
-clippy='cargo clippy --locked --bin alfonso-desktop -- -D warnings && cargo clippy --locked --all-targets -- -D warnings'
+clippy='cargo clippy --locked -p alfonso-desktop --lib -- -D warnings && cargo clippy --locked --all-targets -- -D warnings'
 clippy_both="$clippy && cargo clippy --locked --all-targets --no-default-features -- -D warnings"
 # A release build compiles out debug assertions, among them Rune's check that
 # a kept part of the window still matches a fresh one, and a test can pass in

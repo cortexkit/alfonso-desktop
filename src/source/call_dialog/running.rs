@@ -65,6 +65,10 @@ fn view_revision<'a>(
 }
 
 impl Inputs {
+    pub(crate) fn call_key(&self) -> Option<&str> {
+        self.0.as_ref().map(|stamp| stamp.running.call_key.as_str())
+    }
+
     /// Record the inputs used to render the activity line for this chat.
     pub(crate) fn of(
         chat: &Key,
@@ -151,7 +155,11 @@ pub(crate) fn words<'a>(
         pin: running.and_then(|running| running.pin.as_deref()),
         displays: displays.collect(),
     };
-    transcript::moving_words(running, &now.call_facts(&held))
+    transcript::moving_words(
+        running,
+        &now.call_facts(&held),
+        sentences::Language::English,
+    )
 }
 
 #[cfg(test)]

@@ -287,7 +287,10 @@ pub fn outcome(part: &Part, runs: bool) -> Option<Outcome> {
                 ("Refused".into(), Tone::Danger)
             }
             // An error can stand beside the reason, for the model to read.
-            (_, Some(why), _, _) => (unanswered_words(why).into(), Tone::Muted),
+            (_, Some(why), _, _) => (
+                unanswered_words(why, sentences::Language::English).into(),
+                Tone::Muted,
+            ),
             (Some("error" | "failed"), _, _, _) | (_, _, Some(true), _) => {
                 ("Failed".into(), Tone::Danger)
             }
@@ -361,7 +364,10 @@ pub fn header<'a>(
 
 /// A call's length of time, in the words of its line in the chat.
 pub(super) fn duration(ms: u64) -> String {
-    lasted(i64::try_from(ms).unwrap_or(i64::MAX))
+    lasted(
+        i64::try_from(ms).unwrap_or(i64::MAX),
+        sentences::Language::English,
+    )
 }
 
 /// How long a call may take at most. A limit is mostly set in whole minutes,

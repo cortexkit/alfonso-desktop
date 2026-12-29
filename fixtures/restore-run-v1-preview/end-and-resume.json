@@ -1,0 +1,21 @@
+[
+  {
+    "request": {
+      "op": "restore.end",
+      "outcome": "stopped",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.end"
+    }
+  },
+  {
+    "request": {
+      "op": "restore.resume",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.resume"
+    }
+  }
+]

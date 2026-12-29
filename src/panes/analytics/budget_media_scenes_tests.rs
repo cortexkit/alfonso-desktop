@@ -47,6 +47,49 @@ fn drawn(state: State, size: (f32, f32)) -> Runtime<App> {
     rt
 }
 
+#[test]
+fn paid_usage_amounts_share_a_baseline_with_their_limits() {
+    for size in [(1280., 800.), (980., 640.)] {
+        let rt = drawn(State::Limits, size);
+        let elements = rt.elements();
+        let named = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("All paid usage"))
+            .unwrap();
+        let row = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && named.path.starts_with(&e.path)
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|key| key.ends_with("-row-overall"))
+            })
+            .unwrap();
+        let words = |name| {
+            elements.iter().filter(move |e| {
+                !e.exiting && e.path.starts_with(&row.path) && e.text.as_deref() == Some(name)
+            })
+        };
+        let amounts = words("$1.68").collect::<Vec<_>>();
+        assert_eq!(amounts.len(), 2);
+        for caption in ["no limit", "of $100.00"] {
+            let end = words(caption).next().expect("limit caption");
+            let amount = amounts
+                .iter()
+                .find(|amount| amount.parent == end.parent)
+                .expect("amount in its period");
+            let baseline = crate::screen_tests::baseline;
+            assert!(
+                (baseline(amount) - baseline(end)).abs() < 0.6,
+                "{size:?}: {caption} at {:?}, amount at {:?}",
+                end.rect,
+                amount.rect
+            );
+        }
+    }
+}
+
 fn pane_of(rt: &Runtime<App>) -> u64 {
     budget_edit::pane_of(&rt.state, rt.state.windows.first_id()).expect("Analytics is shown")
 }

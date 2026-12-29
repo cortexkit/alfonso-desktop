@@ -6,9 +6,9 @@ use std::path::Path;
 use alfonso_core::wire::SnapshotEvent;
 use alfonso_core::wire::flows;
 use alfonso_core::wire::quota;
-use alfonso_core::wire::saved_reset::{self, ResetFiles, ResetRequest, Target};
+use alfonso_core::wire::saved_reset::{self, PreparedReset, ResetFiles, ResetRequest, Target};
 
-use super::Live;
+use super::{Data, Live};
 use crate::state::App;
 
 mod there;
@@ -45,16 +45,24 @@ pub(crate) fn uninstall(s: &mut App, id: String) {
 /// second assistive activation.
 pub(crate) fn reset(s: &mut App, target: Target) {
     let key = target.key();
+    let pressed_ms = s.app_clock_ms();
     let attempts = &mut s.data.saved_resets;
-    if attempts.resetting(&key) || attempts.account_busy(&target) {
+    if attempts.account_busy(&target) {
         return;
     }
     let Some(files) = s.reset_files.clone() else {
         attempts.fail(key, "The app couldn’t save the request (there is no configuration folder), so nothing was sent.".into());
         return;
     };
-    let Some(request) = files.id_to_send(&key, attempts) else {
+    let Some(prepared) = files.prepare(&key, pressed_ms, attempts) else {
         return;
+    };
+    let request = match prepared {
+        PreparedReset::Send(request) => request,
+        PreparedReset::Refresh(expired) => {
+            refresh(s, target, files, expired);
+            return;
+        }
     };
     #[cfg(test)]
     if let Some(call) = s.place_write_calls.as_mut() {
@@ -62,6 +70,7 @@ pub(crate) fn reset(s: &mut App, target: Target) {
         if let Some(result) = recorded(saved_reset::send_using(
             &target,
             request.id(),
+            pressed_ms,
             async |op, params| reply(call(op, params)).await,
         )) {
             let reread = result.reread();
@@ -77,7 +86,7 @@ pub(crate) fn reset(s: &mut App, target: Target) {
         return;
     }
     if let Some(live) = &*s.live
-        && live.reset(target, files, request)
+        && live.reset(target, files, request, pressed_ms)
     {
         attempts.start(key);
     } else {
@@ -92,6 +101,58 @@ pub(crate) fn reset(s: &mut App, target: Target) {
             )
             .into(),
         );
+    }
+}
+
+fn refresh(s: &mut App, target: Target, files: ResetFiles, expired: ResetRequest) {
+    s.drop_reset_holds(&target);
+    super::screen_reader::drop_reset_confirmation(s, &target.operation());
+    s.data.saved_resets.start_refresh(target.key());
+    #[cfg(test)]
+    if let Some(call) = s.place_write_calls.as_mut() {
+        if let Some(event) = recorded(quota::read_once_using(async |op, params| {
+            reply(call(op, params)).await
+        })) {
+            finish_refresh(&mut s.data, &target, &files, expired, Some(event));
+        }
+        return;
+    }
+    let Some(live) = s.live.as_ref() else {
+        finish_refresh(&mut s.data, &target, &files, expired, None);
+        return;
+    };
+    let slot = live.consumer.clone();
+    let Some(consumer) = slot.get().filter(|_| !slot.asking()).cloned() else {
+        finish_refresh(&mut s.data, &target, &files, expired, None);
+        return;
+    };
+    let epoch = consumer.current_epoch();
+    let out = live.out.clone();
+    live.runtime.spawn(async move {
+        let event = quota::read_once(&consumer).await;
+        out.change(move |data| {
+            let current = consumer.current_epoch() == epoch
+                && !slot.asking()
+                && slot.get().is_some()
+                && data.link.is_connected();
+            finish_refresh(data, &target, &files, expired, current.then_some(event));
+        });
+    });
+}
+
+fn finish_refresh(
+    data: &mut Data,
+    target: &Target,
+    files: &ResetFiles,
+    expired: ResetRequest,
+    event: Option<quota::Event>,
+) {
+    if data
+        .saved_resets
+        .finish_refresh(files, target, expired, event.as_ref())
+        && let Some(event) = event
+    {
+        data.apply_quota(event);
     }
 }
 
@@ -135,7 +196,13 @@ impl Live {
         true
     }
 
-    fn reset(&self, target: Target, files: ResetFiles, request: ResetRequest) -> bool {
+    fn reset(
+        &self,
+        target: Target,
+        files: ResetFiles,
+        request: ResetRequest,
+        pressed_ms: i64,
+    ) -> bool {
         let Some(consumer) = self.consumer.get().cloned() else {
             return false;
         };
@@ -144,7 +211,7 @@ impl Live {
         let sender = consumer.clone();
         let call = self
             .runtime
-            .spawn(async move { saved_reset::send(&sender, &target, &id).await });
+            .spawn(async move { saved_reset::send(&sender, &target, &id, pressed_ms).await });
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let settled = call.await.unwrap_or_else(saved_reset::lost);

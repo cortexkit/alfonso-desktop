@@ -138,6 +138,7 @@ fn event(seq: u64, at: i64, author: &str, what: Happening) -> RoomEvent {
         send_id: None,
         at: Some(at),
         author: Some(id(author).into()),
+        written_on: None,
         what,
         deliver: None,
     }

@@ -122,7 +122,7 @@ fn access_refused(s: &mut App) {
     );
 }
 
-fn linear(s: &mut App, state: &str, long: bool) {
+pub(super) fn linear(s: &mut App, state: &str, long: bool) {
     level(s, Savviness::Technical);
     story(s, Chip::Plugins, Some(Pick::Package(LINEAR.into())));
     catalog_version(s, LINEAR, "2.3.0", "2026-12-02T09:00:00Z");

@@ -96,7 +96,7 @@ impl Shown {
             Self::NotWorking => Some("Not working right now"),
             Self::NeedsPermission(At::Google) => Some("Needs permission at Google"),
             Self::NeedsPermission(At::Slack) => Some("Needs permission at Slack"),
-            Self::NeedsSignIn => Some("Needs sign-in again"),
+            Self::NeedsSignIn => Some("Needs a sign-in"),
         }
     }
 
@@ -125,6 +125,18 @@ pub struct Matched<'a> {
     /// Why it doesn't work, in Service Connections' own sentence, where it
     /// knows ([`Connection::problem`]).
     pub problem: Option<&'a str>,
+}
+
+impl Matched<'_> {
+    /// An unbound connection could be new or have lost its sign-in. Only
+    /// a named credential makes this a request to repeat that sign-in.
+    pub fn button(&self) -> &'static str {
+        if self.shown == Shown::NeedsSignIn && self.credential.is_none() {
+            "Sign in…"
+        } else {
+            self.shown.button()
+        }
+    }
 }
 
 /// The cause of a connection that doesn't work, where one was given.
@@ -229,8 +241,8 @@ pub struct Section {
 /// The side's Connection section for a plugin whose connection shows as
 /// `shown`, using the sign-in or key `key`, with the cause `problem` where it
 /// doesn't work and one is known.
-pub fn section(shown: Shown, key: KeyFacts<'_>, problem: Option<&str>) -> Section {
-    let service = key.name.unwrap_or("Its service");
+pub fn section(shown: Shown, name: &str, key: KeyFacts<'_>, problem: Option<&str>) -> Section {
+    let service = key.name.unwrap_or(name);
     let quiet = Section {
         headline: String::new(),
         tone: Tone::Quiet,
@@ -261,11 +273,9 @@ pub fn section(shown: Shown, key: KeyFacts<'_>, problem: Option<&str>) -> Sectio
         },
         Shown::NotWorking => Section {
             headline: format!(
-                "{service} answers, but its last checks failed. Fonsos may get errors from it."
+                "{service} can’t be reached, or its last check failed. It’s checked again by itself."
             ),
             tone: Tone::Warn,
-            before: Some("It is checked again by itself. Sign in again only if this stays.".into()),
-            button: Some(false),
             ..quiet
         },
         Shown::NeedsPermission(_) => Section {
@@ -288,9 +298,7 @@ pub fn section(shown: Shown, key: KeyFacts<'_>, problem: Option<&str>) -> Sectio
                 .collect::<Vec<_>>()
                 .join(" ");
             Section {
-                headline: format!(
-                    "{service} refused the sign-in. Until you sign in again, Fonsos can\u{2019}t use it."
-                ),
+                headline: format!("{service} needs a sign-in. Until then, Fonsos can’t use it."),
                 tone: Tone::Warn,
                 button: Some(true),
                 after: (!after.is_empty()).then_some(after),
@@ -398,7 +406,10 @@ pub fn bot_note(alfonso: Option<&str>) -> String {
 // ---- Search providers
 
 pub const SEARCHES_FACT: &str = "Searches";
-pub const SEARCH_NOTE: &str = "CortexKit picks a search provider for each search by price and by what each has left this month. A limit stops this one at that count until the 1st.";
+/// Service Connections counts the searches of this computer alone, and a limit
+/// set here is held against that count. The same key on another computer has
+/// its own.
+pub const SEARCH_NOTE: &str = "CortexKit picks a search provider for each search by price and by what each has left this month. A limit stops this one on this computer at that count until the 1st.";
 pub const SET_LIMIT: &str = "Set a monthly limit\u{2026}";
 pub const CHANGE_LIMIT: &str = "Change the limit\u{2026}";
 
@@ -518,11 +529,17 @@ pub const LIMIT_RANGE: &str = "Enter a whole number from 1 to 10,000,000.";
 /// may be written with thousands separators. `None` for anything else, which
 /// leaves Save greyed.
 pub fn parse_limit(text: &str) -> Option<u64> {
-    let digits: String = text
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ',' | '_' | ' ' | '\u{a0}' | '\u{202f}'))
-        .collect();
+    let digits = if text.contains(',') {
+        alfonso_wire::typed_number::normalize(text)?
+    } else {
+        // Keep accepting limits pasted with spaces or underscores between digits.
+        std::borrow::Cow::Owned(
+            text.trim()
+                .chars()
+                .filter(|c| !matches!(c, '_' | ' ' | '\u{a0}' | '\u{202f}'))
+                .collect(),
+        )
+    };
     if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }

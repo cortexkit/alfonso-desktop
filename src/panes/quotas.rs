@@ -9,10 +9,7 @@ use alfonso_core::panes::quotas::{
     ResetConfirmation, StripItem, Tile, Tone, Unmetered, View,
 };
 use alfonso_core::wire::saved_reset::Target;
-use rune::{
-    Color, Cursor, El, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx, col, el, row,
-    text,
-};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use super::{Drawn, EDGE, GUTTER, HEAD, LINE_HEIGHT, STRIP_GAP, notice, room};
 use crate::shared_clock::Now;
@@ -198,8 +195,7 @@ fn limit_form(width: f32, shown: &Cards) -> LimitForm {
     let columns = shown.columns.len() as f32;
     let content = (width - 2. * EDGE).min(shown.width) - 2. * GUTTER;
     let card = (content - (columns - 1.) * rules::CARD_GAP) / columns;
-    // A card's border and padding, then the padding of the account's own row.
-    let row = card - 2. * (1. + CARD_X + S8);
+    let row = card - 2. * (1. + CARD_X);
     let longest = shown
         .columns
         .iter()
@@ -269,16 +265,18 @@ fn cards(
         );
     let fade = FADE.min((height - HEAD).max(0.) / 2.);
     col().w_full().grow(1.).min_h(0.).items_center().child(
-        col()
-            .key(scroll_key(pane))
-            .w_full()
-            .max_w(shown.width)
-            .grow(1.)
-            .shrink()
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .scroll_fade(ScrollFade::strength(fade).linear().full_at(0.5))
-            .child(content),
+        crate::ui::scroll_fade(
+            col()
+                .key(scroll_key(pane))
+                .w_full()
+                .max_w(shown.width)
+                .grow(1.)
+                .shrink()
+                .min_h(0.)
+                .scroll(ScrollSpec::default()),
+            fade,
+        )
+        .child(content),
     )
 }
 
@@ -414,10 +412,18 @@ fn limit_row(limit: Limit, form: LimitForm, p: &Palette) -> El {
     row()
         .w_full()
         .min_w(0.)
-        .center_y()
+        .items_start()
         .gap(rules::LIMIT_GAP)
         .child(line_name(limit.name, name, p))
-        .child(el().grow(1.).min_w(0.).child(bar(limit.bar, p)))
+        // In the middle of the first line, also where the words take two.
+        .child(
+            row()
+                .h(11.5 * LINE_HEIGHT)
+                .grow(1.)
+                .min_w(0.)
+                .center_y()
+                .child(bar(limit.bar, p)),
+        )
         .child(
             words(limit.line, 11.5, REGULAR, ink)
                 .w(rules::LIMIT_WORDS)
@@ -458,7 +464,7 @@ fn credit_row(credit: Credit, form: LimitForm, p: &Palette) -> El {
     row()
         .w_full()
         .min_w(0.)
-        .center_y()
+        .items_start()
         .gap(S10)
         .child(line_name(credit.name, name, p))
         .child(line.grow(1.).min_w(0.).wrap())
@@ -583,7 +589,9 @@ fn account(
         .py(3.)
         .border_sides([1., 0., 0., 0.], p.rule)
         .border_layout()
-        .child(control)
+        // The row's own room, which its wash fills, hangs over on both sides,
+        // so its words start and end where the card's other lines do.
+        .child(col().mx(-S8).child(control))
 }
 
 /// The Usage page over insula's sample of two Antigravity accounts, without

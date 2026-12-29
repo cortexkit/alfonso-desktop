@@ -182,18 +182,19 @@ fn the_window_wakes_once_at_the_end_of_the_wait_and_rests_after_it() {
         None,
         "the form at rest asks for a frame"
     );
-    let pressed = rt.state.gate_clock;
+    let before = rt.state.gate_clock;
     press(&mut rt, super::super::CREATE);
+    let after = rt.state.gate_clock;
     assert_eq!(sent(&rt).len(), 1);
-    let end = pressed + 1.5;
     let left = form(&rt)
         .draft
         .wait_left(crate::gate::now(&rt.state))
         .expect("a wait");
+    let end = after + left.as_secs_f64();
+    let pressed = end - 1.5;
     assert!(
-        (rt.state.gate_clock + left.as_secs_f64() - end).abs() < 1e-6,
-        "the wait ends {left:?} after {}, not at {end}",
-        rt.state.gate_clock
+        (before..=after).contains(&pressed),
+        "the wait ends {left:?} after {after}, and the press was between {before} and then"
     );
     let due = rt.wake_deadline().expect("no wake for the wait's end");
     assert!(

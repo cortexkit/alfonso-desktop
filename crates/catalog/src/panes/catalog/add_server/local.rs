@@ -38,7 +38,7 @@ pub const NAME_RULE: &str =
 /// The heading over the Fonsos that may be picked, which may be left empty.
 pub const PICKS: &str = "Enable for these Fonsos";
 /// What the dialog says under the picks when some Fonso is picked.
-pub const WITH_PICKS: &str = "This computer asks you to verify it\u{2019}s you. The selected Fonsos can use read-only tools. Changes still need approval.";
+pub const WITH_PICKS: &str = "This computer asks you to verify it\u{2019}s you. The selected Fonsos can use read-only tools at once. Your settings decide whether changes ask you first.";
 /// What the dialog says under the picks when none is.
 pub const NO_PICKS: &str = "No Fonso enabled. Installing it asks nothing.";
 /// The refusals' words.

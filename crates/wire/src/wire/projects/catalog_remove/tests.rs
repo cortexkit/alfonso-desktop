@@ -13,6 +13,54 @@ fn samples() -> Vec<Served> {
     all
 }
 
+#[test]
+fn a_missing_hub_reply_does_not_prove_the_plugin_is_still_installed() {
+    let preview = preview_reply(Err(CallError::Module(
+        serde_json::from_value(json!({"code":"hub_unavailable", "message":"offline"})).unwrap(),
+    )));
+    assert_eq!(
+        preview,
+        PlanAnswer::Refused(
+            "The main computer can’t be reached. Check that it’s online, then open Remove again."
+        )
+    );
+    for code in ["hub_unavailable", "hub_write_unsettled"] {
+        let answer = remove_reply(Err(CallError::Module(
+            serde_json::from_value(json!({
+                "code":code, "message":"offline", "detail":{"class":"transient"}
+            }))
+            .unwrap(),
+        )));
+        assert_eq!(answer, RemoveAnswer::Unconfirmed);
+    }
+}
+
+#[test]
+fn removal_distinguishes_no_way_to_ask_from_an_unanswered_check() {
+    for (reason, cannot_ask) in [
+        ("setup_required", true),
+        ("timeout", false),
+        ("queue_wait", false),
+        ("queue_full", false),
+        ("declined", false),
+        ("person", false),
+    ] {
+        let answer = remove_reply(Err(CallError::Module(
+            serde_json::from_value(json!({
+                "code": "operator_presence_unavailable",
+                "message": "Verification unavailable",
+                "detail": {"reason": reason}
+            }))
+            .unwrap(),
+        )));
+        assert_eq!(
+            matches!(answer, RemoveAnswer::CannotAsk(_)),
+            cannot_ask,
+            "{reason}"
+        );
+    }
+}
+
 /// Every removal sample's request is the one the app builds, and its reply
 /// reads as the answer its case names.
 #[test]

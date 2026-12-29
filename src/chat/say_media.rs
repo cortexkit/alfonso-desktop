@@ -8,7 +8,10 @@ use alfonso_core::{
     attachments,
     history::Document,
     panes::say_media::{self as rules, Opens},
-    wire::{artifacts::Content, transcript::SayMedia},
+    wire::{
+        artifacts::{Content, ReadFailed},
+        transcript::SayMedia,
+    },
 };
 use rune::Tx;
 
@@ -19,7 +22,17 @@ pub(crate) struct Preview {
     pub size: [u32; 2],
 }
 
-pub(crate) type Read = Receiver<Option<Preview>>;
+/// Why a picture that a message sent can't be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Missing {
+    /// Its service or computer couldn't be reached, was starting or busy, or
+    /// took too long: the same read may bring it later.
+    ForNow,
+    /// The file is gone, too large, no picture, or not for this app.
+    ForGood,
+}
+
+pub(crate) type Read = Receiver<Result<Preview, Missing>>;
 
 #[cfg(test)]
 pub(crate) type ReadFn = Box<dyn FnMut(&str) -> Read>;
@@ -30,6 +43,18 @@ pub(crate) fn preview(content: Content) -> Option<Preview> {
     };
     let (png, size) = attachments::display_thumbnail_with_size(&bytes, PIXELS.0, PIXELS.1)?;
     Some(Preview { png, size })
+}
+
+/// What a read of a stored picture brought, for the frame in the chat.
+pub(crate) fn read(result: Result<Content, ReadFailed>) -> Result<Preview, Missing> {
+    match result {
+        Ok(content) => preview(content).ok_or(Missing::ForGood),
+        Err(ReadFailed {
+            waiting_helps: true,
+            ..
+        }) => Err(Missing::ForNow),
+        Err(_) => Err(Missing::ForGood),
+    }
 }
 
 /// A synthetic sample picture goes through the same display cache as a read.

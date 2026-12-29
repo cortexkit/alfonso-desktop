@@ -2,10 +2,12 @@
 
 mod driver;
 pub mod file;
+mod rediscover;
 mod transfer;
 
 pub use driver::*;
 pub use file::*;
+pub use rediscover::*;
 pub use transfer::*;
 
 use serde::{Deserialize, de::DeserializeOwned};

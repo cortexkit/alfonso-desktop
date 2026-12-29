@@ -12,7 +12,8 @@ use alfonso_core::panes::persona_authoring::ComputerId;
 use alfonso_core::panes::persona_editor::{
     self as persona, Drawn, Entry, Offers, Opens, Origin, Press, Subject, renewals,
 };
-use alfonso_core::wire::cloud_catalog::browse::Kind;
+use alfonso_core::phrases::Sentences as _;
+use alfonso_core::wire::cloud_catalog::browse::{Kind, Package};
 use alfonso_core::wire::persona_authoring::private::{ForkedFrom, ListRow};
 use alfonso_core::wire::persona_authoring::{ExactVersion, PackageName, SlotReference};
 use rune::{El, Tx, row, text};
@@ -78,6 +79,16 @@ pub(super) fn waiting_line(s: &App, row: &ListRow) -> Option<String> {
 pub(super) fn private_list_row(s: &InWindow, pane: u64, row: &ListRow) -> El {
     let p = &s.palette;
     let pick = Pick::Private(row.slot().clone());
+    if own(s, s.id()).chip == Chip::Personas {
+        return persona_row(
+            s,
+            pane,
+            pick,
+            row.title(),
+            row.description(),
+            waiting_line(s, row),
+        );
+    }
     let picked = s.window().panes.catalog.pick.as_ref() == Some(&pick);
     let place = persona::private_line(computer_name(s));
     let waits = waiting_line(s, row);
@@ -85,7 +96,7 @@ pub(super) fn private_list_row(s: &InWindow, pane: u64, row: &ListRow) -> El {
         .into_iter()
         .chain(waits.as_deref())
         .collect::<Vec<_>>()
-        .join(". ");
+        .sentences();
     surface(picked, p)
         .key(row_key(pane, &pick))
         .role("button")
@@ -130,6 +141,147 @@ pub(super) fn private_list_row(s: &InWindow, pane: u64, row: &ListRow) -> El {
                 })),
         )
         .on_press(move |s: &mut App, tx: &mut Tx| super::pick_row(s, pane, pick.clone(), tx))
+}
+
+pub(super) fn installed_list_row(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
+    installed_row(package, s.data.cloud_catalog.installed.as_ref())?;
+    let pick = Pick::Package(package.name.clone());
+    Some(persona_row(
+        s,
+        pane,
+        pick,
+        package.title.as_deref().unwrap_or(&package.name),
+        &package.summary,
+        None,
+    ))
+}
+
+fn persona_row(
+    s: &InWindow,
+    pane: u64,
+    pick: Pick,
+    title: &str,
+    summary: &str,
+    note: Option<String>,
+) -> El {
+    let p = &s.palette;
+    let picked = own(s, s.id()).pick.as_ref() == Some(&pick);
+    let label = [title, summary]
+        .into_iter()
+        .chain(note.as_deref())
+        .collect::<Vec<_>>()
+        .sentences();
+    let controls = drawn_for(s, s.id(), &pick).into_iter().flat_map(|drawn| {
+        let is_private = matches!(pick, Pick::Private(_));
+        let main = if is_private { Press::Edit } else { Press::Fork };
+        let mut controls = Vec::new();
+        if offers(s).allows(main) {
+            let control = row_action_key(pane, &pick, main.words());
+            let (drawn, pick, back) = (drawn.clone(), pick.clone(), control.clone());
+            controls.push(
+                command(p, main.words(), Weight::Plain, Size::Compact, true)
+                    .key(control)
+                    .label(format!("{} {title}", main.words()))
+                    .press_on_return()
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        press_row(s, &pick, &drawn, main, &back, tx)
+                    }),
+            );
+        }
+        if is_private
+            && offers(s)
+                .presses(drawn.subject.as_ref())
+                .iter()
+                .any(|press| *press != Press::Edit)
+        {
+            let more = rules::personas::MORE;
+            let control = row_action_key(pane, &pick, more);
+            let open = s
+                .window()
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.anchored_to(&control));
+            let pick = pick.clone();
+            controls.push(crate::menu::trigger(
+                command(p, more, Weight::Plain, Size::Compact, true)
+                    .key(control.clone())
+                    .label(format!("More for {title}"))
+                    .press_on_return()
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        open_more(s, pane, &pick, &drawn, &control, tx)
+                    }),
+                open,
+            ));
+        }
+        controls
+    });
+    surface(picked, p)
+        .child(
+            row_text()
+                .grow(1.)
+                .key(row_key(pane, &pick))
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .focus_selected(picked)
+                .child(
+                    text(title)
+                        .font(TITLE)
+                        .color(p.ink)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(
+                    text(summary)
+                        .font(TOOL_DESCRIPTION)
+                        .color(p.ink_2)
+                        .min_w(0.)
+                        .wrap_anywhere()
+                        .max_lines(3),
+                )
+                .children(note.map(|note| {
+                    text(note)
+                        .font(CATALOG_ORIGIN)
+                        .color(p.ink_3)
+                        .min_w(0.)
+                        .wrap_anywhere()
+                }))
+                .on_press({
+                    let pick = pick.clone();
+                    move |s: &mut App, tx: &mut Tx| super::pick_row(s, pane, pick.clone(), tx)
+                }),
+        )
+        .child(row().center_y().gap(BUTTON_GAP).children(controls))
+}
+
+fn row_action_key(pane: u64, pick: &Pick, action: &str) -> String {
+    format!("{}-{action}", row_key(pane, pick))
+}
+
+fn open_more(s: &mut App, pane: u64, pick: &Pick, drawn: &Drawn, back: &str, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if own(s, window).chip != Chip::Personas || drawn_for(s, window, pick).as_ref() != Some(drawn) {
+        return;
+    }
+    let items = offers(s)
+        .presses(drawn.subject.as_ref())
+        .into_iter()
+        .filter(|press| *press != Press::Edit)
+        .map(|one| {
+            let (drawn, pick, back) = (drawn.clone(), pick.clone(), back.to_owned());
+            let mut item = crate::menu::Item::action(one.words(), move |s, tx| {
+                press_row(s, &pick, &drawn, one, &back, tx)
+            });
+            item.destructive = one == Press::Delete;
+            item
+        })
+        .collect::<Vec<_>>();
+    if !items.is_empty() {
+        crate::menu::Opened::new(back.into(), rules::personas::MORE, items)
+            .bound_to(s.view_of(tx.window_key()).id.clone(), Some(pane))
+            .show(s, tx);
+    }
 }
 
 /// The buttons this computer can answer for now.
@@ -200,7 +352,11 @@ fn new_drawn(s: &App) -> Drawn {
 /// installed here at an exact version. None for anything else.
 pub(crate) fn drawn_now(s: &App, which: impl Which) -> Option<Drawn> {
     let which = s.windows.id_of(which);
-    let subject = match own(s, which).pick.as_ref()? {
+    drawn_for(s, which, own(s, which).pick.as_ref()?)
+}
+
+fn drawn_for(s: &App, which: crate::state::WindowId, pick: &Pick) -> Option<Drawn> {
+    let subject = match pick {
         Pick::Private(slot) => {
             let row = private_row(s, which, slot)?;
             Subject::Private {
@@ -209,12 +365,8 @@ pub(crate) fn drawn_now(s: &App, which: impl Which) -> Option<Drawn> {
             }
         }
         Pick::Package(name) => {
-            let package = s
-                .data
-                .cloud_catalog
-                .packages
-                .iter()
-                .flatten()
+            let package = super::shown_packages(s, which)
+                .into_iter()
                 .find(|package| &package.name == name && package.kind == Kind::Persona)?;
             let installed = installed_row(package, s.data.cloud_catalog.installed.as_ref())?;
             Subject::Installed {
@@ -235,6 +387,66 @@ pub(crate) fn drawn_now(s: &App, which: impl Which) -> Option<Drawn> {
         subject: Some(subject),
         ..new_drawn(s)
     })
+}
+
+pub(super) fn row_tab(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
+    let window = s.windows.id_of(tx.window_key());
+    let own = own(s, window);
+    if own.chip != Chip::Personas {
+        return false;
+    }
+    let Some(pick) = own.pick.as_ref() else {
+        return false;
+    };
+    let Some(drawn) = drawn_for(s, window, pick) else {
+        return false;
+    };
+    let presses = offers(s).presses(drawn.subject.as_ref());
+    let mut keys = match pick {
+        Pick::Private(_) => [
+            presses
+                .contains(&Press::Edit)
+                .then_some(Press::Edit.words()),
+            presses
+                .iter()
+                .any(|press| *press != Press::Edit)
+                .then_some(rules::personas::MORE),
+        ],
+        _ => [
+            presses
+                .contains(&Press::Fork)
+                .then_some(Press::Fork.words()),
+            None,
+        ],
+    }
+    .into_iter()
+    .flatten()
+    .map(|one| row_action_key(pane, pick, one));
+    let first = keys.next();
+    let second = keys.next();
+    let pane_key = crate::holder::pane_key(pane);
+    let row = row_key(pane, pick);
+    let next = match tx.focused() {
+        Some(at) if !back && (at == pane_key || at == row) => first,
+        Some(at) if Some(at) == first.as_deref() => {
+            if back {
+                Some(pane_key.clone())
+            } else {
+                second
+            }
+        }
+        Some(at) if back && Some(at) == second.as_deref() => first,
+        _ => None,
+    };
+    let Some(next) = next else { return false };
+    if next != pane_key {
+        tx.scroll_into_view_in(
+            super::list_key(pane),
+            super::slot_key(pane, &super::Item::Row(pick.clone())),
+        );
+    }
+    crate::ui::focus_when_shown(tx, next);
+    true
 }
 
 /// The buttons of the card drawn as `drawn` that this computer can answer
@@ -282,10 +494,36 @@ fn press(s: &mut App, pane: u64, drawn: &Drawn, press: Press, tx: &mut Tx) {
         Press::New => (own(s, window).chip == Chip::Personas).then(|| new_drawn(s)),
         _ => drawn_now(s, window),
     };
-    let Some(opens) = persona::pressed(drawn, now.as_ref(), press) else {
+    dispatch(
+        s,
+        window,
+        drawn,
+        now.as_ref(),
+        press,
+        button_key(pane, press),
+    );
+}
+
+fn press_row(s: &mut App, pick: &Pick, drawn: &Drawn, press: Press, back: &str, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if own(s, window).chip != Chip::Personas || tx.key_repeat() || !offers(s).allows(press) {
+        return;
+    }
+    let now = drawn_for(s, window, pick);
+    dispatch(s, window, drawn, now.as_ref(), press, back.to_owned());
+}
+
+fn dispatch(
+    s: &mut App,
+    window: crate::state::WindowId,
+    drawn: &Drawn,
+    now: Option<&Drawn>,
+    press: Press,
+    back: String,
+) {
+    let Some(opens) = persona::pressed(drawn, now, press) else {
         return;
     };
-    let back = button_key(pane, press);
     let computer = computer_name(s).map(str::to_owned);
     match opens {
         Opens::Editor(start) => {

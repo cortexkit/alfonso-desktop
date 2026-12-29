@@ -19,7 +19,7 @@ use crate::wire::harness_switch::{
     OPENCODE, PI, StartFailure, Started, State, StepName, StepState, Switch, Target,
     TargetsFailure,
 };
-use crate::wire::head_model::{Billing, Choices, Selection};
+use crate::wire::head_model::{Billing, Choices, EmptyReason, Selection};
 use crate::wire::model_names::Names;
 
 pub const HARNESS: &str = "Harness";
@@ -681,7 +681,7 @@ pub enum Listing {
     #[default]
     Queued,
     InFlight,
-    Read(Vec<Offered>, Option<crate::wire::head_model::EmptyReason>),
+    Read(Vec<Offered>, Option<EmptyReason>),
     /// Routing's reason, or why it couldn't be reached.
     Failed(String),
 }
@@ -749,7 +749,7 @@ impl DestinationLists {
         };
         let next = match result {
             Ok(choices) => {
-                let reason = choices.empty_reason;
+                let reason = choices.empty_reason.clone();
                 Listing::Read(offered(choices), reason)
             }
             Err(_) if matches!(*to.list, Listing::Read(..)) => return false,
@@ -775,6 +775,19 @@ impl DestinationLists {
                 to.list = Arc::new(Listing::Queued);
             }
             to.pending_since = at;
+        }
+    }
+
+    /// Has the lists read again, at `now`, that are empty because routing may
+    /// not see some keys. Each stays as it is until its new answer comes.
+    pub fn reread_withheld(&mut self, now: std::time::Instant) {
+        for to in &mut self.lists {
+            if matches!(
+                &*to.list,
+                Listing::Read(_, Some(EmptyReason::KeysWithheld(_)))
+            ) {
+                to.pending_since = Some(now);
+            }
         }
     }
 
@@ -888,6 +901,20 @@ impl Chooser {
         &self.tiles
     }
 
+    /// One reason can explain the whole choice when every program is refused
+    /// for the same reason. A lone refusal belongs with its program.
+    pub fn common_refusal(&self) -> Option<&str> {
+        let [first, rest @ ..] = self.tiles.as_slice() else {
+            return None;
+        };
+        let reason = first.refusal.as_deref()?;
+        (!rest.is_empty()
+            && rest
+                .iter()
+                .all(|tile| tile.refusal.as_deref() == Some(reason)))
+        .then_some(reason)
+    }
+
     /// The harness picked; none while no tile can be picked.
     pub fn tile(&self) -> Option<&Tile> {
         self.tiles.get(self.tile?)
@@ -957,6 +984,11 @@ impl Chooser {
             .or_else(|| paid_fold::first(models.len(), |at| models[at].paid()))
     }
 
+    /// The picked model's index in the destination list.
+    pub fn picked_model_at(&self) -> Option<usize> {
+        self.picked
+    }
+
     /// The notice in place of the list, and whether it reads as a failure.
     pub fn notice(&self) -> Option<(&str, bool)> {
         match self.list.as_deref() {
@@ -970,7 +1002,6 @@ impl Chooser {
         &self,
         computer: Option<&str>,
     ) -> Option<crate::panes::empty_models::Notice> {
-        use crate::wire::head_model::EmptyReason;
         let Listing::Read(models, reason) = self.list.as_deref()? else {
             return None;
         };
@@ -978,7 +1009,7 @@ impl Chooser {
         models.is_empty().then(|| {
             crate::panes::empty_models::notice(
                 &harness_name(&tile.harness),
-                reason.unwrap_or(EmptyReason::NoLoginFits),
+                reason.clone().unwrap_or(EmptyReason::NoLoginFits),
                 computer,
             )
         })
@@ -1200,6 +1231,21 @@ impl Chooser {
             &model_words(model, names),
         ))
     }
+
+    pub fn cannot_ask(&self) -> bool {
+        matches!(
+            &self.failure,
+            Some((StartFailure::Other(Failure::CannotAsk), ..))
+        )
+    }
+
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.failure = None;
+        true
+    }
 }
 
 /// The mark beside a step.
@@ -1227,6 +1273,8 @@ pub struct StepLine {
     pub mark: Mark,
     /// Progress or failure beside the step, or a wait notice below it.
     pub note: Option<String>,
+    /// Why the step waits, in a sentence of its own under the note.
+    pub why: Option<String>,
     pub tone: Tone,
     /// The bar of a step that counts messages, while it runs or waits.
     pub bar: Option<Figures>,
@@ -1242,10 +1290,14 @@ impl StepLine {
             Mark::NotStarted => "not started",
             Mark::Failed => "didn\u{2019}t finish",
         };
-        match &self.note {
+        let mut said = match &self.note {
             Some(note) if self.mark != Mark::Failed => format!("{}, {state}, {note}", self.words),
             _ => format!("{}, {state}", self.words),
+        };
+        if let Some(why) = &self.why {
+            said += &format!(". {why}");
         }
+        said
     }
 }
 
@@ -1329,6 +1381,7 @@ pub fn step_lines(record: &Switch, name: &str, now: i64, zone: Zone) -> Vec<Step
                 .filter(|_| matches!(mark, Mark::Running | Mark::Waiting));
             StepLine {
                 words,
+                why: step.why.clone().filter(|_| mark == Mark::Waiting),
                 mark,
                 note,
                 tone,
@@ -1355,6 +1408,22 @@ pub struct Presses {
 }
 
 impl Presses {
+    pub fn cannot_ask(&self) -> bool {
+        self.stop_failed == Some(Failure::CannotAsk)
+            || self.retry_failed == Some(StartFailure::Other(Failure::CannotAsk))
+    }
+
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        let changed = self.cannot_ask();
+        if self.stop_failed == Some(Failure::CannotAsk) {
+            self.stop_failed = None;
+        }
+        if self.retry_failed == Some(StartFailure::Other(Failure::CannotAsk)) {
+            self.retry_failed = None;
+        }
+        changed
+    }
+
     /// A press goes out: what the last one left is no longer said, but
     /// whether it may have arrived is kept for the answer to this one.
     pub fn send(&mut self) {

@@ -20,8 +20,10 @@ use crate::settings_card_approval::hidden_sides;
 use crate::wire::health::ModuleNames;
 use crate::wire::maybe_sent;
 use crate::wire::settings::approval::{
-    ApprovalStatus, NoteKind, Origin, Signer, Turn, fields_with_hidden, programs, turns,
+    ApprovalStatus, Installation, NoteKind, Origin, Signer, Turn, fields_with_hidden, installation,
+    programs, turns,
 };
+use crate::wire::settings::safety::{Levels, SafetyLevel};
 use crate::wire::settings::{ChangedField, Field, PlanView, said};
 
 use super::file_change::{self, Group, Waiting};
@@ -33,6 +35,7 @@ pub use notes::{RowNote, RowNotes, Use, notes_on, row_notes, use_label};
 
 pub const TITLE: &str = "Settings protection";
 const TOO_OLD: &str = "Turning it on here needs a newer version of CortexKit.";
+const NEEDS_RELEASE: &str = "To turn Settings protection on or off, use a released copy of Alfonso or run `ck config protect` in a terminal.";
 const ON: &str = "On";
 const OFF: &str = "Off";
 pub const OFF_ABOUT: &str = "Any program on this computer, and any command of a Fonso, can \
@@ -40,6 +43,33 @@ pub const OFF_ABOUT: &str = "Any program on this computer, and any command of a 
 pub const ON_ABOUT: &str = "When a program or a Fonso changes CortexKit\u{2019}s settings, the \
      change waits for your approval. The same goes for a program of CortexKit that was replaced.";
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
+pub const NO_CARD: &str =
+    "There’s no approval card. Run “ck config plan” in a terminal to review the changes.";
+pub const PROJECTS_WAITING: &str = "Projects’ files that wait";
+
+pub struct ProjectFileRow<'a> {
+    pub title: String,
+    pub path: &'a str,
+}
+
+pub fn project_files<'a>(
+    files: &'a [crate::wire::settings::file_change::WaitingProjectFile],
+    state: &SettingsState,
+    names: &ModuleNames,
+    project_name: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ProjectFileRow<'a>> {
+    files
+        .iter()
+        .map(|file| {
+            let module = super::file_change::module_name(state, names, &file.module_id);
+            let project = project_name(&file.project_id).unwrap_or_else(|| "A project".into());
+            ProjectFileRow {
+                title: format!("{module} · {project}"),
+                path: &file.path,
+            }
+        })
+        .collect()
+}
 pub const REVIEW: &str = file_change::BANNER_REVIEW;
 pub const NOT_KNOWN: &str =
     "Alfonso can\u{2019}t tell right now whether settings protection is on.";
@@ -90,8 +120,19 @@ pub fn review_about(turn: Turn) -> &'static str {
     }
 }
 
-pub const SETTINGS_HEADING: &str = "Settings that differ from their defaults";
-pub const NO_SETTINGS: &str = "No setting differs from its default.";
+pub const DIFFERENCES_HEADING: &str = "What differs from Setup’s installation";
+pub const SETTINGS_HEADING: &str = "Settings from files";
+pub const NO_SETTINGS: &str = "No settings come from files.";
+pub const NO_DIFFERENCES: &str = "These settings match what Setup installs.";
+pub const SHOW_ALL: &str = "Show details";
+pub const HIDE_ALL: &str = "Hide details";
+
+pub fn routine_count(count: usize) -> String {
+    match count {
+        1 => "1 other difference from Setup.".into(),
+        n => format!("{n} other differences from Setup."),
+    }
+}
 /// Over the other settings, at the review's end. Before anything was approved,
 /// the plan names every setting that has a value.
 pub const DEFAULTS_HEADING: &str = "Settings at their defaults";
@@ -200,6 +241,8 @@ pub enum Answer {
     Changed,
     /// The service no longer holds the review.
     Expired,
+    /// Only a refusal of this app's own change can establish this.
+    NeedsRelease(String),
     Failed(String),
     /// The reply never came, so whether it was done is unknown.
     Lost,
@@ -208,6 +251,24 @@ pub enum Answer {
 pub fn apply_answer(result: Result<(), &CallError>) -> Answer {
     match result {
         Ok(()) => Answer::Done,
+        Err(CallError::Module(body))
+            if body
+                .detail
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("app_not_released") =>
+        {
+            let message = body.message.trim();
+            Answer::NeedsRelease(
+                if message.is_empty() {
+                    NEEDS_RELEASE
+                } else {
+                    message
+                }
+                .to_owned(),
+            )
+        }
         Err(CallError::Module(body)) => match body.code.as_str() {
             "approval_declined" | "operator_declined" => Answer::Declined,
             "plan_stale" | "config_changed_since_review" => Answer::Changed,
@@ -231,6 +292,8 @@ enum Shows {
 #[derive(Clone, Debug)]
 struct Review {
     id: u64,
+    expanded: bool,
+    levels: Option<Box<Levels>>,
     turn: Turn,
     shows: Shows,
     /// Why the list was read again, above it.
@@ -275,9 +338,15 @@ pub enum Standing {
 #[derive(Clone, Debug, Default)]
 pub struct Approval {
     served: bool,
+    /// Whether a read has said Yes or No for `served`: None at start, or
+    /// after only an Unknown answer, so nothing is known yet.
+    served_known: bool,
     status: Option<Result<ApprovalStatus, String>>,
     prompt: Option<OperatorPrompt>,
     can_turn_on: bool,
+    /// `missing_approval_surfaces` describes all the ways to approve, not
+    /// the running copy. Remember only an explicit refusal, for this run.
+    needs_release: bool,
     due: bool,
     reading: Option<u64>,
     serial: u64,
@@ -292,6 +361,12 @@ impl Approval {
     /// Whether the page is listed.
     pub fn listed(&self) -> bool {
         self.served
+    }
+
+    /// Whether the service has said once whether protection is served here.
+    /// Until it has, `listed` being false says nothing of a later answer.
+    pub fn served_known(&self) -> bool {
+        self.served_known
     }
 
     pub fn standing(&self) -> Standing {
@@ -311,7 +386,7 @@ impl Approval {
     pub fn invites(&self) -> bool {
         self.undecided()
             && self.listed()
-            && self.can_turn_on
+            && self.says_instead().is_none()
             && self.standing() == Standing::Off
             && self
                 .prompt
@@ -395,8 +470,14 @@ impl Approval {
         }
         self.reading = None;
         match read.served {
-            Served::Yes => self.served = true,
-            Served::No => self.served = false,
+            Served::Yes => {
+                self.served = true;
+                self.served_known = true;
+            }
+            Served::No => {
+                self.served = false;
+                self.served_known = true;
+            }
             Served::Unknown => {}
         }
         self.status = Some(read.status);
@@ -425,15 +506,21 @@ impl Approval {
                     words: no_reply(sent.turn).into(),
                     fault: true,
                 });
+                review.trouble_unseen = true;
             }
         }
         true
     }
 
-    /// What the page says in the place of its button where the service is too
-    /// old to turn the protection on without harm.
-    pub fn too_old_says(&self) -> Option<&'static str> {
-        (self.standing() == Standing::Off && !self.can_turn_on).then_some(TOO_OLD)
+    /// What the page says in the place of its button: where the service is too
+    /// old to turn the protection on without harm, and where it refuses this
+    /// Alfonso, which isn't a released one.
+    pub fn says_instead(&self) -> Option<&'static str> {
+        match self.standing() {
+            Standing::Off if !self.can_turn_on => Some(TOO_OLD),
+            Standing::Off | Standing::On => self.needs_release.then_some(NEEDS_RELEASE),
+            Standing::NotKnown => None,
+        }
     }
 
     /// Why this computer can't ask "Verify it's you", in the service's
@@ -444,6 +531,12 @@ impl Approval {
             .as_ref()
             .filter(|prompt| prompt.state != OperatorPromptState::Ready)
             .map(|prompt| prompt.message.as_str())
+    }
+
+    /// The page and the service description arrive independently. A new
+    /// description must not put a setup button under an unrelated refusal.
+    pub fn prompt_matches(&self, current: Option<&OperatorPrompt>) -> bool {
+        self.prompt.is_some() && self.prompt.as_ref() == current
     }
 
     /// Whether this computer is known not to be able to ask. Turning
@@ -460,11 +553,14 @@ impl Approval {
     }
 
     /// Which way the page's button turns approval, and whether it takes a
-    /// press now. None while it isn't known how approval stands, and where the
-    /// service is too old to turn it on.
+    /// press now. None while it isn't known how approval stands, and where
+    /// [`Self::says_instead`] stands in its place.
     pub fn offer(&self) -> Option<(Turn, bool)> {
+        if self.says_instead().is_some() {
+            return None;
+        }
         match self.standing() {
-            Standing::Off => self.can_turn_on.then(|| (Turn::On, !self.cant_ask())),
+            Standing::Off => Some((Turn::On, !self.cant_ask())),
             Standing::On => Some((Turn::Off, true)),
             Standing::NotKnown => None,
         }
@@ -486,6 +582,8 @@ impl Approval {
         let id = self.next();
         self.review = Some(Review {
             id,
+            expanded: false,
+            levels: None,
             turn,
             shows: Shows::Reading,
             notice: None,
@@ -553,6 +651,15 @@ impl Approval {
     /// Takes the plan for review `id`. A plan for a review that has closed
     /// is given back.
     pub fn planned(&mut self, id: u64, answer: Planned) -> Option<Request> {
+        self.planned_with_levels(id, answer, None)
+    }
+
+    pub fn planned_with_levels(
+        &mut self,
+        id: u64,
+        answer: Planned,
+        levels: Option<Box<Levels>>,
+    ) -> Option<Request> {
         let Some(review) = self
             .review
             .as_mut()
@@ -563,6 +670,8 @@ impl Approval {
                 _ => None,
             };
         };
+        review.expanded = false;
+        review.levels = levels;
         review.shows = match answer {
             // Never another plan under these words: its digest is what the
             // press approves. A capture that leaves out parts that don't run
@@ -580,6 +689,18 @@ impl Approval {
             Planned::Failed(why) => Shows::Failed(why),
         };
         None
+    }
+
+    /// Expanding the review uses the same plan. It never requests another one.
+    pub fn toggle_list(&mut self) -> bool {
+        let Some(review) = self.review.as_mut() else {
+            return false;
+        };
+        if review.closed || review.turn != Turn::On || !matches!(review.shows, Shows::Plan(_)) {
+            return false;
+        }
+        review.expanded = !review.expanded;
+        true
     }
 
     /// What a press of the review's button authorizes at the input gate:
@@ -639,6 +760,9 @@ impl Approval {
             .as_ref()
             .filter(|sent| sent.digest == digest && sent.lost_after.is_none())?;
         let turn = sent.turn;
+        if matches!(answer, Answer::NeedsRelease(_)) {
+            self.needs_release = true;
+        }
         if answer == Answer::Lost {
             let after = self.serial;
             self.sent.as_mut()?.lost_after = Some(after);
@@ -674,7 +798,7 @@ impl Approval {
                 review.trouble_unseen = true;
                 None
             }
-            Answer::Failed(why) => {
+            Answer::Failed(why) | Answer::NeedsRelease(why) => {
                 review.trouble = Some(Trouble {
                     words: why,
                     fault: true,
@@ -762,6 +886,23 @@ impl Approval {
                     .join(" \u{b7} "),
                 review: files.change().is_some(),
             }
+        });
+        // A plan made outside the app may have an identifier but no list of
+        // files to review. Show that it is waiting without offering Review.
+        let changed = changed.or_else(|| {
+            let count = status.waiting_without_card?;
+            if nothing_to_approve || !files.project_files().is_empty() {
+                return None;
+            }
+            Some(WaitingRow {
+                waits: Waits::Settings,
+                title: match count {
+                    1 => "1 change to settings is waiting".into(),
+                    n => format!("{n} changes to settings are waiting"),
+                },
+                about: NO_CARD.into(),
+                review: false,
+            })
         });
         let mut programs: Vec<WaitingRow> = status
             .waiting_programs
@@ -870,10 +1011,26 @@ impl Approval {
                 view.again = true;
             }
             Shows::Plan(plan) => {
-                let fields = fields_with_hidden(plan);
                 view.body = match turn {
                     Turn::On => {
-                        let (releases, programs) = approved_programs(plan, state, names);
+                        let compared = installation(plan);
+                        let level = compared
+                            .level
+                            .map(|level| format!("Safety level: {}", level.name()));
+                        let expanded = compared.compared.then_some(review.expanded);
+                        let compact = expanded == Some(false);
+                        // Most reviews never open the complete list. In particular,
+                        // do not format every default for a single exception.
+                        let fields = if compact {
+                            Vec::new()
+                        } else {
+                            fields_with_hidden(plan)
+                        };
+                        let (releases, programs) = if compact {
+                            (None, Vec::new())
+                        } else {
+                            approved_programs(plan, state, names)
+                        };
                         let listed = |defaults| {
                             let at_default = |field: &&ChangedField| {
                                 field.new_source.as_deref() == Some("default")
@@ -882,15 +1039,26 @@ impl Approval {
                                 fields.iter().filter(|field| at_default(field) == defaults);
                             approved_settings(fields, state, names, project_name)
                         };
+                        let settings = listed(false);
                         ReviewBody::Approves {
-                            settings: listed(false),
+                            level,
+                            expanded,
+                            differences: setup_differences(
+                                compared,
+                                &settings,
+                                state,
+                                names,
+                                plan,
+                                review.levels.as_deref(),
+                            ),
+                            settings,
                             defaults: listed(true),
                             releases,
                             programs,
                         }
                     }
                     Turn::Off => ReviewBody::Changes(file_change::waiting_groups(
-                        &fields,
+                        &fields_with_hidden(plan),
                         state,
                         names,
                         project_name,
@@ -982,7 +1150,11 @@ pub enum ReviewBody {
     Unreadable(Vec<String>),
     /// What counts as approved once it is on.
     Approves {
-        /// The settings that differ from their defaults.
+        level: Option<String>,
+        /// None when Setup could not compare this plan. Keep the list open.
+        expanded: Option<bool>,
+        differences: Vec<SetupDifference>,
+        /// Settings with an explicit source, including ones set to the default.
         settings: Vec<ApprovedGroup>,
         /// The settings that have their defaults.
         defaults: Vec<ApprovedGroup>,
@@ -993,6 +1165,120 @@ pub enum ReviewBody {
     },
     /// What changes once it is off.
     Changes(Vec<Group>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupDifference {
+    pub message: String,
+    pub file: Option<String>,
+    /// Only known routine differences may be folded away.
+    pub routine: bool,
+}
+
+/// A separate safety read may already describe a later edit. Don't explain
+/// one value using a sentence about another, or mix in a project's override.
+fn protection_line<'a>(
+    levels: &'a Levels,
+    plan: &PlanView,
+    module: &str,
+    path: &str,
+) -> Option<&'a str> {
+    let mut same = levels
+        .entries
+        .iter()
+        .filter(|row| row.module_id == module && row.path == path);
+    let row = same.next()?;
+    let open = row.at(SafetyLevel::Open)?;
+    let mut fields = plan
+        .fields
+        .iter()
+        .filter(|field| field.module_id == module && field.path == path);
+    let field = fields.next()?;
+    (same.next().is_none()
+        && fields.next().is_none()
+        && field.project_id.is_none()
+        && !row.current.is_null()
+        && row.current == open.value
+        && field.new.as_ref() == Some(&row.current)
+        && !open.line.trim().is_empty())
+    .then_some(open.line.as_str())
+}
+
+fn setup_differences(
+    comparison: Installation,
+    settings: &[ApprovedGroup],
+    state: &SettingsState,
+    names: &ModuleNames,
+    plan: &PlanView,
+    levels: Option<&Levels>,
+) -> Vec<SetupDifference> {
+    let shown: BTreeSet<_> = settings
+        .iter()
+        .flat_map(|group| {
+            group
+                .rows
+                .iter()
+                .map(|setting| (group.module_id.as_str(), setting.path.as_str()))
+        })
+        .collect();
+    // A warning about less protection already explains the difference. Only
+    // combine rows for the same file, module and setting, in either order.
+    let warned: BTreeSet<_> = comparison
+        .differences
+        .iter()
+        .filter(|row| row.code == "looser_than_balanced")
+        .filter_map(|row| {
+            Some((
+                row.module_id.as_deref()?,
+                row.setting.as_deref()?,
+                row.file.as_deref(),
+            ))
+        })
+        .collect();
+    comparison
+        .differences
+        .iter()
+        .filter(|difference| {
+            // The setting below already shows the change. Other codes explain
+            // why a setting matters, not just that its value differs.
+            !(difference.code == "setting_changed"
+                && difference
+                    .module_id
+                    .as_deref()
+                    .zip(difference.setting.as_deref())
+                    .is_some_and(|key| shown.contains(&key) || warned.contains(&(key.0, key.1, difference.file.as_deref()))))
+        })
+        .map(|difference| {
+            let module = difference.module_id.as_deref().unwrap_or("daemon");
+            let name = if module == "daemon" { "CortexKit".to_owned() } else { file_change::module_name(state, names, module) };
+            let path = difference.setting.as_deref().unwrap_or_default();
+            let label = match (module, path) {
+                ("daemon", "/settings_changes") => "Confirmation for settings changes".to_owned(),
+                ("daemon", "/port") => "Port".to_owned(),
+                ("daemon", "/proxy") => "Proxy".to_owned(),
+                (_, "") => "Settings".to_owned(),
+                _ => state.schemas.get(module).and_then(|schema| schema.as_ref().ok())
+                    .and_then(|schema| change_label(schema, path)).unwrap_or_else(|| path.to_owned()),
+            };
+            let message = match difference.code.as_str() {
+                "arguments" => format!("{name} starts with different options than Setup uses."),
+                "setting_changed" | "service_setting" => format!("{name}: {label} differs from what Setup installs."),
+                "looser_than_balanced" => match levels.and_then(|levels| protection_line(levels,plan,module,path)) {
+                    Some(line) => format!("{name}: {line} This gives less protection than Balanced."),
+                    None => format!("{name}: {label} gives less protection than Balanced."),
+                },
+                "environment" => format!("{name} uses different environment variables than Setup specifies."),
+                "launch_setting" => format!("{name}: {label} differs from the startup setting in Setup."),
+                "other_program" | "not_a_release" => format!("{name}: CortexKit cannot verify this program against a release."),
+                "unknown_module" => format!("{name} is not part of the standard installation."),
+                "vault_key_path" => format!("{name} uses a different location for the vault key."),
+                "declaration_missing" | "project_settings" => difference.message.clone(),
+                _ => format!("{name}: check {label} in the full list. This version can’t explain the difference."),
+            };
+            let routine = matches!(difference.code.as_str(), "environment" | "arguments" | "launch_setting" | "service_setting" | "setting_changed");
+            SetupDifference { message, file: difference.file.clone(), routine }
+        })
+        .collect()
 }
 
 /// Settings of one module.
@@ -1079,7 +1365,25 @@ fn approved_settings<'a>(
             .get(module)
             .and_then(|schema| schema.as_ref().ok());
         let known = schema.and_then(|schema| super::editing::known_field(schema, &field.path));
-        let (value, code) = approved_value(field.new.as_ref(), known);
+        let (value, code) = match (
+            module.as_str(),
+            field.path.as_str(),
+            field.new.as_ref().and_then(Value::as_str),
+        ) {
+            ("daemon", "/settings_changes", Some("no_prompt")) => (
+                "Don’t ask for confirmation when settings change".to_owned(),
+                false,
+            ),
+            ("cerebellum", "/computer_use/takeover_approval", Some("timed")) => (
+                "Allow mouse use in one app for 30 minutes per approval".to_owned(),
+                false,
+            ),
+            ("entorhinal", "/agent_requests", Some("ask_allow_always")) => (
+                "Ask about project and package requests and offer “Always allow”".to_owned(),
+                false,
+            ),
+            _ => approved_value(field.new.as_ref(), known),
+        };
         groups[at].rows.push(ApprovedSetting {
             path: field.path.clone(),
             label: schema

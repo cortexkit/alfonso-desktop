@@ -35,9 +35,11 @@ use crate::shown::Shown;
 use crate::source::settings_reads::Driver;
 use crate::state::App;
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "budget_media_scenes_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "budget_media_scenes_tests.rs"]
+    mod tests;
+}
 
 /// The Generated media pictures, one for each state.
 pub(crate) const SCENES: &[Scene] = &[

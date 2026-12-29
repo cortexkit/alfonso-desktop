@@ -12,14 +12,13 @@ use rune::{
 };
 use rune_kit::Markdown;
 
+use crate::chat::draw::reply;
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::title_panel::{self, Focus};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{
-    CLEAR, CONTROL_SMALL, GROUP_ABOVE, GROUP_BELOW, RADIUS_CARD, S2, S4, S6, S8, S10, S12,
-};
+use crate::ui::scale::{CLEAR, GROUP_ABOVE, GROUP_BELOW, RADIUS_CARD, S2, S4, S6, S8, S10, S12};
 use crate::ui::{BOLD, REGULAR, SEMIBOLD, avatar, icon, measured_paragraph};
 
 pub(crate) mod chat;
@@ -40,13 +39,17 @@ const BODY_LINE: f32 = 17.;
 const BODY_TOP: f32 = 2.;
 const BODY_LINES: usize = 2;
 const TITLE_LINE: f32 = 18.;
+/// The height of a row's first line, with its sender and its date.
+const SENDER_LINE: f32 = 12.5 * crate::panes::LINE_HEIGHT;
 /// A list with more notices than this is always taller than the panel, and
 /// builds only those near sight.
 const BUILT_WHOLE: usize = 40;
 /// Heights a row is estimated at until it is built: the least a closed notice
 /// takes, less its title and body, and a day's heading.
-const ROW_LEAST: f32 = 71.;
+const ROW_LEAST: f32 = 9. + SENDER_LINE + S10;
 const HEADING_HEIGHT: f32 = 37.;
+/// How much sooner a notice's kind gives way than its sender's name.
+const KIND_GIVES_WAY: f32 = 1000.;
 /// Lines a said message shows before its fold: it fills the title's place as
 /// well as the body's.
 const ONCE_LINES: usize = 3;
@@ -505,15 +508,21 @@ fn disclosure(
         .preserve_focus_on_press(true)
 }
 
-/// Keep the keyboard in the panel. Its shortcuts act on the reached row,
-/// even when a pointer press makes one of the row's commands disappear.
 fn command(
     p: &Palette,
     key: String,
     words: &'static str,
     input: impl Fn() -> Input + 'static,
 ) -> El {
-    action::button(p, words, Weight::Plain, Size::Compact, true)
+    let button = action::button(p, words, Weight::Plain, Size::Compact, true);
+    in_panel(button, key, input)
+}
+
+/// `button` as one of the panel's. It keeps the keyboard in the panel, whose
+/// shortcuts act on the reached row, even when a pointer press makes one of
+/// the row's commands disappear.
+fn in_panel(button: El, key: String, input: impl Fn() -> Input + 'static) -> El {
+    button
         .key(key.clone())
         .on_press(move |s: &mut App, tx: &mut Tx| {
             apply(s, input(), &key, tx);
@@ -589,10 +598,16 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
                 SenderMark::Initials(words) => label(words, 10., BOLD, p.ink_2),
             }),
     };
+    let shown = reached || held.hovered == Some(id);
     let line = row()
-        .center_y()
         .gap(S6)
         .w_full()
+        // The buttons are taller than the words they stand beside. The line
+        // keeps the words' height, so nothing in the row moves when the
+        // pointer comes to it, and the buttons end where the line ends and
+        // reach into the row's empty edge above it. Their words therefore
+        // stand a little higher than the sender's.
+        .h(SENDER_LINE)
         .child(
             // The sender and its kind give way when the row is too narrow
             // for them, so the time keeps its place at the row's end.
@@ -601,22 +616,32 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
                 .gap(S4)
                 .min_w(0.)
                 .shrink()
-                .child(label(&notice.sender.name, 12.5, SEMIBOLD, p.ink))
+                .child(
+                    label(&notice.sender.name, 12.5, SEMIBOLD, p.ink)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
                 .children(rules::kind_line(notice).map(|kind| {
                     label(kind, 12.5, REGULAR, p.ink_3)
                         .min_w(0.)
-                        .shrink()
+                        .shrink_by(KIND_GIVES_WAY)
                         .truncate()
                 })),
         )
-        .child(el().grow(1.))
-        .children(rules::attachment_count(notice, open).map(|count| {
+        .child(el().grow(1.));
+    let line = if shown {
+        line.items_end().child(actions(s, notice))
+    } else {
+        let line = line.center_y();
+        line.children(rules::attachment_count(notice, open).map(|count| {
             label(count, 11.5, REGULAR, p.ink_3).key(format!("{key}-attachment-count"))
         }))
         .child(
             label(rules::when(notice, today, s.zone()), 11.5, REGULAR, p.ink_3)
                 .key(format!("{key}-when")),
-        );
+        )
+    };
     let title_weight = if unread { SEMIBOLD } else { REGULAR };
     let title_ink = if notice.muted { p.ink_3 } else { p.ink };
     // A said message's title is the start of its body, so the body stands in
@@ -647,7 +672,7 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
             let preview = limit.map(|lines| {
                 measured_paragraph(
                     format!("{key}-body"),
-                    || lined(rules::preview_words(body), size, weight, ink, line).wrap(),
+                    || lined(rules::said_preview(body), size, weight, ink, line).wrap(),
                     Some(lines),
                     move |s, [_, _, _, height], tx| {
                         report_height(s, showing, id, height, Measured::Preview, tx)
@@ -742,12 +767,7 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
                 })),
         );
     }
-    content = content.child(last_line(
-        s,
-        notice,
-        fold,
-        reached || held.hovered == Some(id),
-    ));
+    content = content.children(fold.map(|fold| row().mt(CLEAR).child(fold)));
     if held.panel.menu_for == Some(id) {
         content = content.child(
             col()
@@ -825,60 +845,32 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
     card.child(sender).child(content)
 }
 
-/// The row's last line: Show all or Show less at its start when the body
-/// folds, and the row's actions at its end. The line keeps its height while
-/// the actions are hidden, so showing them on hover or for the reached row
-/// doesn't move the row's words or the rows below it; sharing it with the
-/// fold keeps a long row from spending a second line on them.
-fn last_line(s: &App, notice: &Notice, fold: Option<El>, shown: bool) -> El {
+/// What can be done with a notice, at the end of its first line in place of
+/// its date, while the pointer or the keyboard is on the row.
+fn actions(s: &App, notice: &Notice) -> El {
     let id = notice.id;
-    let line = row()
+    let mute = format!("notice-{id}-{}", rules::MUTE);
+    row()
         .key(format!("{}-actions", row_key(id)))
-        .w_full()
-        .h(CONTROL_SMALL)
-        // The actions keep clear of the words above them, which their
-        // fill under the pointer would otherwise touch.
-        .mt(CLEAR)
-        .gap(S2)
+        .shrink_by(0.)
+        .gap(S4)
         .center_y()
-        .children(fold)
-        .child(el().grow(1.));
-    if !shown {
-        return line;
-    }
-    line.children(
-        rules::opens_chat(notice)
-            .then(|| row_control(s, id, rules::OPEN_CHAT, rules::OPEN_CHAT, Input::OpenChat)),
-    )
-    .children(
-        rules::unread(notice)
-            .then(|| row_control(s, id, rules::MARK_READ, rules::MARK_READ, Input::Read)),
-    )
-    .child(row_control(
-        s,
-        id,
-        rules::DISMISS,
-        rules::DISMISS,
-        Input::Dismiss,
-    ))
-    .child(row_control(
-        s,
-        id,
-        rules::MUTE_MENU,
-        rules::MUTE,
-        Input::Mutes,
-    ))
+        .children(
+            rules::opens_chat(notice)
+                .then(|| row_control(s, id, rules::OPEN_CHAT, Input::OpenChat)),
+        )
+        .children(rules::unread(notice).then(|| row_control(s, id, rules::MARK_READ, Input::Read)))
+        .child(row_control(s, id, rules::DISMISS, Input::Dismiss))
+        .child(in_panel(
+            action::opens_menu(&s.palette, rules::MUTE, Size::Compact),
+            mute,
+            move || Input::Mutes(Some(id)),
+        ))
 }
 
-fn row_control(
-    s: &App,
-    id: u64,
-    words: &'static str,
-    spoken: &'static str,
-    input: fn(Option<u64>) -> Input,
-) -> El {
-    let key = format!("notice-{id}-{spoken}");
-    command(&s.palette, key, words, move || input(Some(id))).label(spoken)
+fn row_control(s: &App, id: u64, words: &'static str, input: fn(Option<u64>) -> Input) -> El {
+    let key = format!("notice-{id}-{words}");
+    command(&s.palette, key, words, move || input(Some(id)))
 }
 
 /// A body that is Markdown, drawn with the chat's Markdown style for a
@@ -889,18 +881,41 @@ fn row_control(
 fn said_words(s: &App, notice: &Notice, body: &str, font: TextStyle, ink: Color) -> El {
     // A link resolves as it would in the sender's chat, where the words were said.
     let sender = notice.sender.agent().to_owned();
-    let markdown = Markdown::new(body.to_owned())
-        .html_as_text(true)
-        .style(crate::ui::markdown_fonts(
-            crate::ui::markdown_style(s).text(ink),
-            font,
-        ))
-        .wrap_anywhere(true);
+    let style = crate::ui::markdown_fonts(crate::ui::markdown_style(s).text(ink), font);
     let open = move |s: &mut App, href: &str, tx: &mut Tx| {
         let origin = s.data.fonso_words(&sender);
         crate::panes::document::open_link(s, href, origin, None, tx)
     };
-    crate::ui::links::linked_alone(s, markdown, body, None, open).build(&s.kit)
+    let named = format!("notice-{}", notice.id);
+    let markdown = |source: String, block: usize, more: reply::More<'_>| {
+        let id = || format!("{named}-{block}");
+        crate::ui::tables::with_tables(s, &source, id, style.clone(), |style| {
+            let markdown = Markdown::new(source.clone())
+                .html_as_text(true)
+                .style(style)
+                .wrap_anywhere(true);
+            let open = open.clone();
+            more(crate::ui::links::linked_alone(
+                s, markdown, &source, None, open,
+            ))
+        })
+    };
+    // A notice doesn't say for which version of the display tags its words
+    // were written.
+    let Some(blocks) = alfonso_core::panes::reply_text::unstamped(body) else {
+        return markdown(body.to_owned(), 0, Box::new(|words| words));
+    };
+    let of = reply::Shown {
+        s,
+        id: &named,
+        body: font,
+        width: 0.,
+        live: false,
+        selectable: false,
+    };
+    reply::draw_blocks(&of, blocks, open.clone(), |source, block, _, more| {
+        markdown(source, block, more)
+    })
 }
 
 /// Markdown `words` that report their whole height. Laid-out Markdown can't

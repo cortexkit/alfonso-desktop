@@ -12,10 +12,20 @@ use crate::wire::harness_programs::Programs;
 use crate::wire::import_run::{KNOWLEDGE_ONLY, MODEL_SERVICE_TIER};
 
 fn list(efforts: &[&str], tiers: &[&str], speeds: bool) -> Models {
+    list_with_default(efforts, tiers, speeds, None)
+}
+
+fn list_with_default(
+    efforts: &[&str],
+    tiers: &[&str],
+    speeds: bool,
+    default: Option<&str>,
+) -> Models {
     let choices = crate::wire::head_model::choices(
         &serde_json::to_vec(&json!({"result": {
             "catalog_version": "2", "runner_module": "thalamus-harness", "models": [
                 {"provider": "anthropic", "model": "claude-opus-5-5", "variants": efforts,
+                 "default_variant": default,
                  "service_tiers": tiers},
                 {"provider": "openai", "model": "gpt-5", "service_tiers": ["standard"]}
             ],
@@ -37,6 +47,73 @@ fn high(speed: Option<&str>) -> Selection {
 const TIERS: &[&str] = &["standard", "fast"];
 
 #[test]
+fn recommended_effort_follows_import_choices_until_an_effort_is_picked() {
+    let (scan, known) = (walk_scan(), nothing_known());
+    let groups = chats::groups(&scan, &known);
+    let mut setup = in_home(&groups, &scan);
+    let models = list_with_default(&["low", "high"], TIERS, false, Some("high"));
+    let plain = Selection::plain("anthropic", "claude-opus-5-5");
+    let starts = |setup: &Setup, models: &Models| {
+        launch(setup, &groups, &registry(), models, || "k".into(), "x")
+            .unwrap()
+            .start()
+            .params()["projects"][0]["head"]["model"]
+            .clone()
+    };
+    let recommended =
+        json!({"provider": "anthropic", "model": "claude-opus-5-5", "variant": "high"});
+    assert_eq!(starts(&setup, &models), recommended);
+    assert!(setup::pick(
+        &models,
+        &mut setup.projects[0].alfonsos[0],
+        &plain
+    ));
+    assert_eq!(starts(&setup, &models), recommended);
+    assert_eq!(
+        setup::model_label(&models, &setup.projects[0].alfonsos[0], &Default::default())
+            .unwrap()
+            .name,
+        "Claude Opus 5.5 · High"
+    );
+    let unsupported = list_with_default(&["low"], TIERS, false, Some("high"));
+    assert_eq!(starts(&setup, &unsupported), json!(plain));
+    let low = Selection {
+        variant: Some("low".into()),
+        ..plain
+    };
+    assert!(setup::pick(
+        &models,
+        &mut setup.projects[0].alfonsos[0],
+        &low
+    ));
+    assert_eq!(starts(&setup, &models), json!(low));
+}
+
+#[test]
+fn the_import_source_is_not_the_program_that_continues_the_chat() {
+    let (mut scan, known) = (walk_scan(), nothing_known());
+    for chat in &mut scan.chats {
+        chat.harness = "oh-my-pi".into();
+    }
+    let groups = chats::groups(&scan, &known);
+    let setup = in_home(&groups, &scan);
+    let page = setup::page(&setup.projects[0], &groups[0], &known, 0, groups.len());
+    assert_eq!(page.heads[0].harness, "Oh My Pi");
+    assert_eq!(page.cards[0].chat.harness, "oh-my-pi");
+    assert_eq!(page.cards[0].harness, "Model Runner");
+    let mut models = list(&[], TIERS, true);
+    let choices = models.remove("opencode2").unwrap();
+    models.insert("broca".into(), choices);
+    let cards = review::cards(&setup, &groups, &known, &models, &Default::default());
+    assert!(
+        cards[0].lines[0].runs.starts_with("Model Runner · "),
+        "{}",
+        cards[0].lines[0].runs
+    );
+    assert_eq!(cards[0].lines[0].chat.harness, "oh-my-pi");
+}
+
+#[test]
 fn an_import_sends_the_exact_pick_and_waits_for_another_once_it_isnt_offered() {
     let (scan, known) = (walk_scan(), nothing_known());
     let groups = chats::groups(&scan, &known);
@@ -50,6 +127,7 @@ fn an_import_sends_the_exact_pick_and_waits_for_another_once_it_isnt_offered() {
         programs: &programs,
         missing: &missing,
         fresh: &fresh,
+        routing: None,
     };
     let picked = high(Some("fast"));
     let one = &mut setup.projects[0].alfonsos[0];

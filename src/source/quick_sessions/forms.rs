@@ -27,6 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::source::{programs, reach::WritePlace};
 use alfonso_core::panes::details_dialog::remote_actions::Offer;
 use alfonso_core::panes::hire::HARNESSES;
 use alfonso_core::panes::hire::computers::Reach;
@@ -36,7 +37,7 @@ use alfonso_core::panes::quick_sessions::{
     Sessions,
 };
 use alfonso_core::wire::Op;
-use alfonso_core::wire::harness_switch::{MODEL_RUNNER, choices_runner};
+use alfonso_core::wire::harness_switch::MODEL_RUNNER;
 use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::quick_sessions::driver::{Driver, PersonaStatus};
 use alfonso_core::wire::quick_sessions::{Selector, SlotState, classify_selector};
@@ -52,6 +53,9 @@ pub(crate) mod reads;
 pub(crate) mod send;
 
 use reads::Reads;
+
+/// What a form says beside its Send while its words wait for a model.
+pub(crate) const LACKS_MODEL: &str = "Choose a model to send this.";
 
 /// What a form has chosen, each by the exact name the request sends.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,7 +122,7 @@ impl Picks {
 
     /// The module that runs the chosen harness.
     pub(crate) fn runner(&self) -> Option<&'static str> {
-        self.harness.and_then(choices_runner)
+        self.harness.and_then(super::proof::runner_of)
     }
 }
 
@@ -156,6 +160,8 @@ pub(crate) enum Refused {
     PersonaUnfit,
     /// The runner can't host a session just now.
     Runner,
+    /// The spending check failed before the service started the chat.
+    SpendingNotChecked,
     /// The session was made and deleted before its chat could open.
     Deleted,
     /// A finished sentence of the computer's own about the folder picked
@@ -182,7 +188,10 @@ impl Refused {
 
     /// Whether Send stays locked until the person makes a choice.
     fn locks(&self) -> bool {
-        !matches!(self, Self::Said { repeats: true, .. })
+        !matches!(
+            self,
+            Self::Said { repeats: true, .. } | Self::SpendingNotChecked
+        )
     }
 }
 
@@ -190,6 +199,7 @@ impl Refused {
 /// review stands.
 #[derive(Clone, Debug, PartialEq)]
 struct Basis {
+    program_ready: bool,
     edits: u64,
     link: Option<u64>,
     models: Option<(bool, u64)>,
@@ -206,6 +216,8 @@ pub(crate) struct Form {
     /// The message box.
     words: TextEdit,
     picks: Picks,
+    /// A routing recommendation is not a pick to carry to another computer.
+    recommend_effort: bool,
     fills: Fills,
     /// The project the person picked themselves, which stays chosen on
     /// another computer that has it.
@@ -231,6 +243,8 @@ pub(crate) struct Form {
     awaited: bool,
     /// Stops the last press's request from leaving once its link changed.
     out: Option<send::Out>,
+    /// The room under its program that a missing model's line took.
+    pub(crate) rooms: crate::dialog::empty_models::Rooms<(Option<&'static str>, Option<OwnerKey>)>,
 }
 
 impl Form {
@@ -257,7 +271,7 @@ impl Form {
         } else if !placed && !fills.place {
             "Choose a project to send this."
         } else if picks.model.is_none() && !fills.models {
-            "Choose a model to send this."
+            LACKS_MODEL
         } else if picks.persona.is_none() && !fills.persona {
             "Choose a persona to send this."
         } else {
@@ -268,6 +282,14 @@ impl Form {
 
     pub(crate) fn picks(&self) -> &Picks {
         &self.picks
+    }
+
+    pub(crate) fn model_for_picker(&self) -> Option<Selection> {
+        let mut picked = self.picks.model.clone()?;
+        if self.recommend_effort {
+            picked.variant = None;
+        }
+        Some(picked)
     }
 
     /// The review a press on Send now would use, if Send may be pressed.
@@ -365,8 +387,8 @@ impl Form {
         if let Some(harness) = self.picks.harness
             && let Some(models) = reads.models(&owner, harness)
         {
-            match &self.picks.model {
-                Some(model) if !models.offers(model) => {
+            match self.model_for_picker() {
+                Some(model) if !models.offers(&model) => {
                     // The person chooses what stands in for it.
                     self.fills.models = false;
                     self.take_back(
@@ -379,9 +401,19 @@ impl Form {
                 }
                 None if self.fills.models => {
                     let had = self.fills.model.take();
-                    let had = had.filter(|model| models.offers(model));
+                    let model = had
+                        .filter(|model| models.offers(model))
+                        .or_else(|| models.first());
+                    self.recommend_effort =
+                        model.as_ref().is_some_and(|model| model.variant.is_none());
                     self.set(Picks {
-                        model: had.or_else(|| models.first()),
+                        model: model.map(|model| models.with_recommended_effort(model)),
+                        ..self.picks.clone()
+                    });
+                }
+                Some(model) if self.recommend_effort => {
+                    self.set(Picks {
+                        model: Some(models.with_recommended_effort(model)),
                         ..self.picks.clone()
                     });
                 }
@@ -523,6 +555,12 @@ impl Forms {
         self.held.values().any(|form| !form.blank())
     }
 
+    /// Whether a form that window `window` opened holds words.
+    pub(crate) fn holds_words_in(&self, window: u64) -> bool {
+        let mut own = self.held.values().filter(|form| form.window == window);
+        own.any(|form| !form.blank())
+    }
+
     /// The computers whose personas the forms in sight show.
     pub(super) fn personas(&self) -> impl Iterator<Item = &OwnerKey> {
         self.in_sight
@@ -595,6 +633,7 @@ pub(super) fn create(s: &mut App, which: impl Which, owner: Option<OwnerKey>) ->
                 harness: Some(MODEL_RUNNER),
                 ..Picks::default()
             },
+            recommend_effort: false,
             fills: Fills {
                 place: true,
                 project,
@@ -614,6 +653,7 @@ pub(super) fn create(s: &mut App, which: impl Which, owner: Option<OwnerKey>) ->
             message: None,
             awaited: false,
             out: None,
+            rooms: Default::default(),
         },
     );
     id
@@ -843,6 +883,52 @@ pub(crate) fn model_computer(s: &App, owner: &OwnerKey) -> Option<String> {
     (here != Some(owner.as_str())).then(|| computer_label(s, owner))
 }
 
+/// The person answered a request to let this computer's routing see withheld
+/// keys: the lists that are empty because it couldn't see them are read again.
+pub(in crate::source) fn keys_answered(data: &mut Data) {
+    let here = Shown::peek(&data.project_computers).this_computer();
+    if let Some(here) = here.map(OwnerKey::new) {
+        data.quick_sessions.forms.reads.reread_withheld(&here);
+    }
+}
+
+/// The harnesses on this computer whose program was installed only just now,
+/// so that routing hasn't looked at it yet.
+#[derive(Default)]
+pub(super) struct NewPrograms {
+    here: Option<OwnerKey>,
+    harnesses: Vec<&'static str>,
+    routing: Option<String>,
+}
+
+impl NewPrograms {
+    fn of(s: &App, now: std::time::Instant) -> Self {
+        use alfonso_core::panes::harness_install::chat_program;
+        let programs = &Shown::peek(&s.data.harness_programs).programs;
+        let new = |harness: &&&'static str| {
+            chat_program(harness).is_some_and(|program| programs.just_ready(program, now))
+        };
+        let here = Shown::peek(&s.data.project_computers).this_computer();
+        Self {
+            here: here.map(OwnerKey::new),
+            routing: s
+                .data
+                .module_names
+                .running_version(Op::RoutingSettingsPage.module())
+                .map(str::to_owned),
+            harnesses: alfonso_core::panes::hire::HARNESSES
+                .iter()
+                .filter(new)
+                .copied()
+                .collect(),
+        }
+    }
+
+    fn has(&self, owner: &OwnerKey, harness: &str) -> bool {
+        self.here.as_ref() == Some(owner) && self.harnesses.contains(&harness)
+    }
+}
+
 /// Puts form `id` on computer `owner`. Everything chosen on another
 /// computer goes but the persona's selector. Of the rest the form chooses
 /// only the project again: the one the person picked, where this computer
@@ -873,7 +959,7 @@ pub(crate) fn pick_computer(s: &mut App, id: OpenDraftId, owner: &OwnerKey) {
                 place: true,
                 project: form.own_project.clone(),
                 models: true,
-                model: form.picks.model.clone(),
+                model: form.model_for_picker(),
                 ..Fills::default()
             };
         }
@@ -1090,30 +1176,52 @@ pub(crate) fn pick_folder(s: &mut App, id: OpenDraftId, folder: &str) {
 /// Chooses the harness at `at` of Hire's list in form `id`. Another runner
 /// has other models, so the model goes with it.
 pub(crate) fn pick_runner(s: &mut App, id: OpenDraftId, at: usize) {
+    if let Some(&harness) = HARNESSES.get(at) {
+        pick_program(s, id, harness);
+    }
+}
+
+pub(crate) fn pick_program(s: &mut App, id: OpenDraftId, harness: &'static str) {
+    let reread = form(s, id)
+        .filter(|form| form.picks.harness != Some(harness))
+        .and_then(|form| form.picks.owner.clone());
     choose(s, id, |form, _, _| {
-        let harness = *HARNESSES.get(at)?;
         if form.picks.harness == Some(harness) {
             return Some(form.picks.clone());
         }
+        form.fills.models = true;
+        form.fills.model = None;
         Some(Picks {
             harness: Some(harness),
             model: None,
             ..form.picks.clone()
         })
     });
+    if let Some(owner) = reread {
+        s.data
+            .quick_sessions
+            .forms
+            .reads
+            .reread_models(&owner, harness);
+    }
 }
 
 /// Chooses `model` in form `id`, with the effort and the level it names, while
 /// the runner chosen offers it so. Whether the form holds it now.
 pub(crate) fn pick_model(s: &mut App, id: OpenDraftId, model: &Selection) -> bool {
+    let mut taken = false;
     choose(s, id, |form, _, reads| {
         let models = reads.models(form.picks.owner.as_ref()?, form.picks.harness?)?;
-        models.offers(model).then(|| Picks {
-            model: Some(model.clone()),
-            ..form.picks.clone()
+        models.offers(model).then(|| {
+            taken = true;
+            form.recommend_effort = model.variant.is_none();
+            Picks {
+                model: Some(models.with_recommended_effort(model.clone())),
+                ..form.picks.clone()
+            }
         })
     });
-    form(s, id).is_some_and(|form| form.picks.model.as_ref() == Some(model))
+    taken
 }
 
 /// Chooses the persona with exactly the selector `persona` in form `id`: one
@@ -1206,6 +1314,7 @@ pub(super) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         return false;
     };
     let now = crate::gate::now(s);
+    let new_programs = NewPrograms::of(s, now);
     let Host { engine, forms, .. } = &mut s.data.quick_sessions;
     let Forms {
         held,
@@ -1213,7 +1322,7 @@ pub(super) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         in_sight,
         ..
     } = forms;
-    let mut changed = reads.take(&routes, now);
+    let mut changed = reads.take(&routes, &new_programs, now);
     for (id, form) in held.iter_mut() {
         if let Some(out) = &form.out {
             out.follow(&routes);
@@ -1234,6 +1343,11 @@ pub(super) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             && let Some(owner) = &form.picks.owner
         {
             reads.want(owner, form.picks.harness);
+            if let Some(harness) = form.picks.harness
+                && new_programs.has(owner, harness)
+            {
+                reads.read_for_a_new_program(owner, harness);
+            }
             reads.retry_pending(owner, form.picks.harness, now, tx);
         }
     }
@@ -1248,13 +1362,68 @@ pub(super) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     }
     changed |= send::ended(s, &ids);
     changed |= note_keys(s);
+    // The menu and the empty-list button occupy different paths in the form.
+    let which = tx.window_key();
+    if *s.windows.get(which).window_active
+        && tx.focused() == Some(crate::rail::quick_form::NO_MODEL_OPEN)
+        && let Some(super::area::Showing::Form(id)) = super::area::showing(s, which)
+        && let Some((owner, harness)) =
+            form(s, id).and_then(|form| form.picks.owner.as_ref().zip(form.picks.harness))
+        && lists(s)
+            .models(owner, harness)
+            .is_some_and(|models| !models.is_empty())
+    {
+        crate::ui::focus_when_shown(tx, crate::rail::quick_form::MODEL);
+    }
     changed
+}
+
+pub(crate) fn program_place(s: &App, picks: &Picks) -> Option<WritePlace> {
+    let binding = ready_for(s, picks.owner.as_ref()?)?.binding;
+    match &binding.conn {
+        Conn::Here(_) => Some(WritePlace::Here),
+        Conn::Paired { fingerprint, .. } => Some(WritePlace::Paired {
+            fingerprint: fingerprint.clone(),
+            number: s.data.computer_bindings.get(fingerprint)?.number,
+        }),
+    }
+}
+
+/// The selected program's caption can stay in sight even while the catalog
+/// is refreshed and the form cannot send to that computer.
+pub(crate) fn program_label(s: &App, picks: &Picks, harness: &str) -> String {
+    if let Some(place) = program_place(s, picks) {
+        return programs::label(s, &place, harness, true);
+    }
+    if picks.owner.as_ref().is_some_and(|owner| {
+        Shown::peek(&s.data.project_computers).this_computer() == Some(owner.as_str())
+    }) && let Some(label) = programs::local_label(s, harness, true)
+    {
+        return label;
+    }
+    alfonso_core::model::harness_name(harness)
+}
+
+pub(crate) fn program_places(s: &App, places: &mut std::collections::HashSet<WritePlace>) {
+    for form in s.data.quick_sessions.forms.held.values() {
+        if let Some(place) = program_place(s, &form.picks) {
+            places.insert(place);
+        }
+    }
+}
+
+fn can_start(s: &App, picks: &Picks) -> bool {
+    let Some(harness) = picks.harness else {
+        return false;
+    };
+    program_place(s, picks).is_some_and(|place| programs::list(s, &place).allows(harness, true))
 }
 
 /// Brings form `id`'s review to what the form shows now. A review stands
 /// until something it was made of changes; then core makes a new one, or
 /// none while the form can't be sent. Whether anything changed.
 fn sync(s: &mut App, id: OpenDraftId) -> bool {
+    let program_ready = form(s, id).is_some_and(|form| can_start(s, form.picks()));
     let route = form(s, id)
         .and_then(|form| ready_for(s, form.picks.owner.as_ref()?))
         .map(|ready| ready.binding.clone());
@@ -1273,6 +1442,7 @@ fn sync(s: &mut App, id: OpenDraftId) -> bool {
     };
     engine.set_open_picks(id, form.picks.for_core());
     let basis = Basis {
+        program_ready,
         edits: form.edits,
         link: route.as_ref().map(|route| route.generation),
         models: form
@@ -1296,14 +1466,14 @@ fn sync(s: &mut App, id: OpenDraftId) -> bool {
     // a change, and a change undone since is none.
     let mismatched =
         matches!(engine.open_state(id), Some(OpenState::Conflict(_))) && form.as_pressed();
-    if !form.locked()
+    if program_ready
+        && !form.locked()
         && !mismatched
         && let Some(route) = route
     {
         let snapshots = reads.snapshots(&owner, &form.picks);
-        // A message that never left, or one whose folder didn't answer, goes
-        // again as it was, under its own ids, while everything it was made of
-        // still stands. Core says which refusals allow that.
+        // A message that never left, or whose folder or spending check failed
+        // before it started, goes again under its own ids if nothing changed.
         let ended = engine.open_state(id);
         let again = matches!(ended, Some(OpenState::NotSent | OpenState::Refused(_)))
             .then(|| engine.review_open_retry(id, snapshots).ok())

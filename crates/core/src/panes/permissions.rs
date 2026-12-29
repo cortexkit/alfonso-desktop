@@ -14,18 +14,22 @@ use crate::wire::permissions::{
     Permissions, RemovalScope, Revoke, Saved, ScopeKind,
 };
 
+mod about;
 mod card;
 mod computers;
 pub mod elsewhere;
 pub mod everywhere;
 pub mod history;
 mod last_read;
+mod linked;
+pub use linked::filter;
 mod mail;
 pub use mail::Connections;
 mod retention;
 mod review;
 mod spoken;
 
+pub use about::About;
 pub use card::{
     Card, ComputerLine, FAILED_ELSEWHERE, INCOMPLETE, STATUS_UNAVAILABLE, Scopes, SharedRow,
     scopes, shared_row, starts_unfolded,
@@ -113,23 +117,14 @@ pub fn installed_module_denial(grant: &Grant) -> bool {
     grant.effect == Effect::Deny && matches!(grant.holder, Holder::InstalledModule { .. })
 }
 
-/// Who holds a group of permissions, in words.
+/// Who holds a group of permissions, in words. A Fonso the app has no name
+/// for, because it is gone or lives on a computer this app can't see, is "A
+/// Fonso": its id says nothing to the person.
 fn holder_name(holder: &Holder, model: &Model) -> String {
-    name_holder(holder, model, str::to_owned)
-}
-
-/// [`holder_name`] for the name of a row or a button. An agent the app has no
-/// name for shows as its id, which nobody wants read out.
-fn spoken_holder(holder: &Holder, model: &Model) -> String {
-    name_holder(holder, model, |_| "A Fonso".into())
-}
-
-/// The holder in words, an agent the app has no name for as `unknown` puts it.
-fn name_holder(holder: &Holder, model: &Model, unknown: impl Fn(&str) -> String) -> String {
     let name = |agent: &str| {
         model
             .agent(agent)
-            .map_or_else(|| unknown(agent), |a| a.name.clone())
+            .map_or_else(|| "A Fonso".into(), |a| a.name.clone())
     };
     match holder {
         Holder::Agent { id, workers: false } => name(id),
@@ -137,8 +132,11 @@ fn name_holder(holder: &Holder, model: &Model, unknown: impl Fn(&str) -> String)
         // a different permission from one it holds alone, so it is named
         // apart, in the words the Secrets page uses for the same coverage.
         Holder::Agent { id, workers: true } => format!("{} and its workers", name(id)),
-        Holder::Worker(head) => format!("A worker of {}", name(head)),
-        Holder::Flow { id, version } => format!("The flow {id}, version {version}"),
+        Holder::Worker(head) => format!(
+            "A worker of {}",
+            model.agent(head).map_or("a Fonso", |a| a.name.as_str())
+        ),
+        Holder::Flow { id, version } => format!("The automation {id}, version {version}"),
         Holder::Operator => "You".into(),
         Holder::Any { label } => label
             .as_deref()
@@ -195,7 +193,7 @@ fn ordered<'a>(inventory: &'a Inventory, alfonso: Option<&str>) -> Vec<Group<'a>
         if let Some(named) = newest_named(grants.iter().copied()) {
             holder.clone_from(named);
         }
-        grants.sort_by_key(|grant| !grant.danger);
+        linked::order(grants, |grant| (0, *grant));
     }
     paired(groups)
 }
@@ -292,7 +290,7 @@ fn lasts(grant: &Grant, now: i64) -> String {
         (None, true) if worker => "Until this worker ends".into(),
         (None, true) => "Ends by itself".into(),
         (None, false) if matches!(grant.holder, Holder::Flow { .. }) => {
-            "While this flow version is installed".into()
+            "While this automation version is installed".into()
         }
         (None, false) => "Until revoked".into(),
     }
@@ -324,7 +322,9 @@ fn detail(grant: &Grant, names: &ModuleNames, now: i64, shared: Option<&SharedRo
         (true, Some(_)) => "Set",
         (false, Some(_)) => "set",
     };
-    detail.push(format!("{verb} {}", ago_phrase(now, grant.granted_at)));
+    if about::believable(grant.granted_at, now) {
+        detail.push(format!("{verb} {}", ago_phrase(now, grant.granted_at)));
+    }
     if !grant.methods.is_empty() {
         detail.push(format!("{} only", grant.methods.join(", ")));
     }
@@ -345,6 +345,52 @@ pub fn subject_text(grant: &Grant) -> String {
         .into()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedRows {
+    pub subject: String,
+    pub scope: String,
+    pub also_ends: Vec<(String, Option<String>)>,
+    pub others_stay: bool,
+}
+
+fn same_scope(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// A separate action still belongs to the module that lists it. The review
+/// names the module's actual consequences, not ones guessed from its scope.
+pub fn linked_rows(grant: &Grant) -> Option<LinkedRows> {
+    if grant.ends_with_row.is_none() && grant.dependents.is_empty() {
+        return None;
+    }
+    let subject = subject_text(grant);
+    let scope = scope_line(&grant.scope);
+    let others_stay = grant.ends_with_row.is_some() && !scope.is_empty();
+    let also_ends = grant
+        .dependents
+        .iter()
+        .map(|child| {
+            // A provider can give every action the repository's name as its
+            // subject. In that case the scope is the action's actual name.
+            if child.subject == grant.subject
+                && !child.scope.trim().is_empty()
+                && !same_scope(&child.scope, &grant.scope)
+            {
+                return (scope_line(&child.scope), None);
+            }
+            let scope = (!child.scope.trim().is_empty() && !same_scope(&child.scope, &grant.scope))
+                .then(|| scope_line(&child.scope));
+            (child.subject.clone(), scope)
+        })
+        .collect();
+    Some(LinkedRows {
+        subject,
+        scope,
+        also_ends,
+        others_stay,
+    })
+}
+
 /// A reply permission names the inbox people write to, not the sending account.
 pub fn reply_title(grant: &Grant) -> Option<String> {
     let ScopeKind::Email(Some(email)) = grant.scope_kind.as_ref()? else {
@@ -361,7 +407,7 @@ pub fn reply_title(grant: &Grant) -> Option<String> {
 /// scope identifies whose mail this rule covers and who can receive it.
 fn scope_words(grant: &Grant, machines: &Machines, shown: &Shown<'_>) -> String {
     let Some(ScopeKind::Email(email)) = &grant.scope_kind else {
-        return scope_line(&grant.scope);
+        return about::covers(grant);
     };
     let Some(email) = email else {
         // One that counts on several computers is for an address, not for a
@@ -428,6 +474,7 @@ pub const LEFT_OUT: &str =
 
 /// What the pane says before the first read answers.
 pub const READING: &str = "Reading…";
+pub const NOTHING_FOUND: &str = "No permissions match this search.";
 
 /// Whether the permissions agents gave their own workers are shown. They
 /// start folded so the permissions the person gave are easier to find.
@@ -600,7 +647,6 @@ pub struct HolderGroup {
     pub name: String,
     /// The Fonso whose avatar belongs beside the heading, if this is its group.
     pub agent: Option<String>,
-    pub installed_module: bool,
     /// The heading stands for every Fonso, as far as that is known
     /// ([`everywhere::Everywhere::mark`]).
     pub everyone: bool,
@@ -640,6 +686,10 @@ pub struct WorkersSection {
 /// One permission card, with the scope and duration stated separately.
 pub struct Row {
     pub id: everywhere::RowId,
+    /// The provider's explicit dependency, local to the row's computer.
+    pub ends_with_row: Option<String>,
+    pub has_dependents: bool,
+    pub service_id: Option<String>,
     /// The holder as the row's name says it, which only the heading shows.
     pub holder: String,
     /// Another row of this holder is for the same thing, so only the scope
@@ -675,6 +725,8 @@ pub struct Row {
     /// Whether it waits for the person, is a "no" on several computers, or
     /// is stopped by one ([`everywhere::Everywhere::mark`]).
     pub standing: Option<everywhere::Standing>,
+    /// What it is about, for the row's icon where `service` gives no logo.
+    pub about: About,
     /// The full name of the plugin for the service `subject` names, as far
     /// as that is known (the same).
     pub service: Option<String>,
@@ -684,6 +736,25 @@ pub struct Row {
     pub only: Option<String>,
     /// The other computer the row comes from; none for this computer's.
     pub there: Option<elsewhere::Place>,
+}
+
+impl Row {
+    /// A linked action need not repeat the scope stated on its group's first row.
+    pub fn repeats_scope_of(&self, first: &str) -> bool {
+        same_scope(&self.scope, first)
+    }
+
+    /// A linked action follows its parent or an action with the same parent.
+    /// Ids are meaningful only within the same module on the same computer.
+    pub fn continues(&self, before: &Self) -> bool {
+        self.ends_with_row.as_ref().is_some_and(|parent| {
+            self.id.module == before.id.module
+                && self.there.as_ref().map(|one| &one.machine)
+                    == before.there.as_ref().map(|one| &one.machine)
+                && ((before.has_dependents && &before.id.id == parent)
+                    || before.ends_with_row.as_ref() == Some(parent))
+        })
+    }
 }
 
 /// The button for taking away one standing permission.
@@ -731,6 +802,19 @@ pub fn view(
         workers,
         cursor,
         now,
+    )
+}
+
+/// The number of permissions the Fonso's page would list with the workers
+/// unfolded. No inventory is not an empty inventory.
+pub fn count_for(held: &Permissions, alfonso: &str) -> Option<usize> {
+    let (given, workers) = sections(held.inventory.as_ref()?, Some(alfonso));
+    Some(
+        given
+            .iter()
+            .chain(&workers)
+            .map(|(_, rows)| rows.len())
+            .sum(),
     )
 }
 
@@ -783,17 +867,20 @@ pub fn view_of(
         let mut built: Vec<(Holder, HolderGroup)> = groups
             .into_iter()
             .map(|(holder, grants)| {
-                let spoken = spoken_holder(&holder, model);
+                let spoken = holder_name(&holder, model);
+                let subjects: Vec<_> = grants.iter().map(|grant| subject_text(grant)).collect();
+                let repeats = linked::repeated(&subjects);
                 let group = HolderGroup {
                     holder: holder.clone(),
                     name: holder_name(&holder, model),
                     agent: holder_agent(&holder).map(str::to_owned),
-                    installed_module: matches!(holder, Holder::InstalledModule { .. }),
                     everyone: false,
                     rows: grants
                         .iter()
                         .copied()
-                        .map(|grant| {
+                        .zip(subjects)
+                        .zip(repeats)
+                        .map(|((grant, subject), alike)| {
                             let status = revoke_status(held, grant);
                             let shared = shared_row(
                                 held,
@@ -802,12 +889,13 @@ pub fn view_of(
                                 grant,
                                 shown.names.permissions_revoke_all(),
                             );
-                            let subject = subject_text(grant);
-                            let same = grants.iter().filter(|other| subject_text(other) == subject);
                             let row = Row {
                                 id: everywhere::RowId::of_grant(grant),
+                                ends_with_row: grant.ends_with_row.clone(),
+                                has_dependents: !grant.dependents.is_empty(),
+                                service_id: grant.service.clone(),
                                 holder: spoken.clone(),
-                                alike: same.count() > 1,
+                                alike,
                                 index,
                                 reached: cursor == Some(index),
                                 subject,
@@ -827,7 +915,8 @@ pub fn view_of(
                                 ),
                                 shared,
                                 standing: None,
-                                service: None,
+                                about: About::of(grant),
+                                service: grant.plugin.clone(),
                                 only: None,
                                 there: None,
                                 // A shared row is removed per computer,
@@ -836,8 +925,12 @@ pub fn view_of(
                                     RevokeControl {
                                         label: if installed_module_denial(grant)
                                             || grant.removal_note.is_some()
+                                            || grant.ends_with_row.is_some()
+                                            || !grant.dependents.is_empty()
                                         {
                                             "Revoke…"
+                                        } else if grant.effect == Effect::Deny {
+                                            "Remove"
                                         } else {
                                             "Revoke"
                                         },
@@ -872,7 +965,6 @@ pub fn view_of(
                         holder: row.holder.clone(),
                         name: holder_name(&row.holder, model),
                         agent: holder_agent(&row.holder).map(str::to_owned),
-                        installed_module: matches!(row.holder, Holder::InstalledModule { .. }),
                         everyone: false,
                         rows: Vec::new(),
                         notices: vec![notice],

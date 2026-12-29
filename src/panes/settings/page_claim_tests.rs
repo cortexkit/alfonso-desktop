@@ -379,6 +379,7 @@ fn page_claim_ends_an_add_sheet_open_in_the_other_window() {
         assert!(bench.edits().is_empty(), "{path}, {change}");
 
         bench.click(SHEET_CANCEL);
+        crate::dialog::discard::let_go(&mut bench.rt);
         assert!(!bench.sheet_open(second));
         bench.fill_sheet(second, path, "nightly");
         bench.click(SHEET_ADD);
@@ -482,6 +483,7 @@ fn page_claim_lasts_from_a_first_branch_through_one_apply_to_the_read_after_it()
 
     bench.fill_sheet(FIRST, &list, "nightly");
     bench.click(SHEET_CANCEL);
+    crate::dialog::discard::let_go(&mut bench.rt);
     assert!(!bench.sheet_open(FIRST));
     assert!(bench.edits().is_empty() && bench.claim().is_none());
     assert!(bench.rt.state.data.settings.add_sheets.is_empty());
@@ -542,6 +544,7 @@ fn page_claim_lasts_from_a_first_branch_through_one_apply_to_the_read_after_it()
                 schema_digest: None,
                 pending_plan: None,
                 file_error: None,
+                view_problems: None,
             },
         );
     });

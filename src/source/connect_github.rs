@@ -23,8 +23,8 @@ use alfonso_core::gate::Operation;
 use alfonso_core::github_relay::{self as said, Answer, Event, Line};
 use alfonso_core::setup::inputs::Ck;
 use alfonso_core::sign_ins::connect_github::run::{Again, Connection, Next};
-use alfonso_core::sign_ins::connect_github::{Action, State};
-use alfonso_core::wire::connections::coverage::Coverage;
+use alfonso_core::sign_ins::connect_github::{Action, INSTALLATIONS, State};
+use alfonso_core::wire::connections::coverage::Known;
 use rune::{Tx, Waker};
 
 use super::ck;
@@ -35,8 +35,10 @@ use crate::views::Component;
 
 mod coverage;
 mod program;
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+mod script;
+#[cfg(test)]
+tests_in! { source: mod tests; }
 
 use program::Child;
 
@@ -60,7 +62,7 @@ enum Arrived {
     Disconnected(u64, Option<Answer>),
     /// What Service Connections said of each repository asked about, or none
     /// when it said nothing this app can read.
-    Coverage(u64, Option<Vec<(String, Coverage)>>),
+    Coverage(u64, Option<Vec<(String, Known)>>),
 }
 
 #[derive(Clone)]
@@ -87,7 +89,7 @@ pub(crate) struct Held {
     pub(crate) state: State,
     /// What is known of each GitHub repository (`owner/name`), separately
     /// from how many repositories the connection watches in all.
-    pub(crate) coverage: HashMap<String, Coverage>,
+    pub(crate) coverage: HashMap<String, Known>,
     driver: Driver,
 }
 
@@ -103,14 +105,18 @@ struct Driver {
     child: Option<Child>,
     /// The window of the press, for which GitHub's page opens.
     window: Option<WindowId>,
+    /// The window from which GitHub's page of repositories was opened, and
+    /// whether the person has gone there since. What they chose shows once
+    /// they come back.
+    choosing: Option<(WindowId, bool)>,
     /// The status read under way.
     reading: Option<u64>,
     /// The status is to be read once a place shows it.
     due: bool,
     seen: BTreeSet<Place>,
     asking: coverage::Asking,
-    #[cfg(all(test, tests_in = "source"))]
-    script: Option<tests::Script>,
+    #[cfg(test)]
+    script: Option<script::Script>,
 }
 
 impl Default for Driver {
@@ -124,11 +130,12 @@ impl Default for Driver {
             run: None,
             child: None,
             window: None,
+            choosing: None,
             reading: None,
             due: false,
             seen: BTreeSet::new(),
             asking: coverage::Asking::default(),
-            #[cfg(all(test, tests_in = "source"))]
+            #[cfg(test)]
             script: None,
         }
     }
@@ -142,7 +149,7 @@ impl Driver {
 
     /// Ends the run's program, which dropping it does.
     fn end_child(&mut self) {
-        #[cfg(all(test, tests_in = "source"))]
+        #[cfg(test)]
         if let Some(script) = &mut self.script
             && self.run.is_some()
         {
@@ -185,7 +192,7 @@ pub(crate) fn missing_sign_in() -> State {
 /// never for a sample, a scene, a window a script drives, a copy started to
 /// look at a build, or the setup program.
 fn may_start(s: &App) -> bool {
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     if driver(s).script.is_some() {
         return true;
     }
@@ -207,7 +214,7 @@ pub(crate) fn press(s: &mut App, control: &str, action: Action, tx: &mut Tx) -> 
     let comes_to_nothing = match action {
         Action::Connect
         | Action::ConnectAgain
-        | Action::ChooseRepositories
+        | Action::LinkAccount
         | Action::Disconnect
         | Action::TryAgain => connection.busy(),
         // The program hasn't named the page yet.
@@ -227,7 +234,19 @@ pub(crate) fn press(s: &mut App, control: &str, action: Action, tx: &mut Tx) -> 
     let window = s.windows.id_of(tx.window_key());
     match action {
         Action::Connect | Action::ConnectAgain => connect(s, window, false),
-        Action::ChooseRepositories => connect(s, window, true),
+        Action::LinkAccount => connect(s, window, true),
+        Action::ChooseRepositories => {
+            let failed = || alfonso_core::log_line!("GitHub's page didn't open");
+            let opened = tx.open_url_then(INSTALLATIONS, move |_: &mut App, result, _| {
+                if result.is_err() {
+                    failed();
+                }
+            });
+            if opened.is_err() {
+                failed();
+            }
+            quiet(s).choosing = Some((window, false));
+        }
         Action::TryAgain => match driver(s).connection.again() {
             Some(Again::Connect { add }) => connect(s, window, add),
             Some(Again::Disconnect) => disconnect(s),
@@ -282,7 +301,7 @@ fn launch(s: &mut App, args: Vec<String>) {
     driver.end_child();
     let number = driver.next_number();
     driver.run = Some(number);
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     if let Some(script) = &mut driver.script {
         script.started.push(args);
         return;
@@ -382,7 +401,7 @@ fn disconnect(s: &mut App) {
         driver.run = Some(number);
         number
     });
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     if let Some(script) = &mut quiet(s).script {
         script.disconnects += 1;
         return;
@@ -429,11 +448,29 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     while let Ok(arrived) = driver(s).arrived.try_recv() {
         changed |= take(s, arrived, tx);
     }
+    came_back(s);
     changed |= look(s);
     recheck(s, tx);
     read_status(s);
     coverage::poll(s, tx);
     changed
+}
+
+/// Has the connection and what it covers read again once the person is back
+/// from choosing repositories on GitHub's page.
+fn came_back(s: &mut App) {
+    let Some((window, left)) = driver(s).choosing else {
+        return;
+    };
+    let active = s.windows.has(window) && *Shown::peek(&s.windows.get(window).window_active);
+    let driver = quiet(s);
+    if !active {
+        driver.choosing = Some((window, true));
+    } else if left {
+        driver.choosing = None;
+        driver.due = true;
+        driver.asking.all_due();
+    }
 }
 
 fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
@@ -532,9 +569,31 @@ fn hear(s: &mut App, line: Line, tx: &mut Tx) -> bool {
         Next::Connected => {
             quiet(s).asking.all_due();
             crate::panes::projects::github_connected(s);
+            if let Some(window) = driver(s).window {
+                open_row(s, window);
+            }
         }
     }
     changed
+}
+
+/// Opens the connection's row in Sign-ins & keys, where `window`, which the
+/// person pressed Connect in, shows it closed: the row says what is left to do
+/// before a Fonso reads anything of GitHub.
+fn open_row(s: &mut App, window: WindowId) {
+    if !s.windows.has(window) {
+        return;
+    }
+    let shown = s
+        .shown_panes(window)
+        .into_iter()
+        .find_map(|(pane, kind)| (kind == Component::SignIns).then_some(pane));
+    let open = &mut s.windows.get_mut(window).panes.github_connection;
+    if let Some(pane) = shown
+        && Shown::peek(open).is_none_or(|(held, _)| held != pane)
+    {
+        **open = Some((pane, false));
+    }
 }
 
 /// The places that show the connection now.
@@ -618,7 +677,7 @@ fn read_status(s: &mut App) {
     driver.due = false;
     let number = driver.next_number();
     driver.reading = Some(number);
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     if let Some(script) = &mut driver.script {
         script.status_reads += 1;
         if let Some(answer) = script.statuses.pop_front() {

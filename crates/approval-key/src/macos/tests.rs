@@ -86,7 +86,7 @@ impl Keychain for Arc<FakeKeychain> {
         _group: &str,
         _expected: &ApprovalPublic,
         _bytes: &[u8],
-        _also: Option<&[u8]>,
+        _also: &[&[u8]],
         _reason: &str,
     ) -> Result<Signatures, KeyError> {
         unreachable!("approval creation must not sign")

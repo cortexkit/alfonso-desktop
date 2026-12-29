@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use subc_control::config::{ConfigControlResponse, ConfigStatus};
+use subc_control::config::{ConfigControlResponse, ConfigDifference, ConfigStatus};
 
 use super::{ChangedField, FileError, PlanView, member, optional, reencoded};
 
@@ -120,6 +120,9 @@ pub struct ApprovalStatus {
     /// Whether approval is on. None when Subconscious names a state this app
     /// doesn't know, which is then not known rather than guessed.
     pub on: Option<bool>,
+    /// A file edit can be waiting without a card or a reviewable plan.
+    /// The count is of proposals, not individual settings.
+    pub waiting_without_card: Option<u64>,
     /// When it was turned on or off. None where the service doesn't say.
     pub since_ms: Option<i64>,
     /// Whether the service says that it was never turned on or off here. A
@@ -156,7 +159,17 @@ pub fn decode_approval(body: &[u8]) -> Result<ApprovalStatus, serde_json::Error>
     // Absent from a service that doesn't say since when; `state` then tells
     // alone whether approval is on.
     let approval: Option<Approval> = optional(&status, "approval")?;
+    let waiting_without_card = match (
+        optional::<String>(&status, "pending_settings_card_reason")?,
+        optional::<String>(&status, "pending_settings_card")?,
+    ) {
+        (Some(why), None) if !why.trim().is_empty() => {
+            optional::<u64>(&status, "pending_proposals")?.filter(|count| *count > 0)
+        }
+        _ => None,
+    };
     Ok(ApprovalStatus {
+        waiting_without_card,
         on: match (&approval, state.as_str()) {
             (Some(approval), _) => Some(approval.on),
             (None, "stamped") => Some(true),
@@ -213,6 +226,47 @@ fn changeset(plan: &PlanView) -> Option<&Value> {
 
 fn apply_plan(plan: &PlanView) -> Option<&Value> {
     changeset(plan)?.get("apply_plan")
+}
+
+/// A missing comparison is not a clean installation. In that case the full
+/// review must stay in sight, including any differences we can still read.
+pub struct Installation {
+    pub compared: bool,
+    pub level: Option<super::safety::SafetyLevel>,
+    pub differences: Vec<ConfigDifference>,
+}
+
+pub fn installation(plan: &PlanView) -> Installation {
+    let standard = plan.raw.get("standard").and_then(Value::as_bool);
+    let level = plan
+        .raw
+        .get("safety_level")
+        .and_then(Value::as_str)
+        .and_then(super::safety::SafetyLevel::of);
+    let rows = optional::<Vec<ConfigDifference>>(&plan.raw, "not_standard").map_err(|error| {
+        crate::log_line!("settings: unreadable installation differences in a plan: {error}");
+    });
+    let readable = rows.is_ok();
+    let mut differences = rows.ok().flatten().unwrap_or_default();
+    let compared = readable
+        && match standard {
+            Some(true) => differences.is_empty(),
+            Some(false) => {
+                !differences.is_empty()
+                    && differences.iter().all(|row| !row.message.trim().is_empty())
+            }
+            None => false,
+        };
+    if standard == Some(true) {
+        // A contradictory response still opens the full list, but must
+        // not present an exception that the service says does not apply.
+        differences.clear();
+    }
+    Installation {
+        compared,
+        level,
+        differences,
+    }
 }
 
 /// Where a program file comes from.

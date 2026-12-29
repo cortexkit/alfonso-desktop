@@ -99,9 +99,10 @@ fn an_app_in_no_account_names_the_other_devices_to_approve_on() {
     assert_eq!(words[1], format!("{approve}."));
     assert_eq!(words.last().unwrap(), "[Show the code]");
     let mut run = Run::resume(ACCOUNT);
-    run.hear(account_login::line(
-        br#"{"event":"code","code":"418207963551"}"#,
-    ));
+    run.hear(
+        account_login::line(br#"{"event":"code","code":"418207963551"}"#),
+        0,
+    );
     let with_code = shown(&Facts {
         run: Some(&run),
         ..out
@@ -110,6 +111,11 @@ fn an_app_in_no_account_names_the_other_devices_to_approve_on() {
     assert!(
         words.contains(&format!("{approve}, and type this code there:")),
         "{words:?}"
+    );
+    assert!(
+        words
+            .iter()
+            .any(|line| line == "If you cancel, this device can ask again only after 24 hours.")
     );
 }
 
@@ -154,9 +160,10 @@ fn a_running_program_keeps_its_code_and_adds_the_status_deadline() {
     let at = time("2026-12-24T10:17:00Z");
     let request = request(JoinState::Waiting, Some(at));
     let mut run = Run::resume(ACCOUNT);
-    run.hear(account_login::line(
-        br#"{"event":"code","code":"418207963551"}"#,
-    ));
+    run.hear(
+        account_login::line(br#"{"event":"code","code":"418207963551"}"#),
+        0,
+    );
     let shown = shown(&Facts {
         run: Some(&run),
         waiting: WaitingWords {
@@ -173,8 +180,49 @@ fn a_running_program_keeps_its_code_and_adds_the_status_deadline() {
             "Waiting for approval",
             "Approve this computer on your phone, or below under Device approvals, and type this code there:",
             "*418 207 963 551*",
-            "Without an answer, it's added by itself today at 10:17.",
+            "If nobody answers, this computer joins by itself on 24 Dec at 10:17. If you cancel, this device can ask again only after 24 hours.",
             "[Cancel]",
         ]
     );
+}
+
+#[test]
+fn a_computer_refused_during_cooldown_names_when_it_can_ask_again() {
+    let received = time("2026-12-30T09:00:00Z");
+    let mut run = Run::new(ACCOUNT, Way::GitHub);
+    run.hear(
+        account_login::line(br#"{"event":"refused","code":"service_refused","message":"Could not enroll","retry_after_s":33420,"causes":[{"code":"other"},{"code":"enrollment_cooldown"}]}"#),
+        received,
+    );
+    let facts = Facts {
+        run: Some(&run),
+        waiting: WaitingWords {
+            now_ms: received + 60_000,
+            zone: Zone::Utc,
+            ..WaitingWords::default()
+        },
+        ..facts(Place::Missing(ACCOUNT))
+    };
+    assert_eq!(
+        read(&shown(&facts).unwrap()),
+        ["This computer can ask again on 30 Dec at 18:17."]
+    );
+}
+
+#[test]
+fn a_computer_refusal_without_both_the_cooldown_cause_and_delay_keeps_the_message() {
+    for fields in [
+        r#", "retry_after_s":18000"#,
+        r#", "retry_after_s":18000, "causes":[{"code":"some_other_cause"}]"#,
+        r#", "retry_after_s":18000, "causes":["enrollment_cooldown"]"#,
+        r#", "causes":[{"code":"enrollment_cooldown"}]"#,
+    ] {
+        let line = format!(
+            r#"{{"event":"refused","code":"service_refused","message":"Could not enroll"{fields}}}"#
+        );
+        let mut run = Run::new(ACCOUNT, Way::GitHub);
+        run.hear(account_login::line(line.as_bytes()), 0);
+        let words = read(&run_shown(&run));
+        assert_eq!(words.first().unwrap(), "Could not enroll", "{line}");
+    }
 }

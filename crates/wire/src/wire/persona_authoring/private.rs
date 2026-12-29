@@ -23,6 +23,8 @@ mod used_by;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
+mod save_for_agent_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod used_by_tests;

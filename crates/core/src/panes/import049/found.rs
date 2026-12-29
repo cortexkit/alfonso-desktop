@@ -7,10 +7,14 @@ use crate::wire::mc_import::{
     Chat, Failure, OH_MY_PI, OPENCODE2, PI, Reason, Scan, StoreState, Subagent,
 };
 
-use super::{count, harness_words};
+use super::setup::{Listing, Models};
+use super::{count, harness_words, runner_of};
+use crate::wire::head_model::EmptyReason;
 
 pub const SCAN_AGAIN: &str = "Scan again";
 pub const PICK_CHATS: &str = "Pick chats";
+pub const NEED_SIGN_INS: &str =
+    "No sign-in or key here works with the programs your Fonsos need. Add one, or sign in again.";
 pub const READING: &str = "Looking for Magic Context 0.49's chats\u{2026}";
 pub const AFTER: &str = "Subagent chats are never offered. Projects with knowledge but no chat you bring are left as they are.";
 /// The same, where a project can come with its memories and notes alone.
@@ -23,7 +27,9 @@ pub const SCAN_LATER: &str = "Scan again to check.";
 pub const OPENCODE1: &str = "OpenCode 1";
 pub const COUNT_UNKNOWN: &str =
     "Magic Context couldn’t check which chats OpenCode 2 already converted.";
-pub const CONVERT: &str = "Open OpenCode 2 once to convert these, then scan again.";
+/// OpenCode 2 converts OpenCode 1's chats the first time it is opened, and
+/// never again: those begun in OpenCode 1 after that stay as they are.
+pub const CONVERT: &str = "Open OpenCode 2 once to convert these, then scan again. If you have opened it before, these can’t come yet.";
 /// The code Thalamus's listing gives a chat begun on an OpenCode release
 /// before the ones this release can import.
 pub const UNPROVEN: &str = "unproven_version";
@@ -54,6 +60,33 @@ pub fn off(chat: &Chat) -> Option<Off> {
         None if !chat.importable => Some(Off::Unsupported(chat.code.clone())),
         None => None,
     }
+}
+
+/// The lists to ask routing for before the person picks chats. An excluded
+/// program cannot continue its chats on this computer, so its list cannot help.
+pub fn model_harnesses(scan: &Scan, excluded: &[&str]) -> Vec<&'static str> {
+    let mut harnesses = Vec::new();
+    for chat in scan.chats.iter().filter(|chat| off(chat).is_none()) {
+        if super::programs::program_of(&chat.harness).is_some_and(|p| excluded.contains(&p)) {
+            continue;
+        }
+        if let Some((_, harness)) = runner_of(&chat.harness)
+            && !harnesses.contains(&harness)
+        {
+            harnesses.push(harness);
+        }
+    }
+    harnesses
+}
+
+/// Only an explicit answer about every eligible program can say signing in
+/// will help. A missing, failed or pending list is not that answer.
+pub fn needs_sign_ins(harnesses: &[&str], models: &Models) -> bool {
+    !harnesses.is_empty()
+        && harnesses.iter().all(|harness| {
+            matches!(models.get(*harness), Some(Listing::Read(list))
+                if list.is_empty() && list.empty_reason() == Some(EmptyReason::NoLoginFits))
+        })
 }
 
 /// One harness's card.

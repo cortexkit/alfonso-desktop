@@ -124,6 +124,8 @@ pub(crate) enum Model {
     PaidOpen,
     /// The same, with a paid model in use, which turns the switch on itself.
     PaidInUse,
+    /// No model, because the vault keeps two groups of keys from routing.
+    KeysWithheld,
 }
 
 /// The sample states: every provider, a search, the search with the
@@ -350,6 +352,14 @@ pub(crate) fn model(s: &mut App, scene: Model) {
         choices.models[0].model =
             "long-model-name-no-space-should-not-hide-the-payment-words".repeat(3);
     }
+    if matches!(scene, Model::KeysWithheld) {
+        choices.models.clear();
+        choices.empty_reason = Some(head_model::EmptyReason::KeysWithheld(vec![
+            "llm-gateway".into(),
+            "media-provider".into(),
+        ]));
+        crate::source::vault_access::sample(&mut s.data);
+    }
     s.data
         .agent_dialogs
         .known
@@ -388,6 +398,10 @@ pub(crate) enum Stop {
 pub(crate) fn stop(s: &mut App, scene: Stop) {
     s.windows.scene_mut().gate.look_only();
     let id = agent(s, true);
+    let key = s.data.chat_of(&id).expect("the sample chat");
+    let mut page = crate::chat::scenes::running_page();
+    page["sender"]["stopAll"] = json!(true);
+    crate::chat::scenes::hold_page(s, &key, &page);
     stop_everything::open(s, super::one_holder::By::Itself(s.windows.first_id()), &id);
     let Some(Dialog::StopEverything(opened)) = &mut *s.windows.scene_mut().dialog else {
         return;
@@ -396,7 +410,8 @@ pub(crate) fn stop(s: &mut App, scene: Stop) {
         Stop::Rest => {}
         Stop::Holding => opened.preview = Some(0.48),
         Stop::Ended | Stop::Failed => {
-            let id = opened.stop.start();
+            opened.stop.press(&opened.key, None, None);
+            let id = opened.stop.start(None).expect("a stop to send").id;
             let answer = if matches!(scene, Stop::Ended) {
                 Ok(stop_all::reply(STOP.as_bytes()).expect("the pinned stop answer reads"))
             } else {

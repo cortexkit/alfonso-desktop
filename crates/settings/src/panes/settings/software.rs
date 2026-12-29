@@ -297,7 +297,7 @@ mod tests {
         let section = page.computer();
         assert_eq!(section.rows.len(), 1);
         let row = &section.rows[0];
-        assert_eq!(row.detail, "2.0.0  ·  This module will restart.");
+        assert_eq!(row.detail, "2.0.0 · This module will restart.");
         assert!(
             matches!(&row.action, Some((_, Action::ReleaseNotes { id, from: None, to, notes })) if id == "claustrum" && to == "2.0.0" && notes.url() == link)
         );
@@ -595,7 +595,7 @@ mod tests {
             !page.title_entry(),
             "software left as it is alone stays out of the title bar"
         );
-        assert_eq!(page.computer_report(false).foot, None);
+        assert_eq!(page.computer_report(false).all, None);
         assert!(
             page.computer_report(false)
                 .rows
@@ -681,10 +681,7 @@ mod tests {
             shown.rows[0].detail,
             "The last update was cut off before it was finished. Start it again to finish it."
         );
-        assert_eq!(
-            shown.foot,
-            Some((FINISH_UPDATE, Action::UpdateThisComputer))
-        );
+        assert_eq!(shown.all, Some((FINISH_UPDATE, Action::UpdateThisComputer)));
         assert!(page.title_entry());
         assert!(page.computer.take(Section::Known(Computer::default())));
         assert!(!page.title_entry());

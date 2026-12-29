@@ -53,6 +53,13 @@ pub(super) fn of(s: &InWindow, opened: &Opened, agent: &Agent) -> Option<Inner> 
     if let Some(bot) = opened.own_bot() {
         return Some(on_card(s, crate::dialog::own_bot::draw(s, bot), true));
     }
+    if let Some(review) = super::permissions::shown_review(opened) {
+        return Some(on_card(
+            s,
+            crate::dialog::permission_review::inside(s, review),
+            true,
+        ));
+    }
     let choice = |title: String, body: El, hints: &[Hint], actions: Vec<FootAction>| {
         let mut foot = Foot::new(hints.iter().copied());
         foot.escape_action(rules::CANCEL);

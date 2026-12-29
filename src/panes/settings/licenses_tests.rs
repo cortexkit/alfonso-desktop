@@ -92,6 +92,120 @@ fn opened(rt: &Runtime<App>) -> Vec<Action> {
 }
 
 #[test]
+fn about_links_open_exactly_once_by_pointer_or_return_and_never_while_looking() {
+    let (_folder, path) = file(SMALL);
+    let expected = [
+        "https://cortexkit.io/support",
+        "https://cortexkit.io/privacy",
+        "https://cortexkit.io/terms",
+    ]
+    .map(|url| Action::Web(url.into()));
+    for (keyboard, looks_only) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut rt = settings(path.clone());
+        rt.update(|s, _| {
+            if looks_only {
+                s.windows.first_mut().gate.look_only();
+            }
+        });
+        let entry = entry(&rt);
+        let pane = pane_id(&rt.state);
+        wait_for(&mut rt, |rt| {
+            label_of(rt, &entry).as_deref() == Some("About")
+        });
+        click_on(&mut rt, &entry);
+        wait_for(&mut rt, |rt| shows(rt, "Open-source licenses"));
+        assert!(shows(&rt, &format!("Alfonso {}", crate::BUILD_VERSION)));
+        for (at, title) in ["Support", "Privacy", "Terms"].into_iter().enumerate() {
+            let key = pick_key(pane, at);
+            assert_eq!(
+                label_of(&rt, &key),
+                Some(format!("{title}, opens in your browser"))
+            );
+            if keyboard {
+                push(&mut rt, Key::Down);
+                assert_eq!(views(&rt.state, crate::state::FIRST).picked, Some(at));
+                push(&mut rt, Key::Enter);
+            } else {
+                click_on(&mut rt, &key);
+            }
+            assert_eq!(page(&rt), Page::Licenses);
+            assert_eq!(
+                opened(&rt),
+                if looks_only {
+                    &[][..]
+                } else {
+                    &expected[..=at]
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn about_arrows_go_from_links_to_projects_and_back() {
+    let (_folder, path) = file(SMALL);
+    let mut rt = settings(path);
+    let entry = entry(&rt);
+    let pane = pane_id(&rt.state);
+    click_on(&mut rt, &entry);
+    wait_for(&mut rt, |rt| shows(rt, "alpha"));
+    for at in [0, 1, 2, 3, 4] {
+        push(&mut rt, Key::Down);
+        assert_eq!(views(&rt.state, crate::state::FIRST).picked, Some(at));
+    }
+    for at in [3, 2, 1, 0] {
+        push(&mut rt, Key::Up);
+        assert_eq!(views(&rt.state, crate::state::FIRST).picked, Some(at));
+    }
+    for _ in 0..3 {
+        push(&mut rt, Key::Down);
+    }
+    push(&mut rt, Key::Enter);
+    let project = page(&rt);
+    assert!(matches!(project, Page::License { .. }));
+    let trail = crate::panes::settings::pages::crumb_key(pane, 0);
+    assert_eq!(label_of(&rt, &trail), Some(words::back_to("About")));
+    click_on(&mut rt, &trail);
+    wait_for(&mut rt, |rt| at_row(rt, &project));
+    push(&mut rt, Key::Up);
+    assert_eq!(views(&rt.state, crate::state::FIRST).picked, Some(2));
+}
+
+#[test]
+fn about_is_found_in_settings_by_everyday_words() {
+    let mut rt = settings("no-such-folder/none".into());
+    let finds = |rt: &mut Runtime<App>, text: &str| {
+        rt.update(|s, _| views_mut(s, crate::state::FIRST).search = text.into());
+        settle(rt, 4);
+        search_page::results(&rt.state, rt.state.windows.first_id())
+            .unwrap()
+            .0
+            .found
+            .iter()
+            .find(|item| {
+                item.goal == alfonso_core::panes::settings::search::Goal::Page(Page::Licenses)
+            })
+            .map(|item| item.title.clone())
+    };
+    for word in [
+        "about",
+        "version",
+        "support",
+        "help",
+        "contact",
+        "bug",
+        "problem",
+        "privacy",
+        "terms",
+        "legal",
+        "licenses",
+        "open source",
+    ] {
+        assert_eq!(finds(&mut rt, word).as_deref(), Some("About"), "{word}");
+    }
+}
+
+#[test]
 fn licenses_is_the_last_entry_apart_from_the_modules_and_always_listed() {
     let mut rt = settings("no-such-folder/none".into());
     let entry = entry(&rt);
@@ -113,7 +227,7 @@ fn licenses_is_the_last_entry_apart_from_the_modules_and_always_listed() {
     let apart = between(above, rect);
     let modules = between(&drawn[drawn.len() - 3].1, above);
     assert!(apart > modules + 4., "{apart} below, {modules} between");
-    assert_eq!(label_of(&rt, &entry).as_deref(), Some("Licenses"));
+    assert_eq!(label_of(&rt, &entry).as_deref(), Some("About"));
 
     // Without the modules it is still there, and still last.
     for modules in [None, Some(Err("not now".to_owned()))] {
@@ -124,7 +238,7 @@ fn licenses_is_the_last_entry_apart_from_the_modules_and_always_listed() {
 }
 
 #[test]
-fn a_file_that_cannot_be_read_shows_one_line_and_nothing_else() {
+fn a_file_that_cannot_be_read_shows_an_error_beside_about_links() {
     let (_folder, cut) = file(&SMALL[..SMALL.len() / 2]);
     for path in [PathBuf::from("no-such-folder/none"), cut] {
         let mut rt = settings(path);
@@ -132,12 +246,9 @@ fn a_file_that_cannot_be_read_shows_one_line_and_nothing_else() {
         click_on(&mut rt, &entry);
         wait_for(&mut rt, |rt| shows(rt, rules::FAILED));
         assert_eq!(rules::FAILED, "Couldn\u{2019}t load the licenses.");
-        assert!(!shows(&rt, rules::ABOUT));
+        assert!(shows(&rt, rules::ABOUT));
         let pane = pane_id(&rt.state);
-        assert!(rect_of(&rt, &pick_key(pane, 0)).is_none());
-        // The keys find no row, and nothing breaks.
-        push(&mut rt, Key::Down);
-        push(&mut rt, Key::Enter);
+        assert!(rect_of(&rt, &pick_key(pane, 0)).is_some());
         assert_eq!(page(&rt), Page::Licenses);
     }
 }
@@ -179,7 +290,7 @@ fn a_project_opens_by_pointer_and_back_and_its_trail_return_to_its_row() {
     click_on(&mut rt, &row);
     assert_eq!(page(&rt), far);
     assert!(shows(&rt, "Version 1.300.0 · MIT"));
-    // The list still marks Licenses, and the page's title is the project.
+    // The list still marks About, and the page's title is the project.
     let selected = entry(&rt);
     assert!(
         rt.elements()
@@ -199,7 +310,7 @@ fn a_project_opens_by_pointer_and_back_and_its_trail_return_to_its_row() {
     assert_eq!(page(&rt), far);
 
     let trail = crate::panes::settings::pages::crumb_key(pane, 0);
-    assert_eq!(label_of(&rt, &trail), Some(words::back_to("Licenses")));
+    assert_eq!(label_of(&rt, &trail), Some(words::back_to("About")));
     click_on(&mut rt, &trail);
     assert_eq!(page(&rt), Page::Licenses);
     wait_for(&mut rt, |rt| at_row(rt, &far));
@@ -344,7 +455,7 @@ fn settings_search_finds_the_page_and_no_project() {
             .unwrap()
     };
     assert_eq!(search(&mut rt, "firefoxish"), Vec::<String>::new());
-    assert_eq!(search(&mut rt, "licens"), ["Licenses"]);
+    assert_eq!(search(&mut rt, "licens"), ["About"]);
     let appearance = pane_id(&rt.state);
     rt.update(|s, tx| go(s, appearance, Page::Appearance, tx));
     search(&mut rt, "licens");

@@ -444,6 +444,7 @@ fn a_closed_ask_takes_its_whole_read_once_while_open() {
         outcome: "dismissed".into(),
         answer: None,
         closed_at: rt.state.model.now - 3_600_000,
+        ..ClosedAsk::default()
     };
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     let (open_agent, open_row) = (agent.clone(), row.clone());
@@ -786,6 +787,7 @@ fn the_asks_pane_opens_an_ask_by_press_and_by_return() {
                 outcome: "answered".into(),
                 answer: Some("The smaller one".into()),
                 closed_at: now - 7_200_000,
+                ..ClosedAsk::default()
             }],
         );
     });
@@ -796,6 +798,66 @@ fn the_asks_pane_opens_an_ask_by_press_and_by_return() {
     match &*rt.state.windows.first().dialog {
         Some(Dialog::Ask(opened)) => assert!(opened.closed.is_some(), "opened as waiting"),
         _ => unreachable!(),
+    }
+}
+
+/// A recommended answer shares a baseline with its note. The answer's
+/// column can be wide even if its text was left at the width of a temporary
+/// measurement. Check the text itself, including on return to a cached width.
+#[test]
+fn a_recommended_answer_keeps_its_letters_inside_the_card() {
+    for scale in [1., 2.] {
+        let mut rt = crate::screen_tests::window_at_scale((1440., 960.), scale);
+        rt.update(|s, _| {
+            let mut ask = scenes::long_ask(s, 1);
+            ask.thread.clear();
+            let template = ask.options[0].clone();
+            ask.options = [
+                "Print the map in the next edition",
+                "Keep the printed guide as it is and update only the online map",
+                "Decide after the next walk",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| alfonso_core::model::AskOption {
+                label: label.to_owned(),
+                rec: i == 0,
+                detail: None,
+                ..template.clone()
+            })
+            .collect();
+            ask.default = Some(ask.options[1].label.clone());
+            scenes::show_long(s, ask, 1210., None);
+        });
+        for right in [0.5, 0.65, rules::RIGHT_MOST, 0.5] {
+            rt.update(move |s, _| {
+                s.panes.ask_dialog.layout = s.panes.ask_dialog.layout.with_right(right);
+            });
+            settle(&mut rt, 3);
+            let card = element(&rt, "option-1");
+            let words = element(&rt, "ask-option-0-label");
+            let note = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&card.path)
+                        && e.text.as_deref() == Some(rules::RECOMMENDED)
+                })
+                .unwrap();
+            let [x, y, w, h] = words.rect;
+            let [ink, height] = words.text_size.unwrap();
+            assert!(
+                ink > 90. && height <= h + 1.,
+                "{ink} × {height} inside {w} × {h}"
+            );
+            assert!(x + w <= note.rect[0] + 0.5 || y + h <= note.rect[1] + 0.5);
+            assert!(y + h <= card.rect[1] + card.rect[3]);
+            assert!(!words.text_cut && !note.text_cut);
+            if right == 0.5 {
+                assert!(w > 350. && h < 30., "the short answer fits on one line");
+            }
+        }
     }
 }
 

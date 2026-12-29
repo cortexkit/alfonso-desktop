@@ -207,7 +207,7 @@ fn skills_are_pinned_or_searched_and_mandatory_ones_name_no_delivery() {
         json!({"delivery": "pinned", "need": "mandatory", "skill": "@example/skill"}),
         json!({"need": "recommended", "skill": "@example/skill"}),
         json!({"need": "optional", "skill": "@example/skill"}),
-        json!({"need": "mandatory", "skill": "skill-without-scope"}),
+        json!({"need": "mandatory", "skill": "skills/notes"}),
         json!({"need": "mandatory", "skill": "@example/skill", "install": true}),
         json!([null, "mandatory", "@example/skill"]),
     ] {
@@ -648,6 +648,35 @@ fn refusal_details_are_typed_and_keep_echoed_values_as_data() {
 }
 
 #[test]
+fn causes_do_not_supply_or_hide_a_persona_refusals_fields() {
+    let mut body = ErrorBody::new("persona_dependency_missing", "prose");
+    let mut detail = json!({"package":"@fixture/missing","version":null});
+    body.detail = Some(detail.clone());
+    let expected = Refusal::from_module(&body);
+    assert!(matches!(expected, Refusal::DependencyMissing { .. }));
+    detail["causes"] = json!([{"code":"persona_part_missing","group":"not_found","started":"no","values":{"part":"@fixture/missing"}}]);
+    body.detail = Some(detail.clone());
+    assert_eq!(Refusal::from_module(&body), expected);
+    let mut unrelated = detail.clone();
+    unrelated["part"] = json!("@fixture/other");
+    body.detail = Some(unrelated);
+    assert!(matches!(
+        Refusal::from_module(&body),
+        Refusal::Malformed { .. }
+    ));
+    detail.as_object_mut().unwrap().remove("package");
+    body.detail = Some(detail);
+    assert!(matches!(
+        Refusal::from_module(&body),
+        Refusal::Malformed { .. }
+    ));
+    body.code = "something_new".into();
+    assert!(
+        matches!(Refusal::from_module(&body), Refusal::Other { detail, .. } if detail == body.detail)
+    );
+}
+
+#[test]
 fn a_refusal_whose_detail_has_another_shape_is_not_taken_for_its_code() {
     let refused = |code: &str, detail: Option<Value>| {
         let mut body = ErrorBody::new(code, "prose");
@@ -788,12 +817,13 @@ fn each_capability_need_and_delivery_goes_back_as_it_came() {
 }
 
 #[test]
-fn a_skill_of_either_form_follows_the_same_need_and_delivery_rules() {
+fn a_skill_of_any_source_follows_the_same_need_and_delivery_rules() {
     let package = SkillSource::Package(PackageName::parse("@example/skill-notes").unwrap());
     let github = SkillSource::Github(
         GithubSkill::new("github:example-owner/skills#notes", COMMIT, CONTENT).unwrap(),
     );
-    for source in [package, github] {
+    let folder = SkillSource::Folder(FolderSkill::parse("release-notes").unwrap());
+    for source in [package, github, folder] {
         for (want, need, delivery) in [
             (Want::Mandatory, "mandatory", None),
             (
@@ -826,7 +856,7 @@ fn a_skill_of_either_form_follows_the_same_need_and_delivery_rules() {
                     assert_eq!(sent["commit"], COMMIT);
                     assert_eq!(sent["content_sha256"], CONTENT);
                 }
-                SkillSource::Package(_) => {
+                SkillSource::Package(_) | SkillSource::Folder(_) => {
                     assert!(sent.get("commit").is_none(), "{sent}");
                     assert!(sent.get("content_sha256").is_none(), "{sent}");
                 }

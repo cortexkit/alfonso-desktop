@@ -8,7 +8,8 @@
 //!   opened. A read, with no check.
 //! - `recovery.key_create_prepare {replace}`: after this computer's check
 //!   (Touch ID, Windows Hello or the password), new words and the ids that
-//!   confirm them, until a deadline. Nothing changes yet.
+//!   confirm them, until a deadline. Nothing changes yet. It names the key
+//!   the person's other computers share, if they do, as the state does.
 //! - `recovery.key_create_confirm {recovery_key_id, request_id}`: the person
 //!   wrote the words down, and the vault keeps them from now on.
 //! - `recovery.key_change_discard {}`: after this computer's check, throws
@@ -192,6 +193,9 @@ pub struct Prepared {
     /// The vault keeps the words only if they are confirmed before this.
     pub expires_at_ms: i64,
     pub words: Words,
+    /// The key the person's other computers agree on, never the one just made.
+    /// None when they have none or disagree, or the vault doesn't know yet.
+    pub fleet_recovery_key_id: Option<String>,
 }
 
 /// Why an operation on the recovery key didn't answer as asked.
@@ -329,6 +333,10 @@ pub fn decode_prepare(reply: Result<Vec<u8>, CallError>) -> Result<Prepared, Fai
         // words are copied once, into the buffer that wipes itself.
         #[serde(borrow)]
         words: Cow<'a, str>,
+        // Older vaults never send it. One this app can't read is no reason to
+        // refuse the person a key.
+        #[serde(default)]
+        fleet_recovery_key_id: Option<serde_json::Value>,
     }
     let body = match reply {
         Ok(body) => Zeroizing::new(body),
@@ -342,13 +350,20 @@ pub fn decode_prepare(reply: Result<Vec<u8>, CallError>) -> Result<Prepared, Fai
         recovery_key_id,
         expires_at_ms,
         words,
+        fleet_recovery_key_id,
     } = answer.result;
+    let fleet_recovery_key_id = fleet_recovery_key_id
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| passkey::key_id(id))
+        .map(str::to_owned);
     let words = Words::new(Zeroizing::new(words.into_owned())).ok_or(Failure::Unreadable)?;
     Ok(Prepared {
         request_id,
         recovery_key_id,
         expires_at_ms,
         words,
+        fleet_recovery_key_id,
     })
 }
 

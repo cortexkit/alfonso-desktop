@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::wire::settings::safety::{decode_levels, decode_question};
+use crate::wire::settings::safety::{decode_level_plans, decode_levels, decode_question};
 use crate::wire::settings::{Show, decode_plan, decode_show};
 
 fn sample(name: &str) -> Vec<u8> {
@@ -45,6 +45,244 @@ fn page(levels: Levels) -> Safety {
     let question = decode_question(&sample("safety-question-defaults.reply.json")).unwrap();
     assert!(page.read_answered(serial, Read::Levels(Box::new(levels)), Some(question)));
     page
+}
+
+fn all_plans(name: &str) -> Vec<PlanView> {
+    decode_level_plans(&serde_json::to_vec(&json(name)["reply"]).unwrap()).unwrap()
+}
+
+fn review_for(page: &mut Safety, level: SafetyLevel) -> u64 {
+    page.pick(level);
+    let Some(Request::Review {
+        serial,
+        level: wanted,
+    }) = page.begin_review()
+    else {
+        panic!("expected a level review read");
+    };
+    assert_eq!(wanted, level);
+    assert!(
+        page.operation().is_none(),
+        "nothing can apply during the read"
+    );
+    serial
+}
+
+#[test]
+fn safety_level_all_is_only_read_when_the_service_declares_it() {
+    use crate::wire::settings::lifecycle::description;
+
+    let mut old = page(balanced());
+    old.pick(SafetyLevel::Locked);
+    old.describe(None);
+    assert!(old.operation().is_none());
+    let described = description(&["settings-protection/v1".into()], None);
+    old.describe(Some(described.plan_level_all));
+    assert!(old.begin_review().is_none());
+    assert!(matches!(
+        old.send_apply(&old.operation().unwrap()),
+        Some(Request::Plan { .. })
+    ));
+
+    let mut current = page(balanced());
+    let described = description(&["config-level-all/v1".into()], None);
+    current.describe(Some(described.plan_level_all));
+    review_for(&mut current, SafetyLevel::Balanced);
+}
+
+/// While the link is down and until the service has answered again, the page
+/// keeps the review it showed, and nothing can be applied from it.
+#[test]
+fn a_lost_connection_leaves_the_review_in_sight_without_an_apply() {
+    let mut old = page(balanced());
+    old.pick(SafetyLevel::Locked);
+    assert!(old.operation().is_some());
+    old.describe(None);
+    assert!(old.draws_legacy());
+    assert!(old.operation().is_none());
+    old.describe(Some(false));
+    assert!(old.draws_legacy());
+    assert!(old.operation().is_some());
+
+    let mut all = page(balanced());
+    all.describe(Some(true));
+    let serial = review_for(&mut all, SafetyLevel::Locked);
+    let plans = || Planned::Plans(all_plans("plan-level-all-stamped.json"));
+    assert!(all.review_answered(serial, plans()));
+    let changes = |page: &Safety| page.drawn_review().unwrap().unwrap().changes.len();
+    assert_eq!(changes(&all), 7);
+    // Twice, the second time before the new review was read.
+    for _ in 0..2 {
+        all.describe(None);
+        assert_eq!(changes(&all), 7);
+        assert!(!all.draws_legacy());
+        assert!(all.review().is_none());
+        assert!(all.operation().is_none());
+        all.describe(Some(true));
+        assert_eq!(changes(&all), 7);
+        assert!(all.operation().is_none());
+    }
+    let serial = review_for(&mut all, SafetyLevel::Locked);
+    assert!(all.review_answered(serial, plans()));
+    assert!(all.operation().is_some());
+
+    // Another level's review isn't the one from before.
+    all.describe(None);
+    all.pick(SafetyLevel::Open);
+    assert!(all.drawn_review().is_none());
+}
+
+/// Until the levels were read once, the page has shown no review to keep.
+#[test]
+fn before_the_first_read_a_lost_connection_draws_no_review() {
+    let mut page = Safety::default();
+    page.describe(None);
+    assert!(!page.draws_legacy());
+    assert!(page.drawn_review().is_none());
+}
+
+#[test]
+fn safety_level_all_separates_changes_from_written_defaults_and_undo_removes_them() {
+    let mut page = page(balanced());
+    page.describe(Some(true));
+    let serial = review_for(&mut page, SafetyLevel::Locked);
+    let plans = all_plans("plan-level-all-stamped.json");
+    let digest = plans[0].digest.clone();
+    assert!(page.review_answered(serial, Planned::Plans(plans)));
+    let review = page.review().unwrap().unwrap();
+    assert_eq!(review.changes.len(), 7);
+    assert_eq!(review.written.len(), 1);
+    assert_eq!(review.written[0].module_id, "sample-sync");
+    assert_eq!(review.written[0].title, "confirm");
+    assert_eq!(review.written[0].to, "stays as it is, also after updates");
+    let op = page.operation().unwrap();
+    assert_eq!(op.kind, APPLY_ALL_KIND);
+    let Some(Request::Apply {
+        press,
+        digest: sent,
+    }) = page.send_apply(&op)
+    else {
+        panic!("the reviewed plan should apply directly");
+    };
+    assert_eq!(sent, digest);
+    let Some(Request::Shows { serial, modules }) =
+        page.applied(press, &digest, Answer::Applied(3)).pop()
+    else {
+        panic!("expected a read of the written files");
+    };
+    assert!(modules.iter().any(|module| module == "sample-sync"));
+    assert_eq!(page.shown(serial, Ok(left())), None);
+    let undo = page.undo_operation().unwrap();
+    let Some(Request::Shows { serial, .. }) = page.send_undo(&undo) else {
+        panic!("expected Undo’s bases");
+    };
+    let Some(Request::UndoPlan { edits, .. }) = page.shown(serial, Ok(left())) else {
+        panic!("expected the edits that put back every setting");
+    };
+    assert_eq!(edits.len(), 8);
+    assert!(edits.iter().any(|edit| edit.module_id == "sample-sync"
+        && edit.path == "/confirm"
+        && edit.action == EditAction::Remove));
+}
+
+#[test]
+fn safety_level_all_applies_when_values_only_need_writing_but_not_for_empty_plans() {
+    let mut page = page(balanced());
+    page.describe(Some(true));
+    let old = review_for(&mut page, SafetyLevel::Locked);
+    let serial = review_for(&mut page, SafetyLevel::Balanced);
+    assert!(!page.review_answered(
+        old,
+        Planned::Plans(all_plans("plan-level-all-stamped.json"))
+    ));
+    assert!(page.operation().is_none());
+    let plans = all_plans("plan-level-all-only-written.json");
+    let digest = plans[0].digest.clone();
+    assert!(page.review_answered(serial, Planned::Plans(plans)));
+    let review = page.review().unwrap().unwrap();
+    assert!(review.changes.is_empty());
+    assert_eq!(review.written.len(), 7);
+    let drawn = page
+        .operation()
+        .expect("matching defaults still need writing");
+    assert_eq!(drawn.target, format!("balanced:{digest}"));
+
+    page.pick(SafetyLevel::Careful);
+    let serial = review_for(&mut page, SafetyLevel::Balanced);
+    assert!(page.review_answered(serial, Planned::Plans(Vec::new())));
+    assert!(page.operation().is_none(), "there is nothing to write");
+    assert!(page.send_apply(&drawn).is_none());
+}
+
+#[test]
+fn safety_level_all_checks_every_drawn_digest_and_does_not_repeat_a_lost_apply() {
+    let mut page = page(balanced());
+    page.describe(Some(true));
+    let serial = review_for(&mut page, SafetyLevel::Locked);
+    let mut plans = all_plans("plan-level-all-unstamped.json");
+    assert!(page.review_answered(serial, Planned::Plans(plans.clone())));
+    let drawn = page.operation().unwrap();
+    assert!(drawn.target.ends_with(&plans[2].digest));
+
+    page.settings_changed(Some("sample-sync"));
+    assert!(page.send_apply(&drawn).is_none());
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("expected a refresh")
+    };
+    page.read_answered(serial, Read::Levels(Box::new(balanced())), None);
+    let serial = review_for(&mut page, SafetyLevel::Locked);
+    plans[2].digest = all_plans("plan-level-all-stamped.json")[0].digest.clone();
+    assert!(page.review_answered(serial, Planned::Plans(plans.clone())));
+    assert!(
+        page.send_apply(&drawn).is_none(),
+        "even a write-only digest must match"
+    );
+
+    let fresh = page.operation().unwrap();
+    let Some(Request::Apply { press, digest }) = page.send_apply(&fresh) else {
+        panic!("expected the first of the reviewed plans");
+    };
+    assert_eq!(digest, plans[0].digest);
+    assert_eq!(
+        page.applied(press, &digest, Answer::Applied(1)),
+        [Request::Apply {
+            press,
+            digest: plans[1].digest.clone(),
+        }]
+    );
+    assert_eq!(
+        page.applied(press, &plans[1].digest, Answer::Applied(2)),
+        [Request::Apply {
+            press,
+            digest: plans[2].digest.clone(),
+        }]
+    );
+    assert!(
+        page.applied(press, &plans[2].digest, Answer::Lost)
+            .is_empty()
+    );
+    assert!(matches!(page.begin_read(), Some(Request::Read { .. })));
+    assert!(page.operation().is_none());
+}
+
+#[test]
+fn safety_level_all_cannot_review_a_workspace_or_project_write() {
+    let plans = all_plans("plan-level-all-only-written.json");
+    for workspace in [true, false] {
+        let mut page = page(balanced());
+        page.describe(Some(true));
+        let serial = review_for(&mut page, SafetyLevel::Balanced);
+        let mut out_of_scope = plans.clone();
+        let field = &mut out_of_scope[0].fields[0];
+        if workspace {
+            field.new_source = Some("workspace".into());
+        } else {
+            field.project_id = Some("project".into());
+        }
+        assert!(page.review_answered(serial, Planned::Plans(out_of_scope)));
+        assert!(matches!(page.review(), Some(Err(_))));
+        assert!(page.operation().is_none());
+    }
 }
 
 /// Presses Apply on `level` and gives the plan request's press id.
@@ -175,7 +413,7 @@ fn the_first_card_says_the_level_or_the_closest() {
 fn the_question_gives_the_default_and_what_never_changes_else_the_carried_words() {
     let question = decode_question(&sample("safety-question-defaults.reply.json")).unwrap();
     let never = never_changes(Some(&question));
-    assert!(never[0].ends_with("always need Approve in Alfonso."));
+    assert!(never[0].ends_with("always ask you to verify it's you."));
     let older = decode_question(&sample("safety-question.reply.json")).unwrap();
     assert_eq!(default_level(Some(&older)), SafetyLevel::Balanced);
     let carried = never_changes(Some(&older));
@@ -500,7 +738,7 @@ fn a_plan_that_fails_after_others_applied_says_which_modules_changed() {
     };
     assert_eq!(
         page.said().unwrap().words(&name),
-        "Daemon changed. Reports and Sync didn\u{2019}t: a settings file changed while this was \
+        "Daemon changed. Reports and Sync didn\u{2019}t: some settings changed while this was \
          applying. Apply Locked again to finish."
     );
     assert!(page.said().unwrap().fault());

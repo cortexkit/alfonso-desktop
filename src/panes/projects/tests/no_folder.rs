@@ -91,7 +91,7 @@ fn projects_a_project_with_no_folder_is_added_from_the_keyboard_with_no_roots() 
     assert_eq!(writes[0].0, Op::ProjectRegister);
     assert_eq!(params["roots"], json!([]));
     assert_eq!(params["name"], "Reading list");
-    assert_eq!(params["projectId"], "pj-reading-list");
+    assert!(is_new_id(&params["projectId"], "pj-reading-list"));
     assert_eq!(params["workspaceId"], "wk-studio");
     let passed = crate::gate::take_authorized();
     assert_eq!(passed.len(), 1);

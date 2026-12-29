@@ -198,6 +198,18 @@ impl Sessions {
         self.owners.get(&key.owner)?.rows.live(&key.id)
     }
 
+    /// A clean list of the owner's whole scope can rule out a missing row,
+    /// even if the app knew its ID only from a previous run.
+    pub fn confirmed_absent(&self, key: &RowKey) -> bool {
+        self.owners.get(&key.owner).is_some_and(|owner| {
+            owner.rows.live(&key.id).is_none()
+                && owner
+                    .scopes
+                    .get(&None)
+                    .is_some_and(|scope| scope.whole_list_omits(owner.baseline(), &key.id))
+        })
+    }
+
     /// Resolve the exact chat address without normalizing runner or harness.
     pub fn chat_scope(&self, key: &RowKey) -> Option<ChatScope<'_>> {
         let (owner, state) = self.owners.get_key_value(&key.owner)?;

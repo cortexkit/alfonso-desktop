@@ -107,7 +107,7 @@ fn next_revision() -> u64 {
 
 impl Step {
     /// Opens the note step with an empty note, or closes it with `None`.
-    fn set_note(&mut self, note: Option<TextEdit>) {
+    pub(super) fn set_note(&mut self, note: Option<TextEdit>) {
         self.seen.clear();
         self.note = note;
         self.revision = next_revision();
@@ -188,6 +188,9 @@ pub(super) fn key_k(s: &mut App, tx: &mut Tx) {
 /// Park for later beside Dismiss: opens the note step, its field taking the
 /// keyboard. Nothing is sent yet.
 fn open_note(s: &mut App, tx: &mut Tx) {
+    if super::reopen::start_note(s, tx) {
+        return;
+    }
     if !matches!(can_keep(s, tx.window_key()), Some((_, false))) {
         return;
     }
@@ -202,7 +205,7 @@ fn open_note(s: &mut App, tx: &mut Tx) {
 
 /// Cancel, or Esc in the note: leaves the note step, sending nothing.
 fn cancel(s: &mut App, tx: &mut Tx) {
-    if let Some(opened) = waiting(s, tx.window_key())
+    if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog
         && opened.keep.note.is_some()
     {
         opened.keep.set_note(None);
@@ -213,6 +216,9 @@ fn cancel(s: &mut App, tx: &mut Tx) {
 /// Park for later in the note step, or Return in its note: keeps the
 /// question with the note as it stands, on `press` ([`check::submit`]).
 fn send_keep(s: &mut App, press: Press, tx: &mut Tx) {
+    if super::reopen::submit_note(s, press, tx) {
+        return;
+    }
     check::submit(s, check::Action::Keep, press, tx);
 }
 
@@ -224,7 +230,7 @@ fn stop(s: &mut App, press: Press, tx: &mut Tx) {
 /// Sends `keep` about question `id`, whose press the gate let through, and
 /// shows it on its way. The design sample sends nothing: it marks its own
 /// question at once.
-fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
+fn go(s: &mut App, which: impl Which, id: String, keep: Keep, revision: Option<u64>) {
     let edition = s.data.asks.edition_of(&id);
     let from = s.data.ask_place(&id);
     if let Some(opened) = waiting(s, which) {
@@ -244,7 +250,6 @@ fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
             ask: id,
             from,
             edition,
-            keep,
             result: Ok(kept),
         });
         return;
@@ -257,18 +262,16 @@ fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
                 ask: id,
                 from,
                 edition,
-                keep,
                 result,
             });
         }
         return;
     }
-    if !s.keep_for_later(id.clone(), keep.clone()) {
+    if !s.keep_for_later(id.clone(), keep.clone(), revision) {
         s.data.keep_replies.push(KeepReply {
             ask: id,
             from,
             edition,
-            keep,
             result: Err(Refused::new(answer::NO_LINK)),
         });
     }
@@ -294,7 +297,6 @@ fn land(s: &mut App, here: WindowId, reply: KeepReply, tx: &mut Tx) {
         from,
         mut result,
         edition,
-        ..
     } = reply;
     if let Err(refused) = &mut result
         && sender::find(s, |opened| opened.id == ask).is_some_and(|(_, opened)| {

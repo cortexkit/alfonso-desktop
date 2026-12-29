@@ -119,6 +119,7 @@ fn every_pinned_sample_decodes() {
                         message,
                         project: reply["detail"]["projectId"].as_str().map(str::to_owned),
                         import: reply["detail"]["importId"].as_str().map(str::to_owned),
+                        cannot_ask: false,
                     }),
                     "{name}"
                 ),
@@ -128,7 +129,11 @@ fn every_pinned_sample_decodes() {
                 }
                 "import.retry" if is_refusal(reply) => assert_eq!(
                     retry_reply(refusal(reply)),
-                    Err(RetryFailure::Refused { code, message }),
+                    Err(RetryFailure::Refused {
+                        code,
+                        message,
+                        cannot_ask: false
+                    }),
                     "{name}"
                 ),
                 "import.retry" => {
@@ -282,6 +287,8 @@ fn an_import_takes_only_its_avatar_layouts() {
     assert!(!avatar("creature.classic", 16_384).importable());
     assert!(!avatar("creature.wild", 2).importable());
     assert!(avatar("creature.wild-plus", 16_384).importable());
+    assert!(avatar("creature.folded-paper", 16_384).importable());
+    assert!(!avatar("creature.folded-paper", 1_024).importable());
     assert!(!avatar("creature.unknown", 16_384).importable());
 }
 
@@ -520,7 +527,8 @@ fn try_again_names_its_row_and_any_replacements() {
         retry_reply(refusal(&first("retry-row-not-retryable.json"))),
         Err(RetryFailure::Refused {
             code: "row_not_retryable".into(),
-            message: "That row stopped for a reason trying again can't fix.".into()
+            message: "That row stopped for a reason trying again can't fix.".into(),
+            cannot_ask: false,
         })
     );
 }
@@ -708,5 +716,35 @@ fn a_persona_install_stop_reads_its_reason_and_package() {
             .unwrap();
         assert_eq!(detail.reason.as_deref(), Some("publisher_trust_required"));
         assert_eq!(detail.package, None);
+    }
+}
+
+/// A lost answer, and the refusal of a row that isn't stopped, say nothing
+/// of whether the row goes on. Every other recorded refusal does.
+#[test]
+fn a_try_again_without_a_clear_answer_may_have_started_the_row() {
+    let may = |reply| retry_reply(reply).unwrap_err().may_go_on();
+    assert!(may(Err(CallError::OutcomeUnknown("gone".into()))));
+    let failed = json!({"code": "store_unavailable", "message": "The store failed."});
+    assert!(may(refusal(&failed)));
+    for (name, sample) in samples() {
+        let body = &sample["replies"][0];
+        if name.starts_with("retry-") && body.get("code").is_some() {
+            let unclear = name == "retry-row-not-failed.json";
+            assert_eq!(may(refusal(body)), unclear, "{name}");
+        }
+    }
+    let run = run_of("status-stopped.json");
+    let stopped = |row: &&Row| row.state == RowState::Failed;
+    let failed = run.rows.iter().find(stopped).expect("a stopped row");
+    assert!(!retry_went_through(&run, &failed.row_id));
+    let mut later = run.clone();
+    for state in [RowState::Pending, RowState::Running, RowState::Done] {
+        let row = later
+            .rows
+            .iter_mut()
+            .find(|row| row.row_id == failed.row_id);
+        row.unwrap().state = state;
+        assert!(retry_went_through(&later, &failed.row_id));
     }
 }

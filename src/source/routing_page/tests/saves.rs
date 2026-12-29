@@ -60,6 +60,11 @@ fn settings_asked(s: &mut App) -> Vec<SettingsRequest> {
 
 /// Settings reads the module for the page and has its answers.
 pub(crate) fn settings_read(s: &mut App) {
+    settings_read_as(s, own());
+}
+
+/// The same with `own` as this computer's settings of the module.
+pub(crate) fn settings_read_as(s: &mut App, own: Value) {
     let mut served = sample(include_str!(
         "../../../../fixtures/route-settings-schema-v1.2/served.json"
     ));
@@ -74,7 +79,7 @@ pub(crate) fn settings_read(s: &mut App) {
     let read = settings_shows(settings_asked(s));
     let through = |half| read.target(half).through;
     let sources = json!({STRATEGY: "user", TERRA: "user"});
-    let shown = show(through(Half::Shown), Some(own()), own(), sources);
+    let shown = show(through(Half::Shown), Some(own.clone()), own, sources);
     let above = show(
         through(Half::Above),
         None,

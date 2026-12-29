@@ -12,7 +12,78 @@ const DIRECTIONS: &str = fixture!("config-plan-texts-v1/directions-only.json");
 const IN_PLACE: &str = fixture!("config-plan-texts-v1/changed-in-place.json");
 const REFUSED: &str = fixture!("config-plan-texts-v1/refusals.json");
 
+#[test]
+fn a_new_file_author_changes_the_card_but_not_what_it_signs() {
+    let rows = json_of(fixture!("config-plan-authors-v1/two-changes.json"));
+    let mut body = rows["operator_reads"][0]["reply"]["result"]["records"][0].clone();
+    let with = read(&body);
+    body.as_object_mut().unwrap().remove("changedBy").unwrap();
+    let without = read(&body);
+    assert_eq!(with.id, without.id);
+    assert_eq!(with.round, without.round);
+    assert_eq!(with.plan, without.plan);
+    assert!(with != without, "the author update was discarded");
+}
+
 type Line<'a> = (Option<[&'a str; 3]>, Option<Direction>);
+
+#[test]
+fn file_writers_follow_the_exact_change_on_each_route() {
+    use crate::wire::settings::authors::By;
+    for card in cards(fixture!("config-plan-authors-v1/two-changes.json")) {
+        let first = card.setting_words[0].writers.as_ref().unwrap();
+        assert_eq!(first.authors[0].by, By::Tool);
+        assert!(!first.others);
+        let second = card.setting_words[1].writers.as_ref().unwrap();
+        let writer = &second.authors[0];
+        assert!(second.others && writer.worker);
+        assert_eq!(writer.by, By::Command);
+        assert_eq!(
+            writer.description.as_deref(),
+            Some("Raise the wait for the long build")
+        );
+    }
+    let sample = json_of(fixture!("config-plan-authors-v1/two-changes.json"));
+    let mut body = sample["operator_reads"][0]["reply"]["result"]["records"][0].clone();
+    body["changedBy"].as_array_mut().unwrap().reverse();
+    assert!(
+        read(&body).setting_words[1]
+            .writers
+            .as_ref()
+            .unwrap()
+            .others
+    );
+    body["changedBy"][0]["project_id"] = json!("another");
+    let card = read(&body);
+    assert!(card.setting_words[1].writers.is_none());
+    assert!(card.setting_words[0].writers.is_some());
+    body["changedBy"][0] = body["changedBy"][1].clone();
+    assert!(
+        read(&body)
+            .setting_words
+            .iter()
+            .all(|row| row.writers.is_none())
+    );
+}
+
+#[test]
+fn an_unrecognized_source_never_becomes_a_tool_edit() {
+    use crate::wire::settings::authors::{By, Writers};
+    for author in [json!({"by":"new_source"}), json!({})] {
+        let writers = Writers::from_card(&json!({"authors":[author]})).unwrap();
+        assert_eq!(writers.authors[0].by, By::Unknown);
+        assert!(writers.authors[0].agent_id.is_none());
+    }
+    let other = Writers::from_card(&json!({"others":true})).unwrap();
+    assert!(other.others && other.authors.is_empty());
+    for invalid in [
+        json!({}),
+        json!({"authors":[{"agent_id":" ","by":"tool"}]}),
+        json!({"authors":vec![json!({"by":"tool"}); 5]}),
+    ] {
+        assert!(Writers::from_card(&invalid).is_none());
+    }
+}
 
 const ASKS: [&str; 3] = ["Ask before sending", "On", "Off"];
 const WAITS: [&str; 3] = ["Waiting time", "30 min", "2 h 15 min"];

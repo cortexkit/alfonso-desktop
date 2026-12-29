@@ -151,6 +151,7 @@ fn all_kinds() -> Vec<Item> {
             ..items::Changes::default()
         }),
         Item::Line(items::Line {
+            cancelled: false,
             id: "ring-report".into(),
             tone: items::LineTone::Quiet,
             icon: None,
@@ -170,12 +171,13 @@ fn all_kinds() -> Vec<Item> {
 
 fn visible_outline(rt: &Runtime<App>, id: &str) {
     // Rune exposes selection, not paint outlines. The same branch sets both.
+    let area = format!("/{}/", crate::screen_tests::chat_area(&rt.state, 2));
     let selected: Vec<_> = rt
         .elements()
         .into_iter()
         .filter(|element| {
             !element.exiting
-                && element.path.contains("/chat-2/")
+                && element.path.contains(&area)
                 && element.item_selected
                 && element.visible[2] > 0.
                 && element.visible[3] > 0.
@@ -219,7 +221,11 @@ fn expected(level: Level) -> Vec<&'static str> {
         "said-ring-before-pruned",
         "said-ring-after-pruned",
         "ask-ring-ask",
-        "ask-reply-ring-ask-reply",
+    ]);
+    if level != Level::Conversation {
+        order.push("ask-reply-ring-ask-reply");
+    }
+    order.extend([
         "changes-ring-changes",
         "changes-repo-ring-changes",
         "changes-revision-ring-changes",
@@ -250,6 +256,7 @@ fn fixture(level: Level) -> (Runtime<App>, String) {
         let nowhere = alfonso_core::wire::outbox::Computers {
             moved_to: None,
             serving: None,
+            naming: Default::default(),
         };
         let unconfirmed = crate::chat::live::outgoing(
             &sent,
@@ -277,7 +284,7 @@ fn fixture(level: Level) -> (Runtime<App>, String) {
         rt.state.detail_of(crate::state::FIRST, PANE, &agent).level,
         level
     );
-    assert!(
+    assert_eq!(
         rect_of(&rt, PRUNED_STOP).is_some()
             || rt
                 .state
@@ -285,7 +292,9 @@ fn fixture(level: Level) -> (Runtime<App>, String) {
                 .unwrap()
                 .row_keys()
                 .iter()
-                .any(|id| id == "ring-pruned")
+                .any(|id| id == "ring-pruned"),
+        level != Level::Conversation,
+        "Conversation keeps clarifications inside the question"
     );
     (rt, agent)
 }
@@ -304,7 +313,7 @@ fn arrive(rt: &mut Runtime<App>, agent: &str, key: Key, id: &str) {
         rt.state
             .detail_of(crate::state::FIRST, PANE, agent)
             .level
-            .name()
+            .name(sentences::Language::English)
     );
     visible_outline(rt, id);
 }
@@ -424,7 +433,7 @@ fn a_later_read_pruning_the_ringed_ask_reply_gives_its_ring_to_the_previous_stop
             Item::AskReply(reply_card),
             reply("next", "Later stop"),
         ],
-        Level::Conversation,
+        Level::Activity,
         (1000., 800.),
     );
     arrive(&mut rt, &agent, Key::Up, "said-next");

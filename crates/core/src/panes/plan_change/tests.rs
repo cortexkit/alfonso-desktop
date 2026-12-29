@@ -111,7 +111,7 @@ fn a_recorded_reply_shows_its_tools_and_its_instructions() {
     let [group] = shown.texts.as_slice() else {
         panic!("one module's instructions: {:?}", shown.texts)
     };
-    assert_eq!(group.module, module_own_name("prefrontal"));
+    assert_eq!(group.module, "Agent Coordination");
     assert_eq!(group.sub, "1 line changed");
     assert_eq!(
         texts(&group.lines),
@@ -260,14 +260,14 @@ fn instructions_group_by_module_and_say_what_cannot_be_shown() {
     reply["system_text"] = json!([first, other, second]);
     let shown = shown_of(&pending_of(&reply));
     assert_eq!(shown.texts.len(), 2);
-    assert_eq!(shown.texts[0].module, module_own_name("prefrontal"));
+    assert_eq!(shown.texts[0].module, "Agent Coordination");
     // Removes 2 lines, adds 4.
     assert_eq!(shown.texts[0].sub, "4 lines changed");
     assert_eq!(
         texts(&shown.texts[0].lines).last().map(String::as_str),
         Some("! The rest is too long to show.")
     );
-    assert_eq!(shown.texts[1].module, module_own_name("magic-context"));
+    assert_eq!(shown.texts[1].module, "Context and Memory Manager");
     assert_eq!(Rows::new(&shown).open, [true, false]);
 }
 

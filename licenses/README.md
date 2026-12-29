@@ -19,13 +19,13 @@ gate and the release workflow both run it.
 
 To write the file on your computer, copy that action's folder from the commit the
 workflow names, then run this from the repository's root with Python 3.11 or newer. This
-is the macOS list; `programs` in the workflow names the manifests of the other
-platforms.
+is the macOS list; use `--target x86_64-apple-darwin` for the Intel package.
+`programs` in the workflow names the manifests of the other platforms.
 
 ```sh
 python3 path/to/third-party-notices/notices.py generate --program-name Alfonso \
     --target aarch64-apple-darwin \
-    --manifest-paths Cargo.toml --manifest-paths crates/pdf-renderer/Cargo.toml \
+    --manifest-paths crates/program/Cargo.toml --manifest-paths crates/pdf-renderer/Cargo.toml \
     --manifest-paths crates/dock-tile/Cargo.toml \
     --output THIRD-PARTY-NOTICES.md
 ```

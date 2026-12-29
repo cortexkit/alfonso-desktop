@@ -27,6 +27,7 @@ subc-os.workspace = true
 # This crate's own tests reach the test-support constructor the same way
 # other crates' tests do.
 alfonso-pdf-client = { path = ".", features = ["test-support"] }
+alfonso-pdf-wire = { path = "../pdf-wire", features = ["test-support"] }
 tempfile.workspace = true
 
 # A stand-in renderer the tests start in place of the real one. A script in

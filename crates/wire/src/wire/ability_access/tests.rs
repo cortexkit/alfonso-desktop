@@ -362,7 +362,10 @@ fn every_recorded_refusal_maps_to_its_own_reason() {
         ("unsupported", CheckUnavailable),
         ("ability_changed", Changed),
         ("ability_store_unavailable.setup_needed", SetupNeeded),
-        ("ability_store_unavailable.source_missing", SourceMissing),
+        (
+            "ability_store_unavailable.source_missing",
+            source_missing(Some(Reader::Calendar)),
+        ),
         ("ability_setup_declined", SetupDeclined),
         ("ability_nothing_to_pick", NothingToPick),
         ("ability_unknown", NotInstalled),
@@ -423,9 +426,40 @@ fn reader_frame(refusal: &Value) -> CallError {
     CallError::Module(error)
 }
 
-/// A reader that couldn't be verified, or is at another version than
-/// Browser and Computer Use, is told apart from a missing source and from
-/// access to set up, in a choices read and a grant alike, as a body or an
+fn source_missing(reader: Option<Reader>) -> Refusal {
+    Refusal::SourceMissing {
+        reader,
+        remedy: None,
+    }
+}
+
+/// What to install comes from Browser and Computer Use, because it depends on
+/// the computer's system. Text that doesn't fit a row is left out, and the
+/// refusal stays what it is.
+#[test]
+fn a_missing_source_brings_the_sentence_on_what_to_install() {
+    let remedy = |text: &str| {
+        let mut body = reader_refusal("source_missing", Some("cap/calendar.read@1"));
+        body["detail"]["remedy"] = text.into();
+        match chosen(&serde_json::to_vec(&body).unwrap()).unwrap_err() {
+            Refusal::SourceMissing { reader, remedy } => {
+                assert_eq!(reader, Some(Reader::Calendar), "{text:?}");
+                remedy
+            }
+            other => panic!("{text:?} reads as {other:?}"),
+        }
+    };
+    let install = "Install GNOME Calendar or Evolution, add your account there, then try again.";
+    assert_eq!(remedy(install).as_deref(), Some(install));
+    assert_eq!(remedy(&format!("  {install} ")).as_deref(), Some(install));
+    for unfit in ["", "  ", "One line.\nAnother.", &"x".repeat(241)] {
+        assert_eq!(remedy(unfit), None, "{unfit:?}");
+    }
+}
+
+/// A reader that found nothing to read, couldn't be verified, or is at another
+/// version than Browser and Computer Use, is told apart from the others and
+/// from access to set up, in a choices read and a grant alike, as a body or an
 /// error frame. Each known token names its reader and the one first-party
 /// ability that is its own; any other token, or none, names no reader.
 #[test]
@@ -433,9 +467,10 @@ fn a_reader_refusal_names_its_reader_in_choices_and_grants_alike() {
     use Reader::*;
     for (reason, refusal) in [
         (
-            "helper_unverified",
-            Refusal::ReaderUnverified as fn(Option<Reader>) -> Refusal,
+            "source_missing",
+            source_missing as fn(Option<Reader>) -> Refusal,
         ),
+        ("helper_unverified", Refusal::ReaderUnverified),
         ("helper_revision_mismatch", Refusal::ReaderMismatch),
     ] {
         for (token, reader) in [
@@ -518,7 +553,7 @@ fn a_store_refusal_for_another_reason_claims_no_missing_source_or_setup() {
     }
     for (reason, expected) in [
         ("setup_needed", Refusal::SetupNeeded),
-        ("source_missing", Refusal::SourceMissing),
+        ("source_missing", source_missing(Some(Reader::Calendar))),
     ] {
         let body = reader_refusal(reason, Some("cap/calendar.read@1"));
         assert_eq!(

@@ -115,7 +115,7 @@ fn named(id: &str) -> Option<String> {
 fn current<'a>(card: &'a Card, registration: &'a Registration) -> Current<'a> {
     Current {
         card: Some(card),
-        paired: false,
+        origin: Origin::Here,
         epoch: Some(EPOCH),
         advertised: Some(true),
         registration,
@@ -158,6 +158,7 @@ fn a_restart_and_a_hidden_value_are_said_in_words() {
             &Default::default(),
             &Default::default(),
             &|_| None,
+            true,
         );
         groups.remove(0).rows.remove(0)
     };
@@ -201,6 +202,7 @@ fn a_hidden_value_on_one_side_reads_as_one() {
             &Default::default(),
             &Default::default(),
             &|_| None,
+            true,
         );
         let row = &groups[0].rows[0];
         let expected = if side == "old" {
@@ -230,6 +232,7 @@ fn a_change_goes_by_its_words_and_keeps_its_path_and_values() {
             &Default::default(),
             &Default::default(),
             &|id| (id == "garden").then(|| "Garden".into()),
+            true,
         );
         assert_eq!(groups.len(), 1);
         groups.remove(0)
@@ -358,7 +361,7 @@ fn each_later_plan_is_told_in_the_words_the_phone_uses() {
             "workspace_file_accepted",
             &[
                 module,
-                "Accepts .cortexkit/example-module.jsonc in /home/example/repos/workspace as it was changed by hand",
+                "Accepts changes to .cortexkit/example-module.jsonc in /home/example/repos/workspace",
                 "Workspace: Example workspace",
                 affected,
             ],
@@ -379,7 +382,7 @@ fn each_later_plan_is_told_in_the_words_the_phone_uses() {
                 "Accepts that .cortexkit/example-module.jsonc is gone from /home/example/repos/project",
                 project,
                 module,
-                "Accepts .cortexkit/example-module.jsonc in /home/example/repos/project-second as it was changed by hand",
+                "Accepts changes to .cortexkit/example-module.jsonc in /home/example/repos/project-second",
                 project,
                 affected,
             ],
@@ -426,7 +429,7 @@ fn approvals_samples_are_told_in_the_same_words_on_every_route() {
         "Changes .cortexkit/example-module.jsonc in /home/example/repos/project",
         "Project: Example project",
         "Example module",
-        "Accepts .cortexkit/example-module.jsonc in /home/example/repos as it was changed by hand",
+        "Accepts changes to .cortexkit/example-module.jsonc in /home/example/repos",
         "Workspace: Example workspace",
         "Another module",
         "Accepts that .cortexkit/another-module.jsonc is gone from /home/example/repos/project",
@@ -457,7 +460,7 @@ fn approvals_samples_are_told_in_the_same_words_on_every_route() {
         "Accepts that .cortexkit/example-module.jsonc is gone from /home/example/repos/project",
         "Project: Example project",
         "Example module",
-        "Accepts .cortexkit/example-module.jsonc in /home/example/repos/project-second-checkout as it was changed by hand",
+        "Accepts changes to .cortexkit/example-module.jsonc in /home/example/repos/project-second-checkout",
         "Project: Example project",
     ];
     for (sample, expected) in [
@@ -546,10 +549,20 @@ fn a_place_with_no_known_name_is_never_shown_by_its_id() {
 fn only_a_settings_card_with_an_end_says_what_not_answering_does() {
     use crate::panes::ask_dialog::approval::{grants, sheet};
 
+    let mut undo = served();
+    undo["declineDoes"] = json!("restores_the_file");
+    let mut keep = served();
+    keep["declineDoes"] = json!("leaves_the_file");
+    keep["options"][1]["label"] = json!("Keep the approved ones");
     let mut open_ended = served();
     open_ended.as_object_mut().unwrap().remove("expiresAtMs");
     for (served, expected) in [
-        (served(), Some("If you don't answer: Decline")),
+        (
+            served(),
+            Some("If you don't answer: Don’t use the new settings"),
+        ),
+        (undo, Some("If you don't answer: Undo the change")),
+        (keep, Some("If you don't answer: Keep the approved ones")),
         (open_ended, None),
     ] {
         let card = read(&served);

@@ -64,16 +64,58 @@ pub fn when_words(
     zone_name: &str,
     names: &ModuleNames,
 ) -> Option<String> {
-    let supplied = || (!flow.trigger.trim().is_empty()).then(|| flow.trigger.clone());
-    let Some(when) = &flow.display.when else {
-        return supplied().map(|trigger| read_trigger(&trigger, zone_name, names));
+    let trigger = filled(flow, &flow.trigger);
+    let supplied = || (!trigger.trim().is_empty()).then(|| trigger.clone());
+    let words = match &flow.display.when {
+        None => supplied().map(|trigger| read_trigger(&trigger, zone_name, names)),
+        Some(when) => match shape(when) {
+            Shape::Schedule(schedule) => {
+                let part = |part: &Option<String>| part.as_deref().map(|part| filled(flow, part));
+                let schedule = Schedule {
+                    cron: part(&schedule.cron),
+                    interval: part(&schedule.interval),
+                    at: part(&schedule.at),
+                    tz: part(&schedule.tz),
+                };
+                schedule_words(&schedule, clock_at, zone_name)
+            }
+            Shape::Events([event]) => Some(event_words(event, names)),
+            Shape::Events(_) | Shape::Other => None,
+        }
+        .or_else(supplied),
     };
-    match shape(when) {
-        Shape::Schedule(schedule) => schedule_words(schedule, clock_at, zone_name),
-        Shape::Events([event]) => Some(event_words(event, names)),
-        Shape::Events(_) | Shape::Other => None,
+    words.map(|words| {
+        if words.contains(PLACEHOLDER) {
+            UNKNOWN_TIME.to_owned()
+        } else {
+            words
+        }
+    })
+}
+
+/// How a template's manifest names a value that each copy brings: "$params.at".
+const PLACEHOLDER: &str = "$params.";
+/// Said for a schedule whose values the service didn't fill in.
+const UNKNOWN_TIME: &str = "On a schedule that isn\u{2019}t shown here yet";
+
+/// `text` with the values that `flow` was set up with in the places its
+/// template keeps for them. A flow that a persona brings can come with the
+/// template's own text. A name without a value stays.
+fn filled(flow: &Flow, text: &str) -> String {
+    let mut text = text.to_owned();
+    if !text.contains(PLACEHOLDER) {
+        return text;
     }
-    .or_else(supplied)
+    let values = flow.display.params.iter().flatten();
+    let mut values: Vec<_> = values
+        .filter_map(|(name, value)| Some((name, value.as_str()?)))
+        .collect();
+    // The longer name first: "at" also begins "at_night".
+    values.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    for (name, value) in values {
+        text = text.replace(&format!("{PLACEHOLDER}{name}"), value);
+    }
+    text
 }
 
 /// A trigger with no run facts beside it. Basal writes one event as
@@ -143,7 +185,7 @@ pub fn event_words(event: &Event, names: &ModuleNames) -> String {
 
 /// An instant in the viewer's calendar: "Tomorrow at 10:00", or its date
 /// and time, "1 May at 00:30", with the year when it isn't this year's.
-pub(crate) fn instant(ms: i64, clock_at: NameClock) -> Option<String> {
+pub fn instant(ms: i64, clock_at: NameClock) -> Option<String> {
     let (at, now) = (clock_at.zone.at(ms)?, clock_at.zone.at(clock_at.now)?);
     let time = clock(ms, clock_at.zone);
     if (at.date_naive() - now.date_naive()).num_days() == 1 {

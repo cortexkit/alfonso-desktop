@@ -47,6 +47,8 @@ use crate::shown::Shown;
 use crate::source::{Data, Live};
 use crate::state::{App, WindowId};
 
+pub(crate) mod dismissal;
+
 /// Who wants a paired computer's list read: one opening in one window, such
 /// as a pane of the Permissions page, by its number. Each withdraws only its
 /// own, so one window letting go leaves every other's standing.
@@ -117,9 +119,11 @@ pub(super) struct Schedule {
     /// newly wants the list.
     soon: bool,
     interest: HashSet<Interest>,
+    details: HashSet<WindowId>,
     sending: Vec<Sending>,
     /// The removals under way of permissions that count on several computers.
     shared: Vec<SharedSending>,
+    dismissing: Option<dismissal::Sending>,
 }
 
 /// One removal under way of a permission that counts on several computers, as
@@ -167,6 +171,10 @@ impl Route {
                 fingerprint: &self.fingerprint,
             },
         )
+    }
+
+    pub(super) fn lists(&self, machine: &str) -> Option<bool> {
+        self.permissions(machine).ok()?.lists()
     }
 
     /// Whether `machine` shares its list and the revoke, as
@@ -232,6 +240,7 @@ impl Schedule {
     /// list, or one of its revokes is under way or waits to be applied.
     fn timed(&self) -> bool {
         !self.interest.is_empty()
+            || !self.details.is_empty()
             || !self.sending.is_empty()
             || !self.shared.is_empty()
             || self.held.saved.iter().any(|saved| !saved.over)
@@ -247,6 +256,9 @@ impl Schedule {
     /// Forgets everything of an earlier pairing. A revoke not yet handed to
     /// its link is stopped, and the answer to one that was counts for nothing.
     fn start_over(&mut self) {
+        if let Some(sent) = self.dismissing.take() {
+            sent.cancel.cancel();
+        }
         for cancel in self
             .sending
             .iter()
@@ -257,6 +269,7 @@ impl Schedule {
         }
         *self = Self {
             interest: std::mem::take(&mut self.interest),
+            details: std::mem::take(&mut self.details),
             soon: true,
             changed: true,
             ..Self::default()
@@ -316,7 +329,7 @@ impl Schedules {
     pub(super) fn interested(&self) -> bool {
         self.machines
             .values()
-            .any(|schedule| !schedule.interest.is_empty())
+            .any(|schedule| !schedule.interest.is_empty() || !schedule.details.is_empty())
     }
 
     /// Whether any paired computer's list is wanted for any reason.
@@ -326,6 +339,31 @@ impl Schedules {
 }
 
 impl Data {
+    /// Details joins the existing schedule for just the Fonso's computer. A
+    /// visit doesn't make a current list due again.
+    pub(super) fn details_want(&mut self, shown: Vec<(WindowId, String)>) {
+        for schedule in self.permission_reads.paired.machines.values_mut() {
+            schedule.details.clear();
+        }
+        for (window, machine) in shown {
+            if machine_id(&machine) {
+                self.permission_reads
+                    .paired
+                    .machines
+                    .entry(machine)
+                    .or_default()
+                    .details
+                    .insert(window);
+            }
+        }
+    }
+
+    pub(crate) fn retry_paired_permissions(&mut self, machine: &str) {
+        if let Some(schedule) = self.permission_reads.paired.machines.get_mut(machine) {
+            schedule.soon = true;
+        }
+    }
+
     /// Declares that `interest` wants the paired computer `machine`'s list
     /// read. Nothing is read until the app can tell that computer apart
     /// from every other, over its own link (`placement::Computers`): until
@@ -392,6 +430,7 @@ impl Data {
     /// list declared in it goes with it, and no other window's.
     pub(crate) fn withdraw_paired_permissions_in(&mut self, window: WindowId) {
         for schedule in self.permission_reads.paired.machines.values_mut() {
+            schedule.details.remove(&window);
             schedule
                 .interest
                 .retain(|interest| interest.window != window);
@@ -473,7 +512,11 @@ fn sweep(data: &mut Data) {
         .paired
         .machines
         .iter()
-        .filter(|(_, schedule)| !schedule.sending.is_empty() || !schedule.shared.is_empty())
+        .filter(|(_, schedule)| {
+            !schedule.sending.is_empty()
+                || !schedule.shared.is_empty()
+                || schedule.dismissing.is_some()
+        })
         .map(|(machine, _)| machine.clone())
         .collect();
     for machine in machines {
@@ -481,6 +524,9 @@ fn sweep(data: &mut Data) {
         let Some(schedule) = data.permission_reads.paired.machines.get(&machine) else {
             continue;
         };
+        if let Some(sent) = &schedule.dismissing {
+            sent.check(data, &machine);
+        }
         for sending in &schedule.sending {
             let stands = link.as_ref() == Some(&sending.link)
                 && schedule.held.failed.is_none()
@@ -869,5 +915,5 @@ fn shared_revoked(
     schedule.changed = true;
 }
 
-#[cfg(all(test, tests_in = "source"))]
-mod tests;
+#[cfg(test)]
+tests_in! { source: mod tests; }

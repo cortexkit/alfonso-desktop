@@ -15,7 +15,7 @@ use alfonso_core::panes::computers::desktop::{self as desktop_rules, Joining, Ma
 use alfonso_core::panes::spending::review::LOOK_ONLY;
 use rune::{El, Tx, col, row};
 
-use super::super::{control_if, control_with_mark, pane_key, sheet};
+use super::super::{control_if, control_with_mark, pairing, pane_key, sheet};
 use super::{group, sign_in, words};
 use crate::panes::document::outside::{copy_text, copy_text_then};
 use crate::source::account_login as wire;
@@ -61,10 +61,10 @@ pub(super) fn in_an_account(s: &App) -> bool {
 
 /// What the line with Leave your account says.
 pub(super) fn member_words(s: &App) -> &'static str {
-    if place(s) == Place::OtherAccount {
-        rules::OTHER_ACCOUNT
-    } else {
-        desktop_rules::MEMBER
+    match place(s) {
+        Place::OtherAccount => rules::OTHER_ACCOUNT,
+        Place::Fine if in_an_account(s) => desktop_rules::BOTH_MEMBERS,
+        _ => desktop_rules::MEMBER,
     }
 }
 
@@ -75,12 +75,17 @@ fn shown(s: &App) -> Option<Shown> {
         None => super::joining(s) == Some(Joining::AddingComputer),
     };
     let place = place(s);
+    let email_offer = held.email_offer();
+    if matches!(place, Place::Missing(_)) && held.run().is_none() && email_offer.is_none() {
+        return None;
+    }
     rules::shown(&Facts {
         place,
         run: held.run(),
         app_waits,
         name: s.data.computers.names().here().map(Called::label),
         signed_in_by: s.panes.computers.account.signed_in_by(),
+        email_offered: email_offer == Some(true),
         choosing: held.choosing,
         folded: held.folded,
         waiting: WaitingWords {
@@ -107,26 +112,55 @@ pub(super) fn card(s: &InWindow, pane: u64) -> Option<El> {
                     .wrap_anywhere(),
             )
             .child(button_el(s, pane, button)),
-        Shown::Card { title, parts } => {
-            sheet(false, p)
-                .key(format!("computers-{pane}-here"))
-                .child(styled(title, scale::TITLE, p.ink).min_w(0.).wrap_anywhere())
-                .children((!parts.is_empty()).then(|| {
-                    col()
-                        .min_w(0.)
-                        .gap(S8)
-                        .pt(S2)
-                        .children(parts.into_iter().map(|part| match part {
-                            Part::Line(message) => words(message, p),
-                            Part::Large(words) => large(&words, p),
-                            Part::Buttons(buttons) => group().children(
+        Shown::Card { title, parts } => sheet(false, p)
+            .key(format!("computers-{pane}-here"))
+            .child(styled(title, scale::TITLE, p.ink).min_w(0.).wrap_anywhere())
+            .children((!parts.is_empty()).then(|| {
+                col()
+                    .min_w(0.)
+                    .gap(S8)
+                    .pt(S2)
+                    .children(parts.into_iter().map(|part| match part {
+                        Part::Line(message) => words(s, message),
+                        Part::Large(words) => large(&words, p),
+                        Part::Command(command, copy) => {
+                            command_row(s, command, button_el(s, pane, copy))
+                        }
+                        Part::Buttons(buttons) => {
+                            let legal = buttons
+                                .iter()
+                                .any(|button| matches!(button.act, Act::Way(_)));
+                            let buttons = group().children(
                                 buttons.into_iter().map(|button| button_el(s, pane, button)),
-                            ),
-                        }))
-                        .children(looked_only.then(|| styled(LOOK_ONLY, scale::TEXT, p.ink_3)))
-                }))
-        }
+                            );
+                            if legal {
+                                col()
+                                    .min_w(0.)
+                                    .child(buttons)
+                                    .child(sign_in::legal(s, pane, "add-here"))
+                            } else {
+                                buttons
+                            }
+                        }
+                    }))
+                    .children(looked_only.then(|| styled(LOOK_ONLY, scale::TEXT, p.ink_3)))
+            })),
     })
+}
+
+pub(super) fn command_row(s: &InWindow, command: &str, copy: El) -> El {
+    group()
+        .child(pairing::command_line(s, command.into(), &s.palette).shrink())
+        .child(copy)
+}
+
+pub(super) fn legal_keys(s: &App, pane: u64) -> Vec<String> {
+    match shown(s) {
+        Some(Shown::Card { parts, .. }) if parts.iter().any(|part| {
+            matches!(part, Part::Buttons(buttons) if buttons.iter().any(|button| matches!(button.act, Act::Way(_))))
+        }) => sign_in::legal_keys(pane, "add-here").collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Words to compare with a browser's page, or a code to type, drawn large.
@@ -230,14 +264,26 @@ fn press(s: &mut App, pane: u64, act: Act, id: Option<&str>, tx: &mut Tx) {
             }
         }
         Act::Add => {
+            if let Some(account) = wire::retry_account(s) {
+                if s.allows_press(window, &control, &rules::retry_signed_in(&account), kind) {
+                    wire::retry_signed_in(s, window, &account);
+                }
+                crate::ui::focus(tx, pane_key(pane));
+                return;
+            }
             let held = &s.panes.computers.add_here;
-            match rules::known_way(held.run(), s.panes.computers.account.signed_in_by()) {
+            match rules::known_way(
+                held.run(),
+                s.panes.computers.account.signed_in_by(),
+                held.email_offer() == Some(true),
+            ) {
                 Some((way, method)) => start(s, window, &control, kind, way, method),
                 None => s.panes.computers.add_here.choosing = true,
             }
         }
         Act::Way(way) => {
-            if let Some(method) = way.method() {
+            if let Some(method) = way.method(s.panes.computers.add_here.email_offer() == Some(true))
+            {
                 start(s, window, &control, kind, way, method);
             }
         }
@@ -341,7 +387,7 @@ fn take_keyboard(s: &mut App, tx: &mut Tx) {
             .computers
             .account
             .signed_in_by()
-            .is_none_or(|way| way.method().is_none())
+            .is_none_or(|way| way.method(held.email_offer() == Some(true)).is_none())
         || !*s.windows.get(window).window_active
     {
         return;
@@ -366,5 +412,5 @@ fn take_keyboard(s: &mut App, tx: &mut Tx) {
     }
 }
 
-#[cfg(all(test, tests_in = "computers"))]
-mod tests;
+#[cfg(test)]
+tests_in! { computers: mod tests; }

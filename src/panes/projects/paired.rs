@@ -25,7 +25,7 @@ use alfonso_core::wire::projects::{Listing, NewProject, NewWorkspace, PairedStop
 use rune::{El, Tx, col, row};
 
 use super::computers::{Known, words};
-use super::draw::line;
+use super::draw::{Tone, button, line};
 use super::forms::FIELD_SIZE;
 use super::*;
 use crate::menu;
@@ -97,6 +97,17 @@ pub(super) struct Made {
     pub(super) window: WindowId,
     pub(super) pane: u64,
     pub(super) words: String,
+    pub(super) hire: Option<AddedProject>,
+}
+
+/// A project confirmed by Add, with the computer that confirmed it. The
+/// notice can open it before any other computer has learned its details.
+pub(super) struct AddedProject {
+    pub(super) attempt: u64,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) fingerprint: String,
+    pub(super) computer: String,
 }
 
 /// The key of the line above the pane that says what a paired computer
@@ -340,22 +351,14 @@ struct Choice {
     enabled: bool,
 }
 
-/// The Computer choice's lines for `form`: this computer, then each paired
-/// computer the place can tell apart and has a link to, in the inventory's
-/// order; and the picked computer by its last label when it is no longer
-/// among them.
-fn choices(s: &App, known: &Known<'_>, form: &Form) -> Vec<Choice> {
-    let mut lines = vec![Choice {
-        place: Place::Here,
-        words: known.here().to_owned(),
-        enabled: true,
-    }];
-    let mut listed = false;
+/// The paired lines of the Computer choice, in the inventory's order.
+fn paired_choices(s: &App, known: &Known<'_>, workspace: bool) -> Vec<Choice> {
+    let mut lines = Vec::new();
     for candidate in known.candidates() {
         let Some(reach) = reach(s, known, candidate.machine) else {
             continue;
         };
-        let Some(entry) = entry(s, &reach, form.workspace_form()) else {
+        let Some(entry) = entry(s, &reach, workspace) else {
             continue;
         };
         let place = Place::Paired(Picked {
@@ -364,16 +367,43 @@ fn choices(s: &App, known: &Known<'_>, form: &Form) -> Vec<Choice> {
             link: reach.binding.as_ref().map(|binding| binding.number),
             label: reach.label.clone(),
         });
-        listed |= form
-            .picked()
-            .is_some_and(|picked| picked.machine == candidate.machine);
         lines.push(Choice {
             place,
             words: entry.words(&reach.label),
             enabled: entry == Entry::Ready,
         });
     }
-    if let Some(picked) = form.picked().filter(|_| !listed) {
+    lines
+}
+
+/// The paired computers the form would let the person pick now.
+pub(super) fn available(s: &App, workspace: bool) -> Vec<Picked> {
+    let known = Known::new(s);
+    if !shows_choice(&known) {
+        return Vec::new();
+    }
+    paired_choices(s, &known, workspace)
+        .into_iter()
+        .filter_map(|line| match line.place {
+            Place::Paired(picked) if line.enabled => Some(picked),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The form's Computer choice, including the last label for a place it
+/// picked but no longer lists.
+fn choices(s: &App, known: &Known<'_>, form: &Form) -> Vec<Choice> {
+    let mut lines = vec![Choice {
+        place: Place::Here,
+        words: known.here().to_owned(),
+        enabled: true,
+    }];
+    lines.extend(paired_choices(s, known, form.workspace_form()));
+    if let Some(picked) = form
+        .picked()
+        .filter(|_| picked_line(&lines, form).is_none())
+    {
         lines.push(Choice {
             place: form.place.clone(),
             words: said::unavailable(&picked.label),
@@ -447,6 +477,7 @@ pub(super) fn field(s: &InWindow, pane: u64, form: &Form) -> Option<El> {
             Listed::Missing => Some(said::workspace_missing(&picked.label)),
             Listed::Ready(_) => None,
         });
+    let add_workspace = missing_workspace_action(s, form).zip(form.picked());
     Some(
         col()
             .key("projects-form-computer")
@@ -462,8 +493,60 @@ pub(super) fn field(s: &InWindow, pane: u64, form: &Form) -> Option<El> {
                     .child(line(said::COMPUTER, FIELD_SIZE, REGULAR, p.ink_3).w(label_width))
                     .child(row().grow(1.).min_w(0.).child(value)),
             )
-            .children(status.filter(|_| form.plan.is_none()).map(note)),
+            .children(status.filter(|_| form.plan.is_none()).map(note))
+            .children(add_workspace.map(|(action, picked)| {
+                row().w_full().min_w(0.).pl(indent).child(button(
+                    s,
+                    pane,
+                    &said::add_missing_workspace(&picked.label),
+                    action,
+                    Tone::Quiet,
+                    true,
+                ))
+            })),
     )
+}
+
+pub(super) fn missing_workspace_action(s: &App, form: &Form) -> Option<Action> {
+    let picked = form.picked()?;
+    if form.settled(s) || !matches!(listing(s, form, picked), Listed::Missing) {
+        return None;
+    }
+    let reach = reach(s, &Known::new(s), &picked.machine)?;
+    (reach.fingerprint == picked.fingerprint
+        && reach.binding.as_ref().map(|binding| binding.number) == picked.link
+        && entry(s, &reach, true) == Some(Entry::Ready))
+    .then_some(Action::AddMissingWorkspace(form.number))
+}
+
+/// Keeps the draft on the same computer, but makes its workspace rather
+/// than asking that computer to put the project in one it doesn't have.
+pub(super) fn add_missing_workspace(s: &mut App, pane: u64, number: u64, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if !shown_uncovered(s, window, pane) {
+        return;
+    }
+    let Some(form) = s
+        .panes
+        .projects
+        .form_in(window, pane)
+        .filter(|form| form.number == number && missing_workspace_action(s, form).is_some())
+    else {
+        return;
+    };
+    let FormKind::Project { name, .. } = &form.kind else {
+        return;
+    };
+    let name = TextEdit::new(name);
+    let target = form.target();
+    let state = &mut *s.panes.projects;
+    let form = state.form.as_mut().expect("checked the form");
+    form.kind = FormKind::Workspace;
+    form.workspace_name = name;
+    state.feedback.remove(&target);
+    touch(state);
+    crate::ui::focus_when_shown(tx, super::forms::WORKSPACE_NAME);
+    s.wake_for_poll();
 }
 
 /// The Computer choice's menu, for the form open in `pane` of the window
@@ -748,7 +831,7 @@ pub(super) fn submit(s: &mut App, pane: u64, tx: &mut Tx) {
         here,
         directory,
         name,
-        &actions::fallback(form.number),
+        &actions::id_part(form.number),
     ) else {
         return;
     };
@@ -770,7 +853,7 @@ pub(super) fn submit(s: &mut App, pane: u64, tx: &mut Tx) {
                 here,
                 directory,
                 workspace_name,
-                &actions::fallback(form.number),
+                &actions::id_part(form.number),
             ) else {
                 return;
             };
@@ -998,6 +1081,16 @@ fn form_written(
                 window: out.window,
                 pane: out.pane,
                 words: said,
+                hire: pending
+                    .registered()
+                    .filter(|_| !said::project_awaits_approval(&pending))
+                    .map(|project| AddedProject {
+                        attempt: out.attempt,
+                        id: project.project_id.clone(),
+                        name: project.name.clone(),
+                        fingerprint: out.fingerprint.clone(),
+                        computer: label,
+                    }),
             });
             if s.windows.id(tx.window_key()) == Some(out.window) {
                 crate::ui::focus(tx, pane_key(out.pane));
@@ -1009,6 +1102,7 @@ fn form_written(
             state.feedback.insert(
                 target,
                 Feedback {
+                    detail_agent: None,
                     words: said,
                     retry: None,
                     cannot_ask_first: None,
@@ -1038,6 +1132,7 @@ fn form_written(
             state.feedback.insert(
                 target,
                 Feedback {
+                    detail_agent: None,
                     words: said,
                     retry: Some(pending),
                     cannot_ask_first: None,
@@ -1270,6 +1365,7 @@ pub(super) fn settle(s: &mut App) -> bool {
     state.feedback.insert(
         target,
         Feedback {
+            detail_agent: None,
             words: said,
             retry: None,
             cannot_ask_first: None,
@@ -1281,12 +1377,7 @@ pub(super) fn settle(s: &mut App) -> bool {
 /// The line above the pane `pane` in the window `which` saying what a
 /// paired computer made from a form there; none elsewhere.
 pub(super) fn made_line(s: &InWindow, pane: u64) -> Option<El> {
-    let made = s
-        .panes
-        .projects
-        .made
-        .as_ref()
-        .filter(|made| made.window == s.id() && made.pane == pane)?;
+    let made = made_in(s, s.id(), pane)?;
     let p = &s.palette;
     Some(
         row()
@@ -1295,16 +1386,55 @@ pub(super) fn made_line(s: &InWindow, pane: u64) -> Option<El> {
             .min_w(0.)
             .px(card_rules::PAD)
             .pt(S10)
-            .role("status")
-            .label(made.words.clone())
+            .gap(S10)
+            .center_y()
+            .flex_wrap()
             .child(
                 words(made.words.clone(), TEXT, p.ink_2)
+                    .role("status")
+                    .label(made.words.clone())
                     .min_w(0.)
-                    .grow(1.)
                     .shrink()
                     .wrap_anywhere(),
+            )
+            .children(
+                made_action(s, s.id(), pane)
+                    .map(|action| button(s, pane, "Hire a Fonso…", action, Tone::Plain, true)),
             ),
     )
+}
+
+fn made_in(s: &App, window: WindowId, pane: u64) -> Option<&Made> {
+    s.panes
+        .projects
+        .made
+        .as_ref()
+        .filter(|made| made.window == window && made.pane == pane)
+}
+
+pub(super) fn made_action(s: &App, window: WindowId, pane: u64) -> Option<Action> {
+    let project = made_in(s, window, pane)?.hire.as_ref()?;
+    Some(Action::HireAddedProject(project.attempt))
+}
+
+pub(super) fn hire_added(s: &mut App, pane: u64, attempt: u64, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if !shown_uncovered(s, window, pane) {
+        return;
+    }
+    let Some(project) = made_in(s, window, pane)
+        .and_then(|made| made.hire.as_ref())
+        .filter(|project| project.attempt == attempt)
+    else {
+        return;
+    };
+    let (id, name, fingerprint, computer) = (
+        project.id.clone(),
+        project.name.clone(),
+        project.fingerprint.clone(),
+        project.computer.clone(),
+    );
+    crate::dialog::hire::open_added_project(s, &id, &name, &fingerprint, &computer, tx);
 }
 
 /// Drops the line above a pane once its window no longer shows the pane:
@@ -1320,9 +1450,19 @@ pub(super) fn forget_made(s: &mut App) -> bool {
     true
 }
 
+/// Notes what the open form's Computer choice says now. Returns whether that
+/// changed.
+pub(super) fn follow_offers(s: &mut App) -> bool {
+    let offered = choice_words(s);
+    if Shown::peek(&s.panes.projects).offered == offered {
+        return false;
+    }
+    s.panes.projects.offered = offered;
+    true
+}
+
 /// The open form's Computer choice, each line's words and whether it can be
-/// picked, for a test.
-#[cfg(test)]
+/// picked.
 pub(super) fn choice_words(s: &App) -> Vec<(String, bool)> {
     let Some(form) = s.panes.projects.form.as_ref() else {
         return Vec::new();

@@ -163,7 +163,7 @@ fn dispatch(
         .unwrap()
 }
 
-async fn handoff(
+pub(super) async fn handoff(
     rules: &mut Rules,
     live: &SendContext<'_, impl TimeZone>,
     clock: impl FnOnce() -> i64,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::panes::call_view::line_count;
+use crate::panes::work::Phase;
 
 mod message;
 
@@ -145,13 +146,14 @@ fn run(held: &Held<'_>, work_id: Option<&str>) -> Option<View> {
     }
     view.parts.push(Part::Facts(facts));
     if launch.is_some() {
-        let (kind, label, words) = match held.record("state") {
-            Some("done" | "delivered") => (
+        let (kind, label, words) = match held.record("state").map(Phase::of) {
+            Some(Phase::Done | Phase::Delivered) => (
                 StateKind::Ended(CompletionMark::Package),
                 "Delivered",
                 "The worker delivered its work.",
             ),
-            Some("failed") => (StateKind::Failed, "Failed", "The worker failed."),
+            Some(Phase::Failed) => (StateKind::Failed, "Failed", "The worker failed."),
+            Some(Phase::Stopped) => (StateKind::Info, "Stopped", "The worker stopped."),
             _ => (StateKind::Running, "Started", "The worker started."),
         };
         if let Some(head) = &mut view.head {

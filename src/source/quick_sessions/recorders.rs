@@ -204,8 +204,10 @@ impl Script {
         self.sent.lock().unwrap().clone()
     }
 
-    /// How many quick-session requests of `method` were sent.
-    pub(crate) fn count(&self, method: &str) -> usize {
+    /// Only the list, watch and persona reads in `SESSION_METHODS` pass
+    /// through this log. Inspect the receiving service for writes.
+    fn count(&self, method: &str) -> usize {
+        assert!(SESSION_METHODS.contains(&method));
         self.sent()
             .iter()
             .filter(|line| line.split(' ').next() == Some(method))
@@ -509,6 +511,15 @@ impl Recorder {
     /// Takes the exact request bytes, including any separately sent payload.
     pub(crate) fn take_captured(&self) -> Vec<Captured> {
         std::mem::take(&mut *self.captured.lock().unwrap())
+    }
+
+    /// Observe the write before releasing its reply without taking it away
+    /// from the final check of the request bytes and number of writes.
+    pub(crate) fn received_change(&self, method: &str) -> bool {
+        self.captured.lock().unwrap().iter().any(|call| {
+            matches!(call.kind, Kind::Change(_))
+                && serde_json::from_slice::<Value>(&call.body).unwrap()["method"] == method
+        })
     }
 
     /// The answer to the next request of `method` is lost on the way back.

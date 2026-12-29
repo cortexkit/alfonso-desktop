@@ -238,7 +238,7 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
         let sent = accepting(&s, request.clone());
         assert_eq!(
             sent.params()["accepts"],
-            serde_json::json!(["picks.packages", "flow.growth_text"])
+            serde_json::json!(["picks.packages", "flow.growth_text", "package.changelog"])
         );
     }
     // A service that offers lists with permissions to sign changes nothing
@@ -253,7 +253,12 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
         let sent = accepting(&s, request.clone());
         assert_eq!(
             sent.params()["accepts"],
-            serde_json::json!(["picks.packages", "flow.growth_text", "picks.grant"])
+            serde_json::json!([
+                "picks.packages",
+                "flow.growth_text",
+                "package.changelog",
+                "picks.grant"
+            ])
         );
     }
 }

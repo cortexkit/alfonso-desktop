@@ -178,3 +178,57 @@ fn a_section_mark_on_a_group_or_inside_one_is_ignored() {
         ]
     );
 }
+
+/// What stands in place of a section whose page shows only `row`: its name and
+/// its line, or none when the section keeps its heading.
+fn lone(properties: Value, row: &str) -> Option<(String, Option<String>)> {
+    let schema = schema(properties);
+    let sections = form_sections(&schema.fields);
+    let mut all = sections.iter();
+    let found = all.find_map(|section| {
+        let only = section.fields.iter().find(|field| field.pointer == row)?;
+        Some(section.lone_row(only))
+    });
+    let row = found.expect("a section holds the row")?;
+    Some((super::label_of(&row), row.description))
+}
+
+#[test]
+fn a_groups_own_switch_takes_the_groups_name_and_keeps_the_fuller_line() {
+    let mural = json!({"mural": {"type": "object", "title": "Memory mural",
+        "description": "The memory mural.", "properties": {
+            "enabled": {"type": "boolean", "title": "Enable memory mural",
+                "description": "Draws the memories that didn't fit."},
+            "size": {"type": "integer"}}}});
+    let words = Some("Draws the memories that didn't fit.".to_owned());
+    assert_eq!(
+        lone(mural.clone(), "/mural/enabled"),
+        Some(("Memory mural".into(), words))
+    );
+    assert_eq!(
+        lone(mural, "/mural/size"),
+        None,
+        "Size alone doesn't say whose it is"
+    );
+    let board = json!({"board": {"type": "object", "title": "Board",
+        "description": "Board.", "properties": {
+            "enabled": {"type": "boolean", "description": "Enabled."}}}});
+    assert_eq!(
+        lone(board, "/board/enabled"),
+        Some(("Board".into(), None)),
+        "neither line says more than the names"
+    );
+}
+
+#[test]
+fn a_lone_setting_that_names_its_section_needs_no_heading() {
+    let voice = |title: &str| {
+        json!({"model": {"type": "string", "title": title,
+            "x-ck-section": "Voice messages"}})
+    };
+    assert_eq!(
+        lone(voice("Voice message model"), "/model"),
+        Some(("Voice message model".into(), None))
+    );
+    assert_eq!(lone(voice("Model"), "/model"), None);
+}

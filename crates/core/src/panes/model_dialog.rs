@@ -15,6 +15,7 @@ use crate::gate::Operation;
 use crate::model::{Model, Source};
 use crate::panes::chat_speed::Model as Counted;
 use crate::panes::details_dialog::harness::Offered;
+use crate::panes::model_gone::Gone;
 use crate::wire::details::AgentDetails;
 use crate::wire::head_model::{self, Billing, Changed, Choice, Choices, Refused, Selection};
 use crate::wire::model_names::{self, Names};
@@ -26,6 +27,9 @@ pub const WIDTH: f32 = 720.;
 pub const SUBTITLE: &str = "Changes take effect on the next run.";
 /// The title over the picker of a form that starts or makes a chat.
 pub const CHOOSE_TITLE: &str = "Choose a model";
+/// The title and the main button where the pick joins a task's own order.
+pub const ADD_TITLE: &str = "Add a model";
+pub const ADD: &str = "Add model";
 /// The button that puts the pick into that form.
 pub const USE: &str = "Use this model";
 /// The search field's prompt and spoken label.
@@ -92,6 +96,12 @@ pub fn choose_subtitle(harness: &str, computer: Option<&str>) -> String {
         Some(computer) => format!("{runner} on {computer}"),
         None => runner,
     }
+}
+
+/// The line under [`ADD_TITLE`]: the task whose order the model joins, and
+/// where.
+pub fn add_subtitle(task: &str) -> String {
+    format!("{task} \u{b7} It joins at the end of your order")
 }
 
 /// The effort and the service level that `selection` names, as a form writes
@@ -224,43 +234,22 @@ pub fn chat_counted(
     let chosen = chat_selection(hosted, reader, "")?;
     let id = chosen.id();
     let counted = Counted::new(chosen.provider, chosen.model, chosen.tier)?;
-    Some((counted, model_name(&id, &model_words(&id), names)))
+    Some((
+        counted,
+        model_name(&id, &model_names::made_of_id(&id), names),
+    ))
 }
 
-/// The app's own reading of an id the catalog doesn't name. A provider
-/// precedes the model when present, and some providers put a path before the
-/// model's own name (`@cf/meta/llama-3.1-8b`, `accounts/fireworks/models/…`),
-/// so the model is the id's last part.
-fn model_words(id: &str) -> String {
-    let model = id.split('/').rfind(|part| !part.is_empty()).unwrap_or(id);
-    let mut words: Vec<String> = Vec::new();
-    let mut last_was_number = false;
-    for token in model.split('-').filter(|token| !token.is_empty()) {
-        let is_number = token.chars().all(|c| c.is_numeric() || c == '.');
-        if is_number && last_was_number {
-            if let Some(last) = words.last_mut() {
-                last.push('.');
-                last.push_str(token);
-            }
-        } else if is_number && let Some(gpt) = words.last_mut().filter(|word| *word == "GPT") {
-            gpt.push('-');
-            gpt.push_str(token);
-        } else if token.eq_ignore_ascii_case("gpt") {
-            words.push("GPT".into());
-        } else {
-            let mut chars = token.chars();
-            words.push(
-                chars
-                    .next()
-                    .into_iter()
-                    .flat_map(char::to_uppercase)
-                    .chain(chars)
-                    .collect(),
-            );
-        }
-        last_was_number = is_number;
-    }
-    words.join(" ")
+/// The name alone of the model the composer is about to show, without its
+/// effort and speed.
+pub fn chat_model_name(
+    hosted: Option<&Selection>,
+    reader: Option<&NextModel>,
+    reported: &str,
+    names: &Names,
+) -> Option<String> {
+    let id = chat_model_id(hosted, reader, reported)?;
+    Some(model_name(&id, &model_names::made_of_id(&id), names))
 }
 
 /// Names the model while keeping the effort and speed the runner reports.
@@ -280,7 +269,7 @@ pub fn chat_model(
         variant,
         tier,
     } = chosen;
-    let display = model_name(&id, &model_words(&id), names);
+    let display = model_name(&id, &model_names::made_of_id(&id), names);
     let default = match variant {
         Some(_) => None,
         None => reader
@@ -309,7 +298,7 @@ fn model_name(id: &str, unnamed: &str, names: &Names) -> String {
     match names.get(id) {
         Some(Some(name)) => name.name.clone(),
         Some(None) => unnamed.to_owned(),
-        None => model_words(id),
+        None => model_names::made_of_id(id),
     }
 }
 
@@ -457,6 +446,10 @@ pub trait ListedModel {
     fn provider(&self) -> &str;
     fn model(&self) -> &str;
     fn billing(&self) -> Billing;
+    /// The name the list itself gives the model, ahead of the catalog's.
+    fn title(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl ListedModel for Choice {
@@ -484,6 +477,10 @@ impl ListedModel for crate::panes::settings::models::Offer {
 
     fn billing(&self) -> Billing {
         self.billing
+    }
+
+    fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 }
 
@@ -522,7 +519,10 @@ struct Label {
 /// its name, and models of one provider whose names coincide keep their
 /// exact ids beside theirs, so no two choices look like one. With `exact`,
 /// a search also finds each model by "provider/model" exactly as written.
-fn labels<M: ListedModel>(models: &[M], names: &Names, exact: bool) -> Vec<Label> {
+/// With `once`, models of different providers stand in one list with nothing
+/// to tell the providers, so their names are kept apart as well.
+fn labels<M: ListedModel>(models: &[M], names: &Names, exact: bool, once: bool) -> Vec<Label> {
+    let group = |choice: &M| if once { "" } else { choice.provider() }.to_owned();
     let providers: Vec<String> = models
         .iter()
         .map(|choice| crate::analytics::provider_name(choice.provider()))
@@ -530,6 +530,9 @@ fn labels<M: ListedModel>(models: &[M], names: &Names, exact: bool) -> Vec<Label
     let named: Vec<String> = models
         .iter()
         .map(|choice| {
+            if let Some(title) = choice.title() {
+                return title.to_owned();
+            }
             let id = model_names::id(choice.model(), Some(choice.provider()));
             model_name(&id, choice.model(), names)
         })
@@ -541,10 +544,10 @@ fn labels<M: ListedModel>(models: &[M], names: &Names, exact: bool) -> Vec<Label
             .or_default()
             .insert(choice.provider());
     }
-    let mut alike: HashMap<(&str, String), usize> = HashMap::new();
+    let mut alike: HashMap<(String, String), usize> = HashMap::new();
     for (choice, name) in models.iter().zip(&named) {
         *alike
-            .entry((choice.provider(), name.to_lowercase()))
+            .entry((group(choice), name.to_lowercase()))
             .or_default() += 1;
     }
     models
@@ -556,13 +559,12 @@ fn labels<M: ListedModel>(models: &[M], names: &Names, exact: bool) -> Vec<Label
             } else {
                 provider.clone()
             };
-            let model = if alike[&(choice.provider(), model.to_lowercase())] > 1
-                && *model != choice.model()
-            {
-                format!("{model} ({})", choice.model())
-            } else {
-                model.clone()
-            };
+            let model =
+                if alike[&(group(choice), model.to_lowercase())] > 1 && *model != choice.model() {
+                    format!("{model} ({})", choice.model())
+                } else {
+                    model.clone()
+                };
             let mut found_in = format!(
                 "{provider} {} {model} {} {}",
                 choice.provider(),
@@ -596,20 +598,26 @@ pub struct Group<'a> {
     pub provider_id: &'a str,
     /// The provider as a person reads it.
     pub provider: &'a str,
-    pub billing: Billing,
+    /// How the models under it are paid for. None in a list that says
+    /// nothing of that for any model.
+    pub billing: Option<Billing>,
     /// Whether it is the list's first line, which has no rule above it.
     pub first: bool,
 }
 
 impl Group<'_> {
-    /// The words for its billing, at the heading's end.
-    pub fn billing_words(&self) -> &'static str {
-        billing_words(self.billing)
+    /// The words for its billing, at the heading's end, where the list says
+    /// any.
+    pub fn billing_words(&self) -> Option<&'static str> {
+        self.billing.map(billing_words)
     }
 
     /// What a screen reader calls the heading: "OpenAI, Subscription".
     pub fn spoken(&self) -> String {
-        format!("{}, {}", self.provider, self.billing_words())
+        match self.billing_words() {
+            Some(billing) => format!("{}, {billing}", self.provider),
+            None => self.provider.to_owned(),
+        }
     }
 }
 
@@ -725,12 +733,18 @@ pub fn list_key(key: &str) -> Option<ListKey> {
 /// list of models, and the lines they leave in sight: the two columns that
 /// both the Fonso's model dialog and Settings' model choice show. It holds
 /// models only by their place in the list it is given each time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Listing {
     /// How each model of the list is named, by its place in it.
     labels: Vec<Label>,
     /// Whether a search also finds a model by its exact "provider/model".
     exact: bool,
+    /// Whether the list says nothing of how its models are paid for, so no
+    /// heading does either.
+    unpriced: bool,
+    /// Whether each model stands in the list once, whichever providers have
+    /// it. No heading names a provider then.
+    once: bool,
     /// The search's words, in lower case.
     words: Vec<String>,
     /// The provider whose models alone show; none shows every provider's.
@@ -760,9 +774,32 @@ impl Listing {
         }
     }
 
+    /// [`Self::exact`] over a list that doesn't say how its models are paid
+    /// for: one that a setting's own schema gives.
+    pub fn unpriced() -> Self {
+        Self {
+            unpriced: true,
+            ..Self::exact()
+        }
+    }
+
+    /// [`Self::exact`] over a list that names each model once, whichever
+    /// providers have it.
+    pub fn once() -> Self {
+        Self {
+            once: true,
+            ..Self::exact()
+        }
+    }
+
+    /// Whether the list says how its models are paid for.
+    pub fn priced(&self) -> bool {
+        !self.unpriced
+    }
+
     /// Names `models` from `names`. Returns whether any name changed.
     pub fn rename<M: ListedModel>(&mut self, models: &[M], names: &Names) -> bool {
-        let labels = labels(models, names, self.exact);
+        let labels = labels(models, names, self.exact, self.once);
         if labels == self.labels {
             return false;
         }
@@ -838,6 +875,11 @@ impl Listing {
         (next != now).then(|| ids[next].clone())
     }
 
+    /// Whether the search holds words.
+    fn searches(&self) -> bool {
+        !self.words.is_empty()
+    }
+
     fn found(&self, at: usize) -> bool {
         self.labels.get(at).is_some_and(|label| {
             self.words
@@ -871,6 +913,9 @@ impl Listing {
             order.entry(models[at].provider()).or_insert(next);
         }
         rows.sort_by_key(|&at| {
+            if self.once {
+                return (0, 0);
+            }
             (
                 order[models[at].provider()],
                 billing_rank(models[at].billing()),
@@ -880,7 +925,7 @@ impl Listing {
         let mut group = None;
         for &at in &rows {
             let this = Some((models[at].provider(), models[at].billing()));
-            if group != this {
+            if group != this && !self.once {
                 lines.push(Place::Group(at));
                 group = this;
             }
@@ -895,6 +940,21 @@ impl Listing {
     /// The places in the list of the models drawn, in order.
     pub fn rows(&self) -> &[usize] {
         &self.rows
+    }
+
+    /// Keep the common search and keyboard order, but let a short list of
+    /// speech models group by where the recording goes, not by provider.
+    pub fn group_speech<M: ListedModel>(&mut self, models: &[M]) {
+        self.lines.clear();
+        let mut local = None;
+        for &at in &self.rows {
+            let provider = models[at].provider();
+            if !provider.is_empty() && local != Some(provider == "local") {
+                self.lines.push(Place::Group(at));
+                local = Some(provider == "local");
+            }
+            self.lines.push(Place::Model(at));
+        }
     }
 
     /// How many lines the list of models draws: its models and a heading
@@ -942,7 +1002,7 @@ impl Listing {
         Some(Group {
             provider_id: model.provider(),
             provider: &self.labels.get(at)?.provider,
-            billing: model.billing(),
+            billing: (!self.unpriced).then(|| model.billing()),
             first: line == 0,
         })
     }
@@ -1063,6 +1123,9 @@ enum For {
     /// A quick session that runs, whose computer takes the pick. Its request
     /// names an effort and a level as a form's does: only those chosen.
     Session,
+    /// A task's own order of models, which the pick joins with one effort. A
+    /// model that can't join without one starts on its default.
+    Order,
 }
 
 /// The dialog's current selection, search, filters, choices and change
@@ -1083,6 +1146,13 @@ pub struct Picker {
     tier: Option<String>,
     sending: bool,
     note: Option<String>,
+    /// Why the model in use can't be used, which the first line says. Nothing
+    /// is picked then until the person picks: a pick made for them would look
+    /// like the model in use.
+    gone: Option<Gone>,
+    /// The person picked a model, an effort or a speed. A list that comes
+    /// later picks for itself what is in use.
+    chosen: bool,
 }
 
 #[cfg(test)]
@@ -1093,7 +1163,9 @@ fn empty_model_reasons_in_model_change_require_a_returned_list() {
         assert!(picker.empty_models("pi", None).is_none());
         picker.show_choices(choices, &Names::default());
         let notice = picker.empty_models("pi", None).unwrap();
-        assert!(notice.words.contains("Pi"));
+        // Withheld keys are withheld from every program alike.
+        assert_eq!(notice.words.contains("Pi"), !picker.keys_withheld());
+        assert_eq!(notice.withheld.is_empty(), !picker.keys_withheld());
         assert_eq!(notice.open, open);
     }
 }
@@ -1111,6 +1183,8 @@ impl Picker {
             listing: Listing::default(),
             sending: false,
             note: None,
+            gone: None,
+            chosen: false,
         }
     }
 
@@ -1134,8 +1208,29 @@ impl Picker {
             listing: Listing::default(),
             sending: false,
             note: None,
+            gone: None,
+            chosen: false,
         };
         picker.show_choices(offers.choices(), names);
+        picker
+    }
+
+    /// A picker for a model that joins a task's own order, among `choices`.
+    pub fn for_order(choices: Choices, names: &Names) -> Self {
+        let mut picker = Self {
+            chooses: For::Order,
+            variant: None,
+            tier: None,
+            current: None,
+            listed: Listed::Reading,
+            model: None,
+            listing: Listing::default(),
+            sending: false,
+            note: None,
+            gone: None,
+            chosen: false,
+        };
+        picker.show_choices(choices, names);
         picker
     }
 
@@ -1152,6 +1247,38 @@ impl Picker {
             listing: Listing::default(),
             sending: false,
             note: None,
+            gone: None,
+            chosen: false,
+        }
+    }
+
+    /// Says in the first line why the model in use can't be used, or stops
+    /// saying so. Returns whether that changed.
+    pub fn say_gone(&mut self, gone: Option<Gone>) -> bool {
+        if self.gone == gone {
+            return false;
+        }
+        self.gone = gone;
+        if !self.chosen {
+            self.model = self
+                .choices()
+                .and_then(|choices| choices.models.iter().position(|m| self.is_current(m)));
+            self.check_options(false);
+        }
+        self.settle();
+        true
+    }
+
+    /// Why the model in use can't be used, where that is known.
+    pub fn gone(&self) -> Option<Gone> {
+        self.gone
+    }
+
+    /// The model the picker was opened for, and the list it holds, once read.
+    pub fn in_question(&self) -> Option<(&Selection, &Choices)> {
+        match &self.listed {
+            Listed::Read(choices) => Some((self.current.as_ref()?, choices)),
+            Listed::Reading | Listed::Failed(_) => None,
         }
     }
 
@@ -1239,6 +1366,9 @@ impl Picker {
                 .tier
                 .take()
                 .filter(|tier| choice.service_tiers.contains(tier));
+            if self.chooses == For::Order && self.variant.is_none() {
+                self.variant = choice.default_variant.clone();
+            }
             return;
         }
         if self
@@ -1334,6 +1464,11 @@ impl Picker {
             if choices.empty_reason == Some(head_model::EmptyReason::ListPending))
     }
 
+    /// Whether the list is empty because routing may not see some keys.
+    pub fn keys_withheld(&self) -> bool {
+        matches!(&self.listed, Listed::Read(choices) if choices.withheld().is_some())
+    }
+
     fn choices(&self) -> Option<&Choices> {
         match &self.listed {
             Listed::Read(choices) if !choices.models.is_empty() => Some(choices),
@@ -1402,12 +1537,16 @@ impl Picker {
     /// is sent.
     fn settle(&mut self) {
         self.refilter();
+        // A search still picks its first find, which Return then takes.
+        if self.gone.is_some() && self.model.is_none() && !self.listing.searches() {
+            return;
+        }
         if let Some(&first) = self.listing.rows().first()
             && !self
                 .model
                 .is_some_and(|at| self.listing.rows().contains(&at))
         {
-            self.pick(first);
+            self.pick_first(first);
         }
     }
 
@@ -1495,6 +1634,7 @@ impl Picker {
         }
         let at = rows[next];
         self.pick(at);
+        self.chosen = true;
         self.picked_line()
     }
 
@@ -1513,14 +1653,24 @@ impl Picker {
             return false;
         };
         self.pick(at);
+        self.chosen = true;
         true
     }
 
-    /// Picks model `at`, keeping the effort and speed picked where it offers
-    /// them, and otherwise its own default effort and the standard speed.
+    /// Picks model `at`, checking which options still apply to the new model.
     pub fn pick(&mut self, at: usize) {
+        self.chosen = true;
+        self.pick_first(at);
+    }
+
+    /// The same for a model the list picks because it stands first.
+    fn pick_first(&mut self, at: usize) {
         if self.choices().and_then(|c| c.models.get(at)).is_none() {
             return;
+        }
+        // An effort on the previous model wasn’t a choice for this one.
+        if matches!(self.chooses, For::Form { .. }) && self.model != Some(at) {
+            self.variant = None;
         }
         self.model = Some(at);
         self.check_options(true);
@@ -1568,6 +1718,7 @@ impl Picker {
         {
             return;
         }
+        self.chosen = true;
         match row {
             Options::Effort => self.variant = Some(option.into()),
             Options::Speed => {
@@ -1618,6 +1769,12 @@ impl Picker {
         })
     }
 
+    /// Whether the person picked something other than what is in use, and it
+    /// isn't on its way.
+    pub fn holds_a_pick(&self) -> bool {
+        self.chosen && !self.sending && self.differs()
+    }
+
     /// Whether the pick differs from what the Alfonso is already using.
     pub fn differs(&self) -> bool {
         self.selection().is_some_and(|to| Some(to) != self.current)
@@ -1630,7 +1787,7 @@ impl Picker {
     pub fn can_change(&self) -> bool {
         match self.chooses {
             For::Alfonso => !self.sending && self.differs(),
-            For::Form { .. } => self.selection().is_some(),
+            For::Form { .. } | For::Order => self.selection().is_some(),
             For::Session => !self.sending && self.selection().is_some(),
         }
     }
@@ -1646,6 +1803,7 @@ impl Picker {
         self.choices()?;
         Some(match self.chooses {
             For::Form { .. } => USE,
+            For::Order => ADD,
             For::Alfonso | For::Session if self.sending => CHANGING,
             For::Session => USE,
             For::Alfonso => CHANGE,
@@ -2089,6 +2247,51 @@ mod tests {
         assert_eq!(picker.button(), Some(CHANGING));
         assert!(!picker.can_change());
         assert!(picker.change("example").is_none());
+    }
+
+    /// While the model in use can't be used, the list picks nothing for the
+    /// person: a pick made for them would look like the model in use.
+    #[test]
+    fn nothing_is_picked_while_the_model_in_use_is_gone_until_the_person_picks() {
+        let mut picker = open(("deepseek", "deepseek-v4"), sample());
+        assert!(picked(&picker).is_some(), "as every list does otherwise");
+        assert!(picker.say_gone(Some(Gone::NotSignedIn)));
+        assert!(!picker.say_gone(Some(Gone::NotSignedIn)));
+        assert_eq!(picked(&picker), None);
+        assert!(lines(&picker).iter().all(|line| !line.ends_with('*')));
+        assert_eq!(picker.button(), Some(CHANGE));
+        assert!(picker.offered_change().is_none());
+        assert!(
+            (0..picker.line_count()).all(|at| match picker.line(at).unwrap() {
+                Line::Model(row) => !row.in_use,
+                Line::Group(_) => true,
+            })
+        );
+
+        // A new list and the filters pick none either.
+        let mut fewer = sample();
+        fewer.models.pop();
+        assert!(picker.refresh_choices(fewer, &sample_names()));
+        picker.show_paid(true);
+        assert_eq!(picked(&picker), None);
+
+        // The arrows begin at the first line, and a search picks its find.
+        picker.step(1).unwrap();
+        let first = picked(&picker).expect("the first model");
+        assert!(picker.say_gone(None));
+        assert_eq!(picked(&picker), Some(first), "the person's own pick stays");
+
+        let mut picker = open(("deepseek", "deepseek-v4"), sample());
+        picker.say_gone(Some(Gone::NotSignedIn));
+        picker.find("sonnet");
+        assert_eq!(
+            picked(&picker).as_deref(),
+            Some("anthropic/claude-sonnet-5-5")
+        );
+        // Known to work after all, the list shows as it does for any model.
+        picker.find("");
+        assert!(picker.say_gone(None));
+        assert!(picked(&picker).is_some());
     }
 
     #[test]
@@ -2786,6 +2989,43 @@ mod tests {
             Some("openai/gpt-5.4"),
             "a new list keeps the pick it still holds"
         );
+    }
+
+    /// A list that a setting's schema gives names its models itself, ahead of
+    /// the catalog, and says nothing of what they cost.
+    #[test]
+    fn a_list_with_titles_of_its_own_reads_by_them_and_says_no_billing() {
+        use crate::panes::settings::models::Offer;
+        let offer = |model: &str, title: Option<&str>| Offer {
+            provider: "openai".into(),
+            model: model.into(),
+            billing: Billing::Unknown,
+            title: title.map(str::to_owned),
+        };
+        let offers = [
+            offer("gpt-5.4", Some("The setting's name")),
+            offer("x", None),
+        ];
+        let mut listing = Listing::unpriced();
+        listing.rename(&offers, &sample_names());
+        listing.refilter(&offers);
+        assert!(!listing.priced());
+        let group = listing.group(&offers, 0).unwrap();
+        assert_eq!(
+            (group.billing_words(), group.spoken()),
+            (None, "OpenAI".into())
+        );
+        let name = |at: usize| listing.label(at).unwrap().1.to_owned();
+        assert_eq!([name(0), name(1)], ["The setting's name", "X"]);
+        listing.search("setting's gpt-5.4");
+        listing.refilter(&offers);
+        assert_eq!(listing.rows(), [0], "found by its title and by its id");
+
+        let mut priced = Listing::exact();
+        priced.rename(&offers, &sample_names());
+        priced.refilter(&offers);
+        let group = priced.group(&offers, 0).unwrap();
+        assert_eq!(group.spoken(), "OpenAI, Billing unknown");
     }
 
     #[test]

@@ -230,6 +230,26 @@ impl Report<'_> {
         }
     }
 
+    /// Whether Subconscious says that it doesn't know this copy and that it
+    /// can't open the installed one either, such as with a release list that
+    /// it can't verify. For a copy that it knew before it restarted, that is no
+    /// reason to go on in silence, as [`Verdict::Open`] would.
+    pub fn turned_away(&self) -> bool {
+        let forgotten = matches!(
+            (self.platform, self.description),
+            (
+                Platform::WindowsOrLinux,
+                Description::Described {
+                    operator_app: None,
+                    dev_build: None,
+                },
+            )
+        );
+        forgotten
+            && matches!(self.launch_check, LaunchCheck::Reason(_))
+            && !self.launch_check.is_ready()
+    }
+
     /// For the log, when the workspace opens for a copy that wasn't positively
     /// recognised: what Subconscious reported. `None` when it was recognised,
     /// or when the page shows instead. The names are all fixed here, so no
@@ -373,8 +393,16 @@ pub struct Limits {
 impl Limits {
     pub const AFTER_THE_QUIT: Self = Self {
         connection: Duration::from_secs(5),
-        answer: Duration::from_secs(10),
+        // The service may place an update or ask the person to verify a
+        // test build. Giving up early doesn't cancel that launch.
+        answer: super::CONFIRMATION_TIMEOUT,
     };
+
+    async fn opening<T>(self, reply: impl Future<Output = T>) -> Result<T, NotOpened> {
+        tokio::time::timeout(self.answer, reply)
+            .await
+            .map_err(|_| NotOpened::NoAnswerInTime)
+    }
 }
 
 /// Why nothing says that the installed copy opens.
@@ -440,9 +468,9 @@ pub async fn open_installed(
         .await
         .map_err(|_| NotOpened::NoConnectionInTime)?
         .map_err(NotOpened::NoConnection)?;
-    tokio::time::timeout(limits.answer, consumer.app_open(APP))
-        .await
-        .map_err(|_| NotOpened::NoAnswerInTime)?
+    limits
+        .opening(consumer.app_open(APP))
+        .await?
         .map_err(NotOpened::Failed)
 }
 
@@ -1014,6 +1042,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_forgotten_copy_that_cant_be_opened_again_is_turned_away() {
+        let elsewhere = Platform::WindowsOrLinux;
+        let says =
+            |platform, description, check| report(platform, description, check).turned_away();
+        for reason in [
+            "index_missing",
+            "not_trusted",
+            "a reason of a later version",
+        ] {
+            assert!(says(elsewhere, NEITHER, LaunchCheck::Reason(reason)));
+            assert!(!says(Platform::MacOs, NEITHER, LaunchCheck::Reason(reason)));
+            assert!(!says(
+                elsewhere,
+                Description::NoSuchCheck,
+                LaunchCheck::Reason(reason)
+            ));
+        }
+        for check in [
+            LaunchCheck::Reason("ready_release"),
+            LaunchCheck::Reason("ready_test_build"),
+            LaunchCheck::Absent,
+            LaunchCheck::Failed,
+        ] {
+            assert!(!says(elsewhere, NEITHER, check));
+        }
+    }
+
+    #[test]
     fn a_copy_the_launcher_started_directly_opens_the_workspace() {
         for (reason, name) in [
             ("not_trusted", "not recognised, launch check not_trusted"),
@@ -1176,6 +1232,24 @@ mod tests {
                 choice: "Open Alfonso again".into(),
             }
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reopening_allows_time_to_place_an_update_or_confirm_a_test_build() {
+        let limits = Limits::AFTER_THE_QUIT;
+        for seconds in [12, 60, 290] {
+            let answer = limits
+                .opening(async {
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
+                    "launched"
+                })
+                .await;
+            assert!(matches!(answer, Ok("launched")), "{seconds}s: {answer:?}");
+        }
+        let started = tokio::time::Instant::now();
+        let answer = limits.opening(std::future::pending::<()>()).await;
+        assert!(matches!(answer, Err(NotOpened::NoAnswerInTime)));
+        assert_eq!(started.elapsed(), Duration::from_secs(300));
     }
 
     #[tokio::test(start_paused = true)]

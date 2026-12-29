@@ -11,8 +11,8 @@
 //! explanation; other failures keep the app's ordinary wording.
 //!
 //! Times are said as a message's time is, by [`written_at`], on the model's
-//! clock. A pause with a retry time follows a failed run, and Magic Context
-//! tries again by itself at that time. No line counts down to it or turns
+//! clock. A changed spending approval has a pause but no scheduled retry.
+//! Other timed pauses follow a failed run. No line counts down to it or turns
 //! into "summarizing" when it passes: the line keeps saying when it tries
 //! again until Magic Context says it runs. A pause with no time is not a
 //! failure, as after Magic Context restarted: summarizing carries on with the
@@ -23,11 +23,8 @@ use crate::model::{number, written_at};
 use crate::wire::commands::AttemptState;
 use crate::wire::summarizer::{Cause, Ended, How, State, StopReason, Summarizer, WaitOn, Wrapup};
 
-// Keep the new notice out of the shipped app until its wording and layout are approved.
-const NO_MODEL_OFFERED: bool = false;
-
 pub const NO_MODEL: &str = "No model for summaries";
-pub const MODEL_ROUTING: &str = "AI Model Routing…";
+pub const MODEL_ROUTING: &str = crate::panes::empty_models::Open::Routing.label();
 /// What to do, for when AI Model Routing gave no sentence of its own.
 const CHOOSE_ONE: &str = "Choose a model for summaries in the settings of AI Model Routing.";
 
@@ -39,11 +36,10 @@ pub struct NoModel {
     pub retry: Option<String>,
 }
 
-pub fn no_model(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<NoModel> {
-    if !(NO_MODEL_OFFERED || scene || cfg!(any(test, feature = "test-support"))) {
+pub fn no_model(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<NoModel> {
+    let Cause::NoModel { message } = summarizer.cause.as_ref()? else {
         return None;
-    }
-    let Cause::NoModel { message } = summarizer.cause.as_ref()?;
+    };
     let (tone, until) = match summarizer.state {
         State::Waiting { until_ms, .. } => (Tone::Wait, until_ms),
         State::Paused { until_ms } => (Tone::Fail, until_ms),
@@ -160,8 +156,13 @@ enum Phase<'a> {
 enum Going {
     Running,
     Waiting { on: WaitOn, until_ms: Option<i64> },
+    SpendingChanged,
     Paused { until_ms: Option<i64> },
 }
+
+const COST_CHANGED: &str = "Summary paused · spending approval changed";
+const NEXT_COST: &str =
+    "The previous approval no longer applies. The next summary will check the current cost.";
 
 /// `skip` is the start of an ended run to leave out, as one that ended
 /// before the sheet's own run was accepted.
@@ -175,6 +176,9 @@ fn phase(summarizer: &Summarizer, skip: Option<i64>) -> Phase<'_> {
     let going = match summarizer.state {
         State::Running => Some(Going::Running),
         State::Waiting { on, until_ms } => Some(Going::Waiting { on, until_ms }),
+        State::Paused { .. } if summarizer.cause == Some(Cause::SpendingPlacementChanged) => {
+            Some(Going::SpendingChanged)
+        }
         State::Paused { until_ms } => Some(Going::Paused { until_ms }),
         State::Idle | State::Other => None,
     };
@@ -216,6 +220,12 @@ fn messages(n: u64) -> String {
     }
 }
 
+/// "36 messages wait".
+fn wait(n: u64) -> String {
+    let verb = if n == 1 { "waits" } else { "wait" };
+    format!("{} {verb}", messages(n))
+}
+
 fn runs(n: u64) -> String {
     match n {
         1 => "1 run".into(),
@@ -241,7 +251,7 @@ fn stop_reason(how: How) -> Option<&'static str> {
 }
 
 /// The line under the Context pane's meter, or none while nothing goes on.
-pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<PaneLine> {
+pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLine> {
     let at = |ms| written_at(ms, now, zone);
     let count = |wrapup: Option<&Wrapup>| {
         wrapup.map(done_of).or_else(|| {
@@ -250,13 +260,17 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> 
                 .map(|n| format!("{} waiting", number(n as f64)))
         })
     };
-    if let Some(no_model) = no_model(summarizer, now, zone, scene)
+    if let Some(no_model) = no_model(summarizer, now, zone)
         && let Phase::Going(_, wrapup) = phase(summarizer, None)
     {
         return Some(PaneLine {
             tone: no_model.tone,
             words: NO_MODEL.into(),
-            count: count(wrapup),
+            // Nothing runs, so this says what waits and not how far a run got.
+            count: match wrapup {
+                Some(wrapup) => Some(done_of(wrapup)),
+                None => summarizer.unsummarized_messages.map(wait),
+            },
             share: wrapup.map(share),
             sub: None,
             no_model: Some(no_model),
@@ -269,6 +283,14 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> 
             count: count(wrapup),
             share: wrapup.map(share),
             sub: wrapup.map(|w| format!("Started {} · run {}", at(w.started_ms), run_now(w))),
+            no_model: None,
+        },
+        Phase::Going(Going::SpendingChanged, wrapup) => PaneLine {
+            tone: Tone::Wait,
+            words: COST_CHANGED.into(),
+            count: count(wrapup),
+            share: wrapup.map(share),
+            sub: Some(NEXT_COST.into()),
             no_model: None,
         },
         Phase::Going(Going::Waiting { on, until_ms }, wrapup) => PaneLine {
@@ -345,8 +367,8 @@ pub fn stands_in_chat(summarizer: &Summarizer) -> bool {
 /// The chat's line as a whole sentence, while the summarizer runs, waits or
 /// is paused: the spoken label and tooltip of [`box_line`]'s words. A run
 /// that has ended has no line in the chat.
-pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<ChatLine> {
-    if let Some(no_model) = no_model(summarizer, now, zone, scene) {
+pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLine> {
+    if let Some(no_model) = no_model(summarizer, now, zone) {
         return Some(ChatLine {
             tone: no_model.tone,
             words: [
@@ -366,6 +388,10 @@ pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> 
         None => words,
     };
     let (tone, words) = match phase(summarizer, None) {
+        Phase::Going(Going::SpendingChanged, wrapup) => (
+            Tone::Wait,
+            with_count(format!("{COST_CHANGED}. {NEXT_COST}"), wrapup),
+        ),
         Phase::Going(Going::Running, wrapup) => (
             Tone::Run,
             with_count("Magic Context is summarizing older messages".into(), wrapup),
@@ -419,8 +445,8 @@ pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> 
 /// failed and when it tries again; the count of messages stands only with
 /// a "Summarize history" run that is summarizing now. None when
 /// [`chat_line`] is none.
-pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<ChatLine> {
-    if let Some(no_model) = no_model(summarizer, now, zone, scene) {
+pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLine> {
+    if let Some(no_model) = no_model(summarizer, now, zone) {
         return Some(ChatLine {
             tone: no_model.tone,
             words: NO_MODEL.into(),
@@ -428,6 +454,7 @@ pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> O
     }
     let at = |ms| written_at(ms, now, zone);
     let (tone, words) = match phase(summarizer, None) {
+        Phase::Going(Going::SpendingChanged, _) => (Tone::Wait, COST_CHANGED.into()),
         Phase::Going(Going::Running, Some(wrapup)) => {
             (Tone::Run, format!("Summarizing · {}", done_of(wrapup)))
         }
@@ -472,7 +499,6 @@ pub fn after_run(
     earlier: Option<i64>,
     now: i64,
     zone: Zone,
-    scene: bool,
 ) -> Option<Progress> {
     let accepted =
         matches!(state, Some(AttemptState::Answered(reply)) if reply.outcome == "scheduled");
@@ -490,7 +516,7 @@ pub fn after_run(
         no_model: None,
         goes_on: true,
     };
-    if let Some(no_model) = no_model(summarizer, now, zone, scene)
+    if let Some(no_model) = no_model(summarizer, now, zone)
         && let Phase::Going(_, wrapup) = phase(summarizer, earlier)
     {
         let mut progress = going(no_model.tone, NO_MODEL.into(), wrapup, None);
@@ -498,6 +524,15 @@ pub fn after_run(
         return Some(progress);
     }
     Some(match phase(summarizer, earlier) {
+        Phase::Going(Going::SpendingChanged, wrapup) => Progress {
+            goes_on: false,
+            ..going(
+                Tone::Wait,
+                COST_CHANGED.into(),
+                wrapup,
+                Some(NEXT_COST.into()),
+            )
+        },
         Phase::Going(Going::Running, Some(wrapup)) => going(
             Tone::Run,
             format!(

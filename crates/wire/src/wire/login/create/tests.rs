@@ -111,6 +111,7 @@ fn apikey_create_sends_the_recorded_media_answer_and_reads_a_dropped_group() {
                     id: format!("apikey:{}", params["name"].as_str().unwrap()),
                     incarnation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                     media_dropped: !media,
+                    no_gateway_model: false,
                 }),
                 "{case}"
             );
@@ -124,6 +125,30 @@ fn apikey_create_sends_the_recorded_media_answer_and_reads_a_dropped_group() {
     );
 }
 
+/// The recorded answers come from a vault that doesn't send the member yet,
+/// so it is added to the recorded success here.
+#[test]
+fn a_saved_gateway_says_when_no_model_can_use_it() {
+    let recorded = &samples()["gateway.create"]["success"]["body"]["result"];
+    let read = |coverage: Option<Value>| {
+        let mut result = recorded.clone();
+        if let Some(coverage) = coverage {
+            result["gateway_model_coverage"] = coverage;
+        }
+        let bare = serde_json::to_vec(&result).unwrap();
+        let live = serde_json::to_vec(&json!({"result": result})).unwrap();
+        [live, bare].map(|reply| {
+            let created = decode_created(&reply).expect("the key was saved");
+            assert_eq!(created.id, "apikey:openai-gw-acme");
+            created.no_gateway_model
+        })
+    };
+    assert_eq!(read(Some(json!("none"))), [true, true]);
+    for other in [None, Some(json!("some")), Some(json!(null)), Some(json!(1))] {
+        assert_eq!(read(other.clone()), [false, false], "{other:?}");
+    }
+}
+
 #[test]
 fn every_sampled_gateway_answer_decodes() {
     let samples = samples();
@@ -134,6 +159,7 @@ fn every_sampled_gateway_answer_decodes() {
             id: "apikey:openai-gw-acme".into(),
             incarnation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             media_dropped: false,
+            no_gateway_model: false,
         })
     );
     let rules = gateway["invalid_gateway_settings"].as_object().unwrap();
@@ -417,6 +443,7 @@ fn key_create_sends_the_recorded_media_answer_with_the_cards_reference() {
                 id: "tokenkey:appstoreconnect".into(),
                 incarnation: "<incarnation>".into(),
                 media_dropped: false,
+                no_gateway_model: false,
             })
         );
     }

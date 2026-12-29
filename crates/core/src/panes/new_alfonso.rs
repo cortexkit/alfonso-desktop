@@ -59,6 +59,7 @@ impl Personas {
 
     pub fn fill(&self, form: &mut Form) {
         if self.read == form.personas {
+            form.personas_unchanged();
             return;
         }
         match &self.read {
@@ -80,6 +81,7 @@ pub const CRUMB: &str = "New Fonso";
 pub const PICK_WORKSPACE: &str = "Pick a workspace, or type a new one's name";
 pub const PICK_PROJECT: &str = "Pick a project, or type a new one's name";
 pub const NEW_WORKSPACE: &str = "New workspace\u{2026}";
+pub const ANOTHER_COMPUTER: &str = "On another computer…";
 pub const TYPE_ITS_NAME: &str = "Type its name";
 /// What a new workspace's row says comes next: its first project, which
 /// the project step makes from a folder or with none.
@@ -105,16 +107,6 @@ pub const UNREAD: &str = "The workspaces can't be read right now.";
 /// The kind of the one operation a press on Hire authorises when it makes
 /// a workspace or project before the hire ([`operation`]).
 pub const KIND: &str = "alfonso.new";
-
-// Keep the question out of the shipped app until its wording and layout are approved.
-const OFFERED: bool = false;
-
-/// Whether a hire into a project that belongs to no workspace asks for one
-/// first. Prefrontal hires only into a workspace, so without the question
-/// such a hire is refused once its whole form is filled in.
-pub fn asks_for_workspace() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
 
 /// The name of project `id` when a hire into it needs a workspace picked
 /// first: the registry lists it in none. None for any other project, and
@@ -233,6 +225,8 @@ pub enum Pick {
     Project { id: String, name: String },
     /// Hire the workspace's head.
     WorkspaceHead,
+    /// Open Projects & Workspaces to make the project on a paired computer.
+    AnotherComputer,
 }
 
 /// A workspace as the first step lists it.
@@ -431,7 +425,12 @@ pub fn create_project(name: &str) -> String {
 /// a name typed that no workspace has, its last row makes one by that name.
 /// The question for a project that belongs to none lists the same workspaces
 /// but "No workspace", where the project is already.
-pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick>>> {
+pub fn rows(
+    step: &Step,
+    choices: &Choices,
+    typed: &str,
+    computers: &[String],
+) -> Vec<Section<Row<Pick>>> {
     let name = typed.trim();
     let sections = match (step, choices) {
         (Step::Workspace | Step::WorkspaceFor { .. }, Choices::Workspaces(listed)) => {
@@ -502,7 +501,7 @@ pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick
             }
             sections
         }
-        _ => return Vec::new(),
+        _ => Vec::new(),
     };
     let mut matching: Vec<Section<Row<Pick>>> = filter(&sections, typed, |row| {
         (row.label.as_str(), row.detail.as_deref())
@@ -557,6 +556,23 @@ pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick
             Some(at) => matching.insert(at + 1, Section::untitled(vec![create])),
             None => matching.insert(0, Section::new(PROJECTS, vec![create])),
         }
+    }
+    if matches!(step, Step::Workspace | Step::Project(_)) && !computers.is_empty() {
+        let detail = match computers {
+            [only] => format!("Make the project on {only} first"),
+            _ => "Make the project on one of your other computers first".into(),
+        };
+        let aliases = format!("{detail} server {}", computers.join(" "));
+        let row = Row::new(ANOTHER_COMPUTER, Lead::Blank, Pick::AnotherComputer).detail(detail);
+        let section = [Section::untitled(vec![(row, aliases)])];
+        // Append after ranking, so a computer's name never outranks a project.
+        matching.extend(
+            filter(&section, typed, |(row, aliases)| {
+                (&row.label, Some(aliases))
+            })
+            .into_iter()
+            .map(|section| section.with_entries(|(row, _): &(Row<Pick>, String)| row.clone())),
+        );
     }
     matching
 }
@@ -807,18 +823,18 @@ pub struct NewIds {
     pub workspace: Option<String>,
 }
 
-/// The ids for what `space` and `spot` make, free in `list`; none when
-/// they make nothing, or while the registry hasn't listed what holds ids. A
+/// The ids for what `space` and `spot` make, free in `list`, with `own` as
+/// their random part ([`places::id_part`]); none when they make nothing, or while the registry hasn't listed what holds ids. A
 /// project that is only moved keeps the id it has.
-pub fn new_ids(list: &Listing, space: &Space, spot: &Spot, fallback: &str) -> Option<NewIds> {
+pub fn new_ids(list: &Listing, space: &Space, spot: &Spot, own: &str) -> Option<NewIds> {
     let project = match spot {
-        Spot::NewProject { name, .. } => places::new_project_id(list, name, fallback)?,
+        Spot::NewProject { name, .. } => places::new_project_id(list, name, own)?,
         Spot::Unplaced { id, .. } => id.clone(),
         Spot::Project { .. } | Spot::WorkspaceHead => return None,
     };
     let workspace = match space {
         Space::Listed { .. } => None,
-        Space::New { name } => Some(places::new_workspace_id(list, name, fallback)?),
+        Space::New { name } => Some(places::new_workspace_id(list, name, own)?),
         Space::Unassigned => return None,
     };
     Some(NewIds { project, workspace })
@@ -957,5 +973,9 @@ pub fn place_refused_in(
         (_, true) => format!("No answer came about adding {project}."),
         (_, false) => format!("{project} wasn't added."),
     };
-    format!("{what} {words} No Fonso was hired.")
+    if words.is_empty() {
+        format!("{what} No Fonso was hired.")
+    } else {
+        format!("{what} {words} No Fonso was hired.")
+    }
 }

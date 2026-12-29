@@ -1939,20 +1939,15 @@ fn the_rows_and_computers_are_one_tab_stop_that_the_list_keys_move_within() {
         assert_eq!((list.role, list.focusable), ("list", false), "{case}");
 
         // The first Tab reaches the list on its first row. One round of Tab
-        // then visits Details, the button that reads on while more of the
-        // review follows, the close button and the list once each, Details
-        // straight after the list.
+        // then visits Details, the close button and the list once each, Details
+        // straight after the list. Details stands at the review's end, so with
+        // it in sight no button is left that reads on.
         tab(&mut rt, false);
         assert_eq!(focused_key(&rt).as_ref(), Some(&items[0]), "{case}");
         let stops = tab_round(&mut rt);
         assert_eq!(
             stops,
-            [
-                view::DETAILS,
-                crate::panes::ask_dialog::sight::MORE,
-                crate::dialog::CLOSE_BUTTON,
-                view::LIST
-            ],
+            [view::DETAILS, crate::dialog::CLOSE_BUTTON, view::LIST],
             "{case}"
         );
 

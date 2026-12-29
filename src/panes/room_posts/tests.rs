@@ -296,7 +296,7 @@ fn each_room_post_host_seeks_without_moving_the_other() {
 
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, left, (&room, None), "#5", tx);
+        open_link(s, left, (&room, Default::default()), "#5", tx);
     });
     for _ in 0..12 {
         rt.frame(0.);
@@ -314,8 +314,8 @@ fn each_room_post_host_seeks_without_moving_the_other() {
 
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, left, (&room, None), "#12", tx);
-        open_link(s, right, (&room, None), "#25", tx);
+        open_link(s, left, (&room, Default::default()), "#12", tx);
+        open_link(s, right, (&room, Default::default()), "#25", tx);
     });
     for _ in 0..12 {
         rt.frame(0.);
@@ -751,7 +751,9 @@ fn folding_and_post_links_follow_the_room_keyboard() {
     click(&mut rt, fold);
     settle(&mut rt, 4);
     assert!(top_of(&rt, "Show less").is_some());
+    // Escape after the click, so the letters are the room's commands.
     rt.update(|_, tx| tx.focus(crate::holder::pane_key(pane), true));
+    press(&mut rt, Key::Escape);
     press(&mut rt, Key::Text("m".into()));
     assert!(rect_of(&rt, "room-fold-6").is_none());
     press(&mut rt, Key::Text("m".into()));
@@ -917,7 +919,7 @@ fn room_post_ask_id_links_open_the_ask_they_name() {
     // A press on an ask the app doesn't hold opens nothing.
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, pane, (&room, None), MISSING, tx);
+        open_link(s, pane, (&room, Default::default()), MISSING, tx);
     });
     settle(&mut rt, 3);
     assert_eq!(opened(&rt), None, "a missing ask opens nothing");

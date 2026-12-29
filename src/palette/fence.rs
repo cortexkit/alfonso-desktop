@@ -1,7 +1,10 @@
 //! A source fence for the app's colour sheet. Report the original source line,
 //! even when the constructor or field write spans several lines.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const COLOUR_SOURCES: &[&str] = &[
     "palette.rs",       // The app's semantic colours, derived from its theme.
@@ -329,10 +332,47 @@ pub(crate) fn test_only(part: &str) -> bool {
         || part == "tests.rs"
         || part.ends_with("_tests")
         || part.ends_with("_tests.rs")
-        || matches!(part, "shown_fields.rs" | "wall_clock_sites.rs")
+        || matches!(
+            part,
+            "shown_fields.rs" | "test_support" | "test_support.rs" | "wall_clock_sites.rs"
+        )
 }
 
-fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
+/// The folders that hold what draws the window: the library's `src/`, and
+/// `crates/ui-*/src/` of each area above it. With each stands what its files'
+/// names begin with: nothing for the library's, whose names are relative to
+/// `src/`, and the folder for an area's.
+pub(crate) fn window_sources(repository: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = vec![(String::new(), repository.join("src"))];
+    for entry in fs::read_dir(repository.join("crates")).expect("the crates") {
+        let entry = entry.expect("a crate");
+        let name = entry.file_name();
+        let name = name.to_str().expect("crate names are UTF-8");
+        if name.starts_with("ui-") {
+            found.push((format!("crates/{name}/src/"), entry.path().join("src")));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The name of the file `path` in `folder`, one of [`window_sources`].
+pub(crate) fn name_in((begins, folder): &(String, PathBuf), path: &Path) -> String {
+    let path = path.strip_prefix(folder).expect("a file in the folder");
+    let path = path.to_str().expect("source names are UTF-8");
+    format!("{begins}{}", path.replace('\\', "/"))
+}
+
+/// Where the file called `name` by [`name_in`] is in the repository.
+pub(crate) fn place(name: &str) -> String {
+    if name.starts_with("crates/") {
+        name.to_owned()
+    } else {
+        format!("src/{name}")
+    }
+}
+
+fn walk(root: &(String, PathBuf), dir: &Path, errors: &mut Vec<String>) {
     for entry in fs::read_dir(dir).expect("source directory") {
         let entry = entry.expect("source entry");
         let path = entry.path();
@@ -343,12 +383,7 @@ fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
         if path.is_dir() {
             walk(root, &path, errors);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .replace('\\', "/");
+            let name = name_in(root, &path);
             // This module, including its example source, compiles only in tests.
             if name == "palette/fence.rs" || COLOUR_SOURCES.contains(&name.as_str()) {
                 continue;
@@ -358,7 +393,7 @@ fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
                 &text,
                 PICTURE_DATA.contains(&name.as_str()),
                 |line, reason| {
-                    errors.push(format!("src/{name}:{line}: {reason}"));
+                    errors.push(format!("{}:{line}: {reason}", place(&name)));
                 },
             );
         }
@@ -367,9 +402,10 @@ fn walk(root: &Path, dir: &Path, errors: &mut Vec<String>) {
 
 #[test]
 fn app_uses_only_palette_colours() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut errors = Vec::new();
-    walk(&root, &root, &mut errors);
+    for root in window_sources(Path::new(env!("CARGO_MANIFEST_DIR"))) {
+        walk(&root, &root.1, &mut errors);
+    }
     errors.sort();
     assert!(
         errors.is_empty(),
@@ -429,4 +465,16 @@ fn head(p: &Palette, open: bool) -> El {
     let mut lines = Vec::new();
     scan(text, false, |line, _| lines.push(line));
     assert_eq!(lines, [6, 10]);
+}
+
+#[test]
+fn an_area_is_looked_at_wherever_its_crate_stands() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources = window_sources(repository);
+    assert_eq!(sources[0], (String::new(), repository.join("src")));
+    assert!(sources.len() > 1, "an area has a crate of its own");
+    for source in &sources[1..] {
+        let name = name_in(source, &source.1.join("lib.rs"));
+        assert!(repository.join(place(&name)).is_file(), "{name}");
+    }
 }

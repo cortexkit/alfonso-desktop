@@ -165,6 +165,8 @@ pub enum Standing {
     /// Connected, for this many repositories in all.
     Connected {
         repositories: usize,
+        /// GitHub's messages arrive at another of the person's computers.
+        by_other: bool,
     },
     /// There is a connection, but GitHub's messages don't come through it.
     /// The first line of what `ck` says of that, or nothing.
@@ -197,6 +199,10 @@ struct RawOutcome {
     state: String,
     message: Option<String>,
     repository_count: Option<usize>,
+    /// Sent only when it's true, and not at all by a `ck` that gives each
+    /// computer a connection of its own.
+    #[serde(default)]
+    watched_by_other_computer: bool,
 }
 
 /// Reads the object that `status` or `disconnect` printed. Only `state` says
@@ -224,7 +230,10 @@ fn standing(outcome: RawOutcome) -> Option<Standing> {
     match outcome.state.as_str() {
         "connected" => outcome
             .repository_count
-            .map(|repositories| Standing::Connected { repositories }),
+            .map(|repositories| Standing::Connected {
+                repositories,
+                by_other: outcome.watched_by_other_computer,
+            }),
         "not_connected" => Some(Standing::NotConnected),
         "needs_attention" => Some(Standing::NeedsAttention {
             sentence: first_line(outcome.message.as_deref().unwrap_or_default()).to_owned(),

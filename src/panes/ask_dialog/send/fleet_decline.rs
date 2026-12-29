@@ -142,9 +142,47 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
     };
     match approval::pick_confirmed(&opened.taken, index, press, shown, false, false) {
         approval::Pick::Nothing | approval::Pick::Unsupported => {}
-        approval::Pick::Ready => super::arm(opened, Armed::Option(index), clock, tx),
+        approval::Pick::Ready => {
+            super::arm(opened, Armed::Option(index), clock, tx);
+            if press == Press::Assistive {
+                crate::source::screen_reader::announce(s, tx, "Press again to answer");
+            }
+        }
         approval::Pick::Answer => {
             opened.armed = None;
+            let opening = opened.serial;
+            if press == Press::Assistive && !s.sample() {
+                let Some(card) = s.data.approvals.cards.get(drawn.card()).cloned() else {
+                    return;
+                };
+                let operation = super::bound(
+                    s,
+                    tx.window_key(),
+                    approval::operation(drawn.card(), fleet_secret_card::DECLINE),
+                );
+                let checked = drawn.clone();
+                return super::checked_decline(
+                    s,
+                    tx,
+                    card,
+                    operation,
+                    move |s, owner| {
+                        matches!(&*s.windows.get(owner).dialog, Some(Dialog::Ask(opened))
+                        if opened.serial == opening
+                        && review(s, opened, s.app_clock_ms()).as_ref() == Some(&checked))
+                    },
+                    move |s, tx| {
+                        activate(
+                            s,
+                            tx.window_key(),
+                            index,
+                            drawn,
+                            &super::option_key(index),
+                            press,
+                        );
+                    },
+                );
+            }
             activate(
                 s,
                 tx.window_key(),
@@ -295,6 +333,7 @@ pub(super) fn returned(
             not_taken(alfonso_core::wire::out_of_reach("cingulate", error))
         }
         (Declined::Unproven, _) => {
+            super::uncertain(s, which, &id, round);
             // Only the filing's own list, read over the route the Decline
             // went over, may yet tell what became of it.
             let target = Target::new(review.card(), review.filing());

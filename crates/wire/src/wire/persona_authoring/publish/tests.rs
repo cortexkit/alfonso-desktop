@@ -20,6 +20,121 @@ fn case(name: &str) -> Value {
     recordings()["samples"][name].clone()
 }
 
+fn notes_case(name: &str) -> Value {
+    let sample: Value = serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/persona-authoring-v1.6/publish.json"
+    )))
+    .unwrap();
+    sample["samples"][name].clone()
+}
+
+#[test]
+fn publication_includes_the_exact_changelog_in_the_catalog_check() {
+    for name in ["changes", "changes-carried-forward"] {
+        let sample = notes_case(name);
+        let params = &sample["request"]["params"];
+        let lines: Vec<String> = serde_json::from_value(params["changes"].clone()).unwrap();
+        let request = built(params)
+            .unwrap()
+            .with_changes(Notes::from_lines(&lines.join("\n")).unwrap());
+        assert_eq!(&request.params(), params);
+        let reply = &sample["reply"];
+        let Ok(Prepared::Release(release)) = prepare_reply(&request, reply_of(reply).as_deref())
+        else {
+            panic!("{name}")
+        };
+        assert_eq!(release.changes().unwrap().lines(), lines);
+        let preview = &reply["result"]["preview"];
+        assert_eq!(
+            release.files().expectation(),
+            json!({"files":[
+                {"path":"ck.json", "json":preview},
+                {"path":"PROMPT.md", "sha256":preview["files"][1]["sha256"]},
+                {"path":"CHANGELOG.md", "sha256":preview["files"][0]["sha256"]}
+            ]})
+        );
+        let altered = built(params)
+            .unwrap()
+            .with_changes(Notes::from_lines("Another note.").unwrap());
+        for different in [altered, built(params).unwrap()] {
+            assert_eq!(
+                prepare_reply(&different, reply_of(reply).as_deref()),
+                Err(PrepareFailure::Malformed)
+            );
+        }
+        for (field, value) in [
+            ("/result/changelog", Value::Null),
+            ("/result/changelog/0/version", json!("0.1.0")),
+            ("/result/preview/files/0/path", json!("Other.md")),
+            ("/result/preview/files/0/bytes", json!(7)),
+            ("/result/preview/files/0/sha256", json!("0".repeat(64))),
+            ("/result/preview/files/1/path", json!("CHANGELOG.md")),
+        ] {
+            let mut changed = reply.clone();
+            *changed.pointer_mut(field).unwrap() = value;
+            assert_eq!(
+                prepare_reply(&request, reply_of(&changed).as_deref()),
+                Err(PrepareFailure::Malformed),
+                "{name}: {field}"
+            );
+        }
+        let mut changed = reply.clone();
+        changed["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("changelog");
+        changed["result"]["preview"]["files"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            prepare_reply(&request, reply_of(&changed).as_deref()),
+            Err(PrepareFailure::Malformed)
+        );
+    }
+}
+
+#[test]
+fn the_recorded_change_refusals_point_to_the_field_or_the_line() {
+    for (name, issue) in [
+        ("changes-missing", ChangeProblem::Missing),
+        ("changes-not-plain", ChangeProblem::NotPlain(1)),
+    ] {
+        let sample = notes_case(name);
+        let params = &sample["request"]["params"];
+        let lines: Vec<String> = serde_json::from_value(params["changes"].clone()).unwrap();
+        assert_eq!(Notes::from_lines(&lines.join("\n")), Err(issue));
+        assert_eq!(
+            prepare_reply(
+                &built(params).unwrap(),
+                reply_of(&sample["reply"]).as_deref()
+            ),
+            Err(PrepareFailure::Refused(PrepareRefusal::Changes(issue)))
+        );
+    }
+    assert!(Notes::from_lines(&"á".repeat(200)).is_ok());
+    assert_eq!(
+        Notes::from_lines(&"á".repeat(201)),
+        Err(ChangeProblem::Entry(0))
+    );
+    assert_eq!(
+        Notes::from_lines(&"one\n".repeat(11)),
+        Err(ChangeProblem::TooMany)
+    );
+    for line in [
+        "<b>hi",
+        "<Link/>",
+        "![photo]",
+        "[x](y)",
+        "a\u{202e}b",
+        "a\u{2069}b",
+        "a\tb",
+    ] {
+        assert_eq!(Notes::from_lines(line), Err(ChangeProblem::NotPlain(0)));
+    }
+}
+
 /// The recorded reply as the call hands it over: a success body's bytes, or
 /// the module's refusal.
 fn reply_of(reply: &Value) -> Result<Vec<u8>, CallError> {
@@ -400,6 +515,31 @@ fn a_duplicate_inside_an_untyped_manifest_entry_is_malformed() {
 }
 
 #[test]
+fn the_explanation_does_not_change_what_preparing_a_release_returned() {
+    let samples: Value =
+        serde_json::from_str(fixture!("persona-authoring-v1-0.1.3/publish.json")).unwrap();
+    for name in ["dependency-missing", "unchanged"] {
+        let pair = &samples["samples"];
+        let old = &pair[name]["reply"];
+        let explained = &pair[format!("{name}-app-reads-causes")]["reply"];
+        assert!(explained["detail"]["causes"].is_array());
+        let request = placeholder();
+        let before = prepare_reply(&request, reply_of(old).as_deref());
+        assert!(matches!(
+            before,
+            Ok(Prepared::Unchanged)
+                | Err(PrepareFailure::Refused(
+                    PrepareRefusal::DependencyMissing { .. }
+                ))
+        ));
+        assert_eq!(
+            before,
+            prepare_reply(&request, reply_of(explained).as_deref())
+        );
+    }
+}
+
+#[test]
 fn release_unchanged_is_its_own_outcome_and_only_as_recorded() {
     let request = placeholder();
     let unchanged = case("unchanged")["reply"].clone();
@@ -408,6 +548,17 @@ fn release_unchanged_is_its_own_outcome_and_only_as_recorded() {
         Ok(Prepared::Unchanged)
     );
     let mut detailed = unchanged;
+    detailed["detail"] =
+        json!({"causes": [{"code":"release_without_changes","group":"input","started":"no"}]});
+    assert_eq!(
+        prepare_reply(&request, reply_of(&detailed).as_deref()),
+        Ok(Prepared::Unchanged)
+    );
+    detailed["detail"]["version"] = json!("1.0.0");
+    assert!(matches!(
+        prepare_reply(&request, reply_of(&detailed).as_deref()),
+        Err(PrepareFailure::Refused(PrepareRefusal::Malformed { .. }))
+    ));
     detailed["detail"] = json!({"version": "1.0.0"});
     assert_eq!(
         prepare_reply(&request, reply_of(&detailed).as_deref()),

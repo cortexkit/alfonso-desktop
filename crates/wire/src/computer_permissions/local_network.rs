@@ -26,7 +26,7 @@ pub fn sentence(name: Option<&str>) -> String {
     LEGACY_SENTENCE.replace(program(None), program(name))
 }
 
-pub(super) const LEGACY_SENTENCE: &str = concat!(
+const LEGACY_SENTENCE: &str = concat!(
     "macOS doesn\u{2019}t let ",
     crate::module_name!(CALLOSUM),
     " use the local network, so other computers on the same network are reached over the internet. ",
@@ -49,6 +49,7 @@ pub fn row() -> Row {
         tone: Tone::Neutral,
         needs: true,
         lines: Vec::new(),
+        finder: None,
     }
 }
 
@@ -62,10 +63,9 @@ mod tests {
         assert_eq!(row.spoken(), "Local network, Off");
         assert_eq!(row.tone, Tone::Neutral);
         assert_eq!(
-            row.feature.about(),
+            sentence(None),
             "macOS doesn\u{2019}t let Connected Devices use the local network, so other computers on the same network are reached over the internet. Turn on ck-callosum in System Settings, under Local Network."
         );
-        assert_eq!(sentence(None), row.feature.about());
         assert!(
             sentence(Some("Connected Devices"))
                 .ends_with("Turn on Connected Devices in System Settings, under Local Network.")

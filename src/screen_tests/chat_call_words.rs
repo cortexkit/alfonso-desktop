@@ -14,6 +14,8 @@ use crate::views::Component;
 
 const PAGE: &str = "session.transcript_page";
 const VIEWS: &str = "display.views";
+// Without a template the chat rules have only the tools’ names to go by.
+const BEFORE_VIEWS: &str = "Managed automations, Ran 3 programs";
 
 const FLOW_PIN: &str =
     "tp1:flow:0495edd026837798a2a042d0fc3f21fe556edae807c90a12ed910ab48ee26162:1";
@@ -99,10 +101,8 @@ fn a_chat_with_no_dialog_words_its_automations_calls_once_views_and_records_arri
         basal!("03-records.json").to_vec(),
         |here| resume = Some(here.pause_reply(VIEWS)),
     );
-    // Until the views answer, the app's own words: Activity shows the
-    // flows, as Other tools, and the programs.
     w.until("the line in the app's own words", |rt| {
-        line_reads(rt, "Set 2 timers, Ran 3 programs")
+        line_reads(rt, BEFORE_VIEWS)
     });
     let here = w.here.clone();
     w.until("the views asked for", move |_| {
@@ -114,7 +114,8 @@ fn a_chat_with_no_dialog_words_its_automations_calls_once_views_and_records_arri
     w.until("the line in the library's words", |rt| {
         line_reads(rt, "Changed 1 flow, Ran 3 programs")
     });
-    assert!(!drawn(&w.rt, "Set 2 timers"));
+    assert!(!drawn(&w.rt, "Managed automations"));
+    assert!(!drawn(&w.rt, "Set 2 reminders"));
     // One views read for both pins the line's calls name. The calls' records
     // came with the chat.
     let views = sent(&w, VIEWS);
@@ -165,9 +166,9 @@ fn a_chat_whose_lines_are_out_of_sight_or_whose_window_only_looks_reads_nothing(
         s.chat_pick(FIRST, &agent, Level::Activity);
     });
     w.until("the line in the app's own words", |rt| {
-        line_reads(rt, "Set 2 timers, Ran 3 programs")
+        line_reads(rt, BEFORE_VIEWS)
     });
     rest(&mut w);
     assert!(sent(&w, VIEWS).is_empty());
-    assert!(line_reads(&w.rt, "Set 2 timers, Ran 3 programs"));
+    assert!(line_reads(&w.rt, BEFORE_VIEWS));
 }

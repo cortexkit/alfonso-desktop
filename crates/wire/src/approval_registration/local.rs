@@ -398,6 +398,17 @@ impl PreparedLocal {
         matches!(self.press, LocalPress::SetUp | LocalPress::KeptSetUp)
     }
 
+    /// The fingerprint of the registered key that this press puts another in
+    /// the place of; none for any other press.
+    pub fn replaces(&self) -> Option<&str> {
+        match &self.press {
+            LocalPress::Replace(registered) | LocalPress::KeptReplace(registered) => {
+                Some(registered)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the vault makes the key this set-up registers.
     pub fn kept_by_vault(&self) -> bool {
         self.press == LocalPress::KeptSetUp

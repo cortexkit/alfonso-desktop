@@ -546,7 +546,8 @@ pub fn belongs(key: &DraftKey, schema: &Schema, edit: &Edit) -> bool {
 /// Tracker's user settings, and there only a limit's whole object, one of
 /// the two rules with a choice the page offers, the whole list of media
 /// rules, or one of the three named maps the schema marks as shared lists.
-/// A local edit replaces such a list whole. The Spending
+/// A local edit replaces such a list whole. It never sets a time zone for
+/// this computer alone, and only takes one out. The Spending
 /// Tracker's own page and Settings search never write under
 /// `/spend_limits`, which Budgets alone edits.
 pub(in crate::panes::settings) fn part_allows(
@@ -556,7 +557,7 @@ pub(in crate::panes::settings) fn part_allows(
     action: &EditAction,
 ) -> bool {
     use crate::panes::spending::draft::{AT_LIMIT_CHOICES, WHEN_UNREACHABLE_CHOICES};
-    use crate::panes::spending::settings as limits;
+    use crate::panes::spending::{day_start, settings as limits};
     if !personal::owns_path(key, schema, path) {
         return false;
     }
@@ -575,6 +576,9 @@ pub(in crate::panes::settings) fn part_allows(
                 }
                 (Some(_), _) => false,
                 (None, EditAction::Set(Value::Array(_))) => path == media::PATH,
+                (None, EditAction::Remove) if path == limits::TIME_ZONE => {
+                    day_start::shareable(schema)
+                }
                 // One period of a row whose periods are shared one by one is
                 // written on its own: an amount, or taken out.
                 (None, EditAction::Set(Value::Number(_)) | EditAction::Remove)
@@ -652,7 +656,7 @@ pub(super) fn budget_edit_fits(pair: &ShowPair, schema: &Schema, edit: &Edit) ->
     use crate::panes::spending::draft::{
         self, AT_LIMIT_CHOICES, Changes, WHEN_UNREACHABLE_CHOICES,
     };
-    use crate::panes::spending::{money, settings as limits};
+    use crate::panes::spending::{day_start, money, settings as limits};
     let path = edit.path.as_str();
     let choices = match path {
         limits::AT_LIMIT => Some(AT_LIMIT_CHOICES),
@@ -664,6 +668,9 @@ pub(super) fn budget_edit_fits(pair: &ShowPair, schema: &Schema, edit: &Edit) ->
             &edit.action,
             EditAction::Set(Value::String(word)) if choices.contains(&word.as_str())
         ) && draft::supported(schema, path, choices);
+    }
+    if path == limits::TIME_ZONE {
+        return edit.action == EditAction::Remove && day_start::leaves_shared(pair, schema);
     }
     let Some(scope) = limits::scope_of(path).filter(|scope| limits::object(scope) == path) else {
         return false;
@@ -709,21 +716,32 @@ pub(super) fn budget_edits_fit(
     media: Option<&MediaRecord>,
     named: Option<&Intents>,
 ) -> Result<(), Verdict> {
+    use crate::panes::spending::settings as limits;
     named_edits_fit(pair, schema, edits, named)?;
     periods_fit(pair, schema, edits)?;
     for edit in edits {
         if effects::in_marked_map(schema, &edit.path) || shared_period(schema, &edit.path) {
             continue;
         }
-        // Reviewing a list of project limits, for example, cannot also
-        // authorize a change to the overall limit or a media rule.
-        if known_field(schema, &edit.path).is_some_and(has_shared_member)
-            || edit
-                .path
-                .match_indices('/')
-                .skip(1)
-                .any(|(cut, _)| known_field(schema, &edit.path[..cut]).is_some_and(marked))
-        {
+        // A setting that may be shared by all computers can still have a
+        // value of this computer's own, which then counts here in place of
+        // the shared one. Only the settings that Budgets writes whole are
+        // taken so. An object around shared members, or a part of a shared
+        // value, isn't one of them: the plan couldn't be checked for it.
+        let whole = [
+            limits::AT_LIMIT,
+            limits::WHEN_UNREACHABLE,
+            limits::TIME_ZONE,
+            media::PATH,
+        ]
+        .contains(&edit.path.as_str());
+        let around_shared = known_field(schema, &edit.path).is_some_and(has_shared_member);
+        let inside_shared = edit
+            .path
+            .match_indices('/')
+            .skip(1)
+            .any(|(cut, _)| known_field(schema, &edit.path[..cut]).is_some_and(marked));
+        if around_shared && !whole || inside_shared {
             return Err(Verdict::Unverified);
         }
         if edit.path != media::PATH && !budget_edit_fits(pair, schema, edit) {

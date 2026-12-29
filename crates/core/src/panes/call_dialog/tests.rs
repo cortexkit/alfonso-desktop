@@ -191,7 +191,9 @@ fn a_stopped_call_is_no_failure() {
     let said = outcome(call, false).unwrap();
     assert_eq!((said.label.as_ref(), said.tone), ("Stopped", Tone::Muted));
     assert!(!ending::stored_failed(call));
-    let Some(Trailing::Text(note)) = ending::ended_note(Some("cancelled"), true) else {
+    let Some(Trailing::Text(note)) =
+        ending::ended_note(Some("cancelled"), true, sentences::Language::English)
+    else {
         panic!("its row says nothing");
     };
     assert_eq!(note.text, "Stopped");

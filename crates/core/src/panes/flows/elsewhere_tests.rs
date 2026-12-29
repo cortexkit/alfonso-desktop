@@ -117,7 +117,7 @@ fn a_group_goes_over_the_computers_and_names_one_only_for_all_its_copies() {
     let list = shown(&place, &both(&place, &alone));
     assert_eq!(
         lines(&list)[0],
-        "group-remind: remind 1 | Some(\"on Mini\")"
+        "group-remind: remind 1 reminder | Some(\"on Mini\")"
     );
 
     let mixed = reef(vec![copy("a")]);
@@ -126,7 +126,7 @@ fn a_group_goes_over_the_computers_and_names_one_only_for_all_its_copies() {
     assert_eq!(
         lines(&list),
         [
-            "group-remind: remind 2 | None",
+            "group-remind: remind 2 reminders | None",
             "flow-a: a | on Mini",
             "flow 16:reef-fingerprint-a: a | on Reef",
         ]
@@ -171,20 +171,20 @@ fn a_computer_that_gave_nothing_says_why_and_never_that_there_is_nothing() {
     let line = |words: &str| vec![format!("behind {REEF}: {words}")];
 
     let mut there = There::new(1);
-    assert_eq!(said(&there), line("Reading the flows on Reef…"));
+    assert_eq!(said(&there), line("Reading the automations on Reef…"));
     there.unreached(&None);
     assert_eq!(
         said(&there),
-        line("Reef didn’t answer. Its flows aren’t in this list.")
+        line("Reef didn’t answer. Its automations aren’t in this list.")
     );
     for (trouble, words) in [
         (
             Trouble::NotShared,
-            "Reef doesn’t share its flows with this computer.",
+            "Reef doesn’t share its automations with this computer.",
         ),
         (
             Trouble::TooOld,
-            "Update CortexKit on Reef to see its flows here.",
+            "Update CortexKit on Reef to see its automations here.",
         ),
         (
             Trouble::AppTooOld,
@@ -206,7 +206,7 @@ fn a_computer_that_gave_nothing_says_why_and_never_that_there_is_nothing() {
     assert_eq!(kept.len(), 2, "its rows stay: {kept:?}");
     assert_eq!(
         kept[1],
-        line("Reef didn’t answer. Its flows are from 00:00.")[0]
+        line("Reef didn’t answer. Its automations are from 00:00.")[0]
     );
     assert_eq!(said(&reef(vec![])), ["note: empty"], "read, and none");
 }
@@ -218,7 +218,7 @@ fn another_days_time_names_the_day() {
     };
     assert_eq!(
         standing_line("Reef", standing, at()).unwrap(),
-        "Reef didn’t answer. Its flows are from 30 Apr 00:00."
+        "Reef didn’t answer. Its automations are from 30 Apr 00:00."
     );
 }
 
@@ -229,7 +229,7 @@ fn each_computers_flows_show_without_the_others() {
     let mut place = Flows::default();
     let there = reef(vec![row("a", "Digest", json!({}))]);
     let first = lines(&shown(&place, &both(&place, &there)));
-    assert_eq!(first[1], "behind here: Reading the flows on Mini…");
+    assert_eq!(first[1], "behind here: Reading the automations on Mini…");
     place.apply_list(None, Err("Automations didn’t answer in time.".into()));
     let failed = lines(&shown(&place, &both(&place, &there)));
     assert_eq!(
@@ -347,7 +347,7 @@ fn the_details_name_the_computer_and_switch_the_buttons_off_while_it_is_away() {
     assert_eq!(buttons(&view), [false, false]);
     assert_eq!(
         behind(&view).unwrap(),
-        "Reef didn’t answer. Its flows are from 00:00."
+        "Reef didn’t answer. Its automations are from 00:00."
     );
 }
 
@@ -404,12 +404,12 @@ fn how_a_change_there_went_is_said_with_the_computers_name() {
         (
             pause,
             Changed::NotSent(Trouble::NotShared),
-            "Reef doesn’t share its flows with this computer. Nothing was sent.",
+            "Reef doesn’t share its automations with this computer. Nothing was sent.",
         ),
         (
             pause,
             refused("wrong_state", false),
-            "Reef refused to pause the flow.",
+            "Reef refused to pause the automation.",
         ),
         (
             Act::Uninstall,
@@ -419,12 +419,12 @@ fn how_a_change_there_went_is_said_with_the_computers_name() {
         (
             Act::Uninstall,
             refused("not_found", false),
-            "This flow is gone.",
+            "This automation is gone.",
         ),
         (
             Act::Uninstall,
             Changed::Unanswered,
-            "Reef didn’t answer. The flow is still installed.",
+            "Reef didn’t answer. The automation is still installed.",
         ),
     ] {
         assert_eq!(changed_words("Reef", act, &changed), words);

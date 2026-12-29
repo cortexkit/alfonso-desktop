@@ -26,15 +26,17 @@ use subc_client_rs::CallError;
 enum PermissionOp {
     List,
     Revoke,
+    Seen,
 }
 
-use PermissionOp::{List, Revoke};
+use PermissionOp::{List, Revoke, Seen};
 
 impl PermissionOp {
     fn op(self) -> Op {
         match self {
             List => Op::PermissionsList,
             Revoke => Op::PermissionsRevoke,
+            Seen => Op::PermissionsWentBackSeen,
         }
     }
 
@@ -45,23 +47,27 @@ impl PermissionOp {
             method: op.name(),
             kind: match self {
                 List => CatalogKind::Query,
-                Revoke => CatalogKind::Mutate,
+                Revoke | Seen => CatalogKind::Mutate,
             },
         }
     }
 }
 
 const INVENTORY: [PermissionOp; 1] = [List];
-/// Everything asked here. A revoke needs the list as well: it is checked
+/// A revoke needs the list as well: it is checked
 /// against the row as that list gave it.
 const REMOVE: [PermissionOp; 2] = [List, Revoke];
+// Dismiss is independent of permission removal. Neither operation grants
+// access to the other, even though both need the same inventory.
+const DISMISS: [PermissionOp; 2] = [List, Seen];
+const ALL: [PermissionOp; 3] = [List, Revoke, Seen];
 
 pub(super) fn offers() -> impl Iterator<Item = CatalogOp> {
-    REMOVE.into_iter().map(PermissionOp::catalog)
+    ALL.into_iter().map(PermissionOp::catalog)
 }
 
 pub(super) fn contains(op: Op) -> bool {
-    REMOVE.into_iter().any(|one| one.op() == op)
+    ALL.into_iter().any(|one| one.op() == op)
 }
 
 /// A catalog snapshot on the connection of the verified sending computer.
@@ -95,6 +101,16 @@ impl DetailsCatalog {
 }
 
 impl PairedPermissions<'_> {
+    /// Whether this connection's catalog shares the list. A catalog whose
+    /// session is starting over says nothing yet.
+    pub fn lists(&self) -> Option<bool> {
+        match self.view.recheck(&INVENTORY.map(PermissionOp::catalog)) {
+            Ok(()) => Some(true),
+            Err(PairedError::OperationNotShared) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     /// Whether the computer shares its list and the removal with this app;
     /// none while its session is starting over, which says nothing of it.
     pub fn shared(&self) -> Option<bool> {
@@ -111,6 +127,24 @@ impl PairedPermissions<'_> {
 
     pub fn check_revoke(&self) -> Result<(), CallError> {
         self.check(&REMOVE.map(PermissionOp::catalog))
+    }
+
+    pub fn check_dismiss(&self) -> Result<(), CallError> {
+        self.check(&DISMISS.map(PermissionOp::catalog))
+    }
+
+    pub async fn dismiss(
+        &self,
+        notice: crate::wire::permissions::Restored,
+        cancel: &CancelWrite,
+    ) -> Result<Vec<u8>, CallError> {
+        self.change(
+            Seen,
+            &DISMISS.map(PermissionOp::catalog),
+            request(Seen.op(), &notice.seen_params()),
+            cancel,
+        )
+        .await
     }
 
     /// Requests the whole list, declaring what this app can show of it as it

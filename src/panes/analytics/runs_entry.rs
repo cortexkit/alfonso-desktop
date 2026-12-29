@@ -4,8 +4,8 @@
 //! Entering Runs by its button or digit while Explore shows replaces the
 //! window's Runs filters with Explore's steps down, the committed ones
 //! only, and starts with unmanaged usage hidden. From any other tab the
-//! window's own last filters stay. Show runs adds the figure's steps too,
-//! and lists unmanaged usage where no runner or status narrows the list.
+//! window's own last filters stay. Show runs adds the figure's steps too.
+//! It is available only for figures from CortexKit.
 //! Only the window that entered changes: another window that follows the
 //! shared tab keeps its own filters. Nothing here changes Explore's steps
 //! down or its pick.
@@ -73,6 +73,7 @@ impl Figure {
     fn shown(&self, s: &App, window: WindowId, pane: u64) -> bool {
         let held = &s.data.analytics;
         if held.tab != Tab::Explore
+            || held.unmanaged()
             || !s
                 .shown_panes(window)
                 .contains(&(pane, Component::Analytics))
@@ -102,8 +103,12 @@ pub(super) fn show_runs(s: &mut App, window: WindowId, pane: u64, figure: &Figur
     let now = super::at(s);
     let shown = range(held.span, now).ok();
     let entry = transfer::show_runs(&held.filters(), &figure.steps);
+    let mut origin = Origin::of(held.metric, held.span, now, shown);
+    // Older reports may include outside usage. Even identical dates then
+    // leave the two totals incomparable.
+    origin.same_bounds &= held.can_switch_usage();
     let compared = Compared {
-        origin: Origin::of(held.metric, held.span, now, shown),
+        origin,
         range: shown,
     };
     runs_tab::edit(s, window, |runs| runs.enter(entry, Some(compared)));
@@ -159,6 +164,8 @@ pub(crate) fn arrive(s: &mut App, to: Option<&AnalyticsPlace>, tx: &mut Tx) {
     runs_tab::edit(s, window, |runs| runs.restore(kept));
 }
 
-#[cfg(all(test, tests_in = "analytics"))]
-#[path = "runs_entry_tests.rs"]
-mod tests;
+#[cfg(test)]
+tests_in! { analytics:
+    #[path = "runs_entry_tests.rs"]
+    mod tests;
+}

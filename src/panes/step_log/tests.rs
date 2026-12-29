@@ -958,10 +958,7 @@ fn an_opened_estimate_keeps_its_notes_inside_the_card_at_every_width() {
         rt.update(|s, _| scene::estimated_dialog(s, 2));
         settle(&mut rt, 4);
         let at = format!("at {width}×{height}");
-        for words in [
-            "Interrupted",
-            "Input estimated from the request that was sent.",
-        ] {
+        for words in ["Stopped", "Input estimated from the request that was sent."] {
             assert!(top_of(&rt, words).is_some(), "{at}: lacks {words}");
         }
         let drawn = |words: &str| {

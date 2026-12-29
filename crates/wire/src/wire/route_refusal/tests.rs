@@ -4,6 +4,29 @@ use subc_protocol::ErrorBody;
 use super::words;
 
 #[test]
+fn a_restore_changes_the_explanation_but_not_the_delivery_verdict() {
+    use crate::wire::{
+        conn::{PairedError, PairedFailure},
+        maybe_sent, out_of_reach, waiting_helps,
+    };
+    let held = ErrorBody::new("target_unavailable", "Unavailable")
+        .with_detail(json!({"reason":"restoring", "expected_back":false}));
+    assert_eq!(
+        words("Rooms", &held),
+        "This computer is being brought back from a backup."
+    );
+    let other = PairedError::NotSent(PairedFailure::Restoring).into();
+    assert!(!maybe_sent(&other) && waiting_helps(&other));
+    assert_eq!(
+        out_of_reach("occipital", &other),
+        "The other computer is being brought back from a backup."
+    );
+    let uncertain = PairedError::Failed(PairedFailure::Restoring).into();
+    assert!(maybe_sent(&uncertain));
+    assert!(!waiting_helps(&uncertain));
+}
+
+#[test]
 fn route_refusal_when_the_module_is_down_or_starting() {
     for (code, message) in [
         ("module_reloading", "the module is draining for reload"),

@@ -1,15 +1,14 @@
-//! The persona an editor opening drafts, as its Overview tab shows and
-//! changes it: the title, the name, the summary and what it builds on, by
-//! rules that hold without a window.
+//! The name, description and base a persona editor drafts, by rules that
+//! hold without a window.
 //!
 //! What may change depends on how the editor opened ([`Start`]):
 //!
-//! - A new persona sets all four. It builds on nothing or on Fonso base
+//! - A new persona sets all three. It builds on nothing or on Fonso base
 //!   (the Catalog persona `@cortexkit/persona-base`), and starts on nothing.
-//! - A copy starts as its source. Its title and name can change at once, its
+//! - A copy starts as its source. Its name can change at once, its
 //!   summary and base once the source was read. Until then those two show as
 //!   far as the app knows them.
-//! - An edit keeps its name and its base, though it may take a newer version
+//! - An edit keeps its identifier and its base, though it may take a newer version
 //!   of that base when the service says one waits. Its title and summary come from
 //!   the read of the version it edits; until that read is held nothing is
 //!   shown and nothing can change.
@@ -17,15 +16,14 @@
 //! The draft counts its own changes (its revision), so a control drawn
 //! for one revision can tell whether the draft moved on since.
 
-use super::{FONSO_BASE, FONSO_BASE_PACKAGE, NONE, Start, UNKNOWN};
+use super::{FONSO_BASE, FONSO_BASE_PACKAGE, NONE, Start, UNKNOWN, names};
 use crate::wire::persona_authoring::private::{BaseUpdate, Content, ForkedFrom, LoadedBase};
 use crate::wire::persona_authoring::{Base, ExactVersion, PackageName, Slug};
 
 // --- Words ----------------------------------------------------------------------
 
-pub const TITLE: &str = "Title";
 pub const NAME: &str = "Name";
-pub const SUMMARY: &str = "Summary";
+pub const SUMMARY: &str = "What it does";
 pub const BUILDS_ON: &str = "Builds on";
 /// What a persona with no base serves, under Builds on.
 pub const FOR_HIRING_AND_QUICK_SESSIONS: &str = "Available for hiring and quick sessions.";
@@ -40,12 +38,12 @@ pub const INHERITED_ALONGSIDE: &str =
     "Inherited instructions and tools appear alongside your additions.";
 /// Between a base's name and its package, and a release's package and
 /// version, as the Overview writes them.
-const BETWEEN: &str = "  \u{b7}  ";
+const BETWEEN: &str = " \u{b7} ";
 
 /// The note under a copy's source: the copy keeps its own text whatever the
 /// original does later.
 pub fn independent_copy(original: &str) -> String {
-    format!("This is an independent copy. Updates to {original} will not change it.")
+    format!("Changes to this copy won’t affect {original}.")
 }
 
 // --- The fields -----------------------------------------------------------------
@@ -54,18 +52,16 @@ pub fn independent_copy(original: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Title,
-    Name,
     Summary,
     BuildsOn,
 }
 
 impl Field {
-    pub const ALL: [Field; 4] = [Field::Title, Field::Name, Field::Summary, Field::BuildsOn];
+    pub const ALL: [Field; 3] = [Field::Title, Field::Summary, Field::BuildsOn];
 
     pub fn words(self) -> &'static str {
         match self {
-            Field::Title => TITLE,
-            Field::Name => NAME,
+            Field::Title => NAME,
             Field::Summary => SUMMARY,
             Field::BuildsOn => BUILDS_ON,
         }
@@ -84,7 +80,7 @@ pub fn base_choices() -> [Option<Base>; 2] {
 }
 
 /// What a persona builds on, as the Overview writes it: "None", "Alfonso
-/// base  ·  @cortexkit/persona-base", or the base's package name; a dash
+/// base · @cortexkit/persona-base", or the base's package name; a dash
 /// when it isn't known.
 pub fn builds_on_words(builds_on: Option<Option<&Base>>) -> String {
     match builds_on {
@@ -132,7 +128,7 @@ pub enum Copied {
 }
 
 impl Copied {
-    /// The line beside Copied from: "@cortexkit/persona-code  ·  2.0.0", or a
+    /// The line beside Copied from: "@cortexkit/persona-code · 2.0.0", or a
     /// private persona's title.
     pub fn words(&self) -> String {
         match self {
@@ -168,16 +164,13 @@ enum Kind {
 pub struct Draft {
     kind: Kind,
     title: Option<String>,
-    /// The name as typed: the slug `persona.save` takes.
-    name: Option<String>,
+    /// An edit writes to the same persona even when its visible name changes.
+    saved_slug: Option<Slug>,
     summary: Option<String>,
     builds_on: Option<Option<Base>>,
     /// Whether what it starts from was read: the version an edit edits, or
     /// a copy's source. A new persona starts from nothing.
     read: bool,
-    /// The title the source has, which a copy keeps unless the person types
-    /// another.
-    source_title: Option<String>,
     /// The base the source has, once it was read.
     source_base: Option<Option<Base>>,
     /// The version of its Catalog base the version an edit edits was saved
@@ -192,10 +185,9 @@ impl Draft {
     /// The draft an opening on `start` begins with. `source` is what the
     /// app knows of a copy's source; a new persona and an edit ignore it.
     pub fn new(start: &Start, source: SourceFacts) -> Self {
-        let (kind, title, name, summary, builds_on) = match start {
+        let (kind, title, summary, builds_on) = match start {
             Start::New => (
                 Kind::New,
-                Some(String::new()),
                 Some(String::new()),
                 Some(String::new()),
                 Some(None),
@@ -205,8 +197,7 @@ impl Draft {
                     release: release.clone(),
                     title: title.clone(),
                 }),
-                Some(title.clone()),
-                Some(String::new()),
+                Some(format!("{title} copy")),
                 source.summary,
                 source.builds_on,
             ),
@@ -214,22 +205,18 @@ impl Draft {
                 Kind::Copy(Copied::Private {
                     title: title.clone(),
                 }),
-                Some(title.clone()),
-                Some(String::new()),
+                Some(format!("{title} copy")),
                 source.summary,
                 source.builds_on,
             ),
-            Start::Edit { .. } => (Kind::Edit, None, None, None, None),
+            Start::Edit { .. } => (Kind::Edit, None, None, None),
         };
         Self {
-            source_title: matches!(kind, Kind::Copy(_))
-                .then(|| title.clone())
-                .flatten(),
             source_base: None,
             read: kind == Kind::New,
             kind,
             title,
-            name,
+            saved_slug: None,
             summary,
             builds_on,
             pinned_base: None,
@@ -253,7 +240,7 @@ impl Draft {
             return false;
         }
         self.title = Some(base.title().to_owned());
-        self.name = Some(base.slug().as_str().to_owned());
+        self.saved_slug = Some(base.slug().clone());
         self.summary = Some(base.summary().to_owned());
         self.builds_on = Some(base.body().extends.clone());
         self.pinned_base = match &base.body().extends {
@@ -313,17 +300,12 @@ impl Draft {
         true
     }
 
-    /// Takes a copy's Overview from its source as it was read. The title
-    /// is taken only while the person hasn't typed another. Only a copy
-    /// whose source wasn't read yet takes it; returns whether it did.
+    /// Fills the fields that belong to the source, without changing the
+    /// copy’s own name. Only the first successful read fills them.
     pub fn load_source(&mut self, source: &Content) -> bool {
         if !matches!(self.kind, Kind::Copy(_)) || self.read {
             return false;
         }
-        if self.title == self.source_title {
-            self.title = Some(source.title().to_owned());
-        }
-        self.source_title = Some(source.title().to_owned());
         self.summary = Some(source.summary().to_owned());
         self.source_base = Some(source.body().extends.clone());
         self.builds_on.clone_from(&self.source_base);
@@ -336,31 +318,28 @@ impl Draft {
         self.source_base.is_some() && self.builds_on != self.source_base
     }
 
-    /// The title typed for a copy, when it differs from its source's.
-    /// Without one the copy keeps the source's own.
+    /// The name a copy saves under, even if the person kept the suggested name.
     pub fn retitled(&self) -> Option<&str> {
         let title = self.title.as_deref().map(str::trim)?;
-        (!title.is_empty() && Some(title) != self.source_title.as_deref()).then_some(title)
+        (!title.is_empty()).then_some(title)
     }
 
     /// Whether the person may change `field`.
     pub fn editable(&self, field: Field) -> bool {
         match (&self.kind, field) {
             (Kind::New, _) => true,
-            (Kind::Copy(_), Field::Title | Field::Name) => true,
+            (Kind::Copy(_), Field::Title) => true,
             (Kind::Copy(_), Field::Summary | Field::BuildsOn) => self.read,
             (Kind::Edit, Field::Title | Field::Summary) => self.read,
-            (Kind::Edit, Field::Name) => false,
             (Kind::Edit, Field::BuildsOn) => false,
         }
     }
 
-    /// A text field's value: the title, the name or the summary. `None` when it isn't known, and for Builds on, which
+    /// A text field's value: the name or description. `None` when it isn't known, and for Builds on, which
     /// isn't text ([`Draft::builds_on`]).
     pub fn text(&self, field: Field) -> Option<&str> {
         match field {
             Field::Title => self.title.as_deref(),
-            Field::Name => self.name.as_deref(),
             Field::Summary => self.summary.as_deref(),
             Field::BuildsOn => None,
         }
@@ -380,7 +359,6 @@ impl Draft {
         }
         let held = match field {
             Field::Title => &mut self.title,
-            Field::Name => &mut self.name,
             Field::Summary => &mut self.summary,
             Field::BuildsOn => return false,
         };
@@ -418,9 +396,20 @@ impl Draft {
         true
     }
 
-    /// The name as `persona.save` takes it, when what was typed is one.
+    /// An identifier for a preview, which doesn’t need to be unique.
     pub fn slug(&self) -> Option<Slug> {
-        Slug::parse(self.name.as_deref()?)
+        self.save_slug(|_| false)
+    }
+
+    /// An edit keeps its identifier; a newly saved persona needs a free one.
+    pub fn save_slug(&self, taken: impl FnMut(&Slug) -> bool) -> Option<Slug> {
+        let title = self.title.as_deref()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        self.saved_slug
+            .clone()
+            .or_else(|| names::slug(title, taken))
     }
 
     /// Where a copy comes from; nothing for a new persona or an edit.

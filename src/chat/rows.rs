@@ -119,8 +119,20 @@ mod tests {
             (Level::Conversation, DOING_LINE),
         ] {
             let view = level.view();
-            let at_work = rows(&whole.items, &view, &HashMap::new(), true);
-            let at_rest = rows(&whole.items, &view, &HashMap::new(), false);
+            let at_work = rows(
+                &whole.items,
+                &view,
+                &HashMap::new(),
+                true,
+                sentences::Language::English,
+            );
+            let at_rest = rows(
+                &whole.items,
+                &view,
+                &HashMap::new(),
+                false,
+                sentences::Language::English,
+            );
             let now = &at_work[at_work.len() - 2];
             assert!(matches!(now.what, What::Now(_)), "{level:?}");
             assert!(
@@ -132,7 +144,13 @@ mod tests {
             assert_eq!(under(&at_rest), END + points(now.above) + line, "{level:?}");
         }
         // A chat with nothing in it has no line to keep room for.
-        let empty = rows(&[], &Level::Work.view(), &HashMap::new(), false);
+        let empty = rows(
+            &[],
+            &Level::Work.view(),
+            &HashMap::new(),
+            false,
+            sentences::Language::English,
+        );
         assert_eq!(points(empty.last().unwrap().above), END);
     }
 
@@ -146,6 +164,7 @@ mod tests {
             &Level::Work.view(),
             &HashMap::new(),
             whole.live,
+            sentences::Language::English,
         );
         let keys = keys(&rows);
         // The chat ends on the person's queued message, the line that says
@@ -187,6 +206,7 @@ mod tests {
             &Level::Conversation.view(),
             &HashMap::new(),
             whole.live,
+            sentences::Language::English,
         );
         assert!(
             rows.iter()

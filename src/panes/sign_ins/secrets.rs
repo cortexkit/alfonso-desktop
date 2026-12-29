@@ -12,8 +12,11 @@ pub(super) mod fleet;
 mod fleet_scenes;
 mod form;
 mod scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod tests;
+mod there;
+mod there_delete;
+mod there_scenes;
+#[cfg(test)]
+tests_in! { sign_ins: mod tests; }
 
 pub(super) use draw::{draw as view, tabs};
 pub(super) use driver::poll;
@@ -35,6 +38,8 @@ pub(super) struct Page {
     pub(super) book: rules::State,
     driver: driver::Driver,
     search: TextEdit,
+    /// The open secret: this computer's by its name, another computer's by
+    /// [`there::id`].
     opened: Option<String>,
     add: Option<form::Form>,
     question: Option<Question>,
@@ -61,7 +66,14 @@ impl Page {
     }
 
     pub(super) fn is_passive(&self) -> bool {
-        !self.driver.is_open() && self.add.is_none() && self.question.is_none() && !self.busy
+        self.add.is_none() && self.question.is_none() && !self.busy
+    }
+
+    /// Whether the page's controls wait: for a read, or for the connection the
+    /// list shown came over, which has gone. They don't wait for a read that
+    /// only looks again at what the page shows.
+    fn waits(&self) -> bool {
+        self.driver.is_reading() || (self.preview.is_none() && !self.driver.listed)
     }
 }
 
@@ -73,25 +85,28 @@ enum Question {
     },
     /// A fleet-mode grant, this computer's or another computer's copy.
     RevokeFleet(rules::fleet::Revoke),
+    DeleteThere {
+        review: Box<rules::there::Review>,
+        window: crate::state::WindowId,
+    },
     Delete {
         entry: Entry,
         statement: DeleteStatement,
     },
 }
 
+/// The page goes out of sight: its forms, questions and the answers still to
+/// come are let go. What the vault's list said stays, so that the page shows
+/// it at once when the person comes back, and is read again then.
 pub(super) fn leave(s: &mut App) {
     let page = &Shown::peek(&s.panes.sign_ins).secrets;
-    if page.driver.is_open()
-        || page.add.is_some()
-        || page.question.is_some()
-        || page.notice.is_some()
-    {
+    if page.driver.shown || page.add.is_some() || page.question.is_some() || page.notice.is_some() {
         let page = &mut s.panes.sign_ins.secrets;
-        page.driver = Default::default();
+        page.driver.leave();
         page.add = None;
         page.question = None;
         page.busy = false;
-        page.book = Default::default();
+        page.book.leave();
         page.notice = None;
         page.mark_refused = None;
     }

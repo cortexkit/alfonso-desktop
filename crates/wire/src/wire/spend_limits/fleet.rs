@@ -47,7 +47,8 @@ pub struct Computer {
     /// change and need not be unique, so a name never identifies one.
     pub name: Option<String>,
     /// The zone this computer uses for its spending periods. Older reports
-    /// omit it; the viewer's time zone does not stand in for it.
+    /// omit it, and so does the entry of a computer whose record can't be
+    /// read; the viewer's time zone does not stand in for it.
     pub time_zone: Option<String>,
     /// When its last report was written: null for one that hasn't written
     /// one yet, which this computer's own entry may be.
@@ -100,6 +101,8 @@ impl Difference {
 /// What one computer reported spending in one period.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Part of the priced amount, separate from the fallback for unpriced jobs.
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     pub priced_nanos: u64,
     pub held_nanos: u64,
     pub estimated_nanos: u64,
@@ -322,6 +325,7 @@ fn report(cell: &Value) -> Option<Report> {
     let amount = |name: &str| cell.get(name)?.as_u64();
     Some(Report {
         priced_nanos: amount("priced_nanos")?,
+        paid_extras: crate::wire::paid_extras::from_period(cell),
         held_nanos: amount("held_nanos")?,
         estimated_nanos: amount("estimated_nanos")?,
     })

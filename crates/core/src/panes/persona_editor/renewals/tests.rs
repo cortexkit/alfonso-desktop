@@ -15,7 +15,7 @@ use crate::wire::persona_authoring::private::{
 
 fn recorded(name: &str) -> Value {
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-authoring-v1.4/save-ops.json"
+        "../../../../../../fixtures/persona-authoring-v1.6/save-ops.json"
     ))
     .unwrap();
     samples["samples"][name]["reply"].clone()

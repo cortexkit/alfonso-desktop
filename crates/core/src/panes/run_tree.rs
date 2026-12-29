@@ -457,6 +457,7 @@ mod tests {
             session: None,
             parents: parents.iter().map(|p| p.to_string()).collect(),
             detail: None,
+            failure: None,
             group: group.map(str::to_string),
             paused: None,
             run_state: None,

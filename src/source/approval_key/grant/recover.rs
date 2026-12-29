@@ -38,6 +38,7 @@ pub(super) type Slot = (String, String);
 pub(super) struct Recovery {
     /// The attempt the answer was sent under.
     attempt: u64,
+    decision: Option<super::Decision>,
     /// The card exactly as the review that sent the answer showed it. Check
     /// again is offered only where a window shows this very card.
     card: Card,
@@ -90,7 +91,12 @@ pub(super) enum Of {
 /// Starts following the answer that the review `found` sent under
 /// `attempt`. A card on this computer's own list whose computer isn't known
 /// has no slot to follow.
-pub(super) fn follow(recovering: &mut BTreeMap<Slot, Recovery>, found: &Found, attempt: u64) {
+pub(super) fn follow(
+    recovering: &mut BTreeMap<Slot, Recovery>,
+    found: &Found,
+    attempt: u64,
+    decision: Option<super::Decision>,
+) {
     let Some(computer) = &found.computer else {
         return;
     };
@@ -98,6 +104,7 @@ pub(super) fn follow(recovering: &mut BTreeMap<Slot, Recovery>, found: &Found, a
         (computer.clone(), found.id.clone()),
         Recovery {
             attempt,
+            decision,
             card: found.card.clone(),
             read: None,
             round: None,
@@ -113,6 +120,7 @@ pub(super) fn take_back(driver: &mut Driver, current: &Current<'_, Zone>) {
         if let Some(card) = current.approvals.cards.get(&slot.1) {
             let recovery = Recovery {
                 attempt: next_number(),
+                decision: None,
                 card: card.clone(),
                 read: None,
                 round: None,
@@ -428,6 +436,11 @@ fn send_again(
         held.attempt = Some(Attempt {
             id: attempt,
             stage: Stage::Sent,
+            decision: driver
+                .recovering
+                .get(slot)
+                .and_then(|recovery| recovery.decision),
+            spoke_wait: false,
         });
         held.note = None;
     }

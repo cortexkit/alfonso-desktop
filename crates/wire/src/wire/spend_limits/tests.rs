@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod screens;
+
 fn recording(set: &str, name: &str) -> Vec<u8> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     std::fs::read(dir.join(set).join(name)).unwrap()
@@ -819,6 +821,7 @@ fn the_fleet_members_read_as_sent() {
         ])
     );
     let dollars = |priced: u64, held: u64, estimated: u64| Report {
+        paid_extras: None,
         priced_nanos: priced * 1_000_000_000,
         held_nanos: held * 1_000_000_000,
         estimated_nanos: estimated * 1_000_000_000,
@@ -887,6 +890,7 @@ fn a_reported_zero_is_not_the_same_as_no_report() {
     assert_eq!(
         zero.reports.get(REMOTE),
         Some(&Report {
+            paid_extras: None,
             priced_nanos: 0,
             held_nanos: 0,
             estimated_nanos: 0,

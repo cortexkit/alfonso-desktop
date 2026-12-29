@@ -7,8 +7,8 @@ use alfonso_core::model::{Agent, Work};
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::work::{self, Chip, Filter, Form, Kind, KindCell, Phase, Shown, Tone};
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, Mods, ScrollFade, ScrollSpec,
-    TextStyle, Tx, col, el, row, text,
+    Align, Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx,
+    col, el, row, text,
 };
 
 use super::{Drawn, detail_end, room};
@@ -87,7 +87,7 @@ fn phase_icon(phase: Phase) -> &'static Icon {
         Phase::OnOwner | Phase::WorkerWaiting => &work_icons::HOURGLASS,
         Phase::Paused => &work_icons::CIRCLE_PAUSE,
         Phase::Failed => &icons::CIRCLE_X,
-        Phase::Stopped => &work_icons::CIRCLE_SLASH,
+        Phase::Stopped | Phase::Skipped => &work_icons::CIRCLE_SLASH,
         Phase::Other => &work_icons::CIRCLE_ELLIPSIS,
     }
 }
@@ -240,24 +240,18 @@ fn chips(window: WindowId, pane: u64, items: &[Work], filter: Filter, p: &Palett
         .h(CHIPS_H)
         .children(work::chips(items).map(chip));
     let key = format!("work-filters-{pane}");
-    let fade = edge_fade(&key, true);
+    let fade = fade_height(&key, true);
     el().w_full().h(CHIPS_H).px(GUTTER).child(
-        el().key(key)
-            .grow(1.)
-            .min_w(0.)
-            .h(CHIPS_H)
-            .scroll_x()
-            .scroll_fade(fade)
+        crate::ui::scroll_fade(el().key(key).grow(1.).min_w(0.).h(CHIPS_H).scroll_x(), fade)
             .child(row),
     )
 }
 
-fn edge_fade(key: &str, horizontal: bool) -> ScrollFade {
+fn fade_height(key: &str, horizontal: bool) -> f32 {
     let limit = if horizontal { FADE * 2. } else { FADE };
-    let reach = rune::memo::layout_size(key).map_or(limit, |[w, h]| {
+    rune::memo::layout_size(key).map_or(limit, |[w, h]| {
         limit.min((if horizontal { w } else { h }) / 2.)
-    });
-    ScrollFade::strength(reach).linear().full_at(0.5)
+    })
 }
 
 fn list(
@@ -285,7 +279,7 @@ fn list(
             .py(CARD_Y)
             .child(work_text(words, 12.5, p.ink_3, scale).wrap())
     };
-    let key = format!("work-list-{pane}");
+    let key = viewport_key(pane);
     // An empty list's look stands in the scrolling viewport, inside the
     // list's gutters and its padding at the end.
     let room = super::empty_room(pane, &key, [2. * (GUTTER - ROW_X), END]);
@@ -309,16 +303,32 @@ fn list(
         }))
         .children(failed.map(|reason| note(work::older_failed(reason))))
         .child(detail_end::marker());
-    let fade = edge_fade(&key, false);
-    let viewport = col()
-        .key(key)
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_fade(fade)
-        .child(content);
+    let fade = fade_height(&key, false);
+    let viewport = crate::ui::scroll_fade(
+        col()
+            .key(key)
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default()),
+        fade,
+    )
+    .child(content);
     detail_end::watch(s, pane, viewport, page, params, END)
+}
+
+/// The ids of the models that the list of `agent`'s work names, each once. All of
+/// the list's rows are asked for together, so scrolling finds the names there.
+pub(crate) fn model_ids(s: &App, agent: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for work in s.model.work.get(agent).into_iter().flatten() {
+        if let Some(model) = &work.model
+            && !ids.contains(model)
+        {
+            ids.push(model.clone());
+        }
+    }
+    ids
 }
 
 /// The rows, of which only those near sight are built.
@@ -355,9 +365,9 @@ fn built_rows(
                 let Some(item) = s.agent_model(&agent).work().and_then(|all| all.get(from)) else {
                     return el();
                 };
-                let clock = (s.fleet_model().now, s.zone());
-                let reached = ring == Some(at);
-                let card = work_row(item, depth, reached, form, clock, &s.palette, scale);
+                let (now, names) = (s.fleet_model().now, &s.data.model_names);
+                let words = work::line(item, depth, form, names, now, s.zone());
+                let card = work_row(words, depth, ring == Some(at), &s.palette, scale);
                 pressed(card, pane, &agent, item)
             },
         )
@@ -377,6 +387,10 @@ fn row_key(pane: u64, work: &Work, at: usize) -> String {
     } else {
         format!("work-{pane}-{}-{}", work.kind, work.id)
     }
+}
+
+fn viewport_key(pane: u64) -> String {
+    format!("work-list-{pane}")
 }
 
 /// The key of the row at `at` in pane `pane` of the first window.
@@ -433,19 +447,10 @@ fn state_cell(phase: Phase, state: &str, p: &Palette) -> El {
         .role("img")
         .label(state)
         .help(state)
-        .child(icon(phase_icon(phase), 13., colour(phase.tone(), p)))
+        .child(icon(phase_icon(phase), 13., colour(work::tone(phase), p)))
 }
 
-fn work_row(
-    item: &Work,
-    depth: usize,
-    reached: bool,
-    form: Form,
-    (now, zone): (i64, alfonso_core::clock::Zone),
-    p: &Palette,
-    scale: f32,
-) -> El {
-    let words = work::line(item, depth, form, now, zone);
+fn work_row(words: work::Line<'_>, depth: usize, reached: bool, p: &Palette, scale: f32) -> El {
     let depth = depth as f32 * INDENT;
     let line = row()
         .w_full()
@@ -544,10 +549,12 @@ pub fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut Tx) -> b
         },
         _ => return false,
     };
-    let count = work::row_count(items, selection.filter);
-    if let Some(next) = work::step(selection.cursor, by, count) {
+    let rows = work::shown(items, selection.filter);
+    if let Some(next) = work::step(selection.cursor, by, rows.len()) {
+        let row = row_key(pane, rows[next].work, next);
         let work = &mut s.windows.get_mut(tx.window_key()).panes.work;
         work.selections.entry(pane).or_default().cursor = Some(next);
+        tx.scroll_into_view_in(viewport_key(pane), row);
     }
     true
 }
@@ -609,7 +616,7 @@ mod tests {
 
     const FIRST: &str = "Comment review: pickup sketch";
     const FIRST_MASON: &str = "cake photo file size report";
-    const FIRST_DETAIL: &str = "sonnet 4.x · Reading five files";
+    const FIRST_DETAIL: &str = "Sonnet 4.x · Reading five files";
 
     #[test]
     fn work_cells_draw_their_phase_icon_and_tone() {
@@ -666,22 +673,41 @@ mod tests {
         assert_eq!(chosen.cursor, None);
     }
 
+    /// A model is asked for by the id its row came with, and stands there by
+    /// the catalog's name once that is known.
+    #[test]
+    fn work_window_names_the_model_of_each_row() {
+        use alfonso_core::wire::model_names::ModelName;
+
+        const ID: &str = "openai/gpt-6.1-sol";
+        let mut rt = work_window((520., 900.));
+        rt.update(|s, _| {
+            let rows = s.model.work.get_mut(&*s.windows.first().focus).unwrap();
+            rows[0].model = Some(ID.into());
+            rows[0].note = None;
+        });
+        settle(&mut rt, 2);
+        assert!(top_of(&rt, "GPT-6.1 Sol").is_some());
+        assert!(top_of(&rt, ID).is_none());
+        let window = rt.state.windows.first_id();
+        let wanted = crate::source::model_name_reads::wanted(&rt.state, window);
+        assert_eq!(wanted.iter().filter(|id| *id == ID).count(), 1);
+
+        rt.update(|s, _| {
+            let held = ModelName {
+                name: "GPT-6.1 Sol Preview".into(),
+                provider: Some("openai".into()),
+                variant: None,
+            };
+            s.data.model_names.insert(ID.into(), Some(held));
+        });
+        settle(&mut rt, 2);
+        assert!(top_of(&rt, "GPT-6.1 Sol Preview").is_some());
+    }
+
     #[test]
     fn work_window_filters_by_chip_and_key_and_restarts_the_cursor() {
         let mut rt = work_window((520., 900.));
-        rt.update(|s, _| {
-            // Prefrontal names a kind with a capital, and the filters match
-            // that. The design sample writes its kinds in lowercase, so only
-            // the All filter shows its rows: give them Prefrontal's names.
-            for item in s.model.work.get_mut(&*s.windows.first().focus).unwrap() {
-                item.kind = match item.kind.as_str() {
-                    "mason" => "Mason".into(),
-                    "sidekick" => "Sidekick".into(),
-                    _ => continue,
-                };
-            }
-        });
-        settle(&mut rt, 2);
         assert!(top_of(&rt, FIRST).is_some());
         assert!(top_of(&rt, FIRST_MASON).is_some());
         let masons = labelled(&rt, "Masons").unwrap();
@@ -729,7 +755,7 @@ mod tests {
             assert!(rect_of(&tall, "work-strip-2").is_none());
             assert!(rect_of(&tall, "work-filters-2").is_some());
             assert!(top_of(&tall, "1 running").is_some());
-            assert!(top_of(&tall, "sidekick").is_some());
+            assert!(top_of(&tall, "Sidekick").is_none(), "a kind is an icon");
             assert!(top_of(&tall, FIRST).unwrap() < top_of(&tall, FIRST_MASON).unwrap());
             assert_eq!(top_of(&tall, FIRST_DETAIL).is_some(), full);
             let first = rect_of(&tall, "work-2-0").unwrap();

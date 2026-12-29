@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use subc_client_rs::{CallError, CallOptions, SubcConsumer};
 
-use super::{Op, Request};
+use super::{Op, Request, status};
 use crate::wire::{call_options, conn::Conn, full_read_options, no_paired_link, withheld};
 
 /// The answer for a paired computer that has no link now.
@@ -40,6 +40,19 @@ pub fn allowed(op: Op) -> bool {
             | Op::OccipitalRemovalPreview
             | Op::OccipitalRemovalStatus
     )
+}
+
+/// Magic Context's review of what it keeps of this project.
+pub fn magic_context_review(project: &str) -> Request {
+    Request::new(
+        Op::McProjectRemovalReview,
+        serde_json::json!({"project_id": project}),
+    )
+}
+
+/// Follow the same receipt that Magic Context used to delete the reviewed data.
+pub fn magic_context_status(removal_id: &str) -> Request {
+    Request::new(Op::McProjectRemovalStatus, status::params(removal_id))
 }
 
 /// A service goes through everything it holds of the project to review it,

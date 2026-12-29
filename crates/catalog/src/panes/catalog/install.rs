@@ -12,13 +12,13 @@ pub const REVIEW: &str = "Install";
 /// The line under it for a skill.
 pub const SKILL_NOTE: &str = "Installs on all your computers. Every Fonso can then look it up. To keep it in a Fonso\u{2019}s prompt, choose Pinned for it under Skills in that Fonso\u{2019}s details.";
 /// The line under it for a flow.
-pub const FLOW_NOTE: &str = "Installs on your computers that run flows. The flow stays off until you approve it for a Fonso.";
+pub const FLOW_NOTE: &str = "Installs on your computers that run automations. It stays off until you approve it for a Fonso.";
 /// Installing a plugin connects nothing and grants no Alfonso its tools.
 pub const PLUGIN_NOTE: &str = "Installs on all your computers. Nothing connects until you sign in, and no Fonso uses its tools until you choose to let it.";
 /// Installing an ability does not grant any Alfonso access to it.
 pub const ABILITY_NOTE: &str = "Installs on your computers that support this ability. It stays off until you choose what a Fonso may access and verify it\u{2019}s you on that computer.";
 /// The line under it for a persona.
-pub const PERSONA_NOTE: &str = "Use this persona when you hire a Fonso or change an existing Fonso\u{2019}s persona. Its flows install only on your computers that run flows.";
+pub const PERSONA_NOTE: &str = "Use this persona when you hire a Fonso or change an existing Fonso\u{2019}s persona. Its automations install only on your computers that run automations.";
 /// The button of a project memory pack.
 pub const USE: &str = "Use for a project\u{2026}";
 /// The line under it.

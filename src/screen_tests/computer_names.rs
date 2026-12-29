@@ -6,91 +6,14 @@ use alfonso_core::computer_labels::parts;
 use alfonso_core::model::{Moving, Place};
 use alfonso_core::panes::quick_sessions::OwnerKey;
 use alfonso_core::panes::words::LinkOrigin;
-use alfonso_core::wire::computers::{Device, DeviceEvent, Inventory};
-use rune::Runtime;
 
 use super::{settle, window_of};
 use crate::source::quick_sessions::forms;
-use crate::state::App;
-
-const HERE: &str = "a94e3b17c0d258f671ab9e04d3c5620f";
-const ROOMY: (f32, f32) = (1440., 900.);
-
-fn scene(name: &str, size: (f32, f32)) -> Runtime<App> {
-    let show = crate::scene_table::picture_scenes()
-        .iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("no scene {name}"))
-        .1;
-    let mut rt = window_of(size);
-    rt.update(|s, _| show(s));
-    settle(&mut rt, 8);
-    rt
-}
-
-/// All the window says, in its text and its spoken labels.
-fn said(rt: &Runtime<App>) -> Vec<String> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| !e.exiting)
-        .flat_map(|e| [e.text, e.label].into_iter().flatten())
-        .map(|words| words.replace(['\u{2066}', '\u{2069}'], ""))
-        .collect()
-}
-
-fn says(rt: &Runtime<App>, words: &str) -> bool {
-    said(rt).iter().any(|said| said.contains(words))
-}
-
-/// Connected Devices names this computer and `ids`, each with `name`, as its
-/// watch does after a rename.
-fn name_all(s: &mut App, ids: &[String], name: &str) {
-    let device = |id: &String| Device {
-        fingerprint: id.clone(),
-        name: Some(name.into()),
-        class: "computer".into(),
-        trust: Some("verified".into()),
-        tunnel: "established".into(),
-        ..Device::default()
-    };
-    s.data
-        .apply_computer_devices(DeviceEvent::Snapshot(Inventory {
-            fingerprint: Some(HERE.into()),
-            name: Some(name.into()),
-            devices: ids.iter().map(device).collect(),
-            ..Inventory::default()
-        }));
-}
+use crate::test_support::names::{HERE, ROOMY, follows, name_all, said, says, scene};
 
 /// The label of `id` while this computer has the same name.
 fn expected(name: &str, id: &str) -> String {
     format!("{name} \u{b7} {}", id.get(..8).unwrap_or(id))
-}
-
-/// The page of `scene` calls each of the computers `ids` finds in it by the
-/// label with its id, and by another name once each has that.
-fn follows(scene_name: &str, ids: impl Fn(&mut App) -> Vec<String>) {
-    let mut rt = scene(scene_name, ROOMY);
-    let mut found = Vec::new();
-    rt.update(|s, _| found = ids(s));
-    let ids = found;
-    assert!(!ids.is_empty(), "{scene_name} names a computer");
-    for name in ["Twin", "Renamed twin"] {
-        rt.update(|s, _| name_all(s, &ids, name));
-        settle(&mut rt, 2);
-        for id in &ids {
-            let label = rt.state.data.computer_label(id).expect("a name").to_owned();
-            assert!(label.starts_with(&format!("{name} \u{b7} ")), "{label}");
-            assert!(
-                says(&rt, &label),
-                "{scene_name} doesn't say {label}: {:#?}",
-                said(&rt)
-                    .iter()
-                    .filter(|said| said.contains("win"))
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
 }
 
 #[test]
@@ -143,52 +66,6 @@ fn an_approval_cards_line_tells_two_of_one_name_apart_and_shows_a_rename() {
     });
 }
 
-/// Gives each other computer of the backup a machine id, by which Connected
-/// Devices knows it.
-fn backup_machines(s: &mut App) -> Vec<String> {
-    let listed = s.data.backup.computers.iter_mut().flatten();
-    listed
-        .filter(|computer| !computer.this_computer)
-        .enumerate()
-        .map(|(at, computer)| {
-            let machine = format!("{:032x}", 0xabcd_1234_u128 + ((at as u128) << 100));
-            computer.machine = Some(machine.clone());
-            machine
-        })
-        .collect()
-}
-
-#[test]
-fn backup_tells_two_of_one_name_apart_and_shows_a_rename() {
-    follows("backup-rest", backup_machines);
-}
-
-/// The row of a computer whose removal isn't finished, too, whose button says
-/// which computer it is for.
-#[test]
-fn a_removal_to_finish_names_its_computer_as_every_page_does() {
-    let mut rt = scene("backup-removal-unfinished", ROOMY);
-    let mut ids = Vec::new();
-    rt.update(|s, _| {
-        ids = backup_machines(s);
-        name_all(s, &ids, "Twin");
-    });
-    settle(&mut rt, 2);
-    let finish = alfonso_core::panes::backup::removal::FINISH;
-    let owed = to_remove(&rt);
-    let label = rt.state.data.computer_label(&owed).expect("a name");
-    assert!(label.starts_with("Twin \u{b7} "), "{label}");
-    assert!(says(&rt, &format!("{finish} {label}")), "{:#?}", said(&rt));
-}
-
-/// The machine id of the computer whose removal is to be finished.
-fn to_remove(rt: &Runtime<App>) -> String {
-    let mut listed = rt.state.data.backup.computers.iter().flatten();
-    let owed = listed.find(|computer| computer.key_change_owed);
-    let machine = owed.and_then(|computer| computer.machine.clone());
-    machine.expect("a computer whose removal isn't finished")
-}
-
 #[test]
 fn permissions_tell_two_of_one_name_apart_and_show_a_rename() {
     follows("permission-results-detail", |s| {
@@ -237,9 +114,8 @@ fn an_archive_a_move_and_a_session_say_what_the_computers_page_says() {
         assert_eq!(s.lasting_computer(&studio), Some(label.clone()));
         assert_eq!(s.lasting_computer(HERE), Some(expected(name, HERE)));
         let words = s.data.words_elsewhere(&LinkOrigin {
-            chat: None,
-            agent: None,
             computer: Some(studio.clone()),
+            ..LinkOrigin::default()
         });
         assert_eq!(words.expect("another computer").name, Some(label.clone()));
         assert_eq!(forms::owner_called(s, &owner, "An old name"), label);

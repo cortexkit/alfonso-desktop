@@ -567,7 +567,13 @@ fn tile(s: &InWindow, row: &Row) -> El {
         .border(1., p.rule)
         .border_layout()
         .a11y_hidden();
-    match bundled_mark(&row.need.provider) {
+    // By this id a list of models means Gemini, whose star it shows. Here the
+    // person signs in to their Google account.
+    let glyph = match row.need.provider.as_str() {
+        "google" => Some(&crate::panes::computers::desktop::GOOGLE),
+        id => crate::service_marks::mark(id),
+    };
+    match glyph {
         Some(glyph) => tile.child(icon(glyph, MARK, p.ink)).test_id(LOGO_TEST),
         None => tile
             .child(
@@ -576,15 +582,6 @@ fn tile(s: &InWindow, row: &Row) -> El {
                     .color(p.ink_2),
             )
             .test_id(LETTER_TEST),
-    }
-}
-
-/// The logo built into the app for the service a vault provider signs in to.
-fn bundled_mark(provider: &str) -> Option<&'static rune::Icon> {
-    match provider {
-        "google" | GOOGLE_WORKSPACE => Some(&crate::panes::computers::desktop::GOOGLE),
-        "github" => Some(&icons::GITHUB),
-        id => crate::provider_marks::mark(id),
     }
 }
 

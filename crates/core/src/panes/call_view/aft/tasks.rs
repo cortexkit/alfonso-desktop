@@ -86,7 +86,7 @@ fn task_view(call: &Call<'_>, watching: bool) -> Option<View> {
     facts.extend(
         seen.as_ref()
             .and_then(|answer| answer.elapsed)
-            .map(|elapsed| fact(Some(Icon::Timer), Some("Command ran for"), elapsed)),
+            .map(|ms| fact(Some(Icon::Timer), Some("Command ran for"), duration(ms))),
     );
     if !facts.is_empty() {
         view.parts.push(Part::Facts(facts));
@@ -170,7 +170,7 @@ struct TaskAnswer<'a> {
     printed: Option<&'a str>,
     wait_ms: Option<u64>,
     exit: Option<i64>,
-    elapsed: Option<&'a str>,
+    elapsed: Option<u64>,
 }
 
 fn task_line<'a>(line: &'a str, id: &str) -> Option<&'a str> {
@@ -179,22 +179,38 @@ fn task_line<'a>(line: &'a str, id: &str) -> Option<&'a str> {
 }
 
 fn status_answer<'a>(text: &'a str, id: &str) -> Option<TaskAnswer<'a>> {
-    let (line, note) = text.trim_end_matches('\n').split_once('\n')?;
+    let text = text.trim_end_matches('\n');
+    let (line, note) = text.split_once('\n').unwrap_or((text, ""));
+    let status = task_line(line, id)?;
+    if let Some((_, exit, elapsed)) = ended(status) {
+        return Some(TaskAnswer {
+            state: ended_words(elapsed),
+            note: (!note.is_empty()).then_some(note),
+            printed: None,
+            wait_ms: None,
+            exit: Some(exit),
+            elapsed: Some(elapsed),
+        });
+    }
     if note != "A completion reminder will be delivered automatically; don't poll." {
         return None;
     }
-    let status = task_line(line, id)?;
-    let (job, detail) = status
-        .strip_prefix("running · remote job ")?
-        .split_once(" · ")?;
-    if !job.split('-').map(str::len).eq([8, 4, 4, 4, 12])
-        || !job.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
-        || detail.is_empty()
-    {
-        return None;
-    }
+    let state = if status == "running" {
+        "The command is still running.".into()
+    } else {
+        let (job, detail) = status
+            .strip_prefix("running · remote job ")?
+            .split_once(" · ")?;
+        if !job.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+            || !job.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+            || detail.is_empty()
+        {
+            return None;
+        }
+        format!("Running · remote job {job} · {detail}")
+    };
     Some(TaskAnswer {
-        state: format!("Running · remote job {job} · {detail}"),
+        state,
         note: Some(note),
         printed: None,
         wait_ms: None,
@@ -203,42 +219,75 @@ fn status_answer<'a>(text: &'a str, id: &str) -> Option<TaskAnswer<'a>> {
     })
 }
 
+fn ended(status: &str) -> Option<(&str, i64, u64)> {
+    let (outcome, rest) = status.split_once(" (exit ")?;
+    if !matches!(outcome, "completed" | "failed" | "killed" | "timed out") {
+        return None;
+    }
+    let (exit, elapsed) = rest.split_once(") ")?;
+    let ms = number(elapsed.strip_suffix('s')?)?.checked_mul(1000)?;
+    Some((outcome, exit.parse().ok()?, ms))
+}
+
+fn ended_words(elapsed: u64) -> String {
+    format!("The command ended after {}.", duration(elapsed))
+}
+
 fn watch_answer<'a>(text: &'a str, id: &str) -> Option<TaskAnswer<'a>> {
     let (line, rest) = text.split_once('\n')?;
     let status = task_line(line, id)?;
     let (waited, tail) = rest.split_once('\n').unwrap_or((rest, ""));
     let (ms, rest) = waited.strip_prefix("Waited ")?.split_once("ms (limit ")?;
     let (limit, reason) = rest.split_once("ms); ")?;
-    let wait_ms = Some(number(ms)?);
+    let wait_ms = number(ms)?;
     number(limit)?;
+    let time = duration(wait_ms);
+    let tail = (!tail.is_empty()).then_some(tail);
     // A wait can end before the task does. Its timeout is not the command's.
-    let (note, printed, exit, elapsed) = if status == "running"
-        && reason
-            == "timeout reached without match. The command is still running; this is not a failure. Watch again, do other work, or end your turn: the completion reminder wakes you."
+    let (state, note, printed, exit, elapsed) = if let Some((outcome, exit, elapsed)) =
+        ended(status)
     {
-        ((!tail.is_empty()).then_some(tail), None, None, None)
-    } else {
-        let (exit, elapsed) = status.strip_prefix("completed (exit ")?.split_once(") ")?;
-        let exit: i64 = exit.parse().ok()?;
-        if reason != format!("task exited (completed, exit {exit}).") {
+        if reason != format!("task exited ({outcome}, exit {exit}).") {
             return None;
         }
-        number(elapsed.strip_suffix('s')?)?;
-        (
-            None,
-            (!tail.is_empty()).then_some(tail),
-            Some(exit),
-            Some(elapsed),
-        )
+        (ended_words(elapsed), None, tail, Some(exit), Some(elapsed))
+    } else if status == "running" {
+        let state = match reason {
+            "timeout reached without match. The command is still running; this is not a failure. Watch again, do other work, or end your turn: the completion reminder wakes you." =>
+            {
+                format!("The wait ended after {time}. The command is still running.")
+            }
+            "interrupted by a user message." | "interrupted because a user message arrived." => {
+                format!("A message ended the wait after {time}. The command is still running.")
+            }
+            reason if match_location(reason) => {
+                format!("Found the words after {time}. The command is still running.")
+            }
+            _ => return None,
+        };
+        (state, tail, None, None, None)
+    } else {
+        return None;
     };
     Some(TaskAnswer {
-        state: waited.into(),
+        state,
         note,
         printed,
-        wait_ms,
+        wait_ms: Some(wait_ms),
         exit,
         elapsed,
     })
+}
+
+fn match_location(reason: &str) -> bool {
+    reason
+        .strip_prefix("matched \"")
+        .and_then(|reason| reason.rsplit_once("\" in "))
+        .and_then(|(_, location)| location.split_once(" at offset "))
+        .is_some_and(|(stream, offset)| {
+            matches!(stream, "stdout" | "stderr")
+                && offset.strip_suffix('.').and_then(number).is_some()
+        })
 }
 
 pub fn kill(call: &Call<'_>) -> Option<View> {

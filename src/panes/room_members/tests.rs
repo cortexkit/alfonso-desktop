@@ -136,6 +136,50 @@ fn members_says_that_there_are_no_rooms_instead_of_reading_for_ever() {
 }
 
 #[test]
+fn members_is_blank_beside_a_room_waiting_for_its_creation() {
+    let mut rt =
+        crate::screen_tests::window_starting((1280., 800.), crate::shared_room_scenes::hub_list);
+    settle(&mut rt, 3);
+    let key = |kind| {
+        pane_key(
+            rt.state
+                .view_of(crate::state::FIRST)
+                .root
+                .panes()
+                .into_iter()
+                .find(|(_, pane)| *pane == kind)
+                .unwrap()
+                .0,
+        )
+    };
+    let elements = rt.elements();
+    let pane = |kind| {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(&key(kind)))
+            .unwrap()
+    };
+    let members = pane(Component::RoomMembers);
+    let room = pane(Component::Room);
+    let words_in = |pane: &rune::ElementInfo| {
+        elements
+            .iter()
+            .filter(move |e| {
+                !e.exiting
+                    && e.text.is_some()
+                    && e.rect[0] >= pane.rect[0]
+                    && e.rect[0] < pane.rect[0] + pane.rect[2]
+                    && e.rect[1] >= pane.rect[1]
+                    && e.rect[1] < pane.rect[1] + pane.rect[3]
+            })
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+    };
+    assert!(words_in(room).contains(&"Waiting for your main computer"));
+    assert_eq!(words_in(members), ["MEMBERS"]);
+}
+
+#[test]
 fn members_caption_shortens_at_170_points_and_stays_long_at_250() {
     use crate::screen_tests::rect_of;
 
@@ -1307,6 +1351,7 @@ fn a_reread_a_new_post_or_another_change_leaves_the_check_to_finish() {
                             send_id: None,
                             at: None,
                             author: None,
+                            written_on: None,
                             what: Happening::Post {
                                 text: "The north trail is clear.".into(),
                                 reply_to: None,

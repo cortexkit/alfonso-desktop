@@ -552,6 +552,7 @@ pub(crate) struct RowPress {
 /// What a row's control was drawn from.
 #[derive(Clone, PartialEq)]
 enum Drawn {
+    VaultRetry(alfonso_core::approval_registration::PreparedSetup, Bound),
     /// A paired computer's row: what its screens showed, what was known of
     /// permission approvals there, the attempt of the typed confirmation
     /// this row owns, with its chain, and who and what the control acts on.
@@ -638,6 +639,22 @@ impl Bound {
 }
 
 impl RowPress {
+    pub(crate) fn capture_vault_retry(
+        s: &App,
+        which: WindowId,
+        computer: &str,
+        pane: u64,
+    ) -> Option<Self> {
+        let keys = &s.data.approval_keys;
+        let prepared = keys.registration.prepare_vault_retry(computer)?;
+        Some(Self {
+            window: which,
+            surface: Surface::Row(pane),
+            row: computer.to_owned(),
+            action: None,
+            drawn: Drawn::VaultRetry(prepared, Bound::of(keys, computer, None)),
+        })
+    }
     /// The control showing `action` (none for Cancel) on the approvals row
     /// for `computer` in Computers pane `pane` of `which`, as drawn now.
     pub(crate) fn capture(
@@ -695,6 +712,10 @@ impl RowPress {
     }
 
     fn still_drawn(&self, keys: &ApprovalKeys) -> bool {
+        if let Drawn::VaultRetry(prepared, bound) = &self.drawn {
+            return keys.registration.prepare_vault_retry(&self.row).as_ref() == Some(prepared)
+                && Bound::of(keys, &self.row, None) == *bound;
+        }
         drawn(keys, self.window, &self.row, &self.surface, self.action) == self.drawn
     }
 
@@ -726,6 +747,9 @@ impl RowPress {
     fn dispatch(&self, s: &mut App, seat: Seat, press: Press) {
         let row = self.row.as_str();
         match (&self.drawn, self.action) {
+            (Drawn::VaultRetry(prepared, _), None) => {
+                presses::retry_vault(s, seat, prepared.clone(), press)
+            }
             (Drawn::Paired { .. }, Some(RowAction::SetUp)) => presses::set_up(s, seat, row, press),
             (Drawn::Paired { .. }, Some(RowAction::TurnOff)) => {
                 presses::turn_off(s, seat.window, row, &seat.control, press)

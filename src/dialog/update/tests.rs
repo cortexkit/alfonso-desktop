@@ -7,7 +7,8 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 use subc_client_rs::ConnectionState;
 
 use super::scenes::{
-    DIGEST, PLAN, RESTARTING, RUN, SCENES, current, failed, newer, plan, review, run, stale,
+    CAN_STOP_AT, DIGEST, PLAN, RESTARTING, RUN, RUN_ID, SCENES, current, failed, newer, plan,
+    review, run, stale, stoppable, stopped,
 };
 use super::*;
 use crate::screen_tests::window_draws::{in_window, two_windows};
@@ -130,7 +131,10 @@ fn every_update_scene_says_its_words() {
         ("update-review-no-room", &["There isn't enough room"]),
         (
             "update-review-newer",
-            &["There is a newer version now. Please look again.", "0.50.1"],
+            &[
+                "The update plan changed. Review it again before updating.",
+                "0.50.1",
+            ],
         ),
         ("update-review-long", &["AVeryLongPartName"]),
         ("update-cant-plan", &["couldn't be read", "Try again"]),
@@ -147,6 +151,15 @@ fn every_update_scene_says_its_words() {
                 "Downloading, 31 MB of 63 MB",
                 "The update goes on.",
             ],
+        ),
+        (
+            "update-downloading-can-stop",
+            &["Stop update", rules::GOES_ON],
+        ),
+        ("update-stopping", &["Stopping…", rules::GOES_ON]),
+        (
+            "update-stopped",
+            &["Update stopped", rules::STOPPED_NOTE, "Close"],
         ),
         (
             "update-restarting",
@@ -218,6 +231,28 @@ fn every_update_scene_says_its_words() {
                 "Nothing was changed",
                 "Stays as it is",
                 "Context and Memory Manager wasn't updated.",
+            ],
+        ),
+        (
+            "update-review-in-place",
+            &[
+                "Update this computer?",
+                "Chats go on while CortexKit restarts.",
+                "Cancel",
+            ],
+        ),
+        (
+            "update-updated-not-running",
+            &[
+                "This computer is updated",
+                "Updated; it isn't running, as before the update",
+            ],
+        ),
+        (
+            "update-protection-on",
+            &[
+                "This computer is updated",
+                "Settings protection is on: changes to important settings ask you first.",
             ],
         ),
         (
@@ -314,6 +349,291 @@ fn one_press_starts_the_plan_it_shows_once() {
         assert!(authorized().is_empty());
         assert_eq!(asked(&rt).len(), 2, "over: {over}");
     }
+}
+
+const STOP_CALL: &str = "--json upgrade --stop 20261222T160000Z-4f9a";
+const LAST_CALL: &str = "--json upgrade --last";
+
+fn stop_answer(rt: &mut Runtime<App>, reply: String) {
+    rt.update(|s, _| {
+        s.update_run
+            .script
+            .as_mut()
+            .unwrap()
+            .answers
+            .push_back(reply)
+    });
+}
+
+fn stop_refusal(code: &str, cause: &str, sentence: &str) -> String {
+    serde_json::json!({"error":{"code":code,"cause":cause,"sentence":sentence}}).to_string()
+}
+
+fn last_stopped() -> String {
+    serde_json::json!({
+        "schema":"ck.upgrade.last/v1", "app_placement":null,
+        "run":{"run_id":RUN_ID,"state":"failed","result":"stopped","can_stop":false,
+               "finished_at_ms":crate::state::now_ms(),"error":{
+                   "code":"stopped","sentence":"The update was stopped. Nothing was changed."
+               }}
+    })
+    .to_string()
+}
+
+#[track_caller]
+fn wait_for(rt: &mut Runtime<App>, state: impl Fn(&Runtime<App>) -> bool) {
+    for _ in 0..60 {
+        if state(rt) {
+            return;
+        }
+        settle(rt, 1);
+    }
+    assert!(state(rt), "the expected update state did not appear");
+}
+
+#[test]
+fn stop_is_gated_for_one_run_and_close_does_not_cancel_it() {
+    let older = scene("update-downloading");
+    assert!(rect_of(&older, STOP).is_none());
+
+    let mut rt = scene("update-downloading-can-stop");
+    let before = asked(&rt).len();
+    let stop = rect_of(&rt, STOP).unwrap();
+    let close = rect_of(&rt, CLOSE).unwrap();
+    assert!(stop[0] < close[0], "Stop belongs to the left of Close");
+    tap(&mut rt, STOP);
+    assert_eq!(asked(&rt).len(), before, "a look-only window stopped a run");
+    admit(&mut rt);
+    let _ = crate::gate::take_attempted();
+    rt.update(|s, tx| super::stop(s, "another-run", tx));
+    assert!(
+        crate::gate::take_attempted().is_empty(),
+        "a stale button spent the press"
+    );
+    tap(&mut rt, STOP);
+    wait_for(&mut rt, |rt| shows(rt, "Stopping…"));
+    assert_eq!(
+        authorized(),
+        [("update.stop", RUN_ID.into(), String::new())]
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(STOP) && el.disabled)
+    );
+    tap(&mut rt, STOP);
+    assert!(authorized().is_empty());
+    assert_eq!(asked(&rt)[before..], [STOP_CALL]);
+
+    tap(&mut rt, CLOSE);
+    wait_for(&mut rt, |rt| !open_here(rt));
+    assert!(Driver::running(&rt.state.data));
+    rt.update(open);
+    wait_for(&mut rt, |rt| shows(rt, "Stopping…"));
+    assert_eq!(asked(&rt)[before..], [STOP_CALL]);
+}
+
+#[test]
+fn a_press_held_across_runs_does_not_stop_the_replacement() {
+    let mut rt = scene("update-downloading-can-stop");
+    let before = asked(&rt).len();
+    let bounds = rect_of(&rt, STOP).unwrap();
+    let [x, y, w, h] = bounds;
+    let (x, y) = (x + w / 2., y + h / 2.);
+    admit(&mut rt);
+    let _ = crate::gate::take_attempted();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.update(|s, _| {
+        let mut next = rules::Run::followed("different-run", Some(true));
+        for line in stoppable().lines().take(CAN_STOP_AT) {
+            let line = line.replace(RUN_ID, "different-run");
+            next.apply(alfonso_core::setup::decode_line(line.as_bytes()));
+        }
+        s.data.update.run = Some(next);
+    });
+    wait_for(&mut rt, |rt| {
+        rect_of(rt, "update-stop-run-different-run").is_some()
+    });
+    assert_eq!(rect_of(&rt, STOP), Some(bounds));
+    rt.pointer_up(x, y);
+    settle(&mut rt, 3);
+    assert!(crate::gate::take_attempted().is_empty());
+    assert_eq!(asked(&rt).len(), before);
+
+    tap(&mut rt, STOP);
+    assert_eq!(
+        asked(&rt)[before..],
+        ["--json upgrade --stop different-run"]
+    );
+}
+
+#[test]
+fn stop_success_and_acceptance_wait_for_the_end_line() {
+    for reply in [
+        r#"{"stopped":true,"run_id":"20261222T160000Z-4f9a"}"#,
+        r#"{"stopped":false,"accepted":true,"run_id":"20261222T160000Z-4f9a"}"#,
+    ] {
+        let mut rt = scene("update-downloading-can-stop");
+        let before = asked(&rt).len();
+        admit(&mut rt);
+        stop_answer(&mut rt, reply.into());
+        tap(&mut rt, STOP);
+        wait_for(&mut rt, |rt| shows(rt, "Stopping…"));
+        assert!(!shows(&rt, "Update stopped"));
+        rt.update(|s, _| {
+            s.update_run
+                .play(stopped(), CAN_STOP_AT, usize::MAX, Some(0))
+        });
+        wait_for(&mut rt, |rt| shows(rt, "Update stopped"));
+        assert!(shows(
+            &rt,
+            "Nothing was changed. Finished downloads are kept for the next try."
+        ));
+        assert_eq!(asked(&rt)[before..], [STOP_CALL]);
+        assert!(rect_of(&rt, STOP).is_none());
+        assert!(rect_of(&rt, CLOSE).is_some());
+        assert!(show_row(&rt).is_none());
+    }
+}
+
+#[test]
+fn the_install_line_takes_stop_away_even_while_stopping() {
+    let mut rt = scene("update-downloading-can-stop");
+    admit(&mut rt);
+    tap(&mut rt, STOP);
+    wait_for(&mut rt, |rt| shows(rt, "Stopping…"));
+    rt.update(|s, _| {
+        s.update_run
+            .play(stoppable(), CAN_STOP_AT, usize::MAX, None)
+    });
+    wait_for(&mut rt, |rt| shows(rt, "Installing 4 parts."));
+    assert!(rect_of(&rt, STOP).is_none());
+    assert!(!shows(&rt, "can’t be stopped any more"));
+    assert!(rect_of(&rt, CLOSE).is_some());
+}
+
+#[test]
+fn too_late_hides_stop_and_explains_why() {
+    let mut rt = scene("update-downloading-can-stop");
+    let before = asked(&rt).len();
+    admit(&mut rt);
+    stop_answer(
+        &mut rt,
+        stop_refusal("too_late", "applying", "The update is already installing."),
+    );
+    tap(&mut rt, STOP);
+    wait_for(&mut rt, |rt| {
+        shows(
+            rt,
+            "The new parts are being installed now, so it can’t be stopped any more.",
+        )
+    });
+    assert!(rect_of(&rt, STOP).is_none());
+    assert_eq!(asked(&rt)[before..], [STOP_CALL]);
+}
+
+#[test]
+fn an_ended_or_missing_run_reads_last_once_without_a_refusal_line() {
+    for (code, cause, text) in [
+        ("already_ended", "ended", "The update already ended."),
+        (
+            "run_not_found",
+            "missing",
+            "There is no update with that ID.",
+        ),
+    ] {
+        let mut rt = scene("update-downloading-can-stop");
+        let before = asked(&rt).len();
+        admit(&mut rt);
+        stop_answer(&mut rt, stop_refusal(code, cause, text));
+        stop_answer(&mut rt, last_stopped());
+        tap(&mut rt, STOP);
+        wait_for(&mut rt, |rt| shows(rt, "Update stopped"));
+        assert!(!shows(&rt, text));
+        assert_eq!(asked(&rt)[before..], [STOP_CALL, LAST_CALL]);
+    }
+}
+
+#[test]
+fn an_unanswered_stop_or_a_launch_failure_leaves_the_update_running() {
+    for cannot_start in [false, true] {
+        let mut rt = scene("update-downloading-can-stop");
+        let before = asked(&rt).len();
+        admit(&mut rt);
+        if cannot_start {
+            rt.update(|s, _| s.update_run.script.as_mut().unwrap().stop_start_failure = true);
+        } else {
+            stop_answer(&mut rt, String::new());
+        }
+        tap(&mut rt, STOP);
+        wait_for(&mut rt, |rt| {
+            shows(rt, "Alfonso couldn’t stop the update. It goes on.")
+        });
+        assert!(shows(&rt, "Stop update"));
+        assert!(!shows(&rt, "Stopping…"));
+        assert!(Driver::running(&rt.state.data));
+        assert_eq!(asked(&rt)[before..], [STOP_CALL]);
+        tap(&mut rt, STOP);
+        assert_eq!(
+            asked(&rt)[before..],
+            [STOP_CALL, STOP_CALL],
+            "only another press retries"
+        );
+    }
+}
+
+#[test]
+fn a_followed_update_can_be_stopped_from_the_keyboard() {
+    let running = serde_json::json!({"schema":"ck.upgrade.last/v1","app_placement":null,
+        "run":{"run_id":RUN_ID,"state":"running","can_stop":true}});
+    let mut rt = with(|s| {
+        s.update_run.script = Some(Script::answering([running.to_string()]));
+        let run = s.run();
+        s.update_run.look_back(&mut s.data, None, run);
+        s.update_run.take(&mut s.data, None, run);
+        show_over(s, s.windows.first_id());
+    });
+    wait_for(&mut rt, |rt| shows(rt, "Stop update"));
+    admit(&mut rt);
+    rt.update(|_, tx| crate::ui::focus(tx, STOP));
+    wait_for(&mut rt, |rt| keyboard_at(rt).as_deref() == Some(STOP));
+    press(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| shows(rt, "Stopping…"));
+    assert_eq!(
+        authorized(),
+        [("update.stop", RUN_ID.into(), String::new())]
+    );
+    assert_eq!(
+        asked(&rt),
+        [
+            LAST_CALL,
+            "upgrade --follow 20261222T160000Z-4f9a",
+            STOP_CALL
+        ]
+    );
+}
+
+#[test]
+fn a_stopped_update_leaves_no_mark_after_reopening() {
+    let mut rt = with(|s| {
+        (SCENES
+            .iter()
+            .find(|(name, _)| *name == "settings-updates-running")
+            .unwrap()
+            .1)(s);
+        *s.data.update = Default::default();
+        s.update_run = Driver::default();
+        s.update_run.script = Some(Script::answering([last_stopped()]));
+        let run = s.run();
+        s.update_run.look_back(&mut s.data, None, run);
+        s.update_run.take(&mut s.data, None, run);
+    });
+    wait_for(&mut rt, |rt| !shows(rt, "Updating…"));
+    assert!(show_row(&rt).is_none());
+    assert_eq!(*rt.state.data.update_outside, Outside::default());
+    assert!(rt.state.data.update.run.is_none());
+    assert_eq!(asked(&rt), [LAST_CALL]);
 }
 
 /// The press names the plan it was drawn with. One drawn before the plan
@@ -506,12 +826,12 @@ fn a_plan_refused_while_nobody_looked_is_read_again_on_show() {
     let mut rt = with(|s| run(s, stale(), 1, None, &[newer()]));
     rt.update(|s, _| s.update_run.play(stale(), 1, usize::MAX, Some(2)));
     settle(&mut rt, 5);
-    assert!(shows(&rt, "Nothing was changed") && shows(&rt, rules::NEWER));
+    assert!(shows(&rt, "Nothing was changed") && shows(&rt, rules::PLAN_CHANGED));
     assert_eq!(asked(&rt).len(), 2, "nobody asked for the new plan yet");
     let show = show_row(&rt).expect("the row's Show");
     tap(&mut rt, &show);
     settle(&mut rt, 3);
-    assert!(shows(&rt, rules::NEWER) && shows(&rt, "0.50.1"));
+    assert!(shows(&rt, rules::PLAN_CHANGED) && shows(&rt, "0.50.1"));
     assert_eq!(asked(&rt)[2], READ);
 }
 
@@ -539,6 +859,45 @@ fn an_update_out_of_sight_says_so_and_leads_to_try_again() {
 }
 
 #[test]
+fn a_refused_plan_can_show_the_same_versions_without_another_start() {
+    let mut rt = with(|s| review(s, Some(PLAN.into())));
+    admit(&mut rt);
+    tap(&mut rt, BACKUP);
+    let same_versions = plan(|plan| plan["plan"]["digest"] = "b".repeat(64).into());
+    let refused = include_str!("../../../fixtures/ck-upgrade-run-v1/plan-stale.jsonl");
+    rt.update(move |s, _| {
+        let script = s.update_run.script.as_mut().unwrap();
+        script.answers.push_back(same_versions);
+        script.runs.push_back(Recording::Stream {
+            stdout: refused,
+            lines: usize::MAX,
+            exit: Some(2),
+        });
+    });
+    tap(&mut rt, START);
+    settle(&mut rt, 5);
+    assert_eq!(
+        asked(&rt),
+        [READ.to_owned(), starts("--no-backup"), READ.to_owned()]
+    );
+    assert_eq!(authorized().len(), 1);
+    assert!(shows(&rt, "0.25.12 → 0.26.0") && shows(&rt, "0.50.0"));
+    assert!(
+        !shows(&rt, "There is a newer version now"),
+        "a changed plan is not evidence that the version changed"
+    );
+    assert!(shows(
+        &rt,
+        "The update plan changed. Review it again before updating."
+    ));
+    if let Some(path) = std::env::var_os("ALFONSO_PLAN_RECHECK") {
+        let mut gpu = crate::screen_tests::gpu::Pictures::sized(1280, 800);
+        let pixels = gpu.capture(&mut rt);
+        rune::render::write_png(std::path::Path::new(&path), 1280, 800, &pixels).unwrap();
+    }
+}
+
+#[test]
 fn a_changed_list_is_read_again_and_started_only_by_a_new_press() {
     let mut rt = with(|s| review(s, Some(PLAN.into())));
     admit(&mut rt);
@@ -553,7 +912,7 @@ fn a_changed_list_is_read_again_and_started_only_by_a_new_press() {
     });
     tap(&mut rt, START);
     settle(&mut rt, 5);
-    assert!(shows(&rt, rules::NEWER));
+    assert!(shows(&rt, rules::PLAN_CHANGED));
     assert_eq!(
         asked(&rt),
         [READ.to_owned(), starts("--backup"), READ.to_owned()]
@@ -603,6 +962,107 @@ fn a_run_that_goes_on_is_found_and_followed_once() {
         assert_eq!(asked(&rt), expected);
         assert_eq!(Driver::running(&rt.state.data), followed);
     }
+}
+
+#[test]
+fn a_terminal_update_between_checks_says_what_remains_without_starting_a_command() {
+    use alfonso_core::panes::settings::updates::{CUT_OFF, FINISH_UPDATE, Section};
+    use alfonso_core::wire::updates::Report;
+    let mut rt = with(|s| {
+        (SCENES
+            .iter()
+            .find(|(name, _)| *name == "settings-updates-running")
+            .unwrap()
+            .1)(s);
+        *s.data.update = Default::default();
+        s.update_run = Driver::default();
+        s.update_run.script = Some(Script::default());
+        s.data.updates.as_mut().unwrap().facts.computer = Section::CutOff("Start again.".into());
+    });
+    assert!(shows(&rt, CUT_OFF));
+    let mut status = subc_client_rs::UpdatesStatus::new(
+        Some(
+            serde_json::from_str(include_str!(
+                "../../../fixtures/ck-upgrade-run-v1/check-recovery-needed.json"
+            ))
+            .unwrap(),
+        ),
+        false,
+    );
+    let last: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/ck-upgrade-run-v1/last-partly.json"
+    ))
+    .unwrap();
+    status.apply = Some(last["run"].clone());
+    rt.update(|s, _| s.data.software.0 = Report::Snapshot(std::sync::Arc::new(status)));
+    settle(&mut rt, 3);
+    assert!(shows(&rt, rules::PARTLY));
+    assert!(shows(&rt, &rules::remaining_parts().detail));
+    assert!(shows(&rt, FINISH_UPDATE));
+    assert!(!shows(&rt, CUT_OFF));
+    assert!(asked(&rt).is_empty());
+}
+
+/// An update closes Alfonso and opens it again. One that left parts as they
+/// were is told by the Alfonso that opens, until the person has seen it.
+#[test]
+fn an_alfonso_that_opens_says_that_the_last_update_left_parts_as_they_were() {
+    use alfonso_core::panes::settings::updates::NOT_FINISHED;
+    let last = include_str!("../../../fixtures/ck-upgrade-run-v1/last-partly.json").replace(
+        r#""finished_at_ms":1797955200000"#,
+        &format!(r#""finished_at_ms":{}"#, crate::state::now_ms()),
+    );
+    const LEFT: &str = "Alfonso still have the old version. Start the update again to finish it.";
+    let mut rt = with(|s| {
+        (SCENES
+            .iter()
+            .find(|(name, _)| *name == "settings-updates-running")
+            .unwrap()
+            .1)(s);
+        *s.data.update = Default::default();
+        s.update_run = Driver::default();
+        s.update_run.script = Some(Script::answering([last]));
+    });
+    assert!(!shows(&rt, LEFT) && !shows(&rt, NOT_FINISHED));
+    rt.update(|s, _| {
+        let run = s.run();
+        s.update_run.look_back(&mut s.data, None, run);
+        s.update_run.look_back(&mut s.data, None, run);
+    });
+    settle(&mut rt, 5);
+    assert_eq!(asked(&rt), ["--json upgrade --last"]);
+    assert!(shows(&rt, rules::PARTLY) && shows(&rt, LEFT) && shows(&rt, NOT_FINISHED));
+
+    rt.update(open);
+    settle(&mut rt, 5);
+    assert_eq!(asked(&rt).len(), 1, "the end is shown, and no plan is read");
+    assert!(shows(&rt, LEFT));
+    rt.key(event(Key::Escape));
+    settle(&mut rt, 5);
+    assert!(!shows(&rt, LEFT) && !shows(&rt, NOT_FINISHED));
+
+    // While the check for updates finds the last one unfinished, the page goes
+    // on naming what it left, once, and so does the window that finishes it.
+    use alfonso_core::panes::settings::updates::{CUT_OFF, SHOW, Section};
+    const CHECK: &str = "The last update was cut off before it was finished.";
+    rt.update(|s, _| {
+        let source = s.data.updates.as_mut().expect("the page has a source");
+        source.facts.computer = Section::CutOff(CHECK.into());
+    });
+    settle(&mut rt, 5);
+    assert!(shows(&rt, LEFT) && shows(&rt, NOT_FINISHED));
+    assert!(!shows(&rt, CUT_OFF) && !shows(&rt, CHECK));
+    let show = |el: rune::ElementInfo| !el.exiting && el.text.as_deref() == Some(SHOW);
+    assert!(
+        !rt.elements().into_iter().any(show),
+        "nothing new to look at"
+    );
+    rt.update(|s, _| {
+        let source = s.data.updates.as_mut().expect("the page has a source");
+        source.facts.computer = Section::Known(Default::default());
+    });
+    settle(&mut rt, 5);
+    assert!(!shows(&rt, LEFT) && !shows(&rt, NOT_FINISHED));
 }
 
 #[test]
@@ -762,4 +1222,136 @@ fn a_screen_readers_update_is_confirmed_first() {
             sent: &|rt| asked(rt).len(),
         },
     );
+}
+
+#[test]
+fn a_module_that_still_does_not_run_is_said_once_and_protection_quietly() {
+    let rt = scene("update-updated-not-running");
+    let said = rt.elements().into_iter().filter(|el| {
+        !el.exiting
+            && el
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("running, as before the update"))
+    });
+    assert_eq!(said.count(), 1, "its row says it, and nothing repeats it");
+    assert!(rect_of(&rt, "update-try-again").is_none());
+
+    let rt = scene("update-protection-on");
+    let p = &rt.state.palette;
+    let lines: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| {
+            !el.exiting
+                && el.visible[2] > 0.
+                && el.visible[3] > 0.
+                && el
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Settings protection is on"))
+        })
+        .collect();
+    assert_eq!(lines.len(), 1, "one quiet line about settings protection");
+    assert_eq!(lines[0].text_color, Some(p.ink_2), "quiet note, never red");
+    assert!(shows(&rt, rules::UPDATED));
+}
+
+#[test]
+fn cut_off_notices_stand_above_the_parts_while_running_and_stay_at_the_end() {
+    for stdout in [
+        include_str!("../../../fixtures/ck-upgrade-run-v1/put-back-and-updated.jsonl"),
+        include_str!("../../../fixtures/ck-upgrade-run-v1/finished-last-and-updated.jsonl"),
+    ] {
+        let notice = stdout
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["type"] == "notice")
+            .and_then(|event| event["text"].as_str().map(str::to_owned))
+            .expect("the recording has a notice after its plan");
+        let through = stdout
+            .lines()
+            .position(|line| line.contains(r#""type":"summary""#))
+            .unwrap();
+        let mut rt = with(|s| {
+            run(s, stdout, through, None, &[]);
+            show_over(s, s.windows.first_id());
+        });
+        let notice_el = rt
+            .elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some(notice.as_str()))
+            .unwrap_or_else(|| panic!("running page doesn't show {notice:?}"));
+        let first_part = rect_of(&rt, &super::draw::part_key(0)).expect("first part row drawn");
+        assert!(
+            notice_el.rect[1] < first_part[1],
+            "notice stands above the parts: {:?} vs {first_part:?}",
+            notice_el.rect
+        );
+        assert_eq!(notice_el.text_color, Some(rt.state.palette.ink_2));
+
+        rt.update(|s, _| s.update_run.play(stdout, through, usize::MAX, Some(0)));
+        settle(&mut rt, 5);
+        assert!(shows(&rt, "This computer is updated"));
+        let at_end = rt
+            .elements()
+            .iter()
+            .filter(|el| {
+                !el.exiting
+                    && el.visible[2] > 0.
+                    && el.visible[3] > 0.
+                    && el.text.as_deref() == Some(notice.as_str())
+            })
+            .count();
+        assert_eq!(at_end, 1, "notice stays once on the end page: {notice}");
+    }
+}
+
+#[test]
+fn macos_too_old_in_update_shows_the_services_sentence_and_no_try_again() {
+    const SENTENCE: &str = "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then update CortexKit again.";
+    const REVIEW_MACOS: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/review-macos-too-old.json");
+    const REFUSED_MACOS: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/refused-macos-too-old.jsonl");
+
+    let mut from_plan = with(|s| review(s, Some(REVIEW_MACOS.into())));
+    settle(&mut from_plan, 8);
+    assert!(shows(&from_plan, SENTENCE));
+    assert!(rect_of(&from_plan, "update-try-again").is_none());
+    assert!(rect_of(&from_plan, START).is_none());
+    assert!(rect_of(&from_plan, CLOSE).is_some());
+
+    let mut from_run = with(|s| {
+        run(s, REFUSED_MACOS, usize::MAX, Some(2), &[]);
+        show_over(s, s.windows.first_id());
+    });
+    settle(&mut from_run, 10);
+    assert!(shows(&from_run, SENTENCE));
+    assert!(rect_of(&from_run, "update-try-again").is_none());
+    assert!(rect_of(&from_run, START).is_none());
+    assert!(rect_of(&from_run, CLOSE).is_some());
+}
+
+#[test]
+fn needs_approval_with_the_new_words_leads_to_the_modules_settings() {
+    const NEW_WORDS: &str = "Settings protection is on, and the new file isn't";
+    for name in [
+        "update-review-part-stays",
+        "update-updated-part-stays",
+        "update-nothing-part-stays",
+    ] {
+        let rt = scene(name);
+        assert!(shows(&rt, NEW_WORDS), "{name} doesn't say the new words");
+        assert!(
+            rect_of(&rt, &settings_key("magic-context")).is_some(),
+            "{name} has no way to the module's settings"
+        );
+    }
+
+    const PROTECTED_REVIEW: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/review-protected-module.json");
+    let rt = with(|s| review(s, Some(PROTECTED_REVIEW.into())));
+    assert!(shows(&rt, NEW_WORDS));
+    assert!(rect_of(&rt, &settings_key("magic-context")).is_some());
 }

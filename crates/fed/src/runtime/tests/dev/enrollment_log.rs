@@ -1,4 +1,4 @@
-use std::{fmt::Debug, sync::Mutex};
+use std::{fmt::Debug, sync::Mutex, time::Duration};
 
 use tracing::{
     Event, Level, Metadata, Subscriber,
@@ -33,6 +33,35 @@ async fn refused_start_warns_with_stage_status_and_code() {
         ["message=enroll enrollment failed (HTTP 400): bad_request"],
         "expected one warning with the service's error code and nothing else of its reply",
     );
+}
+
+#[tokio::test]
+async fn refused_start_passes_on_the_service_wait_without_retrying() {
+    for (status, retry, expected) in [
+        (
+            429,
+            720,
+            RuntimeError::EnrollmentRefusedRetry(Duration::from_secs(720)),
+        ),
+        (
+            503,
+            60,
+            RuntimeError::ServiceUnreachableRetry(Duration::from_secs(60)),
+        ),
+        (429, 0, RuntimeError::EnrollmentRefused),
+    ] {
+        let mut rdv = Rendezvous::new().await;
+        let fixture = Fixture::new();
+        let runtime = Arc::new(fixture.runtime(&rdv));
+        let started = start(&runtime, valid_input());
+        challenge_reply(challenge(&mut rdv).await);
+        rdv.next("POST", START)
+            .await
+            .reply(status, retry, json!({"error": "try_later"}));
+        assert_eq!(result(started).await, Err(expected));
+        rdv.quiet(Duration::from_millis(20)).await;
+        runtime.shutdown().await;
+    }
 }
 
 /// Signing in again doesn't help there, so a person has to hear why.

@@ -52,7 +52,7 @@ pub(super) fn map(map: Map, around: &Around) -> El {
         .h(TOOLBAR)
         .px(GUTTER)
         .gap(S8)
-        .items_start()
+        .items_baseline()
         .child(
             el().grow(1.)
                 .min_w(0.)
@@ -103,6 +103,7 @@ fn switch(
     p: &Palette,
 ) -> El {
     row()
+        .items_baseline()
         .radius(7.)
         .clip_rounded(7.)
         .border(1., p.rule)

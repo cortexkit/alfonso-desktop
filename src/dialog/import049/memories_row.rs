@@ -40,9 +40,10 @@ fn kept(s: &App) -> El {
 /// person's choice has none.
 pub(super) fn draw(s: &App, one: &memories::Row, at: Option<usize>) -> El {
     let p = &s.palette;
-    let (ink, sub_ink) = match one.tick {
-        Tick::Waits => (p.faint_words(), p.ink_3),
-        _ => (p.ink, p.ink_3),
+    let ink = if one.tick == Tick::Waits {
+        p.ink_3
+    } else {
+        p.ink
     };
     let line = row()
         .w_full()
@@ -72,7 +73,7 @@ pub(super) fn draw(s: &App, one: &memories::Row, at: Option<usize>) -> El {
                 .a11y_hidden()
                 .child(words(memories::TITLE, NAME, REGULAR, ink).nowrap())
                 .child(
-                    words(one.sub.clone(), UNDER, REGULAR, sub_ink)
+                    words(one.sub.clone(), UNDER, REGULAR, p.ink_3)
                         .nowrap()
                         .min_w(0.)
                         .shrink()

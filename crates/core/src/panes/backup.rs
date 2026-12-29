@@ -24,6 +24,7 @@ pub mod recovery;
 #[cfg(test)]
 mod recovery_tests;
 pub mod removal;
+pub mod replacement;
 pub mod setup;
 #[cfg(test)]
 mod tests;
@@ -46,10 +47,11 @@ use crate::wire::backup::{
 /// The place's name, in the rail and over the page.
 pub const TITLE: &str = "Backup & Restore";
 
-/// What the Restore points card says after the count: engram keeps each
-/// restore point a week, then two more days in which it can still be
-/// restored. This is engram's rule, not a value on the wire.
-const KEPT_RULE: &str = "each kept 7 days, then 2 more days restorable";
+/// What the Restore points card says after the count. Engram keeps a restore
+/// point for a week, and a computer's newest seven whatever their age, so that
+/// one that stopped backing up keeps its last ones. This is engram's rule, not
+/// a value on the wire.
+const KEPT_RULE: &str = "the newest 7 of each computer stay, older ones 7 days";
 
 /// What the restore dialog says under the folder.
 pub const DIALOG_SAYS: &str = concat!(
@@ -82,13 +84,13 @@ pub enum Tone {
 // ---- Sizes and counts ----
 
 /// A size in another size's unit, to one decimal: "0.7 GB" beside "38.4 GB".
-fn size_in(bytes: u64, (unit, name): (f64, &str)) -> String {
-    format!("{} {name}", tenths(bytes as f64 / unit))
+fn size_in(bytes: u64, (unit, name): &(f64, String)) -> String {
+    format!("{} {name}", tenths(bytes as f64 / *unit))
 }
 
 /// "2.5 of 6.1 GB": how much of a total is done, in the total's unit.
 pub fn of(done: u64, total: u64) -> String {
-    let unit = unit_of(total);
+    let unit = unit_of(total, sentences::Language::English);
     format!("{} of {}", tenths(done as f64 / unit.0), size(total))
 }
 
@@ -351,14 +353,14 @@ pub fn storage(usage: Option<&Usage>, overview: Option<&Overview>, now: i64) -> 
     };
     // The parts are worded in the unit of what is used, so a small part reads
     // "0.7 GB" beside "38.4 GB".
-    let unit = used.map(unit_of);
+    let unit = used.map(|bytes| unit_of(bytes, sentences::Language::English));
     let slices = Part::ALL
         .into_iter()
         .map(|part| {
             let bytes = usage.and_then(|usage| part.bytes(usage));
             Slice {
                 part,
-                size: match (bytes, unit) {
+                size: match (bytes, &unit) {
                     (Some(bytes), Some(unit)) => size_in(bytes, unit),
                     (Some(bytes), None) => size(bytes),
                     (None, _) => DASH.into(),
@@ -384,55 +386,80 @@ fn forecast(
     overview: Option<&Overview>,
     now: i64,
 ) -> Option<(String, bool)> {
+    use crate::words::storage as words;
+    use sentences::Language::English;
+
     let full_by = match usage.and_then(|usage| usage.forecast) {
         Some(forecast) => forecast.full_by,
         None if usage.is_some_and(|usage| usage.forecast_unavailable.is_some()) => {
-            return Some(("Too early to say when it fills.".into(), false));
+            return Some((forecast_text(words::too_early(English))?, false));
         }
         None => Some(overview?.full_by?),
     };
     let Some(full_by) = full_by else {
-        return Some((
-            "At the last week\u{2019}s pace, it isn\u{2019}t filling up.".into(),
-            false,
-        ));
+        return Some((forecast_text(words::steady(English))?, false));
     };
     if full_by <= now {
-        return Some(("The storage is full.".into(), true));
+        return Some((forecast_text(words::full(English))?, true));
     }
     let days = (full_by - now + DAY - 1) / DAY;
-    let span = match days {
-        ..14 => plural(days as u64, "day", "days"),
-        14..60 => plural(((days as f64) / 7.).round() as u64, "week", "weeks"),
-        60..730 => plural(((days as f64) / 30.44).round() as u64, "month", "months"),
-        _ => plural(((days as f64) / 365.).round() as u64, "year", "years"),
+    let forecast = match days {
+        ..14 => words::days(English, days as u64),
+        14..60 => words::weeks(English, ((days as f64) / 7.).round() as u64),
+        60..730 => words::months(English, ((days as f64) / 30.44).round() as u64),
+        _ => words::years(English, ((days as f64) / 365.).round() as u64),
     };
-    Some((
-        format!("At the last week\u{2019}s pace, full in about {span}."),
-        days < SOON,
-    ))
+    Some((forecast_text(forecast)?, days < SOON))
+}
+
+/// A storage forecast contains only words and a count. Keep the existing
+/// thousands separators even when the English sentence is a fallback.
+fn forecast_text(sentence: sentences::Sentence) -> Option<String> {
+    use sentences::Piece;
+    let mut line = String::new();
+    for piece in sentence.pieces {
+        match piece {
+            Piece::Words(words) => line.push_str(&words),
+            Piece::Count(n) => line.push_str(&count(n)),
+            Piece::Name { .. }
+            | Piece::Quote { .. }
+            | Piece::Size(_)
+            | Piece::Money { .. }
+            | Piece::Time { .. }
+            | Piece::Countdown { .. }
+            | Piece::Duration(_) => return None,
+        }
+    }
+    Some(line)
 }
 
 // ---- Computers ----
 
 /// The account's computers, each with what it is called on every page for a
-/// name. The place's rules take the list from here.
+/// name. The place's rules take the list from here. This computer's old entry
+/// is no second computer of its name: it is called what the new one is.
 pub fn named(computers: &[Computer], called: &Machines<'_>) -> Vec<Computer> {
     // The fleet's id is the one the other pages know. Without it a computer
     // goes by the name it wrote for itself.
     let id = |one: &'_ Computer| one.machine.clone().unwrap_or_else(|| one.computer.clone());
-    let ids: Vec<_> = computers.iter().map(id).collect();
-    let sent = computers.iter().map(|one| one.name.as_deref());
+    let current = |one: &&Computer| one.replaced_by.is_none();
+    let ids: Vec<_> = computers.iter().filter(current).map(id).collect();
+    let sent = computers.iter().filter(current);
+    let sent = sent.map(|one| one.name.as_deref());
     let labels = called.list(ids.iter().map(String::as_str).zip(sent));
     let here = called.here().map(Called::label);
+    let label = |computer: &Computer| {
+        let here = here.filter(|_| computer.this_computer);
+        here.or_else(|| labels.get(&id(computer)).map(Called::label))
+    };
     computers
         .iter()
-        .zip(&ids)
-        .map(|(computer, id)| {
-            let label = labels.get(id).map(Called::label);
-            let here = here.filter(|_| computer.this_computer);
+        .map(|computer| {
+            let new = computer.replaced_by.as_ref();
+            let new = new.and_then(|new| computers.iter().find(|one| one.computer == *new));
+            let name = label(new.unwrap_or(computer)).map(str::to_owned);
             Computer {
-                name: here.or(label).map(str::to_owned),
+                name: name.or_else(|| computer.replaced_by.as_ref().and(computer.name.clone())),
                 ..computer.clone()
             }
         })
@@ -496,10 +523,12 @@ pub struct ComputerRow {
 
 /// The Computers card: this computer first, each with its last backup and
 /// how many restore points it keeps. A computer whose removal somebody has to
-/// finish says so instead.
+/// finish says so instead. After them all stand those that were removed, which
+/// nobody can do anything with but restore from or delete what they left, and
+/// this computer's own old entry, if it has one.
 pub fn computer_rows(computers: &[Computer], now: i64, zone: Zone) -> Vec<ComputerRow> {
     let mut rows: Vec<_> = computers.iter().collect();
-    rows.sort_by_key(|computer| !computer.this_computer);
+    rows.sort_by_key(|computer| (computer.only_points_left(), !computer.this_computer));
     rows.into_iter()
         .map(|computer| {
             if computer.key_change_owed {
@@ -521,19 +550,27 @@ pub fn computer_rows(computers: &[Computer], now: i64, zone: Zone) -> Vec<Comput
                 };
             }
             let mut parts = Vec::new();
-            match computer.last_backup_at {
-                Some(at) => parts.push(format!("Last backup {}", last_backup(at, now, zone))),
-                // A known summary with no backup is "behind" with no time.
-                None if computer.state.is_some() => parts.push("No backup yet".into()),
-                None => {}
+            let old = computer.replaced_by.is_some();
+            if old {
+                parts.push(removal::OLD_ENTRY_GOES.into());
+            } else if computer.only_points_left() {
+                // No next backup is due, so when the last one was is no news.
+                parts.push(removal::DONE.into());
+            } else {
+                match computer.last_backup_at {
+                    Some(at) => parts.push(format!("Last backup {}", last_backup(at, now, zone))),
+                    // A known summary with no backup is "behind" with no time.
+                    None if computer.state.is_some() => parts.push("No backup yet".into()),
+                    None => {}
+                }
             }
-            if let Some(points) = computer.restore_points {
+            if let Some(points) = computer.restore_points.filter(|_| !old) {
                 parts.push(plural(points, "restore point", "restore points"));
             }
             ComputerRow {
                 id: computer.computer.clone(),
                 name: computer_name(computer, now, zone),
-                here: computer.this_computer,
+                here: computer.this_computer && !old,
                 line: if parts.is_empty() {
                     DASH.into()
                 } else {
@@ -657,24 +694,39 @@ pub fn point_row(point: &RestorePoint, now: i64, zone: Zone) -> PointRow {
     }
 }
 
+/// The computer `id` among `computers`, if it was removed from the backup and
+/// left restore points. This computer's own old entry isn't one: engram takes
+/// that away by itself.
+pub fn removed_computer<'a>(id: &str, computers: Option<&'a [Computer]>) -> Option<&'a Computer> {
+    computers?.iter().find(|computer| {
+        computer.computer == id && computer.only_points_left() && computer.replaced_by.is_none()
+    })
+}
+
 /// The restore points of one computer, newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group<'a> {
     pub computer: &'a str,
     pub name: String,
-    /// "This computer", beside this computer's own name.
+    /// "This computer", beside this computer's own name, or "Removed" beside
+    /// one that is no longer in the backup, or that this is an old entry.
     pub note: Option<&'static str>,
     pub points: Vec<&'a RestorePoint>,
 }
 
 /// The list's groups: this computer first, then the others in engram's
-/// order, each newest first.
+/// order and those removed from the backup last, as the Computers card has
+/// them, each newest first.
 pub fn groups<'a>(
     points: &'a [RestorePoint],
     computers: Option<&[Computer]>,
     now: i64,
     zone: Zone,
 ) -> Vec<Group<'a>> {
+    let left = |id: &str| {
+        let mut computers = computers.into_iter().flatten();
+        computers.find(|computer| computer.computer == id && computer.only_points_left())
+    };
     let mut groups: Vec<Group<'a>> = Vec::new();
     for point in points {
         match groups
@@ -684,10 +736,16 @@ pub fn groups<'a>(
             Some(group) => group.points.push(point),
             None => {
                 let name = name_of(&point.computer, point.this_computer, computers, now, zone);
+                let here = point.this_computer && name != "This computer";
                 groups.push(Group {
                     computer: &point.computer,
-                    note: (point.this_computer && name != "This computer")
-                        .then_some("This computer"),
+                    note: match left(&point.computer) {
+                        Some(computer) if computer.replaced_by.is_some() => {
+                            Some(removal::OLD_ENTRY)
+                        }
+                        Some(_) => Some(removal::DONE),
+                        None => here.then_some("This computer"),
+                    },
                     name,
                     points: vec![point],
                 })
@@ -695,10 +753,11 @@ pub fn groups<'a>(
         }
     }
     groups.sort_by_key(|group| {
-        group
-            .points
-            .first()
-            .is_none_or(|point| !point.this_computer)
+        let first = group.points.first();
+        (
+            left(group.computer).is_some(),
+            first.is_none_or(|point| !point.this_computer),
+        )
     });
     for group in &mut groups {
         group
@@ -717,24 +776,28 @@ pub fn order<'a>(groups: &[Group<'a>]) -> Vec<&'a RestorePoint> {
         .collect()
 }
 
-/// The count beside the card's title: "12 kept · each kept 7 days, then 2
-/// more days restorable". Each computer's own count of the points it keeps
-/// is used when every computer gives one, as the list may not be read whole.
+/// The count beside the card's title, with the rule after it. Each computer's
+/// own count of the points it keeps is used when every computer in the backup
+/// gives one, as the list may not be read whole. The points of a computer
+/// without one are then counted from the list: one that was removed from the
+/// backup may give none, or not be among the computers at all.
 pub fn kept_line(points: &[RestorePoint], computers: Option<&[Computer]>) -> String {
-    let counted: Option<u64> = computers
-        .filter(|computers| !computers.is_empty())
-        .and_then(|computers| {
-            computers
-                .iter()
-                .map(|computer| computer.restore_points)
-                .sum()
-        });
-    let kept = counted.unwrap_or_else(|| {
-        points
+    let computers = computers.unwrap_or_default();
+    let all_say = !computers.is_empty()
+        && (computers.iter())
+            .all(|computer| computer.restore_points.is_some() || computer.only_points_left());
+    let own_count = |computer: &Computer| computer.restore_points.filter(|_| all_say);
+    let counted: u64 = computers.iter().filter_map(own_count).sum();
+    let has_own_count = |point: &RestorePoint| {
+        computers
             .iter()
-            .filter(|point| point.state != PointState::Removing)
-            .count() as u64
-    });
+            .any(|computer| computer.computer == point.computer && own_count(computer).is_some())
+    };
+    let from_the_list = points
+        .iter()
+        .filter(|point| point.state != PointState::Removing && !has_own_count(point))
+        .count() as u64;
+    let kept = counted + from_the_list;
     format!("{} kept · {KEPT_RULE}", count(kept))
 }
 

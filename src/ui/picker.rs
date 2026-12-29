@@ -67,6 +67,10 @@ pub(crate) enum Lead {
         kind: &'static str,
         parent: Option<String>,
     },
+    /// Nothing: the words alone. The search finds the row by `also` as well,
+    /// which it neither shows nor speaks, such as `New York` for the time
+    /// zone `America/New_York`.
+    Plain { also: String },
 }
 
 /// One choice in a picker.
@@ -100,6 +104,14 @@ impl Row {
                 parent: Some(name), ..
             } => format!("{name} / {}", self.label).into(),
             _ => self.label.as_str().into(),
+        }
+    }
+
+    /// The words a search looks through.
+    fn searched(&self) -> Cow<'_, str> {
+        match &self.lead {
+            Lead::Plain { also } => format!("{} {also}", self.label).into(),
+            _ => self.full_name(),
         }
     }
 }
@@ -187,7 +199,7 @@ impl Opened {
     }
 
     fn narrow(&mut self, query: &str) {
-        let labels: Vec<_> = self.rows.iter().map(Row::full_name).collect();
+        let labels: Vec<_> = self.rows.iter().map(Row::searched).collect();
         self.shown = rules::matches(&labels, query);
         self.pickable = self
             .shown
@@ -427,7 +439,7 @@ pub(crate) fn button(
     let image = match lead {
         Some(Lead::Mark(mark)) => Some(icon(mark, 15., p.ink_2)),
         Some(Lead::Creature(id)) => s.agent(&id).map(|agent| avatar(s, agent, 16.)),
-        Some(Lead::Named { .. }) | None => None,
+        Some(Lead::Named { .. } | Lead::Plain { .. }) | None => None,
     };
     let style = if marked {
         PICKER_VALUE
@@ -666,7 +678,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
     let lead = match &choice.lead {
         Lead::Creature(id) => s.agent(id).map(|agent| avatar(s, agent, LEAD)),
         Lead::Mark(mark) => Some(icon(mark, 14., p.ink_3)),
-        Lead::Named { .. } => None,
+        Lead::Named { .. } | Lead::Plain { .. } => None,
     };
     let full = choice.full_name();
     let filtering = !s.windows.get(window).picker.edit.text.trim().is_empty();
@@ -676,6 +688,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
             Some(*kind),
             format!("{kind}: {full}"),
         ),
+        Lead::Plain { .. } => (false, None, choice.label.clone()),
         _ => (true, None, choice.label.clone()),
     };
     let visible = if filtering {
@@ -829,6 +842,33 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_row_is_found_by_the_words_it_does_not_show() {
+        let rows = [
+            ("America/New_York", "New York America"),
+            ("Europe/York", "York Europe"),
+        ];
+        let rows = rows.map(|(name, also)| Row {
+            label: name.into(),
+            lead: Lead::Plain { also: also.into() },
+            mark: None,
+            line: None,
+        });
+        let words = Words {
+            list: "Time zones",
+            find: "Find a time zone",
+            none: "No time zone has that name",
+        };
+        let mut opened = Opened::new("zone", words, rows.into(), None, |_, _, _| {});
+        opened.narrow("new york");
+        assert_eq!(opened.shown, [0]);
+        opened.narrow("america/new_york");
+        assert_eq!(opened.shown, [0]);
+        assert_eq!(opened.rows[0].full_name(), "America/New_York");
+        opened.narrow("york");
+        assert_eq!(opened.shown.len(), 2);
+    }
 
     #[test]
     fn a_search_for_a_parent_finds_only_its_own_child_among_equal_names() {

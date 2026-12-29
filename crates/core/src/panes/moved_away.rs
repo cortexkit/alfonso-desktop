@@ -4,41 +4,25 @@
 
 use crate::magic_context::panes::{OTHER_COMPUTER, not_connected};
 
-// Keep it out of the shipped app until its wording and layout are approved.
-const OFFERED: bool = false;
-
-/// Whether the app shows it. `sample` says the window draws the sample, whose
-/// pictures show what isn't offered yet.
-pub fn offered(sample: bool) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if OFF.get() {
-        return false;
-    }
-    OFFERED || sample || cfg!(any(test, feature = "test-support"))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Has this test see what the shipped app shows while [`OFFERED`] is off.
-#[cfg(any(test, feature = "test-support"))]
-pub fn off_in_this_test() {
-    OFF.set(true);
-}
-
-pub const OPEN_COMPUTERS: &str = "Open Computers";
+/// What a message says that waited for the Fonso's turn to end when the app
+/// last read the chat. Whether it still does, nobody here can tell.
+pub const WAS_QUEUED: &str = "Queued when Alfonso last read this chat";
 
 /// Why the chat can't be read there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
+    /// The Fonso lives elsewhere, but the service hasn't confirmed which
+    /// computer holds it. Pairing again need not resolve that claim.
+    Unconfirmed,
     /// The app itself isn't connected to that computer, whether or not this
     /// computer is.
     NotLinked,
     /// The app is connected to it, and it is off or out of reach; with when it
     /// was last heard from, as its row on Computers says it.
-    Off { heard: Option<String> },
+    Off {
+        heard: Option<String>,
+    },
+    PairingEnded,
 }
 
 /// Where a Fonso went whose chat can't be read from here.
@@ -61,8 +45,12 @@ impl MovedAway {
     /// The quieter line under it: what to do, or why it has to wait.
     pub fn line(&self) -> String {
         match &self.why {
+            Why::Unconfirmed => {
+                "Alfonso can’t open this chat until CortexKit confirms which computer holds it."
+                    .into()
+            }
             Why::NotLinked => format!(
-                "Connect Alfonso to {} to go on with this chat here.",
+                "Connect Alfonso to {} to go on with this chat.",
                 self.computer.as_deref().unwrap_or("that computer")
             ),
             Why::Off { heard } => {
@@ -72,12 +60,42 @@ impl MovedAway {
                     None => words,
                 }
             }
+            Why::PairingEnded => super::computers::pairing_ended(
+                self.computer.as_deref().unwrap_or("The other computer"),
+            ),
+        }
+    }
+
+    /// What the button beside them says, which leads to that computer's row on
+    /// Computers.
+    pub fn button(&self) -> String {
+        if self.why == Why::PairingEnded {
+            return super::computers::PAIR_AGAIN.into();
+        }
+        format!(
+            "Connect to {}…",
+            self.computer.as_deref().unwrap_or("that computer")
+        )
+    }
+
+    /// What a message says that the person sent to the Fonso on that computer
+    /// and that never got there. The app sends it by itself once it reaches
+    /// the computer again.
+    pub fn message_waits(&self) -> String {
+        match (&self.why, self.computer.as_deref()) {
+            (Why::Unconfirmed, _) => "Waiting for the chat’s location".into(),
+            (Why::NotLinked | Why::PairingEnded, computer) => format!(
+                "Waits until Alfonso is connected to {}",
+                computer.unwrap_or("that computer")
+            ),
+            (Why::Off { .. }, Some(computer)) => format!("Waits until {computer} is connected"),
+            (Why::Off { .. }, None) => "Waits until the other computer is connected".into(),
         }
     }
 
     /// Whether the person can do something about it on Computers.
     pub fn offers_computers(&self) -> bool {
-        self.why == Why::NotLinked
+        matches!(self.why, Why::NotLinked | Why::PairingEnded)
     }
 
     /// What a pane says that has nothing of the Fonso's session to show.
@@ -107,16 +125,34 @@ mod tests {
         assert_eq!(birch.title("meadow"), "meadow lives on Birch now.");
         assert_eq!(
             birch.line(),
-            "Connect Alfonso to Birch to go on with this chat here."
+            "Connect Alfonso to Birch to go on with this chat."
         );
         assert!(birch.offers_computers());
+        assert_eq!(birch.button(), "Connect to Birch…");
+        assert_eq!(
+            birch.message_waits(),
+            "Waits until Alfonso is connected to Birch"
+        );
         assert_eq!(birch.in_a_pane(), "On Birch");
+    }
+
+    /// Its message waits for the same thing, and the button says what to do.
+    #[test]
+    fn an_ended_pairing_offers_to_pair_again() {
+        let ended = away(Some("Birch"), Why::PairingEnded);
+        assert_eq!(ended.button(), "Pair again…");
+        assert!(ended.offers_computers());
+        assert_eq!(
+            ended.message_waits(),
+            "Waits until Alfonso is connected to Birch"
+        );
     }
 
     #[test]
     fn a_computer_that_is_off_offers_nothing_to_press() {
         let off = away(Some("Birch"), Why::Off { heard: None });
         assert_eq!(off.line(), "Birch isn’t connected right now.");
+        assert_eq!(off.message_waits(), "Waits until Birch is connected");
         assert!(!off.offers_computers());
         let heard = Some("Last heard from 14:20".to_owned());
         assert_eq!(
@@ -134,8 +170,9 @@ mod tests {
         );
         assert_eq!(
             unnamed.line(),
-            "Connect Alfonso to that computer to go on with this chat here."
+            "Connect Alfonso to that computer to go on with this chat."
         );
+        assert_eq!(unnamed.button(), "Connect to that computer…");
         assert_eq!(unnamed.in_a_pane(), "On another computer");
         assert_eq!(
             away(None, Why::Off { heard: None }).line(),

@@ -21,10 +21,6 @@ const LINE_SIZES: LineSizes = LineSizes {
 const GUTTER: f32 = 14.;
 const INNER_RADIUS: f32 = 11.;
 
-/// The Alfonso pane has no selection or controls of its own.
-#[derive(Default)]
-pub struct State;
-
 pub(super) fn state_chip(s: &App, agent: &Agent, state: StateChip) -> El {
     let (ink, dot) = state_colours(state.tone, accent(Some(agent), &s.palette), &s.palette);
     kit::tag(
@@ -55,6 +51,30 @@ pub(super) fn needs_badge(s: &App, count: usize) -> El {
     kit::tag(s, count.to_string(), kit::Tone::Waiting, Some(&BELL)).key("alfonso-needs")
 }
 
+/// A state or count competes with the name, not the project and program.
+pub(super) fn identity_lines(
+    name: El,
+    place: El,
+    marks: impl IntoIterator<Item = El>,
+    line_gap: f32,
+) -> El {
+    col()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .gap(line_gap)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .center_y()
+                .gap(S10)
+                .child(name.grow(1.).min_w(0.).shrink().truncate())
+                .children(marks),
+        )
+        .child(place.w_full().min_w(0.).truncate())
+}
+
 fn line(words: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {
     // Use the pane's standard line-height multiplier.
     let leading = (1. + 5_f32.sqrt()) / 2.;
@@ -68,7 +88,10 @@ fn line(words: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {
 pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
     let (form, short) = alfonso::form(room(pane));
     let p = &s.palette;
+    // Of a Fonso that lives where the app can't reach it, nobody here knows
+    // what it does now.
     let state = alfonso::state_chip(agent, s.fleet_model().now, short)
+        .filter(|_| s.data.moved_away(&agent.id).is_none())
         .map(|state| state_chip(s, agent, state));
     let count = s.agent_model(&agent.id).needs();
     let needs = (count > 0).then(|| needs_badge(s, count));
@@ -91,13 +114,13 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
             ))
             .children(state)
             .child(
-                line(&agent.status, 12.5, REGULAR, p.ink_2)
+                line(status(s, agent), 12.5, REGULAR, p.ink_2)
                     .grow(1.)
                     .truncate(),
             )
             .children(needs)
     } else {
-        full(s, pane, agent, form == Form::Stacked, state, needs)
+        full(s, pane, agent, form == Form::Compact, state, needs)
     };
     Some(Drawn {
         recessed: false,
@@ -119,30 +142,25 @@ fn full(
     s: &InWindow,
     pane: u64,
     agent: &Agent,
-    stacked: bool,
+    compact: bool,
     state: Option<El>,
     needs: Option<El>,
 ) -> El {
     let p = &s.palette;
-    let name = col()
-        .grow(1.)
-        .min_w(0.)
-        .gap(S2)
-        .child(line(&agent.name, 16., BOLD, p.ink).truncate())
-        .child(line(alfonso::place_words(agent), 11.5, REGULAR, p.ink_3).truncate());
     let marks = row().center_y().gap(S6).children(state).children(needs);
+    let name = identity_lines(
+        line(&agent.name, 16., BOLD, p.ink),
+        line(alfonso::place_words(agent), 11.5, REGULAR, p.ink_3),
+        Some(marks),
+        S2,
+    );
     let head = row()
         .w_full()
         .min_w(0.)
         .center_y()
         .gap(S12)
-        .child(avatar(s, agent, if stacked { 36. } else { 46. }))
+        .child(avatar(s, agent, if compact { 36. } else { 46. }))
         .child(name);
-    let (head, marks) = if stacked {
-        (head, Some(marks))
-    } else {
-        (head.child(marks), None)
-    };
     col()
         .w_full()
         .h_full()
@@ -150,8 +168,7 @@ fn full(
         .py(PAD)
         .gap(GAP)
         .child(details_head(s, pane, agent, head))
-        .children(marks)
-        .child(below(pane, agent, p))
+        .child(below(pane, agent, &status(s, agent), p))
         .children(plan_line(s, pane, agent))
 }
 
@@ -218,20 +235,29 @@ fn details_head(s: &InWindow, pane: u64, agent: &Agent, head: El) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| crate::dialog::details::open(s, &id, tx))
 }
 
-fn below(pane: u64, agent: &Agent, p: &Palette) -> El {
+/// What the Fonso last said of itself, or where it is while that can't be
+/// read from here.
+fn status<'a>(s: &'a App, agent: &'a Agent) -> std::borrow::Cow<'a, str> {
+    match s.data.moved_away(&agent.id) {
+        Some(away) => away.in_a_pane().into(),
+        None => agent.status.as_str().into(),
+    }
+}
+
+fn below(pane: u64, agent: &Agent, status: &str, p: &Palette) -> El {
     let key = format!("alfonso-below-{pane}");
     // Measure the space the laid-out head leaves instead of guessing its
-    // height from the font or assuming that the stacked marks are present.
+    // height from the font or whether the state and count are present.
     let height = rune::memo::layout_size(&key).map_or(f32::INFINITY, |[_, h]| h);
     let model = alfonso::model_words(agent);
-    let (lines, model_fits) = alfonso::fit(height, &agent.status, &model, LINE_SIZES);
+    let (lines, model_fits) = alfonso::fit(height, status, &model, LINE_SIZES);
     col()
         .key(key)
         .grow(1.)
         .min_h(0.)
         .gap(LINE_SIZES.gap)
         .children((lines > 0).then(|| {
-            text(&agent.status)
+            text(status)
                 .font(TextStyle::new(13., REGULAR).lh(LINE_SIZES.status))
                 .color(p.ink_2)
                 .max_lines(lines)
@@ -255,7 +281,7 @@ mod tests {
     use rune::Runtime;
 
     use super::*;
-    use crate::screen_tests::{rect_of, settle, top_of, window_of};
+    use crate::screen_tests::{rect_of, settle, top_of, window_of, window_starting};
     use crate::views::Component;
 
     fn alone(size: (f32, f32)) -> (Runtime<App>, Agent) {
@@ -339,11 +365,9 @@ mod tests {
         assert_eq!(top_of(&tall, "FONSO"), None);
     }
 
-    // The head gets taller when the marks move below the name. Counting
-    // space from the outside of the pane could leave a clipped line or model.
     #[test]
-    fn the_stacked_head_leaves_only_two_status_lines_in_a_shallow_pane() {
-        let (rt, agent) = alone((250., 226.));
+    fn a_shallow_head_only_shows_whole_status_lines() {
+        let (rt, agent) = alone((250., 202.));
         let [_, below, _, height] = rect_of(&rt, "alfonso-below-2").unwrap();
         assert!(
             (36. ..54.).contains(&height),
@@ -359,6 +383,34 @@ mod tests {
         assert_eq!(status[3], 36.);
         assert_eq!(top_of(&rt, &agent.model), None);
         assert!(top_of(&rt, "Working · 9m").unwrap() < below);
+    }
+
+    #[test]
+    fn the_compact_head_has_room_for_two_status_lines() {
+        let scene = crate::reference_scenes::SCENES
+            .iter()
+            .find(|(name, _)| *name == "ref-focus")
+            .unwrap()
+            .1;
+        let mut rt = window_starting((1280., 800.), scene);
+        settle(&mut rt, 5);
+        let elements = rt.elements();
+        let status = elements
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Planning the pickup times with Ada."))
+            })
+            .unwrap();
+        assert_eq!(status.text_size.unwrap()[1], 36.);
+        let place = elements
+            .iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("bakery-orders · OpenCode 2"))
+            .unwrap();
+        assert!(place.rect[1] + place.rect[3] <= status.rect[1]);
+        assert!(!place.text_cut);
     }
 
     #[test]

@@ -453,14 +453,15 @@ pub(super) fn publish_taken(s: &mut App, here: WindowId, event: &source::Event) 
 }
 
 /// What the rule numbered `id` for `wanted` came to, sent with what was
-/// `signed`.
+/// `signed`. `tx` moves the keyboard; there is none while another dialog
+/// covers this one.
 pub(super) fn added(
     opened: &mut Opened,
     wanted: &Wanted,
     id: u64,
     signed: Arc<Publication>,
     answer: Result<Added, NotTaken>,
-    tx: &mut Tx,
+    tx: Option<&mut Tx>,
 ) -> bool {
     let (state, all): (_, &mut AllComputers) = (&mut opened.state, &mut opened.all);
     if state.adding() != Some(id) {
@@ -477,7 +478,9 @@ pub(super) fn added(
             all.reset();
             state.add_answered(id, &Ok(Added::Added(String::new())));
             opened.to = TextEdit::default();
-            crate::ui::focus_when_shown(tx, ADD_RULE);
+            if let Some(tx) = tx {
+                crate::ui::focus_when_shown(tx, ADD_RULE);
+            }
         }
         Err(NotTaken::Changed) => {
             all.ask_again();

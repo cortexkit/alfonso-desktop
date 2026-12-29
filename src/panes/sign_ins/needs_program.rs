@@ -75,6 +75,7 @@ pub(super) fn update(s: &mut App, tx: &mut Tx) -> bool {
     let finished = Shown::quiet(&mut s.panes.sign_ins).vault.take_finished();
     if let Some(finished) = finished {
         crate::source::harness_programs::signed_in(s);
+        Shown::quiet(&mut s.data.outbox).accounts_changed();
         s.wake_for_poll();
         // Only Add's own flow, while its dialog still shows, goes on to ask.
         if finished.added && open_window(s).is_some() {
@@ -190,6 +191,7 @@ pub(super) fn under_row(
         .label(spoken::about(
             &label,
             &super::list::called(s, connector, at),
+            sentences::Language::English,
         ))
     });
     Some(

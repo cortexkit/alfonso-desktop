@@ -4,10 +4,43 @@
 //! read that never ends or a list that only looks empty.
 
 use alfonso_core::model::Agent;
+use alfonso_core::panes::moved_away::Why;
 
 use super::context::live::live_session;
 use crate::state::InWindow;
 use crate::views::Component;
+
+pub(super) fn ended(
+    s: &InWindow,
+    pane: u64,
+    component: Component,
+    agent: &Agent,
+) -> Option<super::Drawn> {
+    let away = s.data.moved_away(&agent.id)?;
+    if away.why != Why::PairingEnded
+        || s.shown_chat_panes(s.id())
+            .iter()
+            .any(|(_, id, _)| *id == agent.id)
+    {
+        return None;
+    }
+    let id = away.row.clone()?;
+    let mut notice = super::notice(s, pane, component, &away.line());
+    notice.body = rune::col()
+        .min_w(0.)
+        .gap(crate::ui::scale::S8)
+        .child(notice.body)
+        .child(crate::ui::action::compact(
+            s,
+            &away.button(),
+            None,
+            true,
+            move |s, tx| {
+                crate::panes::computers::open_pair_again(s, &id, tx);
+            },
+        ));
+    Some(notice)
+}
 
 pub(super) fn words(s: &InWindow, component: Component, agent: &Agent) -> Option<String> {
     let away = s.data.moved_away(&agent.id)?;

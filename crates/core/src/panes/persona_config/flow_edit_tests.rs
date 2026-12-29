@@ -26,7 +26,7 @@ const NO_PLUGINS: PluginSave = PluginSave {
 
 /// The words Save's foot says when the batch asks to be sent again.
 const PRESS_AGAIN: &str =
-    "Turning this flow on is still waiting for setup. Press Save again to check.";
+    "Turning this automation on is still waiting for setup. Press Save again to check.";
 
 fn recorded(name: &str) -> Value {
     let samples: Value = serde_json::from_str(SAMPLES).unwrap();
@@ -177,7 +177,7 @@ fn a_checked_other_choice_stays_put_through_a_refusal_and_back() {
     send(&mut save, &mut draft, "pick", Err(Refused::FlowRefused));
     assert_eq!(
         foot(&draft, &save).as_deref(),
-        Some("Automations refused to turn on this flow.")
+        Some("Automations refused to turn on this automation.")
     );
     let refused = groups(&draft);
     assert_eq!(layout(&refused), layout(&before));

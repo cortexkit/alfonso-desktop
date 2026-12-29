@@ -50,6 +50,21 @@ fn a_workers_sudo_card_names_the_fonso_it_works_for() {
         "No Fonso was named"
     );
     assert!(card.via_worker);
+    // What a Fonso asks for from another computer happens there.
+    let mut own = card.clone();
+    own.via_worker = false;
+    let who = |card: &_, computer| {
+        crate::panes::ask_dialog::approval::who_asks(Some(card), Some("Maple"), computer)
+    };
+    assert_eq!(who(&own, None).as_deref(), Some("Maple"));
+    assert_eq!(
+        who(&own, Some("Harbor")).as_deref(),
+        Some("Maple on Harbor")
+    );
+    let worker = who(&card, Some("Harbor"));
+    assert_eq!(worker.as_deref(), Some("One of Maple's workers on Harbor"));
+    own.every_computer = true;
+    assert_eq!(who(&own, Some("Harbor")).as_deref(), Some("Maple"));
     assert_eq!(
         crate::panes::ask_dialog::approval::who_asks(Some(&card), None, None).as_deref(),
         Some("One of Build coordinator's workers")

@@ -374,6 +374,9 @@ pub(super) fn apply_key(apply: Apply) -> &'static str {
     }
 }
 
+pub(super) const PERSONA_RETRY: &str = "details-persona-try-again";
+pub(super) const PERSONA_CHECK: &str = "details-persona-check-again";
+
 const PERSONA_LIST: &str = "details-persona-list";
 const PERSONA_ROW_H: f32 = 48.;
 
@@ -394,7 +397,7 @@ fn step_persona(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         && let Page::Persona(browser) = &mut opened.page
         && let Some(at) = browser.step(by)
     {
-        if browser.rows().count() > 10 {
+        if fixed_rows(browser) {
             let index = browser
                 .rows()
                 .position(|choice| choice.at == at)
@@ -495,11 +498,12 @@ pub(super) fn personas(s: &InWindow, opened: &Opened, browser: &Browser, name: &
         ))
 }
 
-/// The id of the persona the browser has picked, which its changes send.
-fn picked_id(browser: &Browser) -> String {
+/// What the changes name the persona picked in the browser by: its id, or a
+/// private persona's exact version.
+pub(super) fn picked_id(browser: &Browser) -> String {
     browser
         .picked()
-        .map(|choice| choice.persona.id.clone())
+        .map(|choice| choice.slot().unwrap_or_else(|| choice.persona.id.clone()))
         .unwrap_or_default()
 }
 
@@ -510,10 +514,17 @@ fn shown_persona(s: &App, which: impl Which, index: usize) -> Option<ChoiceRow<'
     browser.rows().nth(index)
 }
 
+/// Whether the list is long enough to build only the rows near sight, which
+/// makes them all one height. A row that says why it can't be picked takes as
+/// many lines as that needs, so a list with one is built whole.
+fn fixed_rows(browser: &Browser) -> bool {
+    browser.rows().count() > 10 && browser.rows().all(|one| one.why.is_none())
+}
+
 fn persona_rows(s: &InWindow, browser: &Browser, count: usize) -> El {
     let window = s.id();
     let list = col().min_w(0.).w_full();
-    if count <= 10 {
+    if !fixed_rows(browser) {
         return list
             .gap(S2)
             .children(browser.rows().map(|one| persona_item(s, one)));
@@ -538,7 +549,8 @@ fn persona_rows(s: &InWindow, browser: &Browser, count: usize) -> El {
 fn persona_item(s: &App, one: ChoiceRow<'_>) -> El {
     let p = &s.palette;
     let at = one.at;
-    col()
+    let can_pick = one.why.is_none();
+    let item = col()
         .key(persona_row_key(at))
         .role("radio")
         .label(one.spoken())
@@ -549,7 +561,28 @@ fn persona_item(s: &App, one: ChoiceRow<'_>) -> El {
         .py(S6)
         .radius(6.)
         .fill(if one.picked { p.sheet_2 } else { p.sheet })
-        .cursor(Cursor::Pointer)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .center_y()
+                .gap(S8)
+                .child(line(one.title, 13., if can_pick { p.ink } else { p.ink_3 }).grow(1.))
+                .children(
+                    one.choice
+                        .current
+                        .then(|| line(rules::SELECTED, 11., p.ink_3)),
+                ),
+        )
+        .child(match one.why {
+            // The reason is what the person needs, so it is never cut off.
+            Some(why) => wrap(why, 12., p.ink_3),
+            None => line(&one.choice.description, 12., p.ink_3),
+        });
+    if !can_pick {
+        return item.disabled(true);
+    }
+    item.cursor(Cursor::Pointer)
         .focusable(true)
         .tab_index(BODY_TAB)
         .keyboard_focus_only()
@@ -563,20 +596,6 @@ fn persona_item(s: &App, one: ChoiceRow<'_>) -> El {
                 tx.instant();
             }
         })
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .center_y()
-                .gap(S8)
-                .child(line(&one.choice.persona.title, 13., p.ink).grow(1.))
-                .children(
-                    one.choice
-                        .current
-                        .then(|| line(rules::IN_USE, 11., p.ink_3)),
-                ),
-        )
-        .child(line(&one.choice.description, 12., p.ink_3))
 }
 
 fn section(s: &App, title: &str, count: Option<usize>) -> El {
@@ -616,11 +635,19 @@ fn persona_detail(
         .py(S16)
         .gap(S12);
     let Some(choice) = browser.picked() else {
-        return base;
+        return base.children(
+            browser
+                .lost(computer)
+                .map(|why| wrap(why, 13., p.ink_2).key("details-persona-lost")),
+        );
     };
+    let shown = picked_id(browser);
     let actions = browser.actions();
-    let note = if choice.current {
-        Some(rules::uses_persona(name))
+    let saved = browser.saved();
+    let note = if saved.is_some() {
+        None
+    } else if choice.current {
+        Some(rules::selected_persona(name))
     } else {
         actions.then(|| rules::prompt_cost(name))
     };
@@ -635,7 +662,7 @@ fn persona_detail(
             .clip_rounded(0.)
             .scroll(ScrollSpec::default())
             .child(
-                words(&choice.persona.title, 15., SEMIBOLD, p.ink)
+                words(browser.title(choice), 15., SEMIBOLD, p.ink)
                     .min_w(0.)
                     .wrap_anywhere(),
             )
@@ -655,7 +682,42 @@ fn persona_detail(
             ),
     )
     .children(note.map(|note| wrap(note, 12., p.ink_2)))
-    .children(actions.then(|| {
+    .children(saved.map(|(apply, outcome)| {
+        use rules::SavedPersona::*;
+        let note = match outcome {
+            Checking => rules::CHECKING_SAVED_PERSONA.into(),
+            Saved => format!("The new persona is saved, but {name} doesn’t have it yet."),
+            Unread => rules::FAILED_SAVED_PERSONA.into(),
+        };
+        col()
+            .min_w(0.)
+            .gap(S8)
+            .child(wrap(note, 12., p.ink_2).key("details-persona-saved-notice"))
+            .children((outcome != Checking).then(|| {
+                row().min_w(0.).justify_end().child(
+                    match outcome {
+                        Saved => {
+                            button(s, PERSONA_RETRY, rules::TRY_AGAIN, Weight::Primary, true, {
+                                let (drawn, shown) = (drawn.clone(), shown.clone());
+                                move |s, tx| {
+                                    change_persona(s, apply, &shown, drawn.as_ref(), true, tx)
+                                }
+                            })
+                        }
+                        _ => button(
+                            s,
+                            PERSONA_CHECK,
+                            rules::CHECK_AGAIN,
+                            Weight::Plain,
+                            true,
+                            super::check_saved_persona_again,
+                        ),
+                    }
+                    .control,
+                )
+            }))
+    }))
+    .children((actions && saved.is_none()).then(|| {
         row()
             .w_full()
             .min_w(0.)
@@ -685,8 +747,10 @@ fn persona_detail(
                             },
                             !browser.sending(),
                             {
-                                let drawn = drawn.clone();
-                                move |s, tx| change_persona(s, apply, drawn.as_ref(), tx)
+                                let (drawn, shown) = (drawn.clone(), shown.clone());
+                                move |s, tx| {
+                                    change_persona(s, apply, &shown, drawn.as_ref(), false, tx)
+                                }
                             },
                         )
                         .control,
@@ -775,6 +839,14 @@ pub(super) fn retirement(
                 .as_deref()
                 .map(|holder| wrap(rules::confirm_here(name, holder), 12., p.ink_2)),
         )
+        .children(
+            rules::heads_first(name, &reporting_to(s, opened.agent(), false))
+                .map(|line| wrap(line, 12., p.page_warning)),
+        )
+        .children(
+            rules::left_without(name, &reporting_to(s, opened.agent(), true))
+                .map(|line| wrap(line, 12., p.ink_2)),
+        )
         .child(open_items(s, opened, retire, name))
         .child(
             col()
@@ -847,6 +919,17 @@ pub(super) fn retirement(
     (body, foot)
 }
 
+/// The names of the Fonsos that report to `agent`: those hired under it, or
+/// the heads.
+fn reporting_to<'a>(s: &'a App, agent: &str, hired: bool) -> Vec<&'a str> {
+    let reports = s.model.agents.iter();
+    let reports = reports
+        .filter(|one| one.supervisor() == Some(agent) && one.project_supervisor.is_some() == hired);
+    let mut names: Vec<&str> = reports.map(|one| one.name.as_str()).collect();
+    names.sort_unstable();
+    names
+}
+
 fn open_items(s: &App, opened: &Opened, retire: &Retirement, name: &str) -> El {
     let p = &s.palette;
     let id = opened.agent();
@@ -864,11 +947,18 @@ fn open_items(s: &App, opened: &Opened, retire: &Retirement, name: &str) -> El {
     // A paired holder's preview says while it is being read, and a failed
     // one can be read again from here.
     let paired = super::retire::paired(s, opened);
-    let lines = if paired {
+    let mut lines = if paired {
         rules::open_lines_there(&retire.work, asks, chat)
     } else {
         rules::open_lines(&retire.work, asks, chat)
     };
+    lines.extend(rules::automation_lines(
+        crate::dialog::persona_config::retiring_flows(s, id),
+        alfonso_core::panes::flows::NameClock {
+            now: s.fleet_model().now,
+            zone: s.zone(),
+        },
+    ));
     let read_again = paired && retire.work == Reading::Failed;
     if lines.is_empty() {
         return wrap(rules::nothing_open(name), 12., p.ink_3);

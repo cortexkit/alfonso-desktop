@@ -1,6 +1,9 @@
 //! Runs the reads and the exact command requests admitted for Magic Context.
 
 mod notes;
+mod removed;
+pub(crate) use removed::delete::declared as leftovers_declared;
+pub(crate) use removed::for_review as look_for_removed;
 pub(crate) mod simulator;
 mod storyboard;
 
@@ -72,6 +75,7 @@ pub(super) struct Driver {
     /// name of its place then ([`places_in_use`]).
     places: Vec<(String, String)>,
     sent: Vec<MountedRead>,
+    opening: Vec<MountedRead>,
     due: Vec<MountedRead>,
     arrived: Vec<Arrival>,
     notices: Vec<(u64, WatchNotice)>,
@@ -90,6 +94,7 @@ pub(super) struct Driver {
     /// again, on the clock all windows share.
     run_memory_again: AskAgain<u64, f64>,
     simulator: simulator::Driver,
+    removed: removed::Driver,
     /// The words typed into a search that it doesn't look for yet.
     typing: Vec<Typing>,
     #[cfg(test)]
@@ -156,6 +161,12 @@ enum Token {
     /// A memory's words, for a row of the Simulator tab, from the paired
     /// computer that has it or from this one.
     Words(Option<Home>, u64),
+    /// Every project Magic Context keeps something of.
+    Projects,
+    /// The names of the removed projects.
+    RemovedNames,
+    Leftovers(removed::delete::Read),
+    LeftoversRun(WindowId, u64, Box<AppRunRequest>),
 }
 
 struct Arrival(Token, Result<Vec<u8>, CallError>);
@@ -170,10 +181,24 @@ impl Token {
             }
             Self::List(_, _, read) => (Op::OccipitalCommandsList, value(&read.request)),
             Self::Preview(_, _, read) => (Op::OccipitalCommandsPreview, value(&read.params)),
-            Self::Run(_, _, run) => (Op::OccipitalCommandsRun, value(run)),
+            Self::Run(_, _, run) | Self::LeftoversRun(_, _, run) => {
+                (Op::OccipitalCommandsRun, value(run))
+            }
             Self::RunMemory { id, .. } => (Op::McMemoriesGet, serde_json::json!({"id": id})),
             Self::PanePage(read) => (read.op, read.params.clone()),
             Self::Words(_, id) => (Op::McMemoriesGet, simulator::words_params(*id)),
+            Self::Projects => {
+                let read = memories::projects();
+                (read.op(), read.params().clone())
+            }
+            Self::RemovedNames => {
+                let request = wire::projects::removed::removed();
+                (request.op(), request.params().clone())
+            }
+            Self::Leftovers(read) => {
+                let request = read.request();
+                (request.op(), request.params().clone())
+            }
             Self::Notes(home, cursor) => {
                 let read = home.read(cursor.clone());
                 (read.op(), read.params().clone())
@@ -205,6 +230,30 @@ fn send(s: &mut App, token: Token) {
     let Some(live) = s.live.as_ref() else {
         return;
     };
+    if matches!(token, Token::Leftovers(_) | Token::LeftoversRun(..)) {
+        let out = live.out.clone();
+        let consumer = live.consumer.get().cloned();
+        live.launch(async move {
+            use wire::projects::removal::reads;
+            let answer = match (&token, consumer) {
+                (Token::Leftovers(read), Some(consumer)) => {
+                    reads::Here::new(consumer, read.epoch())
+                        .read(&read.request())
+                        .await
+                }
+                (Token::LeftoversRun(_, epoch, _), Some(consumer)) => {
+                    removed::delete::call_once(&consumer, *epoch, &params).await
+                }
+                _ => Err(reads::another_connection()),
+            };
+            out.change(move |data| {
+                data.magic_context_driver
+                    .arrived
+                    .push(Arrival(token, answer))
+            });
+        });
+        return;
+    }
     let via = match route(s, &token) {
         None => live.here_conn().map(Via::Read),
         Some(home) => there(live, &mut s.data, &home, op),
@@ -382,6 +431,7 @@ fn tab_reads(view: &MagicView, project: &str, reads: &mut Vec<MountedRead>) {
                 reads.push(dreamer::opened_run(project, id).1);
             }
         }
+        Tab::Notes => reads.push(removed::notes_read(project)),
         Tab::Memories | Tab::Simulator => {}
     }
 }
@@ -664,6 +714,33 @@ fn page_reads(s: &App, window: WindowId) -> (Vec<MountedRead>, Scope) {
     (wanted, scope)
 }
 
+/// The first You view needs its counts, review list and the first page of
+/// each open kind. Until it opens, no visible rows tell us which kinds are in view.
+fn opening_reads(s: &App) -> Vec<MountedRead> {
+    let view = view_of(s, s.windows.first_id());
+    let held = &s.data.magic_context;
+    let owner = Destination::You.owner();
+    let mut reads = Vec::new();
+    if held.you.is_none() {
+        reads.push(mounted(owner.clone(), &memories::stats(owner.clone())));
+    }
+    if held.observations.is_none() {
+        reads.push(mounted(owner, &memories::observations(Paging::default())));
+    }
+    if view.destination == Destination::You {
+        let seen = Seen { held, view };
+        reads.extend(
+            seen.categories()
+                .filter(|(kind, _)| {
+                    !view.closed.contains(*kind)
+                        && seen.page(Some(kind)).and_then(|page| page.rows()).is_none()
+                })
+                .map(|(kind, _)| memory_page(view, kind)),
+        );
+    }
+    reads
+}
+
 /// Drops the shared replies no window's view shows any more: the page of a
 /// query no window lists, the runs of a Dreamer tab no window shows, and
 /// the detail of a run or a memory no window has open. A window keeps its
@@ -685,6 +762,12 @@ fn forget_unseen(s: &mut App) {
         held.details
             .retain(|id, _| views.iter().any(|view| view.open_id() == Some(*id)));
         changed |= count != held.runs.len() + held.details.len();
+        // Kept while the project's other tab shows, so going back to its
+        // notes finds them there.
+        let count = held.project_notes.len();
+        held.project_notes
+            .retain(|project, _| views.iter().any(|view| view.project() == Some(project)));
+        changed |= count != held.project_notes.len();
         for (project, runs) in &mut held.run_details {
             let count = runs.len();
             runs.retain(|id, _| {
@@ -779,6 +862,7 @@ pub(crate) fn demand(s: &mut App) {
     }
     let (mut pane_projects, pane_pages) = pane_demand(s, &mut wanted);
     notes::demand(s, &mut wanted, &mut pane_projects);
+    first_page_demand(s, &mut wanted);
     let driver = &mut s.data.magic_context_driver;
     let old = std::mem::replace(&mut driver.wanted.0, wanted);
     let old_scopes = std::mem::replace(&mut driver.scopes, scopes);
@@ -793,6 +877,35 @@ pub(crate) fn demand(s: &mut App) {
         }
     }
     driver.due.retain(|read| driver.wanted.0.contains(read));
+}
+
+fn first_page_demand(s: &mut App, wanted: &mut Vec<MountedRead>) {
+    use super::first_reads::Place::Memories;
+    if !s.data.first_reads.wants(Memories) {
+        return;
+    }
+    let missing = opening_reads(s);
+    let driver = &mut s.data.magic_context_driver;
+    if s.data.first_reads.needs_call(Memories) {
+        driver.opening.clear();
+        s.data.first_reads.asked(Memories);
+    }
+    let mut left = false;
+    for read in &missing {
+        if !driver.opening.contains(read) {
+            driver.opening.push(read.clone());
+            if !driver.sent.contains(read) {
+                queue(driver, read.clone());
+            }
+            left = true;
+        }
+        left |= driver.sent.contains(read) || driver.due.contains(read);
+    }
+    if left {
+        add_new(wanted, missing);
+    } else {
+        s.data.first_reads.answered(Memories, missing.is_empty());
+    }
 }
 
 /// The paired computers Alfonsos are on, by fingerprint, each with the name
@@ -1013,6 +1126,7 @@ pub(super) fn link_changed(data: &mut Data) {
     let driver = &mut data.magic_context_driver;
     driver.run_memory_again.all_at_once();
     driver.simulator.link_changed();
+    driver.removed.read_again();
 }
 
 fn queue(driver: &mut Driver, read: MountedRead) {
@@ -1173,14 +1287,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if page_in_sight(s) {
         crate::panes::projects::read_list(s);
     }
+    let mut changed = removed::delete::link(s);
     let can_read = connected(s);
     if can_read {
         show_commands(s);
     }
-    let mut changed = false;
     for Arrival(token, answer) in std::mem::take(&mut s.data.magic_context_driver.arrived) {
         changed |= apply(s, token, answer, tx);
     }
+    changed |= removed::poll(s, tx);
     if !can_read {
         return changed;
     }
@@ -1194,6 +1309,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     more_panes(s);
     notes::more(s);
+    removed::more_notes(s);
     more(s);
     let now = shared_clock::now(s, tx);
     let due = more_tab(s, now.seconds());
@@ -1207,7 +1323,7 @@ fn start(s: &mut App, read: MountedRead, step: PageStep) {
     if s.data.magic_context_driver.sent.contains(&read) {
         return;
     }
-    let token = if read.op == Op::McNotesPage {
+    let token = if read.op == Op::McNotesPage && read.session.is_some() {
         let Some(home) = notes::mounted_home(s, &read) else {
             return;
         };
@@ -1539,6 +1655,13 @@ fn change_view(
 fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut Tx) -> bool {
     match token {
         Token::Page(mounted, page, bulk) => {
+            if s.data
+                .first_reads
+                .wants(super::first_reads::Place::Memories)
+                && s.data.magic_context_driver.opening.contains(&mounted)
+            {
+                s.wake_for_poll();
+            }
             s.data
                 .magic_context_driver
                 .sent
@@ -1583,6 +1706,13 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
             changed
         }
         Token::Read(read) => {
+            if s.data
+                .first_reads
+                .wants(super::first_reads::Place::Memories)
+                && s.data.magic_context_driver.opening.contains(&read)
+            {
+                s.wake_for_poll();
+            }
             s.data
                 .magic_context_driver
                 .sent
@@ -1614,6 +1744,9 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
             if matches!(read.op, Op::McMemoriesFit | Op::McContextHead) {
                 return simulator::apply(s, &read, answer);
             }
+            if read.op == Op::McNotesPage {
+                return removed::notes_answered(s, &read, answer, tx);
+            }
             let windows = &mut s.windows;
             let why = why_failed(&read, &answer);
             apply_place(&mut s.data.magic_context, |held| {
@@ -1623,6 +1756,9 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
         }
         Token::Notes(home, cursor) => notes::answer(s, home, cursor.as_deref(), answer, tx),
         Token::Words(home, id) => simulator::apply_words(s, home, id, answer),
+        Token::Projects => removed::projects_answered(s, answer),
+        Token::RemovedNames => removed::names_answered(s, answer),
+        Token::Leftovers(read) => removed::delete::read_answered(s, read, answer, tx),
         Token::RunMemory { project, id } => {
             let now = shared_clock::now(s, tx).seconds();
             s.data
@@ -1710,14 +1846,27 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
             send_reads(s, window, slot, previews);
             changed
         }
-        Token::Preview(window, slot, read) => change_view(&mut s.windows, window, |view| {
-            let Some(dispatch) = view.commands.get_mut(&slot) else {
-                return false;
-            };
-            dispatch.apply_preview(&read, command_reply(answer));
-            true
-        }),
+        Token::Preview(window, slot, read) => {
+            let answer = command_reply(answer);
+            let mut leftovers = None;
+            let changed = change_view(&mut s.windows, window, |view| {
+                let Some(dispatch) = view.commands.get_mut(&slot) else {
+                    return false;
+                };
+                dispatch.apply_preview(&read, answer);
+                if slot == Slot::Leftovers {
+                    leftovers = dispatch.preview(&read.params).cloned();
+                }
+                true
+            });
+            changed
+                | leftovers
+                    .is_some_and(|preview| removed::delete::preview_answered(s, &read, &preview))
+        }
         Token::Run(window, slot, run) => apply_run(s, window, slot, &run, command_reply(answer)),
+        Token::LeftoversRun(window, _, run) => {
+            apply_run(s, window, Slot::Leftovers, &run, command_reply(answer))
+        }
     }
 }
 
@@ -2102,6 +2251,7 @@ fn plans(seen: Seen, lines: &[TabLine]) -> BTreeMap<Slot, Plan> {
     let (held, view) = (seen.held, seen.view);
     let subject = view.destination.subject();
     let mut plans = BTreeMap::new();
+    plans.extend(removed::delete::plan(seen).map(|plan| (Slot::Leftovers, plan)));
     if view.destination == Destination::You
         && let Some(rows) = &held.observations
     {
@@ -2117,6 +2267,14 @@ fn plans(seen: Seen, lines: &[TabLine]) -> BTreeMap<Slot, Plan> {
                 (Target::Observation(row.id), previews),
             );
         }
+    }
+    if view.tab == Tab::Notes {
+        let plan = seen
+            .project()
+            .zip(seen.note())
+            .and_then(|(project, note)| alfonso_core::panes::notes::project_actions(project, note));
+        plans.extend(plan.map(|plan| (Slot::ProjectNote, plan)));
+        return plans;
     }
     if view.tab != Tab::Memories {
         if let Some(project) = seen.project() {
@@ -2288,6 +2446,17 @@ fn apply_run(
     answer: Result<commands::RunReply, commands::Failure>,
 ) -> bool {
     let now = crate::gate::now(s);
+    if slot == Slot::Leftovers {
+        let changed = removed::delete::run_answered(s, window, run, answer.as_ref());
+        return changed
+            | change_view(&mut s.windows, window, |view| {
+                let Some(dispatch) = view.commands.get_mut(&slot) else {
+                    return false;
+                };
+                dispatch.apply_run(&run.request_id, answer, &MountedReads::default(), now);
+                true
+            });
+    }
     if !s
         .windows
         .find(window)
@@ -2302,6 +2471,9 @@ fn apply_run(
     let saved = (applied && slot == Slot::Detail && run.id.ends_with("_memory_edit"))
         .then(|| argument("id"))
         .flatten();
+    if applied && let commands::Subject::Project { project_id } = &run.subject {
+        removed::changed(s, project_id);
+    }
     let mounted = &s.data.magic_context_driver.wanted;
     let windows = &mut s.windows;
     let mut update = None;
@@ -2374,6 +2546,17 @@ fn shown(
             // A note's commands stand in its own dialog, so they are shown
             // only while that dialog is the one on top.
             Slot::Note(pane) => notes::plan(s, window, pane),
+            Slot::Leftovers if visible(s, window) => {
+                let seen = Seen {
+                    held: &s.data.magic_context,
+                    view: view_of(s, window),
+                };
+                seen.project()
+                    .filter(|project| {
+                        crate::magic_context::is_leftovers_question(state.dialog.as_ref(), project)
+                    })
+                    .and_then(|_| removed::delete::plan(seen))
+            }
             _ if visible(s, window) && state.dialog.is_none() => {
                 let seen = Seen {
                     held: &s.data.magic_context,
@@ -2404,6 +2587,12 @@ fn shown(
 /// Sends `request`, which a press or a hold let through; `again` when it was
 /// sent before and its answer was lost.
 fn run(s: &mut App, window: WindowId, slot: Slot, request: Box<AppRunRequest>, again: bool) {
+    if slot == Slot::Leftovers {
+        if !again && let Some(epoch) = removed::delete::begin(s, window, &request) {
+            send(s, Token::LeftoversRun(window, epoch, request));
+        }
+        return;
+    }
     if slot == Slot::Bulk {
         let action = if request.id.ends_with("_archive") {
             BulkAction::Archive
@@ -2632,6 +2821,28 @@ fn response(fixture: &str) -> Vec<u8> {
 
 fn envelope(body: &str) -> Vec<u8> {
     format!(r#"{{"result":{body}}}"#).into_bytes()
+}
+
+macro_rules! leftovers_sample {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/",
+            $name,
+            ".json"
+        ))
+    };
+}
+
+pub(crate) fn leftovers_declaration() -> Value {
+    let description: Value =
+        serde_json::from_str(leftovers_sample!("describe")).expect("command recording");
+    let declaration = description["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cmd| cmd["id"] == commands::magic_context::PROJECT_LEFTOVERS_DELETE)
+        .unwrap();
+    serde_json::json!({"module":"magic-context","command":declaration})
 }
 
 fn declared() -> Vec<u8> {

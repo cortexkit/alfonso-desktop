@@ -1,6 +1,7 @@
 //! The question, hold control and answer for stopping what an Alfonso started.
 
-use alfonso_core::panes::stop_all::{self as rules, ResultLine, Stop};
+use alfonso_core::gate::Operation;
+use alfonso_core::panes::stop_all::{self as rules, ResultLine, Stop, Turn};
 use alfonso_core::wire::stop_all::{StopAllFailed, StoppedAll, Tone};
 use alfonso_core::wire::transcript::Key as Session;
 use rune::{
@@ -37,7 +38,7 @@ impl Input {
 
 /// One open question and the outcome of a stop made from it.
 pub struct Opened {
-    key: Session,
+    pub(crate) key: Session,
     at: crate::source::reach::ChatAt,
     /// Whose work this stops, by id.
     agent: String,
@@ -81,6 +82,19 @@ impl Opened {
     pub(super) fn left(&self, s: &App) -> bool {
         self.at != s.data.chat_at(&self.agent)
     }
+
+    fn offered(&self, s: &App) -> bool {
+        let now = s.data.chat_now(&self.key);
+        rules::takes(
+            &self.key.0,
+            now.as_ref().and_then(|now| now.sender.as_ref()),
+        )
+    }
+}
+
+pub(crate) fn still_offered(s: &App, which: impl Which) -> bool {
+    matches!(s.windows.get(which).dialog.as_ref(),
+        Some(Dialog::StopEverything(opened)) if !opened.left(s) && opened.offered(s))
 }
 
 fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
@@ -90,19 +104,42 @@ fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     }
 }
 
-fn down(s: &mut App, input: Input, press: alfonso_core::gate::Press, tx: &mut Tx) {
-    let Some(Dialog::StopEverything(opened)) = s.windows.get(tx.window_key()).dialog.as_ref()
-    else {
-        return;
+/// The newest turn of the chat, as far as the app has read it.
+fn turn(s: &App, key: &Session) -> Option<Turn> {
+    let now = s.data.chat_now(key)?;
+    let (run, goes_on) = now.newest_run()?;
+    Some(Turn {
+        run: run.to_owned(),
+        goes_on,
+    })
+}
+
+/// Fixes what a press of the button in the window `which` stops, and says what
+/// it names to the gate and which hold it is. It names the running turn, if the
+/// chat says it can be stopped, so that a stop that arrives late can't end a
+/// newer reply.
+pub(crate) fn aim(s: &mut App, which: impl Which) -> Option<(String, Operation)> {
+    let Some(Dialog::StopEverything(opened)) = s.windows.get(which).dialog.as_ref() else {
+        return None;
     };
-    if opened.left(s) {
-        return;
+    if opened.left(s) || !opened.offered(s) {
+        return None;
     }
-    let Some(operation) = opened.stop.operation(&opened.key) else {
-        return;
-    };
-    let id = Stop::hold_id(&opened.key);
-    s.begin_stop_everything(&id, opened.at.operation(operation), input, press, tx);
+    let key = opened.key.clone();
+    let (run, turn) = (s.data.chat_stoppable(&key), turn(s, &key));
+    let opened = opened_mut(s, which)?;
+    let operation = opened.stop.press(&key, run, turn)?;
+    Some((Stop::hold_id(&key), opened.at.operation(operation)))
+}
+
+fn down(s: &mut App, input: Input, press: alfonso_core::gate::Press, tx: &mut Tx) {
+    let window = s.windows.get(tx.window_key());
+    // A second press beside a hold, such as Return while the pointer is down,
+    // must not change what that hold was allowed to stop.
+    let holding = window.holds.is_holding();
+    if !holding && let Some((id, operation)) = aim(s, tx.window_key()) {
+        s.begin_stop_everything(&id, operation, input, press, tx);
+    }
 }
 
 fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -126,22 +163,19 @@ fn released_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// Sends after the window timer has consumed the gate's authorization.
+/// Sends what the press that began the hold was for, after the window timer has
+/// consumed the gate's authorization.
 pub(crate) fn send(s: &mut App, which: impl Which) {
-    if !matches!(s.windows.get(which).dialog.as_ref(), Some(Dialog::StopEverything(opened)) if !opened.left(s))
-    {
-        return;
-    }
-    let Some(opened) = opened_mut(s, which) else {
-        return;
+    let (key, agent) = match s.windows.get(which).dialog.as_ref() {
+        Some(Dialog::StopEverything(opened)) if !opened.left(s) && opened.offered(s) => {
+            (opened.key.clone(), opened.agent.clone())
+        }
+        _ => return,
     };
-    let key = opened.key.clone();
-    let agent = opened.agent.clone();
-    let id = opened.stop.start();
-    // Name the running turn, if the chat says it can be stopped, so a late
-    // stop cannot end a newer reply.
-    let run = s.data.chat_stoppable(&key);
-    agent_dialogs::stop(s, &agent, &key, run, id);
+    let now = turn(s, &key);
+    if let Some(request) = opened_mut(s, which).and_then(|opened| opened.stop.start(now.as_ref())) {
+        agent_dialogs::stop(s, &agent, &key, request.run, request.id);
+    }
 }
 
 /// Whether `dialog` is the Stop everything dialog whose request `id` is.
@@ -169,8 +203,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .holds
         .progress(&Stop::hold_id(&opened.key))
         .or(opened.preview);
-    let label = opened.stop.button(progress);
-    let ready = opened.stop.ready();
+    let turn = turn(s, &opened.key);
+    let label = opened.stop.button(progress, turn.as_ref());
+    let chat = s.data.chat_now(&opened.key);
+    let sender = chat.as_ref().and_then(|now| now.sender.as_ref());
+    let takes = rules::takes(&opened.key.0, sender);
+    let ready = takes && opened.stop.ready();
     let button_width = 220.;
     // Outlined in the danger colour, never filled as the frame's primary
     // action is: stopping everything can't be taken back.
@@ -252,7 +290,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     } else {
         button
     };
-    let answer = match opened.stop.result() {
+    let answer = match opened.stop.result(turn.as_ref()) {
         Some(ResultLine::Answer { heading, lines }) => Some(
             col()
                 .key("stop-all-answer")
@@ -272,11 +310,14 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             let ink = p.write_failure(&reason);
             Some(words(reason, 12.5, REGULAR, ink).wrap_anywhere())
         }
+        Some(ResultLine::Ended(words)) => Some(line_words(words, p.ink_2)),
         None => None,
     };
     let hints: [Hint; 1] = [(&["Return", "Space"], rules::KEY_HINT)];
     let mut foot = Foot::new(hints.into_iter().filter(|_| ready));
-    foot.actions.push(FootAction::fixed(button, button_width));
+    if takes {
+        foot.actions.push(FootAction::fixed(button, button_width));
+    }
     Frame {
         width: rules::WIDTH,
         label: title.clone(),
@@ -289,7 +330,10 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .min_w(0.)
             .padding(S16)
             .gap(S12)
-            .child(line_words(rules::EXPLANATION, p.ink_2))
+            .child(match takes {
+                true => line_words(rules::EXPLANATION, p.ink_2),
+                false => line_words(rules::cannot(&opened.name, &opened.key.0, sender), p.ink_2),
+            })
             .children(answer),
         foot,
     }

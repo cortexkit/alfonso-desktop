@@ -1,9 +1,13 @@
 //! The private personas this computer keeps, as `persona.list` last gave
 //! them, for the Catalog's list and its persona cards.
 //!
+//! An open hire form, and a Fonso's open details, read it too while a private
+//! persona is among the personas they offer: only this list says which of its
+//! versions is the newest, and what the person called it.
+//!
 //! The list is read once per connection to this computer while a window
-//! shows the Catalog, and again on each new connection: a list read over an
-//! earlier connection is dropped, never shown in its place. It is read once
+//! shows the Catalog or such a form, and again on each new connection: a list
+//! read over an earlier connection is dropped, never shown in its place. It is read once
 //! more when a write settled, when the installed version of a Catalog persona
 //! changed (the service may then have made new versions of the personas built
 //! on it), and when an edit was refused because the list was out of date. Only
@@ -24,6 +28,7 @@ use std::time::Instant;
 use alfonso_core::panes::catalog::Pick;
 use alfonso_core::panes::persona_authoring::WriteOwner;
 use alfonso_core::panes::persona_editor::Offers;
+use alfonso_core::panes::private_personas::{Known, Versions};
 use alfonso_core::wire::persona_authoring::SlotReference;
 use alfonso_core::wire::persona_authoring::private::{
     Installed, InstalledSelection, PersonaList, list_params, list_reply,
@@ -100,6 +105,10 @@ pub(crate) struct Held {
     /// The buttons this computer's Agent Coordination can answer for, as the
     /// module catalog last listed its operations over this connection.
     pub(crate) offers: Offers,
+    pub(crate) for_fonso: Option<alfonso_core::panes::persona_for_fonso::Method>,
+    /// An instructions save can still succeed after its window closed. Keep
+    /// its exact receipt lookup and what to show on reopening.
+    pub(crate) fonso_receipts: Vec<crate::dialog::persona_for_fonso::Pending>,
     /// Which base's update made each version the service made by itself.
     pub(crate) renewals: renewals::Renewals,
     /// Bookkeeping of `persona.list_watch` on this connection (rules, running
@@ -146,6 +155,7 @@ impl Held {
         }
         self.down = down;
         self.offers = Offers::default();
+        self.for_fonso = None;
         self.forget();
     }
 
@@ -171,9 +181,40 @@ impl Held {
     }
 }
 
-/// Follows the connection to this computer and reads the list while
-/// `wanted`, once per connection. True when what is held changed.
+/// What the app knows of the versions of this computer's private personas,
+/// for a list to pick a persona from.
+pub(crate) fn versions(held: &Held) -> Versions {
+    match held.list() {
+        Some(list) => Versions::Known(Known::of(list)),
+        None if held.unread() => Versions::Unread,
+        None => Versions::Reading,
+    }
+}
+
+/// Whether a dialog open in any window, on top or under another, offers a
+/// private persona of this computer or names the one its Fonso runs.
+pub(super) fn offered_in_a_dialog(s: &App) -> bool {
+    s.windows.ids().into_iter().any(|window| {
+        let held = s.windows.get(window);
+        let covered = Shown::peek(&held.covered_dialogs)
+            .iter()
+            .map(|(dialog, _)| dialog);
+        Shown::peek(&held.dialog)
+            .iter()
+            .chain(covered)
+            .any(|dialog| match dialog {
+                crate::dialog::Dialog::Hire(opened) => opened.offers_private_here(),
+                crate::dialog::Dialog::Details(opened) => opened.offers_private_here(s),
+                _ => false,
+            })
+    })
+}
+
+/// Follows the connection to this computer and reads the list while the
+/// Catalog `wanted` it or an open dialog does, once per connection. True when
+/// what is held changed.
 pub(crate) fn poll(s: &mut App, wanted: bool) -> bool {
+    let read_now = wanted || offered_in_a_dialog(s);
     let connected = s.data.link.is_connected();
     let mut changed = false;
     if connected != Shown::peek(&s.data.persona_list).connected {
@@ -192,7 +233,7 @@ pub(crate) fn poll(s: &mut App, wanted: bool) -> bool {
     }
     changed |= follow_installed(s);
     let held = Shown::peek(&s.data.persona_list);
-    if wanted && connected && !held.down {
+    if read_now && connected && !held.down {
         match held.reading {
             Reading::Unread => read(s),
             Reading::Failed => read_again(s),
@@ -265,6 +306,15 @@ pub(crate) fn connection_changed(data: &mut Data, lost: bool, restored: bool) {
 pub(super) fn observe_offers(data: &mut Data, offers: Offers) {
     Shown::apply(&mut data.persona_list, |held| {
         std::mem::replace(&mut held.offers, offers) != offers
+    });
+}
+
+pub(super) fn observe_for_fonso(
+    data: &mut Data,
+    method: Option<alfonso_core::panes::persona_for_fonso::Method>,
+) {
+    Shown::apply(&mut data.persona_list, |held| {
+        std::mem::replace(&mut held.for_fonso, method) != method
     });
 }
 

@@ -13,17 +13,11 @@
     "pausedCounts": {},
     "pendingPlanChanges": 1,
     "pendingPlanChangesSince": 3,
-    "persona": {
-      "id": "swe-head",
-      "source": {
-        "kind": "builtin"
-      },
-      "title": "SWE head"
-    },
     "project": {
       "id": "project-runner",
       "working_root": "$FIXTURE_ROOT"
     },
+    "reports": [],
     "runnerHarness": "opencode2",
     "runnerHeadModel": {
       "model": "claude-opus-5-5",

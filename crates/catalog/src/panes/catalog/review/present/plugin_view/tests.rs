@@ -1050,6 +1050,42 @@ fn linears_first_install_needs_its_mcp_sign_in() {
 const ACTION_ROWS: &str = fixture!("plugin-review-v2/update-action-rows.json");
 const ACTION_ROWS_KEPT: &str = fixture!("plugin-review-v2/update-action-rows-keeps-access.json");
 
+#[test]
+fn the_review_notes_effective_open_approvals_once_below_actions_that_ask() {
+    let asking = review_of(ACTION_ROWS);
+    let not_asking = review_of(ACTION_ROWS_KEPT);
+    let note =
+        Some("Your settings let most changes run without asking. Deleting and email still ask.");
+    for (sample, setting, version, expected) in [
+        (&asking, Some("allow"), Some("0.1.20"), note),
+        (&asking, Some("allow"), Some("0.1.21"), note),
+        (&asking, Some("ask_first"), Some("0.1.20"), None),
+        (&asking, Some("unexpected"), Some("0.1.20"), None),
+        (&asking, None, Some("0.1.20"), None),
+        (&asking, Some("allow"), Some("0.1.19"), None),
+        (&asking, Some("allow"), Some("0.1.20-rc.1"), None),
+        (&asking, Some("allow"), None, None),
+        (&not_asking, Some("allow"), Some("0.1.20"), None),
+    ] {
+        let mut plugins = [view(&not_asking), view(sample), view(sample)];
+        let original = plugins.clone();
+        note_open_approvals(plugins.iter_mut(), setting, version);
+        assert_eq!(plugins[0], original[0]);
+        assert_eq!(plugins[2], original[2]);
+        let action_group = plugins[1]
+            .groups
+            .iter_mut()
+            .find(|group| group.caption == "Changes to plugin actions")
+            .unwrap();
+        assert_eq!(
+            action_group.note.take().as_deref(),
+            expected,
+            "{setting:?}, {version:?}"
+        );
+        assert_eq!(plugins[1], original[1]);
+    }
+}
+
 mod disclosure;
 mod google_slack;
 

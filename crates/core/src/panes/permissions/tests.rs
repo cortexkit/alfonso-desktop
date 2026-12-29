@@ -51,10 +51,10 @@ fn permissions_group_by_holder_with_the_dangerous_first() {
     assert_eq!(
         names,
         [
-            "agent-alf",
-            "A worker of agent-alf",
-            "The flow flow_web_index, version 3",
-            "The flow flow_web_index, version 4",
+            "A Fonso",
+            "A worker of a Fonso",
+            "The automation flow_web_index, version 3",
+            "The automation flow_web_index, version 4",
             "Held by a schedule",
         ]
     );
@@ -67,8 +67,21 @@ fn permissions_group_by_holder_with_the_dangerous_first() {
     // The worker's grant waits in its folded section.
     assert_eq!(flat(&inventory, None, false).count(), 7);
     let flow = groups[2].1[0];
-    assert_eq!(lasts(flow, 0), "While this flow version is installed");
+    assert_eq!(lasts(flow, 0), "While this automation version is installed");
     assert_eq!(lasts(groups[0].1[0], 0), "Until revoked");
+}
+
+#[test]
+fn details_count_includes_folded_workers_but_not_other_holders() {
+    let mut held = Permissions::default();
+    assert_eq!(count_for(&held, "not-listed"), None);
+    let inventory = provider_inventory();
+    let agent = holder_agent(&ordered(&inventory, None)[0].0)
+        .unwrap()
+        .to_owned();
+    held.inventory = Some(inventory);
+    assert_eq!(count_for(&held, &agent), Some(5));
+    assert_eq!(count_for(&held, "not-listed"), Some(0));
 }
 
 /// A paired computer's program holds one group whatever it is named: a
@@ -678,11 +691,11 @@ fn a_group_lists_only_its_alfonsos_permissions_and_its_workers() {
     };
     let list = in_group("agent-alf", Workers { open: true });
     let holders: Vec<&str> = list.given.iter().map(|group| group.name.as_str()).collect();
-    assert_eq!(holders, ["agent-alf"]);
+    assert_eq!(holders, ["A Fonso"]);
     assert_eq!(list.given[0].agent.as_deref(), Some("agent-alf"));
     let workers = list.workers.expect("its worker's permission");
     let holders: Vec<&str> = workers.groups.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(holders, ["A worker of agent-alf"]);
+    assert_eq!(holders, ["A worker of a Fonso"]);
     assert_eq!(workers.groups[0].agent.as_deref(), Some("agent-alf"));
     assert_eq!(list.count, "5");
     let alf = Some("agent-alf");
@@ -708,7 +721,7 @@ fn a_group_lists_only_its_alfonsos_permissions_and_its_workers() {
         everything
             .given
             .iter()
-            .any(|group| { group.name.starts_with("The flow ") && group.agent.is_none() })
+            .any(|group| { group.name.starts_with("The automation ") && group.agent.is_none() })
     );
     assert_eq!(
         everything.count,
@@ -1387,7 +1400,8 @@ fn the_review_names_the_holder_as_the_list_heads_its_group() {
 /// itself alone are two permissions under two headings, the first right
 /// before the second, at the place of whichever the list gives first, in
 /// either served order, outside any group and in that Alfonso's group. A
-/// removal's heading and its review name each the same way.
+/// removal's heading and its review name each the same way. The app has no
+/// name for this one, and never shows its id in place of a name.
 #[test]
 fn a_permission_for_an_alfonso_and_its_workers_has_a_heading_of_its_own() {
     const AGENT: &str = "agent_example_a";
@@ -1404,8 +1418,8 @@ fn a_permission_for_an_alfonso_and_its_workers_has_a_heading_of_its_own() {
     let shared = rows[2..].to_vec();
     let mut alone_first = shared.clone();
     alone_first.swap(0, 1);
-    let both = format!("{AGENT} and its workers");
-    let flow = "The flow flow_web_index, version 3";
+    let (both, one) = ("A Fonso and its workers", "A Fonso");
+    let flow = "The automation flow_web_index, version 3";
     for (order, rows) in [
         ("as served", rows.clone()),
         ("its key for its workers too first", shared),
@@ -1421,8 +1435,8 @@ fn a_permission_for_an_alfonso_and_its_workers_has_a_heading_of_its_own() {
                 .map(|(holder, _)| holder_name(holder, &model))
                 .collect();
             let expected: &[&str] = match alfonso {
-                None => &[both.as_str(), AGENT, flow],
-                Some(_) => &[both.as_str(), AGENT],
+                None => &[both, one, flow],
+                Some(_) => &[both, one],
             };
             assert_eq!(names, expected, "{order}, in {alfonso:?}");
             let headings: Vec<String> = list_of(&held, alfonso)
@@ -1440,7 +1454,7 @@ fn a_permission_for_an_alfonso_and_its_workers_has_a_heading_of_its_own() {
                 .unwrap()
                 .clone()
         };
-        for (id, heading) in [(WITH_WORKERS, both.as_str()), (ALONE, AGENT)] {
+        for (id, heading) in [(WITH_WORKERS, both), (ALONE, one)] {
             let grant = grant(id);
             assert_eq!(group_name(&held, &model, &grant), heading, "{order}");
             let review = review_of(

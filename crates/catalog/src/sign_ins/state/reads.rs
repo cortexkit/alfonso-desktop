@@ -10,7 +10,9 @@ use crate::sign_ins::{plans::PriceRead, words};
 use crate::wire::catalog;
 use crate::wire::connect;
 use crate::wire::connections::sign_in_scopes;
-use crate::wire::connectors::{self, Connector, RefusalCode, ReplyError};
+use crate::wire::connectors::{
+    self, Connector, HiddenLogin, Inventory, LostLogin, RefusalCode, ReplyError,
+};
 use crate::wire::login::{self, Provider};
 use crate::wire::plans::{self, PriceList};
 use crate::wire::{Op, REOPEN_AFTER, RETRY_AFTER, Request, out_of_reach, request};
@@ -32,6 +34,10 @@ pub enum ReadKind {
     /// The permissions the installed plugins of a service need together
     /// (`connections.sign_in_scopes`), for signing in again to it.
     NeededScopes(&'static str),
+    /// Whether a company's AI gateway can serve any model of this vendor, by
+    /// the vault's id, for the form that adds a gateway's key. Its answer
+    /// says nothing about the rest of Model Catalog's list.
+    GatewayModels(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +60,7 @@ impl Read {
             }
             ReadKind::KeyIds => request(Op::ConnectorsList, &json!({})),
             ReadKind::NeededScopes(provider) => sign_in_scopes::request(provider),
+            ReadKind::GatewayModels(vendor) => catalog::gateway_request(vendor),
         }
     }
 }
@@ -83,13 +90,16 @@ impl InventoryWatch {
 
 #[derive(Default)]
 pub(super) struct Reads {
-    list: Slot<Vec<Connector>>,
+    pub(super) quiet_list: Option<u64>,
+    pub(super) opening_list: Option<u64>,
+    list: Slot<Inventory>,
     list_good_generation: Option<Generation>,
     providers: Slot<login::Catalog>,
     fusiform: HashMap<String, Fusiform>,
     /// What the installed plugins need of each service whose saved sign-in
     /// can be made again with more permissions.
     needed_scopes: HashMap<&'static str, Slot<Vec<String>>>,
+    gateway: GatewayModels,
     /// Whether Model Catalog has withdrawn its list of models and prices: it
     /// refused a read because it no longer trusts the list, and it has
     /// answered no read asked since.
@@ -134,6 +144,15 @@ impl Fusiform {
             .zip(latest)
             .is_some_and(|(held, latest)| held != latest)
     }
+}
+
+/// What Model Catalog says about the vendor chosen in the open form for a
+/// gateway's key.
+#[derive(Default)]
+struct GatewayModels {
+    vendor: Option<String>,
+    /// Whether no model of the vendor can be used through a gateway.
+    none: Slot<bool>,
 }
 
 struct Slot<T> {
@@ -291,10 +310,10 @@ fn decode_catalog<T>(
 }
 
 /// The provider Model Catalog knows each listed row by.
-fn listed_providers(list: &Slot<Vec<Connector>>) -> impl Iterator<Item = &String> {
+fn listed_providers(list: &Slot<Inventory>) -> impl Iterator<Item = &String> {
     list.value
         .iter()
-        .flatten()
+        .flat_map(|inventory| &inventory.rows)
         .filter_map(|row| row.fusiform_provider_id.as_ref())
 }
 
@@ -329,10 +348,47 @@ impl Reads {
 
 impl State {
     pub fn rows(&self) -> Option<&[Connector]> {
+        Some(&self.inventory()?.rows)
+    }
+
+    pub fn lost_logins(&self) -> &[LostLogin] {
+        self.inventory().map_or(&[], |list| &list.lost_logins)
+    }
+
+    pub(super) fn current_lost_login(&self, drawn: &LostLogin) -> bool {
+        self.one_row_writable()
+            && !drawn.id.trim().is_empty()
+            && self.lost_logins().contains(drawn)
+            && self.row(&drawn.id).is_none()
+    }
+
+    pub(super) fn forget_lost_login(&mut self, lost: &LostLogin) -> Option<Effect> {
+        let list = &mut self.reads.list;
+        if let Some(inventory) = &mut list.value {
+            inventory.lost_logins.retain(|row| {
+                row.id != lost.id
+                    || row.home_computer != lost.home_computer
+                    || row.lost_at_ms != lost.lost_at_ms
+            });
+        }
+        // A read already in flight could put the dismissed row back.
+        if list.under_way() {
+            list.retire();
+            Some(self.reread_list())
+        } else {
+            None
+        }
+    }
+
+    pub fn hidden_logins(&self) -> &[HiddenLogin] {
+        self.inventory().map_or(&[], |list| &list.hidden_logins)
+    }
+
+    fn inventory(&self) -> Option<&Inventory> {
         if self.reads.hide_rows {
             return None;
         }
-        self.reads.list.value.as_deref()
+        self.reads.list.value.as_ref()
     }
 
     /// The highest list sequence issued by this vault, or zero before the first read.
@@ -349,7 +405,7 @@ impl State {
         if !self.connected || generation != self.generation || list.outcome != Outcome::Good {
             return None;
         }
-        Some((list.applied, generation, list.value.as_deref()?))
+        Some((list.applied, generation, &list.value.as_ref()?.rows))
     }
 
     pub fn providers(&self) -> Option<&[Provider]> {
@@ -472,7 +528,17 @@ impl State {
             && self.reads.list.current_good(self.generation)
     }
 
-    pub(super) fn open_reads(&mut self) -> Vec<Effect> {
+    /// An opening look can keep exact-row actions available. An operation
+    /// over more than that row still needs a fully current list.
+    pub(super) fn one_row_writable(&self) -> bool {
+        self.rows_writable()
+            || (self.current(self.generation)
+                && !self.unrecognised()
+                && self.reads.quiet_list == Some(self.reads.list.issued)
+                && self.latest_good_list().is_some())
+    }
+
+    pub(super) fn open_reads(&mut self, quiet: bool) -> Vec<Effect> {
         if !self.current(self.generation) {
             return Vec::new();
         }
@@ -494,13 +560,20 @@ impl State {
         self.reads.watch = Some(watch);
         self.reads.reopening = false;
         self.reads.watches_reopened = 0;
-        vec![
-            Effect::WatchInventory(watch),
-            self.reread_list(),
-            self.reads
-                .providers
-                .begin(self.generation, self.reads.visit, ReadKind::Providers),
-        ]
+        let mut effects = vec![Effect::WatchInventory(watch)];
+        if self.reads.opening_list.is_none() {
+            effects.push(if quiet {
+                self.look_on_opening()
+            } else {
+                self.reread_list()
+            });
+        }
+        effects.push(self.reads.providers.begin(
+            self.generation,
+            self.reads.visit,
+            ReadKind::Providers,
+        ));
+        effects
     }
 
     pub fn inventory_notice(&mut self, watch: InventoryWatch, body: &[u8]) -> Option<Effect> {
@@ -573,9 +646,36 @@ impl State {
     /// cost setting calls for one, since only the list says what the vault
     /// kept.
     pub fn reread_list(&mut self) -> Effect {
+        self.reads.quiet_list = None;
         self.reads
             .list
             .begin(self.generation, self.reads.visit, ReadKind::List)
+    }
+
+    pub fn look_on_opening(&mut self) -> Effect {
+        let quiet = self.one_row_writable();
+        let read = self.reread_list();
+        if quiet {
+            self.reads.quiet_list = Some(self.reads.list.issued);
+        }
+        read
+    }
+
+    /// The closed list may be read, but this doesn't open the inventory
+    /// watch or bring any of the route's open forms to life.
+    pub fn read_before_opening(&mut self) -> Option<Effect> {
+        if !self.connected || self.reads.opening_list.is_some() || self.open {
+            return None;
+        }
+        let read = self.reread_list();
+        self.reads.opening_list = Some(self.reads.list.issued);
+        Some(read)
+    }
+
+    pub fn list_under_way(&self) -> bool {
+        (self.open || self.reads.opening_list.is_some())
+            && self.reads.list.attempted == Some(self.generation)
+            && self.reads.list.under_way()
     }
 
     pub fn read_reply(&mut self, read: &Read, body: Result<&[u8], &CallError>) -> Vec<Effect> {
@@ -593,11 +693,20 @@ impl State {
             return (Vec::new(), None);
         }
         let effects = match &read.kind {
-            ReadKind::List if self.open && self.reads.list.accepts(read) => {
+            ReadKind::List
+                if (self.open || self.reads.opening_list == Some(read.sequence))
+                    && self.reads.list.accepts(read) =>
+            {
                 let result = decode(body, "The vault", |bytes| {
-                    connectors::decode_list(bytes).map_err(vault_failure)
+                    connectors::decode_inventory(bytes).map_err(vault_failure)
                 });
                 let reads = &mut self.reads;
+                if reads.opening_list == Some(read.sequence) {
+                    reads.opening_list = None;
+                }
+                if reads.quiet_list == Some(read.sequence) {
+                    reads.quiet_list = None;
+                }
                 reads.list.apply(read, result);
                 let outcome = reads.list.outcome;
                 if reads.list.issued == read.sequence {
@@ -613,13 +722,19 @@ impl State {
                         self.reads.list_good_generation = Some(read.generation);
                         self.reads.hide_rows = false;
                         self.recover_admission();
+                        self.follow_copies();
                         self.recheck_confirmations();
                         self.recheck_account_question();
                         self.recheck_versions();
-                        self.provider_reads()
+                        self.settle_moves(read.sequence);
+                        if self.open {
+                            self.provider_reads()
+                        } else {
+                            Vec::new()
+                        }
                     }
                     // The next watch to open reads the list again.
-                    Outcome::Failed if !self.reads.reopening => {
+                    Outcome::Failed if self.open && !self.reads.reopening => {
                         self.rewatch().into_iter().collect()
                     }
                     Outcome::Failed | Outcome::Pending => Vec::new(),
@@ -656,6 +771,10 @@ impl State {
             }
             ReadKind::NeededScopes(provider) => {
                 self.needed_scopes_reply(read, provider, body);
+                Vec::new()
+            }
+            ReadKind::GatewayModels(vendor) => {
+                self.gateway_models_reply(read, vendor, body);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -841,7 +960,7 @@ impl State {
                     .list
                     .value
                     .iter()
-                    .flatten()
+                    .flat_map(|inventory| &inventory.rows)
                     .any(|row| service(row) == Some(*provider))
             })
             .collect();
@@ -879,6 +998,48 @@ impl State {
             crate::log_line!("sign-ins: what the plugins need of {provider}: {why}");
         }
         slot.apply(read, result);
+    }
+
+    /// Follows the vendor chosen in the open form for a gateway's key, by the
+    /// vault's id, or None while no such form is open, and returns the read
+    /// that is due. Each vendor chosen is asked about once, also when it was
+    /// chosen before, and its answer stands until another one is chosen or the
+    /// form closes. What a lost connection left without an answer is asked
+    /// again on the next one.
+    pub fn follow_gateway_vendor(&mut self, vendor: Option<&str>) -> Option<Effect> {
+        let connected = self.current(self.generation);
+        let gateway = &mut self.reads.gateway;
+        if gateway.vendor.as_deref() != vendor {
+            gateway.vendor = vendor.map(str::to_owned);
+            // A reply still on its way is about the vendor chosen before.
+            gateway.none.retire();
+            gateway.none.value = None;
+        }
+        let due = connected
+            && gateway.none.value.is_none()
+            && gateway.none.attempted != Some(self.generation);
+        let kind = ReadKind::GatewayModels(vendor.filter(|_| due)?.to_owned());
+        Some(gateway.none.begin(self.generation, self.reads.visit, kind))
+    }
+
+    fn gateway_models_reply(&mut self, read: &Read, vendor: &str, body: Result<&[u8], &CallError>) {
+        let slot = &mut self.reads.gateway.none;
+        if !slot.accepts(read) {
+            return;
+        }
+        let result = decode_catalog(body, true, |_| Ok(false));
+        if let Err(ReadFailure::Sentence(why)) = &result {
+            crate::log_line!("sign-ins: whether a gateway can serve {vendor}: {why}");
+        }
+        slot.apply(read, result);
+    }
+
+    /// Whether Model Catalog said that no model of `vendor` can be used
+    /// through a gateway. False as well before it answered, when it couldn't
+    /// say, and for any vendor but the one the open form has chosen.
+    pub fn no_gateway_models(&self, vendor: &str) -> bool {
+        let gateway = &self.reads.gateway;
+        gateway.vendor.as_deref() == Some(vendor) && gateway.none.value == Some(true)
     }
 
     /// What signing in again to `row` asks for besides what it has: all that

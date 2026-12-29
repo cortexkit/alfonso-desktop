@@ -34,16 +34,29 @@ mod with_sign_in;
 
 const NOT_IN: (Option<i32>, &str) = (Some(0), recorded!("status-not-in-an-account.json"));
 const IN: (Option<i32>, &str) = (Some(0), recorded!("status-in-an-account.json"));
+const EMAIL_METHODS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/fixtures/login-email-json-v1/methods.jsonl"
+));
 
 /// The Computers page with the app in the account, whose sign-in was `way`,
 /// and the answers `ck account status` gives in turn.
 fn page(way: Option<Way>, statuses: &[(Option<i32>, &'static str)]) -> Runtime<App> {
+    page_with_methods(way, statuses, None)
+}
+
+fn page_with_methods(
+    way: Option<Way>,
+    statuses: &[(Option<i32>, &'static str)],
+    methods: Option<&'static str>,
+) -> Runtime<App> {
     let mut rt = window_of((1200., 1100.));
     rt.update(|s, _| {
         crate::live_computers_scene(s);
         s.panes.computers.account = Account::joined_for_test(ACCOUNT, way);
         s.panes.computers.add_here.script = Some(Script {
             statuses: statuses.iter().copied().collect(),
+            methods,
             ..Script::default()
         });
         *s.windows.first_mut().window_active = true;
@@ -106,12 +119,90 @@ fn say(rt: &mut Runtime<App>, output: &str) {
     settle(rt, 3);
 }
 
+fn exit(rt: &mut Runtime<App>, code: Option<i32>) {
+    rt.update(|s, _| s.panes.computers.add_here.exit(code));
+    settle(rt, 3);
+}
+
 fn first_lines(output: &str, count: usize) -> String {
     output
         .lines()
         .take(count)
         .map(|line| format!("{line}\n"))
         .collect()
+}
+
+#[test]
+fn a_removed_machine_key_requires_a_fresh_press_for_the_same_account() {
+    let removed = r#"{"signed_in":true,"reachable":true,"account_id":"acct-example-0001","computer":{"revoked":true},"error":{"code":"machine_revoked"}}"#;
+    let mut rt = page(Some(Way::GitHub), &[(Some(1), removed)]);
+    assert!(script(&rt).started.is_empty());
+    click_on(&mut rt, ADD);
+    assert_eq!(script(&rt).started.len(), 1);
+    assert_eq!(
+        script(&rt).started[0].join(" "),
+        "account login --pair --json --method github --account acct-example-0001"
+    );
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [add(ACCOUNT, Method::GitHub)]
+    );
+}
+
+#[test]
+fn a_working_key_without_connected_devices_offers_only_the_terminal_step() {
+    let mut rt = page(Some(Way::GitHub), &[IN, IN, IN]);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let back = |rt: &mut Runtime<App>, reply| {
+        rt.update(|s, _| {
+            s.panes
+                .computers
+                .add_here
+                .script
+                .as_mut()
+                .unwrap()
+                .memberships
+                .push_back(reply);
+            *s.windows.first_mut().window_active = false;
+        });
+        settle(rt, 2);
+        rt.update(|s, _| *s.windows.first_mut().window_active = true);
+        settle(rt, 3);
+    };
+    back(
+        &mut rt,
+        Err(subc_client_rs::CallError::Module(
+            subc_protocol::ErrorBody::new("not_enrolled", "test"),
+        )),
+    );
+    let title = "Finish connecting this computer in Terminal";
+    assert!(shows(&rt, title));
+    assert!(labelled(&rt, ADD).is_none());
+    assert!(!shows(&rt, desktop_rules::BOTH_MEMBERS));
+    // Returning to a signed-in computer does not take the keyboard from
+    // another pane. The letter shortcut belongs to Computers.
+    let pane = pane_id(&rt);
+    rt.update(move |s, tx| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        tx.focus(pane_key(pane), false);
+    });
+    settle(&mut rt, 2);
+    assert_eq!(keyboard_at(&rt), Some(pane_key(pane)));
+    letter(&mut rt, "l");
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard.content().unwrap().text(),
+        "ck account login --pair"
+    );
+    back(
+        &mut rt,
+        Ok(br#"{"account_id":"acct-example-0001"}"#.to_vec()),
+    );
+    assert!(!shows(&rt, title));
+    assert!(shows(&rt, desktop_rules::BOTH_MEMBERS));
+    assert!(rt.take_url_requests().is_empty());
+    assert!(script(&rt).started.is_empty());
 }
 
 #[test]
@@ -148,6 +239,8 @@ fn one_press_starts_one_program_and_opens_one_page() {
     // over ends the program and asks for a new page.
     assert!(labelled(&rt, "Open the page").is_none());
     click_on(&mut rt, "Start over");
+    assert_eq!((script(&rt).ended, script(&rt).started.len()), (1, 1));
+    exit(&mut rt, None);
     assert_eq!((script(&rt).ended, script(&rt).started.len()), (1, 2));
     assert_eq!(script(&rt).started[1].join(" "), arguments);
     assert_eq!(
@@ -194,6 +287,135 @@ fn cancel_ends_the_program_and_the_offer_comes_back() {
 }
 
 #[test]
+fn cancelling_email_waits_for_the_program_to_exit_before_another_way_can_start() {
+    let mut rt = page_with_methods(None, &[NOT_IN; 4], Some(EMAIL_METHODS));
+    click_on(&mut rt, ADD);
+    click_on(&mut rt, "Email");
+    assert_eq!(
+        script(&rt).started[0],
+        [
+            "account",
+            "login",
+            "--pair",
+            "--json",
+            "--method",
+            "email",
+            "--account",
+            ACCOUNT,
+        ]
+    );
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [alfonso_core::gate::Operation {
+            kind: "account.add_computer",
+            target: ACCOUNT.into(),
+            choice: "email".into(),
+        }]
+    );
+
+    say(&mut rt, &first_lines(recorded!("stopped.jsonl"), 2));
+    assert_eq!(rt.take_url_requests(), [LINK]);
+    assert!(shows(&rt, PHRASE));
+    assert!(shows(
+        &rt,
+        "One of your devices has to allow this computer. If nobody answers, it gets in after 48 hours, or 7 days."
+    ));
+
+    // The browser showed its refusal. The program sends no event for it.
+    click_on(&mut rt, "Cancel");
+    assert_eq!(script(&rt).ended, 1);
+    assert!(!wire::may_begin(&rt.state));
+    click_on(&mut rt, ADD);
+    letter(&mut rt, "2");
+    assert_eq!(script(&rt).started.len(), 1);
+    assert!(crate::gate::take_authorized().is_empty());
+
+    exit(&mut rt, None);
+    assert_eq!(
+        script(&rt).started.len(),
+        1,
+        "nothing starts without a new press"
+    );
+    assert!(wire::may_begin(&rt.state));
+    letter(&mut rt, "2");
+    assert_eq!(script(&rt).started.len(), 2);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [add(ACCOUNT, Method::Google)]
+    );
+    say(&mut rt, &first_lines(recorded!("stopped.jsonl"), 2));
+    assert!(!shows(
+        &rt,
+        "One of your devices has to allow this computer. If nobody answers, it gets in after 48 hours, or 7 days."
+    ));
+}
+
+#[test]
+fn a_new_methods_answer_leaves_visible_choices_alone_until_the_next_visit() {
+    let mut rt = page(None, &[NOT_IN; 4]);
+    click_on(&mut rt, ADD);
+    assert!(labelled(&rt, "Passkey").is_some());
+    assert!(labelled(&rt, "Email").is_none());
+    rt.update(|s, _| {
+        s.panes.computers.add_here.script.as_mut().unwrap().methods = Some(EMAIL_METHODS);
+        *s.windows.first_mut().window_active = false;
+    });
+    settle(&mut rt, 3);
+    rt.update(|s, _| *s.windows.first_mut().window_active = true);
+    settle(&mut rt, 3);
+    assert_eq!(script(&rt).status_reads, 2);
+    assert!(labelled(&rt, "Email").is_none());
+
+    rt.update(|s, _| crate::pane_alone(s, Component::Fleet));
+    settle(&mut rt, 3);
+    rt.update(|s, _| crate::pane_alone(s, Component::Computers));
+    rt.frame(0.);
+    assert!(
+        labelled(&rt, "Email").is_some(),
+        "the card stands in the first frame, with what the last look found"
+    );
+    settle(&mut rt, 3);
+    assert!(labelled(&rt, "Email").is_some());
+}
+
+#[test]
+fn email_sign_in_output_does_not_log_secrets_even_in_unknown_events() {
+    let mut rt = page_with_methods(None, &[NOT_IN; 4], Some(EMAIL_METHODS));
+    click_on(&mut rt, ADD);
+    click_on(&mut rt, "Email");
+    let log = alfonso_core::log::capture(|| {
+        say(
+            &mut rt,
+            &first_lines(recorded!("done-after-approval.jsonl"), 4),
+        );
+        say(
+            &mut rt,
+            r#"{"event":"redacted-address@example.test"}
+{"event":"refused","code":"redacted-refusal@example.test","message":"Other words"}"#,
+        );
+    })
+    .join("\n");
+    for words in [
+        "account login: link",
+        "account login: code",
+        "account login: refused with an unusual code",
+        "account login: skipped an unknown event",
+    ] {
+        assert!(log.contains(words), "{log}");
+    }
+    for secret in [
+        LINK,
+        "example-token",
+        PHRASE,
+        "418207963551",
+        "redacted-address",
+        "redacted-refusal",
+    ] {
+        assert!(!log.contains(secret), "{log}");
+    }
+}
+
+#[test]
 fn leaving_the_account_or_quitting_ends_the_program() {
     let mut rt = page(Some(Way::GitHub), &[NOT_IN]);
     click_on(&mut rt, ADD);
@@ -234,7 +456,10 @@ fn an_unknown_status_shows_nothing_new() {
             rect_of(&rt, &format!("computers-{}-here", pane_id(&rt))).is_none(),
             "{status:?} showed the card"
         );
-        assert!(shows(&rt, desktop_rules::MEMBER));
+        // The computer is named as a member only where that is known.
+        let both = status == Some(IN);
+        assert_eq!(shows(&rt, desktop_rules::BOTH_MEMBERS), both);
+        assert_eq!(shows(&rt, desktop_rules::MEMBER), !both);
         assert!(!place(&rt.state).to_do());
     }
 }
@@ -382,6 +607,7 @@ fn a_way_the_service_refuses_is_followed_by_the_others() {
     click_on(&mut rt, ADD);
     say(&mut rt, recorded!("refused-unsupported_method.jsonl"));
     assert!(labelled(&rt, "Try again").is_none());
+    exit(&mut rt, Some(1));
     letter(&mut rt, "2");
     assert_eq!(script(&rt).started.len(), 2);
     assert!(script(&rt).started[1].join(" ").contains("--method google"));
@@ -574,7 +800,7 @@ fn nothing_that_finishes_the_sign_in_reaches_the_log() {
     for told in [
         "account login: link",
         "account login: code",
-        "refused vault_error",
+        "account login: refused vault_error",
     ] {
         assert!(log.contains(told), "{told} is missing:\n{log}");
     }
@@ -610,6 +836,7 @@ fn the_whole_way_goes_by_keyboard() {
     say(&mut rt, &first_lines(recorded!("done.jsonl"), 2));
     rt.take_url_requests();
     letter(&mut rt, "b");
+    exit(&mut rt, None);
     assert_eq!(script(&rt).started.len(), 2, "Start over by its key");
     say(&mut rt, &first_lines(recorded!("done.jsonl"), 2));
     rt.take_url_requests();
@@ -619,6 +846,7 @@ fn the_whole_way_goes_by_keyboard() {
     assert_eq!(clipboard.content().unwrap().text(), LINK);
     press(&mut rt, Key::Escape);
     assert_eq!(script(&rt).ended, 2);
+    exit(&mut rt, None);
 
     letter(&mut rt, "n");
     assert!(labelled(&rt, "Add it\u{2026}").is_some() && labelled(&rt, ADD).is_none());
@@ -627,6 +855,7 @@ fn the_whole_way_goes_by_keyboard() {
     letter(&mut rt, "i");
     assert_eq!(script(&rt).started.len(), 3);
     say(&mut rt, recorded!("refused-sign_in_timeout.jsonl"));
+    exit(&mut rt, Some(1));
     letter(&mut rt, "i");
     assert_eq!(script(&rt).started.len(), 4);
     say(&mut rt, recorded!("refused-vault_error.jsonl"));
@@ -638,6 +867,7 @@ fn the_whole_way_goes_by_keyboard() {
             .text()
             .starts_with("vault_error: ")
     );
+    exit(&mut rt, Some(1));
     letter(&mut rt, "i");
     assert_eq!(script(&rt).started.len(), 5);
     say(&mut rt, recorded!("done.jsonl"));
@@ -669,8 +899,31 @@ fn a_person_who_signed_in_before_the_start_is_asked_how() {
 }
 
 #[test]
-fn an_emailed_code_offers_nothing_to_press() {
-    let rt = page(Some(Way::Email), &[NOT_IN]);
-    assert!(shows(&rt, "This computer can\u{2019}t be added yet"));
-    assert!(labelled(&rt, ADD).is_none());
+fn an_emailed_code_offers_each_way_for_the_same_account() {
+    for (label, method, argument) in [
+        ("GitHub", Method::GitHub, "github"),
+        ("Google", Method::Google, "google"),
+        ("Apple", Method::Apple, "apple"),
+        ("Passkey", Method::Passkey, "passkey"),
+    ] {
+        let mut rt = page(Some(Way::Email), &[NOT_IN]);
+        for way in ["GitHub", "Google", "Apple", "Passkey", "Not now"] {
+            assert!(labelled(&rt, way).is_some(), "{way}");
+        }
+        click_on(&mut rt, label);
+        assert_eq!(
+            script(&rt).started,
+            [[
+                "account",
+                "login",
+                "--pair",
+                "--json",
+                "--method",
+                argument,
+                "--account",
+                ACCOUNT
+            ]]
+        );
+        assert_eq!(crate::gate::take_authorized(), [add(ACCOUNT, method)]);
+    }
 }

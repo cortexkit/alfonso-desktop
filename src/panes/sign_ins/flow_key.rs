@@ -18,8 +18,8 @@
 mod bound;
 mod draw;
 pub(crate) mod scenes;
-#[cfg(all(test, tests_in = "sign_ins"))]
-mod tests;
+#[cfg(test)]
+tests_in! { sign_ins: mod tests; }
 
 use std::collections::{BTreeSet, HashMap};
 

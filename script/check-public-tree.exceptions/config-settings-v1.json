@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/config-settings-v1/schema-safety-marks.reply.json",
+    "category": "ip",
+    "sha256": "b65bfcb9c4d9e65302e95ade7e5d0d7802fe3f21e9d3bac17cab632ec7e75de1",
+    "reason": "Reserved documentation and example private address ranges in Subconscious's proxy bypass example text, not any real network's addresses"
+  },
+  {
+    "path": "fixtures/config-settings-v1/waiting-change-by-agent.jsonl",
+    "category": "execution-id",
+    "sha256": "484cc133608dd84723929e1ed17911309c4e4ee2fc0488eb28f07d481b64b30b",
+    "reason": "Settings sample v1.48 uses two repetitions of 1234567890abcdef as the example author in both replies."
+  }
+]

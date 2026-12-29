@@ -34,9 +34,18 @@ mod played {
         include_str!("../../../fixtures/ck-upgrade-run-v1/updated-one-needs-approval.jsonl");
     pub(crate) const ALL_WAITED_RUN: &str =
         include_str!("../../../fixtures/ck-upgrade-run-v1/needs-approval.jsonl");
+    /// Recorded plan and runs of service 0.25.40: an in-place handover, a
+    /// module that still doesn't run, and settings protection turned on.
+    pub(crate) const IN_PLACE_PLAN: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/review-in-place.json");
+    pub(crate) const NOT_RUNNING_RUN: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/updated-one-not-running.jsonl");
+    pub(crate) const PROTECTION_ON_RUN: &str =
+        include_str!("../../../fixtures/ck-upgrade-run-v1/updated-protection-on.jsonl");
     /// The digest the draft plan names.
     pub(crate) const DIGEST: &str =
         "7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34";
+    pub(crate) const RUN_ID: &str = "20261222T160000Z-4f9a";
     /// The draft run's lines up to Alfonso's own download at half, and up to
     /// the stage that restarts CortexKit.
     const DOWNLOADING: usize = 16;
@@ -114,6 +123,31 @@ mod played {
                 json!({"type": "error", "code": "plan_stale", "retry": true,
                        "sentence": "The list of versions has changed."}),
                 end(2, "nothing_changed"),
+            ]
+        )
+    );
+    stream!(
+        stoppable,
+        cut(
+            DOWNLOADING,
+            &[
+                json!({"type":"phase", "phase":"download", "text":"Downloading 4 parts.", "can_stop":true}),
+                json!({"type":"phase", "phase":"install", "text":"Installing 4 parts.", "can_stop":false}),
+            ]
+        )
+    );
+    pub(crate) const CAN_STOP_AT: usize = DOWNLOADING + 1;
+
+    stream!(
+        stopped,
+        cut(
+            DOWNLOADING,
+            &[
+                json!({"type":"phase", "phase":"download", "text":"Downloading 4 parts.", "can_stop":true}),
+                json!({"type":"end", "exit_code":0, "upgrade":{
+                    "result":"stopped", "sentence":"The update was stopped. Nothing was changed.",
+                    "app":null, "undo":null
+                }})
             ]
         )
     );
@@ -348,6 +382,15 @@ mod played {
         }),
         ("update-prompt", |s| running(s, RUN, 3)),
         ("update-downloading", |s| running(s, RUN, DOWNLOADING)),
+        ("update-downloading-can-stop", |s| {
+            running(s, stoppable(), CAN_STOP_AT)
+        }),
+        ("update-stopping", |s| {
+            running(s, stoppable(), CAN_STOP_AT);
+            // Show the pending state without simulating a press or a write.
+            assert!(s.data.update.run.as_mut().unwrap().request_stop(RUN_ID));
+        }),
+        ("update-stopped", |s| ended(s, stopped())),
         ("update-restarting", |s| {
             running(s, RUN, RESTARTING);
             drop_link(s);
@@ -369,6 +412,11 @@ mod played {
         ("update-review-all-stay", |s| review(s, Some(only_waits()))),
         ("update-updated-part-stays", |s| ended(s, PART_WAITED_RUN)),
         ("update-nothing-part-stays", |s| ended(s, ALL_WAITED_RUN)),
+        ("update-review-in-place", |s| {
+            review(s, Some(IN_PLACE_PLAN.into()))
+        }),
+        ("update-updated-not-running", |s| ended(s, NOT_RUNNING_RUN)),
+        ("update-protection-on", |s| ended(s, PROTECTION_ON_RUN)),
         ("update-failed", |s| ended(s, failed())),
         ("update-show-details-failed", show_details_failed),
         ("update-unseen", unseen),

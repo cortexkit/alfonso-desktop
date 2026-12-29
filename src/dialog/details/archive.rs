@@ -50,9 +50,10 @@ const AGAIN: &str = "details-archive-again";
 pub(super) struct Form {
     pub(super) work: Reading<OpenWork>,
     pub(super) protection: Reading<Protection>,
-    /// For an Alfonso a paired computer holds: how that computer would
-    /// protect the file, from its own reply.
+    /// The holder's reply names any open archive. For a paired holder it
+    /// also says how that computer would protect a new file.
     holder: Reading<TargetProtection>,
+    open_cut: Option<String>,
     /// What a start that computer refused since said about protection.
     verdict: Option<Verdict>,
     /// Where the Alfonso was shown from when the reads above were made. A
@@ -89,6 +90,7 @@ impl Default for Form {
             work: Reading::Queued,
             protection: Reading::Queued,
             holder: Reading::Queued,
+            open_cut: None,
             verdict: None,
             read_for: None,
             password: TextEdit::default().secure(),
@@ -164,12 +166,20 @@ impl Form {
         paired: bool,
         phase: usize,
     ) {
+        if self.holder.start() {
+            let req = agent_move::targets(agent);
+            calls.push((
+                if paired {
+                    Call::ArchiveRead(req)
+                } else {
+                    Call::ArchiveHere(req)
+                },
+                phase,
+            ));
+        }
         if paired {
             if self.work.start() {
                 calls.push((Call::ArchiveRead(agent_details::open_work(agent)), phase));
-            }
-            if self.holder.start() {
-                calls.push((Call::ArchiveRead(agent_move::targets(agent)), phase));
             }
             return;
         }
@@ -193,9 +203,16 @@ impl Form {
     /// nothing.
     pub(super) fn finish_holder(&mut self, agent: &str, result: Result<Targets, Failure>) {
         if self.holder == Reading::InFlight {
-            let read = result
-                .ok()
-                .and_then(|targets| there::protection(&targets, agent));
+            let read = result.ok().and_then(|targets| {
+                let protection = there::protection(&targets, agent)?;
+                if let Some(open) = targets.open_archive {
+                    if open.cut_id.trim().is_empty() {
+                        return None;
+                    }
+                    self.open_cut = Some(open.cut_id);
+                }
+                Some(protection)
+            });
             self.holder.finish(read.ok_or(()));
         }
     }
@@ -388,7 +405,9 @@ pub(super) fn reads_due(s: &App, opened: &Opened) -> bool {
                 && (form.work == Reading::Queued || form.holder == Reading::Queued)
         } else {
             !can_resume(s, agent)
-                && (form.work == Reading::Queued || form.protection == Reading::Queued)
+                && (form.work == Reading::Queued
+                    || form.protection == Reading::Queued
+                    || form.holder == Reading::Queued)
         }
     })
 }
@@ -436,6 +455,36 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     let Some((opened, form)) = visible(s, which) else {
         return changed;
     };
+    if let Some(cut) = &form.open_cut
+        && s.data.archives.get(opened.agent()).is_none()
+    {
+        let origin = match s.data.shown_source(opened.agent()) {
+            ShownSource::Local => None,
+            ShownSource::Paired(holder) => {
+                let Some(link) = s.data.computer_bindings.get(&holder.fingerprint) else {
+                    return changed;
+                };
+                Some(source::Origin {
+                    link: ComputerLink {
+                        pair: holder.pair(),
+                        generation: link.number,
+                    },
+                    name: holder.name.clone(),
+                })
+            }
+            ShownSource::Unavailable(_) => return changed,
+        };
+        let name = origin
+            .as_ref()
+            .map_or_else(|| computer(s, opened), source::Origin::computer)
+            .to_owned();
+        let agent = opened.original.clone();
+        let cut = cut.clone();
+        form_mut(s, which).unwrap().open_cut = None;
+        s.data.archives.follow_existing(agent, name, origin, cut);
+        source::poll(s, id.as_deref());
+        return true;
+    }
     let Some(Entry {
         request,
         state: State::Rejected(rejection),
@@ -475,6 +524,9 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
 
 fn can_start(s: &App, opened: &Opened, form: &Form) -> bool {
     let entry = s.data.archives.get(opened.agent());
+    if entry.is_none() && (form.open_cut.is_some() || !matches!(form.holder, Reading::Read(_))) {
+        return false;
+    }
     if paired(s, opened.agent()) {
         let pressable =
             || start_control(s, opened, form).and_then(|control| control.button()) == Some(true);
@@ -895,5 +947,5 @@ fn cancel_copy(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
-#[cfg(all(test, tests_in = "details"))]
-mod tests;
+#[cfg(test)]
+tests_in! { details: mod tests; }

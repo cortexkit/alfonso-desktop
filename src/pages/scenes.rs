@@ -1,7 +1,8 @@
 //! Pictures of a page whose Alfonsos are locked: the tab's menu on an
 //! unlocked and on a locked page, the locked page's tab, a press in the
 //! rail that a locked page turned away, to another page or to a new one,
-//! and the same with long titles and names.
+//! and the same with long titles and names. Also ten pages, more than the
+//! title bar has room for, and the list behind the button that says so.
 
 use alfonso_core::views::PageInfo;
 
@@ -15,6 +16,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("pg-lock-elsewhere", elsewhere),
     ("pg-lock-new-page", new_page),
     ("pg-lock-long", long),
+    ("pg-ten", ten),
+    ("pg-ten-first", ten_first),
+    ("pg-ten-list", ten_list),
 ];
 
 /// The tab menu of the Focus page, which is not locked.
@@ -68,6 +72,28 @@ fn long(s: &mut App) {
     }
     lock(s, &["Focus"]);
     press(s, &agent);
+}
+
+/// Ten pages, with the last one in front.
+fn ten(s: &mut App) {
+    super::scene_eight(s);
+    for template in ["Transcripts", "Blank"] {
+        super::scene_add(s, template);
+    }
+}
+
+/// The same with the first one in front.
+fn ten_first(s: &mut App) {
+    ten(s);
+    s.show_page("Focus");
+}
+
+/// The list of all ten under the button for the hidden ones.
+fn ten_list(s: &mut App) {
+    ten(s);
+    let window = s.windows.first_id();
+    let list = crate::shell::pages_list(s, window);
+    *s.windows.get_mut(window).menu = Some(list);
 }
 
 /// Locks the pages made from these templates.

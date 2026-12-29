@@ -309,10 +309,26 @@ pub(crate) fn save(s: &mut App) {
 /// Shows a line at the window's top right for a few seconds and has a
 /// screen reader say it. One wake is asked for, at the time it goes.
 pub(crate) fn notify(s: &mut App, line: String, tx: &mut Tx) {
-    let until = tx.clock() + NOTICE_SECONDS;
+    notify_for(s, line, NOTICE_SECONDS, tx);
+}
+
+/// [`notify`], for a line that stays up for `seconds`.
+pub(crate) fn notify_for(s: &mut App, line: String, seconds: f64, tx: &mut Tx) {
+    let until = tx.clock() + seconds;
     tx.wake_at(until);
     tx.announce(line.clone(), LiveRegion::Polite);
     *s.windows.get_mut(tx.window_key()).page_toast = Some(Notice { line, until });
+}
+
+/// Takes the line down in the window `which` if it still says `line`.
+pub(crate) fn take_notice_down(s: &mut App, which: impl Which, line: &str) {
+    let window = s.windows.get_mut(which);
+    if Shown::peek(&window.page_toast)
+        .as_ref()
+        .is_some_and(|notice| notice.line == line)
+    {
+        *window.page_toast = None;
+    }
 }
 
 /// Takes the line down when its time has passed; true when it did.

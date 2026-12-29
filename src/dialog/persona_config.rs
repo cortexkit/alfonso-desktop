@@ -78,10 +78,12 @@ pub(crate) mod ability_scenes;
 pub(crate) mod address_scenes;
 pub(crate) mod change_scenes;
 mod draw;
+pub(crate) mod mail_access;
 pub(super) use draw::{NOTE, SAVE_KEYS, in_details, save_action, tab_place};
 pub(super) use one_list::{add_button, escape};
 pub(crate) mod flow_scenes;
 mod flows;
+pub(super) use flows::retiring as retiring_flows;
 mod grant_batch;
 #[cfg(test)]
 pub(crate) mod grant_samples;
@@ -95,8 +97,8 @@ mod served_scenes;
 mod skill_scenes;
 mod skills;
 mod tab_strip;
-#[cfg(all(test, tests_in = "persona"))]
-mod tests;
+#[cfg(test)]
+tests_in! { persona: mod tests; }
 pub(crate) mod typed;
 
 /// The foot's Save, Done in the hire form.
@@ -190,7 +192,7 @@ pub(crate) fn ability_key_at(at: &AccessAt, ability: &str, part: &str) -> String
 const READ_AGAIN: WakeKey = WakeKey::new(0x4142_494c_4954_5953);
 
 /// Where an opening of the page stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Stand {
     /// A dialog of its own before a hire, with the strip of tabs.
     #[default]
@@ -205,6 +207,9 @@ enum Stand {
         saved: bool,
         /// The bar says so until another page is shown.
         told: bool,
+        /// On-demand automations enabled by the last press on Save. Keep
+        /// their titles even if a newer read already contains those checks.
+        enabled_on_demand: Vec<String>,
         /// The tab with the first refusal of the Save under way.
         refused: Option<Tab>,
     },
@@ -404,6 +409,20 @@ impl Opened {
         matches!(self.stand, Stand::Details { saved: true, .. }) && !self.changed_since
     }
 
+    fn start_save_feedback(&mut self, enabled: Vec<String>) {
+        if let Stand::Details {
+            saved,
+            refused,
+            enabled_on_demand,
+            ..
+        } = &mut self.stand
+        {
+            *saved = false;
+            *refused = None;
+            *enabled_on_demand = enabled;
+        }
+    }
+
     /// The details show a page of their own.
     pub(super) fn out_of_sight(&mut self) {
         if let Stand::Details { shown, .. } = &mut self.stand {
@@ -514,6 +533,7 @@ pub(super) fn for_details(s: &App, agent: &str) -> Opened {
         shown: false,
         saved: false,
         told: false,
+        enabled_on_demand: Vec::new(),
         refused: None,
     };
     opened.holder = s.data.write_place(agent).fingerprint().map(str::to_owned);
@@ -683,9 +703,19 @@ pub(super) fn all_saved(page: &Opened) -> bool {
     page.saved()
 }
 
-/// The bar still says so.
-pub(super) fn tells_saved(page: &Opened) -> bool {
-    page.saved() && matches!(page.stand, Stand::Details { told: true, .. })
+/// What the bar says while it still shows the last Save's success.
+pub(super) fn saved_message(page: &Opened, name: &str) -> Option<String> {
+    let Stand::Details {
+        told: true,
+        enabled_on_demand,
+        ..
+    } = &page.stand
+    else {
+        return None;
+    };
+    page.saved().then(|| {
+        alfonso_core::panes::details_dialog::window::saved_on_demand(name, enabled_on_demand)
+    })
 }
 
 /// Tab from what shows the page's tab goes back to the row of the flows that
@@ -729,6 +759,12 @@ pub(super) fn unsaved(s: &App, page: &Opened) -> usize {
     page.draft.as_ref().map_or(0, Draft::change_count)
         + plugin_pending(s, page).changes
         + changed_abilities(s, page).len()
+}
+
+/// Whether closing the page as a dialog of its own would lose changes. In a
+/// Fonso's details their window asks instead.
+pub(super) fn loses(s: &App, page: &Opened) -> bool {
+    unsaved(s, page) > 0 && can_discard(s, page)
 }
 
 /// The tabs with something that waits for Save.
@@ -1190,6 +1226,7 @@ fn ability_read<'a>(
     let Some(place) = place else {
         let read = abilities::Read {
             list: None,
+            separate_folders: false,
             grant_items: GrantItems::Absent,
             failed: None,
             place: abilities::Place::Elsewhere,
@@ -1222,6 +1259,7 @@ fn ability_read<'a>(
     };
     let read = abilities::Read {
         list: shown.map(|(list, _)| list),
+        separate_folders: s.data.permission_setup.separate_folders(),
         // What the list said of grants of several abilities only changes
         // what Save sends, which is read where the abilities are now.
         grant_items: held
@@ -1282,6 +1320,7 @@ fn abilities_now<'a>(s: &'a App, opened: &'a Opened) -> AbilitiesNow<'a> {
     // the foot says why nothing may be sent.
     let read = abilities::Read {
         list,
+        separate_folders: s.data.permission_setup.separate_folders(),
         grant_items: grant_items.unwrap_or(GrantItems::Absent),
         failed: None,
         place: match place
@@ -1763,8 +1802,11 @@ pub(crate) fn waits_for_test(s: &App, which: impl Which) -> bool {
 /// calls. When any of it can't go any more, none does, and the page stays as
 /// it was. In the hire form, Done takes the choices back to the form.
 pub(crate) fn save(s: &mut App, tx: &mut Tx) {
-    let press = s.press_kind(SAVE, tx);
     let here = s.windows.id_of(tx.window_key());
+    if details::window::blocks_shared_save(s, here) {
+        return;
+    }
+    let press = s.press_kind(SAVE, tx);
     follow_routes(s, here);
     let Some(opened) = opened(s, tx.window_key()) else {
         return;
@@ -1790,7 +1832,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
         return;
     }
     if opened.mode == Mode::Hire {
-        super::close(s, tx);
+        super::close_now(s, tx);
         return;
     }
     let Some(agent) = opened.agent.clone() else {
@@ -1864,6 +1906,13 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
         })
     });
     let (opening, switches_at) = (opened.opening.clone(), opened.switches_at.clone());
+    let enabled_on_demand = configure.as_ref().map_or_else(Vec::new, |(batch, _)| {
+        alfonso_core::panes::persona_config::flow_groups::enabled_on_demand(
+            draft,
+            batch,
+            flows::templates(s, Some(&agent)),
+        )
+    });
     if !s.allows_press(tx.window_key(), SAVE, &operation, press) {
         return;
     }
@@ -1885,7 +1934,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
             withheld: held,
             again: false,
         };
-        return plugin_sign::begin(s, here, save, tx);
+        return plugin_sign::begin(s, here, save, enabled_on_demand, tx);
     }
     let sent = source::save(
         s,
@@ -1921,10 +1970,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
     opened.grant = grant.map(grant_batch::Progress::Sending);
     opened.stays_open = false;
     opened.changed_since = false;
-    if let Stand::Details { saved, refused, .. } = &mut opened.stand {
-        *saved = false;
-        *refused = None;
-    }
+    opened.start_save_feedback(enabled_on_demand);
     hold_back(opened, &held);
     details::window::saving(s, here);
     if !s.data.agent_dialogs.replies.is_empty() {
@@ -2197,6 +2243,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let forgot = follow_routes(s, here)
         | settle_confirmed(s, here)
         | forget_stale(s, here)
+        | turn_back(s, here)
         | flows::settle_marks(s, here)
         | grant_batch::route_changed(s, here)
         | plugin_sign::poll(s, here)
@@ -2355,9 +2402,39 @@ fn forget_stale(s: &mut App, here: WindowId) -> bool {
     forgot
 }
 
+/// On each configuration page the window `here` holds, shown or kept under
+/// another dialog, turns an ability's switch back to off that was just turned
+/// on and whose choices can't be read. Its row then says why. Says whether any
+/// page changed.
+fn turn_back(s: &mut App, here: WindowId) -> bool {
+    let in_vain: Vec<(String, Vec<Ability>, BTreeMap<String, ChoicesRead>)> = pages(s, here)
+        .filter_map(|page| {
+            let place = ability_place(s, page).filter(|place| place.at == page.abilities_at)?;
+            let held = fresh_abilities(s, page, &place)?;
+            let list = held.abilities.as_deref()?;
+            page.abilities
+                .turns_back(list, &held.choices)
+                .then(|| (page.opening.clone(), list.to_vec(), held.choices.clone()))
+        })
+        .collect();
+    let mut turned = false;
+    for (opening, list, choices) in in_vain {
+        if let Some(page) = opening_mut(s, here, &opening) {
+            turned |= page.abilities.turn_back(&list, &choices);
+        }
+    }
+    turned
+}
+
 /// Cmd+Return (Ctrl+Enter elsewhere) is Save from anywhere in the page,
 /// before whatever holds the keyboard inside it.
 pub(super) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape
+        && !tx.key_repeat()
+        && crate::permission_card::escape_in_settings(s, s.windows.id_of(tx.window_key()))
+    {
+        return true;
+    }
     let chord = ev.key == Key::Enter && ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;
     if !chord || opened(s, tx.window_key()).is_none() {
         return false;

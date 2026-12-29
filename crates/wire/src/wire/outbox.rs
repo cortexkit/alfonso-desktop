@@ -25,23 +25,33 @@ use subc_client_rs::CallError;
 
 use super::conn::{Conn, Write};
 use super::transcript::{
-    Key, MODEL_LIST_WITHDRAWN, ModelList, QueuedSend, Readable, VAULT_UNAVAILABLE, computer_label,
+    FOLDER_GONE, Key, MODEL_LIST_WITHDRAWN, ModelGone, ModelList, NOT_BACKED_UP, QueuedSend,
+    RUN_PAUSED, Readable, Restoring, VAULT_UNAVAILABLE, computer_label, folder_gone,
+    not_backed_up_words, paused_words,
 };
 use super::upload::{self, Started, Uploaded};
 use super::{Op, call_options};
 use crate::attachments::Staged;
 
+mod replacement;
 mod standing;
+pub use replacement::Replacement;
+pub mod withdrawal;
 pub use standing::{
     Behind, Choice, Computers, Standing, Tone, offers_doctor, offers_send_now, standing,
     standing_behind,
 };
 pub mod refusal;
+pub mod size;
 pub use refusal::Refusal;
 mod moving;
 pub use moving::{MoveDestination, MoveReaders, MovingSends};
 #[cfg(test)]
+mod folder_gone_tests;
+#[cfg(test)]
 mod give_up_tests;
+#[cfg(test)]
+mod model_gone_tests;
 #[cfg(test)]
 mod model_list_tests;
 #[cfg(test)]
@@ -54,7 +64,7 @@ mod placing;
 pub use placing::Resume;
 mod list;
 use list::Listed;
-pub use list::{Arrived, Home, Settled};
+pub use list::{Arrived, Home, QuotaRetry, Settled};
 
 /// A message sent from this app, until the transcript holds it.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +108,9 @@ pub struct Sent {
     pub into_turn: bool,
     /// When the person sent it.
     pub at: i64,
+    /// When they last pressed Send again on it, which asks for it to go as
+    /// much as writing it did. `at` stays the time it shows.
+    pressed: Option<i64>,
     pub state: SendState,
     /// The wire details of a final refusal, for the doctor rather than the chat.
     refusal: Option<Box<Refusal>>,
@@ -136,6 +149,8 @@ pub struct Sent {
     resuming: Option<String>,
     /// What was learned of it from the chat's list.
     listed: Listed,
+    /// A retry on a chosen model can never become an ordinary enqueue.
+    replacement: Option<Box<Replacement>>,
     /// The ids it went under before, from when the model couldn't take its files
     /// and the app sent it again with them named by their paths ([`deliver`]).
     earlier_ids: Vec<String>,
@@ -207,12 +222,15 @@ impl Sent {
             && (self.renew
                 || matches!(
                     self.state,
-                    SendState::RunnerUnavailable | SendState::NeedsProgram(_)
+                    SendState::RunnerUnavailable
+                        | SendState::NeedsProgram(_)
+                        | SendState::ModelGone(_)
                 ))
     }
 
     pub fn can_retry_at(&self, computer: Option<&str>, key: &Key) -> bool {
-        matches!(self.state, SendState::NotSent(_) | SendState::Moving)
+        (self.replacement.is_none()
+            && matches!(self.state, SendState::NotSent(_) | SendState::Moving))
             || (self.computer.as_deref() == computer
                 && (&self.harness, &self.session) == (&key.0, &key.1))
     }
@@ -244,10 +262,26 @@ impl Sent {
         self.refusal.as_deref()
     }
 
+    /// What can be ruled out even before any upload names are known.
+    pub fn text_too_long(&self, max: u64) -> Option<size::TooLong> {
+        size::preview(
+            (&self.harness, &self.session),
+            &self.id,
+            self.steer,
+            self.text.len() as u64,
+            max,
+            || size::escaped_bytes(&self.text),
+        )
+    }
+
     /// Whether Try again must still wait for the model's accounts to free
     /// up ([`Sent::not_before`]).
     pub fn waiting(&self, clock: impl FnOnce() -> i64) -> bool {
         self.not_before.is_some_and(|at| clock() < at)
+    }
+
+    pub fn quota_refused(&self) -> bool {
+        self.listed.quota_refused()
     }
 }
 
@@ -264,8 +298,17 @@ impl Sent {
         self
     }
 
-    /// Plays a recorded enqueue reply through the real delivery decoder.
+    /// Plays a recorded reply through the decoder for the operation that went out.
     pub fn recorded_delivery(&self, result: Result<Vec<u8>, CallError>) -> Delivery {
+        if self.replacement.is_some() {
+            return Replacement::delivery(self, Replacement::answer(self, result));
+        }
+        if let Err(CallError::Module(error)) = &result {
+            let (_, params) = params(self, &self.id, &self.uploads);
+            if let Some(over) = size::TooLong::refused(error, size::body(&params).len() as u64) {
+                return too_long(over, self.uploads.clone(), self.id.clone());
+            }
+        }
         delivered(result, self, self.at, self.uploads.clone(), self.id.clone())
     }
 
@@ -303,7 +346,9 @@ impl Sent {
             missing: Vec::new(),
             resuming: None,
             listed: Listed::default(),
+            replacement: None,
             earlier_ids: Vec::new(),
+            pressed: None,
         }
     }
 }
@@ -408,10 +453,17 @@ pub enum SendState {
     Taken,
     /// Occipital gave up before the runner took it.
     RunnerUnavailable,
+    /// A direct final refusal proves that the required check failed before
+    /// acceptance. Only the person may retry, under the same id.
+    CheckFailed,
     /// The runner refused it because the program the chat runs in isn't
     /// installed there, or doesn't work ([`NeedsProgram`]). It can go once
     /// the program is ready, as a new message, and only the person sends it.
     NeedsProgram(NeedsProgram),
+    /// The runner refused it, or ended it when its turn came, because the
+    /// Fonso's model can't answer any more. It can go once another model is
+    /// chosen or a key is back, as a new message, and only the person sends it.
+    ModelGone(ModelGone),
     /// The host refused it, or it never left this computer, and why.
     NotSent(String),
     /// The runner or Occipital refused the message for a reason that can
@@ -423,6 +475,8 @@ pub enum SendState {
     /// Nothing was sent: the attachments exceeded a count or size limit.
     /// The composer restores the draft so the person can edit it before sending.
     TooManyFiles(String),
+    /// The request body did not fit. Only editing can make it sendable.
+    TooLong(size::TooLong),
     /// It left, but the app cannot tell whether the host took it, and why: no
     /// answer came back, or one this app could not read. It may have arrived.
     Unknown(String),
@@ -463,6 +517,9 @@ pub enum SendState {
 /// What is wrong with the program a refused message's chat runs in.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct NeedsProgram {
+    /// Older drafts only knew whether a copy was installed or broken.
+    #[serde(default)]
+    pub switched_off: bool,
     /// It is there and doesn't work, rather than not being installed.
     pub broken: bool,
     /// The runner's own sentence about it, if it gave one.
@@ -471,9 +528,20 @@ pub struct NeedsProgram {
 }
 
 impl NeedsProgram {
+    fn queued(entry: &QueuedSend) -> Option<Self> {
+        if entry.program_switched_off() {
+            return Some(Self {
+                switched_off: true,
+                broken: true,
+                reason: None,
+            });
+        }
+        Self::of(entry.runner_code.as_deref(), entry.cause.as_deref(), None)
+    }
+
     /// What a refusal under the runner's `code` says about the program, or
     /// none for a refusal about anything else.
-    fn of(code: Option<&str>, reason: Option<&str>) -> Option<Self> {
+    fn of(code: Option<&str>, cause: Option<&str>, reason: Option<&str>) -> Option<Self> {
         let broken = match code? {
             "harness_not_installed" => false,
             "harness_broken" => true,
@@ -483,7 +551,12 @@ impl NeedsProgram {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
-        Some(Self { broken, reason })
+        let switched_off = broken && cause == Some("switched_off");
+        Some(Self {
+            broken,
+            switched_off,
+            reason,
+        })
     }
 }
 
@@ -534,7 +607,8 @@ impl Outbox {
             .sent
             .iter_mut()
             .find(|sent| sent.id == id && !sent.session.is_empty())?;
-        let retried = !sent.waiting(now_ms)
+        let retried = !(sent.replacement.is_some() && sent.goes_as_new())
+            && !sent.waiting(now_ms)
             && sent.missing.is_empty()
             && matches!(
                 sent.state,
@@ -544,7 +618,9 @@ impl Outbox {
                     | SendState::Moving
                     | SendState::DeferredByMove
                     | SendState::RunnerUnavailable
+                    | SendState::CheckFailed
                     | SendState::NeedsProgram(_)
+                    | SendState::ModelGone(_)
             );
         if !retried {
             return None;
@@ -594,6 +670,7 @@ impl Outbox {
             sent.uploads.fill(Upload::NotDone);
         }
         sent.binding = binding;
+        sent.pressed = Some(now_ms());
         Some(retry)
     }
 
@@ -628,7 +705,7 @@ impl Outbox {
     /// already on its way, the message is gone, or the runner hasn't taken it.
     pub fn begin_promote(&mut self, id: &str) -> Option<String> {
         let sent = self.sent.iter_mut().find(|sent| sent.id == id)?;
-        if sent.state == SendState::Held {
+        if sent.state == SendState::Held || sent.replacement.is_some() {
             return None;
         }
         let request = match &sent.promote {
@@ -664,12 +741,14 @@ impl Outbox {
 
     /// Stops showing message `id`.
     pub fn discard(&mut self, id: &str) {
+        self.stop_replacements(id);
         self.sent.retain(|sent| sent.id != id);
     }
 
     /// Takes message `id` back to edit: it stops showing as sent and waits
     /// in [`Outbox::editing`] for its Alfonso's message box. Sends nothing.
     pub fn edit(&mut self, id: &str) {
+        self.stop_replacements(id);
         if let Some(at) = self.sent.iter().position(|sent| sent.id == id) {
             let mut sent = self.sent.remove(at);
             sent.refusal = None;
@@ -714,6 +793,10 @@ impl Outbox {
         let Some(sent) = self.sent.iter().find(|sent| sent.id == id) else {
             return;
         };
+        if sent.replacement.is_some() {
+            self.set_state(id, SendState::Unknown(reason));
+            return;
+        }
         if sent.movement.is_some() {
             self.set_state(id, SendState::NotSent(reason));
             return;
@@ -777,10 +860,21 @@ impl Outbox {
         if uploads.len() == sent.files.len() {
             sent.uploads = uploads;
         }
+        if sent.replacement.is_some() && state == SendState::Unconfirmed {
+            // No retry is offered after a conflicting claim or a receipt
+            // the service cannot prove, including after an app restart.
+            sent.replacement = None;
+        }
         if !sent.went_as(&went_as) {
             sent.renamed(went_as);
         }
-        sent.state = state;
+        sent.state =
+            if (sent.uncertain || sent.listed.had_entry()) && state == SendState::CheckFailed {
+                // This reply accounts for one attempt, not the lost one.
+                SendState::Unconfirmed
+            } else {
+                state
+            };
         sent.resuming = None;
         sent.listed.went_again();
         // A try that failed after one that may have arrived can't prove the
@@ -797,6 +891,18 @@ impl Outbox {
         sent.model_list = for_now.as_ref().and_then(|refused| refused.model_list);
         self.finish_attempt(index, holder_changed);
         self.sent[index].wait_on(unreachable, wait, for_now, now);
+        if self.sent[index].replacement.is_none()
+            && !matches!(self.sent[index].state, SendState::Unconfirmed)
+        {
+            return;
+        }
+        match self.sent[index].state {
+            SendState::Taken | SendState::Held => {
+                self.accepted_replacement(id);
+            }
+            SendState::Unknown(_) => {}
+            _ => self.stop_replacements(id),
+        }
     }
 }
 
@@ -811,7 +917,15 @@ fn queue_entry_changes(state: &SendState, entry: &QueuedSend) -> bool {
 }
 
 fn end_queued(sent: &mut Sent, entry: &QueuedSend, now: i64) -> Option<Duration> {
+    // This is a terminal observation of the replacement itself. A future
+    // retry must name this message, never its predecessor.
+    sent.replacement = None;
     let id = &sent.id;
+    if [entry.runner_code.as_deref(), entry.reason.as_deref()].contains(&Some(CHECK_UNAVAILABLE)) {
+        // A refused list entry can also come from a turn that started.
+        sent.state = SendState::Unconfirmed;
+        return None;
+    }
     if entry.unconfirmed() {
         log_line!("message {id}: the runner handed it on but can't confirm it ran");
         sent.state = SendState::Unconfirmed;
@@ -824,8 +938,13 @@ fn end_queued(sent: &mut Sent, entry: &QueuedSend, now: i64) -> Option<Duration>
         entry.cause.as_deref().unwrap_or("-")
     );
     // The list names a cause by a word of its own, not in a sentence.
-    if let Some(needs) = NeedsProgram::of(entry.runner_code.as_deref(), None) {
+    if let Some(needs) = NeedsProgram::queued(entry) {
         sent.state = SendState::NeedsProgram(needs);
+        sent.not_before = None;
+        return None;
+    }
+    if let Some(gone) = entry.model_gone() {
+        sent.state = SendState::ModelGone(gone);
         sent.not_before = None;
         return None;
     }
@@ -880,14 +999,18 @@ pub fn new_id() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+        .map_or(0, |d| d.as_nanos() as u64);
     format!(
-        "desktop-{:x}-{:x}-{:x}",
+        "desktop-{:08x}-{:016x}-{:016x}",
         std::process::id(),
         nanos,
         COUNT.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+/// A JSON-safe stand-in of the exact length of [`new_id`], so the box can
+/// count the request without spending a message ID on each edit.
+pub const ID_FOR_SIZE: &str = "desktop-00000000-0000000000000000-0000000000000000";
 
 /// What the outbox has to know of the chat a message goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -947,7 +1070,9 @@ pub fn new_sent(
         missing: Vec::new(),
         resuming: None,
         listed: Listed::default(),
+        replacement: None,
         earlier_ids: Vec::new(),
+        pressed: None,
     }
 }
 
@@ -984,7 +1109,9 @@ pub fn refused(agent: &str, text: String, files: Vec<Staged>, reason: &str, now:
         missing: Vec::new(),
         resuming: None,
         listed: Listed::default(),
+        replacement: None,
         earlier_ids: Vec::new(),
+        pressed: None,
     }
 }
 
@@ -1008,17 +1135,15 @@ fn params(sent: &Sent, id: &str, uploads: &[Upload]) -> (Op, Value) {
             _ => None,
         })
         .collect();
-    let mut params = serde_json::json!({
-        "clientMessageId": id,
-        "harness": sent.harness,
-        "session": sent.session,
-        "text": upload::text_naming(&sent.text, &paths),
-    });
     // Without a mode Occipital queues the message for after the
     // turn, which is also how it starts a turn when none runs.
-    if sent.steer {
-        params["mode"] = "steer".into();
-    }
+    let mut params = size::params(
+        &sent.harness,
+        &sent.session,
+        id,
+        &upload::text_naming(&sent.text, &paths),
+        sent.steer,
+    );
     let parts: Vec<Value> = files()
         .filter_map(|(file, upload)| match upload {
             Upload::Held { attachment, .. } => Some(file_part(file, attachment)),
@@ -1031,6 +1156,27 @@ fn params(sent: &Sent, id: &str, uploads: &[Upload]) -> (Op, Value) {
     (Op::OccipitalSendMessage, params)
 }
 
+/// How long ago, in milliseconds, the person asked for a message that couldn't
+/// go right away. A Fonso they put to sleep after that isn't woken by it. One
+/// that goes at once says nothing, and neither does one that would become too
+/// long by it.
+fn name_the_wait(params: &mut Value, sent: &Sent, now: i64, max: u64) {
+    let waited = now - sent.pressed.unwrap_or(sent.at);
+    if waited < AT_ONCE_MS {
+        return;
+    }
+    params["ageMs"] = waited.into();
+    if size::body(params).len() as u64 > max {
+        params
+            .as_object_mut()
+            .expect("a send's fields")
+            .remove("ageMs");
+    }
+}
+
+/// A message on its way for less than this went right away.
+const AT_ONCE_MS: i64 = 2_000;
+
 #[derive(Deserialize)]
 struct Receipt {
     ok: bool,
@@ -1041,6 +1187,9 @@ struct Receipt {
     /// `not_delivered`. A receipt that took the send has none.
     #[serde(default)]
     code: Option<String>,
+    /// Older receipts and ordinary successes omit the runner's code.
+    #[serde(default, rename = "runnerCode")]
+    runner_code: Option<String>,
     /// The runner's reason under `code`, an open set: `handover_failed`
     /// and `withdrawn` are named. Only some refusals carry one.
     #[serde(default)]
@@ -1081,6 +1230,14 @@ fn send_outcome(
                 ..
             }) => SendState::Held,
             Ok(Receipt { ok: true, .. }) => SendState::Taken,
+            // A turn that failed after it started can also be reported as
+            // not_delivered. Terminal ends the id, not the uncertainty.
+            Ok(receipt)
+                if [receipt.runner_code.as_deref(), receipt.reason.as_deref()]
+                    .contains(&Some(CHECK_UNAVAILABLE)) =>
+            {
+                SendState::Unconfirmed
+            }
             // The runner proved it never reached the agent's host: nothing
             // of it ran.
             Ok(Receipt {
@@ -1106,6 +1263,12 @@ fn send_outcome(
             }) if code == "not_delivered" => {
                 SendState::NotSent(undelivered_words(reason.as_deref()).into())
             }
+            // It couldn't look for the chat just now, and took nothing.
+            Ok(Receipt {
+                code: Some(code),
+                terminal: false,
+                ..
+            }) if code == NOT_SENT_NOW => SendState::TryLater(BUSY_SERVICE.into()),
             Ok(Receipt {
                 code: Some(code),
                 reason,
@@ -1209,6 +1372,33 @@ mod attachment_limit_tests {
     use super::*;
 
     #[test]
+    fn a_message_that_waited_says_for_how_long_since_the_person_last_asked_for_it() {
+        let mut sent = Sent::for_test("hi", SendState::TryLater("no network".into()));
+        sent.at = 10_000;
+        let named = |sent: &Sent, now: i64, max: u64| {
+            let (_, mut params) = params(sent, &sent.id, &[]);
+            name_the_wait(&mut params, sent, now, max);
+            params.get("ageMs").and_then(Value::as_i64)
+        };
+        assert_eq!(named(&sent, 10_300, 10_000), None, "it goes right away");
+        assert_eq!(named(&sent, 3_610_000, 10_000), Some(3_600_000));
+        // A clock that was set back proves nothing.
+        assert_eq!(named(&sent, 5_000, 10_000), None);
+        // The wait never makes a message too long that was not.
+        let bytes = size::body(&params(&sent, &sent.id, &[]).1).len() as u64;
+        assert_eq!(named(&sent, 3_610_000, bytes), None);
+
+        // Pressing Send again asks for it anew.
+        let mut outbox = Outbox::default();
+        outbox.sent.push(sent);
+        let key = ("opencode".to_string(), "ses_a".to_string());
+        outbox.retry_at("client-1", None, None, &key, None).unwrap();
+        let again = &outbox.sent[0];
+        assert_eq!(again.at, 10_000, "it keeps the time it shows");
+        assert_eq!(named(again, now_ms(), 10_000), None);
+    }
+
+    #[test]
     fn attachment_limits_refusals_need_editing_and_never_reroute_or_retry() {
         for (body, expected) in [
             (
@@ -1242,6 +1432,8 @@ mod attachment_limit_tests {
     }
 }
 
+const CHECK_UNAVAILABLE: &str = "pre_user_unavailable";
+
 /// A refusal of a message may leave it retryable or require editing it first.
 fn message_refusal(
     refusal: &subc_protocol::ErrorBody,
@@ -1265,6 +1457,16 @@ fn message_refusal(
         "session_released" => {
             return SendState::Released(detail.and_then(|d| d.get("deleteAfterMs")?.as_i64()));
         }
+        // The service that knows where the chat is, or its runner, can't answer
+        // properly just now.
+        "provider_unavailable" => return SendState::TryLater(BUSY_SERVICE.into()),
+        // The runner took it, and only the note of that couldn't be written, as
+        // on a full disk.
+        "store_error" => {
+            return SendState::Unknown(
+                "the Fonso\u{2019}s computer couldn\u{2019}t note that it took it".into(),
+            );
+        }
         // Nothing was taken, and the next try uploads the files again.
         "upload_expired" => {
             return SendState::TryLater(
@@ -1284,28 +1486,79 @@ fn message_refusal(
             ));
         }
         "runner_refused" => {
-            if let Some(needs) = NeedsProgram::of(runner_code(refusal), Some(&refusal.message)) {
+            // The chat was replaced. This ends the attempt without saying
+            // whether the runner already acted, even with no row in the chat.
+            if runner_code(refusal) == Some("outcome_unknown") {
+                return SendState::Unconfirmed;
+            }
+            if runner_code(refusal) == Some(CHECK_UNAVAILABLE) {
+                return if super::refusal_class(detail) == Some("final") {
+                    SendState::CheckFailed
+                } else {
+                    SendState::Unconfirmed
+                };
+            }
+            let cause = detail.and_then(|d| d.get("cause")).and_then(Value::as_str);
+            if let Some(needs) =
+                NeedsProgram::of(runner_code(refusal), cause, Some(&refusal.message))
+            {
                 return SendState::NeedsProgram(needs);
             }
+            if let Some(words) = folder_gone_words(refusal) {
+                return SendState::NotSent(words);
+            }
+            if let Some(gone) = ModelGone::of(runner_code(refusal), detail) {
+                return SendState::ModelGone(gone);
+            }
+            // It waits for the chat to come back, unless the runner says that
+            // it never will by itself.
+            let unkept = (runner_code(refusal) == Some(NOT_BACKED_UP))
+                .then(|| not_backed_up_words(sentences::Language::English));
+            if let Some(words) = unkept.or_else(|| {
+                Restoring::from_refusal(refusal).map(|it| it.words(sentences::Language::English))
+            }) {
+                return if super::transient_refusal(detail) {
+                    SendState::TryLater(words)
+                } else {
+                    SendState::NotSent(after_not_sent(&words))
+                };
+            }
             let reason = match runner_code(refusal) {
+                // This may be an older path or a filesystem error. The
+                // refusal doesn't prove the registered folder is missing.
+                Some("invalid_project_root") if super::refusal_class(detail) == Some("final") => {
+                    return SendState::HostRefused(Some(
+                        "This chat couldn’t use its project folder.".into(),
+                    ));
+                }
                 Some("account_limit_exhausted") => "this Fonso’s model accounts are at their limit",
                 Some("account_selection_refused") => {
                     "no model account could be chosen for this Fonso just now"
                 }
                 Some("concurrency_full") => "this Fonso’s model account is busy with other replies",
+                // A chat whose last reply is paused takes no other message.
+                Some(RUN_PAUSED) if super::transient_refusal(detail) => {
+                    return SendState::TryLater(paused_words(
+                        detail.and_then(|detail| detail.get("cause")?.as_str()),
+                        sentences::Language::English,
+                    ));
+                }
                 // The chat words this itself, naming the computer
                 // ([`Sent::model_list`]); these words are for the log.
                 Some(MODEL_LIST_WITHDRAWN) if super::transient_refusal(detail) => {
                     return SendState::TryLater(
                         ModelList::of_refusal(detail)
-                            .map(|list| list.given_back(computer_label(None, false)))
+                            .map(|list| {
+                                list.given_back(
+                                    &computer_label(None, false, sentences::Language::English),
+                                    sentences::Language::English,
+                                )
+                            })
                             .unwrap_or_else(|| BUSY_SERVICE.into()),
                     );
                 }
                 Some("account_selection_final") => {
-                    return SendState::NotSent(
-                        "there is no model account this Fonso may use".into(),
-                    );
+                    return SendState::NotSent(final_account_words(cause));
                 }
                 _ if super::transient_refusal(detail) => BUSY_SERVICE,
                 _ if super::refusal_class(detail).is_some() => {
@@ -1334,6 +1587,17 @@ fn message_refusal(
     SendState::NotSent(reason.into())
 }
 
+/// A receipt's code for a message that wasn't taken now and may be taken
+/// later, when the receipt isn't final.
+const NOT_SENT_NOW: &str = "not_sent";
+
+/// Whether a receipt says that the message wasn't taken for now.
+fn is_for_now(result: &Result<Vec<u8>, CallError>) -> bool {
+    matches!(result, Ok(bytes) if super::decode::<Receipt>(bytes).is_ok_and(|receipt| {
+        !receipt.ok && !receipt.terminal && receipt.code.as_deref() == Some(NOT_SENT_NOW)
+    }))
+}
+
 /// Why a message wasn't taken when the refusal passes by itself and says
 /// nothing more exact.
 const BUSY_SERVICE: &str = "a service on this computer is starting or busy";
@@ -1354,11 +1618,22 @@ fn unknown_refusal() -> SendState {
 /// the person, from what Occipital lists ([`QueuedSend`]). The reasons are
 /// an open set, so one this app doesn't know reads as plainly not sent.
 fn unsent_words(entry: &QueuedSend) -> String {
+    if entry.cause.as_deref() == Some(FOLDER_GONE) {
+        return after_not_sent(&folder_gone(
+            entry.path.as_deref(),
+            sentences::Language::English,
+        ));
+    }
+    if let Some(restoring) = Restoring::from_end(entry) {
+        return after_not_sent(&restoring.words(sentences::Language::English));
+    }
     // The chat words this itself, naming the computer ([`Sent::model_list`]).
-    if let Some(words) = entry
-        .model_list()
-        .map(|list| list.given_back(computer_label(None, false)))
-    {
+    if let Some(words) = entry.model_list().map(|list| {
+        list.given_back(
+            &computer_label(None, false, sentences::Language::English),
+            sentences::Language::English,
+        )
+    }) {
         return words;
     }
     match entry.runner_code.as_deref() {
@@ -1374,9 +1649,7 @@ fn unsent_words(entry: &QueuedSend) -> String {
                     turn came"
                 .into();
         }
-        Some("account_selection_final") => {
-            return "there is no model account this Fonso may use".into();
-        }
+        Some("account_selection_final") => return final_account_words(entry.cause.as_deref()),
         _ => {}
     }
     // The chat's one list gives the runner's code as the reason itself.
@@ -1393,6 +1666,7 @@ fn unsent_words(entry: &QueuedSend) -> String {
     // as plainly undelivered rather than blaming either turn.
     match entry.reason.as_deref() {
         reason @ (Some("handover_failed") | Some("withdrawn")) => undelivered_words(reason),
+        Some("session_moving") => "this Fonso was still moving or changing its program",
         Some("superseded") => "another message took its place",
         Some("expired") | Some("hold_expired") => "it waited too long to be delivered",
         Some("steer_expired") => "the turn it was meant for ended first",
@@ -1453,6 +1727,32 @@ fn host_refused_words(cause: Option<&str>) -> Option<String> {
         _ => return None,
     };
     Some(words.into())
+}
+
+/// Why the runner refused a message whose chat's folder is gone, and nothing
+/// for a refusal about anything else.
+fn folder_gone_words(refusal: &subc_protocol::ErrorBody) -> Option<String> {
+    let said = |member: &str| refusal.detail.as_ref()?.get(member)?.as_str();
+    (refusal.code == "runner_refused" && said("cause") == Some(FOLDER_GONE))
+        .then(|| after_not_sent(&folder_gone(said("path"), sentences::Language::English)))
+}
+
+fn final_account_words(cause: Option<&str>) -> String {
+    match cause {
+        Some(alfonso_chat::spend_pause::PLACEMENT_CHANGED) => after_not_sent(
+            &alfonso_chat::spend_pause::different_cost(sentences::Language::English),
+        ),
+        _ => "there is no model account this Fonso may use".into(),
+    }
+}
+
+/// A sentence as it goes on after "Not sent:".
+pub(super) fn after_not_sent(words: &str) -> String {
+    let mut letters = words.chars();
+    letters
+        .next()
+        .map(|first| first.to_lowercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// The code of the runner's own refusal that Occipital passes on as
@@ -1606,7 +1906,23 @@ pub async fn deliver<Kept: Future<Output = ()>>(
     sent: Sent,
     goes_again: impl FnOnce(String, Vec<Upload>) -> Kept,
 ) -> Delivery {
+    deliver_with_limit(write, sent, &size::Limit::default(), now_ms, goes_again).await
+}
+
+pub async fn deliver_with_limit<Kept: Future<Output = ()>>(
+    write: Write,
+    sent: Sent,
+    limit: &size::Limit,
+    now: impl Fn() -> i64,
+    goes_again: impl FnOnce(String, Vec<Upload>) -> Kept,
+) -> Delivery {
+    if let Some(replacement) = &sent.replacement {
+        return replacement.deliver(&sent, &write, limit, now).await;
+    }
     let mut uploads = sent.uploads.clone();
+    if let Some(over) = sent.text_too_long(limit.bytes(now())) {
+        return too_long(over, uploads, sent.id.clone());
+    }
     // Nothing left: the message waits when waiting could let it through
     // (`waits`, whether Occipital or this computer couldn't be reached),
     // and is not sent otherwise.
@@ -1662,13 +1978,13 @@ pub async fn deliver<Kept: Future<Output = ()>>(
             None
         }
     };
-    if let Some(reason) = sent.readable.waiting() {
+    if let Some(reason) = sent.readable.waiting(sentences::Language::English) {
         if let Some((_, words)) = &resume {
             return stopped((*words).clone(), None, uploads);
         }
         // Until Occipital names the chat's runner, it may yet serve it.
         let waits = (sent.readable == Readable::Unrecorded).then_some(false);
-        return stopped(reason.into(), waits, uploads);
+        return stopped(reason, waits, uploads);
     }
     let mut then = upload::Then::Uploads;
     if let Some((resume, words)) = resume {
@@ -1750,10 +2066,11 @@ pub async fn deliver<Kept: Future<Output = ()>>(
             }
         }
     }
-    let write = &write;
+    let (write, now) = (&write, &now);
     let send = |id: &str, uploads: &[Upload]| {
-        let (op, params) = params(&sent, id, uploads);
-        async move { write.call(op, &params, call_options()).await }
+        let (_, mut params) = params(&sent, id, uploads);
+        name_the_wait(&mut params, &sent, now(), limit.bytes(now()));
+        async move { size::send(write, &params, limit, now).await }
     };
     // After the runner turned the message away for its files, Send again
     // on a refused placement goes on placing them, and never sends the
@@ -1765,7 +2082,10 @@ pub async fn deliver<Kept: Future<Output = ()>>(
         {
             return upload_stopped(failed, uploads);
         }
-        let result = send(&sent.id, &uploads).await;
+        let result = match send(&sent.id, &uploads).await {
+            Ok(result) => result,
+            Err(over) => return too_long(over, uploads, sent.id.clone()),
+        };
         let refused_for_files = sent.movement.is_none()
             && turned_away(&result)
             && uploads.iter().any(|u| matches!(u, Upload::Held { .. }));
@@ -1789,8 +2109,24 @@ pub async fn deliver<Kept: Future<Output = ()>>(
     }
     let id = new_id();
     goes_again(id.clone(), uploads.clone()).await;
-    let result = send(&id, &uploads).await;
-    delivered(result, &sent, now_ms(), uploads, id)
+    match send(&id, &uploads).await {
+        Ok(result) => delivered(result, &sent, now_ms(), uploads, id),
+        Err(over) => too_long(over, uploads, id),
+    }
+}
+
+fn too_long(over: size::TooLong, uploads: Vec<Upload>, id: String) -> Delivery {
+    Delivery {
+        state: SendState::TooLong(over),
+        refusal: None,
+        uploads,
+        id,
+        wait: None,
+        renew: false,
+        holder_changed: false,
+        unreachable: false,
+        for_now: None,
+    }
 }
 
 fn delivered(
@@ -1802,9 +2138,11 @@ fn delivered(
 ) -> Delivery {
     // The receipt ends the id that actually went out, even when a model
     // refused the files and this send named them by path instead.
-    let renew = final_refusal(&result);
+    let renew = final_refusal(&result)
+        || matches!(&result, Err(CallError::Module(refusal))
+            if folder_gone_words(refusal).is_some());
     let wait = account_wait(&result);
-    let for_now = ForNow::of(&result);
+    let for_now = ForNow::of(&result).or_else(|| is_for_now(&result).then(ForNow::default));
     // Only a failure before the request reached Occipital can be one that
     // couldn't reach it; the daemon refusing a route to a module that is
     // starting or restarting is one to wait for.
@@ -2112,6 +2450,38 @@ mod tests {
         assert_eq!(outcome(result), SendState::Held);
     }
 
+    /// What Chat Views says for now goes again by itself under the same id, and
+    /// what it took without being able to note it may have arrived.
+    #[test]
+    fn an_answer_for_now_waits_and_one_that_took_it_may_have_arrived() {
+        let sent = Sent::for_test("Ship it", SendState::Sending);
+        let receipt = |terminal: bool| {
+            serde_json::to_vec(
+                &serde_json::json!({"result": {"ok": false, "code": "not_sent", "terminal": terminal}}),
+            )
+            .unwrap()
+        };
+        let now = sent.recorded_delivery(Ok(receipt(false)));
+        assert_eq!(now.state, SendState::TryLater(BUSY_SERVICE.into()));
+        assert!(
+            now.for_now.is_some() && !now.renew,
+            "it counts as a refusal for now"
+        );
+        assert!(matches!(
+            sent.recorded_delivery(Ok(receipt(true))).state,
+            SendState::HostRefused(_)
+        ));
+        let refused = |code: &str| {
+            let body = subc_protocol::ErrorBody::new(code, "refused");
+            sent.recorded_delivery(Err(CallError::Module(body))).state
+        };
+        assert_eq!(
+            refused("provider_unavailable"),
+            SendState::TryLater(BUSY_SERVICE.into())
+        );
+        assert!(matches!(refused("store_error"), SendState::Unknown(_)));
+    }
+
     #[test]
     fn a_provider_refusal_or_missing_send_key_is_not_a_terminal_receipt() {
         for (body, code) in [
@@ -2134,15 +2504,14 @@ mod tests {
                 !final_refusal(&result),
                 "no terminal receipt under this send's id"
             );
-            let words = if code == "invalid_request" {
-                "This computer couldn\u{2019}t accept this message\u{2019}s words or attachments."
-            } else {
-                UNKNOWN_REFUSAL
-            };
-            assert!(
-                matches!(outcome(result), SendState::HostRefused(Some(reason)) if reason == words),
-                "{code}"
-            );
+            let state = outcome(result);
+            if code == "provider_unavailable" {
+                assert_eq!(state, SendState::TryLater(BUSY_SERVICE.into()));
+                continue;
+            }
+            let words =
+                "This computer couldn\u{2019}t accept this message\u{2019}s words or attachments.";
+            assert_eq!(state, SendState::HostRefused(Some(words.into())), "{code}");
         }
     }
 
@@ -2192,7 +2561,9 @@ mod tests {
             missing: Vec::new(),
             resuming: None,
             listed: Listed::default(),
+            replacement: None,
             earlier_ids: Vec::new(),
+            pressed: None,
         }
     }
 
@@ -2829,6 +3200,59 @@ mod tests {
                 SendState::NotSent("there is no model account this Fonso may use".into())
             );
         }
+    }
+
+    #[test]
+    fn the_recorded_spending_change_stops_both_a_send_and_a_queued_message() {
+        let direct: Value =
+            serde_json::from_str(fixture!("chat-list-spending-placement-v1/direct.json")).unwrap();
+        let mut body = subc_protocol::ErrorBody::new(
+            direct["code"].as_str().unwrap(),
+            direct["message"].as_str().unwrap(),
+        );
+        body.detail = Some(direct["detail"].clone());
+        let refused = Err(CallError::Module(body));
+        assert_eq!(account_wait(&refused), None);
+        let words = after_not_sent(&alfonso_chat::spend_pause::different_cost(
+            sentences::Language::English,
+        ));
+        assert_eq!(outcome(refused), SendState::NotSent(words.clone()));
+
+        let row =
+            serde_json::from_str(fixture!("chat-list-spending-placement-v1/queued.json")).unwrap();
+        let queued = QueuedSend::of_entry(&row).unwrap();
+        let mut message = Sent::for_test("hello", SendState::Taken);
+        assert_eq!(
+            end_queued(&mut message, &queued, queued.ended_at_ms.unwrap()),
+            None
+        );
+        assert_eq!(message.state, SendState::NotSent(words));
+        assert_eq!(message.not_before, None);
+    }
+
+    #[test]
+    fn a_changed_spending_check_never_sets_a_retry_deadline() {
+        let mut body = subc_protocol::ErrorBody::new("runner_refused", "");
+        body.detail = Some(
+            serde_json::json!({"class":"final", "runnerCode":"account_selection_final", "cause":"spending_placement_changed"}),
+        );
+        let refused = Err(CallError::Module(body));
+        assert_eq!(account_wait(&refused), None);
+        let words = after_not_sent(&alfonso_chat::spend_pause::different_cost(
+            sentences::Language::English,
+        ));
+        assert_eq!(outcome(refused), SendState::NotSent(words.clone()));
+        let mut entry = listed(fixture!(
+            "phone-reader-account-wait-v2/05-queued-limit.json"
+        ))
+        .remove(0);
+        entry.runner_code = Some("account_selection_final".into());
+        entry.cause = Some("spending_placement_changed".into());
+        let mut message = Sent::for_test("hi", SendState::Taken);
+        let ended = entry.ended_at_ms.unwrap();
+        assert_eq!(end_queued(&mut message, &entry, ended), None);
+        assert_eq!(message.state, SendState::NotSent(words));
+        assert_eq!(message.not_before, None);
     }
 
     /// A message Occipital took and held for the next turn, which the runner

@@ -138,13 +138,13 @@ fn a_module_card_from_a_paired_computer_names_that_computer_in_the_list() {
     );
     assert_eq!(who(&approvals, "w-el_1"), "Automations on Test VM");
     assert_eq!(who(&approvals, "e-el_1"), "Automations");
-    // This computer's card names no computer, an agent's card names its
-    // agent, and a card whose Allow changes every computer names none.
-    for id in ["h-el_1", "a-el_1", "e-el_1"] {
+    // This computer's card names no computer, and neither does a card whose
+    // Allow changes every computer.
+    for id in ["h-el_1", "e-el_1"] {
         let words = who(&approvals, id);
         assert!(!words.contains(TEST_VM), "{id}: {words}");
     }
-    assert_eq!(who(&approvals, "a-el_1"), "ALF");
+    assert_eq!(who(&approvals, "a-el_1"), "ALF on Test VM");
 }
 
 /// The dialog's lead line for `card`, listed on the computer named
@@ -188,7 +188,7 @@ fn a_module_card_from_a_paired_computer_names_that_computer_in_its_dialog() {
     assert_eq!(asker(&card, None), "Automations asks");
     let everywhere = everywhere_card();
     assert_eq!(asker(&everywhere, Some(TEST_VM)), "Automations asks");
-    assert_eq!(asker(&agent_card(), Some(TEST_VM)), "ALF asks");
+    assert_eq!(asker(&agent_card(), Some(TEST_VM)), "ALF on Test VM asks");
 }
 
 #[test]
@@ -415,4 +415,41 @@ fn a_card_with_several_records_counts_every_row_and_a_kind_not_answered_here_nam
     let (time, about) = row_of(new);
     assert_eq!(time.as_deref(), Some(approval::ON_YOUR_PHONE_ROW));
     assert!(about.is_some(), "its rows can still be read");
+}
+
+/// A saved login's request reads the same in the list, in its notification
+/// and in its dialog, and its row doesn't ask a second question beside it.
+#[test]
+fn a_saved_logins_row_and_notification_ask_what_its_dialog_asks() {
+    let suite: serde_json::Value =
+        serde_json::from_str(fixture!("grant-card-secrets-v1.2/cases.json")).unwrap();
+    let cases = suite["cases"].as_array().unwrap();
+    for (name, question) in [
+        (
+            "flow-site-login",
+            "Sign in to accounts.example.com with the saved login \u{201c}site-password\u{201d}?",
+        ),
+        ("flow-api-key", "Allow this access?"),
+    ] {
+        let case = cases.iter().find(|case| case["case"] == name).unwrap();
+        let reply = serde_json::to_vec(&case["get"]["reply"]).unwrap();
+        let card = consent::card_from_bytes(&reply).unwrap();
+        let mut approvals = Approvals::default();
+        approvals.apply(Update::All(vec![card.clone()]));
+        let model = model_of(&approvals, 1_800_000_001_000);
+        let ask = model.asks.iter().find(|ask| ask.id == card.id).unwrap();
+        assert_eq!(ask.q, question);
+        let row = row(
+            &model,
+            &approvals,
+            Approval::Card(ask),
+            crate::clock::Zone::Utc,
+            None,
+            &|_| 1,
+            &|_| false,
+        );
+        assert_eq!(row.question, question);
+        assert_eq!(row.byline(), "Credential Vault");
+        assert_eq!(headline(&card, |_| 1).headline, question);
+    }
 }

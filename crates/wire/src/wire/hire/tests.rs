@@ -184,6 +184,24 @@ fn buildable_hire_samples_match_the_builder_and_all_replies_read() {
 }
 
 #[test]
+fn a_wrapped_hire_refusal_distinguishes_a_missing_prompt_from_timeout() {
+    let reply = |detail| {
+        hire_reply(Ok(json!({"result": {
+            "state": "refused", "code": "operator_presence_unavailable", "detail": detail
+        }})
+        .to_string()
+        .into_bytes()))
+    };
+    assert_eq!(
+        reply(json!({"reason": "setup_required"})),
+        Err(Failure::CannotAsk)
+    );
+    for detail in [json!({"reason": "timeout"}), json!("timeout")] {
+        assert!(matches!(reply(detail), Ok(Hired::Refused { .. })));
+    }
+}
+
+#[test]
 fn the_paired_desktop_can_change_a_proposal_but_a_computer_cannot_answer_for_it() {
     let accepted = case("hire-change-first-paired-desktop");
     let refused = case("hire-change-first-paired-computer-refused");
@@ -235,6 +253,18 @@ fn a_hire_sends_its_avatar_as_the_samples_have_it() {
         Some(2_048)
     );
     let (mut none, key) = asked(&classic["request"]["params"]);
+    let mut paper = none.clone();
+    let avatar = paper.avatar.as_mut().unwrap();
+    avatar.kind = "creature.folded-paper".into();
+    avatar.genome = vec![42; 16_384].into();
+    avatar.version = Some(1);
+    assert!(avatar.importable());
+    assert_eq!(
+        super::hire(&paper, &key).params()["avatar"],
+        serde_json::json!({
+            "type": "creature.folded-paper", "version": 1, "genome": "2a".repeat(16_384)
+        })
+    );
     let mut short = none.clone();
     let avatar = short.avatar.as_mut().unwrap();
     avatar.genome = vec![0].into();

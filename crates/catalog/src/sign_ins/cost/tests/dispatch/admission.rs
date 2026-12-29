@@ -18,10 +18,7 @@ fn a_local_review_cannot_survive_a_round_trip_through_a_shared_key() {
         accept(&mut coordinator, middle, demand(None, 1)),
         BalanceWork::None
     );
-    assert_eq!(
-        coordinator.open(OTHER, middle, A).unwrap_err(),
-        EditRefusal::IneligibleSubject
-    );
+    let shared = coordinator.open(OTHER, middle, A).unwrap().token;
     let restored = snapshot(&rows, 3);
     assert_eq!(
         accept(&mut coordinator, restored, demand(None, 2)),
@@ -33,6 +30,10 @@ fn a_local_review_cannot_survive_a_round_trip_through_a_shared_key() {
             .after_gate(&mut coordinator, WINDOW, held)
             .unwrap_err(),
         EditRefusal::EndedOpening
+    );
+    assert_eq!(
+        coordinator.review(OTHER, &shared),
+        Err(EditRefusal::EndedOpening)
     );
     assert!(transport.sent.is_empty());
     let fresh = clear_opening(&mut coordinator, WINDOW, restored, A).token;

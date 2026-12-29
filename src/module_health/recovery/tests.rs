@@ -742,9 +742,11 @@ fn a_scene_of_a_start_and_then_of_the_page_never_quits() {
 /// guard against another process attaching, the name of this process, and what
 /// it was started with staying its own. `linux_startup` tests each of them.
 #[test]
-fn main_notes_the_running_program_before_anything_slow() {
-    let source = include_str!("../../main.rs");
-    let (_, body) = source.split_once("\nfn main() {\n").expect("main");
+fn the_start_notes_the_running_program_before_anything_slow() {
+    let source = include_str!("../../lib.rs");
+    let (_, body) = source
+        .split_once("\npub fn run(areas: &'static area::Areas) {\n")
+        .expect("run");
     let first: Vec<_> = body
         .lines()
         .map(str::trim)

@@ -624,6 +624,9 @@ fn finish(s: &mut App, window: WindowId, serial: u64) {
     };
     let (token, deletes) = (opened.token, opened.deletes());
     let saved = !deletes && super::holds_as_carried(s, window, opened);
+    let page = saved
+        .then(|| super::saved::after(s, window, opened))
+        .flatten();
     s.close_dialog(window);
     let editor_on_top = matches!(
         s.windows.get(window).dialog.as_ref(),
@@ -631,6 +634,9 @@ fn finish(s: &mut App, window: WindowId, serial: u64) {
     );
     if saved && editor_on_top {
         s.close_dialog(window);
+        if let Some(page) = page {
+            s.open_dialog(window, Dialog::PersonaSave(Box::new(page)));
+        }
     }
 }
 
@@ -689,6 +695,9 @@ fn write_landed(
         };
         if let Some(next) = next {
             made = next == Stage::Made;
+            if made {
+                opened.saved_slot.clone_from(&saved);
+            }
             match &next {
                 Stage::Refused(Refusal::InUse { agents, slots }) if opened.deletes() => {
                     opened.view = super::delete::in_use_view(opened, agents, slots.len());
@@ -704,6 +713,25 @@ fn write_landed(
     match answered {
         Answered::Unresolved => check(s, window, serial, ticket),
         Answered::Confirmed(_) | Answered::Refused(_) | Answered::NotSent => {
+            if let Answered::Refused(ref refusal) = answered
+                && let Some((tab, field)) = super::rules::refusal_field(refusal)
+                && let Some(opened) = dialog_of(s, window, serial)
+                && !opened.deletes()
+                && super::holds_as_carried(s, window, opened)
+                && let View::Write { asked, .. } = opened.view
+            {
+                let token = opened.token;
+                let words = super::rules::refused(
+                    refusal,
+                    asked,
+                    &opened.title,
+                    opened.computer.as_deref(),
+                );
+                s.close_dialog(window);
+                if let Some(editor) = held_mut(s, window, token) {
+                    editor.show_problem(tab, field, words);
+                }
+            }
             if let (true, Some(slot)) = (made, saved) {
                 crate::source::persona_list::pick_when_listed(s, window, slot);
             }
@@ -743,15 +771,15 @@ fn checked(
     answer: Option<Result<Vec<u8>, CallError>>,
 ) -> bool {
     let answer = answer.as_ref().map(Result::as_deref);
-    let checked = with_owner(s, |_, owner| {
-        let checked = owner.check_landed(&ticket, answer);
+    let (checked, receipt) = with_owner(s, |_, owner| {
+        let (checked, receipt) = owner.check_landed_with_receipt(&ticket, answer);
         if checked == Checked::Stale
             && owner.unresolved_ticket(ticket.computer()).as_ref() == Some(ticket.write())
         {
             // A retired lookup proves nothing; release any step still waiting on it.
-            Checked::Unknown
+            (Checked::Unknown, None)
         } else {
-            checked
+            (checked, receipt)
         }
     });
     if checked == Checked::Stale {
@@ -759,6 +787,10 @@ fn checked(
     }
     let matching = steps(s, |view| after_check(view, &ticket, checked));
     let changed = !matching.is_empty();
+    let saved = match receipt {
+        Some(Confirmed::Saved(receipt)) => Some(receipt.slot().clone()),
+        _ => None,
+    };
     for (window, serial, next) in matching {
         let Some(opened) = held_step_mut(s, window, serial) else {
             continue;
@@ -768,6 +800,10 @@ fn checked(
                 let finish_now = next == Stage::Made && !*earlier;
                 *stage = next;
                 if finish_now {
+                    opened.saved_slot.clone_from(&saved);
+                    if let Some(slot) = &saved {
+                        crate::source::persona_list::pick_when_listed(s, window, slot.clone());
+                    }
                     finish(s, window, serial);
                 }
             }

@@ -104,7 +104,7 @@ fn serve(script: &Script) {
 
 /// Names the paired computers "fa" and "fb" as their owner does, and this
 /// one "Desk".
-fn name_computers(s: &mut App) {
+pub(super) fn name_computers(s: &mut App) {
     let device = |fingerprint: &str, name: &str| Device {
         fingerprint: fingerprint.into(),
         name: Some(name.into()),

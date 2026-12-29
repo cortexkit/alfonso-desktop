@@ -594,7 +594,7 @@ fn submit(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut Tx) {
     if options.revision() != revision || options.apply(&form).is_err() {
         return;
     }
-    crate::dialog::close(s, tx);
+    crate::dialog::close_now(s, tx);
 }
 
 // --- Presses as they would arrive from what was drawn, for tests -------------------

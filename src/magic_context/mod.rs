@@ -6,6 +6,7 @@ mod memories;
 pub(crate) mod notes;
 mod panes;
 mod place;
+mod removed;
 mod simulator;
 mod workspace_scenes;
 mod you;
@@ -13,7 +14,11 @@ mod you;
 pub(crate) use dreamer::{open_dreamer, open_memories};
 pub(crate) use memories::settle_text;
 pub(crate) use panes::{group_key, group_pane};
-pub(crate) use place::draw_projects;
+pub(crate) use place::{CHOOSE as CHOOSE_PROJECT, draw_projects};
+pub(crate) use removed::{
+    is_question as is_leftovers_question, note_gone as project_note_gone,
+    question as delete_all_question,
+};
 pub(crate) use simulator::SCENES as SIMULATOR_SCENES;
 pub(crate) use workspace_scenes::SCENES as WORKSPACE_SCENES;
 
@@ -55,7 +60,7 @@ pub(crate) fn tab_lists(seen: Seen) -> (Vec<TabLine>, Vec<TabLine>) {
     use alfonso_core::magic_context::place::Tab;
     match seen.view.tab {
         Tab::Dreamer => (dreamer::task_lines(seen), dreamer::run_lines(seen)),
-        Tab::Memories | Tab::Simulator => (Vec::new(), Vec::new()),
+        Tab::Memories | Tab::Simulator | Tab::Notes => (Vec::new(), Vec::new()),
     }
 }
 
@@ -418,8 +423,10 @@ fn bound_command(
     let notice = match (open, slot) {
         (Some(open), _) if again => Some(open.words),
         // What these buttons wait for stands under them, with a link to it.
-        (Some(_), Slot::Detail | Slot::Bulk | Slot::Note(_)) => None,
+        (Some(_), Slot::Detail | Slot::Bulk | Slot::Note(_) | Slot::ProjectNote) => None,
         (Some(_), _) => Some(EARLIER_CHANGE_WAITS),
+        // The bar over the picked rows says what became of the last press.
+        (None, Slot::Bulk) if s.magic().bulk_bar().is_some_and(|bar| bar.notice.is_some()) => None,
         (None, _) => params.as_ref().and_then(|params| dispatch?.words(params)),
     };
     let words = if again { TRY_AGAIN } else { words };

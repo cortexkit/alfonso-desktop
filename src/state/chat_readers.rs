@@ -29,6 +29,17 @@ pub(crate) type ReaderKey = (String, u64, String);
 /// takes most of this.
 const GLIDES: f64 = 2.;
 
+/// How far a pane had followed its chat at the last look.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Followed {
+    /// Which reader it was. Another one shows another chat, or this one anew.
+    pub(super) born: u64,
+    /// How often something had arrived in it.
+    count: u64,
+    /// Its rows were what the chat's watch said then, not a kept copy.
+    current: bool,
+}
+
 /// A pane whose rows still move for something that arrived.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Glide {
@@ -392,8 +403,9 @@ impl App {
     /// Drops each window's readers of panes it no longer shows. A dialog's
     /// transcript keeps its reader while its chat is held, for when the dialog
     /// over it closes. So does a pane that shows another chat for now and a quick
-    /// session that was left, for as long as the feed holds the chat: it comes back
-    /// to the place it was read at.
+    /// session that was left: it comes back to the place it was read at. Where the
+    /// person read further up, that holds also once the feed has let go of the
+    /// chat, which leaves the reader without rows.
     pub(super) fn drop_unshown_chats(&mut self) -> bool {
         let panes: Vec<(WindowId, HashSet<ReaderKey>)> = self
             .windows
@@ -429,7 +441,9 @@ impl App {
                 } else {
                     listed_computer(&of.chat).is_some() || views.contains(key.0.as_str())
                 };
-                may_come_back && self.data.held_chat_list(&of.chat).is_some()
+                let is_dialog = key.1 == crate::dialog::work::PANE;
+                let has_place = !is_dialog && !reader.stands.at_end;
+                may_come_back && (has_place || self.data.held_chat_list(&of.chat).is_some())
             };
             let unshown: Vec<_> = ShownBy::peek(&self.windows.get(window).pane_chats)
                 .iter()
@@ -442,6 +456,17 @@ impl App {
                 ShownBy::forget(readers, pane);
             }
             dropped |= !unshown.is_empty();
+            let data = &self.data;
+            let readers = ShownBy::quiet(readers).iter_mut();
+            readers
+                .filter(|(key, _)| !panes.contains(*key))
+                .filter(|(_, reader)| reader.has_rows())
+                .filter(|(_, reader)| {
+                    let listed = reader.listed();
+                    listed
+                        .is_some_and(|listed| data.held_chat_list(&listed.draws.of.chat).is_none())
+                })
+                .for_each(|(_, reader)| reader.rest());
         }
         dropped
     }
@@ -450,7 +475,10 @@ impl App {
     /// read, and lets what arrived in the others glide in at their ends. Rune
     /// otherwise lands a change nobody pressed for within one frame, and the
     /// words the person is reading hop with every new line. A chat only just
-    /// put on screen lands whole, and so does one read further up.
+    /// put on screen lands whole, and so does one read further up. It also lands
+    /// whole what it missed while nobody showed it, which its watch brings a
+    /// moment after the copy that was kept: gliding there would run the old
+    /// messages past the person.
     ///
     /// Rows that go away take several draws to close, and a draw that lands its
     /// changes would drop them at once. So every draw may glide until the rows
@@ -459,7 +487,9 @@ impl App {
         let which = self.windows.id_of(which);
         let quick = self.quick_chat_pane(which);
         let quick = quick.map(|(pane, chat, _)| (pane, Subject::quick(&chat)));
-        let fonsos = self.shown_chat_panes(which).into_iter();
+        // A page that a quick session covers isn't drawn, so its chats come back
+        // into sight with it.
+        let fonsos = self.chat_panes_in_sight(which).into_iter();
         let fonsos = fonsos.map(|(pane, agent, _)| (pane, Subject::Alfonso(agent.to_owned())));
         let shown = fonsos.chain(quick).chain(self.shown_transcript(which));
         let readers: Vec<(ReaderKey, String)> = shown
@@ -476,14 +506,27 @@ impl App {
             let Some(reader) = held.get_mut(&key) else {
                 continue;
             };
-            let pane = key.1;
-            let now = reader.arrivals();
-            let before = window.chat_arrivals.get(&pane).copied();
-            if reader.listed().is_some() {
-                let came = before.is_none_or(|(born, _)| born != now.0);
-                let moves = (came, before.is_some());
-                chat_screens::stand(reader, &key, viewport, moves, which, tx);
+            // It has nothing yet to stand at. It comes into sight with its rows.
+            if reader.awaits_its_place() {
+                continue;
             }
+            let pane = key.1;
+            let (born, count) = reader.arrivals();
+            let listed = reader.listed();
+            let now = Followed {
+                born,
+                count,
+                current: listed.is_none_or(|it| self.data.chat_is_current(&it.draws.of.chat)),
+            };
+            let before = window.chat_arrivals.get(&pane).copied();
+            let came = before.is_none_or(|before| before.born != now.born);
+            // One that is a list was told so before its rows were made.
+            if reader.listed().is_none() && !came && reader.has_rows() {
+                let away = window.chat_ring_positions.at_end(&viewport).offered();
+                reader.stands.at_end = !away;
+            }
+            let moves = (came, before.is_some());
+            chat_screens::stand(reader, &key, viewport, moves, which, tx);
             panes.insert(pane, now);
         }
         let before = std::mem::replace(&mut window.chat_arrivals, panes.clone());
@@ -496,10 +539,13 @@ impl App {
         let glide_of = |key: &ReaderKey| {
             let (pane, turned) = (key.1, held.get(key)?.turned());
             let (then, now) = before.get(&pane).zip(panes.get(&pane))?;
-            if then.0 != now.0 {
+            if then.born != now.born {
                 return None;
             }
-            if then.1 < now.1 {
+            if then.count < now.count {
+                if !then.current {
+                    return None;
+                }
                 let until = clock + GLIDES;
                 return Some((pane, Glide { turned, until }));
             }
@@ -566,6 +612,7 @@ impl App {
                 }
                 let reader = store.get_mut(&key).expect("made above");
                 if let Some(chat) = chats.get_mut(agent) {
+                    reader.note_unseen(self.data.moved_away(agent).is_some());
                     let synced = reader.sync(chat, detail, values);
                     words |= synced.any;
                     if synced.pane && written.last() != Some(&key) {

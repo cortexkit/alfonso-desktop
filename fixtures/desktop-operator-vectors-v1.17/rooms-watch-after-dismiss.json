@@ -1,0 +1,19 @@
+{
+  "notice": {
+    "changed": [],
+    "cursor": {
+      "incarnation": "<incarnation>",
+      "scope": "4a74c86e9fa88f46d0cac1b14d2b0d1af4345f4552e1fd8e81f757b36e55126b",
+      "seq": 13
+    },
+    "ids": [
+      "rm_shared_release"
+    ],
+    "kind": "changes",
+    "removed": []
+  },
+  "request": {
+    "method": "rooms.watch_for_user",
+    "params": {}
+  }
+}

@@ -11,7 +11,7 @@ use rune_kit::TextArea;
 
 use crate::creatures::Drawn;
 use crate::panes::{LINE_HEIGHT, ask_dialog, room_posts};
-use crate::state::{App, Which};
+use crate::state::{App, Which, WindowId};
 use crate::ui::scale::{GROUP_ABOVE, GROUP_BELOW, S2, S4, S6, S8, S10};
 use crate::ui::{REGULAR, SEMIBOLD, avatar, icon};
 
@@ -161,14 +161,29 @@ pub(crate) fn is_open(s: &App, which: impl Which, at: &BoxAt) -> bool {
         .is_some_and(|(held, _)| held == at)
 }
 
+/// Edits the field with `put` as typing in it does, for a key that reached
+/// another element than the field.
+pub(crate) fn type_into(s: &mut App, which: WindowId, at: &BoxAt, put: impl FnOnce(&mut TextEdit)) {
+    let Some(edit) = at.edit(s, which) else {
+        return;
+    };
+    put(edit);
+    typed(s, which, at);
+}
+
+/// The field's words changed by typing.
+fn typed(s: &mut App, which: WindowId, at: &BoxAt) {
+    at.keep(s, which);
+    changed(s, which, at);
+    crate::chat::slash::edited(s, which, at);
+}
+
 /// The keys and changes of the editor continue to run through Rune. Watch
 /// both text and caret changes so a list never completes a stale range.
 pub(crate) fn watch(area: TextArea, at: BoxAt) -> TextArea {
     let selection = at.clone();
     area.on_change(move |s: &mut App, tx| {
-        at.keep(s, tx.window_key());
-        changed(s, tx.window_key(), &at);
-        crate::chat::slash::edited(s, tx.window_key(), &at);
+        typed(s, s.windows.id_of(tx.window_key()), &at);
     })
     .on_input_selection(move |s: &mut App, tx| changed(s, tx.window_key(), &selection))
 }

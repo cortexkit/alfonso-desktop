@@ -185,6 +185,15 @@ codes! {
         /// order.
         OrderChanged = "order_changed",
         CatalogWithdrawn = "catalog_withdrawn",
+        /// Quick setup was to keep a share of every plan free, and couldn't
+        /// for this one.
+        KeepFreeLeftOut = "keep_free_left_out",
+    }
+
+    /// Why nothing is kept free of a plan.
+    LeftOutReason, "reason for keeping nothing free" {
+        /// Nobody can read how much of it is left.
+        NoQuotaReading = "no_quota_reading",
     }
 
     /// Why part of a draft's effect isn't known.

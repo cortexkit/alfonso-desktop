@@ -177,7 +177,10 @@ fn opened(start: Start, refusal: Option<ErrorBody>) -> (Runtime<App>, Saves) {
     let _ = crate::gate::take_authorized();
     settle(&mut rt, 6);
     let (window, token) = (window(&rt), token(&rt));
-    rt.update(move |s, _| pick_tab(s, window, token, Tab::Options));
+    rt.update(move |s, _| {
+        pick_tab(s, window, token, Tab::Advanced);
+        held_mut(s, window, token).unwrap().open_options();
+    });
     settle(&mut rt, 4);
     (rt, saves)
 }
@@ -260,7 +263,6 @@ fn name_it(rt: &mut Runtime<App>) {
     rt.update(move |s, _| {
         let editor = held_mut(s, window, token).unwrap();
         assert!(editor.draft.set_text(Field::Title, "My code"));
-        assert!(editor.draft.set_text(Field::Name, "my-code"));
     });
     settle(rt, 3);
 }

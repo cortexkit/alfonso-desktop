@@ -374,7 +374,7 @@ pub fn project<'a>(
         .collect::<Result<_, _>>()?;
 
     Ok(Permission {
-        title: review.title(),
+        title: review.question(),
         intro,
         service_name,
         caption,

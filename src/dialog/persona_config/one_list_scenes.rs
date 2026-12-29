@@ -146,6 +146,8 @@ pub(in crate::dialog) fn many(s: &mut App) {
             package: package.to_owned(),
             state,
             shared: false,
+            title: None,
+            record: None,
         });
     }
     let agent = agent(s);
@@ -208,6 +210,8 @@ fn confirming(s: &mut App, plugins: &[(&str, &str)], by_press: bool) {
             package: (*package).to_owned(),
             state: State::None,
             shared: false,
+            title: None,
+            record: None,
         });
     }
     hold_plugins(s, &agent, list);
@@ -288,6 +292,8 @@ pub(in crate::dialog) fn long(s: &mut App) {
         package: format!("@example/{}", "a-plugin-whose-name-runs-on".repeat(5)),
         state: State::Granted,
         shared: false,
+        title: None,
+        record: None,
     });
     let agent = agent(s);
     hold_plugins(s, &agent, list);

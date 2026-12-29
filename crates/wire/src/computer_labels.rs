@@ -347,7 +347,14 @@ impl<'a> Machines<'a> {
     /// [`Names::or_sent`], by machine id: an empty one where a module names a
     /// computer without saying which it is.
     pub fn or_sent(&self, machine: &str, sent: Option<&str>) -> Option<Called> {
+        if self.conflicted(machine) {
+            return None;
+        }
         self.names.or_sent(self.placed(machine, sent), sent)
+    }
+
+    fn conflicted(&self, machine: &str) -> bool {
+        self.keys.get(machine) == Some(&None)
     }
 
     pub fn label(&self, machine: &str, sent: Option<&str>) -> Option<String> {
@@ -371,7 +378,10 @@ impl<'a> Machines<'a> {
     where
         'a: 'b,
     {
-        let rows: Vec<_> = sent.into_iter().collect();
+        let rows: Vec<_> = sent
+            .into_iter()
+            .filter(|(machine, _)| !self.conflicted(machine))
+            .collect();
         // Two machines of one name in the same list aren't one computer.
         let place = |machine: &'b str, name: Option<&'b str>| {
             let twice = rows
@@ -730,5 +740,17 @@ mod tests {
             machines.label(B_MACHINE, None).as_deref(),
             Some("birch \u{b7} aaaaaaaa2")
         );
+    }
+
+    #[test]
+    fn two_pairings_with_the_same_machine_id_cannot_name_it() {
+        let held =
+            names(&[(A, "Birch", true), (B, "Willow", true)]).with_machines([(A_MACHINE, A)]);
+        let machines = Machines::new(&held, [(A_MACHINE, A), (A_MACHINE, B)]);
+        assert_eq!(machines.id_of(A_MACHINE), None);
+        for name in [None, Some("Birch"), Some("Willow")] {
+            assert_eq!(machines.label(A_MACHINE, name), None);
+            assert!(!machines.list([(A_MACHINE, name)]).contains_key(A_MACHINE));
+        }
     }
 }

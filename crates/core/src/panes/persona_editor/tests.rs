@@ -201,7 +201,7 @@ fn a_computer_is_named_where_its_name_is_known() {
     assert_eq!(private_on(None), "Private on this computer");
     assert_eq!(
         kept_on("Reviewer", Some("Studio")),
-        "Reviewer  \u{b7}  Private on Studio"
+        "Reviewer \u{b7} Private on Studio"
     );
     assert_eq!(delete_title("Reviewer"), "Delete Reviewer?");
 }
@@ -217,7 +217,7 @@ fn the_editor_is_titled_and_acts_by_where_it_starts() {
                 release: release("@cortexkit/persona-code", "2.0.0"),
                 title: "Code".into(),
             },
-            "Fork Code",
+            "Make a copy of Code",
             SAVE_COPY,
         ),
         (
@@ -225,7 +225,7 @@ fn the_editor_is_titled_and_acts_by_where_it_starts() {
                 slot: slot.clone(),
                 title: "Reviewer".into(),
             },
-            "Fork Reviewer",
+            "Make a copy of Reviewer",
             SAVE_COPY,
         ),
         (
@@ -241,9 +241,9 @@ fn the_editor_is_titled_and_acts_by_where_it_starts() {
         assert_eq!(start.title(), title);
         assert_eq!(start.action(), action);
     }
-    assert_eq!(Tab::Overview.step(-1), Tab::Overview);
-    assert_eq!(Tab::Overview.step(2), Tab::Tools);
-    assert_eq!(Tab::Flows.step(5), Tab::Options);
+    assert_eq!(Tab::Persona.step(-1), Tab::Persona);
+    assert_eq!(Tab::Persona.step(1), Tab::Tools);
+    assert_eq!(Tab::Flows.step(5), Tab::Advanced);
 }
 
 fn private(list: &PersonaList, at: usize) -> Subject {
@@ -389,7 +389,6 @@ mod overview {
             assert!(draft.editable(field), "{field:?}");
         }
         assert_eq!(draft.text(Field::Title), Some(""));
-        assert_eq!(draft.text(Field::Name), Some(""));
         assert_eq!(draft.text(Field::Summary), Some(""));
         assert_eq!(draft.builds_on(), Some(None));
         assert_eq!(builds_on_words(draft.builds_on()), NONE);
@@ -417,7 +416,7 @@ mod overview {
         );
         assert_eq!(
             builds_on_words(draft.builds_on()),
-            "Fonso base  \u{b7}  @cortexkit/persona-base"
+            "Fonso base \u{b7} @cortexkit/persona-base"
         );
         assert_eq!(availability(draft.builds_on()), Some(FOR_HIRING_ONLY));
         assert_eq!(draft.note(), Some(INHERITED_ALONGSIDE));
@@ -436,17 +435,16 @@ mod overview {
         let mut draft = Draft::new(&Start::New, SourceFacts::default());
         assert!(draft.set_text(Field::Title, "Reviewer"));
         assert!(!draft.set_text(Field::Title, "Reviewer"));
-        assert!(draft.set_text(Field::Name, "reviewer"));
         assert!(draft.set_text(Field::Summary, "Checks changes."));
         assert!(!draft.set_text(Field::BuildsOn, "anything"));
-        assert_eq!(draft.revision(), 3);
+        assert_eq!(draft.revision(), 2);
         assert_eq!(draft.text(Field::Title), Some("Reviewer"));
         assert_eq!(draft.text(Field::Summary), Some("Checks changes."));
         assert_eq!(
             draft.slug().map(|slug| slug.local_name()),
             Some("local:persona-reviewer".into())
         );
-        assert!(draft.set_text(Field::Name, "Not a name"));
+        assert!(draft.set_text(Field::Title, " "));
         assert_eq!(draft.slug(), None);
     }
 
@@ -485,7 +483,7 @@ mod overview {
         assert!(!draft.load_source(&code_content()), "taken once");
         assert_eq!(draft.revision(), 0, "loading isn't a change");
         assert_eq!(draft.text(Field::Summary), Some("Works with files."));
-        assert_eq!(draft.retitled(), None);
+        assert_eq!(draft.retitled(), Some("Code copy"));
         assert!(!draft.rebased());
         for field in Field::ALL {
             assert!(draft.editable(field), "{field:?}");
@@ -508,37 +506,32 @@ mod overview {
     }
 
     /// A copy names its source and that it won't follow it, starts with the
-    /// source's title, and changes only its title and name until its source
+    /// a suggested name, and changes only its name until its source
     /// was read.
     #[test]
-    fn a_copy_records_its_source_and_changes_only_title_and_name_before_its_read() {
+    fn a_copy_records_its_source_and_changes_only_name_before_its_read() {
         let source = SourceFacts {
             summary: Some("Works with files in the project folder.".into()),
             builds_on: Some(None),
         };
         let mut draft = Draft::new(&code(), source);
         let copied = draft.copied().unwrap();
-        assert_eq!(copied.words(), "@cortexkit/persona-code  \u{b7}  2.0.0");
-        assert_eq!(
-            copied.note(),
-            "This is an independent copy. Updates to Code will not change it."
-        );
-        assert_eq!(draft.text(Field::Title), Some("Code"));
-        assert_eq!(draft.text(Field::Name), Some(""));
+        assert_eq!(copied.words(), "@cortexkit/persona-code \u{b7} 2.0.0");
+        assert_eq!(copied.note(), "Changes to this copy won’t affect Code.");
+        assert_eq!(draft.text(Field::Title), Some("Code copy"));
         assert_eq!(
             draft.text(Field::Summary),
             Some("Works with files in the project folder.")
         );
         assert_eq!(draft.builds_on(), Some(None));
         assert_eq!(draft.note(), None);
-        assert!(draft.editable(Field::Title) && draft.editable(Field::Name));
+        assert!(draft.editable(Field::Title));
         assert!(!draft.editable(Field::Summary) && !draft.editable(Field::BuildsOn));
         assert!(draft.base_choices().is_empty());
         assert!(!draft.set_text(Field::Summary, "Something else"));
         assert!(!draft.set_builds_on(Some(alfonso_base())));
         assert!(draft.set_text(Field::Title, "Reviewer"));
-        assert!(draft.set_text(Field::Name, "persona-reviewer"));
-        assert_eq!(draft.revision(), 2);
+        assert_eq!(draft.revision(), 1);
     }
 
     /// What the app doesn't know of a copy's source is shown as not known,
@@ -558,7 +551,7 @@ mod overview {
         };
         let draft = Draft::new(&private, SourceFacts::default());
         assert_eq!(draft.copied().unwrap().words(), "Reviewer");
-        assert_eq!(draft.text(Field::Title), Some("Reviewer"));
+        assert_eq!(draft.text(Field::Title), Some("Reviewer copy"));
     }
 
     /// An edit shows nothing and changes nothing until the version it edits
@@ -644,6 +637,7 @@ mod lists {
             title: title.into(),
             summary: Some(format!("What {title} does.")),
             github: None,
+            local: false,
         }
     }
 
@@ -676,7 +670,7 @@ mod lists {
         assert_eq!(Kind::of(Tab::Tools), Some(Kind::Tools));
         assert_eq!(Kind::of(Tab::Skills), Some(Kind::Skills));
         assert_eq!(Kind::of(Tab::Flows), Some(Kind::Flows));
-        assert_eq!(Kind::of(Tab::Overview), None);
+        assert_eq!(Kind::of(Tab::Persona), None);
         assert_eq!(Kind::Tools.add(), "Add tools\u{2026}");
         assert_eq!(Kind::Tools.notes(), &[TOOLS_NOTE, TOOLS_SEARCH_NOTE]);
         assert_eq!(Kind::Flows.notes(), &[FLOWS_NOTE]);
@@ -1087,6 +1081,7 @@ mod save {
             title: title.into(),
             summary: None,
             github: None,
+            local: false,
         })
         .collect()
     }
@@ -1271,7 +1266,7 @@ mod save {
         );
         assert_eq!(
             subject("Reviewer", Some("Studio")),
-            "Reviewer  \u{b7}  Private on Studio"
+            "Reviewer \u{b7} Private on Studio"
         );
     }
 
@@ -1574,7 +1569,7 @@ mod save {
             .unwrap();
         assert_eq!(
             stage.words(Asked::Create, "Reviewer", None).as_deref(),
-            Some("Another private persona already has that name. Choose another in Overview.")
+            Some(super::names::DUPLICATE)
         );
         assert!(!stage.may_check_again());
         assert_eq!(

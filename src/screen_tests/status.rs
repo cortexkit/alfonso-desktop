@@ -22,7 +22,7 @@ fn focus(rt: &mut Runtime<App>, matches: impl Fn(Component) -> bool) -> u64 {
         .into_iter()
         .find(|(_, c)| matches(*c))
         .unwrap();
-    rt.update(|_, tx| tx.focus(pane_key(pane), false));
+    rt.update(|_, tx| tx.focus(pane_key(pane), true));
     settle(rt, 2);
     assert_eq!(keyboard_at(rt), Some(pane_key(pane)));
     pane
@@ -90,7 +90,7 @@ fn recorded_chat() -> (Runtime<App>, String) {
     rt.update(|s, tx| {
         s.show_alone(agent.clone());
         super::chat_quotes::put_page(s, &agent);
-        tx.focus(pane_key(2), false);
+        tx.focus(pane_key(2), true);
     });
     settle(&mut rt, 3);
     assert_eq!(keyboard_at(&rt), Some(pane_key(2)));
@@ -460,7 +460,7 @@ fn status_bar_caption_and_keys_follow_tab_to_the_next_pane() {
 #[test]
 fn status_bar_names_the_computers_keys_this_app_answers() {
     let mut rt = wide_window();
-    // Pair has a shortcut. Only the button can start unpairing.
+    // Pair has a shortcut. Unpair requires activating the Unpair button.
     rt.update(|s, _| s.show_view_keyed("Computers"));
     settle(&mut rt, 2);
     focus(&mut rt, |c| c == Component::Computers);
@@ -472,13 +472,12 @@ fn status_bar_names_the_computers_keys_this_app_answers() {
             .windows(2)
             .any(|pair| pair == ["e", "Removed computers"])
     );
-    // One key opens a row and saves, and its two hints call it the same.
-    for action in ["Open or close", "Save when ready"] {
-        assert!(
-            words.windows(2).any(|pair| pair == [RETURN, action]),
-            "{action}: {words:?}"
-        );
-    }
+    assert!(
+        words
+            .windows(2)
+            .any(|pair| pair == [RETURN, "Open or close"])
+    );
+    assert!(!words.iter().any(|word| word == "Save when ready"));
 }
 
 fn assert_whole(el: &ElementInfo, bounds @ [x, y, w, h]: [f32; 4], message: &str) {

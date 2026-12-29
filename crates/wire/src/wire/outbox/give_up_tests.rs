@@ -125,6 +125,7 @@ impl Chat {
             Computers {
                 moved_to: || None,
                 serving: Some("Studio"),
+                naming: Default::default(),
             },
             |at| crate::model::written_at(at, self.now, Zone::Utc),
             (self.now, || self.now),

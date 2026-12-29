@@ -36,6 +36,17 @@ pub struct Heading {
     pub context: Option<String>,
 }
 
+/// What the card asks. A computer words a card about its own settings for its
+/// own screen, and "this computer" is another one where a paired computer shows
+/// it. The line above the question names the computer already.
+pub fn prompt(card: &Card) -> &str {
+    if card.kind == "config_plan" && card.prompt == "Review this computer's settings changes." {
+        "Review these settings changes."
+    } else {
+        &card.prompt
+    }
+}
+
 /// The prompt tells one card apart from another with the same title. A card
 /// asking for typed text instead uses its title to name the text and its
 /// prompt to say what typing it lets happen. A vault statement can supply
@@ -49,7 +60,7 @@ pub fn heading(card: &Card, vault_header: Option<String>) -> Heading {
         (card.title.clone(), None, Some(card.prompt.clone()))
     } else {
         let short = Some(card.title.clone()).filter(|title| *title != card.prompt);
-        (card.prompt.clone(), short, None)
+        (prompt(card).to_owned(), short, None)
     };
     Heading {
         question,
@@ -196,6 +207,16 @@ pub fn place_of(ask: &Ask, index: usize) -> usize {
 /// The index of the option at `place`, the other way round.
 pub fn at_place(ask: &Ask, place: usize) -> usize {
     top_to_bottom(ask).nth(place).unwrap_or(place)
+}
+
+/// A settings approval signs the changes, not the labels beside them. Keep
+/// the known action without letting arbitrary text replace Approve.
+pub fn names_settings_action(card: &Card) -> bool {
+    card.plan.is_some()
+        && card
+            .options
+            .iter()
+            .any(|choice| card.allows(choice) && choice.label == "Use the new settings")
 }
 
 /// Whether a decline is hidden while the vault may already hold a grant.
@@ -491,9 +512,10 @@ pub const NO_ASKER: &str = "Approval needed";
 /// supply a missing name from its subject. A card a
 /// worker files reads "One of Maple's workers". A card no Alfonso asks
 /// names its module by the plain name the person knows it by
-/// ("Automations"), with the paired computer whose list holds it
-/// (`computer`, by the name the app shows for it) where the card waits on
-/// that computer alone: "Automations on Test VM". None when nothing names
+/// ("Automations"). The paired computer whose list holds the card
+/// (`computer`, by the name the app shows for it) stands behind the name
+/// where the card waits on that computer alone: "Maple on Test VM",
+/// "Automations on Test VM". None when nothing names
 /// who asks; a caller then says [`NO_ASKER`], never a stand-in such as "No
 /// Alfonso" or a module's internal id.
 pub fn who_asks(
@@ -503,6 +525,16 @@ pub fn who_asks(
 ) -> Option<String> {
     if let Some((_, service)) = card.and_then(Card::grant_text) {
         return service.map(str::to_owned);
+    }
+    // The Fonso in view did not ask for a settings change on this computer.
+    if let Some(card) =
+        card.filter(|c| c.kind == crate::settings_card_approval::KIND && c.agent.is_none())
+    {
+        return Some(match named_computer(card, computer) {
+            Some(computer) => format!("Settings on {computer}"),
+            None if card.requester.trim().is_empty() => return None,
+            None => card.requester.clone(),
+        });
     }
     // The vault's own fleet request names no Fonso: its module asks, and no
     // head or name the card's subject hints at stands in for one. Its
@@ -515,10 +547,16 @@ pub fn who_asks(
         .or_else(|| card.filter(|c| c.agent.is_some())?.subject.as_deref())
         .filter(|name| !name.trim().is_empty());
     if let Some(name) = alfonso {
-        return Some(if card.is_some_and(|c| c.via_worker) {
+        let who = if card.is_some_and(|c| c.via_worker) {
             format!("One of {name}'s workers")
         } else {
             name.to_owned()
+        };
+        // What it asks for happens on that computer, such as a command's run.
+        let there = computer.filter(|_| card.is_some_and(|card| !card.every_computer));
+        return Some(match there {
+            Some(computer) => format!("{who} on {computer}"),
+            None => who,
         });
     }
     let card = card.filter(|c| !c.requester.trim().is_empty())?;
@@ -551,7 +589,7 @@ pub fn headline<'a>(card: &'a Card, lines: impl FnOnce(&str) -> usize) -> Headli
             body: None,
         };
     }
-    let prompt = card.prompt.trim();
+    let prompt = prompt(card).trim();
     let title = card.title.trim();
     if prompt.is_empty() {
         return Headline {
@@ -560,7 +598,13 @@ pub fn headline<'a>(card: &'a Card, lines: impl FnOnce(&str) -> usize) -> Headli
         };
     }
     let long = || prompt.contains(['\n', '\r']) || lines(prompt) > HEADLINE_LINES;
-    if !title.is_empty() && title != prompt && long() {
+    // On a budget card the title distinguishes a single step from a run.
+    // That scope must remain visible even if the question fits on two lines.
+    let budget = card
+        .spend_scope
+        .as_ref()
+        .is_some_and(|scope| matches!(scope.kind, crate::wire::consent::Spending::Limit(_)));
+    if !title.is_empty() && title != prompt && (budget || long()) {
         Headline {
             headline: title,
             body: Some(prompt),
@@ -625,8 +669,8 @@ pub const ANOTHER_COMPUTER: &str = "another computer";
 
 /// The computer named with a card: `computer`, the paired computer whose
 /// list holds the card, by the name the app shows for it. None for this
-/// computer's cards (`computer` none), for a card an agent asks, which
-/// names that agent instead, and for a card whose Allow changes every
+/// computer's cards (`computer` none), for a card an agent asks, where the
+/// name stands behind the agent's ([`who_asks`]), and for a card whose Allow changes every
 /// computer rather than the one that lists it.
 pub fn named_computer<'a>(card: &Card, computer: Option<&'a str>) -> Option<&'a str> {
     computer.filter(|_| card.agent.is_none() && !card.every_computer)

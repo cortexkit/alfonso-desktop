@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use serde::Deserialize as _;
 
+use super::at_home::{self, HomeLink};
+use super::moving::Step;
 use super::{Effect, Generation, Input, Reply, State, WriteBody, WriteId, WriteKind};
 use crate::gate::{Operation, Press};
 use crate::hold::{Holds, Tick};
@@ -9,10 +11,12 @@ use crate::sign_ins::plans::LET_VAULT_FIND_PLAN;
 use crate::sign_ins::rows::{
     RowAction, can_set_plan, clear_label, is_antigravity, row_buttons, worded_reason,
 };
-use crate::sign_ins::{PageLink, this_computer_only, words};
+use crate::sign_ins::{PageLink, moving, this_computer_only, words};
+use crate::wire::connectors::manage::{Change as HomeChange, Order};
+use crate::wire::connectors::moving::Moving;
 use crate::wire::connectors::{
-    self, Action, Condition, ConditionReason, Connector, GrantSelector, Kind, RefusalCode,
-    RemoveError, ReplyError, State as RowState,
+    self, Action, Condition, ConditionReason, Connector, GrantSelector, Kind, LostLogin,
+    RefusalCode, RemoveError, ReplyError, State as RowState,
 };
 use crate::wire::login::server::{self, Stored};
 use crate::wire::out_of_reach;
@@ -51,11 +55,25 @@ pub struct RowKey {
     this_computer_only: bool,
     /// The values of a name whose computers disagree, as listed.
     conflict: Option<Vec<Item>>,
+    /// The computer that keeps the login, for one that isn't in this vault:
+    /// the row is then of that computer's list, not of this one's.
+    at: Option<HomeLink>,
+    /// Where the sign-in is on its way to, and since when: Stop is for the
+    /// move it was drawn for, and no other.
+    moving: Option<Moving>,
 }
 
 impl RowKey {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The login `row` of another computer's own list, read over `to`.
+    pub(super) fn at_home(generation: Generation, row: &Connector, to: HomeLink) -> Self {
+        Self {
+            at: Some(to),
+            ..Self::new(generation, row)
+        }
     }
 
     /// For a generic MCP server's row, the address signing in again names:
@@ -77,12 +95,14 @@ impl RowKey {
     }
 
     /// Whether `other` is the same saved sign-in or key on the same link,
-    /// whatever its status and condition say by now.
+    /// whatever its status and condition say by now, and whether or not it is
+    /// on its way to another computer.
     pub(super) fn names_same_sign_in(&self, other: &Self) -> bool {
         *self
             == Self {
                 state: self.state,
                 condition: self.condition.clone(),
+                moving: self.moving.clone(),
                 ..other.clone()
             }
     }
@@ -112,6 +132,8 @@ impl RowKey {
                 .sync_conflict
                 .as_ref()
                 .map(|conflict| conflict.candidates.iter().map(Candidate::item).collect()),
+            at: None,
+            moving: row.moving.clone(),
         }
     }
 }
@@ -133,7 +155,7 @@ pub struct Grant<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TakeAway {
+pub(super) struct TakeAway {
     id: String,
     principal_kind: String,
     principal_id: String,
@@ -177,21 +199,46 @@ pub enum RowWrite {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Change {
+pub(super) enum Change {
     Row(RowWrite),
     TakeAway(TakeAway),
     SetPlan(Option<String>),
     /// Keep the key on this computer alone (`true`), or let it sync again.
     ThisComputerOnly(bool),
+    /// Let the computer with this member id keep the sign-in.
+    Move(String),
+    StopMove,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Target {
+pub(super) struct Target {
     row: RowKey,
     change: Change,
 }
 
 impl Target {
+    pub(super) fn new(row: &RowKey, change: Change) -> Self {
+        Self {
+            row: row.clone(),
+            change,
+        }
+    }
+
+    /// The other computer of a change that makes a move or stops one.
+    fn step(&self) -> Option<Step> {
+        match &self.change {
+            Change::Move(to) => Some(Step {
+                to: to.clone(),
+                stops: false,
+            }),
+            Change::StopMove => Some(Step {
+                to: self.row.moving.as_ref()?.to.clone(),
+                stops: true,
+            }),
+            _ => None,
+        }
+    }
+
     fn wire(&self) -> Action<'_> {
         let id = self.row.id();
         match &self.change {
@@ -213,10 +260,47 @@ impl Target {
                 this_computer_only: *keep,
                 items: self.row.set(),
             },
+            Change::Move(to) => Action::MoveLogin {
+                credential_id: id,
+                to,
+            },
+            Change::StopMove => Action::StopLoginMove { credential_id: id },
         }
     }
 
+    /// The change as the login's own computer takes it; None for a change
+    /// that is only made on the computer it is about.
+    fn home_change(&self) -> Option<HomeChange> {
+        Some(match &self.change {
+            Change::Row(RowWrite::ClearCondition) => HomeChange::ClearCondition,
+            Change::Row(RowWrite::Reactivate) => HomeChange::TurnOn,
+            Change::Row(RowWrite::SignOut) => HomeChange::SignOut,
+            Change::Row(RowWrite::Remove) => HomeChange::Remove,
+            Change::SetPlan(tier) => HomeChange::SetPlan(tier.clone()),
+            Change::TakeAway(_)
+            | Change::ThisComputerOnly(_)
+            | Change::Move(_)
+            | Change::StopMove => return None,
+        })
+    }
+
+    /// For a login that another computer keeps, where the change goes and
+    /// what it names there.
+    fn order(&self) -> Option<(&HomeLink, Order)> {
+        let to = self.row.at.as_ref()?;
+        let versions = self.row.synced.then(|| {
+            let set = self.row.set.as_ref();
+            set.cloned().unwrap_or_default()
+        });
+        let (id, incarnation) = (&self.row.id, &self.row.incarnation);
+        let change = self.home_change()?;
+        Some((to, Order::new(change, id, incarnation, versions)))
+    }
+
     fn operation(&self) -> Operation {
+        if let Some((to, order)) = self.order() {
+            return at_home::operation(to, &order);
+        }
         let (kind, target, choice) = match &self.change {
             Change::Row(RowWrite::ClearCondition) => {
                 // The clear control's own words, as the row showed them for
@@ -253,6 +337,14 @@ impl Target {
                     self.row.synced,
                 ),
             ),
+            // The member id, not the name on the button: two computers can
+            // have the same name.
+            Change::Move(to) => (moving::MOVE_OP, self.row.id(), to.as_str()),
+            Change::StopMove => (
+                moving::STOP_OP,
+                self.row.id(),
+                self.row.moving.as_ref().map_or("", |moving| &moving.to),
+            ),
         };
         Operation {
             kind,
@@ -269,7 +361,8 @@ pub(super) struct Actions {
     held: Option<Target>,
     timer: Option<u64>,
     picker: Option<Picker>,
-    pub(super) pending: HashMap<WriteId, PendingWrite>,
+    pending: HashMap<WriteId, PendingWrite>,
+    dropping_lost: HashMap<WriteId, LostLogin>,
     grants: HashMap<String, TakeAway>,
 }
 
@@ -280,6 +373,16 @@ impl Actions {
             && self.timer.is_none()
             && self.picker.is_none()
             && self.pending.is_empty()
+            && self.dropping_lost.is_empty()
+    }
+
+    pub(super) fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.dropping_lost.clear();
+    }
+
+    pub(super) fn dropping_lost(&self, id: &str) -> bool {
+        self.dropping_lost.values().any(|lost| lost.id == id)
     }
 
     /// Whether a change of the row `id` is on its way that the vault may
@@ -289,6 +392,28 @@ impl Actions {
             .values()
             .any(|write| write.row.id() == id && (write.removing || write.marking))
     }
+
+    /// The unanswered call about a move of the row `id`.
+    pub(super) fn step_of(&self, id: &str) -> Option<&Step> {
+        self.pending
+            .values()
+            .find(|write| write.row.id() == id)?
+            .step
+            .as_ref()
+    }
+
+    /// Takes away the unanswered calls about moves, each with its row's id.
+    pub(super) fn take_steps(&mut self) -> Vec<(String, Step)> {
+        let (steps, rest) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|(_, write)| write.step.is_some());
+        self.pending = rest;
+        let steps: HashMap<WriteId, PendingWrite> = steps;
+        steps
+            .into_values()
+            .filter_map(|write| Some((write.row.id, write.step?)))
+            .collect()
+    }
 }
 
 pub(super) struct PendingWrite {
@@ -296,6 +421,8 @@ pub(super) struct PendingWrite {
     removing: bool,
     /// It sets or clears the mark that keeps the key on this computer alone.
     marking: bool,
+    /// It moves the sign-in to another computer, or stops that.
+    step: Option<Step>,
 }
 
 struct Picker {
@@ -309,8 +436,22 @@ impl State {
     }
 
     pub(super) fn live_row(&self, key: &RowKey) -> Option<&Connector> {
-        self.rows_writable().then_some(())?;
+        self.one_row_writable().then_some(())?;
         self.matching_row(key)
+    }
+
+    /// The row a press on `key` acts on: this vault's own, or a login on the
+    /// computer that keeps it.
+    fn target_row(&self, key: &RowKey) -> Option<&Connector> {
+        match key.at {
+            Some(_) => self.matching_home_row(key),
+            None => self.matching_row(key),
+        }
+    }
+
+    /// Whether what `key` was drawn for still stands and takes a change.
+    pub fn takes_change(&self, key: &RowKey) -> bool {
+        (key.at.is_some() || self.one_row_writable()) && self.target_row(key).is_some()
     }
 
     fn matching_row(&self, key: &RowKey) -> Option<&Connector> {
@@ -394,7 +535,7 @@ impl State {
         link: &PageLink,
         input: Input<'_>,
     ) -> Option<Effect> {
-        let row = self.live_row(key)?;
+        let row = self.target_row(key).filter(|_| self.takes_change(key))?;
         let approved = row_buttons(row, false, None)
             .into_iter()
             .any(|button| button.action == RowAction::OpenPage(link.clone()));
@@ -513,7 +654,8 @@ impl State {
 
     pub fn open_plan_picker(&mut self, key: &RowKey) -> bool {
         let Some(row) = self
-            .live_row(key)
+            .target_row(key)
+            .filter(|_| self.takes_change(key))
             .filter(|row| self.opened_row() == Some(key.id()) && can_set_plan(row))
         else {
             return false;
@@ -527,6 +669,13 @@ impl State {
 
     pub fn plan_picker_row(&self) -> Option<&str> {
         self.actions.picker.as_ref().map(|picker| picker.row.id())
+    }
+
+    /// What the open plan picker acts on: the row's key and the row, as the
+    /// vault that keeps it lists it. None once either changed.
+    pub fn picked_plan_of(&self) -> Option<(&RowKey, &Connector)> {
+        let key = &self.actions.picker.as_ref()?.row;
+        Some((key, self.target_row(key)?))
     }
 
     pub(super) fn close_plan_picker(&mut self) {
@@ -553,7 +702,7 @@ impl State {
     }
 
     fn valid_picker(&self, picker: &Picker) -> bool {
-        self.matching_row(&picker.row).is_some_and(|row| {
+        self.target_row(&picker.row).is_some_and(|row| {
             can_set_plan(row)
                 && row.plan.as_ref().map(|plan| &plan.source) == picker.plan_source.as_ref()
         })
@@ -595,11 +744,19 @@ impl State {
     }
 
     fn valid(&self, target: &Target) -> bool {
-        self.rows_writable() && self.same_action(target)
+        let broad_grant =
+            matches!(&target.change, Change::TakeAway(grant) if grant.selector_kind != "exact");
+        (!broad_grant || self.rows_writable())
+            && self.takes_change(&target.row)
+            && self.same_action(target)
     }
 
     fn same_action(&self, target: &Target) -> bool {
-        let Some(row) = self.matching_row(&target.row) else {
+        // A button on a copy can never fall through to a local operation.
+        if target.row.at.is_some() && target.home_change().is_none() {
+            return false;
+        }
+        let Some(row) = self.target_row(&target.row) else {
             return false;
         };
         if self
@@ -607,6 +764,7 @@ impl State {
             .pending
             .values()
             .any(|pending| pending.row.id() == row.id)
+            || self.moves.waits(&row.id)
         {
             return false;
         }
@@ -668,10 +826,12 @@ impl State {
                     && row.sync_conflict.is_none()
                     && row.this_computer_only != *keep
             }
+            Change::Move(_) => moving::movable(row),
+            Change::StopMove => row.moving.is_some(),
         }
     }
 
-    fn send(&mut self, target: Target, input: Input<'_>) -> Option<Effect> {
+    pub(super) fn send(&mut self, target: Target, input: Input<'_>) -> Option<Effect> {
         if !self.valid(&target)
             || input
                 .gate
@@ -684,18 +844,28 @@ impl State {
     }
 
     fn operator_write(&mut self, target: Target) -> Effect {
+        if let Some((to, order)) = target.order() {
+            let to = to.clone();
+            return self.send_home(to, order);
+        }
         let id = self.next_id();
+        let step = target.step();
+        let moves = matches!(target.change, Change::Move(_));
         let action = target.wire();
         let body = WriteBody::Plain(connectors::action_request(action));
         let removing = matches!(action, Action::Remove { .. });
         let marking = matches!(action, Action::SetThisComputerOnly { .. });
         self.row_notice.remove(target.row.id());
+        if step.is_some() {
+            self.moves.row_closed(target.row.id());
+        }
         self.actions.pending.insert(
             id,
             PendingWrite {
                 row: target.row,
                 removing,
                 marking,
+                step,
             },
         );
         Effect::Write {
@@ -704,6 +874,8 @@ impl State {
                 WriteKind::Remove
             } else if marking {
                 WriteKind::Mark
+            } else if moves {
+                WriteKind::Move
             } else {
                 WriteKind::Operator
             },
@@ -715,11 +887,18 @@ impl State {
         if !self.current(id.generation) {
             return None;
         }
+        if let Some(lost) = self.actions.dropping_lost.remove(&id) {
+            return self.lost_login_dropped(&lost, body);
+        }
         let PendingWrite {
             row: key,
             removing,
             marking,
+            step,
         } = self.actions.pending.remove(&id)?;
+        if let Some(step) = step {
+            return self.move_reply(key.id, step, body);
+        }
         let row = self.row(key.id());
         let provider = row.map_or("The vault", |row| self.provider_of(row));
         // The row's name as the list shows it, for a refusal that names
@@ -773,6 +952,57 @@ impl State {
         };
         self.row_notice.insert(key.id, sentence);
         reread.then(|| self.reread_list())
+    }
+
+    pub fn can_dismiss_lost(&self, drawn: &LostLogin) -> bool {
+        self.current_lost_login(drawn)
+            && !self.actions.dropping_lost(&drawn.id)
+            && !self
+                .panel()
+                .is_some_and(|panel| !panel.ended() && panel.restoring(&drawn.id))
+    }
+
+    pub fn dismiss_lost(&mut self, drawn: &LostLogin, input: Input<'_>) -> Option<Effect> {
+        let operation = Operation {
+            kind: "admin.lost_login_drop",
+            target: drawn.id.clone(),
+            choice: "Dismiss".into(),
+        };
+        if !self.can_dismiss_lost(drawn)
+            || input
+                .gate
+                .press(&operation, input.press, input.now)
+                .is_err()
+        {
+            return None;
+        }
+        let id = self.next_id();
+        self.list_notice = None;
+        self.actions.dropping_lost.insert(id, drawn.clone());
+        Some(Effect::Write {
+            id,
+            kind: WriteKind::Operator,
+            body: WriteBody::Plain(connectors::action_request(Action::DropLostLogin {
+                credential_id: &drawn.id,
+            })),
+        })
+    }
+
+    fn lost_login_dropped(&mut self, lost: &LostLogin, body: Reply<'_>) -> Option<Effect> {
+        match body {
+            Ok(body) => match connectors::decode_lost_login_drop(body) {
+                Ok(()) => return self.forget_lost_login(lost),
+                Err(ReplyError::Refused {
+                    code: RefusalCode::NotFound,
+                    ..
+                }) => {}
+                Err(error) => self.list_notice = Some(refusal(error, "The vault", None).0),
+            },
+            Err(error) => self.list_notice = Some(out_of_reach("The vault", error).into()),
+        }
+        // A returned login, an older vault, or a lost answer can only be
+        // resolved by a read. Never send another dismissal on its own.
+        Some(self.reread_list())
     }
 
     /// Shows under the row `id` what the vault's answer `body` to a change
@@ -851,11 +1081,12 @@ pub(super) fn refusal(
                     code,
                     RefusalCode::NotFound
                         | RefusalCode::Conflict
+                        | RefusalCode::CredentialMoving
                         | RefusalCode::SyncConflictUnresolved
                 ),
             )
         }
-        _ => ("The vault can’t be reached right now.".into(), false),
+        _ => (words::UNREACHABLE.into(), false),
     }
 }
 

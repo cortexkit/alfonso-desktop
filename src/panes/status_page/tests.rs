@@ -12,7 +12,7 @@ use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 use alfonso_core::status_page::details as says;
 
 const VAULT_ROW: &str = "Credential Vault, degraded: 1 login needs signing in again: \
-                         oauth:anthropic:ada-home. Signing in again usually fixes it: run. CPU \
+                         Anthropic (ada-home). Signing in again usually fixes it: run. CPU \
                          0.2%, memory 48 MB. In the brain: a thin sheet deep under the side.";
 const VAULT_COMMAND: &str =
     "ck auth login --provider anthropic --id oauth:anthropic:ada-home --replace";
@@ -133,6 +133,55 @@ fn low_space_counts_once_alongside_module_warnings_and_clears_on_recovery() {
             );
         }
     }
+}
+
+/// What the page showed before the link went is no news of now: nothing on it
+/// says healthy or is green any more, and all of it comes back with the link.
+#[test]
+fn without_a_link_nothing_on_the_page_is_healthy() {
+    let (mut rt, pane) = page((1440., 900.), scenes::healthy);
+    let green = |rt: &Runtime<App>| {
+        let ok = rt.state.palette.ok;
+        (rt.elements().iter())
+            .filter(|one| !one.exiting && one.effective_fill == Some(ok))
+            .count()
+    };
+    let healthy = |rt: &Runtime<App>| {
+        (rt.elements().iter())
+            .filter(|one| !one.exiting)
+            .filter(|one| {
+                let says = |words: &Option<String>| {
+                    (words.as_deref()).is_some_and(|words| words.to_lowercase().contains("healthy"))
+                };
+                says(&one.text) || says(&one.label)
+            })
+            .count()
+    };
+    let version = |rt: &Runtime<App>, ran: &str| {
+        top_of(rt, &format!("CortexKit 0.56.22 \u{b7} {ran}")).is_some()
+    };
+    let before = (green(&rt), healthy(&rt));
+    assert!(before.0 > 10 && before.1 > 10, "{before:?}");
+    assert!(version(&rt, "running 6h 54m"));
+
+    rt.update(|s, _| s.data.health.connection_changed(ConnectionState::Dropped));
+    settle(&mut rt, 4);
+    assert_eq!((green(&rt), healthy(&rt)), (0, 0));
+    let said = rt
+        .elements()
+        .into_iter()
+        .filter(|one| !one.exiting && one.text.as_deref() == Some("No link to CortexKit"));
+    assert_eq!(said.count(), 2, "the heading and the status bar");
+    assert!(version(&rt, "last seen running"));
+    let row = row_of(&rt, pane, "occipital").label.unwrap();
+    assert!(row.starts_with("Chat Views, last seen running"), "{row}");
+
+    rt.update(|s, _| {
+        let back = ConnectionState::Restored { epoch: 2 };
+        s.data.health.connection_changed(back);
+    });
+    settle(&mut rt, 4);
+    assert_eq!((green(&rt), healthy(&rt)), before);
 }
 
 #[test]
@@ -457,6 +506,22 @@ fn with_no_device_for_the_brain_the_list_stays_whole_and_works() {
     focus(&mut rt, pane);
     press(&mut rt, Key::Down, Mods::default());
     assert!(ringed(&rt, pane, "cingulate"), "the keys still move");
+}
+
+/// The page's figures come less often there, which its reads learn from what
+/// the window's last draw found.
+#[test]
+fn the_page_knows_when_the_processor_draws_its_window() {
+    let (mut rt, _) = page((1280., 800.), scenes::healthy);
+    let by_processor =
+        |rt: &Runtime<App>| drawn_by_processor(&rt.state, rt.state.windows.first_id());
+    assert!(!by_processor(&rt));
+    for (tier, expected) in [(Some(rune::RenderTier::SoftwareGpu), true), (None, false)] {
+        rt.set_render_tier(tier);
+        rt.update(|s, _| *s.windows.first_mut().window_active = expected);
+        settle(&mut rt, 4);
+        assert_eq!(by_processor(&rt), expected, "{tier:?}");
+    }
 }
 
 #[test]

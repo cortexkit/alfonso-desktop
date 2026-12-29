@@ -173,9 +173,7 @@ fn sentences_with_and_without_the_button_follow_the_chosen_words() {
 fn one_part_sheet_titles_and_endings_for_done_limited_and_not_now() {
     let done = cut(
         fixture!("ck-setup-stream-v1/operator-prompt-done.jsonl"),
-        Some(fixture!(
-            "ck-setup-stream-v1-0.25.37-pretag/protection-on.jsonl"
-        )),
+        Some(fixture!("ck-setup-stream-v1/protection-on.jsonl")),
     );
     let question_state = replay(&done, 3);
     assert!(matches!(
@@ -320,13 +318,10 @@ fn one_part_sheet_failure_pages_all_offer_try_again_and_old_ck_names_the_part() 
         Some(setup_rules::TOO_OLD)
     );
     assert_eq!(
-        rules::too_old_note(Entry::OperatorPrompt),
-        "Run ck setup operator-prompt in a terminal."
+        rules::too_old_command(Entry::OperatorPrompt),
+        "ck setup operator-prompt"
     );
-    assert_eq!(
-        rules::too_old_note(Entry::RunAgain),
-        "Run ck setup in a terminal."
-    );
+    assert_eq!(rules::too_old_command(Entry::RunAgain), "ck setup");
     let foot = rules::foot_for(Entry::OperatorPrompt, &old_step, false, false);
     assert_eq!(foot.buttons.len(), 1);
     assert_eq!(foot.buttons[0].act, Act::Close);
@@ -334,8 +329,8 @@ fn one_part_sheet_failure_pages_all_offer_try_again_and_old_ck_names_the_part() 
 
 #[test]
 fn needs_administrator_page_copy_and_missing_command_and_nothing_missing_rules() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/ck-setup-stream-v1-0.25.39-pretag");
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ck-setup-stream-v1");
     let whole =
         std::fs::read_to_string(dir.join("operator-prompt-alone-needs-administrator.jsonl"))
             .unwrap();

@@ -209,7 +209,7 @@ impl Shot {
                 "This computer",
                 "All computers",
                 "Where it applies",
-                "These limits apply unless a computer has its own. Spending totals include all computers.",
+                "These limits apply unless a computer has its own.",
                 "This computer uses its own daily limit of $15.00.",
                 "View override",
             ],

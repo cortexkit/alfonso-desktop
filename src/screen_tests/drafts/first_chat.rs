@@ -36,6 +36,8 @@ fn session_named(s: &mut App, agent: &str, session: &str, readable: Readable) {
         "residence": {"harness":"opencode2", "session":session, "state":"active"}
     }))
     .unwrap();
+    // Only then is it known that the session has no runner.
+    s.data.hold_no_open_session(agent);
     s.data.residences.rows.insert(agent.to_owned(), row);
     // A chat without a runner has no list yet: nobody can say how it stands.
     let chat = ("opencode2".into(), session.into());

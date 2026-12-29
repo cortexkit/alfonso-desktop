@@ -4,7 +4,7 @@
 //! admits.
 
 use alfonso_core::panes::settings::{
-    FINISH_SETUP, SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS, UNFINISHED, setup_finishes,
+    FINISH_SETUP, SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS, UNFINISHED, finish_entry,
 };
 use alfonso_core::setup::inputs::Entry;
 use alfonso_core::stack::Unfinished;
@@ -12,7 +12,7 @@ use rune::{El, col, row};
 
 use super::toolbar::styled;
 use super::{Edge, frame, line};
-use crate::state::InWindow;
+use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
 use crate::ui::scale::{S2, S4, S8, S10, S16, S24, UPDATES_SECTION};
 use crate::ui::{MEDIUM, REGULAR};
@@ -26,7 +26,6 @@ pub(crate) fn button_key(entry: Entry) -> &'static str {
         Entry::Choose => "settings-setup-choose",
         // Only Alfonso Setup installs Alfonso itself, so no row here does.
         Entry::RunAgain | Entry::Alfonso => "settings-setup-run-again",
-        // Started from a refusal's own button, not from a Settings row.
         Entry::OperatorPrompt => "settings-setup-operator-prompt",
     }
 }
@@ -77,6 +76,10 @@ fn words(s: &InWindow, name: &str, about: &str) -> El {
         .child(line(about, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere())
 }
 
+fn finish(s: &App) -> Option<Entry> {
+    finish_entry(&s.data.unfinished, crate::ui::setup_offer::can_offer(s))
+}
+
 /// What an earlier setup left undone, while there is anything, with the way
 /// back into setup when setup takes any of it up. With nothing to list the
 /// page says nothing: `ck` may not have been able to say. A row has `across`
@@ -84,10 +87,20 @@ fn words(s: &InWindow, name: &str, about: &str) -> El {
 fn unfinished(s: &InWindow, (across, down): (f32, f32)) -> Option<El> {
     let p = &s.palette;
     let rows: &[Unfinished] = &s.data.unfinished;
-    let finish = setup_finishes(rows).then(|| {
+    let action = finish(s).map(|entry| {
+        let (key, label) = if entry == Entry::OperatorPrompt {
+            (button_key(entry), "Set up “Verify it’s you”…")
+        } else {
+            (FINISH, FINISH_SETUP)
+        };
         row().w_full().child(crate::ui::pressable(
-            super::fields::command(p, FINISH_SETUP, Weight::Plain, Size::Compact, true).key(FINISH),
-            |s, tx| crate::dialog::setup::start(s, Entry::RunAgain, FINISH, tx),
+            super::fields::command(p, label, Weight::Plain, Size::Compact, true).key(key),
+            move |s, tx| {
+                // Never turn a press on the single check into a full install.
+                if finish(s) == Some(entry) && !tx.key_repeat() {
+                    crate::dialog::setup::start(s, entry, key, tx);
+                }
+            },
         ))
     });
     (!rows.is_empty()).then(|| {
@@ -121,6 +134,6 @@ fn unfinished(s: &InWindow, (across, down): (f32, f32)) -> Option<El> {
                         )
                     })),
             )
-            .children(finish)
+            .children(action)
     })
 }

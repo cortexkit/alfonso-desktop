@@ -47,10 +47,11 @@ pub use alfonso_wire::{
     context_parts, demand, details_calls, dnd, doctor, fleet_secret_card, gate, github_relay,
     grant_approval, grant_review, hold, input, instance, log, log_line, model, module_name,
     module_names, money, no_link, operator_review, paths, permission_card, permission_sign,
-    permission_words, phrases, presence_approval, presence_system, quick_sessions, reader_timing,
-    references, second_key, settings_card_approval, setup, sizes, spend_pause, spoken, stack,
-    times, tool_label, typed_number, vault_access_view, vault_card_approval, vault_view, versions,
-    visible_text, voice, wire,
+    permission_words, phrases, presence_approval, presence_system, provider_names, quick_sessions,
+    reader_timing, references, saved_login_sign_in, second_key, setting_renewal,
+    settings_card_approval, setup, sizes, spend_pause, spoken, stack, times, tool_label,
+    typed_number, vault_access_view, vault_card_approval, vault_view, versions, visible_text,
+    voice, wire,
 };
 
 pub mod artifacts_list;
@@ -61,6 +62,9 @@ pub mod commands;
 pub mod context_map;
 pub mod drafts;
 pub mod gate_words;
+mod words {
+    include!(concat!(env!("OUT_DIR"), "/words.rs"));
+}
 /// The places a window can go back and forward through.
 pub mod history;
 pub mod link_text;

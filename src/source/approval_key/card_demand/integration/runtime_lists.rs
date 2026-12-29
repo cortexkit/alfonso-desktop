@@ -48,7 +48,7 @@ fn only_the_registered_key_and_the_reviewed_bot_prompt_can_sign_the_migration() 
     let (mut w, link, _) = Window::paired(false);
     let (bytes, card) = migration();
     show(&mut w, Some(A), vec![card.clone()], &card.id);
-    link.reply_when(LIST, list_params(None), bytes);
+    link.reply_when(LIST, paired_params(None), bytes);
     w.open(&card.id);
     w.await_proof(Some(A));
     let s = w.state();
@@ -311,7 +311,7 @@ fn the_filing_link_requires_the_original_record_bytes_and_reads_status_once() {
     quiet_frames(&mut w);
     assert_read_only_transcript(&a, 0);
 
-    let params = list_params(None);
+    let params = paired_params(None);
     a.reply_when(
         LIST,
         params.clone(),
@@ -370,7 +370,7 @@ fn a_pairing_replacement_aborts_the_list_even_on_the_same_link_and_number() {
     let (mut w, link, _) = Window::paired(false);
     let (bytes, original) = migration();
     show(&mut w, Some(A), vec![original.clone()], &original.id);
-    link.reply_when(LIST, list_params(None), bytes);
+    link.reply_when(LIST, paired_params(None), bytes);
     let release = link.pause_reply(LIST);
     w.open(&original.id);
     w.until("the list waiting on the original pairing", |s| {
@@ -424,7 +424,7 @@ fn a_list_for_the_old_filing_cannot_confirm_a_card_that_moved_and_returned() {
     let b = b.unwrap();
     let (bytes, original) = migration();
     show(&mut w, Some(A), vec![original.clone()], &original.id);
-    a.reply_when(LIST, list_params(None), bytes);
+    a.reply_when(LIST, paired_params(None), bytes);
     let late = a.pause_reply(LIST);
     w.open(&original.id);
     w.until("the list waiting on the filing computer", |s| {
@@ -501,7 +501,7 @@ fn ordinary() -> Value {
 fn unobserved_cards_do_not_fetch_a_list_from_ineligible_windows() {
     let (mut w, link, _) = Window::paired(false);
     let (bytes, original) = migration();
-    link.reply_when(LIST, list_params(None), bytes);
+    link.reply_when(LIST, paired_params(None), bytes);
     let ordinary = decode(&ordinary());
     let ordinary_id = ordinary.id.clone();
     assert!(!ordinary.is_grant());
@@ -578,12 +578,9 @@ fn a_scripted_window_does_not_corroborate_its_visible_grant() {
         install_local(s, &daemon);
         report(s, daemon.consumer.current_epoch());
     });
-    // Startup asks about this computer’s key even in a look-only window.
-    // One frame can queue that read without the service having seen it.
-    w.until("the startup key status reply", |s| {
-        keys(s).test_local_answers() == 1
-    });
-    local_transcript(&daemon, 1, &[]);
+    // Even a run that only looks reads the key's status once.
+    w.until("the key's status read", |_| daemon.asked(LOCAL) == 1);
+    let baseline = daemon.asked(LOCAL);
     assert!(w.state().run().looks_only() && !w.state().run().has_real_window());
     show(&mut w, None, vec![original.clone()], &original.id);
     w.open(&original.id);
@@ -599,7 +596,7 @@ fn a_scripted_window_does_not_corroborate_its_visible_grant() {
     });
     assert_no_answer_controls(&mut w);
     assert!(observation(w.state(), None, &original.id).is_none());
-    local_transcript(&daemon, 1, &[]);
+    local_transcript(&daemon, baseline, &[]);
 }
 
 #[test]
@@ -635,8 +632,8 @@ fn two_windows_share_one_two_page_flight_without_replacing_ordinary_cards() {
     let continuation = json!("synthetic second page");
     let first = json!({"result": {"records": [card(ID), changed], "continuation": continuation}});
     let second = json!({"result": {"records": [card(ID), card(SECOND)]}});
-    let first_params = list_params(None);
-    let second_params = list_params(Some(continuation));
+    let first_params = paired_params(None);
+    let second_params = paired_params(Some(continuation));
     // The Recorder tests a subset of the fields, so the more specific
     // continuation reply comes first. The transcript checks full equality.
     link.reply_when(

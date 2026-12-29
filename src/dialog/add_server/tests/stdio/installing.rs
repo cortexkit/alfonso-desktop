@@ -115,10 +115,10 @@ fn the_wait_ends_and_try_again_only_reads() {
                 answer(&mut rt, LIST, lost());
             } else {
                 answer_list(&mut rt, RECORDED);
-                rt.frame(27.);
+                let_pass(&mut rt, 27.);
                 settle(&mut rt);
                 assert!(shows(&rt, page::WAITING), "{case}");
-                rt.frame(3.);
+                let_pass(&mut rt, 3.);
                 settle(&mut rt);
             }
             assert!(shows(&rt, page::NOT_LOADED), "{case}");
@@ -142,7 +142,7 @@ fn the_wait_ends_and_try_again_only_reads() {
                 }
             }
             assert!(installs().is_empty(), "{case}");
-            rt.frame(1.);
+            let_pass(&mut rt, 1.);
             by.press(&mut rt, keys::ADD);
             assert_eq!(installs().len(), 1, "{case}");
         }

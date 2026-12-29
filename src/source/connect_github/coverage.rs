@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use alfonso_core::wire::connections::coverage::{self, Coverage};
+use alfonso_core::wire::connections::coverage::{self, Coverage, Known};
 use alfonso_core::wire::{call, call_options};
 
 use super::*;
@@ -29,7 +29,7 @@ pub(super) struct Asking {
 }
 
 impl Asking {
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     pub(super) fn under_way(&self) -> Option<u64> {
         self.out
     }
@@ -101,7 +101,7 @@ fn ask(s: &mut App) {
         return;
     }
     let names: Vec<String> = asking.due.iter().take(coverage::MOST).cloned().collect();
-    #[cfg(all(test, tests_in = "source"))]
+    #[cfg(test)]
     if driver(s).script.is_some() {
         let driver = quiet(s);
         let number = driver.next_number();
@@ -140,27 +140,22 @@ fn ask(s: &mut App) {
 
 /// Takes the answer numbered `number`. Returns whether a page shows
 /// something else now.
-pub(super) fn take(
-    s: &mut App,
-    number: u64,
-    rows: Option<Vec<(String, Coverage)>>,
-    now: f64,
-) -> bool {
+pub(super) fn take(s: &mut App, number: u64, rows: Option<Vec<(String, Known)>>, now: f64) -> bool {
     let asking = &mut quiet(s).asking;
     if asking.out != Some(number) {
         return false;
     }
     asking.out = None;
     let mut changed = false;
-    for (name, coverage) in rows.into_iter().flatten() {
-        if coverage == Coverage::Unknown {
+    for (name, known) in rows.into_iter().flatten() {
+        if known.coverage == Coverage::Unknown {
             // What stood there stays: nobody said it is otherwise.
             let asking = &mut quiet(s).asking;
             if asking.seen.values().any(|held| *held == name) {
                 asking.again.insert(name, now + AGAIN);
             }
-        } else if Shown::peek(&s.data.github_connection).coverage.get(&name) != Some(&coverage) {
-            s.data.github_connection.coverage.insert(name, coverage);
+        } else if Shown::peek(&s.data.github_connection).coverage.get(&name) != Some(&known) {
+            s.data.github_connection.coverage.insert(name, known);
             changed = true;
         }
     }

@@ -67,13 +67,31 @@ pub struct Request {
     timezone: String,
     #[serde(flatten)]
     range: Option<Range>,
-    #[serde(rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
-    filters: BTreeMap<Grouping, Vec<Option<String>>>,
+    #[serde(rename = "where", skip_serializing_if = "Filters::empty")]
+    filters: Filters,
     #[serde(
         skip_serializing_if = "is_this",
         serialize_with = "serialize_computers"
     )]
     computers: Computers,
+    #[serde(skip)]
+    shared_credit_history: bool,
+}
+
+/// Origin is a filter, not an axis. Unlike a dimension it accepts exactly
+/// one value and that value cannot be null.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct Filters {
+    #[serde(flatten)]
+    groups: BTreeMap<Grouping, Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<[super::first_recorded::Origin; 1]>,
+}
+
+impl Filters {
+    fn empty(&self) -> bool {
+        self.groups.is_empty() && self.origin.is_none()
+    }
 }
 
 fn is_this(computers: &Computers) -> bool {
@@ -96,8 +114,9 @@ impl Request {
             grain,
             timezone: timezone.into(),
             range: None,
-            filters: BTreeMap::new(),
+            filters: Filters::default(),
             computers: Computers::This,
+            shared_credit_history: false,
         }
     }
 
@@ -125,6 +144,11 @@ impl Request {
         self
     }
 
+    pub fn with_shared_credit_history(mut self, supported: bool) -> Self {
+        self.shared_credit_history = supported;
+        self
+    }
+
     pub fn group_by(mut self, first: Grouping, second: Option<Grouping>) -> Self {
         self.grouping = std::iter::once(first).chain(second).collect();
         self
@@ -134,12 +158,19 @@ impl Request {
     /// ORed within a dimension and dimensions are ANDed. An empty list is sent
     /// unchanged so the module can refuse it rather than broaden the read.
     pub fn filter(mut self, dimension: Grouping, values: Vec<Option<String>>) -> Self {
-        self.filters.insert(dimension, values);
+        self.filters.groups.insert(dimension, values);
+        self
+    }
+
+    pub fn origin(mut self, origin: super::first_recorded::Origin) -> Self {
+        self.filters.origin = Some([origin]);
         self
     }
 
     pub fn params(&self) -> Value {
-        json!(self)
+        let mut params = json!(self);
+        super::credit_history::request(self.computers, self.shared_credit_history, &mut params);
+        params
     }
 }
 
@@ -214,6 +245,9 @@ pub struct Deduced {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Amounts {
     pub currency: Option<String>,
+    /// Paid plan extras before adjustments, already counted. Older reports omit them.
+    #[serde(default, deserialize_with = "crate::wire::paid_extras::subset")]
+    pub paid_extras: Option<crate::wire::paid_extras::PaidExtras>,
     pub total_nanos: i64,
     pub metered_nanos: i64,
     pub cost_sample_n: u64,
@@ -397,13 +431,22 @@ pub fn report_scoped(body: &[u8], computers: Computers) -> Result<ScopedReport, 
     let member = result
         .as_object_mut()
         .and_then(|map| map.remove("computers"));
-    let coverage = Coverage::decode_report(computers, member, |totals, freshness| {
+    let mut coverage = Coverage::decode_report(computers, member, |totals, freshness| {
         Some(ComputerReport {
             totals: serde_json::from_value(totals).ok()?,
             ingest_freshness: serde_json::from_value(freshness).ok()?,
         })
     })
     .map_err(|_| Failure::Unreadable("invalid computer coverage".into()))?;
+    if let Some(coverage) = &mut coverage {
+        coverage
+            .read_credits(
+                result
+                    .as_object_mut()
+                    .and_then(|map| map.remove("credit_warnings")),
+            )
+            .map_err(|reason| Failure::Unreadable(reason.into()))?;
+    }
     let report =
         serde_json::from_value(result).map_err(|error| Failure::Unreadable(error.to_string()))?;
     Ok(ScopedReport {
@@ -520,6 +563,32 @@ pub async fn read_scoped(
 mod spend_fleet_scoped {
     use super::*;
     use subc_protocol::RouteTarget;
+
+    #[test]
+    fn report_origin_is_a_single_filter_even_with_a_null_runner() {
+        use crate::wire::analytics::first_recorded::Origin;
+        let samples: Vec<Value> =
+            serde_json::from_slice(fixture_bytes!("analytics-origin-v1-pretag/cases.json"))
+                .unwrap();
+        let case = |name| samples.iter().find(|row| row["name"] == name).unwrap();
+        let outside = Request::new(Grain::Day, "UTC")
+            .group_by(Grouping::Model, None)
+            .origin(Origin::Unmanaged)
+            .filter(Grouping::Runner, vec![None]);
+        assert_eq!(outside.params(), case("public-unmanaged")["params"]);
+        let fleet = outside.computers(Computers::All).by_day();
+        assert_eq!(
+            fleet.params()["where"],
+            case("public-unmanaged")["params"]["where"]
+        );
+        assert_eq!(fleet.params()["computers"], "fleet");
+        let managed = fleet.origin(Origin::CortexKit).params();
+        assert_eq!(
+            managed["where"]["origin"],
+            case("report-cortexkit")["params"]["where"]["origin"]
+        );
+        assert!(managed.get("origin").is_none());
+    }
 
     #[test]
     fn monthly_allowance_is_already_in_the_billed_total() {

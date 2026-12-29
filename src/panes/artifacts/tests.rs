@@ -394,7 +394,10 @@ fn the_places_keys_pick_open_the_filter_and_ask_for_older_rows() {
         .artifacts
         .held(&key)
         .map(str::to_owned);
-    assert_eq!(first, None, "nothing is picked before a key or a press");
+    assert!(
+        first.is_some(),
+        "the row the reader shows is the picked one"
+    );
     let press = |rt: &mut Runtime<App>, key: Key| {
         rt.key(KeyEvent {
             key,
@@ -411,7 +414,10 @@ fn the_places_keys_pick_open_the_filter_and_ask_for_older_rows() {
         .artifacts
         .held(&key)
         .map(str::to_owned);
-    assert!(picked.is_some(), "Down picks the second row");
+    assert!(
+        picked.is_some() && picked != first,
+        "Down picks the second row"
+    );
     press(&mut rt, Key::Text("f".into()));
     assert!(spoken(&rt, "Show the artifacts of…").is_some());
     press(&mut rt, Key::Escape);

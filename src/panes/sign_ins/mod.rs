@@ -9,6 +9,7 @@ mod actions;
 mod add;
 pub(crate) mod add_permission;
 mod after_save;
+mod at_home;
 mod away;
 mod card_setup;
 mod connect;
@@ -25,9 +26,12 @@ mod flow_key;
 mod github;
 mod key_form;
 mod list;
+mod losers;
 mod more_access;
+mod moving;
 mod needs_program;
 mod other_account;
+mod other_computers;
 mod outside;
 pub(crate) mod personal;
 pub(crate) mod recovery;
@@ -63,10 +67,11 @@ pub(crate) use actions::{
     condition_shortcut, key, open_key, open_on, release_key, sign_in_again, sign_in_again_row,
 };
 pub(crate) use add::{
-    Opened as AddOpened, at as add_at, closing as add_closing, draw as add_draw, key as add_key,
-    left as add_left,
+    Opened as AddOpened, at as add_at, closing as add_closing, draw as add_draw,
+    holds_changes as add_holds_changes, key as add_key, left as add_left,
 };
 pub(crate) use alfonso_core::views::SIGN_INS_PLACE as TITLE;
+pub(crate) use at_home::offers_needed;
 pub(crate) use card_setup::{
     end as card_setup_end, frame as card_setup_frame, left as card_setup_left,
     shown_in as card_setup_shown,
@@ -90,20 +95,23 @@ pub(crate) use connect::{
 pub(crate) use connect::{
     elsewhere_section as connect_elsewhere_section, pictured_section as connect_pictured_section,
 };
-pub(crate) use cost::{dialog as cost_dialog, edit as cost_edit};
+pub(crate) use cost::{dialog as cost_dialog, edit as cost_edit, wants_limits};
 pub(crate) use flow_key::{
     Buttons as FlowKeyButtons, escape as flow_key_escape, left_open as flow_key_left_open,
     row as flow_key_row, row_selected as flow_row_selected, scenes as flow_key_scenes,
     tab_key as flow_key_tab,
 };
 pub(crate) use list::{home_name, key_face};
+pub(crate) use losers::{held_rows, needed as removal_needs};
 pub(crate) use more_access::{
     answer as more_access_answer, first as more_access_first, first_in as more_access_first_in,
     logo as more_access_logo, number_key as more_access_key, samples as more_access_samples,
 };
+pub(crate) use moving::{dialog as move_dialog, wants_computers};
 pub(crate) use needs_program::due as program_wait_due;
+pub(crate) use other_computers::hints;
 pub(crate) use outside::limit_answered;
-pub(crate) use route::{leave, poll, retire_window};
+pub(crate) use route::{goes_with, leave, poll, retire_window};
 pub(crate) use secrets::SCENES as SECRET_SCENES;
 pub(crate) use secrets::wants_home_name;
 
@@ -175,6 +183,8 @@ pub(crate) struct State {
     search: TextEdit,
     secret: session::SecretEdit,
     route: route::Driver,
+    /// The calls to the computers that keep the logins of the copies here.
+    homes: at_home::Driver,
     cost: cost::Owner,
     grants: Vec<HandGiven>,
     /// The listing the keyboard is on. A key listed under two sections has
@@ -214,6 +224,9 @@ pub(crate) struct State {
     /// The open listing whose button for keeping it on this computer alone
     /// a picture puts the keyboard on, ring and all. Pictures alone set it.
     picture_focus: Option<Listing>,
+    /// A picture shows what a vault that can move a sign-in to another
+    /// computer offers. Pictures alone set it.
+    pictures_move: bool,
     /// The connections the log already says are left out of the services
     /// without a sign-in for want of a name, by their ids. Kept while the
     /// app runs, so each is logged once; no draw reads it.
@@ -256,6 +269,17 @@ pub(super) fn windows_showing(s: &App) -> Vec<WindowId> {
         .into_iter()
         .filter(|&window| s.view_of(window).template_name() == TITLE)
         .collect()
+}
+
+/// Whether one of those forms holds something that would go with it. Add's own
+/// forms and those in its place count once something is typed in them.
+pub(crate) fn holds_changes(s: &App) -> bool {
+    let state = &s.panes.sign_ins;
+    add_holds_changes(s)
+        || state.card_setup.is_some()
+        || state.connect.fills_in()
+        || state.flow_keys.fills_in()
+        || state.secrets.fills_in()
 }
 
 /// Whether a sign-in the person began still waits for them or for the

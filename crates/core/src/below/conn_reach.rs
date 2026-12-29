@@ -41,9 +41,10 @@ const FOLDER_JOBS: [Op; 4] = [
     Op::ProjectFolderCancel,
 ];
 
-const FOLDER_APPROVALS: [Op; 2] = [
+const FOLDER_APPROVALS: [Op; 3] = [
     Op::ProjectApproveRootConfirmed,
     Op::ProjectApproveWorkspaceRootConfirmed,
+    Op::ProjectRelocateRoot,
 ];
 
 fn prefrontal_offer(op: Op, kind: CatalogKind) -> CatalogOp {

@@ -182,9 +182,8 @@ fn file_row(
         module: module(&file.module),
         says: match file.operation {
             FileOperation::Write => format!("Changes {name} in {folder}"),
-            FileOperation::Adopt => {
-                format!("Accepts {name} in {folder} as it was changed by hand")
-            }
+            // Adopting a file says nothing about who edited it.
+            FileOperation::Adopt => format!("Accepts changes to {name} in {folder}"),
             FileOperation::Removed => format!("Accepts that {name} is gone from {folder}"),
         },
         place,

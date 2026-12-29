@@ -185,13 +185,18 @@ fn option() -> Value {
     served(&recorded("option"))
 }
 
-const SENTENCE: &str = "Cedar may send an email with Gmail \u{b7} on Studio and Laptop \u{b7} \
-                        Until you revoke it";
+const SENTENCE: &str = "Cedar may send an email with Gmail";
+/// Where and how long it counts, under the sentence.
+const ON: &str = "On Studio and Laptop \u{b7} Until you revoke it";
 
 #[test]
 fn one_press_on_a_lasting_answer_is_one_check_and_one_signed_answer() {
     let mut page = page(&option(), CheckOutcome::Approved, true);
-    assert!(page.says("Always allow emails to anna@example.com") && page.says(SENTENCE));
+    assert!(
+        page.says("Always allow emails to anna@example.com")
+            && page.says(SENTENCE)
+            && page.says(ON)
+    );
     let always = page.answer(2);
     let spoken = always.label.unwrap();
     assert!(spoken.contains(&computer_check::badge_spoken(computer_check::badge())));
@@ -324,7 +329,8 @@ fn ticks_are_asked_about_after_each_change_and_only_the_last_answer_counts() {
         })
     });
     let line = line.expect("both stand in one sentence");
-    assert!(line.ends_with(" \u{b7} on Studio and Laptop \u{b7} Until you revoke it"));
+    assert!(!line.contains("Studio"), "the computers stand under it");
+    assert!(page.says(ON));
     page.prepared(Ok(
         &json!({"result": {"grants": [], "picksDigest": "picks-1"}}),
     ));

@@ -66,6 +66,22 @@ const BUTTON_MAX: f32 = 240.;
 pub(in crate::dialog) struct Opened {
     token: OpeningToken,
     form: Condition,
+    /// The condition as the dialog opened.
+    began: Condition,
+}
+
+impl Opened {
+    fn new(token: OpeningToken, form: Condition) -> Self {
+        Self {
+            token,
+            began: form.clone(),
+            form,
+        }
+    }
+
+    pub(in crate::dialog) fn holds_changes(&self) -> bool {
+        self.form != self.began
+    }
 }
 
 /// The key of control `control` of opening `token`'s dialog.
@@ -106,9 +122,8 @@ fn editor_under<'a>(s: &'a InWindow, token: OpeningToken) -> Option<&'a Editor> 
 /// back to Insert condition….
 ///
 /// While the persona has an option of its own to test, the condition on options
-/// opens; otherwise the condition on what the last preview served (the model, a
-/// tool). With neither, the press shows the Options tab instead, with Add
-/// option… holding the keyboard.
+/// opens first. Both forms ask for the current model and tool inputs. Only
+/// a scene with no service and no recorded inputs falls back to Options.
 pub(super) fn open(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut Tx) {
     if open_over(s, window, token)
         || persona_insert::condition::open(s, window, token, condition_key(token))
@@ -122,13 +137,16 @@ pub(super) fn open(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut 
         return;
     }
     let add = editor.options.editable();
-    pick_tab(s, window, token, Tab::Options);
+    pick_tab(s, window, token, Tab::Advanced);
+    if let Some(editor) = crate::dialog::persona_editor::held_mut(s, window, token) {
+        editor.open_options();
+    }
     crate::ui::focus(
         tx,
         if add {
             persona_options::add_key(token)
         } else {
-            tab_key(token, Tab::Options)
+            tab_key(token, Tab::Advanced)
         },
     );
 }
@@ -149,13 +167,9 @@ pub(super) fn open_over(s: &mut App, window: WindowId, token: OpeningToken) -> b
     };
     let opened = persona_insert::Opened::condition(
         Step::new(CONDITION_TITLE, WIDTH),
-        Opened { token, form },
+        Opened::new(token, form),
     );
-    s.cover_with_reader(
-        window,
-        Dialog::PersonaInsert(Box::new(opened)),
-        Some(condition_key(token)),
-    );
+    persona_insert::cover(s, window, token, opened, condition_key(token));
     true
 }
 
@@ -178,7 +192,7 @@ pub(in crate::dialog) fn switch_to(s: &mut App, window: WindowId, token: Opening
     if let Some(Dialog::PersonaInsert(opened)) = s.windows.get_mut(window).dialog.as_mut() {
         **opened = persona_insert::Opened::condition(
             Step::new(CONDITION_TITLE, WIDTH),
-            Opened { token, form },
+            Opened::new(token, form),
         );
     }
 }
@@ -526,7 +540,7 @@ fn pick_choice(s: &mut App, window: WindowId, token: OpeningToken, id: &str) {
 /// instructions changed since the dialog took its selection.
 fn insert(s: &mut App, window: WindowId, token: OpeningToken, tx: &mut Tx) {
     if insert_into(s, window, token) {
-        crate::dialog::close(s, tx);
+        crate::dialog::close_now(s, tx);
     }
 }
 

@@ -18,7 +18,8 @@ use crate::palette::Palette;
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, WindowId};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{BODY, S2, S10, S12, TITLE};
+use crate::ui::scale::{BODY, S2, S8, S10, S12, TITLE};
+use crate::ui::tick::level_with;
 use crate::ui::{REGULAR, SEMIBOLD, icon, pressable};
 
 /// One module needing attention, as the strip shows it.
@@ -238,6 +239,15 @@ pub(super) fn close_key(feature: Feature) -> String {
     format!("status-permission-close-{}", feature.key())
 }
 
+/// What the strip says of a module.
+const SAID_LINE: f32 = 13. * 1.4;
+const SAID: TextStyle = TextStyle::new(13., REGULAR).lh(SAID_LINE);
+
+/// The key of module `id`'s words with their buttons.
+pub(super) fn words_key(id: &str) -> String {
+    format!("status-words-{id}")
+}
+
 fn draw_line(line: Line, window: WindowId, pane: u64, p: &Palette) -> El {
     let Line {
         id,
@@ -260,37 +270,63 @@ fn draw_line(line: Line, window: WindowId, pane: u64, p: &Palette) -> El {
         Span::new(0, name.len()).weight(SEMIBOLD).color(p.ink),
         Span::new(lead.len(), said.len()).color(p.ink_2),
     ];
-    let mut about = col().grow(1.).min_w(0.).shrink().gap(S2).child(
-        rich(said, spans)
-            .font(TextStyle::new(13., REGULAR).lh(13. * 1.4))
-            .color(p.ink)
+    let command_line = command.as_ref().map(|command| {
+        text(command.clone())
+            .font(TextStyle::new(11.5, REGULAR).lh(11.5 * LINE_HEIGHT).mono())
+            .color(p.ink_2)
             .w_full()
             .min_w(0.)
             .wrap()
-            // A login or a path in the summary can be one long word.
-            .wrap_anywhere(),
-    );
-    if let Some(command) = &command {
-        about = about.child(
-            text(command.clone())
-                .font(TextStyle::new(11.5, REGULAR).lh(11.5 * LINE_HEIGHT).mono())
-                .color(p.ink_2)
-                .min_w(0.)
-                .shrink()
-                .truncate()
-                .help_when_truncated(command.clone()),
-        );
-    }
+            // An id in it can be longer than the line.
+            .wrap_anywhere()
+    });
+    // The words and the command have the strip's whole width, and the buttons
+    // stand under them.
     row()
         .w_full()
         .min_w(0.)
         .gap(S10)
-        .center_y()
-        .child(icon(&icons::TRIANGLE_ALERT, 16., p.warn).a11y_hidden())
-        .child(about)
-        .children(fix.map(|fix| fix_button(&id, &name, fix, p)))
-        .children(command.map(|command| copy_button(&id, &name, command, p)))
-        .child(details_button(id, &name, window, pane, p))
+        .items_start()
+        .child(level_with(
+            icon(&icons::TRIANGLE_ALERT, 16., p.warn).a11y_hidden(),
+            SAID_LINE,
+        ))
+        .child(
+            col()
+                .key(words_key(&id))
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .gap(S8)
+                .child(
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(S2)
+                        .child(
+                            rich(said, spans)
+                                .font(SAID)
+                                .color(p.ink)
+                                .w_full()
+                                .min_w(0.)
+                                .wrap()
+                                // A login or a path in the summary can be one
+                                // long word.
+                                .wrap_anywhere(),
+                        )
+                        .children(command_line),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.)
+                        .flex_wrap()
+                        .gap(S8)
+                        .children(fix.map(|fix| fix_button(&id, &name, fix, p)))
+                        .children(command.map(|command| copy_button(&id, &name, command, p)))
+                        .child(details_button(id, &name, window, pane, p)),
+                ),
+        )
 }
 
 /// Copies the command the module's health report gave. Copying writes

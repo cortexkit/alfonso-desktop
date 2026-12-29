@@ -164,6 +164,15 @@ fn setup_answer(bytes: Vec<u8>, tools: Value) -> Vec<u8> {
     serde_json::to_vec(&reply).unwrap()
 }
 
+/// `bytes` as the answer for a Reviewer made in the scene, which takes its
+/// name from its title. The sample's was saved under another one.
+fn for_created(bytes: Vec<u8>) -> Vec<u8> {
+    let saved = "local:persona-persona-reviewer";
+    let reply = String::from_utf8(bytes).unwrap();
+    assert!(reply.contains(saved));
+    reply.replace(saved, "local:persona-reviewer").into_bytes()
+}
+
 /// The service's answer for the created Reviewer, which has no options:
 /// with web search available, it says so.
 fn tool_answer(params: &Value) -> Vec<u8> {
@@ -475,13 +484,14 @@ fn picking_a_side_asks_again() {
         let detailed = params["option_values"]["length"] == json!("detailed");
         let own = [crate::dialog::persona_options::answer_length()];
         if params.get("context").is_none() {
-            return setup_answer(stand_in(&own, Some("Short."), Value::Null), json!({}));
+            let answer = for_created(stand_in(&own, Some("Short."), Value::Null));
+            return setup_answer(answer, json!({}));
         }
-        stand_in(
+        for_created(stand_in(
             &own,
             Some(if detailed { "Long." } else { "Short." }),
             Value::Null,
-        )
+        ))
     });
     let (window, token) = (window(&rt), token(&rt));
     rt.update(move |s, _| {

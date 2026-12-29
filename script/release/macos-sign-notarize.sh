@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build on a Mac with:
-#   cargo build --locked --release --bin alfonso-desktop --target aarch64-apple-darwin
-#   cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target aarch64-apple-darwin
-#   cargo build --locked --release -p alfonso-dock-tile --target aarch64-apple-darwin
+# Build on a Mac with TARGET=aarch64-apple-darwin or TARGET=x86_64-apple-darwin:
+#   cargo build --locked --release --bin alfonso-desktop --target "$TARGET"
+#   cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target "$TARGET"
+#   cargo build --locked --release -p alfonso-dock-tile --target "$TARGET"
 # Bring both executables and libalfonso_dock_tile.dylib back to one fresh directory and use a checkout at the
 # build's commit, with the same bundle version as on the server.
 # Put THIRD-PARTY-NOTICES.md beside them, written from that checkout by the
@@ -11,9 +11,10 @@
 #   script/release/macos-sign-notarize.sh --commit "$(git rev-parse HEAD)" --notary-profile 'Alfonso-notary' /path/to/alfonso-desktop
 # Replace Alfonso-notary with the saved profile's name. The archive and its
 # checksum go in dist/ unless --dist names another directory.
-# With --setup-ck CK it makes Alfonso Setup instead, the program a person
-# downloads first to set CortexKit up, around the CK program that
-# script/first-install/take-ck.py verified and wrote.
+# For Alfonso Setup, also build the installer and put it beside alfonso-desktop:
+#   cargo build --locked --release -p alfonso-program --features mac-setup --bin alfonso-setup --target "$TARGET"
+# Pass alfonso-setup as the executable and --setup-ck CK for the program
+# verified by script/first-install/take-ck.py.
 # Keep this script compatible with macOS's Bash 3.2.
 set -euo pipefail
 # The workflow supplies private material in the environment.
@@ -22,7 +23,7 @@ set +x
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 usage() {
-    echo 'Usage: macos-sign-notarize.sh --commit SHA [--identity IDENTITY] [--notary-profile NAME] [--skip-notarize] [--dist DIRECTORY] [--setup-ck CK] path/to/alfonso-desktop' >&2
+    echo 'Usage: macos-sign-notarize.sh --commit SHA [--identity IDENTITY] [--notary-profile NAME] [--skip-notarize] [--dist DIRECTORY] (path/to/alfonso-desktop | --setup-ck CK path/to/alfonso-setup)' >&2
     exit 2
 }
 
@@ -50,6 +51,18 @@ plist_value() {
 signed_by_team() {
     grep -Fxq 'TeamIdentifier=5R5846NBPW' <<< "$1" &&
         grep -Eq '^Authority=Developer ID Application: .* \(5R5846NBPW\)$' <<< "$1"
+}
+
+# Refuse a missing or ambiguous identity, including in a universal build.
+build_uuid() {
+    local listing
+    listing=$(dwarfdump --uuid "$1") || return 1
+    python3 -c '
+import re, sys
+ids = re.findall(r"^UUID: ([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}) \(", sys.stdin.read(), re.I | re.M)
+if len(ids) != 1:
+    sys.exit(1)
+print(ids[0].upper())' <<< "$listing"
 }
 
 # The one program nested in Alfonso Setup is the given CK, byte for byte, so
@@ -245,7 +258,7 @@ submit_for_notarization() (
 
 main() {
     local binary='' commit='' identity='' keychain='' build_label='' notary_profile='' dist=dist skip=false
-    local setup_ck='' scripts program app version cdhash program_digest archive_digest signing helper
+    local setup_ck='' scripts program app version cdhash program_digest archive_digest signing helper arch
     local product=alfonso-desktop
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -280,21 +293,31 @@ main() {
     [[ "$binary" == /* ]] || binary="$PWD/$binary"
     [[ "$dist" == /* ]] || dist="$PWD/$dist"
     [[ -f "$binary" && -x "$binary" ]] || fail "Missing release executable: $binary"
-    lipo "$binary" -verify_arch arm64 || fail 'The macOS release executable must contain arm64 code'
+    scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    arch=$(python3 "$scripts/check-macos-binary.py" "$binary") || fail 'Could not read the release executable architecture'
     if [[ -n "$setup_ck" ]]; then
         [[ "$setup_ck" == /* ]] || setup_ck="$PWD/$setup_ck"
         [[ -f "$setup_ck" && -x "$setup_ck" ]] || fail "Missing ck program: $setup_ck"
-        lipo "$setup_ck" -verify_arch arm64 || fail 'The packed ck must contain arm64 code'
+        [[ $(python3 "$scripts/check-macos-binary.py" "$setup_ck") == "$arch" ]] || fail "The packed ck must match $arch"
+        # A different bundle ID alone does not distinguish the apps in
+        # macOS local network prompts. Compare the build UUIDs of the
+        # app and the installer before signing the installer.
+        local regular_id setup_id
+        [[ $(python3 "$scripts/check-macos-binary.py" "${binary%/*}/alfonso-desktop") == "$arch" ]] ||
+            fail "Alfonso and Alfonso Setup must target the same processor ($arch)"
+        regular_id=$(build_uuid "${binary%/*}/alfonso-desktop") || fail 'Missing Alfonso build UUID'
+        setup_id=$(build_uuid "$binary") || fail 'Missing Alfonso Setup build UUID'
+        [[ "$regular_id" != "$setup_id" ]] || fail 'Alfonso and Alfonso Setup share a build UUID'
         product=alfonso-setup
     else
         # bundle.sh takes the PDF reader from beside the app's executable.
         helper="${binary%/*}/alfonso-desktop-pdf"
         [[ -f "$helper" && -x "$helper" ]] || fail "Missing release executable: $helper"
-        lipo "$helper" -verify_arch arm64 || fail 'The macOS PDF reader must contain arm64 code'
+        [[ $(python3 "$scripts/check-macos-binary.py" "$helper") == "$arch" ]] || fail "The macOS PDF reader must match $arch"
         # It takes the Dock plug-in's library from there too.
         helper="${binary%/*}/libalfonso_dock_tile.dylib"
         [[ -f "$helper" ]] || fail "Missing release library: $helper"
-        lipo "$helper" -verify_arch arm64 || fail 'The Dock plug-in must contain arm64 code'
+        [[ $(python3 "$scripts/check-macos-binary.py" "$helper") == "$arch" ]] || fail "The Dock plug-in must match $arch"
     fi
 
     if [[ -z "$identity" ]]; then
@@ -303,7 +326,6 @@ main() {
     if [[ "$identity" == - && "$skip" != true ]]; then
         fail 'Ad hoc signing requires --skip-notarize'
     fi
-    scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     if [[ -n "$setup_ck" ]]; then set -- --setup "$setup_ck"; else set -- --release-id; fi
     set -- "$@" --sign "$identity"
     if [[ -n "$build_label" ]]; then set -- "$@" --build-label "$build_label"; fi
@@ -336,8 +358,8 @@ main() {
         xcrun stapler validate "$app"
         spctl --assess --type execute -vv "$app"
         # Zip and hash the stapled bundle, not the copy sent to the notary service.
-        bash "$scripts/package-unix-archives.sh" darwin arm64 "$(dirname "$app")" "$dist" ${setup_ck:+"$setup_ck"}
-        archive_digest=$(< "$dist/$product-darwin-arm64.zip.sha256")
+        bash "$scripts/package-unix-archives.sh" darwin "$arch" "$(dirname "$app")" "$dist" ${setup_ck:+"$setup_ck"}
+        archive_digest=$(< "$dist/$product-darwin-$arch.zip.sha256")
         printf 'Final archive SHA-256: %s\n' "${archive_digest%% *}"
         signing="$signing; notarized and stapled"
     fi

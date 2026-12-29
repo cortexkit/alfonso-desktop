@@ -26,7 +26,7 @@ use fed_core::{
     session::{
         FEATURE_EFFECTS_V1, FEATURE_MGMT_V1, FEATURE_SUBSCRIBE_V1, HelloParams, OutboundFrame,
         SessionDriver, SessionEvent, SessionHandle, call_frame_header, catalog_header,
-        effect_status_result_header, encode_hello, exchange_hello,
+        effect_status_result_header, encode_hello, exchange_hello_announcing,
     },
     transport::respond,
 };
@@ -74,6 +74,7 @@ struct Options {
     watch_limit: u64,
     catalog_on_admission: bool,
     answer_unsubscribe: bool,
+    machine_id: Option<&'static str>,
     /// The one version of the protocol the peer speaks, if not this app's.
     version: Option<u64>,
 }
@@ -171,6 +172,7 @@ impl Peer {
                     watch_limit: 4,
                     catalog_on_admission: true,
                     answer_unsubscribe: true,
+                    machine_id: None,
                     version: None,
                 }),
                 generation: AtomicU64::new(0),
@@ -185,6 +187,10 @@ impl Peer {
 
     pub(super) fn key(&self) -> PublicKey {
         self.identity.public()
+    }
+
+    pub(super) fn announce_machine_id(&self, id: &'static str) {
+        self.shared.options().machine_id = Some(id);
     }
 
     /// Sessions admitted from now on also offer `effects-v1`, as a person's
@@ -318,6 +324,7 @@ impl Shared {
             incarnation: self.incarnation.clone(),
             ledger_epoch: EPOCH.into(),
             device_name: "Test computer".into(),
+            app_version: None,
             features: features.into_iter().map(str::to_owned).collect(),
             connection_attempt_id: None,
             quantum_safe_link: true,
@@ -350,7 +357,13 @@ async fn admit(
         }
         return;
     }
-    let Ok(negotiated) = exchange_hello(&mut tcp, &mut noise, &params).await else {
+    let announcement = HelloAnnouncement {
+        machine_id: options.machine_id.map(str::to_owned),
+        ..Default::default()
+    };
+    let Ok(negotiated) =
+        exchange_hello_announcing(&mut tcp, &mut noise, &params, &announcement).await
+    else {
         return;
     };
     let (driver, handle, events) = SessionDriver::new(tcp, noise, negotiated, params);

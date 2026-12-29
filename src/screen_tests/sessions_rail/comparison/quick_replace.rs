@@ -3,7 +3,7 @@
 //! aren't in this repository, over the form as `quick_form.rs` draws it. Written by
 //! hand, on a computer with a graphics device:
 //!
-//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test --bin alfonso-desktop -- \
+//! `QUICK_PERSONAS_DESIGN_OUT=<folder> cargo test -p alfonso-desktop --lib -- \
 //!  --ignored capture_quick_replace`
 //!
 //! writes `<folder>/quick-personas/<state>-<width>.png` and `.json` for the state
@@ -262,7 +262,7 @@ fn the_list_stands_at_its_expected_places() {
                 "Release editor",
                 "Choose",
                 "Make a session persona in Catalog",
-                "Fork an existing persona\u{2026}",
+                "Make a copy of a persona\u{2026}",
                 "Create from scratch\u{2026}",
                 "Back",
             ] {

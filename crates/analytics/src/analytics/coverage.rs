@@ -3,9 +3,16 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{Datelike, NaiveDate};
+
 use crate::computer_labels::Machines;
 use crate::phrases::and_list;
-use crate::wire::analytics::computers::{Coverage, Reason, Status};
+use crate::wire::analytics::{
+    computers::{Coverage, Reason, Status},
+    credit_history::Warning,
+};
+
+use super::range::{month_name, month_words};
 
 pub const LIST_FAILED: &str = "Couldn’t read the list of computers.";
 /// Said over this computer's figures when they stand in for everyone's.
@@ -113,6 +120,44 @@ pub fn line<D>(coverage: &Coverage<D>, computers: &Machines<'_>) -> Option<Line>
     Some(Line { words, warning })
 }
 
+pub fn credit_line<D>(coverage: &Coverage<D>) -> Option<Line> {
+    credit_warning(coverage.credit_warnings()?)
+}
+
+fn credit_warning(warnings: &[Warning]) -> Option<Line> {
+    let keys = warnings.iter().map(|warning| warning.keys.get()).max()?;
+    let months = if warnings.len() > 3 {
+        format!("{} months", warnings.len())
+    } else {
+        let mut dates = warnings
+            .iter()
+            .map(|w| NaiveDate::parse_from_str(&format!("{}-01", w.month), "%Y-%m-%d").ok())
+            .collect::<Option<Vec<_>>>()?;
+        dates.sort_unstable();
+        let same_year = dates.first()?.year() == dates.last()?.year();
+        and_list(
+            &dates
+                .iter()
+                .enumerate()
+                .map(|(i, &date)| {
+                    if same_year && i + 1 < dates.len() {
+                        month_name(date).to_string()
+                    } else {
+                        month_words(date)
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let noun = if keys == 1 { "key" } else { "keys" };
+    Some(Line {
+        words: format!(
+            "The monthly credit for {months} isn’t taken off, because your computers have different settings for {keys} {noun}."
+        ),
+        warning: true,
+    })
+}
+
 /// Compare contributors, not labels, timestamps or the reason another
 /// computer is missing. The first entry is always the responding computer
 /// and all the remaining entries are in machine id order.
@@ -146,6 +191,62 @@ mod tests {
     const HERE: &str = "00000000000000000000000000000001";
     const A: &str = "aaaaaaaa100000000000000000000001";
     const B: &str = "aaaaaaaa200000000000000000000002";
+
+    #[test]
+    fn shared_credit_words_use_calendar_months_and_the_largest_key_count() {
+        fn check(rows: &[(&str, u64)], expected: &str) {
+            let warnings: Vec<_> = rows
+                .iter()
+                .map(|&(month, keys)| Warning {
+                    month: month.into(),
+                    keys: keys.try_into().unwrap(),
+                })
+                .collect();
+            assert_eq!(
+                credit_warning(&warnings),
+                Some(Line {
+                    words: format!("The monthly credit for {expected}."),
+                    warning: true,
+                })
+            );
+        }
+
+        check(
+            &[("2025-01", 1)],
+            "January 2025 isn’t taken off, because your computers have different settings for 1 key",
+        );
+        check(
+            &[("2025-01", 2)],
+            "January 2025 isn’t taken off, because your computers have different settings for 2 keys",
+        );
+        check(
+            &[("2025-02", 2), ("2025-01", 1)],
+            "January and February 2025 isn’t taken off, because your computers have different settings for 2 keys",
+        );
+        check(
+            &[("2025-01", 2), ("2024-12", 1)],
+            "December 2024 and January 2025 isn’t taken off, because your computers have different settings for 2 keys",
+        );
+        check(
+            &[("2025-01", 1), ("2025-02", 1), ("2025-03", 1)],
+            &format!(
+                "{} isn’t taken off, because your computers have different settings for 1 key",
+                and_list(&["January", "February", "March 2025"])
+            ),
+        );
+        check(
+            &[
+                ("2025-01", 2),
+                ("2025-02", 4),
+                ("2025-03", 3),
+                ("2025-04", 2),
+                ("2025-05", 1),
+            ],
+            "5 months isn’t taken off, because your computers have different settings for 4 keys",
+        );
+        assert_eq!(credit_warning(&[]), None);
+        assert_eq!(credit_line(&read(json!([included(HERE, None)]))), None);
+    }
 
     #[test]
     fn one_computer_needs_no_line_and_two_real_names_are_shown_in_report_order() {

@@ -80,7 +80,7 @@ pub fn index_visible(sources: &Sources<'_>, visibility: rules::Visibility) -> In
 
 fn index_from<'a>(
     sources: &Sources<'a>,
-    modules: Vec<rules::ModuleEntry<'_>>,
+    modules: Vec<rules::ModuleEntry>,
     project: impl Fn(&'a Schema) -> Option<Cow<'a, Schema>>,
 ) -> Index {
     let mut index = Index {
@@ -97,7 +97,7 @@ fn index_from<'a>(
     }
     let names = Names::of(&sources.catalog);
     for module in modules {
-        let id = &module.row.module_id;
+        let id = &module.module_id;
         index.entries.push(Entry::new(
             Found {
                 title: module.title.clone(),
@@ -110,7 +110,7 @@ fn index_from<'a>(
             &[],
             None,
         ));
-        if !module.row.gated {
+        if !module.gated {
             continue;
         }
         let schema = match sources.state.schemas.get(id) {
@@ -271,7 +271,7 @@ fn app_pages(app: &AppValues<'_>, entries: &mut Vec<Entry>) {
     if app.own.computer_permissions {
         push(
             rules::computer_permissions::TITLE,
-            Some(rules::computer_permissions::ABOUT[0]),
+            Some(rules::computer_permissions::ABOUT),
             settings(),
             Goal::Page(Page::ComputerPermissions),
             None,
@@ -288,8 +288,8 @@ fn app_pages(app: &AppValues<'_>, entries: &mut Vec<Entry>) {
     }
     // The page only: the projects on it are not searched.
     push(
-        rules::licenses::TITLE,
-        None,
+        rules::about::TITLE,
+        Some(rules::about::SEARCH_WORDS),
         settings(),
         Goal::Page(Page::Licenses),
         None,
@@ -490,12 +490,14 @@ impl Walk<'_, '_> {
     /// followed by its own settings. No other map's keys are searched, and
     /// nothing under them is either.
     fn entries(&mut self, field: &Field, path: &str, map: forms::Map<'_>, trail: &[String]) {
-        let kind = if map.model_keys {
-            KeyKind::ModelRefs
-        } else if self.routing && path == "/providers" {
+        // Routing's own two maps come first: their keys read by the names
+        // its page gives them.
+        let kind = if self.routing && path == "/providers" {
             KeyKind::Providers
         } else if self.routing && path == "/models" {
             KeyKind::Models
+        } else if map.model_keys {
+            KeyKind::ModelRefs
         } else {
             return;
         };

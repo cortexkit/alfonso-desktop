@@ -93,7 +93,9 @@ fn only_the_call_that_returned_the_picture_draws_it() {
             Op::OccipitalTranscriptPage,
             transcript::exact_params(&chat, ordinal),
         );
-        let exact = transcript::exact_message(&sample(name), message_id).unwrap();
+        let exact =
+            transcript::exact_message(&sample(name), message_id, sentences::Language::English)
+                .unwrap();
         let [
             MessagePart::Tool {
                 call_key, media, ..
@@ -129,8 +131,9 @@ fn only_the_call_that_returned_the_picture_draws_it() {
                 matches!(parts, [PagePart::Native(Part::Picture(p))] if p.sha256.as_deref() == Some(DIGEST) && p.width == Some(48) && p.height == Some(24))
             );
 
-            // Even giving the projection the original file should not cause
-            // a read when the template can no longer identify its source.
+            // When the template can no longer identify its source, its own
+            // place never shows the picture. The call did return it, so it
+            // shows as the call's, beside what the template says.
             let mut ambiguous = exact.clone();
             ambiguous.message.parts.push(exact.message.parts[0].clone());
             let selected = CallId {
@@ -148,19 +151,24 @@ fn only_the_call_that_returned_the_picture_draws_it() {
                 else {
                     panic!("the page should have a missing-picture line")
                 };
-                let drawn = page::project(
-                    &tree,
-                    &Page {
-                        title: None,
-                        media,
-                        shell: &|_| None,
-                    },
-                )
-                .unwrap();
-                assert!(drawn.pictures().reads.is_empty());
-                assert!(
-                    matches!(drawn.blocks[0].parts.as_slice(), [PagePart::Native(Part::Hint {text, ..})] if text == page::PICTURE_UNAVAILABLE)
-                );
+                for returned in [&media[..0], media.as_slice()] {
+                    let drawn = page::project(
+                        &tree,
+                        &Page {
+                            title: None,
+                            media: returned,
+                            shell: &|_| None,
+                        },
+                    )
+                    .unwrap();
+                    let pictures = drawn.pictures();
+                    assert!(pictures.drawn.is_empty());
+                    assert_eq!(pictures.attached.len(), returned.len());
+                    assert_eq!(pictures.reads.len(), returned.len());
+                    assert!(
+                        matches!(drawn.blocks[0].parts.as_slice(), [PagePart::Native(Part::Hint {text, ..})] if text == page::PICTURE_UNAVAILABLE)
+                    );
+                }
             }
         }
     }

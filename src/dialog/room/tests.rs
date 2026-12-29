@@ -634,6 +634,56 @@ fn room_dialog_uses_the_shared_quote_and_mention_controls() {
     assert!(text(&rt, "Urgent"));
 }
 
+/// The keys the dialog's foot names.
+fn foot(rt: &Runtime<App>) -> String {
+    let foot = rect_of(rt, "dialog-hints").expect("the dialog's keys");
+    let inside =
+        |e: &rune::ElementInfo| e.rect[1] >= foot[1] - 1. && e.path.contains("dialog-hints");
+    let elements = rt.elements().into_iter().filter(inside);
+    let words: Vec<_> = elements.filter_map(|e| e.text).collect();
+    words.join(" ")
+}
+
+/// The click that opened the dialog was made elsewhere, so its letters are
+/// commands, as its foot says. After a click in it they are typed into its
+/// message box, and the foot names only the keys that still act.
+#[test]
+fn letters_in_a_room_dialog_are_typed_only_after_a_click_in_it() {
+    let mut rt = window_of((1400., 900.));
+    // As a click on a link leaves the window.
+    rt.update(|s, tx| s.pointer_leads(tx.window_key(), true));
+    prepare(&mut rt, SHORT, 1, 4, None);
+    wait(&mut rt, "the room dialog composer", |rt| {
+        rect_of(rt, &posts::box_key(PANE)).is_some()
+    });
+    assert!(foot(&rt).contains("Quote"), "{}", foot(&rt));
+    key(&mut rt, Key::Text("q".into()));
+    wait(&mut rt, "the quoted post", |rt| {
+        rect_of(rt, "room-quote-0").is_some()
+    });
+
+    let mut rt = window_of((1400., 900.));
+    prepare(&mut rt, SHORT, 1, 4, None);
+    let card = format!("room-card-{PANE}-post-2");
+    wait(&mut rt, "a post", |rt| rect_of(rt, &card).is_some());
+    let card = rect_of(&rt, &card).unwrap();
+    click(&mut rt, card);
+    rt.frame(0.);
+    let keys = foot(&rt);
+    let kept = keys.contains("Write") && keys.contains("Earlier and later");
+    assert!(kept, "{keys}");
+    for typed in ["Agree", "Quote", "Pick a link", "Fold"] {
+        assert!(!keys.contains(typed), "{typed} in {keys}");
+    }
+    for letter in "as I ask, jokes for me".chars() {
+        key(&mut rt, Key::Text(letter.into()));
+    }
+    let written = posts::mention_field(&rt.state, SHORT).expect("a draft");
+    assert_eq!(written.text, "as I ask, jokes for me");
+    assert!(written.quotes.is_empty());
+    assert!(key_in(&rt, &posts::box_key(PANE)));
+}
+
 /// A connection that takes every room write.
 fn taking_calls() -> posts::Calls {
     posts::Calls {
@@ -763,6 +813,8 @@ fn closing_a_room_dialog_ends_its_agree_check_and_a_fresh_press_agrees_once() {
     point_in_dialog(&mut rt, 3);
     rt.update(|_, tx| tx.focus(SURFACE.to_string(), true));
     rt.frame(0.);
+    key(&mut rt, Key::Text("a".into()));
+    assert_eq!(checks_asked(&mut rt), [AGREE, AGREE], "`a` asked at once");
     key(&mut rt, Key::Text("a".into()));
     assert_eq!(checks_asked(&mut rt), [AGREE, AGREE, AGREE]);
     assert_eq!(agreed(&rt).len(), 1, "`a` agreed before the answer");

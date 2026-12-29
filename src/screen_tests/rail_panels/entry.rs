@@ -2,7 +2,7 @@
 //! both frames the app can draw, the collapsed rail's New handing on to the
 //! app's own ways to make an Alfonso, a project or a workspace, the command
 //! list's Show [workspace] still narrowing the rail, the title bar's plus
-//! still adding a page, and Sessions shown but not available. Filter and
+//! still adding a page, and switching to Sessions. Filter and
 //! sort reads the Projects registry only while
 //! it is open, and keeps the names it read to label what is applied.
 
@@ -59,26 +59,27 @@ fn controls(rt: &Runtime<App>, within: &str) -> Vec<String> {
     found.into_iter().filter_map(|e| e.key).collect()
 }
 
-/// Only the list switch may mention Sessions. No menu offers to create one.
-fn only_sessions_unavailable(rt: &Runtime<App>, when: &str) {
+/// With no ready computer, only the list switch mentions Sessions. No menu
+/// offers to create one.
+fn no_quick_session_entry(rt: &Runtime<App>, when: &str) {
     for e in rt.elements() {
         if e.exiting || !e.path.split('/').any(|part| part == HEAD || part == PANEL) {
             continue;
         }
         let words = [e.label.as_deref(), e.text.as_deref(), e.help.as_deref()];
+        assert!(!e.disabled, "{when}: {:?} is disabled", e.key);
+        assert_ne!(e.role, "switch", "{when}: {:?} is a switch", e.key);
         if e.path.split('/').any(|part| part == "rail-show-sessions") {
             assert!(e.path.split('/').any(|part| part == HEAD));
-            assert!(!e.focusable);
             if e.key.as_deref() == Some("rail-show-sessions") {
-                assert!(e.disabled);
+                assert_eq!(e.focusable, !panel_open(rt), "{when}: Sessions focus");
                 assert_eq!(e.label.as_deref(), Some("Sessions"));
             } else {
+                assert!(!e.focusable);
                 assert_eq!(e.text.as_deref(), Some("Sessions"));
             }
             continue;
         }
-        assert!(!e.disabled, "{when}: {:?} is disabled", e.key);
-        assert_ne!(e.role, "switch", "{when}: {:?} is a switch", e.key);
         assert!(
             !words
                 .iter()
@@ -238,33 +239,38 @@ fn menu_keeps_arrow(rt: &mut Runtime<App>) {
     }
 }
 
-/// In both frames, open and collapsed, the header holds only its working
-/// controls (Filter and sort, New and the tag's X; collapsed, one button),
-/// and the Sessions label doesn't change the list. The title bar's plus still adds a
-/// page, and leaves the rail's list alone. A `sessions-preview` build offers
-/// Sessions in every window, so this holds only in an ordinary build.
+/// In both frames, the rail header exposes its controls (the two list choices,
+/// Filter and sort, New, and the tag's X; collapsed, one button). Switching
+/// lists or adding a page leaves the Fonso filter alone.
 #[test]
-#[cfg_attr(
-    feature = "sessions-preview",
-    ignore = "a sessions-preview build offers Sessions in every window"
-)]
-fn sessions_is_visible_but_inactive_and_the_title_bars_plus_still_adds_a_page() {
+fn rail_header_controls_and_the_title_bars_plus_work_in_both_frames() {
     for frame in [Frame::Own, Frame::Kit] {
         let mut rt = framed(frame, true);
         choose(&mut rt, vec![Choice::Workspace("birch".into())]);
         let open = controls(&rt, HEAD);
-        assert_eq!(open.len(), 3, "{frame:?}: {open:?}");
-        assert_eq!(open[..2], [FILTER_BUTTON, NEW_BUTTON], "{frame:?}");
-        assert!(open[2].starts_with(TAG_CLEAR), "{frame:?}: {open:?}");
-        only_sessions_unavailable(&rt, &format!("{frame:?} open"));
+        assert_eq!(open.len(), 5, "{frame:?}: {open:?}");
+        assert_eq!(
+            open[..4],
+            [
+                FILTER_BUTTON,
+                NEW_BUTTON,
+                "rail-show-alfonsos",
+                "rail-show-sessions"
+            ],
+            "{frame:?}"
+        );
+        assert!(open[4].starts_with(TAG_CLEAR), "{frame:?}: {open:?}");
+        no_quick_session_entry(&rt, &format!("{frame:?} open"));
         let before = applied(&rt);
         let agent = rt.state.current_agent(FIRST).map(str::to_owned);
         click_on(&mut rt, "rail-show-sessions");
+        assert!(rt.state.windows.first().quick_sessions.sessions);
         assert_eq!(applied(&rt), before);
         assert_eq!(rt.state.current_agent(FIRST), agent.as_deref());
         assert!(!panel_open(&rt));
+        click_on(&mut rt, "rail-show-alfonsos");
         click_on(&mut rt, FILTER_BUTTON);
-        only_sessions_unavailable(&rt, &format!("{frame:?} Filter and sort"));
+        no_quick_session_entry(&rt, &format!("{frame:?} Filter and sort"));
         press(&mut rt, Key::Escape);
         click_on(&mut rt, NEW_BUTTON);
         assert_eq!(
@@ -272,7 +278,7 @@ fn sessions_is_visible_but_inactive_and_the_title_bars_plus_still_adds_a_page() 
             ["rail-menu-0", "rail-menu-1", "rail-menu-2"],
             "{frame:?}"
         );
-        only_sessions_unavailable(&rt, &format!("{frame:?} New"));
+        no_quick_session_entry(&rt, &format!("{frame:?} New"));
         menu_keeps_arrow(&mut rt);
         press(&mut rt, Key::Escape);
 
@@ -280,14 +286,14 @@ fn sessions_is_visible_but_inactive_and_the_title_bars_plus_still_adds_a_page() 
         settle(&mut rt, 3);
         assert_eq!(controls(&rt, HEAD), [LISTS_BUTTON], "{frame:?}");
         assert!(element(&rt, "rail-list-switch").is_none());
-        only_sessions_unavailable(&rt, &format!("{frame:?} collapsed"));
+        no_quick_session_entry(&rt, &format!("{frame:?} collapsed"));
         click_on(&mut rt, LISTS_BUTTON);
         assert_eq!(
             controls(&rt, PANEL),
             ["rail-menu-0", "rail-menu-1"],
             "{frame:?}"
         );
-        only_sessions_unavailable(&rt, &format!("{frame:?} collapsed menu"));
+        no_quick_session_entry(&rt, &format!("{frame:?} collapsed menu"));
         menu_keeps_arrow(&mut rt);
         press(&mut rt, Key::Escape);
         assert!(!panel_open(&rt), "{frame:?}");

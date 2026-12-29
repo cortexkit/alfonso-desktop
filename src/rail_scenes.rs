@@ -354,9 +354,16 @@ pub(crate) const LIST_SCENES: &[Scene] = &[
     }),
 ];
 
-/// The rail's Sessions list: a titled session, and two their computers gave
-/// no title yet, one on this computer and one on a paired one.
-pub(crate) const SESSION_SCENES: &[Scene] = &[("rail-sessions-untitled", untitled_sessions)];
+/// The rail's Sessions list with and without support on this computer.
+pub(crate) const SESSION_SCENES: &[Scene] = &[
+    ("rail-sessions-untitled", untitled_sessions),
+    ("rail-sessions-needs-update", |s| {
+        if s.sample() {
+            s.show_page("Focus");
+            crate::source::quick_sessions::scene::needs_update(s);
+        }
+    }),
+];
 
 fn untitled_sessions(s: &mut App) {
     use crate::source::quick_sessions::{Line, Rail, WindowChoice};
@@ -394,13 +401,13 @@ fn untitled_sessions(s: &mut App) {
             here: owner == HERE,
             activity: None,
             last_activity_at_ms: None,
+            last_turn_failed: None,
             created_at_ms: u64::try_from(now - minutes * 60_000).unwrap_or_default(),
         })
         .to_vec();
     let window = s.windows.first_id();
     *s.windows.scene_mut().quick_sessions = WindowChoice {
         sessions: true,
-        offered: true,
         ..WindowChoice::default()
     };
     let number = s.windows.number(window);

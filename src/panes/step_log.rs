@@ -445,7 +445,7 @@ pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opti
         return say(&s.data.no_session(&about.key()));
     };
     let name = about.name(s, s.id())?;
-    let (body, count) = match marked_rows(s, pane, &key, &name, None) {
+    let (body, count) = match marked_rows(s, pane, &key, &name, Place::Pane) {
         Ok(rows) => rows,
         Err(why) => return say(&why),
     };
@@ -462,14 +462,15 @@ pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opti
     })
 }
 
-/// The rows of a session's log, or the words in their place while there are none.
+/// The rows of a session's log beside its transcript, from the top of their
+/// place, or the words in their place while there are none.
 pub(super) fn session_rows(
     s: &InWindow,
     pane: u64,
     key: &ChatKey,
     name: &str,
 ) -> Result<(El, usize), String> {
-    marked_rows(s, pane, &key.into(), name, None)
+    marked_rows(s, pane, &key.into(), name, Place::Beside(None))
 }
 
 /// How the list of steps beside a run's transcript opened from Analytics'
@@ -492,7 +493,17 @@ pub(crate) fn run_rows(
     name: &str,
     run: RunSteps,
 ) -> Result<(El, usize), String> {
-    marked_rows(s, pane, &key.into(), name, Some(run))
+    marked_rows(s, pane, &key.into(), name, Place::Beside(Some(run)))
+}
+
+/// Where a list of steps stands.
+enum Place {
+    /// In a pane of its own, where a log shorter than the pane stands at its
+    /// bottom, as a chat does.
+    Pane,
+    /// Beside a transcript, under the side's tabs, where a list starts at the
+    /// top as the other tab does. A run's says where its run starts.
+    Beside(Option<RunSteps>),
 }
 
 fn marked_rows(
@@ -500,7 +511,7 @@ fn marked_rows(
     pane: u64,
     key: &Log,
     name: &str,
-    run: Option<RunSteps>,
+    place: Place,
 ) -> Result<(El, usize), String> {
     let why = || s.data.chat_list_words(&key.listed());
     let held = s.window().panes.step_log.of(pane, key);
@@ -528,10 +539,15 @@ fn marked_rows(
         return Err(step_log::empty_line(why(), false));
     }
     let count = at.len();
+    let (from_top, run) = match place {
+        Place::Pane => (false, None),
+        Place::Beside(run) => (true, run),
+    };
     let shows = Shows {
         key: key.clone(),
         around,
         run,
+        from_top,
     };
     Ok((rows(s, pane, shows, name, steps, at), count))
 }
@@ -553,12 +569,19 @@ struct Shows {
     key: Log,
     around: Around,
     run: Option<RunSteps>,
+    /// Whether a list shorter than its place starts at the top of it.
+    from_top: bool,
 }
 
 fn rows(
     s: &InWindow,
     pane: u64,
-    Shows { key, around, run }: Shows,
+    Shows {
+        key,
+        around,
+        run,
+        from_top,
+    }: Shows,
     name: &str,
     Steps { messages, in_turn }: Steps<'_>,
     at: Vec<usize>,
@@ -722,9 +745,10 @@ fn rows(
             }
             false
         });
-    // A short log leaves its unused room above the rows; beside a run's
-    // transcript, below them, so its steps start under its caption.
-    let laid = if run.is_some() {
+    // The unused room of a short log stands above its rows in a pane of its
+    // own, and below them beside a transcript. A longer one follows its
+    // newest step in both.
+    let laid = if from_top {
         col().w_full().child(list)
     } else {
         let height = room.map_or(0., |[_, h]| h);

@@ -44,6 +44,32 @@ pub const SHORTCUT_LEAVES: &str = "Waiting to remove the shortcut from the promp
 /// What a row says when nothing tells whether the prompt has a shortcut.
 pub const SHORTCUT_UNKNOWN: &str = "Couldn\u{2019}t check whether the prompt has its shortcut.";
 
+/// Facts shared by all the skills shown. Only recommendations can stand at
+/// the top: a requirement stays beside the choice that can't be changed.
+#[derive(Default)]
+pub struct SharedProvenance {
+    pub source: Option<String>,
+    pub recommendation: Option<String>,
+}
+
+impl SharedProvenance {
+    pub fn from_items(items: &[InventorySkill], persona: Option<&str>) -> Self {
+        let Some((first, rest)) = items.split_first() else {
+            return Self::default();
+        };
+        let source = rest.iter().all(|skill| {
+            skill.source.kind == first.source.kind && skill.source.label == first.source.label
+        });
+        let recommended = items
+            .iter()
+            .all(|skill| skill.persona_need == Some(SkillPersonaNeed::Recommended));
+        Self {
+            source: source.then(|| first.source.label.clone()),
+            recommendation: recommended.then(|| persona_note(first, persona)).flatten(),
+        }
+    }
+}
+
 /// The choices the person may pick for `skill`: those Agent Coordination
 /// allows. A skill over the limit of pinned skills never takes Pinned, even
 /// if the row lists it.
@@ -395,15 +421,7 @@ impl SkillRow<'_> {
     /// where that is known: "Recommended by Software engineering". None for
     /// a skill it leaves open or says nothing about.
     pub fn persona_note(&self, persona: Option<&str>) -> Option<String> {
-        let asks = match self.skill.persona_need? {
-            SkillPersonaNeed::Mandatory => "Required",
-            SkillPersonaNeed::Recommended => "Recommended",
-            SkillPersonaNeed::Optional => return None,
-        };
-        let persona = persona
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or("the persona");
-        Some(format!("{asks} by {persona}"))
+        persona_note(self.skill, persona)
     }
 
     /// Where the skill's shortcut in the running prompt stands, while that
@@ -418,6 +436,18 @@ impl SkillRow<'_> {
             SkillPinState::Unknown => (!self.unavailable).then_some(SHORTCUT_UNKNOWN),
         }
     }
+}
+
+fn persona_note(skill: &InventorySkill, persona: Option<&str>) -> Option<String> {
+    let asks = match skill.persona_need? {
+        SkillPersonaNeed::Mandatory => "Required",
+        SkillPersonaNeed::Recommended => "Recommended",
+        SkillPersonaNeed::Optional => return None,
+    };
+    let persona = persona
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or("the persona");
+    Some(format!("{asks} by {persona}"))
 }
 
 /// The skill `id` of `read`, with the inventory that lists it.

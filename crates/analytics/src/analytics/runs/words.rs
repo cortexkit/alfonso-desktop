@@ -51,14 +51,14 @@ pub fn status(status: Status) -> (&'static str, Tone) {
 }
 
 /// Said for a runner the row doesn't name, or names in a way this app
-/// doesn't know. Never Thalamus by default.
+/// doesn't know. It is never taken for one of the two known ones.
 pub const UNKNOWN_RUNNER: &str = "Unknown runner";
 
 /// A runner by the name the person knows.
 pub fn runner_name(runner: RunnerKind) -> &'static str {
     match runner {
         RunnerKind::Broca => crate::module_names::BROCA,
-        RunnerKind::Thalamus => "Thalamus",
+        RunnerKind::Thalamus => crate::module_names::THALAMUS,
     }
 }
 
@@ -165,9 +165,9 @@ impl Runners {
     }
 }
 
-/// A model by the catalog's name for it when one is held, else the last
-/// part of its id. A model the service doesn't name reads as Explore says
-/// an unknown key.
+/// A model by the catalog's name for it when one is held, else by the words
+/// its id makes, as the model picker and a chat name it. A model the service
+/// doesn't name reads as Explore says an unknown key.
 pub fn model_name(model: &ModelFigures, names: &model_names::Names) -> String {
     named_model(model.model.as_deref(), model.provider.as_deref(), names)
 }
@@ -180,33 +180,50 @@ pub(super) fn named_model(
     let Some(id) = id else {
         return spend::Key::Unknown.label().into();
     };
-    let catalog = model_names::id(id, provider);
-    match names.get(&catalog).and_then(Option::as_ref) {
-        Some(held) => held.name.clone(),
-        None => id.rsplit('/').next().unwrap_or(id).into(),
-    }
+    model_names::shown(id, provider, names)
 }
 
-/// The models of an execution, in the service's order.
+/// The id a model's name stands for, which its tip shows: the service's own,
+/// as a person looks it up in a provider's documents or on a bill.
+pub fn model_id(model: &ModelFigures) -> Option<&str> {
+    model.model.as_deref().filter(|id| !id.is_empty())
+}
+
+/// The models of an execution by name, in the service's order, and the ids
+/// those names stand for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Models(pub Vec<String>);
+pub struct Models {
+    pub names: Vec<String>,
+    ids: Vec<String>,
+}
 
 impl Models {
     pub fn of(models: &[ModelFigures], names: &model_names::Names) -> Self {
-        Models(
-            models
+        Models {
+            names: models
                 .iter()
                 .map(|model| model_name(model, names))
                 .collect(),
-        )
+            ids: models
+                .iter()
+                .filter_map(model_id)
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    /// The exact ids of all the models, for the tip on their names; none
+    /// where the service gave no id.
+    pub fn tip(&self) -> Option<String> {
+        (!self.ids.is_empty()).then(|| self.ids.join(", "))
     }
 
     /// The table's two lines: the first model, with "+N more" beneath when
     /// there are more; a dash when there is none.
     pub fn cell(&self) -> (String, Option<String>) {
-        match self.0.first() {
+        match self.names.first() {
             None => (DASH.into(), None),
-            Some(first) => (first.clone(), more(self.0.len())),
+            Some(first) => (first.clone(), more(self.names.len())),
         }
     }
 
@@ -330,12 +347,17 @@ fn named(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|value| !value.is_empty())
 }
 
-/// The line under a detail's title: its Alfonso, its kind of work, and its
-/// project and workspace when it names them.
-pub fn subtitle(row: &Execution, labels: Labels) -> String {
+/// The line under a detail's `title`: its Alfonso, its kind of work unless
+/// the title already is that kind, and its project and workspace when it
+/// names them.
+pub fn subtitle(row: &Execution, title: &str, labels: Labels) -> String {
     let attribution = &row.attribution;
     let mut parts = vec![alfonso(row, labels)];
-    parts.extend(named(&attribution.workload).map(workload_name));
+    parts.extend(
+        named(&attribution.workload)
+            .map(workload_name)
+            .filter(|kind| kind != title),
+    );
     parts.extend(named(&attribution.project_id).map(|id| labels.project(id)));
     parts.extend(named(&attribution.workspace).map(|id| labels.workspace(id)));
     parts.join(" \u{b7} ")
@@ -363,10 +385,22 @@ pub fn start_cell(row: &Execution, zone: Zone) -> StartCell {
     StartCell {
         time: at.format("%H:%M").to_string(),
         date: Some(match row.start_source {
-            StartSource::FirstCall => format!("First call \u{b7} {date}"),
+            StartSource::FirstCall => first_call(&date),
             _ => date,
         }),
     }
+}
+
+fn first_call(date: &str) -> String {
+    format!("First call {date}")
+}
+
+/// The longest lines a start's date can take, one a month, which the column
+/// of the starts makes room for.
+pub fn widest_starts() -> impl Iterator<Item = String> {
+    (1..=12)
+        .filter_map(|month| chrono::NaiveDate::from_ymd_opt(2026, month, 28))
+        .map(|date| first_call(&date.format("%-d %b").to_string()))
 }
 
 /// The detail's heading over the start, with the zone's name.

@@ -16,7 +16,7 @@ use alfonso_core::panes::chat_files::{
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::{
     media,
-    outbox::{Outbox, Sent},
+    outbox::{Outbox, SavedFile, Sent},
     transcript::{Key, Message},
     upload::sha256,
 };
@@ -117,6 +117,8 @@ enum Ready {
     Prepared(Reserved, Vec<WithPicture>),
     AskPhotos(&'static str, u64, Vec<WithPicture>),
     ReaderPicture(String, Weak<[u8]>, Option<Vec<u8>>),
+    /// The small pictures of files that were in the box when the app closed.
+    Kept(Vec<WithPicture>),
 }
 
 struct WithPicture {
@@ -424,6 +426,19 @@ impl Files {
             changed |= self.keep_send(sent, message.map(|(_, message)| message));
         }
         changed
+    }
+
+    /// Makes the small pictures of the files that stand in `agent`'s message
+    /// box again after a start.
+    pub(crate) fn show_kept(&self, agent: &str, files: Vec<Staged>) {
+        if files.iter().any(|file| chat_files::is_picture(&file.mime)) {
+            self.work(agent, move || {
+                let made = files
+                    .into_iter()
+                    .map(|file| WithPicture::new((Ok(file), None)));
+                Ready::Kept(made.collect())
+            });
+        }
     }
 
     pub(crate) fn reader_picture(&self, digest: &str, original: &Arc<[u8]>) {
@@ -734,9 +749,10 @@ struct SayWant {
 
 /// A new row starts reading as soon as it is built near the viewport, just
 /// like a chat row showing a file part's picture.
-/// If the read couldn't start then, the row must still be in sight when a
-/// connection or a read slot becomes available.
-pub(crate) fn say_due(s: &App, which: impl Which) -> Vec<String> {
+/// If the read couldn't start then, or failed, the row must still be in sight
+/// when a connection or a read slot becomes available, or the pause after the
+/// failure ends.
+pub(crate) fn say_due(s: &App, which: impl Which, now: Instant) -> Vec<String> {
     let files = Shown::peek(&s.chat_files);
     let held = &files.by_artifact;
     let mut due = Vec::new();
@@ -756,7 +772,7 @@ pub(crate) fn say_due(s: &App, which: impl Which) -> Vec<String> {
                     .is_some_and(|at| seen.contains(&at))
             {
                 for id in &want.pictures {
-                    if asked.insert(id.clone()) {
+                    if held.chat_may_read(id, now) && asked.insert(id.clone()) {
                         due.push(id.clone());
                     }
                 }
@@ -765,6 +781,18 @@ pub(crate) fn say_due(s: &App, which: impl Which) -> Vec<String> {
         });
     }
     due
+}
+
+/// How long until the first picture on screen that couldn't be read is asked
+/// for again, for the window's wake.
+pub(crate) fn say_again_in(s: &App, now: Instant) -> Option<Duration> {
+    let store = &Shown::peek(&s.chat_files).by_artifact;
+    if !store.pauses() {
+        return None;
+    }
+    let shown = say_on_screen(s);
+    let ends = shown.iter().filter_map(|id| store.chat_pause_ends(id));
+    Some(ends.min()?.saturating_duration_since(now))
 }
 
 /// The stored pictures the `say` messages on screen in any window show.
@@ -1115,6 +1143,51 @@ fn prepare(s: &mut App, of: &Owner, files: Vec<Added>) {
     }
 }
 
+/// Stages the box's own words as a text file. It is already in memory and
+/// needs no image work. The caller clears the box only if it joined the tray.
+pub(super) fn stage_message_text(
+    s: &mut App,
+    which: impl Which,
+    chat: ChatRef,
+    text: String,
+) -> bool {
+    let of = Owner::of(s, which, chat);
+    let bounds = of.bounds(s);
+    let model = match &of {
+        Owner::Id(agent) => attachment_model(s, agent),
+        Owner::Quick(..) => None,
+    };
+    let budget = bounds
+        .document_bytes_per_request
+        .map(|limit| (limit, model.as_deref().unwrap_or("this model")));
+    let Some(mut own) = of.files(s).map(std::mem::take) else {
+        return false;
+    };
+    let added = own.by_type(
+        vec![("message.txt".into(), text.into_bytes(), None)],
+        of.target(s),
+    );
+    let (added, reserved) = own.reserve(added, bounds);
+    let joined = own.finish(
+        reserved,
+        added
+            .into_iter()
+            .map(|file| chat_files::prepare(file, bounds)),
+        of.target(s),
+        budget,
+    );
+    let staged = !joined.is_empty();
+    own.staged.extend(joined);
+    if let Some(files) = of.files(s) {
+        *files = own;
+    }
+    if staged {
+        of.changed(s);
+    }
+    refresh_quick(s, &of);
+    staged
+}
+
 fn prepared(files: Vec<Added>, bounds: Bounds) -> Vec<WithPicture> {
     files
         .into_iter()
@@ -1166,6 +1239,14 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
                 files.retain_display(digest, display);
                 changed = true;
             }
+            continue;
+        }
+        if let Ready::Kept(files) = ready {
+            for file in files {
+                // The file is in its box already; only its picture was missing.
+                let _ = file.install(&mut s.chat_files, &s.creatures);
+            }
+            changed = true;
             continue;
         }
         if let Ready::AskPhotos(field, batch, photos) = ready {
@@ -1230,7 +1311,7 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
                     of.changed(s);
                 }
             }
-            Ready::AskPhotos(..) | Ready::ReaderPicture(..) => unreachable!(),
+            Ready::AskPhotos(..) | Ready::ReaderPicture(..) | Ready::Kept(..) => unreachable!(),
         }
         let Owner::Id(agent) = of else {
             continue;
@@ -1374,6 +1455,7 @@ pub(super) fn paste_quick(
 
 use crate::{
     icons,
+    palette::Palette,
     ui::{MEDIUM, REGULAR, icon, pressable},
 };
 use rune::{Color, Cursor, El, SurfaceFit, TextStyle, col, el, row, text};
@@ -1385,6 +1467,24 @@ pub(super) fn words(value: impl Into<String>, size: f32, weight: f32, color: Col
 }
 
 const TILE: f32 = 52.;
+const MEDIA_RADIUS: f32 = 10.;
+const MEDIA_EDGE: f32 = 1.;
+
+/// Keep the frame outside the picture's rounded clip, so the clip cannot
+/// cut the border at the corners.
+pub(super) fn media_frame(frame: El, fill: Color, rim: Color) -> El {
+    frame
+        .radius(MEDIA_RADIUS)
+        .fill(fill)
+        .border(MEDIA_EDGE, rim)
+        .border_layout()
+}
+
+pub(super) fn media_pixels() -> El {
+    el().w_full()
+        .h_full()
+        .clip_rounded(MEDIA_RADIUS - MEDIA_EDGE)
+}
 
 /// The chat and ask trays crop the same display copy into a square.
 pub(crate) fn photo_tile(s: &App, file: &Staged, size: f32) -> El {
@@ -1398,14 +1498,14 @@ pub(crate) fn photo_tile(s: &App, file: &Staged, size: f32) -> El {
         .role("img")
         .label(file.name.clone());
     match s.chat_files.picture(picture_key(file)) {
-        Some(image) => picture_or_cannot(s, frame, image),
+        Some(image) => picture_or_cannot(s, frame, image, false),
         None => frame,
     }
 }
 
 /// `frame` filled with `image`, or, once it has failed to decode, with the
 /// mark that says it can't be shown ([`crate::pictures::cannot_show`]).
-fn picture_or_cannot(s: &App, frame: El, image: &Image) -> El {
+fn picture_or_cannot(s: &App, frame: El, image: &Image, inside_frame: bool) -> El {
     match crate::pictures::cannot_show(
         &s.picture_decodes,
         image,
@@ -1415,6 +1515,9 @@ fn picture_or_cannot(s: &App, frame: El, image: &Image) -> El {
         &s.palette,
     ) {
         Some(cannot) => frame.child(cannot),
+        None if s.picture_decodes.ready(image) && inside_frame => {
+            frame.child(media_pixels().pixels_fit(image.pixels(), SurfaceFit::Fill))
+        }
         None if s.picture_decodes.ready(image) => {
             frame.pixels_fit(image.pixels(), SurfaceFit::Fill)
         }
@@ -1449,7 +1552,7 @@ pub(crate) fn preparing_tile(p: &crate::palette::Palette, size: f32) -> El {
 }
 
 /// The control on the corner of a file's square that takes the file `name` out.
-fn take_out(
+pub(crate) fn take_out(
     p: &crate::palette::Palette,
     key: String,
     name: &str,
@@ -1475,16 +1578,53 @@ fn take_out(
     )
 }
 
-/// The files `staged` in the box over `chat`, and those `waiting` that aren't
-/// ready yet, each by its place and its name.
+/// Takes out the file at `index` of those that are gone from the box over
+/// `chat`.
+fn drop_lost(s: &mut App, which: impl Which, chat: ChatRef, index: usize) {
+    let owner = Owner::of(s, which, chat);
+    if owner.files(s).is_some_and(|files| files.remove_lost(index)) {
+        owner.changed(s);
+    }
+}
+
+/// A file with no picture: its name over `line`.
+pub(crate) fn named_tile(p: &Palette, name: &str, line: String, ink: Color) -> El {
+    row()
+        .h(TILE)
+        .gap(S8)
+        .px(S10)
+        .center_y()
+        .radius(8.)
+        .fill(p.sheet_2)
+        .border(1., p.rule)
+        .border_layout()
+        .child(icon(&icons::FILE_TEXT, 18., p.ink_3))
+        .child(
+            col()
+                .min_w(0.)
+                .shrink()
+                .max_w(190.)
+                .child(
+                    words(name.to_owned(), 12.5, MEDIUM, p.ink)
+                        .truncate_middle()
+                        .shrink(),
+                )
+                .child(words(line, 11.5, REGULAR, ink)),
+        )
+}
+
+/// The files `staged` in the box over `chat`, those `lost` since the app last
+/// ran, and those `waiting` that aren't ready yet, each by its place and its
+/// name.
 pub(super) fn tray<'a>(
     s: &App,
     chat: ChatRef,
     staged: &[Staged],
+    lost: &[SavedFile],
     waiting: impl Iterator<Item = (u64, &'a str)>,
 ) -> Option<El> {
     let mut waiting = waiting.peekable();
-    if staged.is_empty() && waiting.peek().is_none() {
+    if staged.is_empty() && lost.is_empty() && waiting.peek().is_none() {
         return None;
     }
     let p = &s.palette;
@@ -1511,28 +1651,7 @@ pub(super) fn tray<'a>(
                 },
             )
         } else {
-            row()
-                .h(TILE)
-                .gap(S8)
-                .px(S10)
-                .center_y()
-                .radius(8.)
-                .fill(p.sheet_2)
-                .border(1., p.rule)
-                .border_layout()
-                .child(icon(&icons::FILE_TEXT, 18., p.ink_3))
-                .child(
-                    col()
-                        .min_w(0.)
-                        .shrink()
-                        .max_w(170.)
-                        .child(
-                            words(file.name.clone(), 12.5, MEDIUM, p.ink)
-                                .truncate_middle()
-                                .shrink(),
-                        )
-                        .child(words(chat_files::size_label(file), 11.5, REGULAR, p.ink_3)),
-                )
+            named_tile(p, &file.name, chat_files::size_label(file), p.ink_3)
         };
         let owner = chat.owned();
         row()
@@ -1546,6 +1665,23 @@ pub(super) fn tray<'a>(
                 &file.name,
                 move |s, tx| unstage(s, tx.window_key(), owner.as_ref(), index),
             ))
+    });
+    let lost = lost.iter().enumerate().map(|(index, file)| {
+        let owner = chat.owned();
+        let gone = alfonso_core::wire::files::Failure::Missing.words();
+        let act = move |s: &mut App, tx: &mut Tx| {
+            drop_lost(s, tx.window_key(), owner.as_ref(), index);
+        };
+        row()
+            .key(format!("lost-{index}"))
+            .min_w(0.)
+            .shrink()
+            .child(
+                named_tile(p, file.name(), gone, p.danger)
+                    .min_w(0.)
+                    .shrink(),
+            )
+            .child(take_out(p, format!("drop-lost-{index}"), file.name(), act))
     });
     let waiting = waiting.map(|(place, name)| {
         let owner = chat.owned();
@@ -1569,6 +1705,7 @@ pub(super) fn tray<'a>(
             .pr(20.)
             .pt(S12)
             .children(staged)
+            .children(lost)
             .children(waiting),
     )
 }
@@ -1678,19 +1815,17 @@ pub(super) fn message_files(
                     _ => false,
                 };
                 if image.is_some() || waiting || failed {
-                    let frame = el()
-                        .key(key)
-                        .role("img")
-                        .label(file.name.clone())
-                        .size(SENT_PICTURE_SIDE, SENT_PICTURE_SIDE)
-                        .radius(10.)
-                        .clip_rounded(10.)
-                        .fill(p.sheet_2)
-                        .border(1., p.rule)
-                        .border_layout();
+                    let frame = media_frame(
+                        el().key(key)
+                            .role("img")
+                            .label(file.name.clone())
+                            .size(SENT_PICTURE_SIDE, SENT_PICTURE_SIDE),
+                        p.sheet_2,
+                        p.rule,
+                    );
                     return openable(
                         match image {
-                            Some(image) => picture_or_cannot(s, frame, image),
+                            Some(image) => picture_or_cannot(s, frame, image, true),
                             None if failed => frame.child(crate::pictures::cannot(
                                 alfonso_core::panes::reader::PICTURE_CANT_SHOW,
                                 false,
@@ -1751,16 +1886,9 @@ pub(super) fn video_tile(
     image: Option<&Image>,
     length: Option<String>,
 ) -> El {
-    let mut tile = el()
-        .key(key)
-        .size(width, height)
-        .radius(10.)
-        .clip_rounded(10.)
-        .fill(p.sheet_2)
-        .border(1., p.rule)
-        .border_layout();
+    let mut tile = media_frame(el().key(key).size(width, height), p.sheet_2, p.rule);
     if let Some(image) = image {
-        tile = tile.pixels_fit(image.pixels(), SurfaceFit::Fill);
+        tile = tile.child(media_pixels().pixels_fit(image.pixels(), SurfaceFit::Fill));
     }
     let play = width.min(height).min(32.);
     tile = tile.child(

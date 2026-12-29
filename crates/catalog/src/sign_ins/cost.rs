@@ -18,7 +18,7 @@ pub use dispatch::{DispatchEffects, DispatchOutcome, DispatchTicket, EditDeliver
 use editor::Editor;
 pub use editor::{
     AllowanceInput, Choice, EditRefusal, EditorView, LookupTicket, OpeningCreated, OpeningToken,
-    Owner, Prepared, Proposal, ProposalRefusal, ReviewToken, SAVE_COST, face,
+    Owner, Prepared, Proposal, ProposalRefusal, Reread, ReviewToken, SAVE_COST, face,
 };
 pub use period::Period;
 
@@ -34,6 +34,7 @@ pub struct InventorySequence(pub u64);
 pub struct CalendarRevision(pub u64);
 
 /// A connector list reply, stamped with its sequence and generation at issue.
+#[derive(Clone, Copy)]
 pub struct InventoryDelivery<'a> {
     pub rows: &'a [Connector],
     pub sequence: InventorySequence,
@@ -101,13 +102,15 @@ impl Coordinator {
         self.high_water = Some(delivery.sequence);
         self.inventory_current = true;
         self.dispatches.accept_inventory(delivery.sequence);
-        self.editor.accept_inventory(delivery.rows);
+        self.editor.accept_inventory(delivery, &self.dispatches);
         InventoryAcceptance::Accepted(self.balances.accept_inventory(delivery.rows, demand))
     }
 
-    /// Retires balances without allowing an old list to become current again.
+    /// Retires balances without allowing an old list to become current again,
+    /// and every opening that waited for a list to say what its key is now.
     pub fn withdraw_inventory(&mut self) {
         self.inventory_current = false;
+        self.editor.end_waiting();
         self.balances.retire();
     }
 
