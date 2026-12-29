@@ -215,11 +215,11 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
     let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     for models in [&empty, &Models::new()] {
         let (shown, missing) = shop_with(models, &ready, &fresh);
-        assert!(
-            shown
-                .iter()
-                .all(|one| one.words == starting && one.act.is_none())
-        );
+        assert!(shown.iter().all(|one| one.words == starting));
+        // Waiting may not help, so the way to a sign-in is there at once.
+        let sign_ins = Act::Open(crate::panes::empty_models::Open::SignIns);
+        assert_eq!(shown[0].act.as_ref().map(|(_, act)| act), Some(&sign_ins));
+        assert_eq!(shown[1].act, None);
         assert_eq!(missing.as_deref(), Some("OpenCode 2 is still starting."));
     }
     assert!(shop_with(&failed, &ready, &fresh).0[0].act.is_some());
@@ -233,15 +233,12 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
 }
 
 #[test]
-fn a_new_program_waits_for_routings_look_unless_the_settings_leave_no_model() {
+fn a_new_program_waits_only_while_routing_names_no_reason() {
     use crate::panes::empty_models;
     use crate::wire::head_model::EmptyReason;
     let ready = Programs::shown(rows("status-opencode-ready"));
     for (choices, open) in empty_models::examples() {
-        // "No sign-in fits" is what routing said before the program was there.
-        let reason = choices
-            .empty_reason
-            .filter(|reason| *reason != EmptyReason::NoLoginFits);
+        let reason = choices.empty_reason;
         let models = list(ModelList::read(choices, false));
         let (shown, _) = shop_with(&models, &ready, &BTreeSet::from(["opencode2"]));
         let expected = empty_models::notice(
@@ -252,7 +249,7 @@ fn a_new_program_waits_for_routings_look_unless_the_settings_leave_no_model() {
         assert_eq!(shown[0].words, expected.words);
         assert_eq!(
             shown[0].act.as_ref().map(|(_, act)| act),
-            reason.and(open).map(Act::Open).as_ref()
+            Some(&Act::Open(open.unwrap_or(empty_models::Open::SignIns)))
         );
         assert_eq!(shown[1].act, None);
     }

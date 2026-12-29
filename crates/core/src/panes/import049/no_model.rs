@@ -15,10 +15,9 @@ use super::{ChatRef, TRY_AGAIN, harness_words, runner_of};
 use crate::panes::{empty_models, harness_install as install};
 use crate::wire::head_model::EmptyReason;
 
-/// How long after a program became ready an empty list says nothing yet, also
-/// when routing says that no sign-in fits. Later the list is empty because
-/// none works with the program, such as a company gateway's key with OpenCode,
-/// and waiting doesn't help.
+/// How long after a program became ready an empty list without a reason says
+/// nothing yet. When routing says that no sign-in fits, waiting doesn't help,
+/// so that counts at once.
 pub const FRESH: Duration = crate::wire::harness_programs::NOT_LOOKED_AT;
 
 /// How long to wait before routing's empty list is read again while a page
@@ -81,12 +80,6 @@ fn why(harness: &str, models: &Models, stands: Stands) -> Why {
         return match program.map(|program| (program, programs::offer(program, stands))) {
             Some((_, Some(Offer::Unread))) => Why::Reading,
             Some((program, Some(offer))) => Why::Program(program, offer),
-            // Its answer is still from before the installation.
-            Some((program, None))
-                if reason == EmptyReason::NoLoginFits && stands.fresh.contains(runs) =>
-            {
-                Why::Starting(program)
-            }
             _ => Why::Empty(reason),
         };
     }
@@ -123,6 +116,7 @@ fn installed(program: &str) -> &str {
 /// its Model field.
 pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoModel> {
     let mut told: Vec<&str> = Vec::new();
+    let opens = |open: empty_models::Open| (open.label().to_owned(), Act::Open(open));
     project
         .ordered()
         .into_iter()
@@ -133,9 +127,11 @@ pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoMode
             told.push(harness);
             let (words, act, failed) = match why(harness, models, stands) {
                 Why::Reading => (READING_MODELS.into(), None, false),
+                // A computer without a sign-in gets no model from waiting, so
+                // the way to one stands beside the words.
                 Why::Starting(program) => (
                     empty_models::notice(installed(program), EmptyReason::ListPending, None).words,
-                    None,
+                    first.then(|| opens(empty_models::Open::SignIns)),
                     false,
                 ),
                 Why::Program(program, offer) => {
@@ -149,11 +145,8 @@ pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoMode
                 }
                 Why::Empty(reason) => {
                     let notice = empty_models::notice(&harness_words(harness), reason, None);
-                    let act = notice
-                        .open
-                        .filter(|_| first)
-                        .map(|open| (open.label().into(), Act::Open(open)));
-                    (notice.words, act, false)
+                    let open = notice.open.unwrap_or(empty_models::Open::SignIns);
+                    (notice.words, first.then(|| opens(open)), false)
                 }
             };
             NoModel {

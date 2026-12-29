@@ -35,6 +35,9 @@ mod presence;
 const LONG: Duration = Duration::from_secs(60);
 /// The shortest real deadline that still lets a live session answer at once.
 const BRIEF: Duration = Duration::from_millis(300);
+/// For a read that has to be on the wire before it times out. On a computer
+/// that runs every test at once, [`BRIEF`] can pass before the read is sent.
+const HELD: Duration = Duration::from_secs(3);
 
 async fn within<T>(work: impl Future<Output = T>) -> T {
     timeout(LIMIT, work)
@@ -379,9 +382,9 @@ async fn a_huge_deadline_is_sent_capped_and_a_held_read_times_out_at_its_cutoff(
     assert_eq!(answer.unwrap(), b"{}");
 
     let started = tokio::time::Instant::now();
-    let (answer, held) = tokio::join!(read(&link, BRIEF), far.call());
+    let (answer, held) = tokio::join!(read(&link, HELD), far.call());
     assert_eq!(answer, Err(LinkError::TimedOut));
-    assert!(started.elapsed() >= BRIEF);
+    assert!(started.elapsed() >= HELD);
     // After the cutoff only a cancel for that read may follow it on the wire.
     // The library sends none when its own deadline ended the read first.
     answered(&link, &mut far, b"later").await;

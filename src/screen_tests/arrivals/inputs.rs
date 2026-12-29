@@ -158,17 +158,15 @@ fn message(ordinal: u64, text: &str) -> transcript::Message {
     .unwrap()
 }
 
+/// The Fonso the page is about. A page about no Fonso gets one it shows nothing
+/// of, so that a run doesn't depend on whether the page happens to draw the
+/// face of the one the model lists first.
 pub(in crate::screen_tests) fn agent_case(rt: &Runtime<App>) -> String {
-    rt.state
-        .view_of(crate::state::FIRST)
-        .root
-        .group_subjects()
-        .first()
-        .map(|(_, agent)| *agent)
-        .or_else(|| rt.state.current_agent(crate::state::FIRST))
-        .or_else(|| rt.state.model.agents.first().map(|agent| agent.id.as_str()))
-        .unwrap()
-        .to_owned()
+    let view = rt.state.view_of(crate::state::FIRST);
+    match view.root.group_subjects().first() {
+        Some((_, agent)) => (*agent).to_owned(),
+        None => other_agent(rt),
+    }
 }
 
 /// A Fonso the page shows nothing of, the same one in every run: the model

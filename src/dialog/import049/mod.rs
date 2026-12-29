@@ -1514,6 +1514,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    // A model that comes puts the Model menu where the button of the empty list
+    // stood. It is another element, so the keyboard is handed to it.
+    if changed
+        && let Some(at) = (0..page_size(s, which)).find(|at| {
+            tx.focused()
+                .is_some_and(|focused| focused == model_key(*at))
+        })
+    {
+        crate::ui::focus_when_shown(tx, model_key(at));
+    }
     if opened(s, which).is_some_and(|sheet| sheet.returns_to.is_some())
         && let Some(key) = opened_mut(s, which).and_then(|sheet| sheet.returns_to.take())
     {
@@ -1527,6 +1537,21 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         tx.instant();
     }
     changed
+}
+
+/// How many Fonsos the project's page on screen has; none on another page.
+fn page_size(s: &App, which: WindowId) -> usize {
+    let Some(sheet) = opened(s, which) else {
+        return 0;
+    };
+    match sheet.stage {
+        Stage::Project(at) => sheet
+            .setup
+            .projects
+            .get(at)
+            .map_or(0, |project| project.alfonsos.len()),
+        _ => 0,
+    }
 }
 
 /// Notes the row of a list that has the keyboard, so that Tab comes back to

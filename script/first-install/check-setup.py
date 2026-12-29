@@ -52,10 +52,9 @@ def check(target, source, dist):
     # If CortexKit updates during the build, some systems may pick up a newer
     # installer. Check all five used the same version of its command line tool.
     version = (source / 'ck-version.txt').read_bytes()
-    # Older versions time out after 30 seconds even if the first download
-    # is still making progress on a slow connection.
-    if not re.fullmatch(rb'\d+\.\d+\.\d+\n', version) or tuple(map(int, version.split(b'.'))) < (0, 25, 53):
-        sys.exit(f'{target}: Alfonso Setup requires ck 0.25.53 or newer')
+    # Older versions refuse to install beside an existing Magic Context.
+    if not re.fullmatch(rb'\d+\.\d+\.\d+\n', version) or tuple(map(int, version.split(b'.'))) < (0, 25, 65):
+        sys.exit(f'{target}: Alfonso Setup requires ck 0.25.65 or newer')
     (dist / f'setup-ck-{target}.txt').write_bytes(version)
     print(f'{target}: verified the bundled ck {version.decode().strip()} and its license texts')
 

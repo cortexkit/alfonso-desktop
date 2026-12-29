@@ -20,6 +20,8 @@ use crate::dialog::harness_program;
 struct Served {
     /// Whether routing offers a model; none when it can't be read.
     models: Option<bool>,
+    /// Why routing offers no model, when it says so.
+    reason: Option<&'static str>,
     /// The project whose check the person declines.
     declined: Option<&'static str>,
 }
@@ -47,6 +49,7 @@ fn serve(op: Op, params: &Value, served: &Served) -> Result<Vec<u8>, CallError> 
             Some(true) => answer(op, params, &Watch::Unknown),
             Some(false) => Ok(json!({"result": {
                 "catalog_version": "2", "runner_module": params["runner_module"], "models": [],
+                "empty": {"reason": served.reason},
             }})
             .to_string()
             .into_bytes()),
@@ -837,4 +840,40 @@ fn a_program_counts_as_starting_until_routing_has_looked_at_it() {
         rect_of(&rt, &model_key(0)).is_some(),
         "Open Sign-ins & keys"
     );
+}
+
+/// On a computer without any sign-in the page never waits for the program that
+/// was just installed: it says what is missing, and leads there and back.
+#[test]
+fn a_missing_sign_in_is_said_at_once_after_the_installation() {
+    let served = Served {
+        reason: Some("no_login_fits"),
+        ..empty()
+    };
+    let (mut rt, sent, serves) = walk(Stage::Project(0), NONE, OPENCODE_MISSING, served);
+    rt.update(|s, _| name_workspace(s, "Home", 0));
+    act(&mut rt, By::Pointer, &model_key(0));
+    act(&mut rt, By::Pointer, harness_program::MAIN);
+    answered(&mut rt, opencode(OPENCODE_INSTALLING));
+    act(&mut rt, By::Pointer, harness_program::CLOSE);
+    status(&mut rt, Ok(beside_pi(OPENCODE_INSTALLING)));
+    pass(&mut rt, 1.);
+    status(&mut rt, Ok(beside_pi(OPENCODE_READY)));
+    let says = "No sign-in or key here works with OpenCode 2. Add one, or sign in again.";
+    assert_eq!(words_of(&rt, &no_model::key(0)).as_deref(), Some(says));
+    assert_eq!(foot(&rt).as_deref(), Some("No model for Notes yet."));
+
+    act(&mut rt, By::Pointer, &model_key(0));
+    assert_eq!(
+        rt.state.view_of(crate::state::FIRST).template_name(),
+        crate::panes::sign_ins::TITLE
+    );
+    serves.lock().unwrap().models = Some(true);
+    rt.update(open);
+    model_menu(&mut rt);
+    assert_eq!(stage(&rt.state), Some(Stage::Project(0)));
+    assert_eq!(sheet(&rt).setup.projects[0].alfonsos[0].name, "Notes");
+    assert_eq!(foot(&rt), None);
+    assert_eq!(installs(&rt), install(), "installed once");
+    assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
 }
