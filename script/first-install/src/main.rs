@@ -30,10 +30,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "windows-arm64",
     ] {
         let program = &core["assets"][target]["ck"];
-        let expected = format!(
+        // The list may name CortexKit's own copy of a release file. The copy
+        // stands under the file's SHA-256, and the release it was taken from
+        // stays named beside it.
+        let release = format!(
             "https://github.com/cortexkit/subconscious/releases/download/subc-core-v{version}/ck-{target}.zip"
         );
-        if program["url"] != expected || program["reports"] != version {
+        let copy = format!(
+            "https://cortexkit.io/releases/v1/files/{}/ck-{target}.zip",
+            program["sha256"].as_str().unwrap_or_default()
+        );
+        let source = program.get("source_url").unwrap_or(&program["url"]);
+        let known = program["url"] == release || program["url"] == copy;
+        if *source != release || !known || program["reports"] != version {
             return Err(format!("missing or inconsistent ck for {target}").into());
         }
         manifest.insert(target.into(), program.clone());

@@ -5,8 +5,11 @@ on:
     branches: [master, 'release/v[0-9]*']
   pull_request:
 
+# A newer commit stops the tests of an older one, except on a release branch:
+# Windows takes hours there, and a change of the packaging alone must not throw
+# that away.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ startsWith(github.ref_name, 'release/') && github.sha || 'newest' }}
   cancel-in-progress: true
 
 permissions:
