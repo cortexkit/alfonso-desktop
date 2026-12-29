@@ -54,6 +54,47 @@ fn beside() -> (Rig, Arc<Recorder>, QuickChatKey) {
     (rig, a, chat)
 }
 
+#[test]
+fn delivery_proof_return_obeys_pending_upload_after_an_edit() {
+    let (mut rig, a, chat) = beside();
+    put_recorded_picture(&mut rig, &chat, Runner::ModelRunner);
+    rig.frames(2);
+    type_words(&mut rig.rt, &chat, WORDS);
+    a.take_captured();
+    let first = a.hold_next("upload.begin");
+    queue_picture(&a);
+    next_id(&mut rig, "quick-picture");
+    send(&mut rig, &chat);
+    rig.settle();
+    assert_eq!(rig.host().chats.pending(&chat).count(), 1);
+    type_words(&mut rig.rt, &chat, " Include the shelf.");
+    assert!(
+        box_words(&rig, &chat)
+            .unwrap()
+            .contains("Include the shelf.")
+    );
+    assert!(rig.host().chats.sending(1, &chat));
+    assert!(
+        element(&rig.rt, SEND).is_none_or(|el| el.disabled),
+        "Send is still available"
+    );
+    let second = a.hold_next("upload.begin");
+    next_id(&mut rig, "quick-correction");
+    settle_gate(&mut rig.rt);
+    return_in_box(&mut rig.rt, &chat);
+    rig.frames(3);
+    let count = rig.host().chats.pending(&chat).count();
+    let requests = writes(&a);
+    drop((first, second));
+    assert_eq!(
+        count,
+        1,
+        "new attempt while Send was disabled: {:?}",
+        methods(&requests)
+    );
+    assert_eq!(methods(&requests), ["upload.begin"]);
+}
+
 /// A message's picture is still going up when its window shows another
 /// session, or the form of a new one, and comes straight back: no further
 /// step of it goes. The words and the picture are still in the box, and a

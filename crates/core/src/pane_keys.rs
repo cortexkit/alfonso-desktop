@@ -57,7 +57,6 @@ pub const COMPUTERS: Hints = &[
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
-    ("u", "Unpair"),
     ("e", "Removed computers"),
 ];
 
@@ -72,7 +71,6 @@ pub const COMPUTERS_WITH_ID: Hints = &[
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
-    ("u", "Unpair"),
     ("y", "Copy pairing id"),
     ("e", "Removed computers"),
 ];
@@ -88,7 +86,6 @@ pub const COMPUTERS_RENAMEABLE: Hints = &[
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
-    ("u", "Unpair"),
     ("r", "Rename this computer"),
     ("y", "Copy pairing id"),
     ("e", "Removed computers"),

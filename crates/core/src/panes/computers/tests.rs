@@ -596,7 +596,7 @@ fn online_never_overrules_a_paired_computers_link_or_the_lists_order() {
 fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
     use crate::gate::Press;
     use crate::wire::remote_pairing::RemotePairing;
-    use actions::{ActionKey, UnpairPress};
+    use actions::UnpairPress;
 
     let mut held = Computers::default();
     held.apply_read(Ok((
@@ -629,13 +629,13 @@ fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
             .detail
             .unwrap();
         for button in &detail.buttons {
-            match button.action() {
-                Some(ActionKey::Add) => {
+            match button.action {
+                super::RowAction::Add => {
                     let chooser = super::remote::Adding::choose(id);
                     assert!(chooser.picking());
                     assert_eq!(chooser.target, id);
                 }
-                Some(ActionKey::Unpair) => {
+                super::RowAction::Unpair => {
                     let UnpairPress::Send(operation) =
                         actions::unpair_press(id, Some(id), Press::Direct)
                     else {
@@ -692,6 +692,7 @@ fn computers_closed_row_has_no_number_action_for_the_gate() {
             Some(ActionKey::Switch(_))
         ));
     }
+    assert!(action_key("u", true, None, &state).is_none());
     for key in ["u", "a", "enter", "escape", "r", "m", "n", "c"] {
         assert!(
             action_key(key, false, None, &state).is_none(),

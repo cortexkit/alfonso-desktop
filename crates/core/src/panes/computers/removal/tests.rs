@@ -457,7 +457,7 @@ fn the_button_stands_last_on_every_row_but_this_computers_and_a_removed_ones() {
         buttons,
         [
             button("Add a phone or app to My laptop", "a", true),
-            button("Unpair My laptop", "u", true),
+            ("Unpair My laptop".to_owned(), None, true),
             button("Remove from your account…", "t", true),
         ]
     );

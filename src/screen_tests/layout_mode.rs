@@ -198,6 +198,10 @@ fn letters_shared_with_layout_keep_their_pane_actions_on_a_page() {
     press_key(&mut rt, Key::Enter);
     assert!(super::labelled(&rt, "Unpair Office Mac").is_some());
     letter(&mut rt, "u");
+    assert!(super::labelled(&rt, "Press again to unpair").is_none());
+    let unpair = super::labelled(&rt, "Unpair Office Mac").expect("U leaves the button unarmed");
+    click(&mut rt, unpair);
+    settle(&mut rt, 3);
     assert!(super::labelled(&rt, "Press again to unpair").is_some());
 
     let reader = on_page(

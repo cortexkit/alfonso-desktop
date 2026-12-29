@@ -733,11 +733,9 @@ fn computer_detail(
         .into_iter()
         .filter_map(|button| {
             let cap = button.cap;
-            let drawn = match button.action()? {
-                access::ActionKey::Remove => removal::row_button(s, pane, id),
-                access::ActionKey::Add
-                    if !s.panes.computers.adding_open(&s.data.remote_pairing) =>
-                {
+            let drawn = match button.action {
+                rules::RowAction::Remove => removal::row_button(s, pane, id),
+                rules::RowAction::Add if !s.panes.computers.adding_open(&s.data.remote_pairing) => {
                     let id = id.to_owned();
                     let key = format!("computers-{pane}-add-to-{id}");
                     press_if(
@@ -757,20 +755,24 @@ fn computer_detail(
                     )
                 }
                 // The question stands in its place, below.
-                access::ActionKey::Unpair if question.is_some() => return None,
-                access::ActionKey::Unpair => {
+                rules::RowAction::Unpair if question.is_some() => return None,
+                rules::RowAction::Unpair => {
                     let id = id.to_owned();
                     let enabled = button.enabled && !changes.unpair_waits;
                     let armed = armed && enabled;
                     let label = access::unpair_label(&button.label, armed, changes.unpairing);
                     let face = if armed {
-                        control(label, &Control::Primary, Size::Compact, p).fill(p.ink)
+                        action::button(p, label, Weight::Primary, Size::Compact, true).fill(p.ink)
                     } else {
-                        control_if(label, &Control::Plain, Size::Compact, enabled, p)
-                    };
+                        action::button(p, label, Weight::Plain, Size::Compact, enabled)
+                    }
+                    .min_w(0.)
+                    .shrink()
+                    .focus_on_press()
+                    .press_on_return();
                     press_if(
                         enabled,
-                        face.key(format!("computers-{pane}-unpair-{id}")),
+                        face.key(unpair::computer_key(pane, &id)),
                         move |s: &mut App, tx: &mut Tx| actions::unpair(s, pane, &id, tx),
                     )
                 }
@@ -1154,11 +1156,9 @@ fn control_face(label: String, look: &Control, p: &Palette, mark: Option<El>) ->
         )
 }
 
-/// Tab in the Computers pane `pane`, backwards when `back`: moves through the
-/// controls of an open question about unpairing, then through the buttons of
-/// the lines about pairs under the list, then to the account card's quiet
-/// button. False with none of them there, or none left that way, so Tab goes
-/// on to the next pane.
+/// Tab reaches Unpair or its open question, then the buttons about pairs
+/// under the list and the account card. When none remain in this direction,
+/// let Tab go on to the next pane.
 pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
     let mut controls = unpair::controls(s, window, pane);
@@ -1198,9 +1198,6 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     };
     if removal::key(s, pane, key, tx) || onward::key(s, pane, key, tx) {
-        return true;
-    }
-    if unpair::key(s, pane, key, tx) {
         return true;
     }
     if one_step::key(s, pane, key, tx) || device_access::key(s, pane, key, tx) {

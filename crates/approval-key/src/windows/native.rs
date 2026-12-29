@@ -28,7 +28,10 @@ use hello_bindings::{IKeyCredentialManagerCreateWithWindowStatics, IKeyCredentia
 
 pub(super) struct Windows;
 
-const APPROVAL: &str = "dev.cortexkit.alfonso.approval-key/v1/";
+// Windows Hello rejects a slash in a credential name before it even
+// checks whether the key exists. Credential Manager is a separate store.
+const APPROVAL: &str = "dev.cortexkit.alfonso.approval-key-v1-";
+const OLD_APPROVAL: &str = "dev.cortexkit.alfonso.approval-key/v1/";
 const PUBLIC: &str = "dev.cortexkit.alfonso.approval-key/deposit-record-v1";
 const PRIVATE: &str = "dev.cortexkit.alfonso.approval-key/deposit-secret-v1";
 
@@ -42,7 +45,7 @@ impl System for Windows {
 
     fn find_approval(&self, name: &str) -> Result<ApprovalPublic, KeyError> {
         let _apartment = Apartment::new()?;
-        public_half(&open_credential(&approval_name(name))?)
+        public_half(&open_approval(name)?.1)
     }
 
     fn create_approval(&self, name: &str, window: WindowId) -> Result<ApprovalPublic, KeyError> {
@@ -63,9 +66,8 @@ impl System for Windows {
 
     fn delete_approval(&self, name: &str) -> Result<(), KeyError> {
         let _apartment = Apartment::new()?;
-        let name = approval_name(name);
-        match open_credential(&name) {
-            Ok(_) => delete_credential(&name),
+        match open_approval(name) {
+            Ok((stored, _)) => delete_credential(&stored),
             Err(KeyError::Gone(KeyKind::Approval)) => Ok(()),
             Err(error) => Err(error),
         }
@@ -79,7 +81,7 @@ impl System for Windows {
         bytes: &[u8],
     ) -> Result<Vec<u8>, KeyError> {
         let _apartment = Apartment::new()?;
-        let credential = open_credential(&approval_name(name))?;
+        let (_, credential) = open_approval(name)?;
         if &public_half(&credential)? != public || u32::try_from(bytes.len()).is_err() {
             return Err(KeyError::Backend);
         }
@@ -145,12 +147,37 @@ fn approval_name(name: &str) -> HSTRING {
     HSTRING::from(format!("{APPROVAL}{name}"))
 }
 
-fn open_credential(name: &HSTRING) -> Result<KeyCredential, KeyError> {
-    let result = KeyCredentialManager::OpenAsync(name)
-        .and_then(|operation| operation.join())
-        .map_err(hello_error)?;
-    retrieve(result, true)
+fn open_approval(slot: &str) -> Result<(HSTRING, KeyCredential), KeyError> {
+    find_named(slot, |name| {
+        KeyCredentialManager::OpenAsync(name)
+            .and_then(|operation| operation.join())
+            .map(|result| retrieve(result, true))
+    })
 }
+
+// If an older Windows version accepted the original spelling, keep
+// using that key. Only an explicit NotFound on the new name permits
+// this lookup. Never treat a failure to read an existing key as absence.
+fn find_named<T>(
+    slot: &str,
+    mut open: impl FnMut(&HSTRING) -> windows_core::Result<Result<T, KeyError>>,
+) -> Result<(HSTRING, T), KeyError> {
+    let name = approval_name(slot);
+    match open(&name).map_err(hello_error)? {
+        Err(KeyError::Gone(KeyKind::Approval)) => {
+            let old = HSTRING::from(format!("{OLD_APPROVAL}{slot}"));
+            match open(&old) {
+                Err(error) if error.code() == NTE_INVALID_PARAMETER => {
+                    Err(KeyError::Gone(KeyKind::Approval))
+                }
+                result => result.map_err(hello_error)?.map(|key| (old, key)),
+            }
+        }
+        result => result.map(|key| (name, key)),
+    }
+}
+
+const NTE_INVALID_PARAMETER: HRESULT = HRESULT(0x80090027u32 as i32);
 
 fn delete_credential(name: &HSTRING) -> Result<(), KeyError> {
     KeyCredentialManager::DeleteAsync(name)
@@ -259,5 +286,59 @@ fn keyring_error(error: keyring::Error) -> KeyError {
     match error {
         keyring::Error::NoStorageAccess(_) => KeyError::StoreUnavailable,
         _ => KeyError::Backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_lookup_uses_the_same_valid_name_as_creation_and_rejects_other_errors() {
+        let slot = "a".repeat(64);
+        let current = approval_name(&slot);
+        assert_eq!(
+            current.to_string(),
+            format!("dev.cortexkit.alfonso.approval-key-v1-{slot}")
+        );
+        let mut calls = 0;
+        let result = find_named(&slot, |name| {
+            calls += 1;
+            if name == &current {
+                Ok(Err::<(), _>(KeyError::Gone(KeyKind::Approval)))
+            } else {
+                Err(Error::from_hresult(NTE_INVALID_PARAMETER))
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(result, Err(KeyError::Gone(KeyKind::Approval)));
+        assert_eq!(
+            find_named::<()>(&slot, |_| Err(Error::from_hresult(NTE_INVALID_PARAMETER))),
+            Err(KeyError::Backend)
+        );
+        let locked = find_named::<()>(&slot, |name| {
+            if name == &current {
+                Ok(Err(KeyError::Gone(KeyKind::Approval)))
+            } else {
+                Err(Error::from_hresult(E_ACCESSDENIED))
+            }
+        });
+        assert_eq!(locked, Err(KeyError::StoreUnavailable));
+    }
+
+    #[test]
+    fn hello_lookup_keeps_the_name_of_the_key_it_found() {
+        let slot = "b".repeat(64);
+        for prefix in [APPROVAL, OLD_APPROVAL] {
+            let stored = HSTRING::from(format!("{prefix}{slot}"));
+            let found = find_named(&slot, |name| {
+                Ok(if name == &stored {
+                    Ok(42)
+                } else {
+                    Err(KeyError::Gone(KeyKind::Approval))
+                })
+            });
+            assert_eq!(found, Ok((stored, 42)));
+        }
     }
 }

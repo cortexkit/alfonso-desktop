@@ -198,6 +198,21 @@ fn open_app(rt: &mut Runtime<App>) {
 }
 
 #[test]
+fn typing_u_neither_arms_nor_confirms_unpair() {
+    let calls = CallsSeen::default();
+    let mut rt = window(&calls, answer);
+    assert!(offered(&rt, "Unpair Test workshop").is_some());
+    key(&mut rt, "u");
+    key(&mut rt, "u");
+    assert!(calls.ops().is_empty(), "typing unpaired a computer");
+    assert!(offered(&rt, "Unpair Test workshop").is_some());
+    hit(&mut rt, "Unpair Test workshop");
+    key(&mut rt, "u");
+    assert!(calls.ops().is_empty(), "typing confirmed an armed button");
+    assert!(offered(&rt, "Press again to unpair").is_some());
+}
+
+#[test]
 fn unpair_arms_before_sending_once_and_expires_if_left_alone() {
     let calls = CallsSeen::default();
     let mut rt = window(&calls, answer);
@@ -207,9 +222,12 @@ fn unpair_arms_before_sending_once_and_expires_if_left_alone() {
     wait(&mut rt, 5.1);
     assert!(labelled(&rt, "Unpair Test workshop").is_some());
     assert!(calls.ops().is_empty());
-    key(&mut rt, "u");
+    hit(&mut rt, "Unpair Test workshop");
     assert!(labelled(&rt, "Press again to unpair").is_some());
-    key(&mut rt, "u");
+    // Both the click counter and the armed button use the window clock.
+    // A second click inside the double-click interval must not confirm.
+    rt.frame(0.6);
+    hit(&mut rt, "Press again to unpair");
     assert_eq!(calls.ops(), [Op::CallosumUnpair]);
     calls.expect(0, Op::CallosumUnpair, br#"{"method":"callosum.unpair","params":{"fingerprint":"cccccccccccccccccccccccccccccccc"}}"#);
 }
@@ -777,6 +795,8 @@ fn a_scripted_window_sends_nothing_and_never_starts_a_hold() {
     let calls = CallsSeen::default();
     let mut rt = window(&calls, answer);
     rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    hit(&mut rt, "Unpair Test workshop");
+    assert!(offered(&rt, "Press again to unpair").is_none());
     for key_name in ["u", "u", "1", "3"] {
         key(&mut rt, key_name);
     }

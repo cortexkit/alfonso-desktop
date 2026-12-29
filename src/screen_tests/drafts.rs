@@ -916,6 +916,55 @@ fn a_chat_message_is_on_disk_before_it_leaves_and_comes_back_after_a_restart() {
     assert!(top_of(&rt, unsent::MAY_NOT_HAVE_ARRIVED).is_some());
 }
 
+/// A refusal can arrive before the first visit to this chat. Its files
+/// must stay on disk while no message box can take them back.
+#[test]
+fn delivery_proof_refused_files_survive_a_restart_before_the_first_visit() {
+    let folder = Config::new();
+    let mut rt = folder.window(false);
+    let agent = "not-yet-open";
+    let picture = [9_u8, 8, 7, 6];
+    let mut sent = outbox::Sent::for_test(
+        "Read these",
+        outbox::SendState::TooManyFiles("Remove a file".into()),
+    );
+    sent.agent = agent.into();
+    sent.files = vec![alfonso_core::attachments::Staged {
+        name: "picture.png".into(),
+        mime: "image/png".into(),
+        bytes: std::sync::Arc::from(picture),
+    }];
+    rt.update(move |s, _| {
+        s.data.outbox.sent.push(sent);
+        s.keep_chat_sent();
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        folder.contents()[sent_entry(agent)]["sent"][0]["text"],
+        "Read these"
+    );
+    drop(rt);
+    let mut rt = folder.window(false);
+    record_chat_sends(&mut rt, agent);
+    let saved = rt.state.data.outbox.for_agent(agent).next().unwrap();
+    assert!(matches!(saved.state, outbox::SendState::TooManyFiles(_)));
+    assert_eq!(saved.files[0].bytes.as_ref(), &picture);
+    rt.update(|s, _| {
+        let mut row = s.model.agents[0].clone();
+        row.id = agent.into();
+        row.name = "Linden".into();
+        s.model.agents.push(row);
+    });
+    show_chat(&mut rt, agent);
+    settle(&mut rt, 3);
+    let editor = rt.state.composer(agent).unwrap();
+    assert_eq!(editor.draft.text, "Read these");
+    assert_eq!(editor.files.staged.len(), 1);
+    assert_eq!(editor.files.staged[0].bytes.as_ref(), &picture);
+    assert!(rt.state.chat_sends.as_ref().unwrap().is_empty());
+    assert!(folder.contents().get(sent_entry(agent)).is_none());
+}
+
 /// A message that couldn't reach Occipital waits in its chat and in the
 /// file, goes again by itself under the same id, and leaves the file once
 /// Occipital takes it.

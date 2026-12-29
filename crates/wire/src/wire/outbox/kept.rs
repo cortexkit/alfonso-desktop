@@ -92,12 +92,12 @@ pub struct SavedMessage {
 }
 
 impl SavedMessage {
-    /// What the file keeps of `sent`: none for a send a move deferred, or for
-    /// one refused for its files, whose words went back to the message box. One
+    /// What the file keeps of `sent`: none for a send a move deferred. A file
+    /// refusal stays until the message box takes its words and files back. One
     /// that Occipital took stays until its chat has it, since it can still be
     /// refused after a restart, and its words are here alone.
     fn of(sent: &Sent) -> Option<Self> {
-        if sent.movement.is_some() || matches!(sent.state, SendState::TooManyFiles(_)) {
+        if sent.movement.is_some() {
             return None;
         }
         Some(Self {

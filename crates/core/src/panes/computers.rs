@@ -595,22 +595,21 @@ pub struct Detail {
     pub buttons: Vec<RowButton>,
 }
 
-/// A button in the row, bound to the same action as its pane key.
-pub struct RowButton {
-    pub label: String,
-    key: &'static str,
-    /// The key as the row shows it beside the button, where it does.
-    pub cap: Option<&'static str>,
-    pub enabled: bool,
+/// A row action is independent of its shortcut. Unpair must be reached
+/// through the button itself, never by typing into the list.
+#[derive(Clone, Copy)]
+pub enum RowAction {
+    Add,
+    Unpair,
+    Remove,
 }
 
-impl RowButton {
-    pub fn action(&self) -> Option<actions::ActionKey> {
-        if self.key == removal::KEY {
-            return Some(actions::ActionKey::Remove);
-        }
-        actions::row_action(self.key)
-    }
+pub struct RowButton {
+    pub label: String,
+    pub action: RowAction,
+    /// A shortcut hint, shown only on rows that display key caps.
+    pub cap: Option<&'static str>,
+    pub enabled: bool,
 }
 
 /// An account computer's row and, when open, its expanded contents.
@@ -675,13 +674,13 @@ pub fn card(
             vec![
                 RowButton {
                     label: format!("Add a phone or app to {}", computer.name),
-                    key: "a",
+                    action: RowAction::Add,
                     cap: None,
                     enabled: true,
                 },
                 RowButton {
                     label: format!("Unpair {}", computer.name),
-                    key: "u",
+                    action: RowAction::Unpair,
                     cap: None,
                     enabled: true,
                 },

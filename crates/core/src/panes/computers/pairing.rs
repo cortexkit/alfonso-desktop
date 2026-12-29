@@ -121,7 +121,6 @@ pub const HINTS_WITH_COMMAND: crate::pane_keys::Hints = &[
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
-    ("u", "Unpair"),
     (COPY_COMMAND_KEY, "Copy the command"),
     ("e", "Removed computers"),
 ];

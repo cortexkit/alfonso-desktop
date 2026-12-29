@@ -289,6 +289,18 @@ fn a_computer_that_cant_be_unpaired_keeps_everything_and_the_question() {
     assert_eq!(*sent.borrow(), [LAPTOP, LAPTOP], "it can't be tried again");
 }
 
+#[test]
+fn typing_u_never_retries_a_failed_device() {
+    let (mut rt, sent) = window(|_| Says::Done);
+    press(&mut rt, Key::Left);
+    rt.update(|s, _| s.data.computers.added_failed = vec![(APP.into(), FAILED.into())]);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Down);
+    assert!(labelled(&rt, "Unpair Alfonso on Laptop").is_some());
+    press(&mut rt, Key::Text("u".into()));
+    assert!(sent.borrow().is_empty(), "typing retried an unpair");
+}
+
 /// One device already gone counts as done; one that stays paired says so on
 /// its row, where Unpair tries it again.
 #[test]
@@ -317,8 +329,7 @@ fn a_device_that_stays_paired_says_so_on_its_row_and_can_be_tried_again() {
     assert!(top_of(&rt, FAILED).is_none());
 }
 
-/// `u` on the row does what its Unpair does, and nothing on a row whose
-/// device didn't fail.
+/// Only a device whose unpair failed offers a retry by Tab.
 #[test]
 fn the_keyboard_tries_a_device_that_stays_paired_again() {
     let (mut rt, sent) = window(|_| Says::Done);
@@ -328,7 +339,9 @@ fn the_keyboard_tries_a_device_that_stays_paired_again() {
     press(&mut rt, Key::Text("u".into()));
     assert!(sent.borrow().is_empty(), "the phone's row unpaired it");
     press(&mut rt, Key::Down);
-    press(&mut rt, Key::Text("u".into()));
+    tab(&mut rt);
+    assert_eq!(focused(&rt), ("Unpair Alfonso on Laptop".into(), true));
+    press(&mut rt, Key::Enter);
     assert_eq!(*sent.borrow(), [APP]);
     assert_eq!(targets(crate::gate::take_authorized()), [APP]);
 }
@@ -374,12 +387,18 @@ fn the_open_question_follows_the_list_and_keeps_each_tick_with_its_device() {
     assert_eq!(*sent.borrow(), [LAPTOP, APP]);
 }
 
+fn open_by_keyboard(rt: &mut Runtime<App>) {
+    tab(rt);
+    assert_eq!(focused(rt), ("Unpair Laptop".into(), true));
+    press(rt, Key::Enter);
+}
+
 /// With everything it added gone, there is nothing to ask: the row has its
 /// plain Unpair again, and the keyboard is back on the list.
 #[test]
 fn the_question_closes_once_nothing_it_added_is_left() {
     let (mut rt, sent) = window(|_| Says::Done);
-    press(&mut rt, Key::Text("u".into()));
+    open_by_keyboard(&mut rt);
     assert_eq!(focused(&rt), ("Cancel".into(), true));
     rt.update(|s, _| read(s, &devices(&[])));
     settle(&mut rt, 3);
@@ -392,9 +411,10 @@ fn the_question_closes_once_nothing_it_added_is_left() {
         "the list did not get the keyboard back"
     );
     // The two presses of a computer that added nothing.
-    press(&mut rt, Key::Text("u".into()));
-    assert!(labelled(&rt, "Press again to unpair").is_some());
-    press(&mut rt, Key::Text("u".into()));
+    open_by_keyboard(&mut rt);
+    assert_eq!(focused(&rt), ("Press again to unpair".into(), true));
+    assert!(sent.borrow().is_empty());
+    space(&mut rt);
     assert_eq!(*sent.borrow(), [LAPTOP]);
 }
 
@@ -402,6 +422,8 @@ fn the_question_closes_once_nothing_it_added_is_left() {
 fn the_keyboard_opens_ticks_answers_and_leaves_the_question() {
     let (mut rt, sent) = window(|_| Says::Done);
     press(&mut rt, Key::Text("u".into()));
+    assert!(!asks(&rt));
+    open_by_keyboard(&mut rt);
     assert!(asks(&rt));
     assert_eq!(focused(&rt), ("Cancel".into(), true));
     // Escape gives the ring back to the computer's row, wherever the cursor
@@ -418,12 +440,12 @@ fn the_keyboard_opens_ticks_answers_and_leaves_the_question() {
         "the ring is not on the computer's row"
     );
     // Return on Cancel only cancels.
-    press(&mut rt, Key::Text("u".into()));
+    open_by_keyboard(&mut rt);
     press(&mut rt, Key::Enter);
     assert!(!asks(&rt) && sent.borrow().is_empty());
     assert!(labelled(&rt, "Unpair Laptop").is_some(), "the row closed");
     // Tab goes through the ticks, Cancel and Unpair.
-    press(&mut rt, Key::Text("u".into()));
+    open_by_keyboard(&mut rt);
     back_tab(&mut rt);
     assert_eq!(focused(&rt), (APP_ROW.into(), true));
     back_tab(&mut rt);
@@ -468,7 +490,7 @@ fn closing_the_row_closes_the_question() {
 }
 
 /// One unpair is on its way at a time. The other computers' Unpair is off
-/// until it is answered, by its button and by its key, and why the first one
+/// until it is answered, and why the first one
 /// didn't finish stays when the next one goes.
 #[test]
 fn another_computers_unpair_waits_for_the_one_on_its_way() {
@@ -515,10 +537,8 @@ fn another_computers_unpair_waits_for_the_one_on_its_way() {
     rt.update(move |s, _| s.data.computers.apply_unpair(LAPTOP.into(), Err(why().1)));
     settle(&mut rt, 2);
     assert_eq!(off(&rt), Some(false));
-    for _ in 0..2 {
-        pass(&mut rt);
-        press(&mut rt, Key::Text("u".into()));
-    }
+    hit(&mut rt, "Unpair Server");
+    hit(&mut rt, "Press again to unpair");
     assert_eq!(*sent.borrow(), [LAPTOP, SERVER]);
     assert_eq!(rt.state.data.computers.failed, Some(why()));
 }

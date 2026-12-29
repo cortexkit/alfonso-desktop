@@ -83,6 +83,62 @@ fn answer_rects(w: &Window) -> [[f32; 4]; 2] {
     [ALLOW, DECLINE].map(|key| rect_of(&w.rt, key).unwrap_or_else(|| panic!("{key} is missing")))
 }
 
+/// A review can already take a press on the first frame after a pick.
+/// Check the visible surface at that point, not just the picked id or
+/// the final frame after any transitions have finished.
+#[test]
+fn the_visible_duration_matches_the_first_answer_that_can_be_signed() {
+    let record = recorded();
+    let (mut w, a, _) = review_of(AT, &list_of(&record));
+    w.linked();
+    a.reply(GET, serde_json::to_vec(&json!({"result": record})).unwrap());
+    let prompt = prompt(&mut w);
+    w.until("the first choice is ready", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some())
+    });
+    w.rt.frame(1.);
+    let mut pictures = crate::screen_tests::gpu::Pictures::sized(1200, 900);
+    let mut colors = |w: &mut Window, name: &str| {
+        let rgba = pictures.capture(&mut w.rt);
+        if let Some(dir) = std::env::var_os("ALFONSO_PICK_CAPTURE") {
+            let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+            rune::render::write_png(&path, 1200, 900, &rgba).unwrap();
+        }
+        duration_rects(w).map(|[x, y, _, h]| {
+            let i = 4 * ((y + h / 2.) as usize * 1200 + (x + 5.) as usize);
+            rgba[i..i + 3].to_vec()
+        })
+    };
+    let initial = colors(&mut w, "before");
+    assert_ne!(initial[0], initial[3]);
+    press(&mut w, "vault-duration-Until you revoke it");
+    w.until("the lasting permission can be signed", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some() && d.record.as_deref() == Some(LASTING))
+    });
+    w.rt.frame(0.);
+    assert_eq!(picked(w.state()).as_deref(), Some(LASTING));
+    let ready = colors(&mut w, "ready");
+    let choice = format!("grant:{LASTING}");
+    a.reply_when(ANSWER, json!({}), answered_here(&record, &choice, AT));
+    let _ = crate::gate::take_authorized();
+    super::keys::physical_number(&mut w, '1');
+    asked(&mut w, &prompt);
+    assert!(answers(&a).is_empty());
+    prompt.answer(CheckOutcome::Approved);
+    closes(&mut w, "the simulated answer closes the review");
+    let sent = answers(&a);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["choiceId"], choice);
+    assert_eq!(sent[0]["grantSignatures"][0]["grant_id"], LASTING);
+    assert_eq!(prompt.asked(), 1);
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+    assert_eq!(
+        ready[3], initial[0],
+        "the lasting permission was signed while a different duration looked selected: {ready:?}"
+    );
+    assert_eq!(ready[0], initial[3]);
+}
+
 #[test]
 fn the_saved_key_answers_keep_their_rectangles_while_the_review_is_read() {
     const MACHINE: &str = "10000000000000000000000000000000";

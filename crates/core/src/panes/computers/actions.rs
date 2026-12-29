@@ -19,13 +19,8 @@ pub const SYSTEM_PROMPT: &str = "Verify it\u{2019}s you if this computer asks.";
 
 /// The change addressed by a key in the Computers place.
 pub enum ActionKey {
-    /// Unpair the picked computer.
-    Unpair,
     /// Open the chooser for the picked computer.
     Add,
-    /// Ask about removing the picked computer from the account, or show how
-    /// its removal stands.
-    Remove,
     /// Pick the chooser's highlighted device.
     Pick,
     /// Act on the device chooser or the attempt it started.
@@ -36,13 +31,7 @@ pub enum ActionKey {
     Switch(usize),
 }
 
-pub(super) fn row_action(key: &str) -> Option<ActionKey> {
-    match key {
-        "a" => Some(ActionKey::Add),
-        "u" => Some(ActionKey::Unpair),
-        _ => None,
-    }
-}
+pub(super) const ADD_KEY: &str = "a";
 
 /// A computer action by its pane key. The caller supplies an add panel only
 /// while it is visible; device keys are independent of the computer rows.
@@ -54,8 +43,8 @@ pub fn action_key(
 ) -> Option<ActionKey> {
     let picking = adding.is_some_and(Adding::picking);
     let open = adding.is_some_and(|adding| adding.open(state));
-    if computer_open && let Some(action) = row_action(key) {
-        return Some(action);
+    if computer_open && key == ADD_KEY {
+        return Some(ActionKey::Add);
     }
     Some(match key {
         "enter" if picking => ActionKey::Pick,

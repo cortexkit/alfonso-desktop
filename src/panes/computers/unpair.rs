@@ -22,7 +22,7 @@ use crate::source::computer_actions as wire;
 use crate::state::{App, InWindow, Which};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{RADIUS_CHIP, S4, S8, S10, S12, TEXT};
-use crate::ui::{icon, key_cap, pressable};
+use crate::ui::{icon, pressable};
 use crate::views::Component;
 
 pub(crate) mod scenes;
@@ -137,10 +137,33 @@ pub(super) fn put_away(s: &mut App, pane: u64, tx: &Tx) {
     }
 }
 
-/// The keys of the controls that Tab steps through while the question is open
-/// in `pane`: its ticks, Cancel and Unpair.
+pub(super) fn computer_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-unpair-{id}")
+}
+
+fn device_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-unpair-device-{id}")
+}
+
+/// The selected row's explicit button, or the controls of the open question.
+/// A system prompt may time out and return focus here while someone types.
 pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<String> {
     let Some(question) = question(s, which, pane) else {
+        let Some(id) = super::cursor(s, which, pane) else {
+            return Vec::new();
+        };
+        let held = &s.data.computers;
+        if held.unpair_under_way() || removal::on_way(s, id) {
+            return Vec::new();
+        }
+        if visible_open(s, which, pane) == Some(id)
+            && super::cursor_computer(s, which, pane).is_some_and(|c| c.state == "paired")
+        {
+            return vec![computer_key(pane, id)];
+        }
+        if rules::device_failure(held, id).is_some() && picked_device(held, Some(id)).is_some() {
+            return vec![device_key(pane, id)];
+        }
         return Vec::new();
     };
     let waits = computer_changes(&s.data.computers, &question.computer).unpair_waits;
@@ -219,26 +242,6 @@ fn send_device(s: &mut App, pane: u64, id: &str, tx: &mut Tx) {
         // The button goes with the failure it stood under.
         crate::ui::focus(tx, pane_key(pane));
     }
-}
-
-/// `u` while the cursor is on a phone or app whose unpairing didn't finish
-/// presses the Unpair its row then shows.
-pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &mut Tx) -> bool {
-    if key != rules::KEY {
-        return false;
-    }
-    // A computer has its own Unpair, which readies itself or asks first.
-    let Some(id) = super::cursor(s, tx.window_key(), pane)
-        .filter(|id| {
-            rules::device_failure(&s.data.computers, id).is_some()
-                && picked_device(&s.data.computers, Some(id)).is_some()
-        })
-        .map(str::to_owned)
-    else {
-        return false;
-    };
-    send_device(s, pane, &id, tx);
-    true
 }
 
 fn allows(s: &mut App, control: &str, operation: &Operation, tx: &Tx) -> bool {
@@ -424,7 +427,8 @@ pub(super) fn device_failure(s: &InWindow, pane: u64, device: &DeviceRow) -> Opt
     let enabled = !s.data.computers.unpair_under_way();
     let again = action::button(p, rules::UNPAIR, Weight::Plain, Size::Compact, enabled)
         .label(format!("Unpair {}", device.name))
-        .key(format!("computers-{pane}-unpair-device-{id}"));
+        .press_on_return()
+        .key(device_key(pane, &id));
     let again = if enabled {
         pressable(again, move |s, tx| send_device(s, pane, &id, tx))
     } else {
@@ -444,12 +448,6 @@ pub(super) fn device_failure(s: &InWindow, pane: u64, device: &DeviceRow) -> Opt
                     .min_w(0.)
                     .wrap(),
             )
-            .child(
-                row()
-                    .gap(S8)
-                    .center_y()
-                    .child(again)
-                    .children(device.picked.then(|| key_cap(rules::KEY, p))),
-            ),
+            .child(row().child(again)),
     )
 }

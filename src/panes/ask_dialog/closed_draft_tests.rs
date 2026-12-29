@@ -224,6 +224,101 @@ fn an_empty_box_goes_away_and_a_picture_alone_keeps_it() {
 }
 
 #[test]
+fn delivery_proof_refused_files_have_a_saved_owner_before_the_chat_opens() {
+    use alfonso_core::wire::outbox::SendState;
+    let (mut rt, wire, _) = asking();
+    // The sample window has visited the first chat. Introduce another
+    // Fonso by its question, without ever opening that Fonso’s chat.
+    let mut ask = asked(&rt);
+    ask.id = "another-question".into();
+    let id = ask.id.clone();
+    let agent = "another-fonso";
+    rt.update(move |s, _| {
+        s.close_dialog(s.windows.first_id());
+        let mut row = s.model.agent(&ask.agent).unwrap().clone();
+        row.id = agent.into();
+        row.name = "Linden".into();
+        s.model.agents.push(row);
+        ask.agent = agent.into();
+        let question = ask.id.clone();
+        s.model.asks.push(ask);
+        super::answer_tests::list_asks(s);
+        s.data.residences.rows.insert(
+            agent.into(),
+            serde_json::from_value(serde_json::json!({
+                "agentId":agent,"activity":"idle",
+                "residence":{"harness":"broca","session":"ses_another_chat","state":"active"}
+            }))
+            .unwrap(),
+        );
+        super::open(
+            s,
+            crate::dialog::one_holder::By::Itself(s.windows.first_id()),
+            &question,
+        );
+    });
+    settle(&mut rt, 3);
+    assert_eq!(asked(&rt).agent, agent);
+    write(&mut rt, ASKED, WORDS);
+    stage(&mut rt, &id, ASKED);
+    closes(&mut rt, &id);
+    waits(&mut rt);
+    assert!(
+        !rt.state.has_chat_composer(agent),
+        "this chat has already been opened"
+    );
+    tap(&mut rt, &send_key(QUESTION));
+    settle(&mut rt, 3);
+    assert_eq!(messages(&rt).len(), 1);
+    let first = &messages(&rt)[0];
+    assert_eq!(first.agent, agent);
+    assert_eq!(first.files.len(), 2);
+    assert_eq!(rt.state.drafts.sent()[agent][0].files().len(), 2);
+    let receipt = first.id.clone();
+    let refusal = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/phone-attachments-v3/refusal-files_too_large.json"
+    ))
+    .unwrap();
+    let reply = first.recorded_delivery(Err(subc_client_rs::CallError::Module(refusal)));
+    assert!(matches!(reply.state, SendState::TooManyFiles(_)));
+    rt.update(move |s, _| {
+        s.data.outbox.apply_delivery(&receipt, reply);
+    });
+    settle(&mut rt, 4);
+    assert!(sent(&wire).is_empty());
+    assert_eq!(messages(&rt).len(), 1);
+    assert!(rt.state.drafts.ask_writing(&id).is_none());
+    let saved = rt
+        .state
+        .drafts
+        .sent()
+        .get(agent)
+        .and_then(|v| v.first())
+        .map(|m| m.files().len());
+    assert_eq!(saved, Some(2), "no saved owner for the two refused files");
+    assert!(!rt.state.has_chat_composer(agent));
+    rt.update(|s, _| {
+        s.close_dialog(s.windows.first_id());
+        s.show_alone(agent.to_owned());
+    });
+    settle(&mut rt, 4);
+    let restored = rt
+        .state
+        .drafts
+        .get(agent)
+        .is_some_and(|d| d.text.contains(WORDS));
+    assert!(
+        restored,
+        "editor did not save the refusal, outbox files: {saved:?}, in memory: {}",
+        rt.state.data.outbox.sent.len()
+    );
+    assert_eq!(rt.state.composer(agent).unwrap().files.staged.len(), 2);
+    assert!(!rt.state.drafts.sent().contains_key(agent));
+    assert_eq!(messages(&rt).len(), 1);
+    assert!(rt.state.data.outbox.for_agent(agent).next().is_none());
+}
+
+#[test]
 fn send_goes_once_to_the_fonsos_chat_and_never_to_the_question() {
     for by_key in [false, true] {
         let (mut rt, wire, id) = asking();

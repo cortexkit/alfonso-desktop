@@ -9,7 +9,7 @@ use alfonso_core::panes::ask_dialog::approval::{
 use alfonso_core::panes::computer_check;
 use alfonso_core::vault_view::{AgentLine, ItemView};
 use alfonso_core::wire::consent::{DryRun, Source};
-use rune::{Cursor, El, Span, TextStyle, col, row, text, text_input};
+use rune::{Cursor, El, Span, Spring, TextStyle, col, row, text, text_input};
 use rune_kit::syntax::{self, Highlighter};
 
 use super::*;
@@ -897,6 +897,9 @@ pub(super) fn durations(
                             .radius(RADIUS_CONTROL)
                             .center_y()
                             .cursor(Cursor::Pointer)
+                            // Allow can be pressed right after a pick. A fade
+                            // would still mark the duration picked before.
+                            .motion(Spring::NONE)
                             .fill(if chip.picked { p.sheet } else { p.paper })
                             .border(1., if chip.picked { p.rule_2 } else { p.paper })
                             .border_layout()

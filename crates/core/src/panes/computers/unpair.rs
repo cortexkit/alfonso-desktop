@@ -12,8 +12,6 @@ pub const CANCEL: &str = "Cancel";
 /// The words on Unpair at rest, and on the button that tries a phone's or an
 /// app's unpairing again.
 pub const UNPAIR: &str = "Unpair";
-/// The key that unpairs what the cursor is on.
-pub const KEY: &str = "u";
 /// The words while an unpair is on its way.
 pub const UNPAIRING: &str = "Unpairing…";
 

@@ -122,7 +122,7 @@ pub(super) fn press_kind(s: &mut App, key: &str, tx: &Tx) -> Press {
     }
 }
 
-/// A press on Unpair in the row of the computer `fingerprint`, or its key. A
+/// A press on Unpair in the row of the computer `fingerprint`. A
 /// computer that added phones or apps here is asked about first
 /// ([`super::unpair`]); any other is unpaired by a second press.
 pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
@@ -316,18 +316,11 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
         return false;
     };
     match action {
-        ActionKey::Unpair | ActionKey::Add => {
+        ActionKey::Add => {
             if let Some(computer) = paired.cloned() {
-                if matches!(action, ActionKey::Unpair) {
-                    unpair(s, pane, &computer.fingerprint, tx);
-                } else {
-                    start(s, pane, &computer.fingerprint, tx);
-                }
+                start(s, pane, &computer.fingerprint, tx);
             }
         }
-        // Its key acts on a phone's row too, so it is taken before these
-        // ([`super::removal::key`]).
-        ActionKey::Remove => return false,
         ActionKey::Pick => pick(s, pane, None, tx),
         ActionKey::Attempt(action) => attempt(s, pane, action, tx),
         ActionKey::Vault => {

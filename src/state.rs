@@ -2433,6 +2433,9 @@ impl App {
         }
         let mut any = false;
         for agent in agents {
+            // A reply to a closed question can reach the outbox before
+            // the first visit to this chat. Leave it there with its files
+            // until there is a message box to receive it.
             let chat = ShownBy::quiet(&mut self.chat_composers).get_mut(&agent);
             let mut restored = Vec::new();
             if let Some(chat) = chat {
@@ -2459,6 +2462,11 @@ impl App {
                     &agent,
                 );
             }
+        }
+        if any {
+            // Save the handoff as one change, not a restored draft beside
+            // the same message waiting to be restored after a restart.
+            self.keep_chat_sent();
         }
         any
     }

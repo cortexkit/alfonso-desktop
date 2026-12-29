@@ -714,12 +714,16 @@ pub fn into_row(card: &mut Card, held: &Computers, id: &str, state: Option<&Stat
     }
     if let Some(detail) = &mut card.detail {
         for button in &mut detail.buttons {
-            button.cap = Some(button.key);
+            button.cap = match button.action {
+                super::RowAction::Add => Some(super::actions::ADD_KEY),
+                super::RowAction::Remove => Some(KEY),
+                super::RowAction::Unpair => None,
+            };
             button.enabled = !on_way;
         }
         detail.buttons.push(RowButton {
             label: button_label(state).into(),
-            key: KEY,
+            action: super::RowAction::Remove,
             cap: Some(KEY),
             enabled: true,
         });

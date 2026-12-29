@@ -259,7 +259,7 @@ fn a_closed_dialog_opens_again_from_the_row_while_the_removal_goes_on() {
         &rt,
         "Laptop, macOS \u{b7} Being removed, waits for your yes"
     ));
-    // Unpair still stands there, and neither its key nor a click presses it.
+    // Unpair is still visible, but disabled during removal.
     assert!(told(&rt, "Unpair Laptop") && labelled(&rt, "Unpair Laptop").is_none());
     letter(&mut rt, "u");
     assert!(top_of(&rt, "Unpair Laptop?").is_none());
@@ -312,7 +312,7 @@ fn a_removal_started_again_elsewhere_is_said_only_in_an_open_dialog() {
 #[test]
 fn unpairs_question_leads_to_this_one() {
     let mut rt = window();
-    letter(&mut rt, "u");
+    hit(&mut rt, "Unpair Laptop");
     assert!(top_of(&rt, "Unpair Laptop?").is_some());
     hit(&mut rt, rules::FROM_UNPAIR_SPOKEN);
     assert!(top_of(&rt, "Unpair Laptop?").is_none());

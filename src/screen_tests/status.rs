@@ -460,13 +460,13 @@ fn status_bar_caption_and_keys_follow_tab_to_the_next_pane() {
 #[test]
 fn status_bar_names_the_computers_keys_this_app_answers() {
     let mut rt = wide_window();
-    // The Computers pane pairs a computer from its row and can unpair one.
+    // Pair has a shortcut. Only the button can start unpairing.
     rt.update(|s, _| s.show_view_keyed("Computers"));
     settle(&mut rt, 2);
     focus(&mut rt, |c| c == Component::Computers);
     let words = words(&rt);
     assert!(words.windows(2).any(|pair| pair == ["p", "Pair"]));
-    assert!(words.windows(2).any(|pair| pair == ["u", "Unpair"]));
+    assert!(!words.iter().any(|word| word == "Unpair"));
     assert!(
         words
             .windows(2)

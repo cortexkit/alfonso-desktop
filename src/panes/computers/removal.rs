@@ -233,10 +233,9 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &mut Tx) -> bool {
     }
     let of_the_row = match device.kind {
         Kind::Computer => {
-            matches!(key, "a" | "u" | "p" | "m" | "n" | "c" | "r" | "o")
-                || key.parse::<u8>().is_ok()
+            matches!(key, "a" | "p" | "m" | "n" | "c" | "r" | "o") || key.parse::<u8>().is_ok()
         }
-        Kind::Phone => matches!(key, " " | "u" | "v" | "r"),
+        Kind::Phone => matches!(key, " " | "v" | "r"),
     };
     of_the_row && on_way(s, &device.fingerprint)
 }

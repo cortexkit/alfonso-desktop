@@ -161,7 +161,9 @@ pub(crate) fn held_back(s: &App, which: impl crate::state::Which, chat: &QuickCh
     {
         return true;
     }
-    draft.waits_for_file() || unfit(s, which, chat)
+    // Typing during an upload gives the draft a new revision. It is still
+    // the same box, so Return must wait for the same reply as the button.
+    chats.sending(window, chat) || draft.waits_for_file() || unfit(s, which, chat)
 }
 
 /// Whether window `which`'s box over `chat` holds files the chat's model

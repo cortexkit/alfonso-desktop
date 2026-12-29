@@ -565,7 +565,7 @@ fn unpairing_asks_about_the_computers_that_came_through_it() {
     let answer = |_| Some(Ok(b"{}".to_vec()));
     let mut rt = window(&seen, answer, introduced_by_studio);
     open_row(&mut rt, "studio");
-    letter(&mut rt, "u");
+    hit(&mut rt, "Unpair studio");
     assert!(shows(
         &rt,
         "Added through studio. They stay paired unless you tick them."
@@ -620,9 +620,9 @@ fn a_ticked_computer_that_stays_says_why_and_readies_before_it_unpairs() {
     });
     open_row(&mut rt, "laptop");
     assert!(shows(&rt, "It didn't finish."));
-    letter(&mut rt, "u");
+    hit(&mut rt, "Unpair laptop");
     assert!(ops(&seen).is_empty(), "one press unpaired it");
-    letter(&mut rt, "u");
+    hit(&mut rt, "Press again to unpair");
     assert_eq!(ops(&seen), [Op::CallosumUnpair]);
 }
 
