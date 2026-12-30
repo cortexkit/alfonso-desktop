@@ -273,8 +273,8 @@ fn a_finished_hold_retires_once_here_without_a_key_and_reads_the_cleanup_at_the_
     open_retire(&mut w, "7 pieces of delegated work are open");
     // The confirmation names what stops and what stays on the workshop.
     assert!(drawn(&w.rt, &rules::confirm_here(&name, "Workshop")));
-    assert!(drawn(&w.rt, &rules::stays_on("Workshop")));
-    assert!(!drawn(&w.rt, rules::WHAT_STAYS));
+    assert!(drawn(&w.rt, &rules::goes_on("Workshop")));
+    assert!(!drawn(&w.rt, rules::WHAT_GOES));
     // Archiving there needs approvals and no open work: it isn't offered.
     assert!(!shows(&w.rt, INSTEAD));
     // The preview was the workshop's alone.

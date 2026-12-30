@@ -10,7 +10,7 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license.workspace = true
 publish = false

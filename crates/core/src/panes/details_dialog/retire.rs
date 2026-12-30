@@ -16,7 +16,9 @@ pub const CHECKING: &str = "Checking its open work…";
 pub const WORK_FAILED: &str = "Its open work can't be read right now.";
 pub const ASKS_FAILED: &str = "Its open asks can't be read right now.";
 pub const CHAT_CLOSED: &str = "Its chat is closed and can’t be opened again.";
-pub const WHAT_STAYS: &str = "The text of its messages, its summaries and its notes stay stored on this computer, and the project memories and project notes it wrote stay with the project.";
+/// Model Runner and Magic Context delete the chat within a minute or two, and
+/// nothing brings it back.
+pub const WHAT_GOES: &str = "Its messages, summaries and notes are deleted from this computer. The project memories and smart notes it wrote stay with the project.";
 pub const HOLD_HINT: &str = "Hold for 1.5 seconds";
 pub const ASSISTIVE_READY: &str = "Activate again to retire";
 pub const CANCEL_RETIRE: &str = CANCEL;

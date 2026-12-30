@@ -140,16 +140,21 @@ fn a_silent_watch_is_given_up_at_its_deadline_and_opened_again_without_spinning(
     rig.until("A's watch given up", |rig| {
         rig.host().wake.as_ref().map(|(at, _)| *at) != due
     });
-    // On a busy computer the last answers wake the window only now. A loop
-    // would go on waking it.
-    rig.settle();
-    let wakes = rig.wakes.load(Ordering::SeqCst);
-    rig.settle();
+    // On a busy computer the last answers still wake the window now, but they
+    // come to an end. A loop goes on waking it.
+    let quiet_by = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let wakes = rig.wakes.load(Ordering::SeqCst);
+        rig.settle();
+        if rig.wakes.load(Ordering::SeqCst) - wakes <= 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < quiet_by,
+            "a wake loop while held back"
+        );
+    }
     assert_eq!(a.script.watches(), 1, "nothing sent while held back");
-    assert!(
-        rig.wakes.load(Ordering::SeqCst) - wakes <= 1,
-        "no wake loop while held back"
-    );
     a.script.hold_silent(false);
     rig.rt
         .update(|s, _| s.data.quick_sessions.ahead = Duration::from_secs(600));

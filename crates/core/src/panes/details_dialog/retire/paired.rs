@@ -22,11 +22,11 @@ pub fn confirm_here(name: &str, holder: &str) -> String {
     )
 }
 
-/// What stays after retiring an Alfonso a paired computer holds, in place
-/// of [`WHAT_STAYS`].
-pub fn stays_on(holder: &str) -> String {
+/// What retiring an Alfonso a paired computer holds deletes there, in place
+/// of [`WHAT_GOES`].
+pub fn goes_on(holder: &str) -> String {
     format!(
-        "Its messages, summaries and notes stay on {holder}. Project memories and project notes stay with the project."
+        "Its messages, summaries and notes are deleted on {holder}. The project memories and smart notes it wrote stay with the project."
     )
 }
 

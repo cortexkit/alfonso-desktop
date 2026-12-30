@@ -392,8 +392,8 @@ fn the_words_name_the_holder() {
         "This computer asks you to verify it\u{2019}s you. Alba’s chat and work will stop on Studio."
     );
     assert_eq!(
-        stays_on("Studio"),
-        "Its messages, summaries and notes stay on Studio. Project memories and project notes stay with the project."
+        goes_on("Studio"),
+        "Its messages, summaries and notes are deleted on Studio. The project memories and smart notes it wrote stay with the project."
     );
 }
 

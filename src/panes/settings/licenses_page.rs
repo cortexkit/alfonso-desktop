@@ -76,7 +76,7 @@ impl Held {
     }
 }
 
-fn held(s: &App) -> Option<&Rc<Licenses>> {
+pub(super) fn held(s: &App) -> Option<&Rc<Licenses>> {
     match &s.panes.settings.licenses.reading {
         Reading::Read(licenses) => Some(licenses),
         _ => None,
@@ -242,7 +242,7 @@ fn project_row(s: &App, window: WindowId, pane: u64, project: &Project, at: usiz
         .focus_selected(picked)
 }
 
-fn link_count() -> usize {
+pub(super) fn link_count() -> usize {
     SitePage::ALL.len()
 }
 

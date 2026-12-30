@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "alfonso-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "alfonso-approval-key",
  "alfonso-bus-helper",

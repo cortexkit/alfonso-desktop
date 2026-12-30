@@ -855,9 +855,9 @@ pub(super) fn retirement(
                 .child(wrap(
                     holder
                         .as_deref()
-                        .map_or_else(|| rules::WHAT_STAYS.into(), rules::stays_on),
+                        .map_or_else(|| rules::WHAT_GOES.into(), rules::goes_on),
                     12.,
-                    p.ink_2,
+                    p.ink,
                 )),
         )
         .children(

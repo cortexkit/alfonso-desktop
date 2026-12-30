@@ -57,14 +57,19 @@ fn entry(rt: &Runtime<App>) -> String {
     nav_key(pane_id(&rt.state), &Page::Licenses)
 }
 
-/// The Licenses page opened from the list, its rows drawn.
+/// The Licenses page opened from the list, its projects drawn. The links above
+/// them are there before the file is read.
 fn licenses(text: &str) -> (Folder, Runtime<App>) {
     let (folder, path) = file(text);
     let mut rt = settings(path);
     let entry = entry(&rt);
     click_on(&mut rt, &entry);
-    let first = pick_key(pane_id(&rt.state), 0);
-    wait_for(&mut rt, |rt| rect_of(rt, &first).is_some());
+    let first = pick_key(pane_id(&rt.state), licenses_page::link_count());
+    // The page before may have had a row under the same key, so the row alone
+    // doesn't say that the file was read.
+    wait_for(&mut rt, |rt| {
+        licenses_page::held(&rt.state).is_some() && rect_of(rt, &first).is_some()
+    });
     (folder, rt)
 }
 
