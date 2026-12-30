@@ -789,6 +789,9 @@ pub(crate) fn kind_icon(kind: Kind) -> &'static rune::Icon {
     }))
 }
 
+/// The room above and below what a row's card holds.
+const ROW_PAD: f32 = 9.;
+
 fn surface(picked: bool, p: &Palette) -> El {
     row()
         .w_full()
@@ -796,7 +799,7 @@ fn surface(picked: bool, p: &Palette) -> El {
         .items_start()
         .gap(S8)
         .px(S10)
-        .py(9.)
+        .py(ROW_PAD)
         .radius(8.)
         .fill(p.sheet)
         .border(1., if picked { p.control_ring } else { p.rule })

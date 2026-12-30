@@ -125,7 +125,11 @@ fn the_welcome_offers_setup_only_where_ck_can_run_it() {
 #[test]
 fn the_setup_download_is_a_file_that_the_release_makes() {
     let workflow = include_str!("../../../../../.github/workflows/release.yml");
-    let url = setup_download().expect("the tests run on systems with a Setup");
+    // No Alfonso Setup is made for Macs with Intel.
+    let made = !cfg!(all(target_os = "macos", target_arch = "x86_64"));
+    let url = setup_download();
+    assert_eq!(url.is_some(), made);
+    let Some(url) = url else { return };
     let file = url.rsplit('/').next().unwrap();
     let platform = file
         .strip_prefix("alfonso-setup-")

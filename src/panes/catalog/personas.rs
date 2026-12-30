@@ -16,13 +16,13 @@ use alfonso_core::phrases::Sentences as _;
 use alfonso_core::wire::cloud_catalog::browse::{Kind, Package};
 use alfonso_core::wire::persona_authoring::private::{ForkedFrom, ListRow};
 use alfonso_core::wire::persona_authoring::{ExactVersion, PackageName, SlotReference};
-use rune::{El, Tx, row, text};
+use rune::{Cursor, El, Tx, row, text};
 
 use super::super::GUTTER;
-use super::{command, mark, own, row_key, row_text, surface};
+use super::{ROW_PAD, command, mark, own, row_key, row_text, surface};
 use crate::state::{App, InWindow, Which};
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{CATALOG_ORIGIN, S12, TITLE, TOOL_DESCRIPTION};
+use crate::ui::scale::{CATALOG_ORIGIN, RADIUS_CARD, S8, S10, S12, TITLE, TOOL_DESCRIPTION};
 
 /// The room between a card's buttons.
 const BUTTON_GAP: f32 = 14.;
@@ -215,10 +215,21 @@ fn persona_row(
         }
         controls
     });
+    // A press on the card opens the persona, up to its buttons. So the room
+    // around the words belongs to them, and the card itself shows the arrow.
     surface(picked, p)
+        .px(0.)
+        .py(0.)
+        .gap(0.)
+        .cursor(Cursor::Default)
         .child(
             row_text()
                 .grow(1.)
+                .pl(S10)
+                .pr(S8)
+                .py(ROW_PAD)
+                .radius(RADIUS_CARD)
+                .cursor(Cursor::Pointer)
                 .key(row_key(pane, &pick))
                 .role("button")
                 .label(label)
@@ -252,7 +263,14 @@ fn persona_row(
                     move |s: &mut App, tx: &mut Tx| super::pick_row(s, pane, pick.clone(), tx)
                 }),
         )
-        .child(row().center_y().gap(BUTTON_GAP).children(controls))
+        .child(
+            row()
+                .center_y()
+                .gap(BUTTON_GAP)
+                .pr(S10)
+                .py(ROW_PAD)
+                .children(controls),
+        )
 }
 
 fn row_action_key(pane: u64, pick: &Pick, action: &str) -> String {

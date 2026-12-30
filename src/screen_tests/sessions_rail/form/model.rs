@@ -55,6 +55,14 @@ fn focused_key(rt: &Runtime<App>) -> Option<String> {
         .key
 }
 
+/// Whether the keyboard is in the element `key` names, or in a part of it: a
+/// text field's own input holds the keyboard, not the field around it.
+fn keyboard_within(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.focused && !e.exiting && e.path.contains(key))
+}
+
 /// The form on Studio with "Hello" typed, whose runner offers two models with
 /// efforts, one of them faster at a price.
 fn with_efforts() -> Desk {
@@ -336,7 +344,7 @@ fn arriving_quick_form_models_take_the_keyboard_only_from_the_empty_list_button(
         let words = words_key(id);
         let field = if on_button { NO_MODEL_OPEN } else { &words };
         focus(&mut rig.rt, field);
-        assert_eq!(focused_key(&rig.rt).as_deref(), Some(field));
+        assert!(keyboard_within(&rig.rt, field));
 
         script.always(MODELS, models_reply(&[("example", "example-model", false)]));
         rig.rt.update(move |s, _| {
@@ -346,7 +354,7 @@ fn arriving_quick_form_models_take_the_keyboard_only_from_the_empty_list_button(
         rig.until("the Model menu", |rig| rect_of(&rig.rt, MODEL).is_some());
 
         if !on_button {
-            assert_eq!(focused_key(&rig.rt).as_deref(), Some(field));
+            assert!(keyboard_within(&rig.rt, field));
         } else if active {
             assert_eq!(focused_key(&rig.rt).as_deref(), Some(MODEL));
             press(&mut rig.rt, Key::Enter);

@@ -117,7 +117,7 @@ const BASELINE: &[(&str, usize)] = &[
     ("panes/cache.rs", 3),
     ("panes/cache/chart.rs", 10),
     ("panes/cache/table.rs", 7),
-    ("panes/catalog.rs", 23),
+    ("panes/catalog.rs", 22),
     ("panes/catalog/install.rs", 1),
     ("panes/catalog/manage.rs", 11),
     ("panes/catalog/side.rs", 10),

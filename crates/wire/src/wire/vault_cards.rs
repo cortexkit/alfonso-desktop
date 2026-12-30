@@ -2440,7 +2440,7 @@ mod tests {
         for (key, value) in [
             (
                 "author",
-                serde_json::json!({"scope": "81d7ce1bc58777e357ac7d55e3f4d34a"}),
+                serde_json::json!({"scope": "0123456789abcdef0123456789abcdef"}),
             ),
             ("flow_id", serde_json::json!("daily-fetch")),
             ("manifest_json", serde_json::json!("{\"format\": 1}")),

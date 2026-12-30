@@ -138,6 +138,9 @@ jobs:
       # mended. The name is rust-cache's own.
       - name: Build
         run: |
+          # These crates don't build the app, but one of their tests asks Cargo, without
+          # the network, which libraries the app uses.
+          cargo fetch --locked
           cargo test --locked --no-run --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
           echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
 

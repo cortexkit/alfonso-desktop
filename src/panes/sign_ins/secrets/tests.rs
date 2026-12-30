@@ -762,6 +762,7 @@ fn secrets_window_site_and_sudo_store_once_and_erase_values() {
         let username = "sample-private-username";
         let lines = log::capture(|| {
             press(&mut rt, draw::ADD_KEY);
+            offers_sudo(&mut rt, true);
             press(&mut rt, &format!("secrets-kind-{kind}"));
             type_at(&mut rt, form::NAME, "new-secret");
             if is_site {

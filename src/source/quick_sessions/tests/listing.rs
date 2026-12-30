@@ -140,6 +140,9 @@ fn a_silent_watch_is_given_up_at_its_deadline_and_opened_again_without_spinning(
     rig.until("A's watch given up", |rig| {
         rig.host().wake.as_ref().map(|(at, _)| *at) != due
     });
+    // On a busy computer the last answers wake the window only now. A loop
+    // would go on waking it.
+    rig.settle();
     let wakes = rig.wakes.load(Ordering::SeqCst);
     rig.settle();
     assert_eq!(a.script.watches(), 1, "nothing sent while held back");

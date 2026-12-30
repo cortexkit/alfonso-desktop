@@ -85,7 +85,15 @@ fn a_computer_without_ck_leads_to_the_setups_download_and_starts_nothing() {
     let mut rt = with(scenes::not_installed);
     assert!(rect_of(&rt, WELCOME).is_some(), "no welcome");
     assert!(!frame_drawn(&rt), "the frame stands around the welcome");
-    assert!(shows_text(&rt, rules::TITLE) && shows_text(&rt, rules::UPDATE_ONLY));
+    assert!(shows_text(&rt, rules::TITLE));
+    if rules::setup_download().is_none() {
+        // A system that no Alfonso Setup is made for: the page says what to
+        // do instead, and offers no download.
+        assert!(shows_text(&rt, rules::CANT_SET_UP) && !shows_text(&rt, rules::UPDATE_ONLY));
+        assert!(rect_of(&rt, DOWNLOAD_BUTTON).is_none());
+        return;
+    }
+    assert!(shows_text(&rt, rules::UPDATE_ONLY));
     assert!(!shows_text(&rt, rules::PLAN_FIRST) && !shows_text(&rt, rules::CANT_SET_UP));
     assert!(shows_text(&rt, alfonso_core::input::RETURN));
     assert!(rect_of(&rt, SET_UP_BUTTON).is_none());
@@ -204,7 +212,10 @@ fn connect(rt: &mut Runtime<App>) {
 fn a_computer_without_cortexkit_opens_on_the_welcome_from_the_first_frame() {
     for (hint, note) in [
         (Here::NotSetUp, Welcome::SetUp.note()),
-        (Here::NotInstalled, rules::UPDATE_ONLY),
+        (
+            Here::NotInstalled,
+            rules::setup_download().map_or(rules::CANT_SET_UP, |_| rules::UPDATE_ONLY),
+        ),
     ] {
         let mut rt = first_frame(hint);
         assert!(
